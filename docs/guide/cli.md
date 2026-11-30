@@ -2897,8 +2897,7 @@ taint is resolved. The `durability_taint` refusal says so for that ref and names
 `forklift heal --ref <pallet>=<parcel>` first. `heal`'s own writes go through under the taint, so
 given a parcel the store still has that passes the checks below, this sets the ref and goes on to
 the taint's recovery. If you cannot name one, restore the warehouse from a backup, or clone it
-afresh, then run `forklift heal` again. A metadata ref in that state is named with the backup and
-the fresh clone only, since `--ref` never sets a metadata ref.
+afresh, then run `forklift heal` again. `--ref` never sets a metadata ref.
 
 When the heads disagree, none of them holds a complete history, or nothing names one, `heal`
 changes nothing on that ref, lists every head it found, and refuses with `ref_damaged` (the heads
