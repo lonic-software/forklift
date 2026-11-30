@@ -136,9 +136,9 @@ give the ref's head whole as a parcel, or when something the ref write would ref
 copy's path. One exception: a copy reached through a link at one of its folders that already holds
 the ref's bytes is left with no note, and the next change of that ref refuses at the link. A copy
 no ref stands beside is left as it is. Beside a pallet's damaged ref, the copy is evidence like the
-rest: `heal` does not rebuild the ref below the head the copy names, a copy it cannot read keeps it
-from rebuilding the ref until the copy can be read, and `heal --remove-ref` refuses while the copy
-names a head the store holds. A ref change refuses, writing nothing, when a link stands
+rest: `heal` does not rebuild the ref below a head the copy names that the store holds, a copy it
+cannot read keeps it from rebuilding the ref until the copy can be read, and `heal --remove-ref`
+refuses while a copy it can read names a head the store holds. A ref change refuses, writing nothing, when a link stands
 where the copy or one of its folders must go, a file where one of its folders must go, or a folder
 holding anything but empty folders where the copy must go; move it out of that folder and run the
 command again. Deleting a pallet removes its copy before its ref and refuses on the same shapes;

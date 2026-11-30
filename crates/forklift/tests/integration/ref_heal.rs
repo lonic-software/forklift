@@ -548,13 +548,15 @@ fn a_missing_refs_copy_ahead_of_the_checkouts_base_wins() {
     assert_eq!(head(&root, "main"), side, "rebuilt above the base {}: {}", base, data);
 }
 
-// In a served warehouse, `heal --ref` holds the copy as a floor only where the ref's own bytes
-// name no head: with them zeroed, a head below the copy is refused; with them still naming one, a
-// head below the copy but at or above what they name is set. Mutations: hold the copy as a floor
-// beside the bytes too → the second row is refused, red; never hold it → the first row is set, red.
+// In a served warehouse, `heal --ref` holds the copy as a floor unless the ref's own bytes name one
+// parcel the store holds: with them zeroed, or naming in full a parcel the store decided is gone, a
+// head below the copy is refused; with them naming a held head, a head below the copy but at or
+// above what they name is set. Mutations: hold the copy as a floor beside the bytes too → the
+// last row is refused, red; never hold it → the first row is set, red; release it wherever the
+// bytes name anything → the gone row is set, red.
 #[test]
-fn a_served_ref_is_held_at_its_copy_only_where_its_bytes_name_nothing() {
-    for row in ["bytes zeroed", "bytes name a head"] {
+fn a_served_ref_is_held_at_its_copy_unless_its_bytes_name_a_held_parcel() {
+    for row in ["bytes zeroed", "bytes name a gone parcel", "bytes name a head"] {
         let area = Area::new(&format!("copy-served-{}", row.replace(' ', "-")));
         let (root, side) = side_only_its_bytes_name(&area);
         let below = head(&root, "main");
@@ -564,13 +566,14 @@ fn a_served_ref_is_held_at_its_copy_only_where_its_bytes_name_nothing() {
         }
         let bytes = match row {
             "bytes zeroed" => vec![0u8; 65],
+            "bytes name a gone parcel" => format!("{}torn", gone_from(&side, 63)).into_bytes(),
             _ => below.as_bytes()[..20].to_vec(),
         };
         std::fs::write(ref_path(&root, "side"), &bytes).unwrap();
 
         let output = area.run(&root, &["heal", "--ref", &format!("side={}", below)]);
         match row {
-            "bytes zeroed" => {
+            "bytes zeroed" | "bytes name a gone parcel" => {
                 assert!(!output.status.success(), "{}: {}", row, text(&output.stdout));
                 assert!(text(&output.stderr).contains(&format!(
                     "This warehouse is served, and {} does not descend from {} (the ref's copy), so the ref of pallet \"side\" is not set to it: its clones may rely on that head. Nothing was changed.",

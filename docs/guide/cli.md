@@ -2881,8 +2881,8 @@ least 8 characters, or one with a single damaged character, if exactly one parce
 matching several parcels name a head without saying which, so the ref is refused), and the head
 the ref's copy (`.forklift/pallets-copy/<name>`) names. It
 rebuilds at the one parcel that holds a complete history and that every other head it found leads
-up to. A head a checkout, the damaged bytes or the copy stand on is never rebuilt below, and one
-whose history is incomplete keeps the ref from being rebuilt at all. A copy that cannot be read
+up to. It does not rebuild below a head the store holds that a checkout, the damaged bytes or the
+copy stand on, and such a head whose history is incomplete keeps the ref from being rebuilt at all. A copy that cannot be read
 keeps the ref from being rebuilt until it can be; a copy naming a parcel the store has decided is
 gone is no head, and only names that parcel when nothing else names a head. In a warehouse with an office, that parcel's history must also pass the trust check, as an
 undone delete's does. A pallet whose latest journal entry deletes it is never brought back, unless a
@@ -2915,13 +2915,14 @@ choose a head yourself:
   accepts, but not a meta pallet's history), once its history checks out as complete and passes
   the trust check. In a served warehouse it must also lead up from every parcel the warehouse still
   records a checkout or the ref's own bytes standing on (at least one of them, when the bytes match
-  several), and from the head the ref's copy names when the bytes name no parcel. The head the damage hid cannot be checked, and what cannot be read is skipped with a
+  several), and from the head the ref's copy names unless the bytes name one parcel the store
+  holds. The head the damage hid cannot be checked, and what cannot be read is skipped with a
   `Note:`, as are a parcel the bytes name that the store does not hold and a meta pallet whose
   history cannot be read, so choose a parcel at or above what clones fetched. Served or not, a
   `Note:` names a parcel the bytes name that the store does not hold, since setting the ref
   replaces those bytes without keeping them. Repeatable.
 - `forklift heal --remove-ref <pallet>` drops a damaged ref that nothing names a head the store
-  holds for, its bytes and its copy included, and no checkout stands on, once every checkout's saved state could
+  holds for, its bytes and a copy it can read included, and no checkout stands on, once every checkout's saved state could
   be read and no durability taint stands (while one does, it is refused naming `forklift heal`
   first). Its bytes are kept under `.forklift/removed-refs`, and whatever only that ref reached is
   no longer kept by any pallet. Repeatable.

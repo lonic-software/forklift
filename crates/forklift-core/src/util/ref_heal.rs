@@ -1475,21 +1475,24 @@ fn refuse_meta_history(pallet: &str, parcel: &str, head: &str, notes: &mut Vec<S
 
 /// Refuse `head` for served `damaged` unless it equals or descends from every floor the evidence
 /// still records (each checkout's base, an interrupted operation's parcels, the one parcel the
-/// ref's own bytes name, and the ref's copy where those bytes name no parcel) and, when those
-/// bytes match several parcels, from at least one of them. This is judged before the write's
-/// hold, and only over what can be read: a checkout whose state cannot be read, a salvage match
-/// that is lost, a copy that cannot be read, or an ancestry walk that fails adds a note instead,
-/// since refusing on them would leave the ref no way out, as does a parcel the bytes name that the
-/// store does not hold. With no floor at all it passes: what clones fetched is then the operator's
-/// to know.
+/// ref's own bytes name, and the ref's copy unless those bytes name one parcel the store holds)
+/// and, when those bytes match several parcels, from at least one of them. This is judged before
+/// the write's hold, and only over what can be read: a checkout whose state cannot be read, a
+/// salvage match that is lost, a copy that cannot be read, or an ancestry walk that fails adds a
+/// note instead, since refusing on them would leave the ref no way out, as does a parcel the bytes
+/// name that the store does not hold. With no floor at all it passes: what clones fetched is then
+/// the operator's to know.
 fn refuse_below_a_floor(damaged: &DamagedRef, head: &str, notes: &mut Vec<String>) -> Result<(), String> {
     let evidence = gather(damaged, &Tainted::read(notes), notes);
     let mut partial = evidence.narrowed || evidence.salvage_dropped || evidence.copy_unknown.is_some()
         || (evidence.salvage_unknown.is_some() && evidence.salvage_ambiguous.is_empty());
 
-    // Where the ref's own bytes still name a head, that is its last durable state, and a copy left
-    // ahead by a write that never landed names a head the ref never held. Where they name none,
-    // the copy is the best record left of the ref's head.
+    // Where the ref's own bytes name one parcel the store holds, that is its last durable state,
+    // and a copy left ahead by a write that never landed names a head the ref never held. Where
+    // they name nothing, or a parcel the store decided is gone, the copy is the best record left of
+    // the ref's head. Where they match several parcels, it is held too: with only the ref damaged,
+    // the copy is the ref's head, one of those matches, and the one that tells them apart. A copy
+    // apart from a damaged ref is two faults, and the check then refuses rather than guesses.
     let salvaged = evidence.candidates.iter().any(|(_, source)| *source == Source::Salvage);
     let floor = |source: &Source| source.is_floor() && (*source != Source::Copy || !salvaged);
 
