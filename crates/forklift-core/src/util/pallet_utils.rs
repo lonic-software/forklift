@@ -2510,8 +2510,11 @@ pub(crate) fn update_pallet_head_locked(
 ///   undoes the rest of its operation on an error, which would leave the undo half applied, while
 ///   a birth's caller only reports it.
 ///
-/// Before anything is written, the fetch ledger included, and in every order, the copy path is
-/// judged ([`clear_copy_path`]): a link, something other than a folder where a folder is needed,
+/// Before anything is written, the fetch ledger included, and in every order, the ref path is
+/// judged ([`judge_ref_path`]) and then the copy path ([`clear_copy_path`]). The ref path comes
+/// first because a user ref's copy path mirrors its ref path: a standing pallet whose name extends
+/// this one, or that this one extends, blocks both, and only the ref path's refusal leaves its
+/// copy where it is. At the copy path, a link, something other than a folder where a folder is needed,
 /// or a folder at the copy path that holds anything but folders is refused, and a folder there
 /// that holds only folders is removed. A copy that outlived its ref can leave either blockage
 /// for a nested name; for a meta ref, whose names are fixed, only a hand edit can, and a
@@ -2556,6 +2559,9 @@ fn write_head_locked(
         None => require_head(namespace, name, expected)?,
     };
 
+    // The ref path before the copy path: what blocks a copy path may be the copy of a standing
+    // ref, whose own path is refused here without a way out that would move it.
+    judge_ref_path(namespace, name)?;
     let copy = match namespace {
         PalletNamespace::User => DurablePath::pallet_copy(name),
         PalletNamespace::Meta => DurablePath::meta_copy(name),
@@ -2629,12 +2635,9 @@ fn write_ref_file_with(durable: &DurablePath,
     let path = durable.as_path();
     // A folder where the ref file must go (left by a nested name whose emptied folders could not
     // be removed) reads as an unborn pallet; writing over it is refused by name, never attempted.
+    // `judge_ref_path` refuses it first; this is the guard at the write.
     if path.is_dir() {
-        return Err(format!(
-            "Refusing to write the ref of pallet \"{}\": a folder stands where its ref file must go \
-            (\"{}\"). Move that folder out of the pallets folder, and run the command again.",
-            name, std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy()
-        ));
+        return Err(folder_at_ref_path(name, path));
     }
 
     if let Some(parent) = path.parent() {
@@ -2642,6 +2645,72 @@ fn write_ref_file_with(durable: &DurablePath,
     }
 
     write(durable, bytes)
+}
+
+/// The refusal of a folder at pallet `name`'s ref path `path` that holds no pallet's ref.
+fn folder_at_ref_path(name: &str, path: &Path) -> String {
+    format!(
+        "Refusing to write the ref of pallet \"{}\": a folder stands where its ref file must go \
+        (\"{}\"). Move that folder out of the pallets folder, and run the command again.",
+        name, std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy()
+    )
+}
+
+/// Judge pallet `name`'s ref path in `namespace` before its write writes anything, the way the
+/// ref write meets it (following links, as [`write_ref_file_with`] does). A folder at the ref path
+/// is refused. For a user ref, when the folder holds the ref of a pallet whose name extends this
+/// one ([`collect_pallet_names`]), the refusal states that fact and names no way out, since moving
+/// the folder would move that pallet's ref; otherwise, as for a meta ref, it is the write's own
+/// refusal. Something other than a folder at a folder the ref needs, such as the ref of a pallet
+/// this name extends, is refused stating the fact. Nothing is removed.
+fn judge_ref_path(namespace: PalletNamespace, name: &str) -> Result<(), RefUpdateError> {
+    let durable = ref_durable_path(namespace, name);
+    let path = durable.as_path();
+    let absolute = |at: &Path| std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf()).to_string_lossy().into_owned();
+
+    if path.is_dir() {
+        if namespace == PalletNamespace::User {
+            let mut below = Vec::new();
+            collect_pallet_names(path, name, &mut below)?;
+            if let Some(standing) = below.first() {
+                return Err(RefUpdateError::Failed(format!(
+                    "Refusing to write the ref of pallet \"{}\": a folder stands where its ref file \
+                    must go (\"{}\"), and the ref of pallet \"{}\" stands below it. Nothing was \
+                    written.",
+                    name, absolute(path), standing
+                )));
+            }
+        }
+
+        return Err(RefUpdateError::Failed(folder_at_ref_path(name, path)));
+    }
+
+    // Every folder the ref needs, from the namespace folder down to the ref's own folder.
+    let root = get_namespace_folder(namespace);
+    let mut needed = vec![root.clone()];
+    if let Some(parent) = path.parent().and_then(|parent| parent.strip_prefix(&root).ok()) {
+        let mut folder = root.clone();
+        for part in parent.components() {
+            folder.push(part);
+            needed.push(folder.clone());
+        }
+    }
+    for folder in &needed {
+        match std::fs::metadata(folder) {
+            // Nothing stands below a folder that is not there; the write creates it.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(RefUpdateError::Failed(format!("Error while reading \"{}\": {}", folder.to_string_lossy(), e))),
+            Ok(metadata) if !metadata.is_dir() => return Err(RefUpdateError::Failed(format!(
+                "Refusing to write the ref of pallet \"{}\": something other than a folder stands \
+                where a folder its ref needs must be (\"{}\"), such as the ref of a pallet whose \
+                name this one extends. Nothing was written.",
+                name, absolute(folder)
+            ))),
+            Ok(_) => {}
+        }
+    }
+
+    Ok(())
 }
 
 /// Write a ref's copy at `durable` with `bytes`, unless it already holds exactly them; with
@@ -4412,6 +4481,61 @@ pub(crate) mod tests {
             assert_eq!(write_in(PalletNamespace::User, "a", None, &h1), Ok(()));
             assert_eq!(head_in(PalletNamespace::User, "a").as_deref(), Some(h1.as_str()));
             assert_eq!(copy_state_in(PalletNamespace::User, "a"), ref_bytes(&h1), "the copy is written where the folders stood");
+        }
+
+        /// A standing pallet whose name extends the one born, at any depth, or that the one born
+        /// extends, blocks its ref path and its copy path alike. The ref path is judged first, and
+        /// its refusal states the fact with no way out, leaving the standing pallet's ref and copy
+        /// at its head. A folder at the ref path that holds only litter holds no pallet, and gets
+        /// the write's own refusal with its way out.
+        /// Revert: drop the ref-path judgment, or judge it after the copy path → the copy-side
+        /// refusal is returned, and the "pallets-copy" assertion goes red. List only the folder's
+        /// direct entries → the t/x/y row gets the way out, red. Refuse a folder holding any file
+        /// as standing → the litter row loses its way out, red.
+        /// No fetch-ledger assertion: both shapes read as no head, so each write is a birth, which
+        /// leaves no head unreached to record.
+        #[test]
+        fn a_standing_pallet_in_a_births_way_is_refused_at_its_ref_path() {
+            // The pallet standing, the one born, the path refused (relative to the warehouse
+            // root), and the refusal's middle after the pallet's name.
+            let rows = [
+                ("t/x", "t", "pallets/t", ": a folder stands where its ref file must go (\"{}\"), and the ref of pallet \"t/x\" stands below it. Nothing was written."),
+                ("t/x/y", "t", "pallets/t", ": a folder stands where its ref file must go (\"{}\"), and the ref of pallet \"t/x/y\" stands below it. Nothing was written."),
+                ("a", "a/b", "pallets/a", ": something other than a folder stands where a folder its ref needs must be (\"{}\"), such as the ref of a pallet whose name this one extends. Nothing was written."),
+            ];
+
+            for (standing, born, refused_at, middle) in rows {
+                let (_root, _scope) = scratch(&format!("ref-in-the-way-{}", standing.replace('/', "-")));
+                let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
+                write_in(PalletNamespace::User, standing, None, &h1).unwrap();
+                let at = std::path::absolute(forklift_root().join(refused_at)).unwrap();
+
+                let written = write_in(PalletNamespace::User, born, None, &h2);
+
+                let expected = format!("Refusing to write the ref of pallet \"{}\"{}", born, middle.replace("{}", &at.to_string_lossy()));
+                assert_eq!(written, Err(RefUpdateError::Failed(expected)), "{} then {}", standing, born);
+                let Err(RefUpdateError::Failed(message)) = written else { unreachable!() };
+                assert!(!message.contains("pallets-copy"), "{} then {}: the copy path is never named: {}", standing, born, message);
+                assert!(!message.contains("Move that folder out"), "{} then {}: no way out moves a standing ref: {}", standing, born, message);
+                assert_eq!(get_pallet_head_in(PalletNamespace::User, born), Ok(None), "{} then {}: no ref is born", standing, born);
+                assert_eq!(head_in(PalletNamespace::User, standing).as_deref(), Some(h1.as_str()), "{} then {}: the standing ref holds its head", standing, born);
+                assert_eq!(copy_state_in(PalletNamespace::User, standing), ref_bytes(&h1), "{} then {}: the standing copy holds its head", standing, born);
+            }
+
+            // Litter alone holds no pallet: the write's own refusal, with its way out.
+            let (_root, _scope) = scratch("ref-in-the-way-litter");
+            let folder = forklift_root().join("pallets/t");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(".DS_Store"), "litter").unwrap();
+            std::fs::write(folder.join("x.tmp~123-4"), "litter").unwrap();
+
+            let written = write_in(PalletNamespace::User, "t", None, &stub_parcel("h1"));
+
+            assert_eq!(written, Err(RefUpdateError::Failed(format!(
+                "Refusing to write the ref of pallet \"t\": a folder stands where its ref file must go (\"{}\"). Move that \
+                folder out of the pallets folder, and run the command again.",
+                std::path::absolute(&folder).unwrap().to_string_lossy()
+            ))));
         }
 
         /// A refused copy path is refused before the fetched-heads ledger is written: a move that
@@ -7044,16 +7168,28 @@ pub(crate) mod tests {
         assert!(!does_pallet_exist("team").unwrap());
         assert_eq!(all_pallet_refs().unwrap(), vec![(PalletRef::user("team/x"), hash('a'))]);
 
+        let folder = std::path::absolute(get_pallet_ref_path(PalletNamespace::User, "team")).unwrap();
         let refused = update_pallet_head("team", None, &hash('b'), &RefPreconditions::NONE);
-        assert!(matches!(&refused, Err(RefUpdateError::Failed(message)) if message.contains("a folder stands")), "{:?}", refused);
+        assert_eq!(refused, Err(RefUpdateError::Failed(format!(
+            "Refusing to write the ref of pallet \"team\": a folder stands where its ref file must go (\"{}\"), and the \
+            ref of pallet \"team/x\" stands below it. Nothing was written.",
+            folder.to_string_lossy()
+        ))));
         assert!(get_pallet_ref_path(PalletNamespace::User, "team/x").is_file(), "the folder's ref is untouched");
 
-        // So does an empty one, left by a removal that could not take its folder.
+        // So does an empty one, left by a removal that could not take its folder, with the way
+        // out: nothing below it is a pallet. It is refused before the copy path, where team/x's
+        // copy still stands, is judged.
+        // Revert: judge the ref path only at the write → the copy-side refusal, red.
         remove_pallet_head_in(PalletNamespace::User, "team/x", &hash('a'), &RefPreconditions::NONE, Some(&deleting("team/x", &hash('a')))).unwrap();
         std::fs::create_dir_all(get_pallet_ref_path(PalletNamespace::User, "team")).unwrap();
         assert!(all_pallet_refs().unwrap().is_empty());
-        assert!(matches!(update_pallet_head("team", None, &hash('b'), &RefPreconditions::NONE),
-                         Err(RefUpdateError::Failed(message)) if message.contains("a folder stands")));
+        assert!(DurablePath::pallet_copy("team/x").as_path().is_file(), "the removed pallet's copy stands");
+        assert_eq!(update_pallet_head("team", None, &hash('b'), &RefPreconditions::NONE), Err(RefUpdateError::Failed(format!(
+            "Refusing to write the ref of pallet \"team\": a folder stands where its ref file must go (\"{}\"). Move that \
+            folder out of the pallets folder, and run the command again.",
+            folder.to_string_lossy()
+        ))));
 
         let _ = file_utils::remove_dir_all(&root);
     }
