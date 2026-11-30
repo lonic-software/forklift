@@ -211,6 +211,10 @@ A change to what a warehouse keeps on disk ships all of these together:
 - a frozen fixture of the new format;
 - a changelog and guide entry.
 
+A new name that no reader takes as data yet may ship ahead of its bump, since nothing can misread
+what nothing reads. Its bump ships with its first such reader, and that bump's migration settles
+whatever the name holds by then. The user ref copies in `pallets-copy/` shipped this way.
+
 Records fall into three classes, and the class decides what a break can do:
 
 | Class | Examples | What a break does |
@@ -256,6 +260,7 @@ name in a row is a constant, and every path in every fixture matches a row.
 | `objects/pack/densify-pending` | derived | `pack_utils::FILE_NAME_DENSIFY_MARKER` |
 | `objects/pack/.compact-<name>.tmp` | transient | |
 | `pallets/`, `pallets/<name>` | rewritable | `pallet_utils::FOLDER_NAME_PALLETS_ROOT` |
+| `pallets-copy/`, `pallets-copy/<name>` | rewritable | `pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT` |
 | `meta/`, `meta/<name>` | rewritable | `pallet_utils::FOLDER_NAME_META_ROOT` |
 | `meta-copy/`, `meta-copy/<name>` | rewritable | `pallet_utils::FOLDER_NAME_META_COPY_ROOT` |
 | `removed-refs/`, `removed-refs/<name>`, `removed-refs/<name>+<n>` | rewritable | `ref_heal::FOLDER_NAME_REMOVED_REFS` |

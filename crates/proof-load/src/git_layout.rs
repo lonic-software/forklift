@@ -161,6 +161,8 @@ pub const CENSUS_ROLES: &[(&str, Role)] = &[
     ("objects/pack/.compact-<name>.tmp", Role::NoCounterpart),
     ("pallets/", Role::BranchRef),
     ("pallets/<name>", Role::BranchRef),
+    ("pallets-copy/", Role::BranchRef),
+    ("pallets-copy/<name>", Role::BranchRef),
     ("meta/", Role::Metadata),
     ("meta/<name>", Role::Metadata),
     ("meta-copy/", Role::Metadata),

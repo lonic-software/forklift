@@ -53,6 +53,8 @@ pub const BINDINGS: &[Binding] = &[
     bound("objects/<xx>/<hash>", FILE),
     bound("pallets/", FOLDER),
     bound("pallets/<name>", FILE),
+    bound("pallets-copy/", FOLDER),
+    bound("pallets-copy/<name>", FILE),
     bound("graph/", FOLDER),
     bound("graph/<xx>", FILE),
     bound("{bay}inventory/", FOLDER),
@@ -212,12 +214,20 @@ const PUT_TRUST: &[Entry] = &[entry(Change::Write, ".forklift/trust.tmp~*"), ent
 // for a nested name, and the commit-graph shards of the parcels it brings, graph/<first two>.
 // `{name[1..]}` drops the `@`; for a user pallet it names a meta head with its first letter cut,
 // which no update writes. Recreating a deleted pallet clears its tombstone (`clear_tombstone`).
-// The parent folders and the tombstone are from the source alone: no scenario nests a name or
-// lifts a deleted pallet again.
+// A user head's copy is written at pallets-copy/<name>, its folders made as the ref's are, after
+// a folder at its path holding only folders is removed (`clear_copy_path`, which judges a meta
+// head's copy path in meta-copy the same way).
+// The parent folders, the removals and the tombstone are from the source alone: no scenario
+// nests a name, leaves a folder at a copy path, or lifts a deleted pallet again.
 const UPDATE_PALLET: &[Entry] = &[
     entry(Change::Mkdir, ".forklift/pallets/{name:parents}"), entry(Change::Mkdir, ".forklift/meta/{name:parents[1..]}"),
     entry(Change::Write, ".forklift/tombstones.tmp~*"), entry(Change::Rename, ".forklift/tombstones.tmp~*"), entry(Change::Rename, ".forklift/tombstones"),
     entry(Change::Write, ".forklift/pallets/{name}.tmp~*"), entry(Change::Rename, ".forklift/pallets/{name}.tmp~*"), entry(Change::Rename, ".forklift/pallets/{name}"),
+    entry(Change::Remove, ".forklift/pallets-copy/{name}/**"), entry(Change::Remove, ".forklift/pallets-copy/{name}"),
+    entry(Change::Remove, ".forklift/meta-copy/{name[1..]}/**"), entry(Change::Remove, ".forklift/meta-copy/{name[1..]}"),
+    entry(Change::Mkdir, ".forklift/pallets-copy"), entry(Change::Mkdir, ".forklift/pallets-copy/{name:parents}"),
+    entry(Change::Write, ".forklift/pallets-copy/{name}.tmp~*"), entry(Change::Rename, ".forklift/pallets-copy/{name}.tmp~*"),
+    entry(Change::Rename, ".forklift/pallets-copy/{name}"),
     entry(Change::Mkdir, ".forklift/meta"),
     entry(Change::Write, ".forklift/meta/{name[1..]}.tmp~*"), entry(Change::Rename, ".forklift/meta/{name[1..]}.tmp~*"), entry(Change::Rename, ".forklift/meta/{name[1..]}"),
     entry(Change::Mkdir, ".forklift/graph"),
@@ -448,6 +458,8 @@ pub const HISTORY_BINDINGS: &[Binding] = &[
     over_history("objects/pack/densify-pending", FILE),
     over_history("pallets/", FOLDER),
     over_history("pallets/<name>", FILE),
+    over_history("pallets-copy/", FOLDER),
+    over_history("pallets-copy/<name>", FILE),
     over_history("graph/", FOLDER),
     over_history("graph/<xx>", FILE),
     over_history("meta/", FOLDER),

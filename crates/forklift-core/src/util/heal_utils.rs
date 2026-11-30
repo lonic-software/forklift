@@ -906,9 +906,9 @@ mod tests {
         }
     }
 
-    /// A meta ref's copy is written only under the ref lock, so heal re-stages it under the lock
-    /// too; an object is not.
-    /// Revert: drop the meta-copy arm → the copy reads as unguarded → red.
+    /// A ref's copy, a meta ref's or a user ref's, is written only under the ref lock, so heal
+    /// re-stages it under the lock too; an object is not.
+    /// Revert: drop the meta-copy or the pallets-copy arm → that copy reads as unguarded → red.
     #[test]
     fn a_meta_refs_copy_is_restaged_under_the_ref_lock() {
         assert!(is_ref_lock_guarded(Path::new("meta-copy/tags")));

@@ -300,7 +300,7 @@ pub fn sync_ref_folders() -> Result<(), String> {
     }
 }
 
-/// What stands at a meta ref's copy path.
+/// What stands at a ref's copy path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MetaCopyState {
     /// Nothing stands there.
@@ -1722,8 +1722,8 @@ pub fn update_pallet_head_in(
 }
 
 /// [`update_pallet_head_in`] for undo's put-back, which moves a ref back from the head its
-/// journaled operation left to the one before it: the write is ordered as a backward move, so a
-/// meta ref's copy is written only after the ref write returned Ok (see [`write_head_locked`]).
+/// journaled operation left to the one before it: the write is ordered as a backward move, so the
+/// ref's copy is written only after the ref write returned Ok (see [`write_head_locked`]).
 pub(crate) fn put_back_pallet_head_in(
     namespace: PalletNamespace,
     name: &str,

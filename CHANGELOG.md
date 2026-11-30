@@ -266,6 +266,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   checked against it). Under a refusal whose list of heads is empty, the line now reads "No
   candidate head was found for it." in place of "Nothing names a head for it.", which
   contradicted a reason naming a parcel.
+- **Each pallet's ref now has a copy.** Every change to a ref under `.forklift/pallets/` also writes
+  the same bytes to `.forklift/pallets-copy/<name>`, under the same lock and in the same order as a
+  metadata pallet's copy. Nothing reads it yet. A ref change is refused, writing nothing, when a link,
+  a file where a folder of the copy's path belongs, or a folder holding anything but empty folders
+  stands at the copy's path (in `pallets-copy` or `meta-copy`); the message names it and says to move
+  it out. A folder there holding only empty folders is removed.
 - **Each metadata pallet's ref now has a copy.** Every change to a ref under `.forklift/meta/` also
   writes the same bytes to `.forklift/meta-copy/<name>`, under the same lock, in the order that
   leaves the copy at the newer head if the write is interrupted. Beside a ref that reads, garbage

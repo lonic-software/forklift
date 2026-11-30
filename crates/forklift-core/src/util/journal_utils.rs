@@ -1374,7 +1374,7 @@ fn put_back_refs(entry: &JournalEntry, store_access: &StoreAccessLock) -> Result
 
         let reference = PalletRef::parse(wire)?;
 
-        // A backward write: a meta ref's copy is written only after the ref write returned Ok, so
+        // A backward write: the ref's copy is written only after the ref write returned Ok, so
         // an interrupted put-back leaves the copy at the head it moved off, never an older one.
         match pallet_utils::put_back_pallet_head_in(reference.namespace, &reference.name, post_head, pre_head) {
             Ok(()) => {}

@@ -56,6 +56,23 @@ counted as a ref, and no pallet's ref file can share a temp's name. Only a temp 
 `.tmp~` is a valid pallet name is skipped; any other file spelled like a temp (`Main.tmp~1-2`)
 fails the listing like any other invalid name.
 
+### Copies
+
+Every write of a pallet's ref also writes the same bytes to a copy, under the same lock: the copy of
+`.forklift/pallets/<name>` is `.forklift/pallets-copy/<name>`, and the copy of a meta pallet's ref
+`.forklift/meta/<name>` is `.forklift/meta-copy/<name>`. A `/` in the name maps to subfolders, as it
+does for the ref, and the copy is written atomically through a temp file named as the ref's is.
+Where the ref already stands, the copy is usually written first, so a write cut short leaves the
+copy at the newer head. A ref's first write lands before its copy, and so does `undo` putting a ref
+back where it stood: there the copy is written only once the ref is.
+
+Before the write, the copy's path is judged without following links. A folder holding only empty
+folders there is removed. A link, a file where a folder of the copy's path belongs, or a folder that
+holds anything else refuses the write, naming what stands there, and nothing is written.
+
+Nothing reads a user pallet's copy yet; a meta pallet's copy is read as the
+[recovery guide](../guide/recovery.md#ref_damaged-exit-53) describes.
+
 ## The current pallet
 
 The file `position` in a bay's state folder (`.forklift/position` for the main tree,

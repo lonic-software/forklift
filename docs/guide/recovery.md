@@ -125,8 +125,12 @@ stands on the pallet and no durability taint stands, `forklift heal --remove-ref
 
 **Do not** write the ref file by hand: `heal --ref` checks that the parcel's history is complete.
 
-A meta pallet's ref (a name starting with `@`, such as `@tags`) keeps a copy beside it
-(`.forklift/meta-copy/<name>`), written with every change of the ref. A meta ref whose file is missing
+Every pallet's ref keeps a copy, written with every change of the ref: `.forklift/pallets-copy/<name>`
+for a pallet, `.forklift/meta-copy/<name>` for a meta pallet (a name starting with `@`, such as
+`@tags`). `heal` does not read a pallet's copy yet. A ref change refuses, writing nothing, when a
+link stands where the copy or one of its folders must go, a file where one of its folders must go,
+or a folder holding anything but empty folders where the copy must go; move it out of that folder
+and run the command again. A meta pallet's copy is read as follows. A meta ref whose file is missing
 while its copy stands refuses as `ref_damaged` wherever it is read, in place of reading as an empty pallet,
 and so does one whose file does not hold a parcel hash. `heal` rebuilds it from its copy, or from what
 the damaged file still names, the office's and `@redactions`' among them, so the refusal names
