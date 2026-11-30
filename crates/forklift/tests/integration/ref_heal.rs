@@ -2902,3 +2902,31 @@ fn heal_stops_on_a_ref_folder_it_cannot_sync() {
     assert!(healed.status.success(), "{}", text(&healed.stderr));
     assert_eq!(head(&root, "main"), main, "once the folder opens, heal goes on");
 }
+
+// A copy with no ref beside it is named by heal with its head and the create that keeps it, and
+// that create, run from the state heal names, succeeds and leaves the copy equal to the new ref:
+// the offered way out leads somewhere.
+#[test]
+fn heal_names_a_copy_with_no_ref_and_its_create_keeps_the_head() {
+    let area = Area::new("orphan-copy-create");
+    let root = area.warehouse();
+    let main = head(&root, "main");
+    let copy = root.join(".forklift").join("pallets-copy").join("kept");
+    std::fs::write(&copy, format!("{}\n", main)).unwrap();
+
+    let said = format!(
+        "The copy of pallet \"kept\"'s ref (\"{}\") has no ref beside it and names {}; heal left it as it is. It keeps \
+        nothing alive, so a later gc may free what only that head reaches. To keep that head as a pallet, run \"forklift \
+        pallet create kept {}\", which also shifts the checkout to it; to drop it, move the file out of the pallets-copy folder.",
+        copy.display(), main, main
+    );
+    let notes = healed(&area, &root)["notes"].clone();
+    assert!(notes.as_array().unwrap().iter().any(|note| note == &serde_json::Value::String(said.clone())), "{}\n{}", said, notes);
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), format!("{}\n", main), "heal leaves the copy");
+
+    area.run_ok(&root, &["pallet", "create", "kept", &main]);
+    assert_eq!(head(&root, "kept"), main);
+    assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(ref_path(&root, "kept")).unwrap(), "the copy is the new ref's");
+    let notes = healed(&area, &root)["notes"].clone();
+    assert!(!notes.to_string().contains("has no ref beside it"), "{}", notes);
+}
