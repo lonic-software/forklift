@@ -496,6 +496,9 @@ fn remove_ref_drops_only_an_unreadable_ref_nothing_names() {
     let kept = root.join(value["data"]["refs_removed"][0]["kept"].as_str().unwrap());
     assert_eq!(std::fs::read(&kept).unwrap(), zeros);
     assert!(!ref_path(&root, "side").exists());
+    // Its copy is left: it may be the only record of the head the ref last named, and whether it
+    // names one the store holds is told only by reading it, which heal does not do yet.
+    assert!(root.join(".forklift").join("pallets-copy").join("side").is_file(), "heal --remove-ref leaves the copy");
 
     // A taken slot is never written over, even one holding the same bytes, so a later removal of
     // "side" keeps its bytes in the next free one; a pallet "side.1"'s keepsake is no slot of it.

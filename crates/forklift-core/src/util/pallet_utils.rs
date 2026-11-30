@@ -1947,7 +1947,7 @@ pub fn remove_damaged_ref(name: &str, bytes: &[u8], kept: &DurablePath) -> Resul
 
     keep_removed(kept, bytes, name)?;
 
-    unlink_ref(PalletNamespace::User, &ref_durable_path(PalletNamespace::User, name))
+    unlink_ref(Unlinked::Ref(PalletNamespace::User), &ref_durable_path(PalletNamespace::User, name))
         .map_err(RefUpdateError::Failed)
 }
 
@@ -2566,7 +2566,7 @@ fn write_head_locked(
         PalletNamespace::User => DurablePath::pallet_copy(name),
         PalletNamespace::Meta => DurablePath::meta_copy(name),
     };
-    clear_copy_path(namespace, name, &copy, compensating)?;
+    clear_copy_path(namespace, name, &copy, compensating, CopyPathFor::Write)?;
 
     if let Some(old) = left {
         crate::util::fetch_ledger::record_fetch(lock, old, name)?;
@@ -2731,30 +2731,51 @@ fn write_copy_file(durable: &DurablePath, bytes: &[u8], compensating: bool) -> R
     }
 }
 
-/// Judge the copy path `copy` of pallet `name` in `namespace` before its write writes anything,
-/// never following a link, from the copy folder down. A link at the copy path or at a folder it
-/// needs, something other than a folder at a folder it needs, or a folder at the copy path that
-/// holds anything but folders is refused, naming its absolute path. A folder at the copy path that
-/// holds only folders holds no head, and is removed, deepest first, each removal's folder synced;
-/// unless the write is `compensating`, a standing taint refuses it first, with nothing changed. A
-/// file there is left for the copy write, which replaces it; no file is ever removed here, since
-/// one may hold the only remaining record of a lost ref's head.
+/// What a judgment of a copy path ([`clear_copy_path`]) comes before, which its refusal names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CopyPathFor {
+    /// A write of the ref and its copy.
+    Write,
+    /// A removal of a user ref, whose copy goes first.
+    Removal,
+}
+
+/// Judge the copy path `copy` of pallet `name` in `namespace` before its write or removal (`for_`)
+/// changes anything, never following a link, from the copy folder down. A link at the copy path or
+/// at a folder it needs, something other than a folder at a folder it needs, or a folder at the
+/// copy path that holds anything but folders is refused, naming its absolute path. A folder at the
+/// copy path that holds only folders holds no head, and is removed, deepest first, each removal's
+/// folder synced; unless the write is `compensating`, a standing taint refuses it first, with
+/// nothing changed. A file there is left for the copy write, which replaces it, or for the
+/// removal, which unlinks it with its ref; a write never removes a file here, since one may hold
+/// the only remaining record of a lost ref's head.
 fn clear_copy_path(namespace: PalletNamespace,
                    name: &str,
                    copy: &DurablePath,
-                   compensating: bool) -> Result<(), RefUpdateError> {
+                   compensating: bool,
+                   for_: CopyPathFor) -> Result<(), RefUpdateError> {
     let folder_name = match namespace {
         PalletNamespace::User => FOLDER_NAME_PALLETS_COPY_ROOT,
         PalletNamespace::Meta => FOLDER_NAME_META_COPY_ROOT,
     };
     let root = forklift_root().join(folder_name);
     let path = copy.as_path();
-    let refuse = |at: &Path, what: &str| RefUpdateError::Failed(format!(
-        "Refusing to write the copy of pallet \"{}\"'s ref: {} (\"{}\"). Nothing was written. Move \
-        it out of the {} folder, and run the command again.",
-        PalletRef { namespace, name: name.to_string() }.to_wire(), what,
-        std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf()).to_string_lossy(), folder_name
-    ));
+    let wire = PalletRef { namespace, name: name.to_string() }.to_wire();
+    let refuse = |at: &Path, what: &str| {
+        let at = std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf());
+        RefUpdateError::Failed(match for_ {
+            CopyPathFor::Write => format!(
+                "Refusing to write the copy of pallet \"{}\"'s ref: {} (\"{}\"). Nothing was written. \
+                Move it out of the {} folder, and run the command again.",
+                wire, what, at.to_string_lossy(), folder_name
+            ),
+            CopyPathFor::Removal => format!(
+                "Refusing to remove pallet \"{}\" with its ref's copy: {} (\"{}\"). Nothing was \
+                changed. Move it out of the {} folder, and run the command again.",
+                wire, what, at.to_string_lossy(), folder_name
+            ),
+        })
+    };
     let unreadable = |at: &Path, e: std::io::Error| RefUpdateError::Failed(format!("Error while reading \"{}\": {}", at.to_string_lossy(), e));
 
     // Every folder the copy needs, from the copy folder down to the copy's own folder.
@@ -2974,14 +2995,23 @@ impl std::fmt::Display for CopyMendError {
 /// the `preconditions`, the served mark, read fail-closed, the fetched-heads ledger (a sparse
 /// warehouse records the removed head, which this ref no longer reaches, so `scope fetch` walks it),
 /// then the tombstone (in a served warehouse, replacing any the name had) and `journal` appended
-/// to the bay's undo journal, each durably, before the ref file is unlinked. The unlink and every
-/// folder a nested name leaves empty are synced through the durability taint, so what is visible
-/// is durable.
+/// to the bay's undo journal, each durably, before the ref's copy and then the ref file are
+/// unlinked. Each unlink and every folder a nested name leaves empty are synced through the
+/// durability taint, so what is visible is durable.
 ///
-/// A failed unlink or sync can still have landed, so the ref is read back inside the hold. Still
-/// at `expected`: nothing was removed, and the tombstone list and the journal are written back
-/// exactly as they were read before (not the appended journal with its last entry popped: an
-/// append to a full journal drops the oldest entry, which can itself root a removed head). Gone:
+/// The copy (`pallets-copy/<name>`) goes first, so no copy outlives its ref, where it would block
+/// every name nesting with the removed one; a ref left with no copy gets one at its next write.
+/// Its path is judged as a write judges it ([`clear_copy_path`]) before anything is written, so a
+/// shape there that a write refuses refuses the removal with nothing changed. The copy is removed
+/// unread, whatever head it names: the head recorded is the ref's, the one asked to be removed. A
+/// copy that is not there counts as removed. When the copy's unlink fails, the ref is never
+/// touched, and the tombstone list and the journal are written back at once as below.
+///
+/// A failed unlink or sync of the ref can still have landed, so the ref is read back inside the
+/// hold. Still at `expected`: nothing was removed, and the tombstone list and the journal are
+/// written back exactly as they were read before (not the appended journal with its last entry
+/// popped: an append to a full journal drops the oldest entry, which can itself root a removed
+/// head). Gone:
 /// the removal is logged and the failure reported; the caller reads the ref back to tell.
 /// Unreadable: both records stay. A tombstone beside a live ref of its name only keeps its head,
 /// and an undo of the entry finds the ref either absent or at `expected`, both of which it handles.
@@ -3003,9 +3033,10 @@ impl std::fmt::Display for CopyMendError {
 ///                                  - A precondition did not hold; nothing was written.
 /// * `Err(RefUpdateError::Failed)`  - The pallet is a meta pallet, the name is invalid, `journal`
 ///                                    does not record this removal, there is no `journal` and the
-///                                    warehouse is not served, a bulk store session is open, or a
-///                                    read or write failed (the removal may still have landed:
-///                                    read the ref back to tell).
+///                                    warehouse is not served, a bulk store session is open,
+///                                    something a write refuses stands at the copy's path
+///                                    (nothing was written), or a read or write failed (the
+///                                    removal may still have landed: read the ref back to tell).
 pub fn remove_pallet_head_in(
     namespace: PalletNamespace,
     name: &str,
@@ -3073,6 +3104,11 @@ pub fn remove_pallet_head_in(
         )));
     }
 
+    // The copy's path is judged as a write judges it, before anything is written, so a shape a
+    // removal would refuse at it leaves no record to put back.
+    let copy = DurablePath::pallet_copy(name);
+    clear_copy_path(namespace, name, &copy, false, CopyPathFor::Removal)?;
+
     if sparse {
         crate::util::fetch_ledger::record_fetch(&lock, expected, name)?;
     }
@@ -3103,29 +3139,34 @@ pub fn remove_pallet_head_in(
         None => None,
     };
 
-    let unlinked = unlink_ref(namespace, &ref_durable_path(namespace, name));
+    // Not removed: both records go back to what they held before.
+    let put_back = |mut error: String| {
+        if let Some(read) = &journal_before {
+            error = crate::util::journal_utils::put_back_in_hold(&lock, read, error);
+        }
+
+        if let Some(read) = &tombstones_before {
+            error = crate::util::tombstone_utils::put_back_tombstones(&lock, read, error);
+        }
+
+        RefUpdateError::Failed(error)
+    };
+
+    // The copy before the ref: a ref left with no copy gets one at its next write, while a copy
+    // left with no ref blocks every name nesting with it. Its failure leaves the ref untouched,
+    // so the records go back at once.
+    unlink_ref(Unlinked::Copy, &copy).map_err(&put_back)?;
+
+    let unlinked = unlink_ref(Unlinked::Ref(namespace), &ref_durable_path(namespace, name));
 
     match get_pallet_head_in(namespace, name) {
         Ok(None) => {
             log_write(wire, Some(expected.to_string()), None);
             unlinked.map_err(RefUpdateError::Failed)
         }
-        Ok(Some(_)) => {
-            let mut error = unlinked.err().unwrap_or_else(|| format!(
-                "The ref of pallet \"{}\" was still there after it was removed.", name
-            ));
-
-            // Not removed: both records go back to what they held before.
-            if let Some(read) = &journal_before {
-                error = crate::util::journal_utils::put_back_in_hold(&lock, read, error);
-            }
-
-            if let Some(read) = &tombstones_before {
-                error = crate::util::tombstone_utils::put_back_tombstones(&lock, read, error);
-            }
-
-            Err(RefUpdateError::Failed(error))
-        }
+        Ok(Some(_)) => Err(put_back(unlinked.err().unwrap_or_else(|| format!(
+            "The ref of pallet \"{}\" was still there after it was removed.", name
+        )))),
         // Not known to stand: a failed unlink can still have removed the file, so both records
         // stay, and putting them back over a removed ref would leave its head rooted by nothing.
         Err(read) => Err(RefUpdateError::Failed(match unlinked {
@@ -3135,18 +3176,34 @@ pub fn remove_pallet_head_in(
     }
 }
 
-/// Unlink the ref file at `durable` and every folder of a nested name it leaves empty, up to the
-/// namespace folder, syncing each removal's parent through the durability taint. Folder removal
-/// stops at the first that does not go (it holds another ref, or anything else). A taint already
-/// standing refuses it before the file is removed.
-fn unlink_ref(namespace: PalletNamespace, durable: &DurablePath) -> Result<(), String> {
+/// What [`unlink_ref`] removes, which sets the folder its pruning stops at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unlinked {
+    /// A ref in its namespace's folder.
+    Ref(PalletNamespace),
+    /// A user ref's copy in [`FOLDER_NAME_PALLETS_COPY_ROOT`]; one that is not there counts as
+    /// unlinked, since a ref from before copies, or a birth whose copy write failed, has none.
+    Copy,
+}
+
+/// Unlink the file at `durable`, a ref or a user ref's copy (`what`), and every folder of a nested
+/// name it leaves empty, up to but never including its namespace's folder or the copy folder,
+/// syncing each removal's parent through the durability taint. Folder removal stops at the first
+/// that does not go (it holds another ref or copy, or anything else). A taint already standing
+/// refuses it before the file is removed.
+fn unlink_ref(what: Unlinked, durable: &DurablePath) -> Result<(), String> {
     let path = durable.as_path();
     file_utils::refuse_if_taint_standing(&[durable])?;
-    file_utils::remove_file(path).map_err(|e| format!(
-        "Error while removing the ref file \"{}\": {}", path.to_string_lossy(), e
-    ))?;
+    let (top, kind) = match what {
+        Unlinked::Ref(namespace) => (get_namespace_folder(namespace), "ref"),
+        Unlinked::Copy => (forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT), "copy"),
+    };
+    match file_utils::remove_file(path) {
+        Err(e) if what == Unlinked::Copy && e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Error while removing the {} file \"{}\": {}", kind, path.to_string_lossy(), e)),
+        Ok(()) => {}
+    }
 
-    let top = get_namespace_folder(namespace);
     let mut removed: &Path = path;
 
     while let Some(parent) = removed.parent() {
@@ -3832,7 +3889,7 @@ pub(crate) mod tests {
         std::fs::write(taint.join("taint-99999-0"), taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
         taint_utils::activate();
 
-        let error = unlink_ref(PalletNamespace::User, &durable).unwrap_err();
+        let error = unlink_ref(Unlinked::Ref(PalletNamespace::User), &durable).unwrap_err();
         assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "got: {}", error);
         assert_eq!(std::fs::read(durable.as_path()).unwrap(), b"abc\n", "a refused unlink removes nothing");
     }
@@ -4608,7 +4665,7 @@ pub(crate) mod tests {
                 std::fs::create_dir_all(copy.as_path().join("x/y")).unwrap();
                 let _taint = plant_taint(&["objects/zz/preexisting"]);
 
-                let cleared = clear_copy_path(PalletNamespace::User, "a", &copy, compensating);
+                let cleared = clear_copy_path(PalletNamespace::User, "a", &copy, compensating, CopyPathFor::Write);
 
                 match compensating {
                     false => {
@@ -6805,27 +6862,106 @@ pub(crate) mod tests {
             let _ = file_utils::remove_dir_all(&root);
         }
 
-        /// A ref that cannot be unlinked puts the journal and the tombstone list back as they were
-        /// read; skipped as root, which unlinks anyway.
-        /// Revert: drop either put-back after the unlink → its record keeps the removal → red.
+        /// A ref, or its copy, that cannot be unlinked puts the journal and the tombstone list back
+        /// as they were read, and the ref stands; skipped as root, which unlinks anyway. A copy
+        /// that cannot be unlinked stops the removal before the ref.
+        /// Revert: drop either put-back after the ref's unlink → its record keeps the removal → red.
+        /// Revert: go on to the ref after the copy's error → the ref is gone → red.
         #[cfg(unix)]
         #[test]
-        fn a_ref_that_cannot_be_unlinked_puts_both_records_back() {
+        fn a_ref_or_a_copy_that_cannot_be_unlinked_puts_both_records_back() {
             use std::os::unix::fs::PermissionsExt;
 
-            let (root, _scope, journal, tombstones) = one_removal_recorded("tombstone-unlink-refused");
-            let folder = get_namespace_folder(PalletNamespace::User);
+            for copy in [false, true] {
+                let (root, _scope, journal, tombstones) = one_removal_recorded(match copy {
+                    false => "tombstone-unlink-refused",
+                    true => "tombstone-copy-unlink-refused",
+                });
+                let folder = match copy {
+                    false => get_namespace_folder(PalletNamespace::User),
+                    true => forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT),
+                };
 
-            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
-            let failed = remove_pallet_head_in(PalletNamespace::User, "gone", &hash('b'), &RefPreconditions::NONE, Some(&deleting("gone", &hash('b'))));
-            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+                std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+                let failed = remove_pallet_head_in(PalletNamespace::User, "gone", &hash('b'), &RefPreconditions::NONE, Some(&deleting("gone", &hash('b'))));
+                std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-            if unsafe { libc::geteuid() } != 0 {
-                assert!(matches!(failed, Err(RefUpdateError::Failed(_))), "{:?}", failed);
-                assert_eq!(crate::util::journal_utils::peek().unwrap(), journal, "the delete entry is put back out");
-                assert_eq!(tombstone_utils::read_tombstones().unwrap(), tombstones, "the tombstone is put back out");
-                assert_eq!(get_pallet_head("gone").unwrap(), Some(hash('b')), "nothing was removed");
+                if unsafe { libc::geteuid() } != 0 {
+                    assert!(matches!(&failed, Err(RefUpdateError::Failed(_))), "{:?}", failed);
+                    assert_eq!(crate::util::journal_utils::peek().unwrap(), journal, "the delete entry is put back out");
+                    assert_eq!(tombstone_utils::read_tombstones().unwrap(), tombstones, "the tombstone is put back out");
+                    assert_eq!(get_pallet_head("gone").unwrap(), Some(hash('b')), "nothing was removed");
+                    if copy {
+                        assert!(failed.unwrap_err().to_string().starts_with("Error while removing the copy file \""));
+                        assert!(DurablePath::pallet_copy("gone").as_path().is_file(), "the copy stands");
+                    }
+                }
+
+                let _ = file_utils::remove_dir_all(&root);
             }
+        }
+
+        /// A copy whose folder sync fails records the copy alone in the taint and stops the
+        /// removal before the ref: the journal and the tombstone list go back as they were read,
+        /// and heal resolves the removed copy, leaving the ref standing.
+        /// Revert: unlink the ref before the copy → the ref is gone → red.
+        /// Unix only: a folder sync is a no-op elsewhere, so none can fail.
+        #[cfg(unix)]
+        #[test]
+        fn a_copy_whose_folder_sync_fails_stops_the_removal_before_the_ref() {
+            let (root, _scope, journal, tombstones) = one_removal_recorded("tombstone-copy-sync");
+            // Taken before the taint stands, since storing the stub parcel is refused under it.
+            let head = hash('b');
+            let entry = deleting("gone", &head);
+            let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            crate::util::taint_utils::activate();
+
+            let failed = {
+                let _fault = file_utils::SyncDirFaultGuard::failing_exactly(&forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT));
+                remove_pallet_head_in(PalletNamespace::User, "gone", &head, &RefPreconditions::NONE, Some(&entry))
+            };
+
+            assert!(matches!(failed, Err(RefUpdateError::Failed(_))), "{:?}", failed);
+            assert_eq!(get_pallet_head("gone").unwrap(), Some(head.clone()), "the removal stopped before the ref");
+            assert_eq!(crate::util::journal_utils::peek().unwrap(), journal, "the delete entry is put back out");
+            assert_eq!(tombstone_utils::read_tombstones().unwrap(), tombstones, "the tombstone is put back out");
+            assert_eq!(crate::util::taint_utils::read_taints(&forklift_root()).unwrap().recorded,
+                [PathBuf::from("pallets-copy/gone")].into_iter().collect(), "the removed copy alone is recorded");
+
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(crate::util::recovery_utils::run(None)).expect("heal resolves the removed copy");
+            assert!(crate::util::taint_utils::read_taints(&forklift_root()).unwrap().recorded.is_empty(), "nothing remains recorded");
+            assert_eq!(get_pallet_head("gone").unwrap(), Some(head), "heal leaves the ref standing");
+
+            let _ = file_utils::remove_dir_all(&root);
+        }
+
+        /// A link at the copy path refuses the removal before anything is written, naming the
+        /// path with a removal's way out.
+        /// Revert: skip the up-front judgment of the copy path → the link is unlinked and the
+        /// pallet removed → red.
+        #[cfg(unix)]
+        #[test]
+        fn a_link_at_the_copy_path_refuses_the_removal_with_nothing_changed() {
+            let (root, _scope, journal, tombstones) = one_removal_recorded("tombstone-copy-link");
+            let copy = DurablePath::pallet_copy("gone");
+            let target = root.join("elsewhere");
+            std::fs::write(&target, "kept\n").unwrap();
+            file_utils::remove_file(copy.as_path()).unwrap();
+            std::os::unix::fs::symlink(&target, copy.as_path()).unwrap();
+
+            let refused = remove_pallet_head_in(PalletNamespace::User, "gone", &hash('b'), &RefPreconditions::NONE, Some(&deleting("gone", &hash('b'))));
+
+            assert_eq!(refused, Err(RefUpdateError::Failed(format!(
+                "Refusing to remove pallet \"gone\" with its ref's copy: a link stands where the copy must go (\"{}\"). Nothing \
+                was changed. Move it out of the pallets-copy folder, and run the command again.",
+                std::path::absolute(copy.as_path()).unwrap().to_string_lossy()
+            ))));
+            assert_eq!(get_pallet_head("gone").unwrap(), Some(hash('b')), "nothing was removed");
+            assert_eq!(crate::util::journal_utils::peek().unwrap(), journal, "nothing was appended");
+            assert_eq!(tombstone_utils::read_tombstones().unwrap(), tombstones, "no tombstone was written");
+            assert!(std::fs::symlink_metadata(copy.as_path()).unwrap().file_type().is_symlink(), "the link stands");
+            assert_eq!(std::fs::read(&target).unwrap(), b"kept\n");
 
             let _ = file_utils::remove_dir_all(&root);
         }
@@ -7061,11 +7197,33 @@ pub(crate) mod tests {
         assert!(pallets.join("team").join("y").is_file(), "a folder still holding a ref stays");
         assert_eq!(get_pallet_head("team/web/x").unwrap(), None);
 
+        // Its copy goes the same way, up to but never including the copy folder.
+        // Revert: prune the copy's folders up to the warehouse folder → the copy folder is gone, red.
+        let copies = forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT);
+        assert!(!copies.join("team").join("web").exists(), "the emptied folder of a nested name's copy goes with it");
+        assert!(copies.join("team").join("y").is_file(), "a folder still holding a copy stays");
+
         remove_pallet_head_in(PalletNamespace::User, "team/y", &hash('b'), &RefPreconditions::NONE, Some(&deleting("team/y", &hash('b')))).unwrap();
         assert!(!pallets.join("team").exists());
         assert!(pallets.is_dir(), "the pallets folder itself is never removed");
         assert!(all_pallet_refs().unwrap().is_empty());
+        assert!(!copies.join("team").exists());
+        assert!(copies.is_dir(), "the copy folder itself is never removed");
 
+        let _ = file_utils::remove_dir_all(&root);
+    }
+
+    /// A ref with no copy, from before copies or a birth whose copy write failed, is removed.
+    /// Revert: count a copy that is not there as a failed unlink → the removal fails, red.
+    #[test]
+    fn a_ref_with_no_copy_is_removed() {
+        let (root, _scope) = scratch("remove-no-copy");
+        update_pallet_head("gone", None, &hash('a'), &RefPreconditions::NONE).unwrap();
+        file_utils::remove_file(DurablePath::pallet_copy("gone").as_path()).unwrap();
+
+        remove_pallet_head_in(PalletNamespace::User, "gone", &hash('a'), &RefPreconditions::NONE, Some(&deleting("gone", &hash('a')))).unwrap();
+
+        assert_eq!(get_pallet_head("gone").unwrap(), None);
         let _ = file_utils::remove_dir_all(&root);
     }
 
@@ -7202,14 +7360,20 @@ pub(crate) mod tests {
         ))));
         assert!(get_pallet_ref_path(PalletNamespace::User, "team/x").is_file(), "the folder's ref is untouched");
 
-        // So does an empty one, left by a removal that could not take its folder, with the way
-        // out: nothing below it is a pallet. It is refused before the copy path, where team/x's
-        // copy still stands, is judged.
-        // Revert: judge the ref path only at the write → the copy-side refusal, red.
+        // The removal takes the copy with its ref, and the copy's folder it leaves empty.
+        // Revert: skip the copy's unlink → the copy stands, red.
         remove_pallet_head_in(PalletNamespace::User, "team/x", &hash('a'), &RefPreconditions::NONE, Some(&deleting("team/x", &hash('a')))).unwrap();
+        assert!(!DurablePath::pallet_copy("team").as_path().exists(), "the removed pallet's copy and its emptied folder are gone");
+
+        // So does an empty one, left by a removal that could not take its folder, with the way
+        // out: nothing below it is a pallet. It is refused before the copy path, where a file
+        // planted at team/x's copy path stands, is judged.
+        // Revert: judge the ref path only at the write → the copy-side refusal, red.
+        let planted = DurablePath::pallet_copy("team/x");
+        std::fs::create_dir_all(planted.as_path().parent().unwrap()).unwrap();
+        std::fs::write(planted.as_path(), format!("{}\n", hash('a'))).unwrap();
         std::fs::create_dir_all(get_pallet_ref_path(PalletNamespace::User, "team")).unwrap();
         assert!(all_pallet_refs().unwrap().is_empty());
-        assert!(DurablePath::pallet_copy("team/x").as_path().is_file(), "the removed pallet's copy stands");
         assert_eq!(update_pallet_head("team", None, &hash('b'), &RefPreconditions::NONE), Err(RefUpdateError::Failed(format!(
             "Refusing to write the ref of pallet \"team\": a folder stands where its ref file must go (\"{}\"). Move that \
             folder out of the pallets folder, and run the command again.",

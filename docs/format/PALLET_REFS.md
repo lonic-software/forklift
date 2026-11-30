@@ -70,6 +70,12 @@ Before the write, the copy's path is judged without following links. A folder ho
 folders there is removed. A link, a file where a folder of the copy's path belongs, or a folder that
 holds anything else refuses the write, naming what stands there, and nothing is written.
 
+Removing a pallet removes its copy first, unread, then its ref, each with the folders of a nested
+name it leaves empty, up to but never including `pallets-copy` and `pallets`. The copy's path is
+judged first as a write judges it, so the same shapes refuse the removal with nothing changed. A
+copy that is not there counts as removed; a copy that cannot be removed stops the removal before
+the ref is touched. `heal --remove-ref` leaves the removed ref's copy in place for now.
+
 Nothing reads a user pallet's copy yet; a meta pallet's copy is read as the
 [recovery guide](../guide/recovery.md#ref_damaged-exit-53) describes.
 

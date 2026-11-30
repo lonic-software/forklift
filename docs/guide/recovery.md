@@ -130,7 +130,9 @@ for a pallet, `.forklift/meta-copy/<name>` for a meta pallet (a name starting wi
 `@tags`). `heal` does not read a pallet's copy yet. A ref change refuses, writing nothing, when a
 link stands where the copy or one of its folders must go, a file where one of its folders must go,
 or a folder holding anything but empty folders where the copy must go; move it out of that folder
-and run the command again. A meta pallet's copy is read as follows. A meta ref whose file is missing
+and run the command again. Deleting a pallet removes its copy before its ref and refuses on the same
+shapes; `heal --remove-ref` leaves the copy in place for now, so it can block a later pallet whose
+name nests with the removed one until it is moved out. A meta pallet's copy is read as follows. A meta ref whose file is missing
 while its copy stands refuses as `ref_damaged` wherever it is read, in place of reading as an empty pallet,
 and so does one whose file does not hold a parcel hash. `heal` rebuilds it from its copy, or from what
 the damaged file still names, the office's and `@redactions`' among them, so the refusal names

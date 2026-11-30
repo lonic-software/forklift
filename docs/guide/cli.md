@@ -2955,7 +2955,8 @@ Every write of a pallet's ref also writes a copy of it at `.forklift/pallets-cop
 stands at the copy's path or one of its folders, a file where one of its folders belongs, or a
 folder holding anything but empty folders at the copy's path; the message names what stands there.
 Move it out of `.forklift/pallets-copy` and run the command again. The same holds for a metadata
-pallet's copy in `.forklift/meta-copy`.
+pallet's copy in `.forklift/meta-copy`. Deleting a pallet removes its copy before its ref, and
+refuses on the same shapes at the copy's path.
 
 #### Damaged metadata pallet refs
 
