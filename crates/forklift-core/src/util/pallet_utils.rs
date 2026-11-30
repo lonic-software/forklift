@@ -4302,6 +4302,34 @@ pub(crate) mod tests {
             }
         }
 
+        /// The compensating write after a put-back moves the ref forward again, so its copy is
+        /// written first: a copy that cannot be written refuses the write with the ref where the
+        /// put-back left it, never moved on ahead of its copy.
+        /// Revert: pass the backward order in `compensating_head_write` → the ref is written and
+        /// the copy's failure discarded → red.
+        #[test]
+        #[cfg(unix)]
+        fn a_compensating_write_whose_copy_cannot_be_written_leaves_the_ref_unmoved() {
+            let (_root, _scope) = scratch("copy-compensating-blocked");
+            let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
+            write_in(PalletNamespace::User, "team/main", None, &h1).unwrap();
+            let unread: Result<PutBackBasis<'_>, String> = Err("the basis could not be read".to_string());
+
+            let written = {
+                let _blocked = CopyFolderBlocked::at(&copy_path_in(PalletNamespace::User, "team/main"));
+                compensating_head_write("team/main", &h1, &h2, &unread)
+            };
+
+            assert!(written.is_err(), "the copy's failure refuses the write: {:?}", written);
+            assert_eq!(head_in(PalletNamespace::User, "team/main").as_deref(), Some(h1.as_str()), "the ref stays where the put-back left it");
+            assert_eq!(copy_state_in(PalletNamespace::User, "team/main"), ref_bytes(&h1), "the copy stays beside it");
+
+            // With the folder writable again, the same write lands with its copy.
+            assert_eq!(compensating_head_write("team/main", &h1, &h2, &unread), Ok(()));
+            assert_eq!(head_in(PalletNamespace::User, "team/main").as_deref(), Some(h2.as_str()));
+            assert_eq!(copy_state_in(PalletNamespace::User, "team/main"), ref_bytes(&h2));
+        }
+
         /// Undo's put-back writes the copy only after the ref write returned Ok: a ref write that
         /// landed and returned an error leaves the copy at the head it moved off.
         /// Revert: write the backward write's copy whatever the ref write returned → the copy
