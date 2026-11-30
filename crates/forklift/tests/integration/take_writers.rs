@@ -62,7 +62,7 @@ const WRITERS: &[(&str, &str, Class)] = &[
     ("crates/forklift-core/src/util/pallet_utils.rs", "update_pallet_head_locked", Class::Primitive),
     // A rebuilt or chosen head of a damaged ref is verified as the anchor and office stand now, as
     // undo's is.
-    ("crates/forklift-core/src/util/ref_heal.rs", "repair", Class::Verifies),
+    ("crates/forklift-core/src/util/ref_heal.rs", "repair_detected", Class::Verifies),
     ("crates/forklift-core/src/util/ref_heal.rs", "set_damaged_ref", Class::Verifies),
     ("crates/forklift-core/src/util/shift_utils.rs", "write_head_or_roll_back", Class::Primitive),
     ("crates/forklift-core/src/util/shift_utils.rs", "write_head_or_roll_back", Class::Primitive),
