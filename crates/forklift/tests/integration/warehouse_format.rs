@@ -421,6 +421,9 @@ fn open_and_walk(archive: &Path, commands: &[Vec<&str>], upgrade: bool) {
 
     let before = unclassified(&warehouse);
     assert!(before.is_empty(), "{}: paths no census row matches: {:?}", archive.display(), before);
+    if !upgrade {
+        refs_have_their_copies(archive, &warehouse);
+    }
 
     if upgrade {
         succeeded(&forklift(&scratch, &warehouse, &["upgrade"]), &format!("{}: upgrade", archive.display()));
@@ -432,6 +435,21 @@ fn open_and_walk(archive: &Path, commands: &[Vec<&str>], upgrade: bool) {
 
     let after = unclassified(&warehouse);
     assert!(after.is_empty(), "{}: after opening, paths no census row matches: {:?}", archive.display(), after);
+}
+
+/// Each user ref file in `warehouse` has a copy of the same bytes at `pallets-copy/<name>`, as every
+/// ref write of the current format leaves it; and the fixture holds at least one user ref.
+fn refs_have_their_copies(archive: &Path, warehouse: &Path) {
+    let refs: Vec<String> = walk(warehouse).into_iter()
+        .filter_map(|path| path.strip_prefix(".forklift/pallets/").filter(|name| !name.is_empty() && !name.ends_with('/')).map(str::to_string))
+        .collect();
+    assert!(!refs.is_empty(), "{}: holds no user ref", archive.display());
+    for name in refs {
+        let forklift = warehouse.join(".forklift");
+        let copy = std::fs::read(forklift.join("pallets-copy").join(&name));
+        assert_eq!(copy.ok(), Some(std::fs::read(forklift.join("pallets").join(&name)).unwrap()),
+            "{}: the copy of pallet {:?}'s ref does not hold the ref's bytes", archive.display(), name);
+    }
 }
 
 /// The current format has a fixture of every mode, and the current build opens each one, which

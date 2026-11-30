@@ -27,7 +27,8 @@ pub(crate) const FOLDER_NAME_META_COPY_ROOT: &str = "meta-copy";
 /// The folder inside the forklift root that holds each user pallet ref's copy, spelled as the
 /// pallets folder spells the ref (each `/`-separated part of the name a folder): a second record
 /// of its head, written by every head change of it, as a meta ref's copy is (see
-/// [`write_head_locked`]). Nothing reads it as a head yet.
+/// [`write_head_locked`]). Heal sets it to an intact ref's bytes (`ref_heal`); no ref is rebuilt
+/// from it yet.
 pub(crate) const FOLDER_NAME_PALLETS_COPY_ROOT: &str = "pallets-copy";
 
 /// The character that qualifies a meta pallet in a revision/wire reference (`@office`).
@@ -182,6 +183,15 @@ pub(crate) fn ref_durable_path(namespace: PalletNamespace, name: &str) -> Durabl
     match namespace {
         PalletNamespace::User => DurablePath::pallet_ref(name),
         PalletNamespace::Meta => DurablePath::meta_ref(name),
+    }
+}
+
+/// The path of pallet `name`'s ref's copy in `namespace`: a user ref's under
+/// [`FOLDER_NAME_PALLETS_COPY_ROOT`], a meta ref's under [`FOLDER_NAME_META_COPY_ROOT`].
+pub(crate) fn copy_durable_path(namespace: PalletNamespace, name: &str) -> DurablePath {
+    match namespace {
+        PalletNamespace::User => DurablePath::pallet_copy(name),
+        PalletNamespace::Meta => DurablePath::meta_copy(name),
     }
 }
 
@@ -2505,10 +2515,11 @@ pub(crate) fn update_pallet_head_locked(
 ///   folder, so a copy written after it could outlive it across a power cut. The copy is then left
 ///   at its prior head, the newer one. Once the ref write returned Ok the put-back has happened,
 ///   so a copy write that fails after it fails nothing: the copy stays at its prior head, the
-///   newer one, as after an error, until a mend sets it to the ref (for a meta ref,
-///   [`mend_meta_copy`]). A birth's copy failure, by contrast, is returned beside a ref that
-///   stands, as a ref write that lands and still fails is: a put-back's caller undoes the rest of
-///   its operation on an error, which would leave the undo half applied.
+///   newer one, as after an error, until a mend sets it to the ref ([`mend_ref_copy`], heal's
+///   mend of the copy beside an intact ref, user or meta). A birth's copy failure, by contrast,
+///   is returned beside a ref that stands, as a ref write that lands and still fails is: a
+///   put-back's caller undoes the rest of its operation on an error, which would leave the undo
+///   half applied.
 ///
 /// Before anything is written, the fetch ledger included, and in every order, the ref path is
 /// judged ([`judge_ref_path`]) and then the copy path ([`clear_copy_path`]). The ref path comes
@@ -2562,10 +2573,7 @@ fn write_head_locked(
     // The ref path before the copy path: what blocks a copy path may be the copy of a standing
     // ref, whose own path is refused here without a way out that would move it.
     judge_ref_path(namespace, name)?;
-    let copy = match namespace {
-        PalletNamespace::User => DurablePath::pallet_copy(name),
-        PalletNamespace::Meta => DurablePath::meta_copy(name),
-    };
+    let copy = copy_durable_path(namespace, name);
     clear_copy_path(namespace, name, &copy, compensating, CopyPathFor::Write)?;
 
     if let Some(old) = left {
@@ -2874,7 +2882,7 @@ fn restore_copy(durable: &DurablePath, prior: &MetaCopyState, error: String) -> 
     }
 }
 
-/// What [`mend_meta_copy`] did.
+/// What [`mend_ref_copy`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyMend {
     /// The copy now holds the ref's bytes.
@@ -2885,30 +2893,38 @@ pub enum CopyMend {
     AfterTaint,
 }
 
-/// Set the copy of meta pallet `name` to its ref's bytes: heal's mend of a copy left ahead of the
-/// ref, behind it, or missing. The only copy writer besides [`write_head_locked`].
+/// Set the copy of pallet `name`'s ref in `namespace` to the ref's bytes: heal's mend of a copy
+/// left ahead of the ref, behind it, or missing. The only copy writer besides
+/// [`write_head_locked`].
 ///
 /// Under the [`RefLock`](crate::util::lock_utils::RefLock) it reads the ref and the copy again,
 /// and writes only when the ref still holds `judged_ref` and the copy still stands as
 /// `judged_copy`, what the caller judged before the hold. A copy left ahead of its ref may name the
 /// head a later loss of the ref needs, so while any taint record stands, torn or not, nothing is
-/// written and the mend is reported as left for after the taint.
+/// written and the mend is reported as left for after the taint. A user copy's path is then judged
+/// as a ref write judges it ([`clear_copy_path`]), since a user name nests and a link at a folder
+/// above the copy would send the write elsewhere: a refusal there changes nothing, and a chain of
+/// empty folders at the copy path is removed.
 ///
 /// # Returns
 /// * `Ok(CopyMend::Mended)`            - The copy was written with the ref's bytes.
 /// * `Ok(CopyMend::AfterTaint)`        - A taint record stands; nothing was written.
 /// * `Err(CopyMendError::Moved)`       - The ref no longer holds `judged_ref`; nothing was written.
 /// * `Err(CopyMendError::Refused)`     - `name` is not a pallet name, `judged_ref` is not a head,
-///                                       the copy changed since it was judged, or a read or the
-///                                       hold failed; nothing was written.
+///                                       the copy changed since it was judged, a user copy's path
+///                                       was refused, or a read or the hold failed; the copy was
+///                                       not written (a refusal of a user copy's path may follow
+///                                       its removal of a chain of empty folders there).
 /// * `Err(CopyMendError::WriteFailed)` - The copy's write failed, and may still have landed: read
 ///                                       the copy back to tell.
-pub fn mend_meta_copy(name: &str, judged_ref: &[u8], judged_copy: &MetaCopyState) -> Result<CopyMend, CopyMendError> {
+pub fn mend_ref_copy(namespace: PalletNamespace, name: &str, judged_ref: &[u8], judged_copy: &MetaCopyState) -> Result<CopyMend, CopyMendError> {
     validate_pallet_name(name).map_err(CopyMendError::Refused)?;
-    refuse_unknown_meta_pallet(name, &format!("mend the copy of pallet \"@{}\"", name))
-        .map_err(CopyMendError::Refused)?;
+    if namespace == PalletNamespace::Meta {
+        refuse_unknown_meta_pallet(name, &format!("mend the copy of pallet \"@{}\"", name))
+            .map_err(CopyMendError::Refused)?;
+    }
 
-    let reference = PalletRef { namespace: PalletNamespace::Meta, name: name.to_string() };
+    let reference = PalletRef { namespace, name: name.to_string() };
     let Some(head) = parse_ref_bytes(judged_ref) else {
         return Err(CopyMendError::Refused(format!(
             "Refusing to mend the copy of pallet \"{}\": the ref bytes it was given are not a head.",
@@ -2918,7 +2934,7 @@ pub fn mend_meta_copy(name: &str, judged_ref: &[u8], judged_copy: &MetaCopyState
 
     let _lock = crate::util::lock_utils::RefLock::acquire().map_err(CopyMendError::Refused)?;
 
-    let path = get_pallet_ref_path(PalletNamespace::Meta, name);
+    let path = get_pallet_ref_path(namespace, name);
     let found = match std::fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() => Some(std::fs::read(&path).map_err(|e| CopyMendError::Refused(format!(
             "Error while reading the ref of pallet \"{}\": {}", reference.to_wire(), e
@@ -2939,7 +2955,7 @@ pub fn mend_meta_copy(name: &str, judged_ref: &[u8], judged_copy: &MetaCopyState
         }));
     }
 
-    let copy = DurablePath::meta_copy(name);
+    let copy = copy_durable_path(namespace, name);
 
     if read_file_state(copy.as_path()).map_err(CopyMendError::Refused)? != *judged_copy {
         return Err(CopyMendError::Refused(format!(
@@ -2955,12 +2971,18 @@ pub fn mend_meta_copy(name: &str, judged_ref: &[u8], judged_copy: &MetaCopyState
         return Ok(CopyMend::AfterTaint);
     }
 
+    // A meta copy's names are fixed, so only a user copy's path is judged.
+    if namespace == PalletNamespace::User {
+        clear_copy_path(namespace, name, &copy, false, CopyPathFor::Write)
+            .map_err(|error| CopyMendError::Refused(error.to_string()))?;
+    }
+
     write_copy_file(&copy, judged_ref, false).map_err(CopyMendError::WriteFailed)?;
 
     Ok(CopyMend::Mended)
 }
 
-/// Why [`mend_meta_copy`] did not mend the copy. There is no `From<String>`: each failure is
+/// Why [`mend_ref_copy`] did not mend the copy. There is no `From<String>`: each failure is
 /// sorted by hand into one that wrote nothing and the copy's write, which may have landed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CopyMendError {
@@ -3904,7 +3926,7 @@ pub(crate) mod tests {
 
     /// A meta ref's copy: written beside every head change of the ref, under the same hold, in the
     /// order that leaves it at the newer head when a write is interrupted (see `write_head_locked`),
-    /// and mended from the ref by `mend_meta_copy`.
+    /// and mended from the ref by `mend_ref_copy`.
     mod meta_copy {
         use super::*;
         use crate::util::taint_utils;
@@ -4097,7 +4119,7 @@ pub(crate) mod tests {
             std::fs::write(&reference, ref_bytes_of(&h2)).unwrap();
 
             let put_back = put_back_pallet_head_in(PalletNamespace::Meta, "newpallet", &h2, &h1);
-            let mend = mend_meta_copy("newpallet", &ref_bytes_of(&h2), &MetaCopyState::Absent);
+            let mend = mend_ref_copy(PalletNamespace::Meta, "newpallet", &ref_bytes_of(&h2), &MetaCopyState::Absent);
 
             let Err(RefUpdateError::Failed(message)) = put_back else { panic!("{:?}", put_back) };
             assert!(message.starts_with("Refusing to set pallet \"@newpallet\" to ") && message.ends_with(
@@ -4704,7 +4726,7 @@ pub(crate) mod tests {
             let folder = get_pallet_ref_path(PalletNamespace::Meta, "tags").parent().unwrap().to_path_buf();
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
             let stands = meta_ref_stands_as("tags", &RefDamage::Unreadable(bytes.clone()), &ref_bytes(&h1));
-            let mended = mend_meta_copy("tags", &bytes, &ref_bytes(&h1));
+            let mended = mend_ref_copy(PalletNamespace::Meta, "tags", &bytes, &ref_bytes(&h1));
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert!(matches!(&stands, Err(RefUpdateError::Failed(message)) if message.contains("Error while reading whether the ref of pallet \"tags\" stands")), "{:?}", stands);
             assert!(matches!(&mended, Err(CopyMendError::Refused(message)) if message.contains("Error while reading whether the ref of pallet \"@tags\" stands")), "{:?}", mended);
@@ -4724,13 +4746,13 @@ pub(crate) mod tests {
             set_copy("tags", &h2);
             std::fs::write(get_pallet_ref_path(PalletNamespace::Meta, "tags"), format!("{}\n", h3)).unwrap();
 
-            match mend_meta_copy("tags", format!("{}\n", h1).as_bytes(), &ref_bytes(&h2)) {
+            match mend_ref_copy(PalletNamespace::Meta, "tags", format!("{}\n", h1).as_bytes(), &ref_bytes(&h2)) {
                 Err(CopyMendError::Moved(moved)) => assert_eq!(moved.found.as_deref(), Some(h3.as_str())),
                 other => panic!("expected the mend refused as moved, got {:?}", other),
             }
             assert_eq!(copy_state("tags"), ref_bytes(&h2), "nothing is written");
 
-            assert_eq!(mend_meta_copy("tags", format!("{}\n", h3).as_bytes(), &ref_bytes(&h2)), Ok(CopyMend::Mended));
+            assert_eq!(mend_ref_copy(PalletNamespace::Meta, "tags", format!("{}\n", h3).as_bytes(), &ref_bytes(&h2)), Ok(CopyMend::Mended));
             assert_eq!(copy_state("tags"), ref_bytes(&h3));
         }
 
@@ -4746,7 +4768,7 @@ pub(crate) mod tests {
             set_copy("tags", &h2);
             let _taint = plant_taint(&["meta/tags"]);
 
-            assert_eq!(mend_meta_copy("tags", format!("{}\n", h1).as_bytes(), &ref_bytes(&h2)), Ok(CopyMend::AfterTaint));
+            assert_eq!(mend_ref_copy(PalletNamespace::Meta, "tags", format!("{}\n", h1).as_bytes(), &ref_bytes(&h2)), Ok(CopyMend::AfterTaint));
             assert_eq!(copy_state("tags"), ref_bytes(&h2), "nothing is written");
         }
     }

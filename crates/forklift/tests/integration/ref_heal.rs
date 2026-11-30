@@ -497,7 +497,8 @@ fn remove_ref_drops_only_an_unreadable_ref_nothing_names() {
     assert_eq!(std::fs::read(&kept).unwrap(), zeros);
     assert!(!ref_path(&root, "side").exists());
     // Its copy is left: it may be the only record of the head the ref last named, and whether it
-    // names one the store holds is told only by reading it, which heal does not do yet.
+    // names one the store holds is told only by judging it, which heal does not do yet for a copy
+    // with no ref.
     assert!(root.join(".forklift").join("pallets-copy").join("side").is_file(), "heal --remove-ref leaves the copy");
 
     // A taken slot is never written over, even one holding the same bytes, so a later removal of
@@ -538,7 +539,9 @@ fn a_folder_at_a_bays_ref_is_left_where_it_is_and_the_bay_moves() {
 
     area.run_ok(&bay, &["shift", "main"]);
     let notes = healed(&area, &root)["notes"].to_string();
-    assert!(!notes.contains("pallet \\\"team\\\""), "the bay is off the folder: {}", notes);
+    // What is left is "team"'s copy, a file where a folder of "team/x"'s copy path must go:
+    // "team/x"'s note may name it as what stands in the way.
+    assert!(!notes.contains("which bay \\\"team\\\" stands on"), "the bay is off the folder: {}", notes);
     assert_eq!(head(&root, "team/x"), main, "the nested pallet's ref is where it was");
 }
 
