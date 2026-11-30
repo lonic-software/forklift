@@ -1075,16 +1075,33 @@ fn store_refusal(head: &str) -> Option<String> {
 
 /// What stands in the way of user pallet `name`'s copy path, for a copy whose read failed: the
 /// first of the folders the path needs, from the copy folder down, that is there and is not a
-/// folder (read without following a link), with the step that clears it; `None` when none is.
-/// A file where a folder of the path must go fails the read as "not a directory" on some hosts.
+/// folder (read without following a link), with the step that clears it; `None` when none is. A
+/// file there below the copy folder stands where the copy of a shorter pallet name goes, and may
+/// be the only record of a lost ref's head, so its step says to keep it. A file where a folder of
+/// the path must go fails the read as "not a directory" on some hosts.
 fn blocked_copy_path(name: &str) -> Option<String> {
-    let at = first_non_folder(&crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT), name)?;
+    let root = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
+    let at = first_non_folder(&root, name)?;
+    let copy_of = match std::fs::symlink_metadata(&at) {
+        Ok(metadata) if metadata.is_file() => at.strip_prefix(&root).ok()
+            .filter(|below| !below.as_os_str().is_empty())
+            .map(|below| below.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")),
+        _ => None,
+    };
     let at = std::path::absolute(&at).unwrap_or(at);
-    Some(format!(
-        " Something other than a folder stands at \"{}\", where a folder of the copy's path must be; move it out \
-        of the {} folder, and run \"forklift heal\" again.",
-        at.to_string_lossy(), pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT
-    ))
+    Some(match copy_of {
+        Some(shorter) => format!(
+            " A file stands at \"{}\", where a folder of the copy's path must be. It is where the copy of pallet \
+            \"{}\"'s ref goes and may be the only record of a head, so keep it: move it out of the {} folder to a \
+            place of your own, and run \"forklift heal\" again.",
+            at.to_string_lossy(), shorter, pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT
+        ),
+        None => format!(
+            " Something other than a folder stands at \"{}\", where a folder of the copy's path must be; move it \
+            out of the {} folder, and run \"forklift heal\" again.",
+            at.to_string_lossy(), pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT
+        ),
+    })
 }
 
 /// The first of the folders pallet `name`'s path under `root` needs, `root` itself first and its
@@ -3660,14 +3677,15 @@ mod tests {
     // of the copy path must go fails the copy's read, and the note names that file and its way
     // out. Unix only: a link, and the read failing on the file (elsewhere it may read as absent).
     // Mutations: skip clear_copy_path on the user path → the write goes through the link and sets
-    // its target, red; leave the blocking file out of the read's note → red.
+    // its target, red; leave the blocking file out of the read's note → red; give g's file the
+    // plain step → red.
     #[cfg(unix)]
     #[test]
     fn a_user_copy_path_the_ref_write_refuses_is_left_with_its_way_out() {
         let (root, _scope) = scratch("ref-heal-user-copy-path");
         let (head, other) = (stub_parcel("head"), stub_parcel("other"));
         let reference = format!("{}\n", head).into_bytes();
-        for pallet in ["a/b", "c", "d", "g/h"] {
+        for pallet in ["a/b", "c", "d", "g/h", "k/l"] {
             put(&pallet_utils::get_pallet_ref_path(PalletNamespace::User, pallet), &reference);
         }
         let copies = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
@@ -3677,12 +3695,22 @@ mod tests {
         std::os::unix::fs::symlink(&outside, copies.join("a")).unwrap();
         put(&copies.join("c").join("x"), b"keep\n");
         std::fs::create_dir_all(copies.join("d").join("e").join("f")).unwrap();
-        // A file where a folder of "g/h"'s copy path must go: the copy's read fails on it.
+        // A file where a folder of "g/h"'s copy path must go: the copy's read fails on it. It is
+        // where "g"'s copy goes, so its step says to keep it. A link to a file where a folder of
+        // "k/l"'s path must go fails the read too, and holds no record: its step is the plain one.
         put(&copies.join("g"), b"stray\n");
+        put(&outside.join("file"), b"linked\n");
+        std::os::unix::fs::symlink(outside.join("file"), copies.join("k")).unwrap();
         let blocked = format!(
+            "A file stands at \"{}\", where a folder of the copy's path must be. It is where the copy of pallet \"g\"'s \
+            ref goes and may be the only record of a head, so keep it: move it out of the pallets-copy folder to a place \
+            of your own, and run \"forklift heal\" again.",
+            absolute(&copies.join("g"))
+        );
+        let linked = format!(
             "Something other than a folder stands at \"{}\", where a folder of the copy's path must be; move it out of \
             the pallets-copy folder, and run \"forklift heal\" again.",
-            absolute(&copies.join("g"))
+            absolute(&copies.join("k"))
         );
 
         let refused = |pallet: &str, what: &str, at: &Path| format!(
@@ -3703,15 +3731,19 @@ mod tests {
             }
             assert_eq!(std::fs::read(user_copy_path("d")).unwrap(), reference, "{:?}: the empty folders gave way to the copy", pass);
             assert_eq!(std::fs::read(copies.join("g")).unwrap(), b"stray\n", "{:?}", pass);
-            let unread = report.notes.iter().any(|note| note.starts_with("The copy of pallet \"g/h\"'s ref could not be read") && note.ends_with(&blocked));
-            assert_eq!(unread, pass == Pass::AfterTaint, "{:?}: {}\n{:?}", pass, blocked, report.notes);
+            for (pallet, said) in [("g/h", &blocked), ("k/l", &linked)] {
+                let start = format!("The copy of pallet \"{}\"'s ref could not be read", pallet);
+                let unread = report.notes.iter().any(|note| note.starts_with(&start) && note.ends_with(said.as_str()));
+                assert_eq!(unread, pass == Pass::AfterTaint, "{:?}: {}\n{:?}", pass, said, report.notes);
+            }
         }
     }
 
-    // A copy whose pallet has no ref is left byte for byte in both passes, and no note names it:
-    // where nothing stands at the ref path, and where a folder stands there (holding another
-    // pallet's ref, or only empty folders). It may hold the only record of a lost ref's head, and
-    // the sweep writes only the copies of listed pallets.
+    // A copy whose pallet has no ref is left byte for byte in both passes, and no note is about
+    // its pallet's copy: where nothing stands at the ref path, and where a folder stands there
+    // (holding another pallet's ref, or only empty folders). It may hold the only record of a lost
+    // ref's head, and the sweep writes only the copies of listed pallets. ("nest"'s copy blocks
+    // "nest/inner"'s, and that pallet's note may name its file as what stands in the way.)
     #[test]
     fn a_copy_with_no_ref_is_left_as_it_is() {
         let (_root, _scope) = scratch("ref-heal-orphan-copy");
@@ -3727,7 +3759,7 @@ mod tests {
             let report = repair(pass).unwrap();
             for orphan in ["lost", "nest", "empty"] {
                 assert_eq!(std::fs::read(user_copy_path(orphan)).unwrap(), bytes, "{:?}: {} is left", pass, orphan);
-                let quoted = format!("pallet \"{}\"", orphan);
+                let quoted = format!("The copy of pallet \"{}\"'s", orphan);
                 assert!(!report.notes.iter().any(|note| note.contains(&quoted)), "{:?}: {:?}", pass, report.notes);
             }
         }

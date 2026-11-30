@@ -497,7 +497,8 @@ fn remove_ref_drops_only_an_unreadable_ref_nothing_names() {
     assert_eq!(std::fs::read(&kept).unwrap(), zeros);
     assert!(!ref_path(&root, "side").exists());
     // Its copy is left: it may be the only record of the head the ref last named, and whether it
-    // names one the store holds is told only by judging it, which heal does not do yet.
+    // names one the store holds is told only by judging it, which heal does not do yet for a copy
+    // with no ref.
     assert!(root.join(".forklift").join("pallets-copy").join("side").is_file(), "heal --remove-ref leaves the copy");
 
     // A taken slot is never written over, even one holding the same bytes, so a later removal of
