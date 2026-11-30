@@ -3561,6 +3561,231 @@ mod tests {
         }
     }
 
+    /// The absolute spelling of `path`, as a refusal names it.
+    fn absolute(path: &Path) -> String {
+        std::path::absolute(path).unwrap().to_string_lossy().into_owned()
+    }
+
+    /// The path of user pallet `name`'s copy.
+    fn user_copy_path(name: &str) -> PathBuf {
+        DurablePath::pallet_copy(name).as_path().to_path_buf()
+    }
+
+    /// Write `bytes` at `path`, creating its folders.
+    fn put(path: &Path, bytes: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    // With no damaged ref in the warehouse, either pass sets the copy of an intact user ref to the
+    // ref's bytes, whether the copy is lost, at another head, or at the ref's head in other bytes,
+    // and says which. A ref whose head the store does not give whole keeps its copy, said only by
+    // the pass after the taint recovery. Mutations: restore the early return on an empty detect,
+    // or drop the sweep's call → the copy is not set, red; skip the store gate on the user path →
+    // the copy takes the absent head, red.
+    #[test]
+    fn a_user_copy_beside_an_intact_ref_is_set_to_it() {
+        let (_root, _scope) = scratch("ref-heal-user-copy-mend");
+        let (head, other) = (stub_parcel("head"), stub_parcel("other"));
+        let ref_path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "main");
+        let copy_path = user_copy_path("main");
+        let reference = format!("{}\n", head).into_bytes();
+        put(&ref_path, &reference);
+        std::fs::create_dir_all(copy_path.parent().unwrap()).unwrap();
+
+        for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
+            for (copy, said) in [
+                (None, format!("The copy of pallet \"main\"'s ref was lost or damaged; it was set to the ref's head {}.", head)),
+                (Some(format!("{}\n", other)), format!(
+                    "The copy of pallet \"main\"'s ref named {}, not the ref's head {}, as an interrupted write or a hand edit leaves it; it was set to the ref's head.",
+                    other, head
+                )),
+                (Some(head.clone()), format!("The copy of pallet \"main\"'s ref named the ref's head {}, in other bytes; it was set to the ref's bytes.", head)),
+            ] {
+                match &copy {
+                    Some(bytes) => std::fs::write(&copy_path, bytes).unwrap(),
+                    None => { let _ = file_utils::remove_file(&copy_path); }
+                }
+                let report = repair(pass).unwrap();
+                assert!(report.rebuilt.is_empty() && report.refused.is_empty(), "{:?} {:?}: {:?}", pass, copy, report);
+                assert_eq!(std::fs::read(&copy_path).unwrap(), reference, "{:?} {:?}: the copy holds the ref's bytes", pass, copy);
+                assert!(report.notes.contains(&said), "{:?} {:?}: {:?}", pass, copy, report.notes);
+            }
+        }
+
+        // The ref names a head the store does not hold: its copy may be the one file still naming
+        // a head a reader can load.
+        let absent = blake3::hash(b"never stored here").to_hex().to_string();
+        std::fs::write(&ref_path, format!("{}\n", absent)).unwrap();
+        let said = format!(
+            "The copy of pallet \"main\"'s ref names {}, and was left as it is: the ref's head {} is not in the store, so the copy was not set to it.",
+            other, absent
+        );
+        for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
+            std::fs::write(&copy_path, format!("{}\n", other)).unwrap();
+            let report = repair(pass).unwrap();
+            assert_eq!(std::fs::read(&copy_path).unwrap(), format!("{}\n", other).into_bytes(), "{:?}: the copy is left", pass);
+            assert_eq!(report.notes.contains(&said), pass == Pass::AfterTaint, "{:?}: {:?}", pass, report.notes);
+        }
+    }
+
+    // A user copy is not set while a taint record stands, nor by a pass that stopped over damaged
+    // tombstones; once neither holds, it is. Mutations: skip the taint check on the user path →
+    // the copy is set under the taint, red; drop the stopped guard → the stopped pass sets it, red.
+    #[test]
+    fn a_user_copy_waits_for_the_taint_and_for_a_pass_that_stopped() {
+        struct Deactivate;
+        impl Drop for Deactivate {
+            fn drop(&mut self) {
+                taint_utils::reset_activation_for_test();
+            }
+        }
+
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        taint_utils::reset_activation_for_test();
+        let (_root, _scope) = scratch("ref-heal-user-copy-waits");
+        let (head, stale) = (stub_parcel("head"), stub_parcel("stale"));
+        let reference = format!("{}\n", head).into_bytes();
+        let stale_bytes = format!("{}\n", stale).into_bytes();
+        let copy_path = user_copy_path("side");
+        put(&pallet_utils::get_pallet_ref_path(PalletNamespace::User, "side"), &reference);
+        put(&copy_path, &stale_bytes);
+
+        {
+            let _deactivate = Deactivate;
+            let folder = crate::globals::forklift_root().join("taint");
+            std::fs::create_dir_all(&folder).unwrap();
+            let standing = folder.join("taint-99999-0");
+            std::fs::write(&standing, taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
+            taint_utils::activate();
+            let report = repair(Pass::BeforeTaint).unwrap();
+            assert_eq!(std::fs::read(&copy_path).unwrap(), stale_bytes, "nothing is written under a taint: {:?}", report.notes);
+            file_utils::remove_file(&standing).unwrap();
+        }
+
+        // "main" is damaged, its bytes still naming its head, beside damaged tombstones.
+        let main = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "main");
+        put(&main, &head.as_bytes()[..20]);
+        let served = crate::util::tombstone_utils::served_path();
+        put(&served, b"not a served mark");
+        for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
+            let report = repair(pass).unwrap();
+            assert!(report.stopped.is_some(), "{:?}: {:?}", pass, report);
+            assert_eq!(std::fs::read(&copy_path).unwrap(), stale_bytes, "{:?}: a stopped pass writes no copy", pass);
+        }
+
+        // Neither holds: the copy is set.
+        file_utils::remove_file(&served).unwrap();
+        let report = repair(Pass::AfterTaint).unwrap();
+        assert_eq!(report.stopped, None, "{:?}", report);
+        assert_eq!(std::fs::read(&copy_path).unwrap(), reference, "{:?}", report.notes);
+    }
+
+    // A user copy path the ref write would refuse is left as it stands, with the refusal's path
+    // and way out said after the taint recovery: a link at a folder above the copy (whose target
+    // keeps its other bytes), and a folder holding a file at the copy path. A chain of empty
+    // folders at the copy path holds no head, and is removed for the copy. Unix only: a link.
+    // Mutation: skip clear_copy_path on the user path → the write goes through the link and sets
+    // its target, red.
+    #[cfg(unix)]
+    #[test]
+    fn a_user_copy_path_the_ref_write_refuses_is_left_with_its_way_out() {
+        let (root, _scope) = scratch("ref-heal-user-copy-path");
+        let (head, other) = (stub_parcel("head"), stub_parcel("other"));
+        let reference = format!("{}\n", head).into_bytes();
+        for pallet in ["a/b", "c", "d"] {
+            put(&pallet_utils::get_pallet_ref_path(PalletNamespace::User, pallet), &reference);
+        }
+        let copies = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
+        let outside = root.join("outside");
+        put(&outside.join("b"), format!("{}\n", other).as_bytes());
+        std::fs::create_dir_all(&copies).unwrap();
+        std::os::unix::fs::symlink(&outside, copies.join("a")).unwrap();
+        put(&copies.join("c").join("x"), b"keep\n");
+        std::fs::create_dir_all(copies.join("d").join("e").join("f")).unwrap();
+
+        let refused = |pallet: &str, what: &str, at: &Path| format!(
+            "The copy of pallet \"{}\"'s ref was not set to the ref's head {}: Refusing to write the copy of pallet \"{}\"'s ref: \
+            {} (\"{}\"). Nothing was written. Move it out of the pallets-copy folder, and run the command again.",
+            pallet, head, pallet, what, absolute(at)
+        );
+        let link = refused("a/b", "a link stands where a folder it needs must be", &copies.join("a"));
+        let folder = refused("c", "a folder that holds more than empty folders stands where the copy must go", &copies.join("c"));
+
+        for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
+            let report = repair(pass).unwrap();
+            assert_eq!(std::fs::read(outside.join("b")).unwrap(), format!("{}\n", other).into_bytes(), "{:?}: the link's target is left", pass);
+            assert!(std::fs::symlink_metadata(copies.join("a")).unwrap().file_type().is_symlink(), "{:?}", pass);
+            assert_eq!(std::fs::read(copies.join("c").join("x")).unwrap(), b"keep\n", "{:?}", pass);
+            for said in [&link, &folder] {
+                assert_eq!(report.notes.contains(said), pass == Pass::AfterTaint, "{:?}: {}\n{:?}", pass, said, report.notes);
+            }
+            assert_eq!(std::fs::read(user_copy_path("d")).unwrap(), reference, "{:?}: the empty folders gave way to the copy", pass);
+        }
+    }
+
+    // A copy whose pallet has no ref is left byte for byte, and named once after the taint
+    // recovery with its head, that it keeps nothing alive, and the ways out the ref write's first
+    // judgment allows: the create where nothing stands at the ref path; where a folder stands
+    // there, its refusal (naming the pallet below, or the folder to move out) and no create.
+    // A copy beside a link at its ref path is the listed pallet's, and no orphan. Mutations: drop
+    // the orphan listing → no note, red; offer the create without judge_ref_path → the folder
+    // cases offer it, red.
+    #[test]
+    fn a_copy_with_no_ref_is_named_and_left_as_it_is() {
+        let (root, _scope) = scratch("ref-heal-orphan-copy");
+        let head = stub_parcel("head");
+        let bytes = format!("{}\n", head).into_bytes();
+        let pallets = crate::globals::forklift_root().join("pallets");
+        for orphan in ["lost", "nest", "empty"] {
+            put(&user_copy_path(orphan), &bytes);
+        }
+        put(&pallets.join("nest").join("inner"), &bytes);
+        std::fs::create_dir_all(pallets.join("empty").join("sub")).unwrap();
+        #[cfg(unix)]
+        {
+            put(&root.join("elsewhere"), &bytes);
+            std::os::unix::fs::symlink(root.join("elsewhere"), pallets.join("linked")).unwrap();
+            put(&user_copy_path("linked"), &bytes);
+        }
+
+        let opening = |orphan: &str| format!(
+            "The copy of pallet \"{}\"'s ref (\"{}\") has no ref beside it and names {}; heal left it as it is. It keeps \
+            nothing alive, so a later gc may free what only that head reaches. ",
+            orphan, absolute(&user_copy_path(orphan)), head
+        );
+        let lost = format!(
+            "{}To keep that head as a pallet, run \"forklift pallet create lost {}\", which also shifts the checkout to it; \
+            to drop it, move the file out of the pallets-copy folder.",
+            opening("lost"), head
+        );
+        let nest = format!(
+            "{}A pallet cannot be made at that name now, since its ref write refuses: Refusing to write the ref of pallet \
+            \"nest\": a folder stands where its ref file must go (\"{}\"), and the ref of pallet \"nest/inner\" stands below \
+            it. Nothing was written. To drop the copy, move the file out of the pallets-copy folder.",
+            opening("nest"), absolute(&pallets.join("nest"))
+        );
+        let empty = format!(
+            "{}A pallet cannot be made at that name now, since its ref write refuses: Refusing to write the ref of pallet \
+            \"empty\": a folder stands where its ref file must go (\"{}\"). Move that folder out of the pallets folder, and \
+            run the command again. To drop the copy, move the file out of the pallets-copy folder.",
+            opening("empty"), absolute(&pallets.join("empty"))
+        );
+
+        for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
+            let report = repair(pass).unwrap();
+            for orphan in ["lost", "nest", "empty", #[cfg(unix)] "linked"] {
+                assert_eq!(std::fs::read(user_copy_path(orphan)).unwrap(), bytes, "{:?}: {} is left", pass, orphan);
+            }
+            let named: Vec<_> = report.notes.iter().filter(|note| note.contains("has no ref beside it")).cloned().collect();
+            let expected = match pass {
+                Pass::BeforeTaint => vec![],
+                Pass::AfterTaint => vec![empty.clone(), lost.clone(), nest.clone()],
+            };
+            assert_eq!(named, expected, "{:?}", pass);
+        }
+    }
+
     // Mutation: judge two matching parcels as Nothing → the ref's bytes stop being a floor and
     // `--remove-ref` may drop a ref they name → red.
     #[test]
