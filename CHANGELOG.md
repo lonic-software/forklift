@@ -268,7 +268,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   contradicted a reason naming a parcel.
 - **Each pallet's ref now has a copy.** Every change to a ref under `.forklift/pallets/` also writes
   the same bytes to `.forklift/pallets-copy/<name>`, under the same lock and in the same order as a
-  metadata pallet's copy. Nothing reads it yet. A ref change is refused, writing nothing, when a link,
+  metadata pallet's copy. `heal` sets a copy that differs from an intact ref to the ref's bytes,
+  with a note, and names a copy with no ref beside it, its head and the `forklift pallet create`
+  that keeps it, leaving the copy as it is. A ref change is refused, writing nothing, when a link,
   a file where a folder of the copy's path belongs, or a folder holding anything but empty folders
   stands at the copy's path (in `pallets-copy` or `meta-copy`); the message names it and says to move
   it out. A folder there holding only empty folders is removed. Deleting a pallet removes its copy

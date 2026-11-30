@@ -213,7 +213,9 @@ A change to what a warehouse keeps on disk ships all of these together:
 
 A new name that no reader takes as data yet may ship ahead of its bump, since nothing can misread
 what nothing reads. Its bump ships with its first such reader, and that bump's migration settles
-whatever the name holds by then. The user ref copies in `pallets-copy/` shipped this way.
+whatever the name holds by then. The user ref copies in `pallets-copy/` joined format 1 before any
+release carried it, so they came with no bump and no migration: format 1's fixtures were made again
+in place (see below).
 
 Records fall into three classes, and the class decides what a break can do:
 

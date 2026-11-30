@@ -27,7 +27,8 @@ pub(crate) const FOLDER_NAME_META_COPY_ROOT: &str = "meta-copy";
 /// The folder inside the forklift root that holds each user pallet ref's copy, spelled as the
 /// pallets folder spells the ref (each `/`-separated part of the name a folder): a second record
 /// of its head, written by every head change of it, as a meta ref's copy is (see
-/// [`write_head_locked`]). Nothing reads it as a head yet.
+/// [`write_head_locked`]). Heal sets it to an intact ref's bytes and names one with no ref beside
+/// it (`ref_heal`); no ref is rebuilt from it yet.
 pub(crate) const FOLDER_NAME_PALLETS_COPY_ROOT: &str = "pallets-copy";
 
 /// The character that qualifies a meta pallet in a revision/wire reference (`@office`).
