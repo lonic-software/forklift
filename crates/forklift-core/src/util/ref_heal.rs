@@ -1051,7 +1051,8 @@ fn mend_user_copies(pass: Pass, detected: &[DamagedRef], report: &mut Repair) {
                 mend_copy(&judged, &head, pass, report);
             }
             Err(error) if pass == Pass::AfterTaint => push_note(&mut report.notes, format!(
-                "The copy of pallet \"{}\"'s ref could not be read, so it was not set to the ref's head {}: {}", pallet, head, error
+                "The copy of pallet \"{}\"'s ref could not be read, so it was not set to the ref's head {}: {}{}",
+                pallet, head, error, blocked_copy_path(pallet).unwrap_or_default()
             )),
             Err(_) => {}
         }
@@ -1060,6 +1061,44 @@ fn mend_user_copies(pass: Pass, detected: &[DamagedRef], report: &mut Repair) {
     if pass == Pass::AfterTaint {
         note_orphan_copies(&pallets, detected, &mut report.notes);
     }
+}
+
+/// Why the store does not give `head` whole as a parcel, said as what follows the head in a note,
+/// or `None` when it does. A parcel of a newer build counts as whole: its bytes came back, and a
+/// reader of that build loads it. The store's outer error is only a decided answer or an untold
+/// one, never bytes of a newer build, which come back inside `Ok`.
+fn store_refusal(head: &str) -> Option<String> {
+    match object_utils::load_parcel_judged(head) {
+        Ok(Ok(_)) | Ok(Err(object_utils::NotAParcel::Newer(_))) => None,
+        Ok(Err(object_utils::NotAParcel::Other(_))) => Some("is not a parcel".to_string()),
+        Err((_, crate::util::file_utils::ReadFault::Decided(crate::util::file_utils::Decided::Absent))) => Some("is not in the store".to_string()),
+        Err((error, crate::util::file_utils::ReadFault::Decided(_))) => Some(format!("cannot be read: {}", error)),
+        Err((error, _)) => Some(format!("could not be read from the store: {}", error)),
+    }
+}
+
+/// What stands in the way of user pallet `name`'s copy path, for a copy whose read failed: the
+/// first of the folders the path needs, from the copy folder down, that is there and is not a
+/// folder (read without following a link), with the step that clears it; `None` when none is.
+/// A file where a folder of the path must go fails the read as "not a directory" on some hosts.
+fn blocked_copy_path(name: &str) -> Option<String> {
+    let parts: Vec<&str> = name.split('/').collect();
+    let mut needed = vec![crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT)];
+    for part in &parts[..parts.len() - 1] {
+        let next = needed[needed.len() - 1].join(part);
+        needed.push(next);
+    }
+    for at in needed {
+        if std::fs::symlink_metadata(&at).is_ok_and(|metadata| !metadata.is_dir()) {
+            let at = std::path::absolute(&at).unwrap_or(at);
+            return Some(format!(
+                " Something other than a folder stands at \"{}\", where a folder of the copy's path must be; move it out \
+                of the {} folder, and run \"forklift heal\" again.",
+                at.to_string_lossy(), pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT
+            ));
+        }
+    }
+    None
 }
 
 /// Name each user copy whose pallet has no ref: one in the copy folder ([`pallet_utils::list_user_copies`])
@@ -1083,6 +1122,12 @@ fn note_orphan_copies(pallets: &[String], detected: &[DamagedRef], notes: &mut V
         if pallets.contains(&name) || detected.iter().any(|damaged| damaged.pallet == name) {
             continue;
         }
+        // Heal holds no warehouse lock here, so a pallet may have been made since `pallets` was
+        // listed: a ref file standing at its path now is no copy without a ref.
+        let ref_path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, &name);
+        if let Ok(pallet_utils::MetaCopyState::Bytes(_)) = pallet_utils::read_file_state(&ref_path) {
+            continue;
+        }
 
         let durable = pallet_utils::copy_durable_path(PalletNamespace::User, &name);
         let path = std::path::absolute(durable.as_path()).unwrap_or_else(|_| durable.as_path().to_path_buf());
@@ -1099,13 +1144,22 @@ fn note_orphan_copies(pallets: &[String], detected: &[DamagedRef], notes: &mut V
             }
         };
 
-        let note = match pallet_utils::parse_ref_bytes(&bytes) {
-            None => format!(
+        let head = pallet_utils::parse_ref_bytes(&bytes);
+        // A create offered at a head the store does not give whole would refuse: only the drop
+        // leads anywhere.
+        let absent = head.as_deref().and_then(store_refusal);
+        let note = match (head, absent) {
+            (None, _) => format!(
                 "The copy of pallet \"{}\"'s ref (\"{}\") has no ref beside it and holds no head; heal left it as it \
                 is. To drop it, move the file out of the {} folder.",
                 name, path.to_string_lossy(), folder
             ),
-            Some(head) => {
+            (Some(head), Some(said)) => format!(
+                "The copy of pallet \"{}\"'s ref (\"{}\") has no ref beside it and names {}; heal left it as it is. \
+                That head {}, so no pallet can be made at it. To drop the copy, move the file out of the {} folder.",
+                name, path.to_string_lossy(), head, said, folder
+            ),
+            (Some(head), None) => {
                 let ways = match pallet_utils::judge_ref_path(PalletNamespace::User, &name) {
                     Ok(()) => format!(
                         "To keep that head as a pallet, run \"forklift pallet create {} {}\", which also shifts the \
@@ -2255,20 +2309,10 @@ fn mend_copy(state: &CopyJudged, head: &str, pass: Pass, report: &mut Repair) {
     }
 
     // The copy is set only toward a head the store gives whole: over any other answer, it may be
-    // the one file still naming a head a reader can load. The store's outer error is only a
-    // decided answer or an untold one, never bytes of a newer build, which come back inside `Ok`.
-    // Before the taint the refusal is silent, as a write below that did not land is: the pass
+    // the one file still naming a head a reader can load. Before the taint the refusal is silent, as a write below that did not land is: the pass
     // after the taint recovery reads the store again and mends a head the recovery made readable,
     // or says why not. A run that returns before that pass reports nothing of this copy; the next run does.
-    let refused = match object_utils::load_parcel_judged(head) {
-        Ok(Ok(_)) | Ok(Err(object_utils::NotAParcel::Newer(_))) => None,
-        Ok(Err(object_utils::NotAParcel::Other(_))) => Some("is not a parcel".to_string()),
-        Err((_, crate::util::file_utils::ReadFault::Decided(crate::util::file_utils::Decided::Absent))) => Some("is not in the store".to_string()),
-        Err((error, crate::util::file_utils::ReadFault::Decided(_))) => Some(format!("cannot be read: {}", error)),
-        Err((error, _)) => Some(format!("could not be read from the store: {}", error)),
-    };
-
-    if let Some(said) = refused {
+    if let Some(said) = store_refusal(head) {
         if pass == Pass::AfterTaint {
             push_note(notes, match state.copy_head() {
                 Some(other) => format!(
@@ -3345,7 +3389,7 @@ mod tests {
         assert_eq!(state.damage(), None);
 
         let mut report = Repair::default();
-        mend_copy(&state.judged(),&absent, Pass::AfterTaint, &mut report);
+        mend_copy(&state.judged(), &absent, Pass::AfterTaint, &mut report);
         let notes = report.notes;
         assert_eq!(std::fs::read(&copy_path).unwrap(), format!("{}\n", held).into_bytes());
         assert_eq!(std::fs::read(&ref_path).unwrap(), format!("{}\n", absent).into_bytes());
@@ -3430,7 +3474,7 @@ mod tests {
                             _ => crate::util::file_utils::TaintRecordFaultGuard::failing(),
                         };
                         COPY_READ_BACK_UNREAD.with(|cell| cell.set(unread));
-                        mend_copy(&state.judged(),&head, pass, &mut report);
+                        mend_copy(&state.judged(), &head, pass, &mut report);
                         COPY_READ_BACK_UNREAD.with(|cell| cell.set(false));
                         crate::util::file_utils::sync_dir_attempts().into_iter().filter(|synced| *synced == folder).count()
                     };
@@ -3469,7 +3513,7 @@ mod tests {
             let mut report = Repair::default();
             let attempts = {
                 let _fault = crate::util::file_utils::SyncDirFaultGuard::failing_exactly(&folder);
-                mend_copy(&state.judged(),&head, pass, &mut report);
+                mend_copy(&state.judged(), &head, pass, &mut report);
                 crate::util::file_utils::sync_dir_attempts().len()
             };
             assert_eq!(attempts, 0, "{:?}: a refusal writes and syncs nothing", pass);
@@ -3690,16 +3734,18 @@ mod tests {
     // A user copy path the ref write would refuse is left as it stands, with the refusal's path
     // and way out said after the taint recovery: a link at a folder above the copy (whose target
     // keeps its other bytes), and a folder holding a file at the copy path. A chain of empty
-    // folders at the copy path holds no head, and is removed for the copy. Unix only: a link.
-    // Mutation: skip clear_copy_path on the user path → the write goes through the link and sets
-    // its target, red.
+    // folders at the copy path holds no head, and is removed for the copy. A file where a folder
+    // of the copy path must go fails the copy's read, and the note names that file and its way
+    // out. Unix only: a link, and the read failing on the file (elsewhere it may read as absent).
+    // Mutations: skip clear_copy_path on the user path → the write goes through the link and sets
+    // its target, red; leave the blocking file out of the read's note → red.
     #[cfg(unix)]
     #[test]
     fn a_user_copy_path_the_ref_write_refuses_is_left_with_its_way_out() {
         let (root, _scope) = scratch("ref-heal-user-copy-path");
         let (head, other) = (stub_parcel("head"), stub_parcel("other"));
         let reference = format!("{}\n", head).into_bytes();
-        for pallet in ["a/b", "c", "d"] {
+        for pallet in ["a/b", "c", "d", "g/h"] {
             put(&pallet_utils::get_pallet_ref_path(PalletNamespace::User, pallet), &reference);
         }
         let copies = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
@@ -3709,6 +3755,13 @@ mod tests {
         std::os::unix::fs::symlink(&outside, copies.join("a")).unwrap();
         put(&copies.join("c").join("x"), b"keep\n");
         std::fs::create_dir_all(copies.join("d").join("e").join("f")).unwrap();
+        // A file where a folder of "g/h"'s copy path must go: the copy's read fails on it.
+        put(&copies.join("g"), b"stray\n");
+        let blocked = format!(
+            "Something other than a folder stands at \"{}\", where a folder of the copy's path must be; move it out of \
+            the pallets-copy folder, and run \"forklift heal\" again.",
+            absolute(&copies.join("g"))
+        );
 
         let refused = |pallet: &str, what: &str, at: &Path| format!(
             "The copy of pallet \"{}\"'s ref was not set to the ref's head {}: Refusing to write the copy of pallet \"{}\"'s ref: \
@@ -3727,16 +3780,20 @@ mod tests {
                 assert_eq!(report.notes.contains(said), pass == Pass::AfterTaint, "{:?}: {}\n{:?}", pass, said, report.notes);
             }
             assert_eq!(std::fs::read(user_copy_path("d")).unwrap(), reference, "{:?}: the empty folders gave way to the copy", pass);
+            assert_eq!(std::fs::read(copies.join("g")).unwrap(), b"stray\n", "{:?}", pass);
+            let unread = report.notes.iter().any(|note| note.starts_with("The copy of pallet \"g/h\"'s ref could not be read") && note.ends_with(&blocked));
+            assert_eq!(unread, pass == Pass::AfterTaint, "{:?}: {}\n{:?}", pass, blocked, report.notes);
         }
     }
 
     // A copy whose pallet has no ref is left byte for byte, and named once after the taint
     // recovery with its head, that it keeps nothing alive, and the ways out the ref write's first
     // judgment allows: the create where nothing stands at the ref path; where a folder stands
-    // there, its refusal (naming the pallet below, or the folder to move out) and no create.
-    // A copy beside a link at its ref path is the listed pallet's, and no orphan. Mutations: drop
-    // the orphan listing → no note, red; offer the create without judge_ref_path → the folder
-    // cases offer it, red.
+    // there, its refusal (naming the pallet below, or the folder to move out) and no create; where
+    // the store does not hold the head, only the drop. A copy beside a link at its ref path is the
+    // listed pallet's, and no orphan. Mutations: drop the orphan listing → no note, red; offer the
+    // create without judge_ref_path → the folder cases offer it, red; offer it without the store's
+    // answer → the unstored head is offered a create, red.
     #[test]
     fn a_copy_with_no_ref_is_named_and_left_as_it_is() {
         let (root, _scope) = scratch("ref-heal-orphan-copy");
@@ -3746,6 +3803,8 @@ mod tests {
         for orphan in ["lost", "nest", "empty"] {
             put(&user_copy_path(orphan), &bytes);
         }
+        let absent = blake3::hash(b"never stored here").to_hex().to_string();
+        put(&user_copy_path("unstored"), format!("{}\n", absent).as_bytes());
         put(&pallets.join("nest").join("inner"), &bytes);
         std::fs::create_dir_all(pallets.join("empty").join("sub")).unwrap();
         #[cfg(unix)]
@@ -3777,6 +3836,13 @@ mod tests {
             run the command again. To drop the copy, move the file out of the pallets-copy folder.",
             opening("empty"), absolute(&pallets.join("empty"))
         );
+        // A head the store does not hold: a create there would refuse, so only the drop is offered.
+        let unstored = format!(
+            "The copy of pallet \"unstored\"'s ref (\"{}\") has no ref beside it and names {}; heal left it as it is. \
+            That head is not in the store, so no pallet can be made at it. To drop the copy, move the file out of the \
+            pallets-copy folder.",
+            absolute(&user_copy_path("unstored")), absent
+        );
 
         for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
             let report = repair(pass).unwrap();
@@ -3786,10 +3852,32 @@ mod tests {
             let named: Vec<_> = report.notes.iter().filter(|note| note.contains("has no ref beside it")).cloned().collect();
             let expected = match pass {
                 Pass::BeforeTaint => vec![],
-                Pass::AfterTaint => vec![empty.clone(), lost.clone(), nest.clone()],
+                Pass::AfterTaint => vec![empty.clone(), lost.clone(), nest.clone(), unstored.clone()],
             };
             assert_eq!(named, expected, "{:?}", pass);
         }
+    }
+
+    // A pallet made after the sweep listed the pallets, its ref and copy both standing, is no copy
+    // without a ref; once its ref is gone, its copy is named. Mutation: drop the ref path's read
+    // before naming → the made pallet is named, red.
+    #[test]
+    fn a_pallet_made_since_the_listing_is_not_named_as_a_copy_with_no_ref() {
+        let (_root, _scope) = scratch("ref-heal-orphan-born");
+        let bytes = format!("{}\n", stub_parcel("head")).into_bytes();
+        let ref_path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "born");
+        put(&ref_path, &bytes);
+        put(&user_copy_path("born"), &bytes);
+
+        // Listed before "born" was made.
+        let mut notes = Vec::new();
+        note_orphan_copies(&[], &[], &mut notes);
+        assert_eq!(notes, Vec::<String>::new());
+
+        file_utils::remove_file(&ref_path).unwrap();
+        note_orphan_copies(&[], &[], &mut notes);
+        assert_eq!(notes.len(), 1, "{:?}", notes);
+        assert!(notes[0].starts_with("The copy of pallet \"born\"'s ref ("), "{:?}", notes);
     }
 
     // Mutation: judge two matching parcels as Nothing → the ref's bytes stop being a floor and

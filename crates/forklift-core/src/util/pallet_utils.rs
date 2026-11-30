@@ -2516,9 +2516,10 @@ pub(crate) fn update_pallet_head_locked(
 ///   at its prior head, the newer one. Once the ref write returned Ok the put-back has happened,
 ///   so a copy write that fails after it fails nothing: the copy stays at its prior head, the
 ///   newer one, as after an error, until a mend sets it to the ref ([`mend_ref_copy`], heal's
-///   mend of the copy beside an intact ref, user or meta). A birth's copy failure, by contrast, is returned beside a ref that
-///   stands, as a ref write that lands and still fails is: a put-back's caller undoes the rest of
-///   its operation on an error, which would leave the undo half applied.
+///   mend of the copy beside an intact ref, user or meta). A birth's copy failure, by contrast,
+///   is returned beside a ref that stands, as a ref write that lands and still fails is: a
+///   put-back's caller undoes the rest of its operation on an error, which would leave the undo
+///   half applied.
 ///
 /// Before anything is written, the fetch ledger included, and in every order, the ref path is
 /// judged ([`judge_ref_path`]) and then the copy path ([`clear_copy_path`]). The ref path comes
