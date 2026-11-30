@@ -497,6 +497,40 @@ fn a_copy_whose_history_is_incomplete_blocks_a_rebuild_below_it() {
     assert_eq!(copy_head(&root, "side"), side, "{}", refused);
 }
 
+// A copy that cannot be read may name a head the rebuild may not land below, so it is unknown,
+// never "names nothing": beside bytes that name nothing, the ref is refused saying so, and once the
+// copy reads, it is rebuilt there. Skipped as root, which reads any folder. Mutation: leave an
+// unreadable copy out of the choice → refused as nothing naming its head, red at the reason.
+#[cfg(unix)]
+#[test]
+fn a_copy_that_cannot_be_read_is_unknown() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+
+    let area = Area::new("copy-unreadable");
+    let (root, side) = side_only_its_bytes_name(&area);
+    std::fs::write(ref_path(&root, "side"), vec![0u8; 65]).unwrap();
+    let folder = root.join(".forklift").join("pallets-copy");
+
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let output = area.run(&root, &["--json", "heal"]);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let refused = ref_damaged(&output);
+    let refs = &refused["error"]["details"]["refs_refused"];
+    assert_eq!(refs[0]["pallet"], "side", "{}", refused);
+    let reason = refs[0]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("its copy could not be read: ") && reason.contains("pallets-copy"), "{}", refused);
+    assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), vec![0u8; 65], "the ref is left alone");
+
+    let data = healed(&area, &root);
+    assert_eq!(data["refs_rebuilt"][0]["source"], "the ref's copy", "{}", data);
+    assert_eq!(head(&root, "side"), side, "once the copy reads, the ref is rebuilt at it");
+}
+
 // A missing ref, which a checkout still stands on, reads its copy too: a copy one parcel ahead of
 // the checkout's base wins. Mutation: read the copy only for a ref whose bytes do not parse → the
 // ref is rebuilt at the base, red.
