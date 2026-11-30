@@ -16,11 +16,16 @@
 //! unless the marker is rolling back. A damaged file adds what its own bytes still name: the full
 //! hash when it survives, the one stored parcel a hex prefix of at least 8 characters matches, or
 //! the one parcel that matches at every position but one. A full hash the store has decided is
-//! gone, with no taint accounting for it, is a floor and no candidate.
+//! gone, with no taint accounting for it, is a floor and no candidate. The ref's copy, which every
+//! user ref write keeps, adds the head it names, whatever the damage. A copy naming a parcel the
+//! store has decided is gone, with no taint accounting for it, adds no candidate: a user copy's
+//! head is no root of a collection, so one left ahead by a write that never landed may name a
+//! parcel collected since. It only names that parcel in a refusal when nothing else names a head.
 //!
 //! The ref is rebuilt at the one candidate whose closure verifies, that equals or descends from
 //! every other verified candidate, and that descends from every floor: the bases, the marker
-//! heads and the salvage, which are what a checkout or the ref's own bytes stand on. A journal
+//! heads, the salvage and the copy, which are what a checkout, the ref's own bytes or its last
+//! write stand on. A journal
 //! head is not a floor, since a later rewind or a collection may have left it behind. A journal
 //! head that still verifies and lies above every other candidate does win, although a rewind in
 //! another checkout may have moved past it: journals are not ordered across checkouts, and of the
@@ -242,6 +247,9 @@ enum Source {
 
     /// The ref's own bytes.
     Salvage,
+
+    /// The ref's copy ([`pallet_utils::copy_durable_path`]).
+    Copy,
 }
 
 impl Source {
@@ -252,11 +260,13 @@ impl Source {
             Source::Started(which, kind) => format!("the start of the interrupted {} in {}", kind.as_str(), which),
             Source::Completing(which, kind) => format!("the parcel the interrupted {} in {} completes with", kind.as_str(), which),
             Source::Salvage => "what the ref's own bytes still name".to_string(),
+            Source::Copy => FROM_COPY.to_string(),
         }
     }
 
-    /// A floor is a head the rebuild may not land below: what a checkout or the ref's own bytes
-    /// stand on. A journal head is not one.
+    /// A floor is a head the rebuild may not land below: what a checkout, the ref's own bytes or
+    /// its copy stand on. A floor whose history is incomplete blocks the rebuild rather than
+    /// dropping out. A journal head is not one.
     fn is_floor(&self) -> bool {
         !matches!(self, Source::Journal(_))
     }
@@ -314,6 +324,14 @@ struct Evidence {
 
     /// Whether an ambiguous salvage also matched an object that is tainted or cannot be read.
     salvage_dropped: bool,
+
+    /// The parcel the ref's copy names, which the store has decided is gone with no taint
+    /// accounting for it. No candidate: it only names that parcel in a refusal when nothing else
+    /// names a head.
+    copy_absent: Option<String>,
+
+    /// Why the ref's copy could not be read, if it could not: what it names may be a floor.
+    copy_unknown: Option<String>,
 
     /// Whether any checkout stands on the pallet.
     stood_on: bool,
