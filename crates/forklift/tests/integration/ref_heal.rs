@@ -254,6 +254,7 @@ fn a_prefix_too_short_or_naming_no_parcel_salvages_nothing() {
     // Mutation: count any matching object as a parcel → the blob's prefix is "salvaged" → red.
     let area = Area::new("salvage-none");
     let (root, side) = side_only_its_bytes_name(&area);
+    copy_names_nothing(&root, "side");
 
     let blob_hash = forklift_core::util::object_utils::hash_object_bytes(&forklift_core::util::object_utils::blob_bytes(b"side\n"));
     assert!(root.join(".forklift").join("objects").join(&blob_hash[..2]).join(&blob_hash[2..]).is_file(), "the fixture must name the blob");
@@ -283,6 +284,8 @@ fn a_ref_whose_bytes_name_a_gone_parcel_is_refused_naming_it() {
     for row in ["a bay on it", "nothing else", "served"] {
         let area = Area::new(&format!("salvage-gone-{}", row.replace(' ', "-")));
         let (root, side) = side_only_its_bytes_name(&area);
+        // With the copy naming nothing, the bay is all else that names a head.
+        copy_names_nothing(&root, "side");
         let candidates = match row {
             "a bay on it" => {
                 let bay = area.bay(&root, "on");
@@ -475,25 +478,23 @@ fn a_copy_naming_a_gone_parcel_only_changes_the_reason() {
 }
 
 // A copy whose history is incomplete is a floor: it blocks the rebuild rather than dropping out,
-// so bytes naming the copy's parent are not rebuilt below it. The copy's own blob is lost, and a
-// taint records that loss, as a crash before the blob's write was synced leaves it; the recovery
-// cannot restore it. Mutation: make the copy no floor → it drops out, and the ref is rebuilt at
-// what its bytes name, below the copy, red.
+// so bytes naming the copy's parent are not rebuilt below it. The copy's parcel is held, and the
+// blob only it reaches is lost. Mutation: make the copy no floor → it drops out, and the ref is
+// rebuilt at what its bytes name, below the copy, red.
 #[test]
 fn a_copy_whose_history_is_incomplete_blocks_a_rebuild_below_it() {
     let area = Area::new("copy-incomplete");
     let (root, side) = side_only_its_bytes_name(&area);
     let below = head(&root, "main");
-    let blob = blob_hash("side\n");
-    lose(&root, &blob);
-    plant_taint(&root, &[blob.as_str()]);
+    lose(&root, &blob_hash("side\n"));
     std::fs::write(ref_path(&root, "side"), &below.as_bytes()[..20]).unwrap();
 
-    let output = area.run(&root, &["--json", "heal"]);
-    let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
-    assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), below.as_bytes()[..20].to_vec(), "the ref is not rebuilt below its copy: {}", said);
-    assert!(said.contains("The ref of pallet \\\"side\\\" was not rebuilt: the heads the evidence names have diverged, or one the rebuild may not land below is not complete in this warehouse"), "{}", said);
-    assert_eq!(copy_head(&root, "side"), side, "{}", said);
+    let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
+    let refs = &refused["error"]["details"]["refs_refused"];
+    assert_eq!(refs[0]["pallet"], "side", "{}", refused);
+    assert_eq!(refs[0]["reason"], "the heads the evidence names have diverged, or one the rebuild may not land below is not complete in this warehouse", "{}", refused);
+    assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), below.as_bytes()[..20].to_vec(), "the ref is not rebuilt below its copy: {}", refused);
+    assert_eq!(copy_head(&root, "side"), side, "{}", refused);
 }
 
 // A missing ref, which a checkout still stands on, reads its copy too: a copy one parcel ahead of
@@ -1469,6 +1470,7 @@ fn a_refused_ref_keeps_its_code_when_the_walk_cannot_finish() {
     let area = Area::new("walk-error-ref");
     let (root, side) = side_only_its_bytes_name(&area);
     std::fs::write(ref_path(&root, "side"), &side.as_bytes()[..7]).unwrap();
+    copy_names_nothing(&root, "side");
     std::fs::write(root.join("c.txt"), "three\n").unwrap();
     area.run_ok(&root, &["load", "."]);
     garble_staged_shards(&root);
@@ -2991,6 +2993,8 @@ fn remove_ref_under_a_standing_taint_names_heal_first() {
                 // A journal entry names side's head, so the removal is refused.
                 area.run_ok(&root, &["shift", "side"]);
                 area.run_ok(&root, &["shift", "main"]);
+            } else {
+                copy_names_nothing(&root, "side");
             }
             damage(&root, "side", Damage::Zero);
             let zeros = vec![0u8; side.len() + 1];
