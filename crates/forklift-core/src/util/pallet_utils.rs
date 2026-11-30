@@ -7360,15 +7360,24 @@ pub(crate) mod tests {
         ))));
         assert!(get_pallet_ref_path(PalletNamespace::User, "team/x").is_file(), "the folder's ref is untouched");
 
+        let _ = file_utils::remove_dir_all(&root);
+    }
+
+    /// An empty folder where a ref must go, left by a removal that could not take its folder,
+    /// refuses the create with the way out: nothing below it is a pallet. It is refused before
+    /// the copy path, where a file planted at a removed pallet's copy path stands, is judged.
+    /// Revert: judge the ref path only at the write → the copy-side refusal, red.
+    #[test]
+    fn an_empty_folder_where_a_ref_must_go_refuses_the_create_with_its_way_out() {
+        let (root, _scope) = scratch("empty-folder-in-the-way");
+        update_pallet_head("team/x", None, &hash('a'), &RefPreconditions::NONE).unwrap();
+        let folder = std::path::absolute(get_pallet_ref_path(PalletNamespace::User, "team")).unwrap();
+
         // The removal takes the copy with its ref, and the copy's folder it leaves empty.
         // Revert: skip the copy's unlink → the copy stands, red.
         remove_pallet_head_in(PalletNamespace::User, "team/x", &hash('a'), &RefPreconditions::NONE, Some(&deleting("team/x", &hash('a')))).unwrap();
         assert!(!DurablePath::pallet_copy("team").as_path().exists(), "the removed pallet's copy and its emptied folder are gone");
 
-        // So does an empty one, left by a removal that could not take its folder, with the way
-        // out: nothing below it is a pallet. It is refused before the copy path, where a file
-        // planted at team/x's copy path stands, is judged.
-        // Revert: judge the ref path only at the write → the copy-side refusal, red.
         let planted = DurablePath::pallet_copy("team/x");
         std::fs::create_dir_all(planted.as_path().parent().unwrap()).unwrap();
         std::fs::write(planted.as_path(), format!("{}\n", hash('a'))).unwrap();
