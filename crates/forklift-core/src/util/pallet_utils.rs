@@ -2671,7 +2671,7 @@ fn folder_at_ref_path(name: &str, path: &Path) -> String {
 /// the folder would move that pallet's ref; otherwise, as for a meta ref, it is the write's own
 /// refusal. (A link at the ref path never reaches here: the head's read refuses it first.) Something other than a folder at a folder the ref needs, such as the ref of a pallet
 /// this name extends, is refused stating the fact. Nothing is removed.
-pub(crate) fn judge_ref_path(namespace: PalletNamespace, name: &str) -> Result<(), RefUpdateError> {
+fn judge_ref_path(namespace: PalletNamespace, name: &str) -> Result<(), RefUpdateError> {
     let durable = ref_durable_path(namespace, name);
     let path = durable.as_path();
     let absolute = |at: &Path| std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf()).to_string_lossy().into_owned();

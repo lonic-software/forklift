@@ -2907,11 +2907,10 @@ fn heal_stops_on_a_ref_folder_it_cannot_sync() {
     assert_eq!(head(&root, "main"), main, "once the folder opens, heal goes on");
 }
 
-// A copy with no ref beside it is named by heal with its head and the create that keeps it, and
-// that create, run from the state heal names, succeeds and leaves the copy equal to the new ref:
-// the offered way out leads somewhere.
+// A copy with no ref beside it is named by heal with its head and the drop, and offered no create;
+// once a pallet is made at that name, the copy is its ref's and is named no more.
 #[test]
-fn heal_names_a_copy_with_no_ref_and_its_create_keeps_the_head() {
+fn heal_names_a_copy_with_no_ref_until_a_pallet_stands_at_it() {
     let area = Area::new("orphan-copy-create");
     let root = area.warehouse();
     let main = head(&root, "main");
@@ -2920,9 +2919,9 @@ fn heal_names_a_copy_with_no_ref_and_its_create_keeps_the_head() {
 
     let said = format!(
         "The copy of pallet \"kept\"'s ref (\"{}\") has no ref beside it and names {}; heal left it as it is. It keeps \
-        nothing alive, so a later gc may free what only that head reaches. To keep that head as a pallet, run \"forklift \
-        pallet create kept {}\", which also shifts the checkout to it; to drop it, move the file out of the pallets-copy folder.",
-        copy.display(), main, main
+        nothing alive, so a later gc may free what only that head reaches. To drop it, move the file out of the \
+        pallets-copy folder.",
+        copy.display(), main
     );
     let notes = healed(&area, &root)["notes"].clone();
     // An empty note list is left out of the output.

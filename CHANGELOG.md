@@ -270,8 +270,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   the same bytes to `.forklift/pallets-copy/<name>`, under the same lock and in the same order as a
   metadata pallet's copy. `heal` sets a copy that differs from an intact ref to the ref's bytes,
   with a note, and names a copy with no ref beside it (of a pallet no checkout stands on) and the
-  head it holds, leaving the copy as it is; where the store holds that head and a pallet can be
-  made at that name, it offers the `forklift pallet create` that keeps it. A ref change is refused, writing nothing, when a link,
+  head it holds, leaving the copy as it is. A ref change is refused, writing nothing, when a link,
   a file where a folder of the copy's path belongs, or a folder holding anything but empty folders
   stands at the copy's path (in `pallets-copy` or `meta-copy`); the message names it and says to move
   it out. A folder there holding only empty folders is removed. Deleting a pallet removes its copy

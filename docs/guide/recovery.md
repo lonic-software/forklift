@@ -133,11 +133,10 @@ rather than the copy; it also leaves the copy, with a note saying why, when the 
 give the ref's head whole as a parcel, or when something the ref write would refuse stands at the
 copy's path. A copy with no ref beside it, of a pallet no checkout stands on, is left as it is and
 named with the head it holds: it keeps nothing alive, so a later gc may free what only that head
-reaches. Where the store holds that head and a pallet can be made at that name, the note offers
-`forklift pallet create <name> <head>` to keep it (which also shifts the checkout to it); otherwise
-it says why not. To drop the copy, move the file out of `.forklift/pallets-copy`. A ref change refuses, writing nothing, when a
-link stands where the copy or one of its folders must go, a file where one of its folders must go,
-or a folder holding anything but empty folders where the copy must go; move it out of that folder
+reaches. To drop the copy, move the file out of `.forklift/pallets-copy`. A ref change refuses,
+writing nothing, when a link stands where the copy or one of its folders must go, a file where one
+of its folders must go, or a folder holding anything but empty folders where the copy must go;
+move it out of that folder
 and run the command again. Deleting a pallet removes its copy before its ref and refuses on the same
 shapes; `heal --remove-ref` leaves the copy in place for now, so it can block a later pallet whose
 name nests with the removed one until it is moved out. A meta pallet's copy is read as follows. A
