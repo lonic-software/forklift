@@ -3631,7 +3631,8 @@ mod tests {
 
     // A user copy is not set while a taint record stands, nor by a pass that stopped over damaged
     // tombstones; once neither holds, it is. Mutations: skip the taint check on the user path →
-    // the copy is set under the taint, red; drop the stopped guard → the stopped pass sets it, red.
+    // the write's own refusal is said after the taint recovery, red; drop the stopped guard → the
+    // stopped pass sets it, red.
     #[test]
     fn a_user_copy_waits_for_the_taint_and_for_a_pass_that_stopped() {
         struct Deactivate;
@@ -3658,8 +3659,13 @@ mod tests {
             let standing = folder.join("taint-99999-0");
             std::fs::write(&standing, taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
             taint_utils::activate();
-            let report = repair(Pass::BeforeTaint).unwrap();
-            assert_eq!(std::fs::read(&copy_path).unwrap(), stale_bytes, "nothing is written under a taint: {:?}", report.notes);
+            // The write itself refuses under a standing taint too; the mend's own check is what
+            // keeps it silent, since the recovery reports a taint still standing after it.
+            for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
+                let report = repair(pass).unwrap();
+                assert_eq!(std::fs::read(&copy_path).unwrap(), stale_bytes, "{:?}: nothing is written under a taint", pass);
+                assert!(!report.notes.iter().any(|note| note.contains("pallet \"side\"")), "{:?}: {:?}", pass, report.notes);
+            }
             file_utils::remove_file(&standing).unwrap();
         }
 
