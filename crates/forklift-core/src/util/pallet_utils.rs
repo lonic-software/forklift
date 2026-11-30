@@ -27,8 +27,8 @@ pub(crate) const FOLDER_NAME_META_COPY_ROOT: &str = "meta-copy";
 /// The folder inside the forklift root that holds each user pallet ref's copy, spelled as the
 /// pallets folder spells the ref (each `/`-separated part of the name a folder): a second record
 /// of its head, written by every head change of it, as a meta ref's copy is (see
-/// [`write_head_locked`]). Heal sets it to an intact ref's bytes and names one with no ref beside
-/// it (`ref_heal`); no ref is rebuilt from it yet.
+/// [`write_head_locked`]). Heal sets it to an intact ref's bytes (`ref_heal`); no ref is rebuilt
+/// from it yet.
 pub(crate) const FOLDER_NAME_PALLETS_COPY_ROOT: &str = "pallets-copy";
 
 /// The character that qualifies a meta pallet in a revision/wire reference (`@office`).
@@ -2679,7 +2679,7 @@ fn judge_ref_path(namespace: PalletNamespace, name: &str) -> Result<(), RefUpdat
     if path.is_dir() {
         if namespace == PalletNamespace::User {
             let mut below = Vec::new();
-            collect_pallet_names(path, name, FOLDER_NAME_PALLETS_ROOT, &mut below)?;
+            collect_pallet_names(path, name, &mut below)?;
             if let Some(standing) = below.first() {
                 return Err(RefUpdateError::Failed(format!(
                     "Refusing to write the ref of pallet \"{}\": a folder stands where its ref file \
@@ -2912,8 +2912,9 @@ pub enum CopyMend {
 /// * `Err(CopyMendError::Moved)`       - The ref no longer holds `judged_ref`; nothing was written.
 /// * `Err(CopyMendError::Refused)`     - `name` is not a pallet name, `judged_ref` is not a head,
 ///                                       the copy changed since it was judged, a user copy's path
-///                                       was refused, or a read or the hold failed; nothing was
-///                                       written.
+///                                       was refused, or a read or the hold failed; the copy was
+///                                       not written (a refusal of a user copy's path may follow
+///                                       its removal of a chain of empty folders there).
 /// * `Err(CopyMendError::WriteFailed)` - The copy's write failed, and may still have landed: read
 ///                                       the copy back to tell.
 pub fn mend_ref_copy(namespace: PalletNamespace, name: &str, judged_ref: &[u8], judged_copy: &MetaCopyState) -> Result<CopyMend, CopyMendError> {
@@ -3317,7 +3318,7 @@ pub fn list_pallets_in(namespace: PalletNamespace) -> Result<Vec<String>, String
     let folder = get_namespace_folder(namespace);
 
     if folder.is_dir() {
-        collect_pallet_names(&folder, "", FOLDER_NAME_PALLETS_ROOT, &mut names)?;
+        collect_pallet_names(&folder, "", &mut names)?;
     }
 
     if namespace == PalletNamespace::Meta {
@@ -3336,28 +3337,6 @@ pub fn list_pallets_in(namespace: PalletNamespace) -> Result<Vec<String>, String
 
     names.sort();
     names.dedup();
-
-    Ok(names)
-}
-
-/// List the names of every user ref copy in [`FOLDER_NAME_PALLETS_COPY_ROOT`], sorted, as
-/// [`list_pallets_in`] lists the user ref tree: a link at its root is followed, and inside it every
-/// entry is judged unfollowed, a folder walked, OS litter and an atomic write's temp skipped, and
-/// anything else listed under its full name. Heal reads it to find a copy whose pallet has no ref.
-///
-/// # Returns
-/// * `Ok(Vec<String>)` - The copies' names; none when the folder is not there.
-/// * `Err(String)`     - If a folder could not be read, or a file there does not name a valid
-///                       pallet.
-pub(crate) fn list_user_copies() -> Result<Vec<String>, String> {
-    let mut names: Vec<String> = Vec::new();
-    let folder = forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT);
-
-    if folder.is_dir() {
-        collect_pallet_names(&folder, "", FOLDER_NAME_PALLETS_COPY_ROOT, &mut names)?;
-    }
-
-    names.sort();
 
     Ok(names)
 }
@@ -3383,13 +3362,11 @@ pub fn all_pallet_refs() -> Result<Vec<(PalletRef, String)>, String> {
     Ok(refs)
 }
 
-/// Recursively collect pallet names from the pallets folder, or from the user copy folder.
+/// Recursively collect pallet names from the pallets folder.
 ///
 /// # Arguments
 /// * `folder` - The folder to collect from.
 /// * `prefix` - The name prefix accumulated so far (`""` at the top level).
-/// * `tree`   - The name of the folder walked, which a refusal names: [`FOLDER_NAME_PALLETS_ROOT`]
-///              for a ref tree, [`FOLDER_NAME_PALLETS_COPY_ROOT`] for the user copies.
 /// * `names`  - The collected names.
 ///
 /// # Returns
@@ -3400,7 +3377,7 @@ pub fn all_pallet_refs() -> Result<Vec<(PalletRef, String)>, String> {
 /// name, so none can be a ref file, and skipping them hides no pallet.
 pub(crate) const OS_LITTER_FILE_NAMES: [&str; 2] = [".DS_Store", "Thumbs.db"];
 
-fn collect_pallet_names(folder: &Path, prefix: &str, tree: &str, names: &mut Vec<String>) -> Result<(), String> {
+fn collect_pallet_names(folder: &Path, prefix: &str, names: &mut Vec<String>) -> Result<(), String> {
     for entry_result in file_utils::read_directory(&folder.to_path_buf())? {
         let entry = entry_result.map_err(|e| format!("Error while reading directory entry: {}", e))?;
         let entry_name = file_utils::get_name_for_file_or_directory(&entry)?;
@@ -3414,7 +3391,7 @@ fn collect_pallet_names(folder: &Path, prefix: &str, tree: &str, names: &mut Vec
         let metadata = file_utils::get_symlink_metadata_for_path(&entry.path())?;
 
         if metadata.is_dir() {
-            collect_pallet_names(&entry.path(), &full_name, tree, names)?;
+            collect_pallet_names(&entry.path(), &full_name, names)?;
         } else if OS_LITTER_FILE_NAMES.iter().any(|litter| full_name.rsplit('/').next() == Some(*litter)) {
             continue;
         } else if file_utils::staged_temp_base(&full_name)
@@ -3428,10 +3405,9 @@ fn collect_pallet_names(folder: &Path, prefix: &str, tree: &str, names: &mut Vec
             // hand or by an older grammar, and listing it would hand every reader a name it
             // refuses (or, on a case-folding volume, an alias of another pallet).
             validate_pallet_name(&full_name).map_err(|e| format!(
-                "The {} file \"{}\" does not name a valid pallet: {}. Rename it to a valid pallet \
-                name, or move it out of the {} folder, and run the command again.",
-                if tree == FOLDER_NAME_PALLETS_COPY_ROOT { "copy" } else { "ref" },
-                std::path::absolute(entry.path()).unwrap_or_else(|_| entry.path()).to_string_lossy(), e, tree
+                "The ref file \"{}\" does not name a valid pallet: {}. Rename it to a valid pallet \
+                name, or move it out of the pallets folder, and run the command again.",
+                std::path::absolute(entry.path()).unwrap_or_else(|_| entry.path()).to_string_lossy(), e
             ))?;
             names.push(full_name);
         }

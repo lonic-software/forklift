@@ -496,8 +496,8 @@ fn remove_ref_drops_only_an_unreadable_ref_nothing_names() {
     let kept = root.join(value["data"]["refs_removed"][0]["kept"].as_str().unwrap());
     assert_eq!(std::fs::read(&kept).unwrap(), zeros);
     assert!(!ref_path(&root, "side").exists());
-    // Its copy is left: it may be the only record of the head the ref last named, so heal only
-    // names it, as a copy with no ref beside it.
+    // Its copy is left: it may be the only record of the head the ref last named, and whether it
+    // names one the store holds is told only by judging it, which heal does not do yet.
     assert!(root.join(".forklift").join("pallets-copy").join("side").is_file(), "heal --remove-ref leaves the copy");
 
     // A taken slot is never written over, even one holding the same bytes, so a later removal of
@@ -538,12 +538,7 @@ fn a_folder_at_a_bays_ref_is_left_where_it_is_and_the_bay_moves() {
 
     area.run_ok(&bay, &["shift", "main"]);
     let notes = healed(&area, &root)["notes"].to_string();
-    assert!(!notes.contains("which bay \\\"team\\\" stands on"), "the bay is off the folder: {}", notes);
-    // What is left of "team" is its ref's copy, which no ref stands beside: heal names it, with
-    // the drop and no create.
-    assert!(notes.contains("The copy of pallet \\\"team\\\"'s ref (") && notes.contains("has no ref beside it")
-        && notes.contains("To drop it, move the file out of the pallets-copy folder."), "{}", notes);
-    assert!(!notes.contains("pallet create"), "{}", notes);
+    assert!(!notes.contains("pallet \\\"team\\\""), "the bay is off the folder: {}", notes);
     assert_eq!(head(&root, "team/x"), main, "the nested pallet's ref is where it was");
 }
 
@@ -2906,33 +2901,4 @@ fn heal_stops_on_a_ref_folder_it_cannot_sync() {
     let healed = heal("1");
     assert!(healed.status.success(), "{}", text(&healed.stderr));
     assert_eq!(head(&root, "main"), main, "once the folder opens, heal goes on");
-}
-
-// A copy with no ref beside it is named by heal with its head and the drop, and offered no create;
-// once a pallet is made at that name, the copy is its ref's and is named no more.
-#[test]
-fn heal_names_a_copy_with_no_ref_until_a_pallet_stands_at_it() {
-    let area = Area::new("orphan-copy-create");
-    let root = area.warehouse();
-    let main = head(&root, "main");
-    let copy = root.join(".forklift").join("pallets-copy").join("kept");
-    std::fs::write(&copy, format!("{}\n", main)).unwrap();
-
-    let said = format!(
-        "The copy of pallet \"kept\"'s ref (\"{}\") has no ref beside it and names {}; heal left it as it is. It keeps \
-        nothing alive, so a later gc may free what only that head reaches. To drop it, move the file out of the \
-        pallets-copy folder.",
-        copy.display(), main
-    );
-    let notes = healed(&area, &root)["notes"].clone();
-    // An empty note list is left out of the output.
-    let named = notes.as_array().is_some_and(|notes| notes.iter().any(|note| note.as_str() == Some(said.as_str())));
-    assert!(named, "heal names the copy: {}\n{}", said, notes);
-    assert_eq!(std::fs::read_to_string(&copy).unwrap(), format!("{}\n", main), "heal leaves the copy");
-
-    area.run_ok(&root, &["pallet", "create", "kept", &main]);
-    assert_eq!(head(&root, "kept"), main);
-    assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(ref_path(&root, "kept")).unwrap(), "the copy is the new ref's");
-    let notes = healed(&area, &root)["notes"].clone();
-    assert!(!notes.to_string().contains("has no ref beside it"), "{}", notes);
 }

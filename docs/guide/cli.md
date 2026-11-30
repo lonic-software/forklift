@@ -2951,10 +2951,10 @@ each other it refused with why and the heads found for it, and each damaged ref 
 before judging.
 
 Every write of a pallet's ref also writes a copy of it at `.forklift/pallets-copy/<name>`. `heal`
-sets a copy that differs from an intact ref to the ref's bytes, with a note, and names a copy with
-no ref beside it (of a pallet no checkout stands on) and the head it holds, leaving the copy as it
-is. Any command that moves a pallet refuses, writing nothing, when a link stands at the copy's
-path or one of its folders, a file where one of its folders belongs, or a
+sets a copy that differs from an intact ref to the ref's bytes, with a note, as the
+[recovery guide](recovery.md) describes; a copy no ref stands beside is left as it is. Any command
+that moves a pallet refuses, writing nothing, when a link stands at the copy's path or one of its
+folders, a file where one of its folders belongs, or a
 folder holding anything but empty folders at the copy's path; the message names what stands there.
 Move it out of `.forklift/pallets-copy` and run the command again. The same holds for a metadata
 pallet's copy in `.forklift/meta-copy`. Deleting a pallet removes its copy before its ref, and
