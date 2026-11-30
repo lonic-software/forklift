@@ -233,9 +233,13 @@ const UPDATE_PALLET: &[Entry] = &[
     entry(Change::Mkdir, ".forklift/graph"),
     entry(Change::Write, ".forklift/graph/*.tmp~*"), entry(Change::Rename, ".forklift/graph/*.tmp~*"), entry(Change::Rename, ".forklift/graph/*"),
 ];
-// A ref deletion: the head removed, each parent folder it leaves empty removed (`unlink_ref`, from
-// the source alone), and its last head kept in the tombstones file. A meta pallet is refused.
+// A ref deletion: its copy at pallets-copy/<name> removed first, after a folder at its path holding
+// only folders is removed (`clear_copy_path`), then the head; each parent folder either leaves empty
+// is removed (`unlink_ref`). The parent folders and the folder removal are from the source alone.
+// Its last head is kept in the tombstones file. A meta pallet is refused.
 const DELETE_PALLET: &[Entry] = &[
+    entry(Change::Remove, ".forklift/pallets-copy/{name}/**"), entry(Change::Remove, ".forklift/pallets-copy/{name}"),
+    entry(Change::Remove, ".forklift/pallets-copy/{name:parents}"),
     entry(Change::Remove, ".forklift/pallets/{name}"), entry(Change::Remove, ".forklift/pallets/{name:parents}"),
     entry(Change::Write, ".forklift/tombstones.tmp~*"), entry(Change::Rename, ".forklift/tombstones.tmp~*"), entry(Change::Rename, ".forklift/tombstones"),
 ];
