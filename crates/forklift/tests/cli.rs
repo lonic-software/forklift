@@ -16205,6 +16205,9 @@ fn undo_of_a_delete_refuses_a_pallet_that_took_its_folder_and_names_undo_as() {
     assert_success(&warehouse.run(&["shift", "main"]));
 
     assert_success(&warehouse.run(&["pallet", "delete", "a/b"]));
+    // The deleted pallet's copy outlives it for now, and blocks a birth of "a" until it is moved
+    // out of the copy folder, the refusal's way out; removed here, outside the working tree.
+    forklift_core::util::file_utils::remove_dir_all(&warehouse.root.join(".forklift/pallets-copy/a")).unwrap();
     // A bay creates pallet "a" without journaling anything here.
     let _bay = open_bay(&warehouse, "a");
     let entries = journal_len(&warehouse);

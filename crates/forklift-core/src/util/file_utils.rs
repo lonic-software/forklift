@@ -9671,6 +9671,9 @@ pub(crate) mod tests {
             ("forklift-core/src/util/pack_utils.rs", "sync_pack_folder_again_or_taint", "sync_dir_again_or_taint"),
             ("forklift-core/src/util/pack_utils.rs", "publish_rebuilt_index", "sync_pack_folder_again_or_taint"),
             ("forklift-core/src/util/pallet_utils.rs", "restore_copy", "sync_dir_again_or_taint"),
+            // The removal of an empty folder chain at a copy path, compensating or not.
+            ("forklift-core/src/util/pallet_utils.rs", "clear_copy_path", "sync_dir_again_or_taint"),
+            ("forklift-core/src/util/pallet_utils.rs", "clear_copy_path", "sync_dir_or_taint"),
             ("forklift-core/src/util/pallet_utils.rs", "unlink_ref", "sync_dir_or_taint"),
             ("forklift-core/src/util/ref_heal.rs", "sync_files_again", "sync_dir_again_or_taint"),
         ].into_iter().map(|(file, within, name)| (file.to_string(), within.to_string(), name.to_string())).collect();
