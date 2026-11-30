@@ -539,7 +539,9 @@ fn a_folder_at_a_bays_ref_is_left_where_it_is_and_the_bay_moves() {
 
     area.run_ok(&bay, &["shift", "main"]);
     let notes = healed(&area, &root)["notes"].to_string();
-    assert!(!notes.contains("pallet \\\"team\\\""), "the bay is off the folder: {}", notes);
+    // What is left is "team"'s copy, a file where a folder of "team/x"'s copy path must go:
+    // "team/x"'s note may name it as what stands in the way.
+    assert!(!notes.contains("which bay \\\"team\\\" stands on"), "the bay is off the folder: {}", notes);
     assert_eq!(head(&root, "team/x"), main, "the nested pallet's ref is where it was");
 }
 
