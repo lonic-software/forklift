@@ -2879,12 +2879,13 @@ checkout's journal last recorded for it, the parcels an interrupted operation st
 completing, and the parcel the damaged file's remaining bytes still name (a hash cut short of at
 least 8 characters, or one with a single damaged character, if exactly one parcel matches; bytes
 matching several parcels name a head without saying which, so the ref is refused), and the head
-the ref's copy (`.forklift/pallets-copy/<name>`) names. It
-rebuilds at the one parcel that holds a complete history and that every other head it found leads
-up to. It does not rebuild below a head the store holds that a checkout, the damaged bytes or the
-copy stand on, and such a head whose history is incomplete keeps the ref from being rebuilt at all. A copy that cannot be read
-keeps the ref from being rebuilt until it can be; a copy naming a parcel the store has decided is
-gone is no head, and only names that parcel when nothing else names a head. In a warehouse with an office, that parcel's history must also pass the trust check, as an
+the ref's copy (`.forklift/pallets-copy/<name>`) names. It rebuilds at the one parcel that holds a
+complete history and that every other head it found leads up to. It does not rebuild below a head
+a checkout or the damaged bytes stand on, or a head the copy names that the store holds, and such
+a head whose history is incomplete keeps the ref from being rebuilt at all. A copy that cannot be
+read keeps the ref from being rebuilt until it can be; a copy naming a parcel the store has decided
+is gone is no head, and only names that parcel when nothing else names a head. In a warehouse with
+an office, that parcel's history must also pass the trust check, as an
 undone delete's does. A pallet whose latest journal entry deletes it is never brought back, unless a
 checkout stands on it: it was then made again since, or a shift raced the delete, and the rebuild
 keeps what that checkout stands on (run the delete again if it was meant). Journals are not ordered
