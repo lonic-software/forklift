@@ -297,6 +297,8 @@ const fn shape(description: &'static str, disposition: Option<VanishedDispositio
 // Each shape is a named static so that [`WriterShape::entry`] can name the one its writer
 // produces; [`TAINT_SHAPES`] lists them in match order.
 static PALLET_REF: TaintShape = shape("a pallet ref", Some(Disposition::Ref), &[Is(crate::util::pallet_utils::FOLDER_NAME_PALLETS_ROOT), Names]);
+static PALLET_COPY: TaintShape = shape("a pallet ref's copy", Some(Disposition::Ref),
+    &[Is(crate::util::pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT), Names]);
 static KEEPSAKE: TaintShape = shape("a removed ref's keepsake", Some(Disposition::Keepsake),
     &[Is(crate::util::ref_heal::FOLDER_NAME_REMOVED_REFS), Names]);
 static META_REF: TaintShape = shape("a meta pallet ref", Some(Disposition::MetaRef), &[Is(crate::util::pallet_utils::FOLDER_NAME_META_ROOT), MetaPalletName]);
@@ -386,12 +388,13 @@ static TRUST: TaintShape = shape("the trust anchor", None, &[Is(crate::util::off
 static TRUST_COPY: TaintShape = shape("the trust anchor's copy", None, &[Is(crate::util::office_utils::FILE_NAME_TRUST_COPY)]);
 
 /// Every shape a taint record may name, in match order; the first match wins. The pallets/,
-/// removed-refs/, meta/ and meta-copy/ entries come first, so a ref or keepsake whose name looks
-/// like an object, a shard, a pack or a signature is matched as what it is. A [`WriterShape`]
-/// does not compile until it names a shape; that the shape is listed here is checked in a debug
-/// build, where a [`DurablePath`] built for a variant must classify as the shape it names.
+/// pallets-copy/, removed-refs/, meta/ and meta-copy/ entries come first, so a ref, a copy or a
+/// keepsake whose name looks like an object, a shard, a pack or a signature is matched as what it
+/// is. A [`WriterShape`] does not compile until it names a shape; that the shape is listed here is
+/// checked in a debug build, where a [`DurablePath`] built for a variant must classify as the
+/// shape it names.
 static TAINT_SHAPES: &[&TaintShape] = &[
-    &PALLET_REF, &KEEPSAKE, &META_REF, &META_FOLDER_STRAY, &META_COPY, &META_COPY_STRAY,
+    &PALLET_REF, &PALLET_COPY, &KEEPSAKE, &META_REF, &META_FOLDER_STRAY, &META_COPY, &META_COPY_STRAY,
     &LOOSE_OBJECT, &LOOSE_SIGNATURE, &PACK, &PACK_INDEX, &SIGNATURE_TABLE, &SHARD, &BAY_SHARD,
     &LOAD_MARKER, &POSITION, &POSITION_COPY, &SCOPE, &SCOPE_COPY, &CONSOLIDATION, &CONSOLIDATION_COPY,
     &SKELETON, &SKELETON_COPY, &JOURNAL,
@@ -484,6 +487,7 @@ impl Checkout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WriterShape {
     PalletRef,
+    PalletCopy,
     Keepsake,
     MetaRef,
     MetaCopy,
@@ -536,6 +540,7 @@ impl WriterShape {
     fn entry(self) -> &'static TaintShape {
         match self {
             WriterShape::PalletRef => &PALLET_REF,
+            WriterShape::PalletCopy => &PALLET_COPY,
             WriterShape::Keepsake => &KEEPSAKE,
             WriterShape::MetaRef => &META_REF,
             WriterShape::MetaCopy => &META_COPY,
@@ -637,6 +642,12 @@ impl DurablePath {
     /// [`get_pallet_ref_path`](crate::util::pallet_utils::get_pallet_ref_path) spells it.
     pub fn pallet_ref(name: &str) -> DurablePath {
         Self::declared(WriterShape::PalletRef, name_under(crate::util::pallet_utils::FOLDER_NAME_PALLETS_ROOT, name))
+    }
+
+    /// The copy of user pallet `name`'s ref, spelled as [`DurablePath::pallet_ref`] spells the
+    /// ref, under the pallets-copy folder.
+    pub fn pallet_copy(name: &str) -> DurablePath {
+        Self::declared(WriterShape::PalletCopy, name_under(crate::util::pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT, name))
     }
 
     /// The keepsake of a removed ref, by its slot's file name in the removed-refs folder.
@@ -1538,6 +1549,7 @@ mod tests {
         let shard = "src/lib";
         match shape {
             WriterShape::PalletRef => DurablePath::pallet_ref("team/main"),
+            WriterShape::PalletCopy => DurablePath::pallet_copy("team/main"),
             WriterShape::Keepsake => DurablePath::keepsake("team%2Fmain+1"),
             WriterShape::MetaRef => DurablePath::meta_ref("haul"),
             WriterShape::MetaCopy => DurablePath::meta_copy("haul"),
@@ -1598,6 +1610,7 @@ mod tests {
 
         let rows: &[(WriterShape, &str, &str)] = &[
             (WriterShape::PalletRef, "pallets/team/main", "a pallet ref"),
+            (WriterShape::PalletCopy, "pallets-copy/team/main", "a pallet ref's copy"),
             (WriterShape::Keepsake, "removed-refs/team%2Fmain+1", "a removed ref's keepsake"),
             (WriterShape::MetaRef, "meta/haul", "a meta pallet ref"),
             (WriterShape::MetaCopy, "meta-copy/haul", "a meta pallet ref's copy"),

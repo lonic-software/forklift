@@ -697,13 +697,14 @@ async fn resolve_the_rest(
     for relative in &attempt.vanished {
         match classify_vanished(relative) {
             VanishedClass::Loose(hash) => { loose_candidates.insert(hash, relative.clone()); }
-            // A removed ref: the absence is the visible state, so it is made durable, never undone.
+            // A removed ref, or a removed user ref's copy: the absence is the visible state, so it
+            // is made durable, never undone.
             VanishedClass::Ref => match sync_nearest_ancestor(root, relative) {
                 Ok(()) => refs_resolved.push(relative.to_string_lossy().into_owned()),
                 Err(error) => {
                     remainder.insert(relative.clone());
                     dangling_lines.push(format!(
-                        "a removed pallet ref whose removal could not be made durable: \"{}\" ({})",
+                        "a removed pallet ref or ref copy whose removal could not be made durable: \"{}\" ({})",
                         relative.to_string_lossy(), error
                     ));
                 }
@@ -7416,6 +7417,7 @@ mod tests {
             ("bays/main/inventory/staged/data".into(), "shard"),
             ("pallets/main".into(), "ref"),
             ("pallets/team/feature".into(), "ref"),
+            ("pallets-copy/team/feature".into(), "ref"),
             ("meta/office".into(), "meta ref office"),
             ("meta/tags".into(), "meta ref tags"),
             ("meta-copy/office".into(), "meta copy office"),
@@ -7767,6 +7769,46 @@ mod tests {
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
+    }
+
+    /// A user ref's copy recorded and gone is a removed ref's kind: its absence is made durable.
+    /// Where that cannot be done, the record stays and heal refuses with a line that fits a copy,
+    /// naming its path.
+    ///
+    /// Revert: the pallet copy shape's disposition back to `None`, or the old ref-only line → red.
+    #[test]
+    #[cfg(unix)]
+    fn a_removed_ref_copy_whose_absence_cannot_be_made_durable_is_kept() {
+        use crate::globals::StorageRootScope;
+        use crate::util::file_utils::SyncDirFaultGuard;
+
+        let _serial = lock_activation();
+        taint_utils::activate();
+
+        let root = std::env::temp_dir().join(format!("forklift-recovery-utils-lost-ref-copy-{}", std::process::id()));
+        let _ = crate::util::file_utils::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        let _scope = StorageRootScope::enter(&root);
+        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        let forklift = forklift_root();
+
+        let relative = "pallets-copy/team/main";
+        let folder = forklift.join(relative).parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&folder).unwrap();
+        plant_complete_taint(&forklift, &[relative]);
+
+        let error = {
+            // Only the first sync of the folder fails: heal also syncs the root as it records its
+            // remainder.
+            let _fault = SyncDirFaultGuard::failing_exactly_once(&folder);
+            run_heal().expect_err("an absence that cannot be made durable is kept")
+        };
+
+        assert_durability_taint(&error, &["a removed pallet ref or ref copy whose removal could not be made durable: \
+            \"pallets-copy/team/main\""]);
+        assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
+            [PathBuf::from(relative)].into_iter().collect(), "the record stays");
+        crate::util::file_utils::remove_dir_all(&root).ok();
     }
 
     /// A lost bay path record is resolved with a note, and the bay reads as one that records no

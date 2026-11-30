@@ -24,6 +24,12 @@ pub(crate) const FOLDER_NAME_META_ROOT: &str = "meta";
 /// takes a copy for a pallet.
 pub(crate) const FOLDER_NAME_META_COPY_ROOT: &str = "meta-copy";
 
+/// The folder inside the forklift root that holds each user pallet ref's copy, spelled as the
+/// pallets folder spells the ref (each `/`-separated part of the name a folder): a second record
+/// of its head, written by every head change of it, as a meta ref's copy is (see
+/// [`write_head_locked`]). Nothing reads it as a head yet.
+pub(crate) const FOLDER_NAME_PALLETS_COPY_ROOT: &str = "pallets-copy";
+
 /// The character that qualifies a meta pallet in a revision/wire reference (`@office`).
 /// A bare name is always a user pallet; user names can never start with `@`
 /// (see [`validate_pallet_name`]), so the qualifier is unambiguous.
@@ -191,14 +197,14 @@ pub(crate) fn get_meta_copy_path(name: &str) -> PathBuf {
     path
 }
 
-/// Sync every folder that can hold a pallet ref or a meta ref's copy, so a ref write whose folder
-/// sync failed, with no taint recording that, is synced again: nothing on disk says which ref it
-/// was, and heal runs this first. That is every folder of the user ref tree, and the folders of
-/// each meta ref and each copy (their names are fixed, see [`META_PALLET_NAMES`]), each with the
-/// folders above it.
+/// Sync every folder that can hold a pallet ref or a ref's copy, so a ref write whose folder sync
+/// failed, with no taint recording that, is synced again: nothing on disk says which ref it was,
+/// and heal runs this first. That is every folder of the user ref tree and of the user copy tree
+/// ([`FOLDER_NAME_PALLETS_COPY_ROOT`]), and the folders of each meta ref and each meta copy (their
+/// names are fixed, see [`META_PALLET_NAMES`]), each with the folders above it.
 ///
-/// The ref tree is walked as [`list_pallets_in`] lists it: a link at its root is followed, and no
-/// link inside it is. A folder that is not there, or is gone by the time it is synced, has nothing
+/// Each tree is walked as [`list_pallets_in`] lists the ref tree: a link at its root is followed,
+/// and no link inside it is. A folder that is not there, or is gone by the time it is synced, has nothing
 /// to sync. Each folder gets a plain sync, and each tree's root a full one last, which flushes the
 /// device for all of them.
 ///
@@ -220,10 +226,14 @@ pub fn sync_ref_folders() -> Result<(), String> {
         // A folder another process removed after it was listed (an emptied ref folder is pruned).
         let gone = |folder: &Path| matches!(std::fs::symlink_metadata(folder), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
 
-        // The user ref tree, every folder inside it.
+        // The user ref tree and the user copy tree, every folder inside each.
         let tree = get_namespace_folder(PalletNamespace::User);
-        if tree.is_dir() {
-            let mut pending = vec![tree.clone()];
+        let copy_tree = forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT);
+        for walked in [&tree, &copy_tree] {
+            if !walked.is_dir() {
+                continue;
+            }
+            let mut pending = vec![walked.clone()];
             while let Some(folder) = pending.pop() {
                 let entries = match std::fs::read_dir(&folder) {
                     Ok(entries) => entries,
@@ -263,7 +273,7 @@ pub fn sync_ref_folders() -> Result<(), String> {
                 }
             }
         }
-        let roots = [tree, get_namespace_folder(PalletNamespace::Meta), forklift_root().join(FOLDER_NAME_META_COPY_ROOT)];
+        let roots = [tree, copy_tree, get_namespace_folder(PalletNamespace::Meta), forklift_root().join(FOLDER_NAME_META_COPY_ROOT)];
         for folder in folders.iter().filter(|folder| !roots.contains(folder)) {
             if let Err(error) = file_utils::fsync_dir_data(folder) {
                 if !gone(folder) {
@@ -290,7 +300,7 @@ pub fn sync_ref_folders() -> Result<(), String> {
     }
 }
 
-/// What stands at a meta ref's copy path.
+/// What stands at a ref's copy path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MetaCopyState {
     /// Nothing stands there.
@@ -1712,8 +1722,8 @@ pub fn update_pallet_head_in(
 }
 
 /// [`update_pallet_head_in`] for undo's put-back, which moves a ref back from the head its
-/// journaled operation left to the one before it: the write is ordered as a backward move, so a
-/// meta ref's copy is written only after the ref write returned Ok (see [`write_head_locked`]).
+/// journaled operation left to the one before it: the write is ordered as a backward move, so the
+/// ref's copy is written only after the ref write returned Ok (see [`write_head_locked`]).
 pub(crate) fn put_back_pallet_head_in(
     namespace: PalletNamespace,
     name: &str,
@@ -1798,9 +1808,10 @@ pub(crate) fn compensating_head_write(name: &str,
         _ => ClosureSource::Verify,
     };
 
-    // A put-back moves the ref back, as `put_back_pallet_head_in` does; only a meta ref reads the
-    // order, so the user write is the same either way.
-    update_pallet_head_checked(PalletNamespace::User, name, Some(expected), new, &RefPreconditions::NONE, source, None, None, None, None, None, WriteOrder::Backward)
+    // Undo's put-back moved the ref back to `expected`; this write moves it on to `new`, the head
+    // the operation left, so it takes the forward order: the copy is written first, as a
+    // compensating write too, and never left behind the ref (see `write_head_locked`).
+    update_pallet_head_checked(PalletNamespace::User, name, Some(expected), new, &RefPreconditions::NONE, source, None, None, None, None, None, WriteOrder::Forward)
 }
 
 /// Where a head write's judgement of the new head's closure comes from.
@@ -1815,8 +1826,8 @@ enum ClosureSource<'a> {
     PutBack(&'a PutBackBasis<'a>),
 }
 
-/// Which way a head write moves its ref, which orders a meta ref's copy write against the ref
-/// write (see [`write_head_locked`]). Only undo's put-back is backward.
+/// Which way a head write moves its ref, which orders the ref's copy write against the ref write
+/// (see [`write_head_locked`]). Only undo's put-back is backward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WriteOrder {
     Forward,
@@ -2475,8 +2486,9 @@ pub(crate) fn update_pallet_head_locked(
 /// [`update_pallet_head_locked`], or with `damaged`, the repair of a ref damaged that way
 /// ([`repair_pallet_head`]): the compare inside the hold expects the damage, not a head.
 ///
-/// A meta ref's write also writes its copy ([`FOLDER_NAME_META_COPY_ROOT`]), under this same
-/// hold. Outside a write in flight, the copy names the ref's head, its own prior head, or the
+/// A ref's write also writes its copy, under this same hold: a user ref's in
+/// [`FOLDER_NAME_PALLETS_COPY_ROOT`], a meta ref's in [`FOLDER_NAME_META_COPY_ROOT`], in the same
+/// orders. Outside a write in flight, the copy names the ref's head, its own prior head, or the
 /// head of a forward write that passed every check of its own (left ahead by a crash or a failed
 /// restore); a backward write never leaves it at a head older than the ref's:
 /// - A forward write over a standing ref (every write but undo's put-back, a move to an ancestor
@@ -2493,14 +2505,24 @@ pub(crate) fn update_pallet_head_locked(
 ///   folder, so a copy written after it could outlive it across a power cut. The copy is then left
 ///   at its prior head, the newer one. Once the ref write returned Ok the put-back has happened,
 ///   so a copy write that fails after it fails nothing: the copy stays at its prior head, the
-///   newer one, as after an error, until the copy mend ([`mend_meta_copy`]) sets it to the ref.
-///   A birth's copy failure, by contrast, is returned: a put-back's caller undoes the rest of its
-///   operation on an error, which would leave the undo half applied, while a birth's caller only
-///   reports it.
+///   newer one, as after an error, until a mend sets it to the ref (for a meta ref,
+///   [`mend_meta_copy`]). A birth's copy failure, by contrast, is returned beside a ref that
+///   stands, as a ref write that lands and still fails is: a put-back's caller undoes the rest of
+///   its operation on an error, which would leave the undo half applied.
 ///
-/// With `compensating`, a user ref is written as a compensating write
-/// ([`file_utils::write_file_compensating`]), so a taint standing does not refuse it: only for a
-/// put-back judged against its basis ([`compensating_head_write`]).
+/// Before anything is written, the fetch ledger included, and in every order, the ref path is
+/// judged ([`judge_ref_path`]) and then the copy path ([`clear_copy_path`]). The ref path comes
+/// first because a user ref's copy path mirrors its ref path: a standing pallet whose name extends
+/// this one, or that this one extends, blocks both, and only the ref path's refusal leaves its
+/// copy where it is. At the copy path, a link, something other than a folder where a folder is needed,
+/// or a folder at the copy path that holds anything but folders is refused, and a folder there
+/// that holds only folders is removed. A copy that outlived its ref can leave either blockage
+/// for a nested name; for a meta ref, whose names are fixed, only a hand edit can, and a
+/// put-back refused for one fails like any other.
+///
+/// With `compensating`, a user ref and its copy are written as compensating writes
+/// ([`file_utils::write_file_compensating`]), so a taint standing does not refuse them: only for
+/// a write judged against a put-back's basis ([`compensating_head_write`]).
 #[allow(clippy::too_many_arguments)]
 fn write_head_locked(
     lock: &crate::util::lock_utils::RefLock,
@@ -2537,6 +2559,15 @@ fn write_head_locked(
         None => require_head(namespace, name, expected)?,
     };
 
+    // The ref path before the copy path: what blocks a copy path may be the copy of a standing
+    // ref, whose own path is refused here without a way out that would move it.
+    judge_ref_path(namespace, name)?;
+    let copy = match namespace {
+        PalletNamespace::User => DurablePath::pallet_copy(name),
+        PalletNamespace::Meta => DurablePath::meta_copy(name),
+    };
+    clear_copy_path(namespace, name, &copy, compensating)?;
+
     if let Some(old) = left {
         crate::util::fetch_ledger::record_fetch(lock, old, name)?;
     }
@@ -2544,43 +2575,37 @@ fn write_head_locked(
     let path = ref_durable_path(namespace, name);
     let bytes = format!("{}\n", new).into_bytes();
     let landed = || get_pallet_head_in(namespace, name).ok().flatten().as_deref() == Some(new);
+    let write_ref = || match compensating {
+        false => write_ref_file(&path, name, &bytes),
+        true => write_ref_file_with(&path, name, &bytes, file_utils::write_file_compensating),
+    };
+    let write_copy = || write_copy_file(&copy, &bytes, compensating);
 
-    let written = match namespace {
-        PalletNamespace::User => match compensating {
-            false => write_ref_file(&path, name, &bytes),
-            true => write_ref_file_with(&path, name, &bytes, file_utils::write_file_compensating),
-        },
-        PalletNamespace::Meta => {
-            let copy = DurablePath::meta_copy(name);
+    let written = match (order, found.is_some()) {
+        (WriteOrder::Backward, _) => write_ref().map(|()| { let _ = write_copy(); }),
+        (WriteOrder::Forward, false) => {
+            let written = write_ref();
 
-            match (order, found.is_some()) {
-                (WriteOrder::Backward, _) => write_ref_file(&path, name, &bytes)
-                    .map(|()| { let _ = write_copy_file(&copy, &bytes); }),
-                (WriteOrder::Forward, false) => {
-                    let written = write_ref_file(&path, name, &bytes);
-
-                    match landed() {
-                        true => written.and(write_copy_file(&copy, &bytes)),
-                        false => written,
+            match landed() {
+                true => written.and(write_copy()),
+                false => written,
+            }
+        }
+        (WriteOrder::Forward, true) => {
+            let prior = read_file_state(copy.as_path())?;
+            // A copy already at the new bytes is not written again (`write_copy_file`), and
+            // `restore_copy` finds it at its prior state.
+            match write_copy() {
+                Ok(()) => match write_ref() {
+                    // Restored only beside a ref that reads back at another head: one that does
+                    // not read back may have landed.
+                    Err(e) if get_pallet_head_in(namespace, name).is_ok_and(|head| head.as_deref() != Some(new)) => {
+                        Err(restore_copy(&copy, &prior, e))
                     }
-                }
-                (WriteOrder::Forward, true) => {
-                    let prior = read_file_state(copy.as_path())?;
-                    // A copy already at the new bytes is not written again (`write_copy_file`),
-                    // and `restore_copy` finds it at its prior state.
-                    match write_copy_file(&copy, &bytes) {
-                        Ok(()) => match write_ref_file(&path, name, &bytes) {
-                            // Restored only beside a ref that reads back at another head: one that
-                            // does not read back may have landed.
-                            Err(e) if get_pallet_head_in(namespace, name).is_ok_and(|head| head.as_deref() != Some(new)) => {
-                                Err(restore_copy(&copy, &prior, e))
-                            }
-                            written => written,
-                        },
-                        // The ref is not written, so it holds its prior head.
-                        Err(e) => Err(restore_copy(&copy, &prior, e)),
-                    }
-                }
+                    written => written,
+                },
+                // The ref is not written, so it holds its prior head.
+                Err(e) => Err(restore_copy(&copy, &prior, e)),
             }
         }
     };
@@ -2610,12 +2635,9 @@ fn write_ref_file_with(durable: &DurablePath,
     let path = durable.as_path();
     // A folder where the ref file must go (left by a nested name whose emptied folders could not
     // be removed) reads as an unborn pallet; writing over it is refused by name, never attempted.
+    // `judge_ref_path` refuses it first; this is the guard at the write.
     if path.is_dir() {
-        return Err(format!(
-            "Refusing to write the ref of pallet \"{}\": a folder stands where its ref file must go \
-            (\"{}\"). Move that folder out of the pallets folder, and run the command again.",
-            name, std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy()
-        ));
+        return Err(folder_at_ref_path(name, path));
     }
 
     if let Some(parent) = path.parent() {
@@ -2625,8 +2647,75 @@ fn write_ref_file_with(durable: &DurablePath,
     write(durable, bytes)
 }
 
-/// Write a meta ref's copy at `durable` with `bytes`, unless it already holds exactly them.
-fn write_copy_file(durable: &DurablePath, bytes: &[u8]) -> Result<(), String> {
+/// The refusal of a folder at pallet `name`'s ref path `path` that holds no pallet's ref.
+fn folder_at_ref_path(name: &str, path: &Path) -> String {
+    format!(
+        "Refusing to write the ref of pallet \"{}\": a folder stands where its ref file must go \
+        (\"{}\"). Move that folder out of the pallets folder, and run the command again.",
+        name, std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy()
+    )
+}
+
+/// Judge pallet `name`'s ref path in `namespace` before its write writes anything, the way the
+/// ref write meets it (following links, as [`write_ref_file_with`] does). A folder at the ref path
+/// is refused. For a user ref, when the folder holds the ref of a pallet whose name extends this
+/// one ([`collect_pallet_names`]), the refusal states that fact and names no way out, since moving
+/// the folder would move that pallet's ref; otherwise, as for a meta ref, it is the write's own
+/// refusal. (A link at the ref path never reaches here: the head's read refuses it first.) Something other than a folder at a folder the ref needs, such as the ref of a pallet
+/// this name extends, is refused stating the fact. Nothing is removed.
+fn judge_ref_path(namespace: PalletNamespace, name: &str) -> Result<(), RefUpdateError> {
+    let durable = ref_durable_path(namespace, name);
+    let path = durable.as_path();
+    let absolute = |at: &Path| std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf()).to_string_lossy().into_owned();
+
+    if path.is_dir() {
+        if namespace == PalletNamespace::User {
+            let mut below = Vec::new();
+            collect_pallet_names(path, name, &mut below)?;
+            if let Some(standing) = below.first() {
+                return Err(RefUpdateError::Failed(format!(
+                    "Refusing to write the ref of pallet \"{}\": a folder stands where its ref file \
+                    must go (\"{}\"), and the ref of pallet \"{}\" stands below it. Nothing was \
+                    written.",
+                    name, absolute(path), standing
+                )));
+            }
+        }
+
+        return Err(RefUpdateError::Failed(folder_at_ref_path(name, path)));
+    }
+
+    // Every folder the ref needs, from the namespace folder down to the ref's own folder.
+    let root = get_namespace_folder(namespace);
+    let mut needed = vec![root.clone()];
+    if let Some(parent) = path.parent().and_then(|parent| parent.strip_prefix(&root).ok()) {
+        let mut folder = root.clone();
+        for part in parent.components() {
+            folder.push(part);
+            needed.push(folder.clone());
+        }
+    }
+    for folder in &needed {
+        match std::fs::metadata(folder) {
+            // Nothing stands below a folder that is not there; the write creates it.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(RefUpdateError::Failed(format!("Error while reading \"{}\": {}", folder.to_string_lossy(), e))),
+            Ok(metadata) if !metadata.is_dir() => return Err(RefUpdateError::Failed(format!(
+                "Refusing to write the ref of pallet \"{}\": something other than a folder stands \
+                where a folder its ref needs must be (\"{}\"), such as the ref of a pallet whose \
+                name this one extends. Nothing was written.",
+                name, absolute(folder)
+            ))),
+            Ok(_) => {}
+        }
+    }
+
+    Ok(())
+}
+
+/// Write a ref's copy at `durable` with `bytes`, unless it already holds exactly them; with
+/// `compensating`, as a compensating write ([`file_utils::write_file_compensating`]).
+fn write_copy_file(durable: &DurablePath, bytes: &[u8], compensating: bool) -> Result<(), String> {
     let path = durable.as_path();
     if read_file_state(path).ok() == Some(MetaCopyState::Bytes(bytes.to_vec())) {
         return Ok(());
@@ -2636,10 +2725,102 @@ fn write_copy_file(durable: &DurablePath, bytes: &[u8]) -> Result<(), String> {
         file_utils::create_folder_if_not_exists(parent)?;
     }
 
-    file_utils::write_file_atomically(durable, bytes)
+    match compensating {
+        false => file_utils::write_file_atomically(durable, bytes),
+        true => file_utils::write_file_compensating(durable, bytes),
+    }
 }
 
-/// Put a meta ref's copy at `durable` back to `prior`, after the write `error` left the ref at its
+/// Judge the copy path `copy` of pallet `name` in `namespace` before its write writes anything,
+/// never following a link, from the copy folder down. A link at the copy path or at a folder it
+/// needs, something other than a folder at a folder it needs, or a folder at the copy path that
+/// holds anything but folders is refused, naming its absolute path. A folder at the copy path that
+/// holds only folders holds no head, and is removed, deepest first, each removal's folder synced;
+/// unless the write is `compensating`, a standing taint refuses it first, with nothing changed. A
+/// file there is left for the copy write, which replaces it; no file is ever removed here, since
+/// one may hold the only remaining record of a lost ref's head.
+fn clear_copy_path(namespace: PalletNamespace,
+                   name: &str,
+                   copy: &DurablePath,
+                   compensating: bool) -> Result<(), RefUpdateError> {
+    let folder_name = match namespace {
+        PalletNamespace::User => FOLDER_NAME_PALLETS_COPY_ROOT,
+        PalletNamespace::Meta => FOLDER_NAME_META_COPY_ROOT,
+    };
+    let root = forklift_root().join(folder_name);
+    let path = copy.as_path();
+    let refuse = |at: &Path, what: &str| RefUpdateError::Failed(format!(
+        "Refusing to write the copy of pallet \"{}\"'s ref: {} (\"{}\"). Nothing was written. Move \
+        it out of the {} folder, and run the command again.",
+        PalletRef { namespace, name: name.to_string() }.to_wire(), what,
+        std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf()).to_string_lossy(), folder_name
+    ));
+    let unreadable = |at: &Path, e: std::io::Error| RefUpdateError::Failed(format!("Error while reading \"{}\": {}", at.to_string_lossy(), e));
+
+    // Every folder the copy needs, from the copy folder down to the copy's own folder.
+    let mut needed = vec![root.clone()];
+    if let Some(parent) = path.parent().and_then(|parent| parent.strip_prefix(&root).ok()) {
+        let mut folder = root.clone();
+        for part in parent.components() {
+            folder.push(part);
+            needed.push(folder.clone());
+        }
+    }
+    for folder in &needed {
+        match std::fs::symlink_metadata(folder) {
+            // Nothing stands below a folder that is not there.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(unreadable(folder, e)),
+            Ok(metadata) if metadata.file_type().is_symlink() => return Err(refuse(folder, "a link stands where a folder it needs must be")),
+            Ok(metadata) if !metadata.is_dir() => return Err(refuse(folder, "something other than a folder stands where a folder it needs must be")),
+            Ok(_) => {}
+        }
+    }
+
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(unreadable(path, e)),
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(refuse(path, "a link stands where the copy must go")),
+        Ok(metadata) if metadata.is_dir() => {
+            // Every folder of the tree at the copy path, each listed before the folders inside it.
+            let mut folders = vec![path.to_path_buf()];
+            let mut index = 0;
+            while index < folders.len() {
+                let folder = folders[index].clone();
+                index += 1;
+                for entry in std::fs::read_dir(&folder).map_err(|e| unreadable(&folder, e))? {
+                    // A directory entry's type is the entry's own, never a link's target.
+                    let entry = entry.map_err(|e| unreadable(&folder, e))?;
+                    match entry.file_type().map_err(|e| unreadable(&entry.path(), e))?.is_dir() {
+                        true => folders.push(entry.path()),
+                        false => return Err(refuse(path, "a folder that holds more than empty folders stands where the copy must go")),
+                    }
+                }
+            }
+
+            if !compensating {
+                file_utils::refuse_if_taint_standing(&[copy])?;
+            }
+            // Deepest first: each folder is listed before the folders inside it.
+            for folder in folders.iter().rev() {
+                file_utils::remove_dir(folder)
+                    .map_err(|e| format!("Error while removing the folder \"{}\": {}", folder.to_string_lossy(), e))?;
+                if let Some(parent) = folder.parent() {
+                    match compensating {
+                        false => file_utils::sync_dir_or_taint(parent, &[copy])?,
+                        true => file_utils::sync_dir_again_or_taint(parent, &[copy])?,
+                    }
+                }
+            }
+
+            Ok(())
+        }
+        // A file, which the copy write replaces.
+        Ok(_) => Ok(()),
+    }
+}
+
+/// Put a ref's copy at `durable` back to `prior`, after the write `error` left the ref at its
 /// own prior head, and return the error to report. The restore is read back, since a write can
 /// land and still return an error; one that did not land leaves the copy at the new head, which
 /// passed every check of the write, and says so. A compensating write
@@ -2753,7 +2934,7 @@ pub fn mend_meta_copy(name: &str, judged_ref: &[u8], judged_copy: &MetaCopyState
         return Ok(CopyMend::AfterTaint);
     }
 
-    write_copy_file(&copy, judged_ref).map_err(CopyMendError::WriteFailed)?;
+    write_copy_file(&copy, judged_ref, false).map_err(CopyMendError::WriteFailed)?;
 
     Ok(CopyMend::Mended)
 }
@@ -3190,7 +3371,8 @@ pub(crate) mod tests {
         let user = get_pallet_ref_path(PalletNamespace::User, "a/b/c");
         let meta = get_pallet_ref_path(PalletNamespace::Meta, crate::util::tag_utils::TAGS_PALLET_NAME);
         let copy = get_meta_copy_path(crate::util::tag_utils::TAGS_PALLET_NAME);
-        for path in [&user, &meta, &copy] {
+        let user_copy = DurablePath::pallet_copy("a/b/c").as_path().to_path_buf();
+        for path in [&user, &meta, &copy, &user_copy] {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, b"ref").unwrap();
         }
@@ -3202,9 +3384,11 @@ pub(crate) mod tests {
         std::fs::create_dir_all(copies.join("junk")).unwrap();
 
         let pallets = get_namespace_folder(PalletNamespace::User);
+        let user_copies = forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT);
         let folders = [
             forklift_root(), pallets.clone(), pallets.join("a"), pallets.join("a").join("b"),
             get_namespace_folder(PalletNamespace::Meta), copies.clone(),
+            user_copies.clone(), user_copies.join("a"), user_copies.join("a").join("b"),
         ];
         {
             let _full = SyncDirFaultGuard::recording();
@@ -3218,12 +3402,20 @@ pub(crate) mod tests {
             assert!(!attempted.contains(&copies.join("junk")), "a folder holding no copy is synced: {:?}", attempted);
         }
 
-        let failing = pallets.join("a");
+        {
+            let failing = pallets.join("a");
+            let _full = SyncDirFaultGuard::recording();
+            let _fault = DirSyncFaultGuard::failing_exactly(&failing);
+            assert_eq!(sync_ref_folders(), Err(format!("injected directory-sync failure for \"{}\"", failing.to_string_lossy())));
+            let attempted = attempts();
+            assert!(attempted.contains(&copies), "the folders after the failure are synced: {:?}", attempted);
+        }
+
+        // A nested folder of the user copy tree is walked too: its failure is returned.
+        let failing = user_copies.join("a").join("b");
         let _full = SyncDirFaultGuard::recording();
         let _fault = DirSyncFaultGuard::failing_exactly(&failing);
         assert_eq!(sync_ref_folders(), Err(format!("injected directory-sync failure for \"{}\"", failing.to_string_lossy())));
-        let attempted = attempts();
-        assert!(attempted.contains(&copies), "the folders after the failure are synced: {:?}", attempted);
     }
 
     /// A position and its copy land in their own checkout's folder, each under its own name: the
@@ -3506,6 +3698,9 @@ pub(crate) mod tests {
                         Then::Lands => {
                             assert_eq!(written, Ok(()), "{}", label);
                             assert_eq!(after.as_ref(), Some(&from), "{}: the write must land", label);
+                            assert_eq!(read_file_state(DurablePath::pallet_copy("main").as_path()).unwrap(),
+                                MetaCopyState::Bytes(format!("{}\n", from).into_bytes()),
+                                "{}: the copy lands at the operation's head beside the ref", label);
                         }
                         refused => {
                             match refused {
@@ -3669,6 +3864,59 @@ pub(crate) mod tests {
             std::fs::write(get_meta_copy_path(name), format!("{}\n", head)).unwrap();
         }
 
+        /// The pallets an ordering test runs over: meta pallet `meta`, and a user pallet with a
+        /// nested name, whose copy is written in the same orders.
+        fn both(meta: &'static str) -> [(PalletNamespace, &'static str); 2] {
+            [(PalletNamespace::Meta, meta), (PalletNamespace::User, "team/main")]
+        }
+
+        fn copy_path_in(namespace: PalletNamespace, name: &str) -> PathBuf {
+            match namespace {
+                PalletNamespace::User => DurablePath::pallet_copy(name),
+                PalletNamespace::Meta => DurablePath::meta_copy(name),
+            }.as_path().to_path_buf()
+        }
+
+        fn copy_state_in(namespace: PalletNamespace, name: &str) -> MetaCopyState {
+            read_file_state(&copy_path_in(namespace, name)).unwrap()
+        }
+
+        fn head_in(namespace: PalletNamespace, name: &str) -> Option<String> {
+            get_pallet_head_in(namespace, name).unwrap()
+        }
+
+        fn write_in(namespace: PalletNamespace, name: &str, expected: Option<&str>, new: &str) -> Result<(), RefUpdateError> {
+            update_pallet_head_in(namespace, name, expected, new, &RefPreconditions::NONE)
+        }
+
+        fn set_copy_in(namespace: PalletNamespace, name: &str, head: &str) {
+            std::fs::write(copy_path_in(namespace, name), format!("{}\n", head)).unwrap();
+        }
+
+        /// The folder of the copy at `path` made read-only, so no copy write can land there,
+        /// until the guard drops; nothing the up-front check judges stands in the way.
+        #[cfg(unix)]
+        struct CopyFolderBlocked(PathBuf);
+
+        #[cfg(unix)]
+        impl CopyFolderBlocked {
+            fn at(path: &Path) -> Self {
+                use std::os::unix::fs::PermissionsExt;
+                let folder = path.parent().unwrap().to_path_buf();
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+                CopyFolderBlocked(folder)
+            }
+        }
+
+        #[cfg(unix)]
+        impl Drop for CopyFolderBlocked {
+            fn drop(&mut self) {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
         /// A folder where a file must go, which no write renames over.
         fn plant_folder(path: &Path) {
             if path.is_file() {
@@ -3709,20 +3957,28 @@ pub(crate) mod tests {
         }
 
         /// A forward write over a standing ref writes the copy first, and a copy that cannot be
-        /// written fails the write with the ref still at its prior head.
-        /// Revert: write the ref before the copy → the ref moves to H2 → red.
+        /// written fails the write with the ref still at its prior head; for a meta ref and a
+        /// user ref alike.
+        /// Revert: write the ref before the copy → the ref moves to H2 → red. Drop the user
+        /// copy write → the user row's copy is absent → red.
+        /// Unix only: the copy is kept from landing by a read-only folder.
+        #[cfg(unix)]
         #[test]
         fn a_copy_that_cannot_be_written_leaves_a_standing_ref_where_it_was() {
-            let (_root, _scope) = scratch("meta-copy-forward");
-            let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
-            write("tags", None, &h1).unwrap();
-            assert_eq!(copy_state("tags"), ref_bytes(&h1), "the copy holds the ref's own bytes");
+            for (namespace, name) in both("tags") {
+                let (_root, _scope) = scratch(&format!("copy-forward-{:?}", namespace));
+                let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
+                write_in(namespace, name, None, &h1).unwrap();
+                assert_eq!(copy_state_in(namespace, name), ref_bytes(&h1), "{:?}: the copy holds the ref's own bytes", namespace);
 
-            plant_folder(&get_meta_copy_path("tags"));
-            let written = write("tags", Some(&h1), &h2);
+                let written = {
+                    let _blocked = CopyFolderBlocked::at(&copy_path_in(namespace, name));
+                    write_in(namespace, name, Some(&h1), &h2)
+                };
 
-            assert!(written.is_err(), "{:?}", written);
-            assert_eq!(head("tags").as_deref(), Some(h1.as_str()), "the ref must stay at its prior head");
+                assert!(written.is_err(), "{:?}: {:?}", namespace, written);
+                assert_eq!(head_in(namespace, name).as_deref(), Some(h1.as_str()), "{:?}: the ref must stay at its prior head", namespace);
+            }
         }
 
         /// A forward write whose copy landed and whose ref was never written puts the copy back to
@@ -3733,30 +3989,33 @@ pub(crate) mod tests {
         /// cases red.
         #[test]
         fn a_copy_that_landed_beside_a_ref_that_did_not_is_put_back_as_it_was() {
-            for case in ["same", "absent", "older", "same, taint standing", "absent, taint standing", "older, taint standing"] {
-                let (_root, _scope) = scratch(&format!("meta-copy-restore-{}", case));
-                let (h0, h1, h2) = (stub_parcel("h0"), stub_parcel("h1"), stub_parcel("h2"));
-                write("tags", None, &h0).unwrap();
-                write("tags", Some(&h0), &h1).unwrap();
+            for (namespace, name) in both("tags") {
+                for case in ["same", "absent", "older", "same, taint standing", "absent, taint standing", "older, taint standing"] {
+                    let case = format!("{:?}, {}", namespace, case);
+                    let (_root, _scope) = scratch(&format!("copy-restore-{}", case.replace([' ', ','], "-")));
+                    let (h0, h1, h2) = (stub_parcel("h0"), stub_parcel("h1"), stub_parcel("h2"));
+                    write_in(namespace, name, None, &h0).unwrap();
+                    write_in(namespace, name, Some(&h0), &h1).unwrap();
 
-                // Both parse, so the write takes the forward path over a standing ref.
-                match case {
-                    "absent" | "absent, taint standing" => file_utils::remove_file(get_meta_copy_path("tags")).unwrap(),
-                    "older" | "older, taint standing" => set_copy("tags", &h0),
-                    _ => {}
+                    // Both parse, so the write takes the forward path over a standing ref.
+                    if case.contains("absent") {
+                        file_utils::remove_file(copy_path_in(namespace, name)).unwrap();
+                    } else if case.contains("older") {
+                        set_copy_in(namespace, name, &h0);
+                    }
+                    let before = copy_state_in(namespace, name);
+                    let standing = case.ends_with("taint standing");
+                    let _landed = if standing { land_next_write_leaving_a_taint(&copy_path_in(namespace, name)) } else { land_next_write_with_an_error() };
+
+                    let written = write_in(namespace, name, Some(&h1), &h2);
+
+                    assert!(written.is_err(), "{}: the copy write returns the taint's error", case);
+                    assert_eq!(head_in(namespace, name).as_deref(), Some(h1.as_str()), "{}: the ref is never written", case);
+                    assert_eq!(copy_state_in(namespace, name), before, "{}: the copy must be back as it was", case);
+                    let Err(RefUpdateError::Failed(message)) = written else { panic!("{}: {:?}", case, written) };
+                    assert!(!message.contains("could not be put back"), "{}: {}", case, message);
+                    assert_eq!(taint_utils::read_taints(&forklift_root()).unwrap().standing(), standing, "{}", case);
                 }
-                let before = copy_state("tags");
-                let standing = case.ends_with("taint standing");
-                let _landed = if standing { land_next_write_leaving_a_taint(&get_meta_copy_path("tags")) } else { land_next_write_with_an_error() };
-
-                let written = write("tags", Some(&h1), &h2);
-
-                assert!(written.is_err(), "{}: the copy write returns the taint's error", case);
-                assert_eq!(head("tags").as_deref(), Some(h1.as_str()), "{}: the ref is never written", case);
-                assert_eq!(copy_state("tags"), before, "{}: the copy must be back as it was", case);
-                let Err(RefUpdateError::Failed(message)) = written else { panic!("{}: {:?}", case, written) };
-                assert!(!message.contains("could not be put back"), "{}: {}", case, message);
-                assert_eq!(taint_utils::read_taints(&forklift_root()).unwrap().standing(), standing, "{}", case);
             }
         }
 
@@ -3799,24 +4058,26 @@ pub(crate) mod tests {
         #[cfg(unix)]
         #[test]
         fn a_copy_put_back_to_its_absence_whose_folder_sync_fails_taints_the_copy() {
-            let (_root, _scope) = scratch("meta-copy-restore-sync");
-            let (h0, h1) = (stub_parcel("h0"), stub_parcel("h1"));
-            write("tags", None, &h0).unwrap();
-            file_utils::remove_file(get_meta_copy_path("tags")).unwrap();
-            let before = copy_state("tags");
-            let _landed = land_next_write_with_an_error();
+            for ((namespace, name), recorded) in both("tags").into_iter().zip(["meta-copy/tags", "pallets-copy/team/main"]) {
+                let (_root, _scope) = scratch(&format!("copy-restore-sync-{:?}", namespace));
+                let (h0, h1) = (stub_parcel("h0"), stub_parcel("h1"));
+                write_in(namespace, name, None, &h0).unwrap();
+                file_utils::remove_file(copy_path_in(namespace, name)).unwrap();
+                let before = copy_state_in(namespace, name);
+                let _landed = land_next_write_with_an_error();
 
-            let written = {
-                let copies = get_meta_copy_path("tags").parent().unwrap().to_path_buf();
-                let _fault = file_utils::SyncDirFaultGuard::failing_exactly_after(&copies, 1);
-                write("tags", Some(&h0), &h1)
-            };
+                let written = {
+                    let copies = copy_path_in(namespace, name).parent().unwrap().to_path_buf();
+                    let _fault = file_utils::SyncDirFaultGuard::failing_exactly_after(&copies, 1);
+                    write_in(namespace, name, Some(&h0), &h1)
+                };
 
-            assert!(written.is_err(), "{:?}", written);
-            assert_eq!(head("tags").as_deref(), Some(h0.as_str()), "the ref is never written");
-            assert_eq!(copy_state("tags"), before, "the copy is back to its absence");
-            assert_eq!(taint_utils::read_taints(&forklift_root()).unwrap().recorded,
-                [PathBuf::from("meta-copy/tags")].into_iter().collect(), "the copy alone is recorded");
+                assert!(written.is_err(), "{:?}: {:?}", namespace, written);
+                assert_eq!(head_in(namespace, name).as_deref(), Some(h0.as_str()), "{:?}: the ref is never written", namespace);
+                assert_eq!(copy_state_in(namespace, name), before, "{:?}: the copy is back to its absence", namespace);
+                assert_eq!(taint_utils::read_taints(&forklift_root()).unwrap().recorded,
+                    [PathBuf::from(recorded)].into_iter().collect(), "{:?}: the copy alone is recorded", namespace);
+            }
         }
 
         /// A copy already holding the new bytes is not written again.
@@ -3824,17 +4085,19 @@ pub(crate) mod tests {
         /// ref stays at H1 → red.
         #[test]
         fn a_copy_already_at_the_new_head_is_not_written_again() {
-            let (_root, _scope) = scratch("meta-copy-skip");
-            let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
-            write("tags", None, &h1).unwrap();
-            set_copy("tags", &h2);
-            let _landed = land_next_write_with_an_error();
+            for (namespace, name) in both("tags") {
+                let (_root, _scope) = scratch(&format!("copy-skip-{:?}", namespace));
+                let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
+                write_in(namespace, name, None, &h1).unwrap();
+                set_copy_in(namespace, name, &h2);
+                let _landed = land_next_write_with_an_error();
 
-            let written = write("tags", Some(&h1), &h2);
+                let written = write_in(namespace, name, Some(&h1), &h2);
 
-            assert!(written.is_err(), "the ref write returns the taint's error");
-            assert_eq!(head("tags").as_deref(), Some(h2.as_str()), "the ref write is the first write, and it lands");
-            assert_eq!(copy_state("tags"), ref_bytes(&h2));
+                assert!(written.is_err(), "{:?}: the ref write returns the taint's error", namespace);
+                assert_eq!(head_in(namespace, name).as_deref(), Some(h2.as_str()), "{:?}: the ref write is the first write, and it lands", namespace);
+                assert_eq!(copy_state_in(namespace, name), ref_bytes(&h2), "{:?}", namespace);
+            }
         }
 
         /// What stands at a meta ref's copy path, and at its own path, decides the read and the
@@ -4072,16 +4335,22 @@ pub(crate) mod tests {
         /// A birth writes the ref first: a copy that cannot be written fails the write with the
         /// ref born at the new head.
         /// Revert: write the copy first on a birth → the ref is never written → red.
+        /// Unix only: the copy is kept from landing by a read-only folder.
+        #[cfg(unix)]
         #[test]
         fn a_birth_whose_copy_cannot_be_written_leaves_the_ref_born() {
-            let (_root, _scope) = scratch("meta-copy-birth");
-            let h1 = stub_parcel("h1");
-            plant_folder(&get_meta_copy_path("kv"));
+            for (namespace, name) in both("kv") {
+                let (_root, _scope) = scratch(&format!("copy-birth-{:?}", namespace));
+                let h1 = stub_parcel("h1");
 
-            let written = write("kv", None, &h1);
+                let written = {
+                    let _blocked = CopyFolderBlocked::at(&copy_path_in(namespace, name));
+                    write_in(namespace, name, None, &h1)
+                };
 
-            assert!(written.is_err(), "the copy's failure is reported");
-            assert_eq!(head("kv").as_deref(), Some(h1.as_str()), "the ref must stand at the new head");
+                assert!(written.is_err(), "{:?}: the copy's failure is reported", namespace);
+                assert_eq!(head_in(namespace, name).as_deref(), Some(h1.as_str()), "{:?}: the ref must stand at the new head", namespace);
+            }
         }
 
         /// A birth refused before any rename writes no copy.
@@ -4089,15 +4358,48 @@ pub(crate) mod tests {
         /// pallet never born → red.
         #[test]
         fn a_refused_birth_leaves_no_copy() {
-            let (_root, _scope) = scratch("meta-copy-refused-birth");
-            plant_folder(&get_pallet_ref_path(PalletNamespace::Meta, "kv"));
+            for (namespace, name) in both("kv") {
+                let (_root, _scope) = scratch(&format!("copy-refused-birth-{:?}", namespace));
+                plant_folder(&get_pallet_ref_path(namespace, name));
 
-            match write("kv", None, &stub_parcel("h1")) {
-                Err(RefUpdateError::Failed(why)) => assert!(why.contains("a folder stands where its ref file must go"), "{}", why),
-                other => panic!("expected the folder refusal, got {:?}", other),
+                match write_in(namespace, name, None, &stub_parcel("h1")) {
+                    Err(RefUpdateError::Failed(why)) => assert!(why.contains("a folder stands where its ref file must go"), "{:?}: {}", namespace, why),
+                    other => panic!("{:?}: expected the folder refusal, got {:?}", namespace, other),
+                }
+                assert_eq!(copy_state_in(namespace, name), MetaCopyState::Absent, "{:?}", namespace);
+                assert_eq!(get_pallet_head_in(namespace, name), Ok(None), "{:?}", namespace);
             }
-            assert_eq!(copy_state("kv"), MetaCopyState::Absent);
-            assert_eq!(get_meta_pallet_head("kv"), Ok(None));
+        }
+
+        /// `compensating_head_write` moves the ref forward again after a put-back, so its copy is
+        /// written first: a copy that cannot be written refuses the write with the ref where the
+        /// put-back left it, never moved on ahead of its copy. This pins the order only: on an
+        /// unread basis the write is an ordinary verified one, not a compensating write, whose
+        /// copy writer is pinned by
+        /// `a_compensating_head_write_lands_under_a_taint_only_on_a_basis_that_still_judges_its_head`.
+        /// Revert: pass the backward order in `compensating_head_write` → the ref is written and
+        /// the copy's failure discarded → red.
+        #[test]
+        #[cfg(unix)]
+        fn the_write_after_a_put_back_takes_the_forward_order() {
+            let (_root, _scope) = scratch("copy-compensating-blocked");
+            let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
+            write_in(PalletNamespace::User, "team/main", None, &h1).unwrap();
+            let unread: Result<PutBackBasis<'_>, String> = Err("the basis could not be read".to_string());
+
+            let written = {
+                let _blocked = CopyFolderBlocked::at(&copy_path_in(PalletNamespace::User, "team/main"));
+                compensating_head_write("team/main", &h1, &h2, &unread)
+            };
+
+            assert!(written.is_err(), "the copy's failure refuses the write: {:?}", written);
+            assert_eq!(head_in(PalletNamespace::User, "team/main").as_deref(), Some(h1.as_str()), "the ref stays where the put-back left it");
+            assert_eq!(copy_state_in(PalletNamespace::User, "team/main"), ref_bytes(&h1), "the copy stays beside it");
+
+            // With the folder writable again, the same write lands with its copy.
+            assert_eq!(compensating_head_write("team/main", &h1, &h2, &unread), Ok(()));
+            assert_eq!(head_in(PalletNamespace::User, "team/main").as_deref(), Some(h2.as_str()));
+            assert_eq!(copy_state_in(PalletNamespace::User, "team/main"), ref_bytes(&h2));
         }
 
         /// Undo's put-back writes the copy only after the ref write returned Ok: a ref write that
@@ -4106,17 +4408,219 @@ pub(crate) mod tests {
         /// follows the ref to H1 → red.
         #[test]
         fn a_put_back_whose_ref_write_failed_leaves_the_copy_at_the_newer_head() {
-            let (_root, _scope) = scratch("meta-copy-put-back");
+            for (namespace, name) in both("office") {
+                let (_root, _scope) = scratch(&format!("copy-put-back-{:?}", namespace));
+                let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
+                write_in(namespace, name, None, &h1).unwrap();
+                write_in(namespace, name, Some(&h1), &h2).unwrap();
+                let _landed = land_next_write_with_an_error();
+
+                let written = put_back_pallet_head_in(namespace, name, &h2, &h1);
+
+                assert!(written.is_err(), "{:?}: the ref write returns the taint's error", namespace);
+                assert_eq!(head_in(namespace, name).as_deref(), Some(h1.as_str()), "{:?}: the ref write lands", namespace);
+                assert_eq!(copy_state_in(namespace, name), ref_bytes(&h2), "{:?}: the copy must stay at the newer head", namespace);
+            }
+        }
+
+        /// What stands in a copy's way is judged before anything is written: a folder holding a
+        /// file at the copy path, a file where a folder is needed and a link where a folder is
+        /// needed are each refused, naming the path, with no ref born and what stood there
+        /// unchanged; for a meta ref too. A folder at the copy path holding only folders is
+        /// removed, and the birth lands with its copy.
+        /// Revert: drop the up-front check → the user rows' births leave the ref born, red. Drop
+        /// the empty-folder removal → the empty-chain row is refused, red.
+        #[test]
+        fn what_stands_in_a_copys_way_is_refused_before_the_ref_is_born() {
+            let file_below = |copies: &Path| { std::fs::create_dir_all(copies.join("a")).unwrap(); std::fs::write(copies.join("a/b"), "kept\n").unwrap(); copies.join("a") };
+            let file_at = |copies: &Path| { std::fs::create_dir_all(copies).unwrap(); std::fs::write(copies.join("a"), "kept\n").unwrap(); copies.join("a") };
+            let meta_file_below = |copies: &Path| { std::fs::create_dir_all(copies.join("kv")).unwrap(); std::fs::write(copies.join("kv/f"), "kept\n").unwrap(); copies.join("kv") };
+            type Plant = Box<dyn Fn(&Path) -> PathBuf>;
+            // A label, the pallet born, its copy folder's name, what is planted there (returning
+            // the path it names), and the refusal's middle.
+            let mut rows: Vec<(&str, PalletNamespace, &str, &str, Plant, &str)> = vec![
+                ("a file below the copy path", PalletNamespace::User, "a", "pallets-copy", Box::new(file_below),
+                    "a folder that holds more than empty folders stands where the copy must go"),
+                ("a file where a folder is needed", PalletNamespace::User, "a/b", "pallets-copy", Box::new(file_at),
+                    "something other than a folder stands where a folder it needs must be"),
+                ("a meta copy path holding a file", PalletNamespace::Meta, "kv", "meta-copy", Box::new(meta_file_below),
+                    "a folder that holds more than empty folders stands where the copy must go"),
+            ];
+            #[cfg(unix)]
+            rows.push(("a link where a folder is needed", PalletNamespace::User, "a/b", "pallets-copy", Box::new(|copies: &Path| {
+                let elsewhere = copies.parent().unwrap().join("elsewhere");
+                std::fs::create_dir_all(&elsewhere).unwrap();
+                std::fs::create_dir_all(copies).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, copies.join("a")).unwrap();
+                copies.join("a")
+            }), "a link stands where a folder it needs must be"));
+
+            for (label, namespace, name, folder, plant, middle) in rows {
+                let (_root, _scope) = scratch(&format!("copy-in-the-way-{}", label.replace(' ', "-")));
+                let planted = plant(&forklift_root().join(folder));
+                let before = std::fs::symlink_metadata(&planted).unwrap().file_type();
+                let wire = PalletRef { namespace, name: name.to_string() }.to_wire();
+
+                let written = write_in(namespace, name, None, &stub_parcel("h1"));
+
+                assert_eq!(written, Err(RefUpdateError::Failed(format!(
+                    "Refusing to write the copy of pallet \"{}\"'s ref: {} (\"{}\"). Nothing was written. Move it out of \
+                    the {} folder, and run the command again.",
+                    wire, middle, std::path::absolute(&planted).unwrap().to_string_lossy(), folder
+                ))), "{}", label);
+                assert_eq!(get_pallet_head_in(namespace, name), Ok(None), "{}: no ref is born", label);
+                assert_eq!(std::fs::symlink_metadata(&planted).unwrap().file_type(), before, "{}: what stood there is unchanged", label);
+                assert!(planted.is_dir() || std::fs::read(&planted).unwrap() == b"kept\n", "{}: the file is kept", label);
+                if planted.join("b").exists() {
+                    assert_eq!(std::fs::read(planted.join("b")).unwrap(), b"kept\n", "{}: the file below is kept", label);
+                }
+            }
+
+            // An empty folder chain at the copy path holds no head: it is removed, and the birth
+            // lands with its copy.
+            let (_root, _scope) = scratch("copy-in-the-way-empty-chain");
+            std::fs::create_dir_all(forklift_root().join("pallets-copy/a/x/y")).unwrap();
+            let h1 = stub_parcel("h1");
+            assert_eq!(write_in(PalletNamespace::User, "a", None, &h1), Ok(()));
+            assert_eq!(head_in(PalletNamespace::User, "a").as_deref(), Some(h1.as_str()));
+            assert_eq!(copy_state_in(PalletNamespace::User, "a"), ref_bytes(&h1), "the copy is written where the folders stood");
+        }
+
+        /// A standing pallet whose name extends the one born, at any depth, or that the one born
+        /// extends, blocks its ref path and its copy path alike. The ref path is judged first, and
+        /// its refusal states the fact with no way out, leaving the standing pallet's ref and copy
+        /// at its head. A folder at the ref path that holds only litter holds no pallet, and gets
+        /// the write's own refusal with its way out. A link there is refused as a damaged ref
+        /// before the ref path is judged, with that refusal's way out.
+        /// Revert: drop the ref-path judgment, or judge it after the copy path → the copy-side
+        /// refusal is returned, and the "pallets-copy" assertion goes red. List only the folder's
+        /// direct entries → the t/x/y row gets the way out, red. Refuse a folder holding any file
+        /// as standing → the litter row loses its way out, red.
+        /// No fetch-ledger assertion: both shapes read as no head, so each write is a birth, which
+        /// leaves no head unreached to record.
+        #[test]
+        fn a_standing_pallet_in_a_births_way_is_refused_at_its_ref_path() {
+            // The pallet standing, the one born, the path refused (relative to the warehouse
+            // root), and the refusal's middle after the pallet's name.
+            let rows = [
+                ("t/x", "t", "pallets/t", ": a folder stands where its ref file must go (\"{}\"), and the ref of pallet \"t/x\" stands below it. Nothing was written."),
+                ("t/x/y", "t", "pallets/t", ": a folder stands where its ref file must go (\"{}\"), and the ref of pallet \"t/x/y\" stands below it. Nothing was written."),
+                ("a", "a/b", "pallets/a", ": something other than a folder stands where a folder its ref needs must be (\"{}\"), such as the ref of a pallet whose name this one extends. Nothing was written."),
+            ];
+
+            for (standing, born, refused_at, middle) in rows {
+                let (_root, _scope) = scratch(&format!("ref-in-the-way-{}", standing.replace('/', "-")));
+                let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
+                write_in(PalletNamespace::User, standing, None, &h1).unwrap();
+                let at = std::path::absolute(forklift_root().join(refused_at)).unwrap();
+
+                let written = write_in(PalletNamespace::User, born, None, &h2);
+
+                let expected = format!("Refusing to write the ref of pallet \"{}\"{}", born, middle.replace("{}", &at.to_string_lossy()));
+                assert_eq!(written, Err(RefUpdateError::Failed(expected)), "{} then {}", standing, born);
+                let Err(RefUpdateError::Failed(message)) = written else { unreachable!() };
+                assert!(!message.contains("pallets-copy"), "{} then {}: the copy path is never named: {}", standing, born, message);
+                assert!(!message.contains("Move that folder out"), "{} then {}: no way out moves a standing ref: {}", standing, born, message);
+                assert_eq!(get_pallet_head_in(PalletNamespace::User, born), Ok(None), "{} then {}: no ref is born", standing, born);
+                assert_eq!(head_in(PalletNamespace::User, standing).as_deref(), Some(h1.as_str()), "{} then {}: the standing ref holds its head", standing, born);
+                assert_eq!(copy_state_in(PalletNamespace::User, standing), ref_bytes(&h1), "{} then {}: the standing copy holds its head", standing, born);
+            }
+
+            // Litter alone holds no pallet: the write's own refusal, with its way out.
+            let (_root, _scope) = scratch("ref-in-the-way-litter");
+            let folder = forklift_root().join("pallets/t");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(".DS_Store"), "litter").unwrap();
+            std::fs::write(folder.join("x.tmp~123-4"), "litter").unwrap();
+
+            let written = write_in(PalletNamespace::User, "t", None, &stub_parcel("h1"));
+
+            assert_eq!(written, Err(RefUpdateError::Failed(format!(
+                "Refusing to write the ref of pallet \"t\": a folder stands where its ref file must go (\"{}\"). Move that \
+                folder out of the pallets folder, and run the command again.",
+                std::path::absolute(&folder).unwrap().to_string_lossy()
+            ))));
+
+            // A link at the ref path, whatever its target holds, is refused as a damaged ref by the
+            // head's read, before the ref path is judged: its way out moves the link, never a
+            // standing pallet.
+            #[cfg(unix)]
+            {
+                let (_root, _scope) = scratch("ref-in-the-way-link");
+                let elsewhere = forklift_root().join("elsewhere");
+                std::fs::create_dir_all(&elsewhere).unwrap();
+                std::fs::write(elsewhere.join("x"), format!("{}\n", stub_parcel("h1"))).unwrap();
+                let link = forklift_root().join("pallets/t");
+                std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+
+                let written = write_in(PalletNamespace::User, "t", None, &stub_parcel("h2"));
+
+                let Err(RefUpdateError::Failed(message)) = written else { panic!("a link at the ref path is refused: {:?}", written) };
+                assert!(message.contains("ref_damaged") && message.contains("Move aside what stands at the ref's path"),
+                        "a link at the ref path gets the damaged ref's way out: {}", message);
+                assert!(!message.contains("stands below it"), "a link's target names no standing pallet: {}", message);
+            }
+        }
+
+        /// A refused copy path is refused before the fetched-heads ledger is written: a move that
+        /// leaves a head unreached in a sparse warehouse records nothing while a folder holding a
+        /// file stands at its copy path, and records the head once that folder is moved out.
+        /// Revert: judge the copy path after the ledger write → the ledger holds the head while
+        /// the write is refused, red.
+        #[test]
+        fn a_refused_copy_path_records_no_fetched_head() {
+            let (_root, _scope) = scratch("copy-in-the-way-ledger");
+            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+            crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
             let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
-            write("office", None, &h1).unwrap();
-            write("office", Some(&h1), &h2).unwrap();
-            let _landed = land_next_write_with_an_error();
+            write_in(PalletNamespace::User, "a", None, &h1).unwrap();
+            let copy = copy_path_in(PalletNamespace::User, "a");
+            file_utils::remove_file(&copy).unwrap();
+            std::fs::create_dir_all(&copy).unwrap();
+            std::fs::write(copy.join("f"), "kept\n").unwrap();
 
-            let written = put_back_pallet_head_in(PalletNamespace::Meta, "office", &h2, &h1);
+            let refused = write_in(PalletNamespace::User, "a", Some(&h1), &h2);
 
-            assert!(written.is_err(), "the ref write returns the taint's error");
-            assert_eq!(head("office").as_deref(), Some(h1.as_str()), "the ref write lands");
-            assert_eq!(copy_state("office"), ref_bytes(&h2), "the copy must stay at the newer head");
+            assert!(matches!(&refused, Err(RefUpdateError::Failed(why)) if why.starts_with("Refusing to write the copy")), "{:?}", refused);
+            assert_eq!(head_in(PalletNamespace::User, "a").as_deref(), Some(h1.as_str()));
+            let ledger = crate::util::fetch_ledger::read_ledger().unwrap();
+            assert!(ledger.is_empty(), "a refused write records no fetched head: {:?}", ledger);
+
+            // The same move with the copy path clear records it: the refusal is what kept it out.
+            file_utils::remove_file(copy.join("f")).unwrap();
+            assert_eq!(write_in(PalletNamespace::User, "a", Some(&h1), &h2), Ok(()));
+            let ledger = crate::util::fetch_ledger::read_ledger().unwrap();
+            assert!(ledger.iter().any(|entry| entry.head == h1 && entry.pallet == "a"), "{:?}", ledger);
+        }
+
+        /// The removal of an empty folder chain at a copy path is a write's first effect: under a
+        /// standing taint an ordinary write is refused before it, with the chain still standing,
+        /// and a compensating write removes it, syncing each folder without the taint's re-check.
+        /// Revert: drop the re-check before the removal → the ordinary row's chain is gone, red.
+        /// Run the re-check for a compensating write too, or sync with the re-checking sync →
+        /// the compensating row is refused, red.
+        #[test]
+        fn an_empty_chain_at_a_copy_path_is_removed_only_as_a_taint_allows() {
+            for compensating in [false, true] {
+                let (_root, _scope) = scratch(&format!("copy-empty-chain-taint-{}", compensating));
+                let copy = DurablePath::pallet_copy("a");
+                std::fs::create_dir_all(copy.as_path().join("x/y")).unwrap();
+                let _taint = plant_taint(&["objects/zz/preexisting"]);
+
+                let cleared = clear_copy_path(PalletNamespace::User, "a", &copy, compensating);
+
+                match compensating {
+                    false => {
+                        assert!(matches!(&cleared, Err(RefUpdateError::Failed(why)) if why.contains(taint_utils::GATE_TAINT_MARKER)), "{:?}", cleared);
+                        assert!(copy.as_path().join("x/y").is_dir(), "a refused removal leaves the chain standing");
+                    }
+                    true => {
+                        assert_eq!(cleared, Ok(()), "a compensating write lands under the taint");
+                        assert!(std::fs::symlink_metadata(copy.as_path()).is_err(), "the chain is removed");
+                    }
+                }
+            }
         }
 
         /// A ref whose state cannot be read has not moved: a stat that fails is a failure, never
@@ -6689,16 +7193,28 @@ pub(crate) mod tests {
         assert!(!does_pallet_exist("team").unwrap());
         assert_eq!(all_pallet_refs().unwrap(), vec![(PalletRef::user("team/x"), hash('a'))]);
 
+        let folder = std::path::absolute(get_pallet_ref_path(PalletNamespace::User, "team")).unwrap();
         let refused = update_pallet_head("team", None, &hash('b'), &RefPreconditions::NONE);
-        assert!(matches!(&refused, Err(RefUpdateError::Failed(message)) if message.contains("a folder stands")), "{:?}", refused);
+        assert_eq!(refused, Err(RefUpdateError::Failed(format!(
+            "Refusing to write the ref of pallet \"team\": a folder stands where its ref file must go (\"{}\"), and the \
+            ref of pallet \"team/x\" stands below it. Nothing was written.",
+            folder.to_string_lossy()
+        ))));
         assert!(get_pallet_ref_path(PalletNamespace::User, "team/x").is_file(), "the folder's ref is untouched");
 
-        // So does an empty one, left by a removal that could not take its folder.
+        // So does an empty one, left by a removal that could not take its folder, with the way
+        // out: nothing below it is a pallet. It is refused before the copy path, where team/x's
+        // copy still stands, is judged.
+        // Revert: judge the ref path only at the write → the copy-side refusal, red.
         remove_pallet_head_in(PalletNamespace::User, "team/x", &hash('a'), &RefPreconditions::NONE, Some(&deleting("team/x", &hash('a')))).unwrap();
         std::fs::create_dir_all(get_pallet_ref_path(PalletNamespace::User, "team")).unwrap();
         assert!(all_pallet_refs().unwrap().is_empty());
-        assert!(matches!(update_pallet_head("team", None, &hash('b'), &RefPreconditions::NONE),
-                         Err(RefUpdateError::Failed(message)) if message.contains("a folder stands")));
+        assert!(DurablePath::pallet_copy("team/x").as_path().is_file(), "the removed pallet's copy stands");
+        assert_eq!(update_pallet_head("team", None, &hash('b'), &RefPreconditions::NONE), Err(RefUpdateError::Failed(format!(
+            "Refusing to write the ref of pallet \"team\": a folder stands where its ref file must go (\"{}\"). Move that \
+            folder out of the pallets folder, and run the command again.",
+            folder.to_string_lossy()
+        ))));
 
         let _ = file_utils::remove_dir_all(&root);
     }

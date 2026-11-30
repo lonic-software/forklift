@@ -2950,6 +2950,13 @@ refs after that. Heal then writes no user pallet ref: the refusal names each ref
 each other it refused with why and the heads found for it, and each damaged ref the run stopped
 before judging.
 
+Every write of a pallet's ref also writes a copy of it at `.forklift/pallets-copy/<name>`, which
+`heal` does not read yet. Any command that moves a pallet refuses, writing nothing, when a link
+stands at the copy's path or one of its folders, a file where one of its folders belongs, or a
+folder holding anything but empty folders at the copy's path; the message names what stands there.
+Move it out of `.forklift/pallets-copy` and run the command again. The same holds for a metadata
+pallet's copy in `.forklift/meta-copy`.
+
 #### Damaged metadata pallet refs
 
 A metadata pallet's ref (`.forklift/meta/<name>`, such as `@tags`'s) has a copy at

@@ -2328,20 +2328,28 @@ fn a_meta_ref_naming_a_gone_parcel_beside_a_copy_whose_head_is_gone_too_waits_on
     assert_eq!(refused["error"]["next_step"], backup_step("@tags").as_str(), "{}", refused);
 }
 
-// A folder planted at the copy's path fails the first write's copy, after its ref landed.
+// A read-only copy folder fails the first write's copy, after its ref landed. Unix only: anything
+// put at the copy's path itself is judged before the write, and a folder's mode is how a copy
+// write is made to fail here.
 // Mutation: skip the copy mend → the copy stays absent, red.
+#[cfg(unix)]
 #[test]
 fn a_first_meta_write_whose_copy_failed_stands_and_heal_mends_the_copy() {
+    use std::os::unix::fs::PermissionsExt;
+
     let area = Area::new("meta-birth");
     let root = area.warehouse();
     let planted = meta_copy_path(&root, "tags");
-    std::fs::create_dir_all(planted.join("in-the-way")).unwrap();
+    let copies = planted.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&copies).unwrap();
+    std::fs::set_permissions(&copies, std::fs::Permissions::from_mode(0o555)).unwrap();
 
     let output = area.run(&root, &["tag", "create", "v1", "main"]);
+    std::fs::set_permissions(&copies, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(!output.status.success(), "the copy's error is returned: {}{}", text(&output.stdout), text(&output.stderr));
     let landed = meta_head(&root, "tags").expect("the ref stands at the new head");
 
-    forklift_core::util::file_utils::remove_dir_all(&planted).unwrap();
+    assert!(!planted.exists(), "the copy was not written");
     area.run_ok(&root, &["heal"]);
     assert_eq!(std::fs::read(&planted).unwrap(), format!("{}\n", landed).into_bytes());
 }

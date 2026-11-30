@@ -1374,7 +1374,7 @@ fn put_back_refs(entry: &JournalEntry, store_access: &StoreAccessLock) -> Result
 
         let reference = PalletRef::parse(wire)?;
 
-        // A backward write: a meta ref's copy is written only after the ref write returned Ok, so
+        // A backward write: the ref's copy is written only after the ref write returned Ok, so
         // an interrupted put-back leaves the copy at the head it moved off, never an older one.
         match pallet_utils::put_back_pallet_head_in(reference.namespace, &reference.name, post_head, pre_head) {
             Ok(()) => {}
@@ -2737,8 +2737,13 @@ mod tests {
     /// Revert: put the refs back in the forward order → the copy write fails first and @office
     /// stays at the operation's head → red. Revert: fail the put-back on the copy's error → undo
     /// rolls back and errs → red.
+    /// Unix only: the copy is kept from landing by a read-only copy folder, since anything put at
+    /// the copy path itself is judged before the write.
+    #[cfg(unix)]
     #[test]
     fn restore_refs_puts_a_meta_ref_back_before_its_copy() {
+        use std::os::unix::fs::PermissionsExt;
+
         let _scratch = Scratch::new("restore-meta-copy-order");
 
         advance(
@@ -2753,20 +2758,22 @@ mod tests {
             &pallet_utils::RefPreconditions::NONE,
         ).unwrap();
 
-        let copy = pallet_utils::get_meta_copy_path("office");
-        crate::util::file_utils::remove_file(&copy).unwrap();
-        std::fs::create_dir_all(copy.join("in-the-way")).unwrap();
+        let copies = pallet_utils::get_meta_copy_path("office").parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&copies, std::fs::Permissions::from_mode(0o555)).unwrap();
 
         let mut restored = entry("stack", "main", &hash('a'), &hash('2'));
         restored.before.heads.insert("@office".to_string(), Some(hash('b')));
         restored.after.heads.insert("@office".to_string(), Some(hash('4')));
 
         let restored = restore_refs(&in_journal(&restored), &held());
+        std::fs::set_permissions(&copies, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         assert_eq!(pallet_utils::get_meta_pallet_head("office").unwrap(), Some(hash('b')), "{:?}", restored);
         assert!(restored.is_ok(), "the put-back happened, so the undo stands: {:?}", restored);
         assert_eq!(pallet_utils::get_pallet_head("main").unwrap(), Some(hash('a')), "the undo is not rolled back");
-        assert_eq!(pallet_utils::read_meta_copy_state("office").unwrap(), pallet_utils::MetaCopyState::Other);
+        assert_eq!(pallet_utils::read_meta_copy_state("office").unwrap(),
+                   pallet_utils::MetaCopyState::Bytes(format!("{}\n", hash('4')).into_bytes()),
+                   "the copy is left at the newer head");
     }
 
     #[test]
