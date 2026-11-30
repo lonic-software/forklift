@@ -25,8 +25,8 @@
 //! The ref is rebuilt at the one candidate whose closure verifies, that equals or descends from
 //! every other verified candidate, and that descends from every floor: the bases, the marker
 //! heads, the salvage and the copy, which are what a checkout, the ref's own bytes or its last
-//! write stand on. A journal
-//! head is not a floor, since a later rewind or a collection may have left it behind. A journal
+//! write stand on. A journal head is not a floor, since a later rewind or a collection may have
+//! left it behind. A journal
 //! head that still verifies and lies above every other candidate does win, although a rewind in
 //! another checkout may have moved past it: journals are not ordered across checkouts, and of the
 //! two wrong answers, a rebuild above a rewind loses nothing (the rewind can be run again) while
@@ -578,7 +578,8 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
     // too, that is two faults, and the rebuild takes the copy's head, as the meta reader does.
     // A copy left behind by heal --remove-ref, which is only possible where the copy named a gone
     // parcel or could not be read at the removal, names such a head again only once that parcel
-    // is back or the copy is readable, or after a hand edit or a removal by an older build.
+    // is back or the copy is readable, or after a hand edit or a removal run before heal read
+    // copies.
     let copy = pallet_utils::read_file_state(pallet_utils::copy_durable_path(PalletNamespace::User, pallet).as_path());
     match copy {
         Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => match pallet_utils::parse_ref_bytes(&bytes) {
@@ -1475,13 +1476,12 @@ fn refuse_meta_history(pallet: &str, parcel: &str, head: &str, notes: &mut Vec<S
 /// Refuse `head` for served `damaged` unless it equals or descends from every floor the evidence
 /// still records (each checkout's base, an interrupted operation's parcels, the one parcel the
 /// ref's own bytes name, and the ref's copy where those bytes name no parcel) and, when those
-/// bytes match several parcels, from at least one of them.
-/// This is judged before the write's hold, and only over what can be read: a checkout whose state
-/// cannot be read, a salvage match that is lost, a copy that cannot be read, or an ancestry walk
-/// that fails adds a note
-/// instead, since refusing on them would leave the ref no way out, as does a parcel the bytes name
-/// that the store does not hold. With no floor at all it passes:
-/// what clones fetched is then the operator's to know.
+/// bytes match several parcels, from at least one of them. This is judged before the write's
+/// hold, and only over what can be read: a checkout whose state cannot be read, a salvage match
+/// that is lost, a copy that cannot be read, or an ancestry walk that fails adds a note instead,
+/// since refusing on them would leave the ref no way out, as does a parcel the bytes name that the
+/// store does not hold. With no floor at all it passes: what clones fetched is then the operator's
+/// to know.
 fn refuse_below_a_floor(damaged: &DamagedRef, head: &str, notes: &mut Vec<String>) -> Result<(), String> {
     let evidence = gather(damaged, &Tainted::read(notes), notes);
     let mut partial = evidence.narrowed || evidence.salvage_dropped || evidence.copy_unknown.is_some()
