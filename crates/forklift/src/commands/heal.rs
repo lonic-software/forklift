@@ -1712,10 +1712,14 @@ fn append_notes(error: String, notes: &[String]) -> String {
 fn damaged_user_ref_sentences(damaged: &[ref_heal::DamagedRef], kept: &[String]) -> Vec<String> {
     let wire = |damaged: &ref_heal::DamagedRef| pallet_utils::PalletRef { namespace: pallet_utils::PalletNamespace::User, name: damaged.pallet.clone() }.to_wire();
     let (stuck, rest): (Vec<_>, Vec<_>) = damaged.iter().partition(|damaged| kept.contains(&wire(damaged)));
+    // Heal's own writes are not refused by the taint, so `--ref` sets the ref and the run goes on
+    // to the recovery; at the lost parcel itself it is refused, hence "still has".
     let mut sentences: Vec<String> = stuck.iter().map(|damaged| format!(
-        "The ref of pallet \"{}\" is damaged. While it cannot be read, the durability taint's recovery cannot check \
-        what it reaches, and heal judges the ref again only once the taint is resolved; if it is not, restore the warehouse \
-        from a backup, or clone it afresh, then run \"forklift heal\" again.", wire(damaged)
+        "The ref of pallet \"{0}\" is damaged. While it cannot be read, the durability taint's recovery cannot check \
+        what it reaches, and heal judges the ref again only once the taint is resolved. If you know a parcel it should \
+        hold that this store still has, set it with \"forklift heal --ref {0}=<parcel>\", and heal goes on to the taint's \
+        recovery; otherwise restore the warehouse from a backup, or clone it afresh, then run \"forklift heal\" again.",
+        wire(damaged)
     )).collect();
     if !rest.is_empty() {
         sentences.push("A damaged pallet ref also stands; heal rebuilds it once the taint is resolved.".to_string());

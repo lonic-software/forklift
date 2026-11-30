@@ -94,12 +94,15 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   says the ref is judged again only once the taint is resolved, and names a backup or a fresh
   clone as the way out for when it is not. A damaged user pallet ref whose unread head keeps the
   taint standing now gets that way out too, where the refusal said `heal` rebuilds it once the
-  taint is resolved. Inside `heal`, the note on a ref that could not be read no longer tells you
-  to run `heal`; any other step the read names, such as restoring the ref from a backup, is kept.
+  taint is resolved, and it names `heal --ref <pallet>=<parcel>` first: given a parcel the store
+  still has that passes `--ref`'s usual checks, that sets the ref under the standing taint and
+  goes on to the taint's recovery. Inside `heal`, the note on a ref that could not be read no
+  longer tells you to run `heal`; any other step the read names, such as restoring the ref from a
+  backup, is kept.
   `heal --remove-ref <pallet>`, refused because something still names a head for
-  the ref, names `heal --ref` only where no durability taint stands. While one does, neither
-  that write nor the removal's own can complete, so the removal is refused naming `heal` first, to
-  resolve the taint, whether or not something names a head.
+  the ref, names `heal --ref` only where no durability taint stands. While one does, the removal
+  cannot complete, so it is refused naming `heal` first, to resolve the taint, whether or not
+  something names a head.
   Where damaged tombstones would refuse a pallet ref's rebuild,
   `heal` now writes no user pallet ref and stops the run, with their repair as the step; the refusal
   names each ref it would have rebuilt and the head, each other it refused, and each damaged pallet

@@ -2635,9 +2635,10 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
 /// taint's recovery cannot check what it reaches and keeps the parcel: the pass after the
 /// recovery, which would rebuild the ref, runs only once the taint is resolved. Every heal says
 /// so and gives the way out for when it is not, never the promise a later heal rebuilds the ref.
-/// A damaged ref that keeps nothing (a lost ref a checkout stands on, whose gone head the taint
-/// records too, which reads as no head) keeps that promise, alone or beside a kept one; and once
-/// the parcels are back, the taint resolves and heal rebuilds every damaged ref.
+/// The way out's first step, setting the ref at a parcel the store still has, works under the
+/// taint and resolves it. A damaged ref that keeps nothing (a lost ref a checkout stands on, whose
+/// gone head the taint records too, which reads as no head) keeps that promise, alone or beside a
+/// kept one; and once the parcels are back, the taint resolves and heal rebuilds every damaged ref.
 // The sentences rest on two choices: the way out for a ref iff it is kept, and the promise iff a
 // ref that is not kept stands. The cases are the three cells of kept × not kept, so each mutant of
 // the choices goes red in one: the way out never said (alone, beside); said for every damaged ref
@@ -2646,7 +2647,8 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
 // a kept one (rest).
 #[test]
 fn a_damaged_user_ref_whose_unread_head_keeps_the_taint_is_given_a_way_out() {
-    for (case, kept, lost) in [("alone", true, false), ("beside", true, true), ("rest", false, true)] {
+    // "set" is "alone" taking the way out's first step where "alone" waits for the parcel's return.
+    for (case, kept, lost) in [("alone", true, false), ("set", true, false), ("beside", true, true), ("rest", false, true)] {
         let area = Area::new(&format!("user-kept-{}", case));
         let root = area.warehouse();
         area.run_ok(&root, &["pallet", "create", "side"]);
@@ -2683,9 +2685,11 @@ fn a_damaged_user_ref_whose_unread_head_keeps_the_taint_is_given_a_way_out() {
         }
 
         let promise = "A damaged pallet ref also stands; heal rebuilds it once the taint is resolved.";
-        let way_out = |pallet: &str| format!("The ref of pallet \"{}\" is damaged. While it cannot be read, the durability \
-            taint's recovery cannot check what it reaches, and heal judges the ref again only once the taint is resolved; if \
-            it is not, restore the warehouse from a backup, or clone it afresh, then run \"forklift heal\" again.", pallet);
+        let way_out = |pallet: &str| format!("The ref of pallet \"{0}\" is damaged. While it cannot be read, the durability \
+            taint's recovery cannot check what it reaches, and heal judges the ref again only once the taint is resolved. If \
+            you know a parcel it should hold that this store still has, set it with \"forklift heal --ref {0}=<parcel>\", and \
+            heal goes on to the taint's recovery; otherwise restore the warehouse from a backup, or clone it afresh, then run \
+            \"forklift heal\" again.", pallet);
         let side_bytes = std::fs::read(ref_path(&root, "side")).unwrap();
         for _ in 0..2 {
             let output = area.run(&root, &["--json", "heal"]);
@@ -2713,6 +2717,19 @@ fn a_damaged_user_ref_whose_unread_head_keeps_the_taint_is_given_a_way_out() {
             assert!(text(&write.stderr).contains(&format!("No object with hash \"{}\" exists.", side)), "{}: {}", case, text(&write.stderr));
             assert!(std::fs::read_dir(&dir).unwrap().next().is_some(), "{}: the taint stands", case);
             assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), side_bytes, "{}: the ref is left as it was", case);
+        }
+
+        // The step the way out names first, run next: set at a parcel this store still has, the
+        // ref reads again, heal goes on to the taint's recovery, and with nothing else keeping
+        // the lost parcel, the taint resolves.
+        if case == "set" {
+            let dir = forklift_core::util::taint_utils::taint_dir_path_under(&root);
+            let main = head(&root, "main");
+            let write = area.run(&root, &["heal", "--ref", &format!("side={}", main)]);
+            assert_eq!(write.status.code(), Some(0), "{}: {}{}", case, text(&write.stdout), text(&write.stderr));
+            assert_eq!(head(&root, "side"), main, "{}", case);
+            assert!(!dir.exists() || std::fs::read_dir(&dir).unwrap().next().is_none(), "{}: the taint is resolved", case);
+            continue;
         }
 
         for (object, bytes) in &objects {
