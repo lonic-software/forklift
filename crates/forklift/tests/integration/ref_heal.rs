@@ -2635,9 +2635,10 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
 /// taint's recovery cannot check what it reaches and keeps the parcel: the pass after the
 /// recovery, which would rebuild the ref, runs only once the taint is resolved. Every heal says
 /// so and gives the way out for when it is not, never the promise a later heal rebuilds the ref.
-/// A damaged ref that keeps nothing (a lost ref a checkout stands on, whose gone head the taint
-/// records too, which reads as no head) keeps that promise, alone or beside a kept one; and once
-/// the parcels are back, the taint resolves and heal rebuilds every damaged ref.
+/// The way out's first step, setting the ref at a parcel the store still has, works under the
+/// taint and resolves it. A damaged ref that keeps nothing (a lost ref a checkout stands on, whose
+/// gone head the taint records too, which reads as no head) keeps that promise, alone or beside a
+/// kept one; and once the parcels are back, the taint resolves and heal rebuilds every damaged ref.
 // The sentences rest on two choices: the way out for a ref iff it is kept, and the promise iff a
 // ref that is not kept stands. The cases are the three cells of kept × not kept, so each mutant of
 // the choices goes red in one: the way out never said (alone, beside); said for every damaged ref
@@ -2646,7 +2647,8 @@ fn a_meta_ref_heal_cannot_settle_before_the_taint_waits_on_it_and_is_judged_once
 // a kept one (rest).
 #[test]
 fn a_damaged_user_ref_whose_unread_head_keeps_the_taint_is_given_a_way_out() {
-    for (case, kept, lost) in [("alone", true, false), ("beside", true, true), ("rest", false, true)] {
+    // "set" is "alone" taking the way out's first step where "alone" waits for the parcel's return.
+    for (case, kept, lost) in [("alone", true, false), ("set", true, false), ("beside", true, true), ("rest", false, true)] {
         let area = Area::new(&format!("user-kept-{}", case));
         let root = area.warehouse();
         area.run_ok(&root, &["pallet", "create", "side"]);
@@ -2720,7 +2722,7 @@ fn a_damaged_user_ref_whose_unread_head_keeps_the_taint_is_given_a_way_out() {
         // The step the way out names first, run next: set at a parcel this store still has, the
         // ref reads again, heal goes on to the taint's recovery, and with nothing else keeping
         // the lost parcel, the taint resolves.
-        if case == "alone" {
+        if case == "set" {
             let dir = forklift_core::util::taint_utils::taint_dir_path_under(&root);
             let main = head(&root, "main");
             let write = area.run(&root, &["heal", "--ref", &format!("side={}", main)]);

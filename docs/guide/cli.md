@@ -2891,6 +2891,14 @@ rewind again if so.
 names as lost waits until the taint's own refetch brings them back. An interrupted operation on a
 pallet whose ref is still damaged is left for the next run, with a `Note:` line saying so.
 
+A damaged pallet ref that cannot be read can itself keep a durability taint standing: the taint's
+recovery cannot check what the ref reaches, so `heal` judges the ref again only once the taint is
+resolved. The `durability_taint` refusal says so for that ref and names
+`forklift heal --ref <pallet>=<parcel>` first. `heal`'s own writes go through under the taint, so
+given a parcel the store still has that passes the checks below, this sets the ref and goes on to
+the taint's recovery. If you cannot name one, restore the warehouse from a backup, or clone it
+afresh.
+
 When the heads disagree, none of them holds a complete history, or nothing names one, `heal`
 changes nothing on that ref, lists every head it found, and refuses with `ref_damaged` (the heads
 are in `details` under `--json`). It refuses the same way, naming the parcel, when the ref's
