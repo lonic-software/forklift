@@ -271,7 +271,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   metadata pallet's copy. Nothing reads it yet. A ref change is refused, writing nothing, when a link,
   a file where a folder of the copy's path belongs, or a folder holding anything but empty folders
   stands at the copy's path (in `pallets-copy` or `meta-copy`); the message names it and says to move
-  it out. A folder there holding only empty folders is removed.
+  it out. A folder there holding only empty folders is removed. A pallet whose ref would go where a
+  standing pallet's folder is (creating `t` beside `t/x`), or below a standing pallet's ref
+  (creating `a/b` beside `a`), is refused before anything is written, naming what stands there; the
+  first no longer says to move that folder, which holds the standing pallet's ref.
 - **Each metadata pallet's ref now has a copy.** Every change to a ref under `.forklift/meta/` also
   writes the same bytes to `.forklift/meta-copy/<name>`, under the same lock, in the order that
   leaves the copy at the newer head if the write is interrupted. Beside a ref that reads, garbage
