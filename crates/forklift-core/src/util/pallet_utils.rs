@@ -2506,9 +2506,9 @@ pub(crate) fn update_pallet_head_locked(
 ///   at its prior head, the newer one. Once the ref write returned Ok the put-back has happened,
 ///   so a copy write that fails after it fails nothing: the copy stays at its prior head, the
 ///   newer one, as after an error, until a mend sets it to the ref (for a meta ref,
-///   [`mend_meta_copy`]). A birth's copy failure, by contrast, is returned: a put-back's caller
-///   undoes the rest of its operation on an error, which would leave the undo half applied, while
-///   a birth's caller only reports it.
+///   [`mend_meta_copy`]). A birth's copy failure, by contrast, is returned beside a ref that
+///   stands, as a ref write that lands and still fails is: a put-back's caller undoes the rest of
+///   its operation on an error, which would leave the undo half applied.
 ///
 /// Before anything is written, the fetch ledger included, and in every order, the ref path is
 /// judged ([`judge_ref_path`]) and then the copy path ([`clear_copy_path`]). The ref path comes
@@ -2661,7 +2661,7 @@ fn folder_at_ref_path(name: &str, path: &Path) -> String {
 /// is refused. For a user ref, when the folder holds the ref of a pallet whose name extends this
 /// one ([`collect_pallet_names`]), the refusal states that fact and names no way out, since moving
 /// the folder would move that pallet's ref; otherwise, as for a meta ref, it is the write's own
-/// refusal. Something other than a folder at a folder the ref needs, such as the ref of a pallet
+/// refusal. (A link at the ref path never reaches here: the head's read refuses it first.) Something other than a folder at a folder the ref needs, such as the ref of a pallet
 /// this name extends, is refused stating the fact. Nothing is removed.
 fn judge_ref_path(namespace: PalletNamespace, name: &str) -> Result<(), RefUpdateError> {
     let durable = ref_durable_path(namespace, name);
@@ -4371,14 +4371,17 @@ pub(crate) mod tests {
             }
         }
 
-        /// The compensating write after a put-back moves the ref forward again, so its copy is
+        /// `compensating_head_write` moves the ref forward again after a put-back, so its copy is
         /// written first: a copy that cannot be written refuses the write with the ref where the
-        /// put-back left it, never moved on ahead of its copy.
+        /// put-back left it, never moved on ahead of its copy. This pins the order only: on an
+        /// unread basis the write is an ordinary verified one, not a compensating write, whose
+        /// copy writer is pinned by
+        /// `a_compensating_head_write_lands_under_a_taint_only_on_a_basis_that_still_judges_its_head`.
         /// Revert: pass the backward order in `compensating_head_write` → the ref is written and
         /// the copy's failure discarded → red.
         #[test]
         #[cfg(unix)]
-        fn a_compensating_write_whose_copy_cannot_be_written_leaves_the_ref_unmoved() {
+        fn the_write_after_a_put_back_takes_the_forward_order() {
             let (_root, _scope) = scratch("copy-compensating-blocked");
             let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
             write_in(PalletNamespace::User, "team/main", None, &h1).unwrap();
@@ -4487,7 +4490,8 @@ pub(crate) mod tests {
         /// extends, blocks its ref path and its copy path alike. The ref path is judged first, and
         /// its refusal states the fact with no way out, leaving the standing pallet's ref and copy
         /// at its head. A folder at the ref path that holds only litter holds no pallet, and gets
-        /// the write's own refusal with its way out.
+        /// the write's own refusal with its way out. A link there is refused as a damaged ref
+        /// before the ref path is judged, with that refusal's way out.
         /// Revert: drop the ref-path judgment, or judge it after the copy path → the copy-side
         /// refusal is returned, and the "pallets-copy" assertion goes red. List only the folder's
         /// direct entries → the t/x/y row gets the way out, red. Refuse a folder holding any file
@@ -4536,6 +4540,27 @@ pub(crate) mod tests {
                 folder out of the pallets folder, and run the command again.",
                 std::path::absolute(&folder).unwrap().to_string_lossy()
             ))));
+
+            // A link at the ref path, whatever its target holds, is refused as a damaged ref by the
+            // head's read, before the ref path is judged: its way out moves the link, never a
+            // standing pallet.
+            #[cfg(unix)]
+            {
+                let (_root, _scope) = scratch("ref-in-the-way-link");
+                let elsewhere = forklift_root().join("elsewhere");
+                std::fs::create_dir_all(&elsewhere).unwrap();
+                std::fs::write(elsewhere.join("x"), format!("{}\n", stub_parcel("h1"))).unwrap();
+                let link = forklift_root().join("pallets/t");
+                std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+
+                let written = write_in(PalletNamespace::User, "t", None, &stub_parcel("h2"));
+
+                let Err(RefUpdateError::Failed(message)) = written else { panic!("a link at the ref path is refused: {:?}", written) };
+                assert!(message.contains("ref_damaged") && message.contains("Move aside what stands at the ref's path"),
+                        "a link at the ref path gets the damaged ref's way out: {}", message);
+                assert!(!message.contains("stands below it"), "a link's target names no standing pallet: {}", message);
+            }
         }
 
         /// A refused copy path is refused before the fetched-heads ledger is written: a move that
