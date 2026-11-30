@@ -3008,11 +3008,11 @@ impl std::fmt::Display for CopyMendError {
 /// touched, and the tombstone list and the journal are written back at once as below.
 ///
 /// A failed unlink or sync of the ref can still have landed, so the ref is read back inside the
-/// hold. Still at `expected`: nothing was removed, and the tombstone list and the journal are
-/// written back exactly as they were read before (not the appended journal with its last entry
-/// popped: an append to a full journal drops the oldest entry, which can itself root a removed
-/// head). Gone:
-/// the removal is logged and the failure reported; the caller reads the ref back to tell.
+/// hold. Still at `expected`: the ref was not removed (its copy was, which its next write puts
+/// back), and the tombstone list and the journal are written back exactly as they were read
+/// before (not the appended journal with its last entry popped: an append to a full journal drops
+/// the oldest entry, which can itself root a removed head). Gone: the removal is logged and the
+/// failure reported; the caller reads the ref back to tell.
 /// Unreadable: both records stay. A tombstone beside a live ref of its name only keeps its head,
 /// and an undo of the entry finds the ref either absent or at `expected`, both of which it handles.
 ///
@@ -3155,7 +3155,9 @@ pub fn remove_pallet_head_in(
     // The copy before the ref: a ref left with no copy gets one at its next write, while a copy
     // left with no ref blocks every name nesting with it. Its failure leaves the ref untouched,
     // so the records go back at once.
-    unlink_ref(Unlinked::Copy, &copy).map_err(put_back)?;
+    unlink_ref(Unlinked::Copy, &copy).map_err(|e| put_back(format!(
+        "Pallet \"{}\" was not removed, since removing its ref's copy failed: {}", wire, e
+    )))?;
 
     let unlinked = unlink_ref(Unlinked::Ref(namespace), &ref_durable_path(namespace, name));
 
@@ -3198,19 +3200,30 @@ fn unlink_ref(what: Unlinked, durable: &DurablePath) -> Result<(), String> {
         Unlinked::Ref(namespace) => (get_namespace_folder(namespace), "ref"),
         Unlinked::Copy => (forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT), "copy"),
     };
-    match file_utils::remove_file(path) {
-        Err(e) if what == Unlinked::Copy && e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    // Whether the folder above the walk's position lost an entry, so its sync is owed.
+    let mut changed = match file_utils::remove_file(path) {
+        Err(e) if what == Unlinked::Copy && e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => return Err(format!("Error while removing the {} file \"{}\": {}", kind, path.to_string_lossy(), e)),
-        Ok(()) => {}
-    }
+        Ok(()) => true,
+    };
 
+    // An absent copy still prunes the folders of its name left empty, as by a removal of a folder
+    // holding only folders at its path; a folder that is not there is passed over.
     let mut removed: &Path = path;
 
     while let Some(parent) = removed.parent() {
-        file_utils::sync_dir_or_taint(parent, &[durable])?;
+        if changed {
+            file_utils::sync_dir_or_taint(parent, &[durable])?;
+        }
 
-        if parent == top || !parent.starts_with(&top) || file_utils::remove_dir(parent).is_err() {
+        if parent == top || !parent.starts_with(&top) {
             break;
+        }
+
+        match file_utils::remove_dir(parent) {
+            Ok(()) => changed = true,
+            Err(e) if !changed && e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => break,
         }
 
         removed = parent;
@@ -6890,10 +6903,15 @@ pub(crate) mod tests {
                     assert!(matches!(&failed, Err(RefUpdateError::Failed(_))), "{:?}", failed);
                     assert_eq!(crate::util::journal_utils::peek().unwrap(), journal, "the delete entry is put back out");
                     assert_eq!(tombstone_utils::read_tombstones().unwrap(), tombstones, "the tombstone is put back out");
-                    assert_eq!(get_pallet_head("gone").unwrap(), Some(hash('b')), "nothing was removed");
-                    if copy {
-                        assert!(failed.unwrap_err().to_string().starts_with("Error while removing the copy file \""));
-                        assert!(DurablePath::pallet_copy("gone").as_path().is_file(), "the copy stands");
+                    assert_eq!(get_pallet_head("gone").unwrap(), Some(hash('b')), "the ref was not removed");
+                    match copy {
+                        true => {
+                            assert!(failed.unwrap_err().to_string().starts_with(
+                                "Pallet \"gone\" was not removed, since removing its ref's copy failed: Error while removing the copy file \""
+                            ));
+                            assert!(DurablePath::pallet_copy("gone").as_path().is_file(), "the copy stands");
+                        }
+                        false => assert!(!DurablePath::pallet_copy("gone").as_path().exists(), "the copy went first"),
                     }
                 }
 
@@ -7213,17 +7231,25 @@ pub(crate) mod tests {
         let _ = file_utils::remove_dir_all(&root);
     }
 
-    /// A ref with no copy, from before copies or a birth whose copy write failed, is removed.
+    /// A ref with no copy, from before copies or a birth whose copy write failed, is removed, and
+    /// the folders of its name's copy path left empty are pruned all the same: here a folder
+    /// holding only folders at the copy path, which the removal's judgment removes first.
     /// Revert: count a copy that is not there as a failed unlink → the removal fails, red.
+    /// Revert: an absent copy prunes nothing → "team" stays in the copy folder, red.
     #[test]
-    fn a_ref_with_no_copy_is_removed() {
+    fn a_ref_with_no_copy_is_removed_and_its_copy_folders_pruned() {
         let (root, _scope) = scratch("remove-no-copy");
-        update_pallet_head("gone", None, &hash('a'), &RefPreconditions::NONE).unwrap();
-        file_utils::remove_file(DurablePath::pallet_copy("gone").as_path()).unwrap();
+        update_pallet_head("team/x", None, &hash('a'), &RefPreconditions::NONE).unwrap();
+        let copy = DurablePath::pallet_copy("team/x");
+        file_utils::remove_file(copy.as_path()).unwrap();
+        std::fs::create_dir_all(copy.as_path().join("y")).unwrap();
 
-        remove_pallet_head_in(PalletNamespace::User, "gone", &hash('a'), &RefPreconditions::NONE, Some(&deleting("gone", &hash('a')))).unwrap();
+        remove_pallet_head_in(PalletNamespace::User, "team/x", &hash('a'), &RefPreconditions::NONE, Some(&deleting("team/x", &hash('a')))).unwrap();
 
-        assert_eq!(get_pallet_head("gone").unwrap(), None);
+        assert_eq!(get_pallet_head("team/x").unwrap(), None);
+        let copies = forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT);
+        assert!(!copies.join("team").exists(), "the copy's emptied folder is pruned");
+        assert!(copies.is_dir(), "the copy folder itself is never removed");
         let _ = file_utils::remove_dir_all(&root);
     }
 
