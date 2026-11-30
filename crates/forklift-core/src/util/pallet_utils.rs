@@ -3155,7 +3155,7 @@ pub fn remove_pallet_head_in(
     // The copy before the ref: a ref left with no copy gets one at its next write, while a copy
     // left with no ref blocks every name nesting with it. Its failure leaves the ref untouched,
     // so the records go back at once.
-    unlink_ref(Unlinked::Copy, &copy).map_err(&put_back)?;
+    unlink_ref(Unlinked::Copy, &copy).map_err(put_back)?;
 
     let unlinked = unlink_ref(Unlinked::Ref(namespace), &ref_durable_path(namespace, name));
 
