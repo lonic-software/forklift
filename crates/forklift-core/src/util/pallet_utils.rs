@@ -3208,7 +3208,7 @@ fn unlink_ref(what: Unlinked, durable: &DurablePath) -> Result<(), String> {
     };
 
     // An absent copy still prunes the folders of its name left empty, as by a removal of a folder
-    // holding only folders at its path; a folder that is not there is passed over.
+    // holding only folders at its path.
     let mut removed: &Path = path;
 
     while let Some(parent) = removed.parent() {
@@ -3216,16 +3216,11 @@ fn unlink_ref(what: Unlinked, durable: &DurablePath) -> Result<(), String> {
             file_utils::sync_dir_or_taint(parent, &[durable])?;
         }
 
-        if parent == top || !parent.starts_with(&top) {
+        if parent == top || !parent.starts_with(&top) || file_utils::remove_dir(parent).is_err() {
             break;
         }
 
-        match file_utils::remove_dir(parent) {
-            Ok(()) => changed = true,
-            Err(e) if !changed && e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => break,
-        }
-
+        changed = true;
         removed = parent;
     }
 
