@@ -115,10 +115,12 @@ forklift heal
 ```
 
 `heal` rebuilds the ref at the head the warehouse agrees on: the bases your checkouts stand on, their
-journals, an interrupted operation, and what the damaged file still names. If those disagree or name
-nothing, it changes nothing and lists every head it found. If the damaged file names a parcel the
-store no longer holds, it changes nothing and names that parcel; if the parcel was lost, restore it
-from a backup or from a remote that holds it and run `heal` again. Otherwise pick a head with
+journals, an interrupted operation, what the damaged file still names, and the ref's copy (below).
+If those disagree or name nothing, it changes nothing and lists every head it found. If the damaged
+file names a parcel the store no longer holds, it changes nothing and names that parcel; if the
+parcel was lost, restore it from a backup or from a remote that holds it and run `heal` again. A copy
+naming a parcel the store no longer holds is not a head to rebuild at; where nothing else names a
+head, the refusal names that parcel, with the same way out. Otherwise pick a head with
 `forklift heal --ref <pallet>=<parcel>`. If nothing names a head the store holds, no checkout
 stands on the pallet and no durability taint stands, `forklift heal --remove-ref <pallet>` drops the ref and keeps its bytes under
 `.forklift/removed-refs`; what only that ref reached is then no longer kept by any pallet.
@@ -133,11 +135,14 @@ rather than the copy; it also leaves the copy, with a note saying why, when the 
 give the ref's head whole as a parcel, or when something the ref write would refuse stands at the
 copy's path. One exception: a copy reached through a link at one of its folders that already holds
 the ref's bytes is left with no note, and the next change of that ref refuses at the link. A copy
-no ref stands beside is left as it is. A ref change refuses, writing nothing, when a link stands
+no ref stands beside is left as it is. Beside a pallet's damaged ref, the copy is evidence like the
+rest: `heal` does not rebuild the ref below the head the copy names, a copy it cannot read keeps it
+from rebuilding the ref until the copy can be read, and `heal --remove-ref` refuses while the copy
+names a head the store holds. A ref change refuses, writing nothing, when a link stands
 where the copy or one of its folders must go, a file where one of its folders must go, or a folder
 holding anything but empty folders where the copy must go; move it out of that folder and run the
-command again. Deleting a pallet removes its copy before its ref and refuses on the same
-shapes; `heal --remove-ref` leaves the copy in place for now, so it can block a later pallet whose
+command again. Deleting a pallet removes its copy before its ref and refuses on the same shapes;
+`heal --remove-ref` leaves the copy in place for now, so it can block a later pallet whose
 name nests with the removed one until it is moved out. A meta pallet's copy is read as follows. A
 meta ref whose file is missing
 while its copy stands refuses as `ref_damaged` wherever it is read, in place of reading as an empty pallet,

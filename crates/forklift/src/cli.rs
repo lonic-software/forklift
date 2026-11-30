@@ -362,7 +362,7 @@ pub enum Command {
                       It also rebuilds a pallet ref that was lost or damaged (\"ref_damaged\" \
                       refusals, exit 53), at the one head the warehouse's own evidence agrees on: \
                       the bases checkouts stand on, their journals, an interrupted operation, \
-                      and what the damaged ref's own bytes still name. When the evidence does not \
+                      what the damaged ref's own bytes still name, and the ref's copy. When the evidence does not \
                       agree it changes nothing and lists what it found; --ref sets the ref to a \
                       parcel you choose, and --remove-ref drops an unreadable ref that nothing \
                       names a head for.\n\n\

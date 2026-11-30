@@ -76,8 +76,8 @@ judged first as a write judges it, so the same shapes refuse the removal with no
 copy that is not there counts as removed; a copy that cannot be removed stops the removal before
 the ref is touched. `heal --remove-ref` leaves the removed ref's copy in place for now.
 
-`heal` reads a user pallet's copy only to set it to an intact ref's bytes; no ref is rebuilt from
-it yet. A meta pallet's copy is read as the
+`heal` sets a user pallet's copy to an intact ref's bytes, and reads the copy of a damaged user ref
+as one more piece of evidence for the head to rebuild it at. A meta pallet's copy is read as the
 [recovery guide](../guide/recovery.md#ref_damaged-exit-53) describes.
 
 ## The current pallet
