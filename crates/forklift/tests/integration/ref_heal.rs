@@ -2921,7 +2921,9 @@ fn heal_names_a_copy_with_no_ref_and_its_create_keeps_the_head() {
         copy.display(), main, main
     );
     let notes = healed(&area, &root)["notes"].clone();
-    assert!(notes.as_array().unwrap().iter().any(|note| note == &serde_json::Value::String(said.clone())), "{}\n{}", said, notes);
+    // An empty note list is left out of the output.
+    let named = notes.as_array().is_some_and(|notes| notes.iter().any(|note| note.as_str() == Some(said.as_str())));
+    assert!(named, "heal names the copy: {}\n{}", said, notes);
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), format!("{}\n", main), "heal leaves the copy");
 
     area.run_ok(&root, &["pallet", "create", "kept", &main]);
