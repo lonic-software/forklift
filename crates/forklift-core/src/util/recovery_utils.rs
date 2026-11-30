@@ -697,13 +697,14 @@ async fn resolve_the_rest(
     for relative in &attempt.vanished {
         match classify_vanished(relative) {
             VanishedClass::Loose(hash) => { loose_candidates.insert(hash, relative.clone()); }
-            // A removed ref: the absence is the visible state, so it is made durable, never undone.
+            // A removed ref, or a removed user ref's copy: the absence is the visible state, so it
+            // is made durable, never undone.
             VanishedClass::Ref => match sync_nearest_ancestor(root, relative) {
                 Ok(()) => refs_resolved.push(relative.to_string_lossy().into_owned()),
                 Err(error) => {
                     remainder.insert(relative.clone());
                     dangling_lines.push(format!(
-                        "a removed pallet ref whose removal could not be made durable: \"{}\" ({})",
+                        "a removed pallet ref or ref copy whose removal could not be made durable: \"{}\" ({})",
                         relative.to_string_lossy(), error
                     ));
                 }
@@ -7416,6 +7417,7 @@ mod tests {
             ("bays/main/inventory/staged/data".into(), "shard"),
             ("pallets/main".into(), "ref"),
             ("pallets/team/feature".into(), "ref"),
+            ("pallets-copy/team/feature".into(), "ref"),
             ("meta/office".into(), "meta ref office"),
             ("meta/tags".into(), "meta ref tags"),
             ("meta-copy/office".into(), "meta copy office"),

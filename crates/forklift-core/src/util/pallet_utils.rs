@@ -24,6 +24,12 @@ pub(crate) const FOLDER_NAME_META_ROOT: &str = "meta";
 /// takes a copy for a pallet.
 pub(crate) const FOLDER_NAME_META_COPY_ROOT: &str = "meta-copy";
 
+/// The folder inside the forklift root that holds each user pallet ref's copy, spelled as the
+/// pallets folder spells the ref (each `/`-separated part of the name a folder): a second record
+/// of its head, written by every head change of it, as a meta ref's copy is (see
+/// [`write_head_locked`]). Nothing reads it as a head yet.
+pub(crate) const FOLDER_NAME_PALLETS_COPY_ROOT: &str = "pallets-copy";
+
 /// The character that qualifies a meta pallet in a revision/wire reference (`@office`).
 /// A bare name is always a user pallet; user names can never start with `@`
 /// (see [`validate_pallet_name`]), so the qualifier is unambiguous.
@@ -191,14 +197,14 @@ pub(crate) fn get_meta_copy_path(name: &str) -> PathBuf {
     path
 }
 
-/// Sync every folder that can hold a pallet ref or a meta ref's copy, so a ref write whose folder
-/// sync failed, with no taint recording that, is synced again: nothing on disk says which ref it
-/// was, and heal runs this first. That is every folder of the user ref tree, and the folders of
-/// each meta ref and each copy (their names are fixed, see [`META_PALLET_NAMES`]), each with the
-/// folders above it.
+/// Sync every folder that can hold a pallet ref or a ref's copy, so a ref write whose folder sync
+/// failed, with no taint recording that, is synced again: nothing on disk says which ref it was,
+/// and heal runs this first. That is every folder of the user ref tree and of the user copy tree
+/// ([`FOLDER_NAME_PALLETS_COPY_ROOT`]), and the folders of each meta ref and each meta copy (their
+/// names are fixed, see [`META_PALLET_NAMES`]), each with the folders above it.
 ///
-/// The ref tree is walked as [`list_pallets_in`] lists it: a link at its root is followed, and no
-/// link inside it is. A folder that is not there, or is gone by the time it is synced, has nothing
+/// Each tree is walked as [`list_pallets_in`] lists the ref tree: a link at its root is followed,
+/// and no link inside it is. A folder that is not there, or is gone by the time it is synced, has nothing
 /// to sync. Each folder gets a plain sync, and each tree's root a full one last, which flushes the
 /// device for all of them.
 ///
@@ -220,10 +226,14 @@ pub fn sync_ref_folders() -> Result<(), String> {
         // A folder another process removed after it was listed (an emptied ref folder is pruned).
         let gone = |folder: &Path| matches!(std::fs::symlink_metadata(folder), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
 
-        // The user ref tree, every folder inside it.
+        // The user ref tree and the user copy tree, every folder inside each.
         let tree = get_namespace_folder(PalletNamespace::User);
-        if tree.is_dir() {
-            let mut pending = vec![tree.clone()];
+        let copy_tree = forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT);
+        for walked in [&tree, &copy_tree] {
+            if !walked.is_dir() {
+                continue;
+            }
+            let mut pending = vec![walked.clone()];
             while let Some(folder) = pending.pop() {
                 let entries = match std::fs::read_dir(&folder) {
                     Ok(entries) => entries,
@@ -263,7 +273,7 @@ pub fn sync_ref_folders() -> Result<(), String> {
                 }
             }
         }
-        let roots = [tree, get_namespace_folder(PalletNamespace::Meta), forklift_root().join(FOLDER_NAME_META_COPY_ROOT)];
+        let roots = [tree, copy_tree, get_namespace_folder(PalletNamespace::Meta), forklift_root().join(FOLDER_NAME_META_COPY_ROOT)];
         for folder in folders.iter().filter(|folder| !roots.contains(folder)) {
             if let Err(error) = file_utils::fsync_dir_data(folder) {
                 if !gone(folder) {
@@ -1798,9 +1808,10 @@ pub(crate) fn compensating_head_write(name: &str,
         _ => ClosureSource::Verify,
     };
 
-    // A put-back moves the ref back, as `put_back_pallet_head_in` does; only a meta ref reads the
-    // order, so the user write is the same either way.
-    update_pallet_head_checked(PalletNamespace::User, name, Some(expected), new, &RefPreconditions::NONE, source, None, None, None, None, None, WriteOrder::Backward)
+    // Undo's put-back moved the ref back to `expected`; this write moves it on to `new`, the head
+    // the operation left, so it takes the forward order: the copy is written first, as a
+    // compensating write too, and never left behind the ref (see `write_head_locked`).
+    update_pallet_head_checked(PalletNamespace::User, name, Some(expected), new, &RefPreconditions::NONE, source, None, None, None, None, None, WriteOrder::Forward)
 }
 
 /// Where a head write's judgement of the new head's closure comes from.
@@ -1815,8 +1826,8 @@ enum ClosureSource<'a> {
     PutBack(&'a PutBackBasis<'a>),
 }
 
-/// Which way a head write moves its ref, which orders a meta ref's copy write against the ref
-/// write (see [`write_head_locked`]). Only undo's put-back is backward.
+/// Which way a head write moves its ref, which orders the ref's copy write against the ref write
+/// (see [`write_head_locked`]). Only undo's put-back is backward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WriteOrder {
     Forward,
@@ -2475,8 +2486,9 @@ pub(crate) fn update_pallet_head_locked(
 /// [`update_pallet_head_locked`], or with `damaged`, the repair of a ref damaged that way
 /// ([`repair_pallet_head`]): the compare inside the hold expects the damage, not a head.
 ///
-/// A meta ref's write also writes its copy ([`FOLDER_NAME_META_COPY_ROOT`]), under this same
-/// hold. Outside a write in flight, the copy names the ref's head, its own prior head, or the
+/// A ref's write also writes its copy, under this same hold: a user ref's in
+/// [`FOLDER_NAME_PALLETS_COPY_ROOT`], a meta ref's in [`FOLDER_NAME_META_COPY_ROOT`], in the same
+/// orders. Outside a write in flight, the copy names the ref's head, its own prior head, or the
 /// head of a forward write that passed every check of its own (left ahead by a crash or a failed
 /// restore); a backward write never leaves it at a head older than the ref's:
 /// - A forward write over a standing ref (every write but undo's put-back, a move to an ancestor
@@ -2493,14 +2505,21 @@ pub(crate) fn update_pallet_head_locked(
 ///   folder, so a copy written after it could outlive it across a power cut. The copy is then left
 ///   at its prior head, the newer one. Once the ref write returned Ok the put-back has happened,
 ///   so a copy write that fails after it fails nothing: the copy stays at its prior head, the
-///   newer one, as after an error, until the copy mend ([`mend_meta_copy`]) sets it to the ref.
-///   A birth's copy failure, by contrast, is returned: a put-back's caller undoes the rest of its
-///   operation on an error, which would leave the undo half applied, while a birth's caller only
-///   reports it.
+///   newer one, as after an error, until a mend sets it to the ref (for a meta ref,
+///   [`mend_meta_copy`]). A birth's copy failure, by contrast, is returned: a put-back's caller
+///   undoes the rest of its operation on an error, which would leave the undo half applied, while
+///   a birth's caller only reports it.
 ///
-/// With `compensating`, a user ref is written as a compensating write
-/// ([`file_utils::write_file_compensating`]), so a taint standing does not refuse it: only for a
-/// put-back judged against its basis ([`compensating_head_write`]).
+/// Before anything is written, the fetch ledger included, and in every order, the copy path is
+/// judged ([`clear_copy_path`]): a link, something other than a folder where a folder is needed,
+/// or a folder at the copy path that holds anything but folders is refused, and a folder there
+/// that holds only folders is removed. A copy that outlived its ref can leave either blockage
+/// for a nested name; for a meta ref, whose names are fixed, only a hand edit can, and a
+/// put-back refused for one fails like any other.
+///
+/// With `compensating`, a user ref and its copy are written as compensating writes
+/// ([`file_utils::write_file_compensating`]), so a taint standing does not refuse them: only for
+/// a write judged against a put-back's basis ([`compensating_head_write`]).
 #[allow(clippy::too_many_arguments)]
 fn write_head_locked(
     lock: &crate::util::lock_utils::RefLock,
@@ -2537,6 +2556,12 @@ fn write_head_locked(
         None => require_head(namespace, name, expected)?,
     };
 
+    let copy = match namespace {
+        PalletNamespace::User => DurablePath::pallet_copy(name),
+        PalletNamespace::Meta => DurablePath::meta_copy(name),
+    };
+    clear_copy_path(namespace, name, &copy, compensating)?;
+
     if let Some(old) = left {
         crate::util::fetch_ledger::record_fetch(lock, old, name)?;
     }
@@ -2544,43 +2569,37 @@ fn write_head_locked(
     let path = ref_durable_path(namespace, name);
     let bytes = format!("{}\n", new).into_bytes();
     let landed = || get_pallet_head_in(namespace, name).ok().flatten().as_deref() == Some(new);
+    let write_ref = || match compensating {
+        false => write_ref_file(&path, name, &bytes),
+        true => write_ref_file_with(&path, name, &bytes, file_utils::write_file_compensating),
+    };
+    let write_copy = || write_copy_file(&copy, &bytes, compensating);
 
-    let written = match namespace {
-        PalletNamespace::User => match compensating {
-            false => write_ref_file(&path, name, &bytes),
-            true => write_ref_file_with(&path, name, &bytes, file_utils::write_file_compensating),
-        },
-        PalletNamespace::Meta => {
-            let copy = DurablePath::meta_copy(name);
+    let written = match (order, found.is_some()) {
+        (WriteOrder::Backward, _) => write_ref().map(|()| { let _ = write_copy(); }),
+        (WriteOrder::Forward, false) => {
+            let written = write_ref();
 
-            match (order, found.is_some()) {
-                (WriteOrder::Backward, _) => write_ref_file(&path, name, &bytes)
-                    .map(|()| { let _ = write_copy_file(&copy, &bytes); }),
-                (WriteOrder::Forward, false) => {
-                    let written = write_ref_file(&path, name, &bytes);
-
-                    match landed() {
-                        true => written.and(write_copy_file(&copy, &bytes)),
-                        false => written,
+            match landed() {
+                true => written.and(write_copy()),
+                false => written,
+            }
+        }
+        (WriteOrder::Forward, true) => {
+            let prior = read_file_state(copy.as_path())?;
+            // A copy already at the new bytes is not written again (`write_copy_file`), and
+            // `restore_copy` finds it at its prior state.
+            match write_copy() {
+                Ok(()) => match write_ref() {
+                    // Restored only beside a ref that reads back at another head: one that does
+                    // not read back may have landed.
+                    Err(e) if get_pallet_head_in(namespace, name).is_ok_and(|head| head.as_deref() != Some(new)) => {
+                        Err(restore_copy(&copy, &prior, e))
                     }
-                }
-                (WriteOrder::Forward, true) => {
-                    let prior = read_file_state(copy.as_path())?;
-                    // A copy already at the new bytes is not written again (`write_copy_file`),
-                    // and `restore_copy` finds it at its prior state.
-                    match write_copy_file(&copy, &bytes) {
-                        Ok(()) => match write_ref_file(&path, name, &bytes) {
-                            // Restored only beside a ref that reads back at another head: one that
-                            // does not read back may have landed.
-                            Err(e) if get_pallet_head_in(namespace, name).is_ok_and(|head| head.as_deref() != Some(new)) => {
-                                Err(restore_copy(&copy, &prior, e))
-                            }
-                            written => written,
-                        },
-                        // The ref is not written, so it holds its prior head.
-                        Err(e) => Err(restore_copy(&copy, &prior, e)),
-                    }
-                }
+                    written => written,
+                },
+                // The ref is not written, so it holds its prior head.
+                Err(e) => Err(restore_copy(&copy, &prior, e)),
             }
         }
     };
@@ -2625,8 +2644,9 @@ fn write_ref_file_with(durable: &DurablePath,
     write(durable, bytes)
 }
 
-/// Write a meta ref's copy at `durable` with `bytes`, unless it already holds exactly them.
-fn write_copy_file(durable: &DurablePath, bytes: &[u8]) -> Result<(), String> {
+/// Write a ref's copy at `durable` with `bytes`, unless it already holds exactly them; with
+/// `compensating`, as a compensating write ([`file_utils::write_file_compensating`]).
+fn write_copy_file(durable: &DurablePath, bytes: &[u8], compensating: bool) -> Result<(), String> {
     let path = durable.as_path();
     if read_file_state(path).ok() == Some(MetaCopyState::Bytes(bytes.to_vec())) {
         return Ok(());
@@ -2636,10 +2656,102 @@ fn write_copy_file(durable: &DurablePath, bytes: &[u8]) -> Result<(), String> {
         file_utils::create_folder_if_not_exists(parent)?;
     }
 
-    file_utils::write_file_atomically(durable, bytes)
+    match compensating {
+        false => file_utils::write_file_atomically(durable, bytes),
+        true => file_utils::write_file_compensating(durable, bytes),
+    }
 }
 
-/// Put a meta ref's copy at `durable` back to `prior`, after the write `error` left the ref at its
+/// Judge the copy path `copy` of pallet `name` in `namespace` before its write writes anything,
+/// never following a link, from the copy folder down. A link at the copy path or at a folder it
+/// needs, something other than a folder at a folder it needs, or a folder at the copy path that
+/// holds anything but folders is refused, naming its absolute path. A folder at the copy path that
+/// holds only folders holds no head, and is removed, deepest first, each removal's folder synced;
+/// unless the write is `compensating`, a standing taint refuses it first, with nothing changed. A
+/// file there is left for the copy write, which replaces it; no file is ever removed here, since
+/// one may hold the only remaining record of a lost ref's head.
+fn clear_copy_path(namespace: PalletNamespace,
+                   name: &str,
+                   copy: &DurablePath,
+                   compensating: bool) -> Result<(), RefUpdateError> {
+    let folder_name = match namespace {
+        PalletNamespace::User => FOLDER_NAME_PALLETS_COPY_ROOT,
+        PalletNamespace::Meta => FOLDER_NAME_META_COPY_ROOT,
+    };
+    let root = forklift_root().join(folder_name);
+    let path = copy.as_path();
+    let refuse = |at: &Path, what: &str| RefUpdateError::Failed(format!(
+        "Refusing to write the copy of pallet \"{}\"'s ref: {} (\"{}\"). Nothing was written. Move \
+        it out of the {} folder, and run the command again.",
+        PalletRef { namespace, name: name.to_string() }.to_wire(), what,
+        std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf()).to_string_lossy(), folder_name
+    ));
+    let unreadable = |at: &Path, e: std::io::Error| RefUpdateError::Failed(format!("Error while reading \"{}\": {}", at.to_string_lossy(), e));
+
+    // Every folder the copy needs, from the copy folder down to the copy's own folder.
+    let mut needed = vec![root.clone()];
+    if let Some(parent) = path.parent().and_then(|parent| parent.strip_prefix(&root).ok()) {
+        let mut folder = root.clone();
+        for part in parent.components() {
+            folder.push(part);
+            needed.push(folder.clone());
+        }
+    }
+    for folder in &needed {
+        match std::fs::symlink_metadata(folder) {
+            // Nothing stands below a folder that is not there.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(unreadable(folder, e)),
+            Ok(metadata) if metadata.file_type().is_symlink() => return Err(refuse(folder, "a link stands where a folder it needs must be")),
+            Ok(metadata) if !metadata.is_dir() => return Err(refuse(folder, "something other than a folder stands where a folder it needs must be")),
+            Ok(_) => {}
+        }
+    }
+
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(unreadable(path, e)),
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(refuse(path, "a link stands where the copy must go")),
+        Ok(metadata) if metadata.is_dir() => {
+            // Every folder of the tree at the copy path, each listed before the folders inside it.
+            let mut folders = vec![path.to_path_buf()];
+            let mut index = 0;
+            while index < folders.len() {
+                let folder = folders[index].clone();
+                index += 1;
+                for entry in std::fs::read_dir(&folder).map_err(|e| unreadable(&folder, e))? {
+                    // A directory entry's type is the entry's own, never a link's target.
+                    let entry = entry.map_err(|e| unreadable(&folder, e))?;
+                    match entry.file_type().map_err(|e| unreadable(&entry.path(), e))?.is_dir() {
+                        true => folders.push(entry.path()),
+                        false => return Err(refuse(path, "a folder that holds more than empty folders stands where the copy must go")),
+                    }
+                }
+            }
+
+            if !compensating {
+                file_utils::refuse_if_taint_standing(&[copy])?;
+            }
+            // Deepest first: each folder is listed before the folders inside it.
+            for folder in folders.iter().rev() {
+                file_utils::remove_dir(folder)
+                    .map_err(|e| format!("Error while removing the folder \"{}\": {}", folder.to_string_lossy(), e))?;
+                if let Some(parent) = folder.parent() {
+                    match compensating {
+                        false => file_utils::sync_dir_or_taint(parent, &[copy])?,
+                        true => file_utils::sync_dir_again_or_taint(parent, &[copy])?,
+                    }
+                }
+            }
+
+            Ok(())
+        }
+        // A file, which the copy write replaces.
+        Ok(_) => Ok(()),
+    }
+}
+
+/// Put a ref's copy at `durable` back to `prior`, after the write `error` left the ref at its
 /// own prior head, and return the error to report. The restore is read back, since a write can
 /// land and still return an error; one that did not land leaves the copy at the new head, which
 /// passed every check of the write, and says so. A compensating write
@@ -2753,7 +2865,7 @@ pub fn mend_meta_copy(name: &str, judged_ref: &[u8], judged_copy: &MetaCopyState
         return Ok(CopyMend::AfterTaint);
     }
 
-    write_copy_file(&copy, judged_ref).map_err(CopyMendError::WriteFailed)?;
+    write_copy_file(&copy, judged_ref, false).map_err(CopyMendError::WriteFailed)?;
 
     Ok(CopyMend::Mended)
 }
