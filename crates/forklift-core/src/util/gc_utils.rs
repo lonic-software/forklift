@@ -258,9 +258,11 @@ struct LiveWalk {
 fn walk_live_set(excluded: &HashSet<String>) -> Result<LiveWalk, String> {
     // Pallet heads (both namespaces), haul heads, tombstone heads, the git mirror's roots, bay-scoped
     // parcel roots, trust-pin roots and staged shard leaves: the sources this function shares, hash
-    // for hash, with `recovery_utils::collect_walk_roots` through `recovery_utils::gc_root_sources`,
-    // so the two cannot drift apart (see that function's doc comment, and `collect_walk_roots`' for
-    // the superset invariant this list must stay a subset of). GC does
+    // for hash, with `recovery_utils::collect_walk_roots` through `recovery_utils::gc_root_sources`
+    // (see that function's doc comment, and `collect_walk_roots`' for the superset invariant this
+    // list must stay a subset of). Read `FailClosed`, they also hold the held heads user refs'
+    // copies name, which heal's walk, reading `Tolerate`, does not: that invariant's one
+    // exception. GC does
     // not need the pin/ordinary distinction `collect_walk_roots` cares about (an absent root, pin
     // or ordinary, is just a gap to `collect_reachable_for_sweep` below — see this
     // function's own doc comment), so both lists are flattened into one plain `roots` bag.
@@ -453,10 +455,15 @@ pub(crate) mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
+            Scratch::new_in(&std::env::temp_dir(), name)
+        }
+
+        /// [`Scratch::new`] under `base`.
+        fn new_in(base: &Path, name: &str) -> Scratch {
             static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-            let root = std::env::temp_dir().join(format!(
+            let root = base.join(format!(
                 "forklift-gc-test-{}-{}-{}", name, std::process::id(), id
             ));
             let _ = file_utils::remove_dir_all(&root);
@@ -543,6 +550,156 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = file_utils::remove_dir_all(&self.root);
         }
+    }
+
+    /// The path of user pallet `name`'s ref's copy.
+    fn user_copy(name: &str) -> PathBuf {
+        pallet_utils::copy_durable_path(pallet_utils::PalletNamespace::User, name).as_path().to_path_buf()
+    }
+
+    /// `main` at a parcel stacked on another, each over its own tree and blob, plus a loose blob
+    /// nothing names. Returns (the lower parcel, the upper parcel's closure, the garbage).
+    fn two_stacked_parcels() -> (String, Vec<String>, String) {
+        let lower = store_root_parcel(&store_tree(&[("a.txt", &store_blob("lower\n"), DirEntryType::Normal)]));
+        let blob = store_blob("only the upper parcel names me\n");
+        let tree = store_tree(&[("b.txt", &blob, DirEntryType::Normal)]);
+        let mut upper = LooseObjectBuilder::build_parcel(&Parcel {
+            tree_hash: tree.clone(), parents: vec![lower.clone()], actions: Vec::new(), description: Some("upper".to_string()),
+        });
+        upper.store().unwrap();
+        pallet_utils::tests::update_pallet_head_unverified("main", Some(&lower), &upper.hash, &pallet_utils::RefPreconditions::NONE).unwrap();
+        assert_eq!(std::fs::read_to_string(user_copy("main")).unwrap(), format!("{}\n", upper.hash), "the write kept the copy");
+        (lower, vec![upper.hash, tree, blob], store_blob("garbage\n"))
+    }
+
+    /// gc keeps what a user ref's copy names, whatever stands at the ref's path: nothing (the
+    /// copy an orphan), a folder (which reads as an unborn pallet), or a ref at the parcel below
+    /// (the copy a Forward write left ahead when it crashed before the ref landed). Each row's
+    /// garbage goes, so gc ran.
+    ///
+    /// Revert: drop the copy heads from the roots → every row frees the upper parcel; root a copy
+    /// only beside an absent ref file → the folder and ahead rows do.
+    #[test]
+    fn gc_keeps_what_a_user_refs_copy_names_whatever_stands_at_the_ref() {
+        let rows: [(&str, fn(&Path, &str)); 3] = [
+            ("ref lost", |ref_path, _| file_utils::remove_file(ref_path).unwrap()),
+            ("folder at the ref", |ref_path, _| {
+                file_utils::remove_file(ref_path).unwrap();
+                std::fs::create_dir(ref_path).unwrap();
+            }),
+            ("copy ahead of its ref", |ref_path, lower| std::fs::write(ref_path, format!("{}\n", lower)).unwrap()),
+        ];
+
+        let mut failures = Vec::new();
+        for (row, stand) in rows {
+            let _scratch = Scratch::new("gc-copy-heads");
+            let (lower, upper, garbage) = two_stacked_parcels();
+            stand(&pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "main"), &lower);
+
+            match collect_garbage(0) {
+                Err(error) => failures.push(format!("{}: gc refused: {}", row, error)),
+                Ok(_) => {
+                    let freed: Vec<_> = upper.iter().chain([&lower]).filter(|hash| !loose_path(hash).exists()).collect();
+                    if !freed.is_empty() || loose_path(&garbage).exists() {
+                        failures.push(format!("{}: freed {:?}, garbage kept: {}", row, freed, loose_path(&garbage).exists()));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// What may hide a copy refuses gc, which then deletes nothing: an unreadable copy folder, a
+    /// link at it or in it, and a copy that cannot be read. Unix only (links and mode 000), and
+    /// skipped as root, which reads through mode 000.
+    ///
+    /// Revert: pass over the walk's findings → the folder and link rows collect the garbage;
+    /// read an unreadable copy as absent → the copy row does.
+    #[cfg(unix)]
+    #[test]
+    fn gc_refuses_and_deletes_nothing_where_a_copy_may_be_hidden() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let opening = "The copies of the pallets' refs could not all be read, so what they name cannot be kept: ";
+        let folder_step = "Put a folder where the link stands, moving the link aside (with what it points to copied into \
+            the folder, if it belongs to this warehouse), then run the command again.";
+        let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+
+        let mut failures = Vec::new();
+        for row in ["unreadable folder", "link at the folder", "link in the folder", "unreadable copy"] {
+            let base = std::env::temp_dir().canonicalize().unwrap();
+            let scratch = Scratch::new_in(&base, "gc-copy-faults");
+            let (_, _, garbage) = two_stacked_parcels();
+            let folder = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
+            let outside = scratch.root.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+
+            let expected = match row {
+                "unreadable folder" => {
+                    mode(&folder, 0o000);
+                    format!("{}\"{}\" could not be read: Permission denied (os error 13)", opening, folder.to_string_lossy())
+                }
+                "link at the folder" => {
+                    file_utils::rename(&folder, &outside.join("copies")).unwrap();
+                    std::os::unix::fs::symlink(outside.join("copies"), &folder).unwrap();
+                    format!(
+                        "{}a link stands at \"{}\", the folder that holds them, and no copy is read through a link. {}",
+                        opening, folder.to_string_lossy(), folder_step
+                    )
+                }
+                "link in the folder" => {
+                    let team = folder.join("team");
+                    std::os::unix::fs::symlink(&outside, &team).unwrap();
+                    format!(
+                        "{}a link stands at \"{}\", in the folder that holds them, and no copy is read through a link. {}",
+                        opening, team.to_string_lossy(), folder_step
+                    )
+                }
+                _ => {
+                    mode(&user_copy("main"), 0o000);
+                    format!("Error while reading \"{}\": Permission denied (os error 13)", user_copy("main").to_string_lossy())
+                }
+            };
+
+            let result = collect_garbage(0);
+            mode(&folder, 0o755);
+            if row == "unreadable copy" {
+                mode(&user_copy("main"), 0o644);
+            }
+            match result {
+                Ok(_) => failures.push(format!("{}: gc ran", row)),
+                Err(error) if error != expected => failures.push(format!("{}: refused with {:?}, not {:?}", row, error, expected)),
+                Err(_) if !loose_path(&garbage).exists() => failures.push(format!("{}: the garbage was deleted", row)),
+                Err(_) => {}
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// A copy naming a parcel the store may hold behind a pack index that does not parse refuses
+    /// gc, which cannot tell that parcel absent; with no such copy, the same store collects.
+    ///
+    /// Revert: read an unanswered presence as absent → gc returns Ok with the copy standing.
+    #[test]
+    fn gc_refuses_a_copy_naming_a_parcel_an_unreadable_index_may_hold() {
+        let _scratch = Scratch::new("gc-copy-presence");
+        let held = store_root_parcel(&store_tree(&[("a.txt", &store_blob("held\n"), DirEntryType::Normal)]));
+        let packed = store_blob("packed behind an index that does not parse\n");
+        pack_as_unreadable(&packed, Unreadable::Unparseable);
+        collect_garbage(0).expect("with no copy naming an unknown parcel, gc collects");
+        assert!(loose_path(&held).exists());
+
+        let absent = "ab".repeat(32);
+        let copy = user_copy("lost");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, format!("{}\n", absent)).unwrap();
+        let garbage = store_blob("garbage\n");
+
+        let Err(error) = collect_garbage(0) else { panic!("gc returned Ok beside a copy whose head it cannot tell absent") };
+        assert!(error.starts_with(&format!("Object {} may be in the store but cannot be read (", absent)), "{}", error);
+        assert!(loose_path(&garbage).exists(), "gc deleted nothing");
     }
 
     /// Store a blob and return its hash.

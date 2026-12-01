@@ -3641,58 +3641,98 @@ fn collect_pallet_names(folder: &Path, prefix: &str, names: &mut Vec<String>) ->
     Ok(())
 }
 
+/// What the walk of the copy folder ([`list_user_copies`]) met beside the names it lists. Each
+/// path is absolute.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CopyFinding {
+    /// The copy folder itself could not be read.
+    FolderUnread { path: PathBuf, error: String },
+    /// A folder in the copy folder could not be listed, or an entry in it could not be read.
+    Unread { path: PathBuf, error: String },
+    /// An entry the listing named was gone when it was read ([`entry_finding`]).
+    Gone { path: PathBuf, error: String },
+    /// A link at the copy folder itself (`at_folder`), or at an entry in it. It is never followed,
+    /// so no copy behind it is read.
+    Link { path: PathBuf, at_folder: bool },
+    /// An entry whose name is not UTF-8.
+    NotUtf8 { path: PathBuf },
+    /// An entry whose path names no valid pallet; `error` is the name's refusal.
+    InvalidName { path: PathBuf, error: String },
+}
+
+impl CopyFinding {
+    /// What a reader that keeps the heads the copies name refuses with, or `None` where the finding
+    /// hides no copy: a copy may stand behind an unreadable path or a link, and what it names
+    /// cannot be kept unread. An entry gone since the listing, and a name no pallet can have, hide
+    /// none.
+    pub(crate) fn refusal(&self) -> Option<String> {
+        const UNREAD: &str = "The copies of the pallets' refs could not all be read, so what they name cannot be kept";
+        match self {
+            Self::FolderUnread { path, error } | Self::Unread { path, error } => {
+                Some(format!("{}: \"{}\" could not be read: {}", UNREAD, path.to_string_lossy(), error))
+            }
+            Self::Link { path, at_folder } => Some(format!(
+                "{}: a link stands at \"{}\", {}the folder that holds them, and no copy is read through a link. {}",
+                UNREAD, path.to_string_lossy(), if *at_folder { "" } else { "in " }, link_step(path, RERUN)
+            )),
+            Self::Gone { .. } | Self::NotUtf8 { .. } | Self::InvalidName { .. } => None,
+        }
+    }
+}
+
+/// The finding for an entry of the copy folder that the listing named and whose read then failed
+/// with `error`. NotFound means it was removed since the listing, by a ref's removal or a copy's
+/// write racing the walk, so it names no copy; every other failure leaves it unread.
+pub(crate) fn entry_finding(path: PathBuf, error: std::io::Error) -> CopyFinding {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => CopyFinding::Gone { path, error: error.to_string() },
+        _ => CopyFinding::Unread { path, error: error.to_string() },
+    }
+}
+
 /// The names of the user pallets whose ref's copy stands in [`FOLDER_NAME_PALLETS_COPY_ROOT`],
-/// each `/`-part of a name a folder, sorted, with a note for each part of the folder that could
-/// not be listed. Heal judges the copies of pallets with no ref from it, so a stray entry never
-/// stops it: unlike [`collect_pallet_names`], an entry whose path is not a valid pallet name, or a
-/// folder that cannot be read, is noted and the walk goes on.
+/// each `/`-part of a name a folder, sorted, with a finding for every entry that is not listed
+/// and is not skipped. A stray entry never ends the walk: unlike [`collect_pallet_names`], an entry
+/// whose path is not a valid pallet name, or a folder that cannot be read, is a finding and the
+/// walk goes on. The caller decides what each finding means for it.
 ///
-/// No link is followed: each entry is judged by its own metadata, so a link is listed as a name
-/// (what stands at a copy path is the copy's reader's to judge), never descended. A link at the
-/// copy folder itself lists nothing. OS litter files and the temps of atomic writes beside a valid
-/// name are skipped, as [`collect_pallet_names`] skips them. Every note names an absolute path.
-pub(crate) fn list_user_copies() -> (Vec<String>, Vec<String>) {
+/// No link is followed: each entry is judged by its own metadata, so a link is a finding, never
+/// listed and never descended, and a link at the copy folder itself lists nothing. A file at the
+/// copy folder lists nothing either. OS litter files and the temps of atomic writes beside a valid
+/// name are skipped, as [`collect_pallet_names`] skips them.
+pub(crate) fn list_user_copies() -> (Vec<String>, Vec<CopyFinding>) {
     let folder = forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT);
-    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned();
-    let (mut names, mut notes) = (Vec::new(), Vec::new());
+    let (mut names, mut findings) = (Vec::new(), Vec::new());
 
     match std::fs::symlink_metadata(&folder) {
-        Ok(metadata) if metadata.file_type().is_symlink() => notes.push(format!(
-            "A link stands at \"{}\", the folder that holds the copies of the pallets' refs, so no copy was read through it \
-            to find a pallet whose ref is lost. {}",
-            absolute(&folder), link_step(&folder, "run \"forklift heal\" again")
-        )),
-        Ok(metadata) if metadata.is_dir() => walk_user_copies(&folder, "", &mut names, &mut notes),
+        Ok(metadata) if metadata.file_type().is_symlink() => findings.push(CopyFinding::Link { path: absolute(&folder), at_folder: true }),
+        Ok(metadata) if metadata.is_dir() => walk_user_copies(&folder, "", &mut names, &mut findings),
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => notes.push(format!(
-            "The folder that holds the copies of the pallets' refs (\"{}\") could not be read to find a pallet whose ref is lost: {}",
-            absolute(&folder), e
-        )),
+        Err(e) => findings.push(CopyFinding::FolderUnread { path: absolute(&folder), error: e.to_string() }),
     }
 
     names.sort();
-    (names, notes)
+    (names, findings)
+}
+
+/// `path` made absolute, or as it is where it cannot be.
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The walk of [`list_user_copies`] below `folder`, whose names start with `prefix`.
-fn walk_user_copies(folder: &Path, prefix: &str, names: &mut Vec<String>, notes: &mut Vec<String>) {
-    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned();
-    let unread = |path: &Path, error: String| format!(
-        "\"{}\", in the folder that holds the copies of the pallets' refs, could not be read to find a pallet whose ref is lost: {}",
-        absolute(path), error
-    );
-
+fn walk_user_copies(folder: &Path, prefix: &str, names: &mut Vec<String>, findings: &mut Vec<CopyFinding>) {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
-        Err(e) => return notes.push(unread(folder, e.to_string())),
+        Err(e) => return findings.push(entry_finding(absolute(folder), e)),
     };
 
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) => {
-                notes.push(unread(folder, e.to_string()));
+                findings.push(entry_finding(absolute(folder), e));
                 continue;
             }
         };
@@ -3701,32 +3741,22 @@ fn walk_user_copies(folder: &Path, prefix: &str, names: &mut Vec<String>, notes:
             Ok(name) if prefix.is_empty() => name,
             Ok(name) => format!("{}/{}", prefix, name),
             Err(_) => {
-                notes.push(format!(
-                    "\"{}\", in the folder that holds the copies of the pallets' refs, does not name a valid pallet: its name is not UTF-8, so heal did not judge it as a copy.",
-                    absolute(&path)
-                ));
+                findings.push(CopyFinding::NotUtf8 { path: absolute(&path) });
                 continue;
             }
         };
 
         match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_dir() => walk_user_copies(&path, &full_name, names, notes),
+            Ok(metadata) if metadata.is_dir() => walk_user_copies(&path, &full_name, names, findings),
             // Never followed, as the copy folder itself is not: what stands behind it is named.
-            Ok(metadata) if metadata.file_type().is_symlink() => notes.push(format!(
-                "A link stands at \"{}\", in the folder that holds the copies of the pallets' refs, so heal did not judge it \
-                as a copy of a pallet's ref. {}",
-                absolute(&path), link_step(&path, "run \"forklift heal\" again")
-            )),
+            Ok(metadata) if metadata.file_type().is_symlink() => findings.push(CopyFinding::Link { path: absolute(&path), at_folder: false }),
             Ok(_) if OS_LITTER_FILE_NAMES.iter().any(|litter| full_name.rsplit('/').next() == Some(*litter)) => {}
             Ok(_) if file_utils::staged_temp_base(&full_name).is_some_and(|name| validate_pallet_name(name).is_ok()) => {}
             Ok(_) => match validate_pallet_name(&full_name) {
                 Ok(()) => names.push(full_name),
-                Err(e) => notes.push(format!(
-                    "\"{}\", in the folder that holds the copies of the pallets' refs, does not name a valid pallet: {}, so heal did not judge it as a copy.",
-                    absolute(&path), e.trim_end_matches('.')
-                )),
+                Err(error) => findings.push(CopyFinding::InvalidName { path: absolute(&path), error }),
             },
-            Err(e) => notes.push(unread(&path, e.to_string())),
+            Err(e) => findings.push(entry_finding(absolute(&path), e)),
         }
     }
 }
@@ -3752,6 +3782,25 @@ pub(crate) mod tests {
         if let Some(run) = BEFORE_HOLD.with(|slot| slot.borrow_mut().take()) {
             run();
         }
+    }
+
+    // An entry of the copy folder gone by the time it is read names no copy, so a reader that
+    // keeps what copies name passes it over; any other failure may hide one, so that reader
+    // refuses. A real vanishing entry cannot be staged deterministically, so the classifier is
+    // pinned directly. Mutation: read NotFound as unread → the gone entry refuses, red.
+    #[test]
+    fn a_copy_entry_gone_since_the_listing_hides_no_copy() {
+        let path = PathBuf::from("/w/.forklift/pallets-copy/a");
+        let gone = entry_finding(path.clone(), std::io::Error::from(std::io::ErrorKind::NotFound));
+        let unread = entry_finding(path.clone(), std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+
+        assert!(matches!(gone, CopyFinding::Gone { .. }) && gone.refusal().is_none(), "{:?}", gone);
+        assert!(matches!(unread, CopyFinding::Unread { .. }), "{:?}", unread);
+        assert_eq!(unread.refusal().unwrap(), format!(
+            "The copies of the pallets' refs could not all be read, so what they name cannot be kept: \"/w/.forklift/pallets-copy/a\" \
+            could not be read: {}",
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+        ));
     }
 
     // Every folder that can hold a ref is synced: each folder of the user ref tree, the meta refs'

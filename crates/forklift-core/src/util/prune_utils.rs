@@ -576,8 +576,9 @@ fn reachable_parcels(adopted: &[String]) -> Result<(Vec<String>, Vec<String>), S
 /// targets through them.
 struct LocalRoots {
     /// Every parcel reachable from a bay's base or parked parcel, an in-progress consolidation or
-    /// cherry-pick, or a `boundary` or `distrust_boundary` pin, in any bay, that the pallet heads
-    /// and `adopts` do not already reach. Walked scoped, like history (see [`retain_local_closure`]).
+    /// cherry-pick, a held head a pallet ref's copy names, or a `boundary` or `distrust_boundary`
+    /// pin, in any bay, that the pallet heads and `adopts` do not already reach. Walked scoped,
+    /// like history (see [`retain_local_closure`]).
     parcels: Vec<String>,
     /// Every staged inventory shard leaf, in any bay. Retained whatever its path.
     staged: Vec<(String, DirEntryType)>,
@@ -1724,6 +1725,24 @@ mod tests {
         let post_prune = PathScope::from_prefixes(["src/api"]);
         let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
         assert!(!plan.to_free.contains(&f.web_blob), "a blob parked in scope must not be freed");
+        assert!(plan.to_free.contains(&f.web_tree), "the head's own unique tree is still freed");
+    }
+
+    /// A pallet ref's copy, left with no ref, names a parcel holding the pruned blob's bytes in
+    /// scope: heal rebuilds the ref from that copy, so the blob is its content and must stay.
+    ///
+    /// Revert: drop the copy heads from the local roots → the blob is freed.
+    #[test]
+    fn plan_prune_keeps_a_blob_a_ref_copys_parcel_holds_in_scope() {
+        let _scratch = Scratch::new("copy-in-scope");
+        let f = build_fixture();
+        let copied = store_parcel(&src_tree_with("api", "y.txt", &f.web_blob), Vec::new());
+        let copy = pallet_utils::copy_durable_path(PalletNamespace::User, "lost").as_path().to_path_buf();
+        std::fs::write(&copy, format!("{}\n", copied)).unwrap();
+
+        let post_prune = PathScope::from_prefixes(["src/api"]);
+        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        assert!(!plan.to_free.contains(&f.web_blob), "a blob a ref's copy holds in scope must not be freed");
         assert!(plan.to_free.contains(&f.web_tree), "the head's own unique tree is still freed");
     }
 

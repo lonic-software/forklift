@@ -78,7 +78,8 @@
 //! gives that back: it drops the record of an absent object that nothing present references, since
 //! a walk only meets an object through a parent, and one whose every parent is absent and recorded
 //! is never met. "Present" is judged from the roots a sweep keeps (every pallet, haul, tombstone,
-//! mirror and trust-pin head, every bay's checkout and in-progress parcels, every staged leaf),
+//! mirror and trust-pin head, every held head a pallet ref's copy names, every bay's checkout and
+//! in-progress parcels, every staged leaf),
 //! plus the parcels the caller names: every parcel they reach references its tree and its parents,
 //! and the walk descends every present tree and recipe from there. A present object nothing reaches
 //! is garbage a sweep deletes, so what only it references is dropped with it in view. A walk that
@@ -2497,6 +2498,38 @@ mod tests {
         append(&[(SealOp::Record, &unavailable_blob), (SealOp::Record, &lost)]).unwrap();
         assert!(read_sealed().unwrap().contains(&lost), "a plain append records");
         unrecorded("a plain append");
+
+        file_utils::remove_dir_all(&root).ok();
+    }
+
+    /// The walk roots at the present parcel a pallet ref's copy names, while a copy naming a
+    /// parcel the store lacks is no loss it reports: the copy may outlive what it named.
+    ///
+    /// Revert: root every copy head, present or not → the absent one is a lost parcel; read no
+    /// copy → the orphan copy's tree is not referenced.
+    #[test]
+    fn the_walk_roots_at_a_present_copy_head_and_reports_no_absent_one_as_lost() {
+        use crate::util::gc_utils::tests::{store_blob, store_tree};
+        use crate::util::pallet_utils;
+
+        let (root, _scope) = scratch("copy-heads");
+        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        pallet_utils::create_position_if_not_exists().unwrap();
+        let tree = store_tree(&[("a.txt", &store_blob("only a copy names me\n"), DirEntryType::Normal)]);
+        let mut orphan = crate::builder::object::loose_object_builder::LooseObjectBuilder::build_parcel(&crate::model::parcel::Parcel {
+            tree_hash: tree.clone(), parents: Vec::new(), actions: Vec::new(), description: Some("orphan".to_string()),
+        });
+        orphan.store().unwrap();
+        let absent = "ab".repeat(32);
+        for (name, head) in [("orphan", &orphan.hash), ("gone", &absent)] {
+            let copy = pallet_utils::copy_durable_path(pallet_utils::PalletNamespace::User, name).as_path().to_path_buf();
+            std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            std::fs::write(&copy, format!("{}\n", head)).unwrap();
+        }
+
+        let walked = walk(&[], &Tolerated::default(), Unrecorded::Damage).unwrap().unwrap();
+        assert!(walked.referenced.contains(&orphan.hash) && walked.referenced.contains(&tree), "{:?}", walked.referenced);
+        assert!(!walked.lost_parcels.contains(&absent), "{:?}", walked.lost_parcels);
 
         file_utils::remove_dir_all(&root).ok();
     }

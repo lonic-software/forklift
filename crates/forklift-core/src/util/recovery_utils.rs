@@ -76,11 +76,14 @@
 //!
 //! This is sound to *clear* on, not merely tolerate: `collect_walk_roots`'s own doc comment
 //! establishes that this walk's root set is a superset of
-//! [`crate::util::gc_utils::collect_live_set`]'s, and the absence policy above changes only
-//! whether an absence is *reported*, never what is reachable — an absent object is outside gc's
-//! live set too. So any target this walk calls unreferenced is unreferenced under gc's smaller
-//! root set too — gc is already entitled to collect it, so a heal that instead kept it tainted
-//! forever would brick every command over an object the store's own collector calls garbage.
+//! [`crate::util::gc_utils::collect_live_set`]'s but for the heads user refs' copies name, and the
+//! absence policy above changes only whether an absence is *reported*, never what is reachable —
+//! an absent object is outside gc's live set too. So any target this walk calls unreferenced is
+//! unreferenced under gc's root set too, unless only such a copy's head reaches it — gc is already
+//! entitled to collect it, so a heal that instead kept it tainted forever would brick every
+//! command over an object the store's own collector calls garbage. Beneath a copy's head, heal
+//! clearing the taint is safe for another reason: heal rebuilds a ref from a copy only at a head
+//! whose history verifies (see [`collect_walk_roots`]).
 //! The argument stops at a node only an unreadable pack index might hold. gc refuses there rather
 //! than collect beneath it (FORK-193), so the walk records such a node as unwalked instead of
 //! absent, and heal clears no target on a run that has one (FORK-217, [`descent_presence`]).
@@ -2814,6 +2817,12 @@ pub(crate) enum NotedIn {
 /// head must outlive the grace period until the copy is mended. A copy that does not parse adds
 /// nothing and fails nothing; one that cannot be read is an error under `FailClosed` and a note
 /// under `Tolerate`, as a ref is. The copy of a ref that does not read is not consulted here.
+///
+/// Under `FailClosed` only, the user parcels also gain every held head a user ref's copy names
+/// ([`user_copy_heads`]), whatever stands at its ref's path, and a copy that cannot be read is an
+/// error. Under `Tolerate` no user copy is read: heal's walk and a tombstone repair both read
+/// through it, and neither may count a copy as a holder ([`collect_walk_roots`],
+/// [`durable_root_sources`]).
 fn pallet_ref_heads(
     bay_policy: &bay_utils::BayReadPolicy, noted_in: NotedIn, degraded: &mut Vec<String>, unread: &mut Vec<String>,
 ) -> Result<(Vec<String>, Vec<String>), String> {
@@ -2874,7 +2883,49 @@ fn pallet_ref_heads(
         }
     }
 
+    if matches!(bay_policy, bay_utils::BayReadPolicy::FailClosed) {
+        let copied = user_copy_heads(&parcels)?;
+        parcels.extend(copied);
+    }
+
     Ok((parcels, meta_heads))
+}
+
+/// Every head a user ref's copy names that the store holds and `ref_heads` lacks, whatever stands
+/// at the copy's ref path, for [`pallet_ref_heads`] under `FailClosed`. A copy over an absent ref
+/// file is what heal rebuilds a pallet from, and a copy a crashed write left ahead of its ref names
+/// a head nothing else may, so a reader that deletes or judges loss keeps what each names.
+///
+/// What may hide a copy fails the read: a copy folder, a folder in it or an entry that cannot be
+/// read, a link at any of them, a copy whose read fails, and a head whose presence cannot be told.
+/// A name no pallet can have and an entry gone since the listing name no copy. A copy that names
+/// no head, or a head the store does not hold, adds nothing: a removed ref leaves such a copy
+/// behind, and rooting its head would make it read as lost.
+///
+/// A head among `ref_heads` is passed over before its presence is asked, so a copy that names its
+/// ref's head, as nearly every copy does, costs no presence read: that read is the gated one, which
+/// refuses an object stored loose while a taint stands.
+fn user_copy_heads(ref_heads: &[String]) -> Result<Vec<String>, String> {
+    let (names, findings) = pallet_utils::list_user_copies();
+    if let Some(refusal) = findings.iter().find_map(pallet_utils::CopyFinding::refusal) {
+        return Err(refusal);
+    }
+
+    let mut seen: HashSet<String> = ref_heads.iter().cloned().collect();
+    let mut heads: Vec<String> = Vec::new();
+    for name in names {
+        let path = pallet_utils::copy_durable_path(pallet_utils::PalletNamespace::User, &name);
+        let head = match pallet_utils::read_file_state(path.as_path())? {
+            pallet_utils::MetaCopyState::Bytes(bytes) => pallet_utils::parse_ref_bytes(&bytes),
+            pallet_utils::MetaCopyState::Absent | pallet_utils::MetaCopyState::Other => None,
+        };
+        let Some(head) = head.filter(|head| seen.insert(head.clone())) else { continue };
+        if file_utils::is_present_for_sweep(&head)? {
+            heads.push(head);
+        }
+    }
+
+    Ok(heads)
 }
 
 /// The roots only durable holders give: every user and meta pallet head, every trust-pin root, and
@@ -2905,7 +2956,8 @@ pub(crate) fn durable_root_sources(tombstone_heads: Vec<String>) -> Result<GcRoo
 /// [`gc_root_sources`]'s result — see that function's own doc comment.
 pub(crate) struct GcRootSources {
     /// Every user pallet head plus every readable bay's base, parked parcels and in-progress
-    /// consolidation and cherry-pick parcels.
+    /// consolidation and cherry-pick parcels; read `FailClosed`, also every held head a user ref's
+    /// copy names ([`pallet_ref_heads`]).
     pub parcels: Vec<String>,
     /// Every meta pallet head. With [`Self::adopted_heads`], the only roots of meta history
     /// ([`WalkClass`]).
@@ -3130,12 +3182,18 @@ pub(crate) fn gc_root_sources(
 /// head a haul not yet merged proposes, the parked parcels, every parcel a bay's in-progress consolidation or cherry-pick records,
 /// and every trust-pin root — the shared trust-anchor `adopts`, its `boundary` snapshot, and every key's revocation
 /// `distrust_boundary`, FORK-81 — every bay's staged inventory shard leaves, FORK-156, and every
-/// parcel the git mirror's roots record names, FORK-143). If
-/// gc ever treats an object as live, this walk must never call the same object safe to drop —
-/// otherwise `forklift heal` could clear a taint over an object `forklift gc` would refuse to
-/// delete. Both this function and `collect_live_set` call the shared [`gc_root_sources`] for
-/// every root (see that function's own doc comment), so the two can never drift apart by
-/// construction. Tags are read too, but are not roots (FORK-83 — see [`WalkRoots::tag_subjects`]).
+/// parcel the git mirror's roots record names, FORK-143), with one exception: the heads user
+/// refs' copies name, which gc keeps and this walk does not root (see [`pallet_ref_heads`]). If
+/// gc ever treats an object as live through any other root, this walk must never call the same
+/// object safe to drop — otherwise `forklift heal` could clear a taint over an object `forklift
+/// gc` would refuse to delete. The exception is safe because heal rebuilds a ref from a copy only
+/// at a head whose history verifies, so a taint cleared beneath a copy's head shows up as a
+/// refused rebuild, never as a ref set onto a hole. Rooting copies here would instead keep, for as
+/// long as a copy stands, the taint on whatever vanished beneath its head, and an unreadable copy
+/// would leave the walk incomplete and keep every taint. Both this function and
+/// `collect_live_set` call the shared [`gc_root_sources`] for every root (see that function's own
+/// doc comment), so the two can drift apart only by the read policy each passes. Tags are read
+/// too, but are not roots (FORK-83 — see [`WalkRoots::tag_subjects`]).
 /// **A future edit adding a new bay-local or trust-pin ref source should still re-check both
 /// callers of [`gc_root_sources`].**
 ///
@@ -9693,6 +9751,48 @@ mod tests {
             "the run must NAME the never-held pin it tolerated, or clearing silently hides the \
              very state the next `forklift audit` will refuse over: {:?}", outcome.notes
         );
+
+        crate::util::file_utils::remove_dir_all(&root).ok();
+    }
+
+    /// Heal's walk and the tombstone repair's durable roots read no copy of a pallet ref: a
+    /// collection keeps what a copy names, but heal rebuilds a ref from a copy only at a head
+    /// whose closure it has verified, so a copy's lost tree is no reference heal must keep a taint
+    /// for. Fixture: an orphan copy names a present parcel whose tree is gone, and a taint names
+    /// that tree.
+    ///
+    /// Revert: read copies under the tolerant policy too → heal's walk reaches the tree and keeps
+    /// its taint; the durable roots name the copy's head.
+    #[test]
+    fn heal_and_the_durable_roots_read_no_copy_of_a_pallet_ref() {
+        use crate::util::gc_utils::tests::{store_blob, store_tree};
+
+        let _serial = lock_activation();
+        taint_utils::activate();
+        let (root, _scope) = enter_torn_root("copy-heads-tolerate");
+        let forklift = forklift_root();
+
+        let tree = store_tree(&[("a.txt", &store_blob("only a lost tree holds me\n"), DirEntryType::Normal)]);
+        let mut orphan = crate::builder::object::loose_object_builder::LooseObjectBuilder::build_parcel(&crate::model::parcel::Parcel {
+            tree_hash: tree.clone(), parents: Vec::new(), actions: Vec::new(), description: Some("orphan".to_string()),
+        });
+        orphan.store().unwrap();
+        let copy = pallet_utils::copy_durable_path(pallet_utils::PalletNamespace::User, "lost").as_path().to_path_buf();
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, format!("{}\n", orphan.hash)).unwrap();
+
+        let durable = durable_root_sources(Vec::new()).unwrap();
+        assert!(!durable.parcels.contains(&orphan.hash), "{:?}", durable.parcels);
+
+        let (folder, file_name) = file_utils::get_path_for_object(&tree).unwrap();
+        let absolute = PathBuf::from(&folder).join(&file_name);
+        file_utils::remove_file(&absolute).unwrap();
+        let relative = absolute.strip_prefix(&forklift).unwrap().to_path_buf();
+        plant_complete_taint(&forklift, &[relative.to_string_lossy().as_ref()]);
+
+        let outcome = run_heal().expect("heal clears a taint on a tree only a ref's copy reaches");
+        assert!(outcome.was_tainted);
+        assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "the taint on the copy's lost tree clears");
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
