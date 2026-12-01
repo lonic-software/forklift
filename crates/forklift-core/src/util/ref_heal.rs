@@ -998,7 +998,7 @@ pub fn repair(pass: Pass) -> Result<Repair, String> {
 /// refused, since `heal --ref` refuses a pallet with no ref. What is said is decided by the
 /// judging and its write alone: nothing reads the ref path again after them. A ref path holding
 /// something else (a folder) before the judging is not this step's, and one whose read fails is
-/// noted with the way out of what stands in the way ([`RefPathUnread`]), the copy unjudged.
+/// noted with the read's error alone ([`unread_ref_path_note`]), the copy unjudged.
 ///
 /// Before any copy is judged: a copy beside a ref `heal --remove-ref` kept for its name is not
 /// rebuilt, since it may be what that removal left; and when the removed-refs folder cannot be
@@ -1024,7 +1024,7 @@ fn repair_orphans(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
         match pallet_utils::read_file_state(&ref_path) {
             Ok(pallet_utils::MetaCopyState::Absent) => orphans.push(pallet),
             Ok(_) => {}
-            Err(error) => say(report, unread_ref_path_note(&pallet, &error, &ref_path_unread(&pallet, &ref_path))),
+            Err(error) => say(report, unread_ref_path_note(&pallet, &error)),
         }
     }
     if orphans.is_empty() {
@@ -1074,74 +1074,15 @@ fn repair_orphans(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
     }
 }
 
-/// What stands in the way of the orphan step's read of a copy's ref path that failed, told apart
-/// before anything is judged, since each has its own way out. Taken apart by an exhaustive match
-/// ([`unread_ref_path_note`]), so a further variant fails to build until it has its own note.
-#[derive(Debug, PartialEq, Eq)]
-enum RefPathUnread {
-    /// A link stands at this folder on the way to the ref path: the link is what stands in the
-    /// way, not the copy.
-    Link(PathBuf),
-
-    /// Something other than a folder stands at this path, where a folder of the ref path must be
-    /// (such as the ref of a shorter name): the copy nests under it, and only moving the copy out
-    /// clears it.
-    UnderAFile(PathBuf),
-
-    /// Something stands at the ref path itself and could not be read: a ref heal cannot read,
-    /// which says nothing of a loss.
-    StandsUnreadable,
-
-    /// What stands on the way to the ref path, or at it, could not be told.
-    Unjudged,
-}
-
-/// Tell apart what stands in the way of reading user pallet `pallet`'s ref at `ref_path`, whose
-/// read failed: a link on the way first, then something other than a folder on the way, then
-/// whether anything stands at the ref path itself.
-fn ref_path_unread(pallet: &str, ref_path: &Path) -> RefPathUnread {
-    match pallet_utils::link_on_the_way(ref_path) {
-        Ok(Some(link)) => return RefPathUnread::Link(link),
-        Err(_) => return RefPathUnread::Unjudged,
-        Ok(None) => {}
-    }
-    // The walk above stops with no link found at a folder on the way that is not a folder.
-    let refs = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_ROOT);
-    if let Some(at) = first_non_folder(&refs, pallet) {
-        return RefPathUnread::UnderAFile(at);
-    }
-    match std::fs::symlink_metadata(ref_path) {
-        Ok(_) => RefPathUnread::StandsUnreadable,
-        Err(_) => RefPathUnread::Unjudged,
-    }
-}
-
 /// The after-taint note for user pallet `pallet`'s copy, whose ref path's read failed with
-/// `error`, for what stands in the way, `unread`.
-fn unread_ref_path_note(pallet: &str, error: &str, unread: &RefPathUnread) -> String {
-    let error = error.trim_end_matches('.');
-    let copy = orphan_copy_path(pallet);
-    let untold = format!("Whether pallet \"{}\" lost its ref beside its copy at \"{}\" could not be told: {}.", pallet, copy, error);
-    match unread {
-        RefPathUnread::Link(link) => format!(
-            "{} The copy is left as it is. {}",
-            untold, pallet_utils::link_step(link, "run \"forklift heal\" again")
-        ),
-        RefPathUnread::UnderAFile(at) => format!(
-            "{} Something other than a folder stands at \"{}\", where a folder of the ref's path must be. The copy is left as \
-            it is: {}.",
-            untold, std::path::absolute(at).unwrap_or_else(|_| at.clone()).to_string_lossy(), ORPHAN_UNWANTED_STEP
-        ),
-        RefPathUnread::StandsUnreadable => format!(
-            "The ref of pallet \"{}\" stands but could not be read, so its copy at \"{}\" was not judged: {}. The copy is left \
-            as it is; once the ref can be read, running \"forklift heal\" again judges it.",
-            pallet, copy, error
-        ),
-        RefPathUnread::Unjudged => format!(
-            "{} The copy is left as it is; once the ref's path can be read, running \"forklift heal\" again judges the copy.",
-            untold
-        ),
-    }
+/// `error`. It states what happened and names no step: the read's error names the path, or the
+/// link, it failed at, and what stands there may be the refs folder, a folder on the way, or the
+/// ref itself, each with a different way out.
+fn unread_ref_path_note(pallet: &str, error: &str) -> String {
+    format!(
+        "The ref of pallet \"{}\" could not be read, so its copy at \"{}\" was not judged: {}. The copy is left as it is.",
+        pallet, orphan_copy_path(pallet), error.trim_end_matches('.')
+    )
 }
 
 /// The absolute path of user pallet `pallet`'s copy, as an orphan's notes name it.
@@ -1337,8 +1278,7 @@ fn repair_detected(detected: &[DamagedRef], pass: Pass, judging: Judging, report
                             // The pass after the taint recovery may read a write that landed as an
                             // undamaged ref, and then says nothing of it: the head is named here.
                             ReadBack::Unread(why) if attempted => push_note(&mut report.notes, format!(
-                                "The ref of pallet \"{}\" may have been rebuilt at {}: the write reported {}, and its ref could not be read back: {}. \
-                                Once the ref can be read, running \"forklift heal\" again judges it.",
+                                "The ref of pallet \"{}\" may have been rebuilt at {}: the write reported {}, and its ref could not be read back: {}.",
                                 damaged.pallet, head, error, why.trim_end_matches('.')
                             )),
                             // The first pass leaves a failed write to the second, which reports it.
@@ -5432,7 +5372,7 @@ mod tests {
                 Read::Unread if user => {
                     assert_eq!(maybe.len(), 1, "{}: the head heal set out to write is named once: {:?}", cell, seen.notes);
                     assert!(maybe[0].ends_with(&format!(
-                        ", and its ref could not be read back: {}. Once the ref can be read, running \"forklift heal\" again judges it.", REFUSED_READ
+                        ", and its ref could not be read back: {}.", REFUSED_READ
                     )), "{}: {}", cell, maybe[0]);
                     assert!(seen.rebuilt.is_empty() && seen.deferred.is_empty(), "{}: {:?}", cell, seen);
                 }
@@ -5700,7 +5640,7 @@ mod tests {
         // its first read is unread, and the pass is the one before the taint recovery or the copy
         // is an orphan's; nothing else reads the ref back. Then: a ref read at the head is rebuilt,
         // with what the write reported beside it, or is not durable where the sync again fails; a
-        // settled ref still unread is noted as maybe rebuilt, naming the next step (and is not
+        // settled ref still unread is noted as maybe rebuilt, naming the head (and is not
         // durable where the sync again fails); anything else is left by the pass before the taint
         // recovery and, after it, refused for a damaged ref and noted for an orphan's copy, as
         // maybe written only where the write may have landed. Mutations: settle only the
@@ -5823,8 +5763,7 @@ mod tests {
                             let despite = format!("The ref of pallet \"{}\" was rebuilt at {}, though its write reported: {}", pallet, head, said);
                             let maybe_prefix = format!("The ref of pallet \"{}\" may have been rebuilt at {}: ", pallet, head);
                             let maybe = format!(
-                                "{}the write reported {}, and its ref could not be read back: the read was refused for the test. Once the ref \
-                                can be read, running \"forklift heal\" again judges it.",
+                                "{}the write reported {}, and its ref could not be read back: the read was refused for the test.",
                                 maybe_prefix, said
                             );
                             let unrecorded = error == Reported::Unrecorded;
@@ -5851,7 +5790,7 @@ mod tests {
                                 Last::Unread if settled => {
                                     check(rebuilt.is_empty() && refused.is_empty() && orphan_notes.is_empty(), "nothing is rebuilt, refused or noted as unrebuilt");
                                     check(report.notes.iter().filter(|note| **note == maybe).count() == 1 && count(&maybe_prefix) == 1,
-                                        "one \"may have been rebuilt\" note naming the next step");
+                                        "one \"may have been rebuilt\" note naming the head");
                                     match unrecorded {
                                         true => check(undurable(format!(
                                             "The ref of pallet \"{}\" may have been rebuilt at {}, and if it was, its copy is not durable: ", pallet, head
@@ -5915,11 +5854,12 @@ mod tests {
             )], "{:?}", report.notes);
         }
 
-        // A copy nested under a pallet that has a ref is left with its way out on every platform:
-        // where the ref path cannot be told (under a file, on unix) and where it reads as absent
-        // and the copy is judged (on Windows). Nothing is rebuilt or refused.
+        // A copy nested under a pallet that has a ref is left as it is on every platform: where
+        // its ref path's read fails (under a file, on unix) it is noted with the error alone, and
+        // where it reads as absent and the copy is judged (on Windows) with the step for an
+        // unwanted copy. Nothing is rebuilt or refused.
         #[test]
-        fn a_copy_under_a_live_ref_is_left_with_its_way_out() {
+        fn a_copy_under_a_live_ref_is_left_as_it_is() {
             let (_root, _scope) = scratch("ref-heal-orphan-under-live");
             put(&ref_of("a"), format!("{}\n", stub_parcel("head")).as_bytes());
             let gone = blake3::hash(b"never stored here").to_hex().to_string();
@@ -5931,62 +5871,66 @@ mod tests {
             let path = absolute(&user_copy_path("a/b"));
             let said: Vec<_> = report.notes.iter().filter(|note| note.contains(&format!("\"{}\"", path))).collect();
             assert_eq!(said.len(), 1, "{:?}", report.notes);
-            assert!(said[0].ends_with(&format!("The copy is left as it is: {}.", UNWANTED)), "{}", said[0]);
+            match cfg!(windows) {
+                true => assert!(said[0].ends_with(&format!("The copy is left as it is: {}.", UNWANTED)), "{}", said[0]),
+                false => assert!(said[0].ends_with(". The copy is left as it is."), "{}", said[0]),
+            }
             assert_eq!(std::fs::read(user_copy_path("a/b")).unwrap(), copy);
         }
 
-        // A copy whose ref path's read fails is left as it is, with the way out of what stands in
-        // the way, told apart before anything is judged and said by the after-taint pass only: a
-        // link at a folder on the way names the link's step; something other than a folder on the
-        // way (the ref of a shorter name) is named, with the step for an unwanted copy; a ref
-        // standing unread is said to stand, and the next heal to judge it once it can be read; and
-        // a path that cannot be told, at a folder on the way or at the ref path itself, says the
-        // next heal judges the copy once the path can be read. Mutations: end every such note with
-        // the unwanted step → the link, unread and untold cells, red; take a ref standing unread as
-        // a path that cannot be told → the unread cell, red; drop the check for something other
-        // than a folder on the way → the under-a-file cell, red.
+        // A copy whose ref path's read fails is left as it is, noted by the after-taint pass only,
+        // with the read's error and no step, whatever stands in the way: a link to a folder or a
+        // dangling link on the way, a file at the refs folder itself, the ref of a shorter name on
+        // the way, a ref standing unreadable, or a folder on the way that cannot be searched.
+        // Mutations: give the note the step for an unwanted copy → every cell, red; drop the note
+        // → every cell, red.
         #[cfg(unix)]
         #[test]
-        fn a_copy_whose_ref_path_cannot_be_read_is_left_with_its_way_out() {
+        fn a_copy_whose_ref_path_cannot_be_read_is_noted_with_the_error_alone() {
             use std::os::unix::fs::PermissionsExt;
             let superuser = unsafe { libc::geteuid() } == 0;
 
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-            enum Cell { Link, UnderAFile, StandsUnreadable, UntoldAtThePath, UntoldOnTheWay }
+            enum Cell { Link, DanglingLink, FileAtTheRefsFolder, UnderAFile, StandsUnreadable, UnsearchableOnTheWay }
             let target = std::fs::canonicalize(std::env::temp_dir()).unwrap()
                 .join(format!("forklift-ref-heal-orphan-ref-link-{}", std::process::id()));
-            let untold_end = ". The copy is left as it is; once the ref's path can be read, running \"forklift heal\" again judges the copy.";
 
             let mut failures = Vec::new();
-            for cell in [Cell::Link, Cell::UnderAFile, Cell::StandsUnreadable, Cell::UntoldAtThePath, Cell::UntoldOnTheWay] {
+            let cells = [Cell::Link, Cell::DanglingLink, Cell::FileAtTheRefsFolder, Cell::UnderAFile, Cell::StandsUnreadable, Cell::UnsearchableOnTheWay];
+            for cell in cells {
                 // A folder or file of mode 000 is read anyway by the superuser.
-                if superuser && !matches!(cell, Cell::Link | Cell::UnderAFile) {
+                if superuser && matches!(cell, Cell::StandsUnreadable | Cell::UnsearchableOnTheWay) {
                     continue;
                 }
                 let (_root, _scope) = scratch(&format!("ref-heal-orphan-ref-unread-{:?}", cell));
                 let head = format!("{}\n", stub_parcel("head")).into_bytes();
-                let (pallet, locked) = match cell {
+                let (pallet, locked, why) = match cell {
                     Cell::Link => {
                         std::fs::create_dir_all(&target).unwrap();
                         std::fs::create_dir_all(ref_of("a").parent().unwrap()).unwrap();
                         std::os::unix::fs::symlink(&target, ref_of("a")).unwrap();
-                        ("a/b", None)
+                        ("a/b", None, format!("a link stands at \"{}\"", ref_of("a").to_string_lossy()))
+                    }
+                    Cell::DanglingLink => {
+                        std::fs::create_dir_all(ref_of("a").parent().unwrap()).unwrap();
+                        std::os::unix::fs::symlink(target.join("gone"), ref_of("a")).unwrap();
+                        ("a/b", None, format!("a link stands at \"{}\"", ref_of("a").to_string_lossy()))
+                    }
+                    Cell::FileAtTheRefsFolder => {
+                        put(ref_of("r").parent().unwrap(), &head);
+                        ("r", None, "Not a directory".to_string())
                     }
                     Cell::UnderAFile => {
                         put(&ref_of("a"), &head);
-                        ("a/b", None)
+                        ("a/b", None, "Not a directory".to_string())
                     }
                     Cell::StandsUnreadable => {
                         put(&ref_of("lost"), &head);
-                        ("lost", Some(ref_of("lost")))
+                        ("lost", Some(ref_of("lost")), "Permission denied".to_string())
                     }
-                    Cell::UntoldAtThePath => {
-                        std::fs::create_dir_all(ref_of("d")).unwrap();
-                        ("d/e", Some(ref_of("d")))
-                    }
-                    Cell::UntoldOnTheWay => {
+                    Cell::UnsearchableOnTheWay => {
                         std::fs::create_dir_all(ref_of("d/e")).unwrap();
-                        ("d/e/f", Some(ref_of("d")))
+                        ("d/e/f", Some(ref_of("d")), "Permission denied".to_string())
                     }
                 };
                 put(&user_copy_path(pallet), &head);
@@ -6009,7 +5953,10 @@ mod tests {
                 }
 
                 let copy = absolute(&user_copy_path(pallet));
-                let untold = format!("Whether pallet \"{}\" lost its ref beside its copy at \"{}\" could not be told: ", pallet, copy);
+                let opening = format!(
+                    "The ref of pallet \"{}\" could not be read, so its copy at \"{}\" was not judged: Error while reading \"",
+                    pallet, copy
+                );
                 for (pass, report) in reports {
                     let mut check = |holds: bool, what: &str| if !holds {
                         failures.push(format!("{:?} {:?}: {}: {:?}", cell, pass, what, report));
@@ -6027,27 +5974,11 @@ mod tests {
                             continue;
                         }
                     };
-                    match cell {
-                        Cell::Link => check(note.starts_with(&untold) && note.contains(&format!("a link stands at \"{}\"", ref_of("a").to_string_lossy()))
-                            && note.ends_with(
-                                ". The copy is left as it is. Put a folder where the link stands, moving the link aside (with what it points to \
-                                copied into the folder, if it belongs to this warehouse), then run \"forklift heal\" again."
-                            ), "the link's way out"),
-                        Cell::UnderAFile => check(note.starts_with(&untold) && note.ends_with(&format!(
-                            ". Something other than a folder stands at \"{}\", where a folder of the ref's path must be. The copy is left as \
-                            it is: {}.",
-                            absolute(&ref_of("a")), UNWANTED
-                        )), "what stands on the way, and the step for an unwanted copy"),
-                        Cell::StandsUnreadable => check(note.starts_with(&format!(
-                            "The ref of pallet \"lost\" stands but could not be read, so its copy at \"{}\" was not judged: ", copy
-                        )) && note.contains("Permission denied") && note.ends_with(
-                            ". The copy is left as it is; once the ref can be read, running \"forklift heal\" again judges it."
-                        ), "the ref stands unread"),
-                        Cell::UntoldAtThePath | Cell::UntoldOnTheWay => check(
-                            note.starts_with(&untold) && note.contains("Permission denied") && note.ends_with(untold_end),
-                            "the path cannot be told"
-                        ),
-                    }
+                    check(note.starts_with(&opening), "the note opens with the copy and the read's error");
+                    check(note.contains(&why), "the read's error says what stands in the way");
+                    check(note.ends_with(". The copy is left as it is."), "the note ends with the copy left as it is");
+                    // The error alone is said: a step would be true for only some of these cells.
+                    check(!note.contains(UNWANTED) && !note.contains("forklift heal") && !note.contains("move "), "no step is named");
                 }
                 assert_eq!(std::fs::read(user_copy_path(pallet)).unwrap(), head, "{:?}: the copy is left as it is", cell);
             }
