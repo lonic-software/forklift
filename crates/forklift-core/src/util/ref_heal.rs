@@ -3243,6 +3243,73 @@ mod tests {
         }
     }
 
+    // A rebuild's write compares the copy, in its hold, with what heal read when it judged the
+    // ref: a copy changed since is refused as moved and never written over, so the first pass
+    // leaves it and the second, which judged it again, refuses it unwritten. A copy the hold
+    // cannot read fails the write the same way. Mutations: pass no copy to the write → main is
+    // rebuilt over the copy, red; compare the meta copy's path → it reads absent, as judged, and
+    // main is rebuilt, red.
+    #[cfg(unix)]
+    #[test]
+    fn a_user_rebuild_refuses_a_copy_changed_since_it_was_judged() {
+        use std::os::unix::fs::PermissionsExt;
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        taint_utils::reset_activation_for_test();
+        let (_root, _scope) = scratch("ref-heal-user-copy-moved");
+        let head = stub_parcel("head");
+        let other = stub_parcel("other");
+        let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "main");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Damaged, its bytes still naming the head, and no copy when heal judges it.
+        std::fs::write(&path, &head.as_bytes()[..20]).unwrap();
+        let copy = pallet_utils::copy_durable_path(PalletNamespace::User, "main").as_path().to_path_buf();
+        let folder = copy.parent().unwrap().to_path_buf();
+        let planted = format!("{}\n", other);
+
+        for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
+            let (at, bytes) = (copy.clone(), planted.clone());
+            pallet_utils::tests::set_before_hold(move || {
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(&at, bytes).unwrap();
+            });
+            let raced = repair(pass).unwrap();
+            assert!(raced.rebuilt.is_empty(), "{:?}: {:?}", pass, raced.rebuilt);
+            let main: Vec<_> = raced.refused.iter().filter(|refused| refused.pallet == "main").map(|refused| refused.reason.clone()).collect();
+            let moved = format!(
+                "the rebuild at {} was not written: Another bay or process moved pallet \"main\" while this command ran (it expected no head, found no head); this command did not move it.",
+                head
+            );
+            assert_eq!(main, match pass { Pass::BeforeTaint => vec![], Pass::AfterTaint => vec![moved] }, "{:?}", pass);
+            assert_eq!(std::fs::read(&path).unwrap(), &head.as_bytes()[..20], "{:?}: the ref is left alone", pass);
+            assert_eq!(std::fs::read_to_string(&copy).unwrap(), planted, "{:?}: the copy is left as it was changed", pass);
+            crate::util::file_utils::remove_file(&copy).unwrap();
+        }
+
+        for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
+            let at = folder.clone();
+            pallet_utils::tests::set_before_hold(move || {
+                std::fs::create_dir_all(&at).unwrap();
+                std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o000)).unwrap();
+            });
+            let raced = repair(pass);
+            if folder.exists() {
+                std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let raced = raced.unwrap();
+            assert!(raced.rebuilt.is_empty(), "{:?}: {:?}", pass, raced.rebuilt);
+            let main: Vec<_> = raced.refused.iter().filter(|refused| refused.pallet == "main").map(|refused| refused.reason.as_str()).collect();
+            match pass {
+                Pass::BeforeTaint => assert!(main.is_empty(), "{:?}", main),
+                Pass::AfterTaint => assert!(
+                    main.len() == 1 && main[0].starts_with(&format!("the rebuild at {} was not written: Error while reading \"{}\": ", head, copy.to_string_lossy())),
+                    "{:?}", main
+                ),
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), &head.as_bytes()[..20], "{:?}: the ref is left alone", pass);
+            assert!(!copy.exists(), "{:?}: no copy is written", pass);
+        }
+    }
+
     // A meta ref waiting on an office refused over a parcel its bytes name is given the office's
     // way out: the parcel restored, never heal again. Mutation: leave a lost office out of the
     // cascade → "forklift heal", red.
