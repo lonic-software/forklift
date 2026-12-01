@@ -13007,7 +13007,9 @@ mod tests {
         let ways = vec![way.to_string()];
         let degraded = vec!["a bay could not be read.".to_string()];
 
-        let rows: [(&str, &[String], usize, &[String], String); 6] = [
+        // (row, ways out, covered, degraded, the expected next step)
+        type Row<'a> = (&'a str, &'a [String], usize, &'a [String], String);
+        let rows: [Row; 6] = [
             ("no ways, none degraded", &none, 0, &none, plain.clone()),
             ("no ways, degraded", &none, 0, &degraded, degraded_step.clone()),
             ("one way covering all, none degraded", &ways, 2, &none, way.to_string()),
@@ -13120,7 +13122,7 @@ mod tests {
                 pallet_utils::remove_damaged_ref("a/b", &unreadable, &pallet_utils::MetaCopyState::Absent, &taint_utils::DurablePath::keepsake(&kept))
                     .expect_err("a keepsake whose folder sync fails fails the removal");
             }
-            crate::util::file_utils::remove_file(&forklift.join("removed-refs").join(&kept)).unwrap();
+            crate::util::file_utils::remove_file(forklift.join("removed-refs").join(&kept)).unwrap();
             // A second lost keepsake, of a/c, whose ref stands beside a/b's: two records lie behind
             // the one link below and share its way out. (The standing taint refuses a second
             // removal, so its record is planted as the first one left its own.)
