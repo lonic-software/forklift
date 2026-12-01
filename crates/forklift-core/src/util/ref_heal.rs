@@ -497,8 +497,10 @@ fn head_held(head: &str, tainted: &Tainted) -> bool {
     !tainted.covers(head) && matches!(object_utils::load_parcel_judged(head), Ok(Ok(_)))
 }
 
-/// Gather what every checkout, the ref's own bytes and its copy say about `damaged`'s head.
-fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> Evidence {
+/// Gather what every checkout, the ref's own bytes and its copy say about `damaged`'s head. A
+/// copy that cannot be read is noted with the step that clears what blocks its path, if anything
+/// does, closed by `rerun`: the caller's own command, said as a clause.
+fn gather(damaged: &DamagedRef, tainted: &Tainted, rerun: &str, notes: &mut Vec<String>) -> Evidence {
     let pallet = damaged.pallet.as_str();
     let (checkouts, narrowed) = checkouts(notes);
     let mut evidence = Evidence { narrowed, ..Evidence::default() };
@@ -580,9 +582,10 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
     // A copy can name a head the ref never durably held: the target of a forward write that did
     // not land the ref, or the head an undo's put-back moved the ref off. With the ref damaged
     // too, that is two faults, and the rebuild takes the copy's head, as the meta reader does.
-    // A copy left behind by heal --remove-ref, which is only possible where the copy named a gone
-    // parcel at the removal, names such a head again only once that parcel is back, or after a
-    // hand edit or a removal run before heal read copies.
+    // heal --remove-ref leaves the copy in place, and removes the ref only where the copy it read
+    // named no head the store holds: a gone parcel, bytes naming no head, or something that is
+    // not a file. Such a copy names a held head only once that parcel is back, or after a hand
+    // edit or a removal run before heal read copies.
     let copy = pallet_utils::read_file_state(pallet_utils::copy_durable_path(PalletNamespace::User, pallet).as_path());
     match &copy {
         Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => match pallet_utils::parse_ref_bytes(bytes) {
@@ -603,7 +606,7 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
         Err(error) => {
             push_note(notes, format!(
                 "The copy of pallet \"{}\"'s ref could not be read: {}{}",
-                pallet, error, blocked_copy_path(pallet, "run \"forklift heal\" again").unwrap_or_default()
+                pallet, error, blocked_copy_path(pallet, rerun).unwrap_or_default()
             ));
             evidence.copy_unknown = Some(error.clone());
         }
@@ -995,7 +998,7 @@ fn repair_detected(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
     };
 
     for damaged in detected {
-        let evidence = gather(damaged, &tainted, &mut report.notes);
+        let evidence = gather(damaged, &tainted, "run \"forklift heal\" again", &mut report.notes);
 
         match choose(&damaged.pallet, &evidence, pass) {
             Choice::Defer => {}
@@ -1497,7 +1500,7 @@ fn refuse_meta_history(pallet: &str, parcel: &str, head: &str, notes: &mut Vec<S
 /// name that the store does not hold. With no floor at all it passes: what clones fetched is then
 /// the operator's to know.
 fn refuse_below_a_floor(damaged: &DamagedRef, head: &str, notes: &mut Vec<String>) -> Result<(), String> {
-    let evidence = gather(damaged, &Tainted::read(notes), notes);
+    let evidence = gather(damaged, &Tainted::read(notes), "run \"forklift heal\" again", notes);
     let mut partial = evidence.narrowed || evidence.salvage_dropped || evidence.copy_unknown.is_some()
         || (evidence.salvage_unknown.is_some() && evidence.salvage_ambiguous.is_empty());
 
@@ -1761,8 +1764,11 @@ fn admit_remove(pallet: &str, notes: &mut Vec<String>) -> Result<(DamagedRef, pa
         ));
     };
 
+    // A note gather adds over the copy names this removal as its rerun, as the refusal does: a
+    // plain heal never removes the ref.
+    let rerun = format!("run \"forklift heal --remove-ref {}\" again", pallet);
     let tainted = Tainted::read(notes);
-    let mut evidence = gather(&damaged, &tainted, notes);
+    let mut evidence = gather(&damaged, &tainted, &rerun, notes);
 
     if evidence.stood_on {
         return Err(format!("A checkout stands on pallet \"{}\", so its ref is not removed. Nothing was changed.", pallet));
@@ -1778,7 +1784,6 @@ fn admit_remove(pallet: &str, notes: &mut Vec<String>) -> Result<(DamagedRef, pa
     // A copy that cannot be read may name a head the store holds, so the ref stays until it can
     // be. This is a fault of its own, so its step is its own whether or not a taint stands.
     let Some(copy) = evidence.copy.take() else {
-        let rerun = format!("run \"forklift heal --remove-ref {}\" again", pallet);
         let step = blocked_copy_path(pallet, &rerun)
             .unwrap_or_else(|| format!(" Settle why the copy could not be read, as the error says, then {}.", rerun));
         return Err(format!(
@@ -3478,6 +3483,11 @@ mod tests {
         );
         assert!(refusal.starts_with("The copy of pallet \"g/h\"'s ref could not be read, so its ref is not removed: "), "{}", refusal);
         assert!(refusal.ends_with(&step), "the step names the blocking file and the removal: {}", refusal);
+        // The note over the copy's read names the same rerun, never a plain heal, which does not
+        // remove the ref.
+        let copy_notes: Vec<_> = notes.iter().filter(|note| note.starts_with("The copy of pallet \"g/h\"'s ref could not be read: ")).collect();
+        assert_eq!(copy_notes.len(), 1, "{:?}", notes);
+        assert!(copy_notes[0].ends_with("and run \"forklift heal --remove-ref g/h\" again."), "the note names the removal: {}", copy_notes[0]);
         assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "the ref is left");
         assert_eq!(std::fs::read(copies.join("g")).unwrap(), b"stray\n", "the blocking file is left");
     }
