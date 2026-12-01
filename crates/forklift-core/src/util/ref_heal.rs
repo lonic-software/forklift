@@ -1878,8 +1878,8 @@ fn meta_wire(name: &str) -> String {
     pallet_utils::PalletRef { namespace: PalletNamespace::Meta, name: name.to_string() }.to_wire()
 }
 
-/// Every meta pallet this forklift knows that has something at its ref or its copy, read without
-/// the ref lock. The names are looked up, never the folders listed, so a stray file in either is
+/// Every meta pallet this forklift knows that has something at its ref or its copy, or either of
+/// them that cannot be judged, read without the ref lock. The names are looked up, never the folders listed, so a stray file in either is
 /// neither a pallet nor a reason to stop. One whose ref or copy cannot be read is left out, with a
 /// note, and so is one with no ref and something other than a file at its copy, which names no
 /// head and so leaves the pallet unborn.
@@ -1894,7 +1894,10 @@ fn meta_states(notes: &mut Vec<String>) -> Result<Vec<MetaState>, String> {
 
 /// [`meta_states`], each pallet left out in `skipped` with its note, by name.
 fn meta_states_skipping(skipped: &mut Vec<(String, String)>) -> Result<Vec<MetaState>, String> {
-    let present = |path: std::path::PathBuf| !matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    // Judged as each is read below, so a pallet is left out only when nothing is known to stand at
+    // either path: one whose ref or copy cannot be judged, a link on the way included, is kept and
+    // noted there.
+    let present = |path: std::path::PathBuf| !matches!(pallet_utils::read_file_state(&path), Ok(pallet_utils::MetaCopyState::Absent));
     let names = crate::util::meta_tree::META_PALLET_NAMES.iter()
         .filter(|name| present(pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, name)) || present(pallet_utils::get_meta_copy_path(name)))
         .map(|name| name.to_string());
@@ -3552,6 +3555,31 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "the ref is left");
         assert_eq!(std::fs::read(outside.join("p")).unwrap(), held, "what the link points to is left");
         assert!(!DurablePath::keepsake("p").as_path().exists(), "no keepsake is written");
+    }
+
+    // A meta copy behind a linked meta-copy folder whose target holds nothing, beside no ref, is
+    // not known to be absent: heal notes that it did not judge that ref, never leaves the pallet
+    // out unsaid. Mutation: keep a name only when a stat that follows the folders on the way finds
+    // something at its ref or copy → the pallet is dropped with no note, red.
+    #[cfg(unix)]
+    #[test]
+    fn a_meta_copy_behind_a_link_is_noted_not_dropped() {
+        let (root, _scope) = scratch("ref-heal-meta-copy-folder-linked");
+        let outside = root.join("outside-meta-copies");
+        std::fs::create_dir_all(&outside).unwrap();
+        let copies = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_META_COPY_ROOT);
+        std::os::unix::fs::symlink(&outside, &copies).unwrap();
+
+        let mut notes = Vec::new();
+        let states = meta_states(&mut notes).unwrap();
+
+        assert!(states.iter().all(|state| state.name != "tags"), "a copy that cannot be judged is not judged");
+        let prefix = "The copy of pallet \"@tags\"'s ref could not be read, so heal did not judge that ref: ";
+        let note = notes.iter().find(|note| note.starts_with(prefix));
+        assert!(
+            note.is_some_and(|note| note.contains(&format!("a link stands at \"{}\"", absolute(&copies)))),
+            "the pallet is noted, naming the link: {:?}", notes
+        );
     }
 
     // The removal's write compares the copy with the state admission judged, under the ref lock
