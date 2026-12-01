@@ -1446,16 +1446,50 @@ fn create_and_write_file(path: &Path, content: &[u8]) -> Result<std::fs::File, S
 
     let mut file = std::fs::File::create(path)
         .map_err(|e| format!("Error while writing file \"{}\": {}", path.to_string_lossy(), e))?;
+
+    #[cfg(test)]
+    if TEMP_WRITE_FAULT.with(|fault| fault.get()) {
+        file.write_all(&content[..content.len() / 2]).expect("the fault seam writes half the content");
+        return Err(format!("Error while writing file \"{}\": No space left on device (injected)", path.to_string_lossy()));
+    }
+
     file.write_all(content)
         .map_err(|e| format!("Error while writing file \"{}\": {}", path.to_string_lossy(), e))?;
     Ok(file)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by [`TempWriteFaultGuard`]: [`create_and_write_file`] creates its file, writes half the
+    /// content and fails, as a write does when the disk fills up partway.
+    static TEMP_WRITE_FAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While alive, every [`create_and_write_file`] on this thread fails after creating its file and
+/// writing half the content.
+#[cfg(test)]
+pub(crate) struct TempWriteFaultGuard;
+
+#[cfg(test)]
+impl TempWriteFaultGuard {
+    pub(crate) fn failing() -> TempWriteFaultGuard {
+        TEMP_WRITE_FAULT.with(|fault| fault.set(true));
+        TempWriteFaultGuard
+    }
+}
+
+#[cfg(test)]
+impl Drop for TempWriteFaultGuard {
+    fn drop(&mut self) {
+        TEMP_WRITE_FAULT.with(|fault| fault.set(false));
+    }
 }
 
 /// Write `content` to a fresh file at `path`, fsyncing its bytes before returning (unless
 /// [`fsync_enabled`] is off). A following rename can then never publish a name whose contents never
 /// reached disk — which, because object writers skip existing hashes, would otherwise be a torn
 /// object that is never repaired.
-fn write_and_sync_file(path: &Path, content: &[u8]) -> Result<(), String> {
+pub(crate) fn write_and_sync_file(path: &Path, content: &[u8]) -> Result<(), String> {
     let file = create_and_write_file(path, content)?;
     if fsync_enabled() {
         file.sync_all()
@@ -1525,6 +1559,45 @@ pub(crate) fn temp_path_for(file_path: &Path) -> Result<PathBuf, String> {
 
 /// What [`temp_path_for`] puts between a file's name and its `<pid>-<n>` suffix.
 const TEMP_INFIX: &str = ".tmp~";
+
+/// A temp file this process is about to create, or has created, and has not handed on: removed
+/// when the guard drops, unless [`hand_off`](Self::hand_off) was called first. Take it before the
+/// file is created, so every later `?` (the write, the sync, a refusal, the rename) removes the
+/// temp on the way out. A write that fails on a full disk would otherwise leave its partial temp
+/// behind, keeping the volume full for the retry its error invites.
+///
+/// After a rename that moved the temp, removing its old name finds nothing, so a guard dropped
+/// after a rename that landed and still reported failure removes nothing it should keep. Removal is
+/// best effort and never replaces the error that dropped the guard.
+pub(crate) struct UnpublishedTemp {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl UnpublishedTemp {
+    pub(crate) fn new(path: PathBuf) -> UnpublishedTemp {
+        UnpublishedTemp { path, armed: true }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Stop guarding the temp, and give its path to whoever now owns it: a rename that published
+    /// it, or a staging list whose own cleanup removes it.
+    pub(crate) fn hand_off(mut self) -> PathBuf {
+        self.armed = false;
+        std::mem::take(&mut self.path)
+    }
+}
+
+impl Drop for UnpublishedTemp {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = remove_file(&self.path);
+        }
+    }
+}
 
 /// The file name a temp [`temp_path_for`] names stands in for, if `file_name` (one path component)
 /// is one: a non-empty base, then `.tmp~<digits>-<digits>`. A name with folders before it
@@ -1624,7 +1697,8 @@ fn first_new<T>(candidates: impl IntoIterator<Item = PathBuf>,
 /// * `Err(String)` - Either nothing landed: the temp write failed, the rename failed, or (once
 ///                   activated) a taint stood for this root when it was re-checked, after the
 ///                   temp's bytes were synced and before the rename, which refuses the write and
-///                   leaves `file_path` exactly as it was.
+///                   leaves `file_path` exactly as it was. The temp is removed in each case, so
+///                   a write that fails on a full disk does not keep it full.
 ///                   Or the write landed and is not proven durable: the rename succeeded but the
 ///                   following directory sync failed (recorded as a taint, once activated), or the
 ///                   sync held and the re-check after it found a taint recorded while the write
@@ -1643,7 +1717,7 @@ pub fn write_file_atomically(file_path: &DurablePath, content: &[u8]) -> Result<
 /// [`write_file_atomically`], or with `compensating` [`write_file_compensating`].
 fn write_file_atomically_as(durable: &DurablePath, content: &[u8], compensating: bool) -> Result<(), String> {
     let file_path = durable.as_path();
-    let temporary_file_path = temp_path_for(file_path)?;
+    let temp = UnpublishedTemp::new(temp_path_for(file_path)?);
 
     // While a bulk-store session is active, stage the write and hand its (temp, final) pair to
     // the session instead of fsyncing and renaming here — `BulkStoreSession::finish` runs the
@@ -1665,27 +1739,27 @@ fn write_file_atomically_as(durable: &DurablePath, content: &[u8], compensating:
                     file_path.to_string_lossy()
                 ));
             }
-            create_and_write_file(&temporary_file_path, content)?;
-            pending.push((temporary_file_path, file_path.to_path_buf()));
+            create_and_write_file(temp.path(), content)?;
+            pending.push((temp.hand_off(), file_path.to_path_buf()));
             return Ok(());
         }
     }
 
-    write_and_sync_file(&temporary_file_path, content)?;
+    write_and_sync_file(temp.path(), content)?;
 
     // A taint already standing when the write begins refuses it before anything becomes
     // visible: whether one stands is decided by taint files that predate this write, so the
     // refusal need not wait for the effect. The temp file goes, and `file_path` keeps exactly
     // what it held. A compensating write skips this re-check and the one after the folder sync
     // (see `write_file_compensating`).
-    if let Err(refused) = if compensating { Ok(()) } else { taint_recheck(&[file_path]) } {
-        let _ = remove_file(&temporary_file_path);
-        return Err(refused);
+    if !compensating {
+        taint_recheck(&[file_path])?;
     }
 
-    rename(&temporary_file_path, file_path).map_err(|e|
+    rename(temp.path(), file_path).map_err(|e|
         format!("Error while moving file into place at \"{}\": {}", file_path.to_string_lossy(), e)
     )?;
+    temp.hand_off();
 
     #[cfg(test)]
     let seam_taint = plant_post_rename_taint(file_path);
@@ -7279,6 +7353,61 @@ pub(crate) mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "no temporary file should survive a successful write");
+
+        remove_dir_all(&temp).ok();
+    }
+
+    #[test]
+    fn a_failed_atomic_write_leaves_no_temp_file() {
+        // A write that fails after its temp exists removes the temp: a partial temp left by a
+        // write the disk filled up under keeps the disk full for the retry.
+        // Revert: hand the temp off before the write instead of after the rename → each case
+        // leaves its `.tmp~` file → red.
+        // A bulk session is process-global, so this holds the lock its other tests hold.
+        let _serial = lock_taint_activation();
+        let temp = std::env::temp_dir().join(format!("forklift-atomic-failed-{}", std::process::id()));
+        let _ = remove_dir_all(&temp);
+
+        enum Step { Write, StagedWrite, Rename }
+        for (name, step) in [("write", Step::Write), ("staged write", Step::StagedWrite), ("rename", Step::Rename)] {
+            let folder = temp.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let target = folder.join("value");
+
+            let error = match step {
+                Step::Write => {
+                    let _fault = TempWriteFaultGuard::failing();
+                    write_file_atomically(&scratch_file(&target), b"bytes the disk has no room for")
+                }
+                Step::StagedWrite => {
+                    let session = BulkStoreSession::open().unwrap();
+                    let staged = {
+                        let _fault = TempWriteFaultGuard::failing();
+                        write_file_atomically(&scratch_file(&target), b"bytes the disk has no room for")
+                    };
+                    session.finish().expect("a session whose only write failed has nothing to publish");
+                    staged
+                }
+                Step::Rename => {
+                    // A folder with something in it at the final name refuses the rename on every
+                    // platform.
+                    std::fs::create_dir(&target).unwrap();
+                    std::fs::write(target.join("inside"), b"x").unwrap();
+                    write_file_atomically(&scratch_file(&target), b"bytes with nowhere to go")
+                }
+            }.expect_err("the write fails");
+
+            match step {
+                Step::Write | Step::StagedWrite => assert!(error.contains("No space left on device (injected)"), "{}: got {}", name, error),
+                Step::Rename => assert!(error.contains("Error while moving file into place"), "{}: got {}", name, error),
+            }
+            let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            let expected: Vec<std::ffi::OsString> = match step {
+                Step::Rename => vec!["value".into()],
+                _ => Vec::new(),
+            };
+            assert_eq!(left, expected, "{}: the failed write leaves no temp", name);
+        }
 
         remove_dir_all(&temp).ok();
     }
