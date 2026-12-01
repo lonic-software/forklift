@@ -489,9 +489,9 @@ pub const CRASH_POINT_EXIT_CODE: i32 = 86;
 /// Undocumented, test-only debug hook, compiled into debug builds only: a release build has an
 /// empty body here and never reads the variable. A release build with debug assertions turned on
 /// would carry it, and `bin/check-release-binary`, which the release and Proof Load workflows run,
-/// fails a binary that holds its name. Gated on `debug_assertions` rather than a cargo feature, because
-/// a feature only the tests enable would build the workspace twice, once for `cargo build` and
-/// once for `cargo test`. In a debug build, under `FORKLIFT_DEBUG_CRASH_AT_RENAME=N` (N from 1; any
+/// fails a binary that holds its name. Gated on `debug_assertions` rather than a cargo feature,
+/// because a feature only the tests enable would build the workspace twice, once for `cargo build`
+/// and once for `cargo test`. In a debug build, under `FORKLIFT_DEBUG_CRASH_AT_RENAME=N` (N from 1; any
 /// other value is ignored), the process exits with [`CRASH_POINT_EXIT_CODE`] just before its Nth
 /// rename, running no destructor, so it leaves the store as a crash there would: this rename and
 /// every later one did not land. A rename another thread started earlier and has not finished may

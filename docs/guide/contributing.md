@@ -199,9 +199,9 @@ Notes:
   in its set, or the check fails naming the write.
   They are outside `ci passed` and their run step continues on error, so for now their grades
   fail nothing; read them in the job summary or the uploaded report. Before the run, each check
-  runs `bin/check-release-binary` on the binaries it built, and that step does fail the check. A census row added without a
-  damage binding or an exemption in `crates/proof-load/src/bindings.rs` fails the `bindings` unit
-  test in `cargo test -p proof-load`. To run one scenario locally, build forklift, forklift-server
+  runs `bin/check-release-binary` on the binaries it built, and that step does fail the check.
+  A census row added without a damage binding or an exemption in
+  `crates/proof-load/src/bindings.rs` fails the `bindings` unit test in `cargo test -p proof-load`. To run one scenario locally, build forklift, forklift-server
   and proof-load, then `target/debug/proof-load run --source . --out <new dir> --forklift
   target/debug/forklift --forklift-server target/debug/forklift-server --git "$(command -v git)"
   --only <scenario>`.
