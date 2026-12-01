@@ -1895,8 +1895,9 @@ pub enum RefDamage {
 /// rebuilt head becomes a local head, which a take does not verify again).
 ///
 /// `copy`, when given, is what heal judged at the ref's copy path: the hold also expects the copy
-/// to still stand as it, so a copy changed since is refused as moved, and one the hold cannot
-/// read fails the write, before anything is written.
+/// to still stand as it, so a copy file whose bytes changed since, or a copy that came or went, is
+/// refused as moved, and one the hold cannot read fails the write, before anything is written. A
+/// folder and a link compare as one state ([`MetaCopyState::Other`]).
 pub fn repair_pallet_head(name: &str,
                           damage: &RefDamage,
                           copy: Option<&MetaCopyState>,
@@ -1907,7 +1908,8 @@ pub fn repair_pallet_head(name: &str,
 
 /// Set damaged meta pallet `name` to `new`: heal's rebuild of a meta ref that is missing or does
 /// not hold a hash, from its copy or from what its own bytes still name. The compare-and-set of
-/// [`repair_pallet_head`], which also expects the copy to still stand as `copy`, what heal judged.
+/// [`repair_pallet_head`], always given the copy heal judged: it expects the copy to still stand
+/// as `copy`.
 /// A meta write that landed since is refused by the ref's own compare-and-set; the copy's catches
 /// a copy changed alone, as a hand edit changes it. The redaction
 /// check applies; a meta pallet's history is verified by the caller, which pins the trust state it

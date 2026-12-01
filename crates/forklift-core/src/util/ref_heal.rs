@@ -1011,7 +1011,7 @@ fn repair_detected(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
                 // since refuses it. A rebuild with no copy read would be refused unwritten, never
                 // written uncompared; choose does not rebuild while the copy could not be read.
                 let Some(copy) = evidence.copy.as_ref() else {
-                    let reason = format!("its copy could not be read: {}", evidence.copy_unknown.as_deref().unwrap_or_default());
+                    let reason = format!("its copy could not be read: {}", evidence.copy_unknown.as_deref().unwrap_or("no reason was recorded"));
                     report.refused.push(Refused { pallet: damaged.pallet.clone(), reason, candidates: listed(&evidence.candidates), meta: None });
                     continue;
                 };
