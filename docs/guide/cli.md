@@ -2986,7 +2986,10 @@ than read it as a pallet never written, and names `forklift heal`, which judges 
 cannot be read, or something not a file at the ref's or the copy's path, where it names that. A ref lost together with its copy leaves
 nothing to tell it from one never written, and reads as empty. A link at any pallet's ref path is
 never followed: the read refuses it as blocked, naming moving it aside, and `heal` leaves it with
-a `Note:` naming the same. A ref whose path cannot be read is refused, never read as a pallet never
+a `Note:` naming the same. Nor is a link at a folder on the way to a ref, `.forklift/pallets`
+itself included: the read of a ref behind it refuses with `ref_damaged`, naming the link and
+putting a folder in its place, and a link at `.forklift/pallets` stops any listing of the
+pallets the same way. A ref whose path cannot be read is refused, never read as a pallet never
 written, naming making the ref's file and the folders on the way to it readable.
 
 A ref whose bytes name in full a head the store has decided it does not hold, whether they read as

@@ -582,7 +582,9 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
     // too, that is two faults, and the rebuild takes the copy's head, as the meta reader does.
     // heal --remove-ref leaves the copy in place, and removes the ref only where the copy, read
     // without following a link, named no head the store holds: none at all, a gone parcel, bytes
-    // naming no head, or something that is not a file, a link included whatever it points to.
+    // naming no head, or something that is not a file, a link at the copy path included whatever
+    // it points to. A copy behind a link at a folder on the way is not read: its read fails, so it
+    // is unknown here, and the removal is refused.
     // Such a copy names a held head once that parcel is back, through a link's target, or after a
     // hand edit or a removal run before heal read copies.
     let copy = pallet_utils::read_file_state(pallet_utils::copy_durable_path(PalletNamespace::User, pallet).as_path());
@@ -1100,9 +1102,9 @@ fn repair_detected(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
 /// the pass is read as it now stands. A damaged or lost ref's copy is left as it is, and so is a
 /// copy no listed pallet names: it may hold the only record of a lost ref's head.
 ///
-/// A copy is read as [`pallet_utils::read_file_state`] reads it, which follows a link at a folder
-/// above it: a copy behind one that holds exactly the ref's bytes reads as equal and is left
-/// alone, and the next write of that ref refuses at the link, naming it.
+/// A copy is read as [`pallet_utils::read_file_state`] reads it, which follows no link, at the
+/// copy path or at a folder on the way: a copy behind a link at a folder of its path reads as an
+/// error, and the after-taint pass notes it with the step that names the link, writing nothing.
 fn mend_user_copies(pass: Pass, report: &mut Repair) {
     let pallets = match pallet_utils::list_pallets_in(PalletNamespace::User) {
         Ok(pallets) => pallets,
@@ -3462,7 +3464,7 @@ mod tests {
     fn a_removal_refused_over_a_blocked_copy_path_names_the_blocking_file() {
         let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::reset_activation_for_test();
-        let (_root, _scope) = scratch("ref-heal-remove-copy-blocked");
+        let (root, _scope) = scratch("ref-heal-remove-copy-blocked");
         let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "g/h");
         put(&path, b"garbage\n");
         let copies = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
@@ -3482,6 +3484,28 @@ mod tests {
         assert!(refusal.ends_with(&step), "the step names the blocking file and the removal: {}", refusal);
         assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "the ref is left");
         assert_eq!(std::fs::read(copies.join("g")).unwrap(), b"stray\n", "the blocking file is left");
+
+        // A copy behind a link at a folder of its path is not read through it, though what the
+        // link points to holds bytes naming no head, which a read through it would admit: the
+        // removal is refused, naming the link. Mutation: read the copy through the link on the
+        // way → the removal goes through, red.
+        let outside = root.join("outside");
+        put(&outside.join("n"), b"no head\n");
+        std::os::unix::fs::symlink(&outside, copies.join("m")).unwrap();
+        let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "m/n");
+        put(&path, b"garbage\n");
+        let refusal = remove_damaged_ref("m/n", &mut notes).expect_err("a copy behind a link is not read");
+        let step = format!(
+            ", a folder on the way to it, and no ref or copy is read through a link. Something other than a folder \
+            stands at \"{}\", where a folder of the copy's path must be; move it out of the pallets-copy folder, and \
+            run \"forklift heal --remove-ref m/n\" again. Nothing was changed.",
+            absolute(&copies.join("m"))
+        );
+        assert!(refusal.starts_with("The copy of pallet \"m/n\"'s ref could not be read, so its ref is not removed: "), "{}", refusal);
+        assert!(refusal.ends_with(&step), "the step names the link and the removal: {}", refusal);
+        assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "the ref is left");
+        assert_eq!(std::fs::read(outside.join("n")).unwrap(), b"no head\n", "the link's target is left");
+        assert!(!DurablePath::keepsake("m/n").as_path().exists(), "no keepsake is written");
     }
 
     // The removal's write compares the copy with the state admission judged, under the ref lock
@@ -4057,14 +4081,15 @@ mod tests {
     }
 
     // A user copy path the ref write would refuse is left as it stands, with the refusal's path
-    // and way out said after the taint recovery: a link at a folder above the copy (whose target
-    // keeps its other bytes), and a folder holding a file at the copy path. A chain of empty
-    // folders at the copy path holds no head, and is removed for the copy. A file where a folder
-    // of the copy path must go fails the copy's read, and the note names that file and its way
-    // out. Unix only: a link, and the read failing on the file (elsewhere it may read as absent).
-    // Mutations: skip clear_copy_path on the user path → the write goes through the link and sets
-    // its target, red; leave the blocking file out of the read's note → red; give g's file the
-    // plain step → red.
+    // and way out said after the taint recovery: a folder holding a file at the copy path. A
+    // chain of empty folders at the copy path holds no head, and is removed for the copy. A link
+    // at a folder above the copy (whose target keeps its other bytes) fails the copy's read, since
+    // no copy is read through a link on the way, and so does a file where a folder of the copy
+    // path must go: each note names what stands there and its way out. Unix only: a link, and the
+    // read failing on the file (elsewhere it may read as absent). Mutations: skip clear_copy_path
+    // on the user path → c's note is not the judgment's refusal, red; read the copy through the
+    // link on the way → a/b's note is the write's refusal, red; leave the blocking file out of the
+    // read's note → red; give g's file the plain step → red.
     #[cfg(unix)]
     #[test]
     fn a_user_copy_path_the_ref_write_refuses_is_left_with_its_way_out() {
@@ -4098,13 +4123,17 @@ mod tests {
             the pallets-copy folder, and run \"forklift heal\" again.",
             absolute(&copies.join("k"))
         );
+        let linked_folder = format!(
+            "Something other than a folder stands at \"{}\", where a folder of the copy's path must be; move it out of \
+            the pallets-copy folder, and run \"forklift heal\" again.",
+            absolute(&copies.join("a"))
+        );
 
         let refused = |pallet: &str, what: &str, at: &Path| format!(
             "The copy of pallet \"{}\"'s ref was not set to the ref's head {}: Refusing to write the copy of pallet \"{}\"'s ref: \
             {} (\"{}\"). Nothing was written. Move it out of the pallets-copy folder, and run the command again.",
             pallet, head, pallet, what, absolute(at)
         );
-        let link = refused("a/b", "a link stands where a folder it needs must be", &copies.join("a"));
         let folder = refused("c", "a folder that holds more than empty folders stands where the copy must go", &copies.join("c"));
 
         for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
@@ -4112,12 +4141,12 @@ mod tests {
             assert_eq!(std::fs::read(outside.join("b")).unwrap(), format!("{}\n", other).into_bytes(), "{:?}: the link's target is left", pass);
             assert!(std::fs::symlink_metadata(copies.join("a")).unwrap().file_type().is_symlink(), "{:?}", pass);
             assert_eq!(std::fs::read(copies.join("c").join("x")).unwrap(), b"keep\n", "{:?}", pass);
-            for said in [&link, &folder] {
-                assert_eq!(report.notes.contains(said), pass == Pass::AfterTaint, "{:?}: {}\n{:?}", pass, said, report.notes);
-            }
+            assert_eq!(report.notes.contains(&folder), pass == Pass::AfterTaint, "{:?}: {}\n{:?}", pass, folder, report.notes);
+            assert!(!report.notes.iter().any(|note| note.contains("Refusing to write the copy of pallet \"a/b\"'s ref")),
+                    "{:?}: no copy write meets the link: {:?}", pass, report.notes);
             assert_eq!(std::fs::read(user_copy_path("d")).unwrap(), reference, "{:?}: the empty folders gave way to the copy", pass);
             assert_eq!(std::fs::read(copies.join("g")).unwrap(), b"stray\n", "{:?}", pass);
-            for (pallet, said) in [("g/h", &blocked), ("k/l", &linked)] {
+            for (pallet, said) in [("a/b", &linked_folder), ("g/h", &blocked), ("k/l", &linked)] {
                 let start = format!("The copy of pallet \"{}\"'s ref could not be read", pallet);
                 let unread = report.notes.iter().any(|note| note.starts_with(&start) && note.ends_with(said.as_str()));
                 assert_eq!(unread, pass == Pass::AfterTaint, "{:?}: {}\n{:?}", pass, said, report.notes);
