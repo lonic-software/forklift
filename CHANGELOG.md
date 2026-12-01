@@ -1005,7 +1005,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 ### Fixed
 
 - **`heal` rebuilds a pallet's lost ref from a copy no ref stands beside.** A pallet whose ref file
-  was lost, with no checkout standing on it at a head, was never judged, though the ref's copy in
+  was lost, with no checkout whose position heal could read standing on it at a head, was never judged, though the ref's copy in
   `.forklift/pallets-copy` may hold the only record of its head: `heal` left the copy as it was and
   said nothing. It now rebuilds the ref from such a copy as from any lost ref's evidence. Where it
   does not (for example, the copy names a parcel the store does not hold, a tombstone of a served
