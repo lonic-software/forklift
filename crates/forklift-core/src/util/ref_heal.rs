@@ -333,6 +333,10 @@ struct Evidence {
     /// Why the ref's copy could not be read, if it could not: what it names may be a floor.
     copy_unknown: Option<String>,
 
+    /// What stood at the ref's copy path when it was read, which a rebuild's write expects to
+    /// still stand there: `None` exactly when it could not be read, and `copy_unknown` says why.
+    copy: Option<pallet_utils::MetaCopyState>,
+
     /// Whether any checkout stands on the pallet.
     stood_on: bool,
 
@@ -581,8 +585,8 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
     // is back or the copy is readable, or after a hand edit or a removal run before heal read
     // copies.
     let copy = pallet_utils::read_file_state(pallet_utils::copy_durable_path(PalletNamespace::User, pallet).as_path());
-    match copy {
-        Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => match pallet_utils::parse_ref_bytes(&bytes) {
+    match &copy {
+        Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => match pallet_utils::parse_ref_bytes(bytes) {
             // A user copy's head is no root of a collection, so a copy left ahead by a write that
             // never landed may name a parcel collected since: it decides nothing on its own.
             Some(head) if head_decided_absent(&head, tainted) => {
@@ -602,9 +606,10 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
                 "The copy of pallet \"{}\"'s ref could not be read: {}{}",
                 pallet, error, blocked_copy_path(pallet).unwrap_or_default()
             ));
-            evidence.copy_unknown = Some(error);
+            evidence.copy_unknown = Some(error.clone());
         }
     }
+    evidence.copy = copy.ok();
 
     evidence
 }
@@ -1002,6 +1007,15 @@ fn repair_detected(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
                 meta: None,
             }),
             Choice::Rebuild(head, source) => {
+                // The write expects the copy to still stand as it was read here, so a copy changed
+                // since refuses it. A rebuild with no copy read would be refused unwritten, never
+                // written uncompared; choose does not rebuild while the copy could not be read.
+                let Some(copy) = evidence.copy.as_ref() else {
+                    let reason = format!("its copy could not be read: {}", evidence.copy_unknown.as_deref().unwrap_or_default());
+                    report.refused.push(Refused { pallet: damaged.pallet.clone(), reason, candidates: listed(&evidence.candidates), meta: None });
+                    continue;
+                };
+
                 // A head whose history the trust check refuses is refused before anything is
                 // written, so nothing of it is read back. The first pass leaves it to the second,
                 // as it does a failed write.
@@ -1034,7 +1048,7 @@ fn repair_detected(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
                 let refused: Option<String> = None;
                 let written = match refused {
                     Some(error) => Err(RefUpdateError::Failed(error)),
-                    None => pallet_utils::repair_pallet_head(&damaged.pallet, &damaged.damage, &head, &preconditions),
+                    None => pallet_utils::repair_pallet_head(&damaged.pallet, &damaged.damage, Some(copy), &head, &preconditions),
                 };
 
                 match written {
@@ -1393,7 +1407,10 @@ fn damaged_ref(pallet: &str, notes: &mut Vec<String>) -> Result<DamagedRef, Stri
 /// [`refuse_below_a_floor`]): the hidden head itself cannot be checked.
 pub fn set_damaged_ref(pallet: &str, parcel: &str, notes: &mut Vec<String>) -> Result<Rebuilt, String> {
     let (damaged, head, preconditions) = admit_set(pallet, parcel, notes)?;
-    pallet_utils::repair_pallet_head(&damaged.pallet, &damaged.damage, &head, &preconditions).map_err(|error| error.to_string())?;
+    // The head is the operator's parcel, not one chosen from the copy, so the write expects no
+    // copy: a served warehouse's copy is a floor judged before the hold only, as the checkouts'
+    // bases and interrupted operations' parcels are.
+    pallet_utils::repair_pallet_head(&damaged.pallet, &damaged.damage, None, &head, &preconditions).map_err(|error| error.to_string())?;
 
     Ok(Rebuilt { pallet: damaged.pallet, head, source: "the parcel given".to_string() })
 }
@@ -3245,14 +3262,13 @@ mod tests {
 
     // A rebuild's write compares the copy, in its hold, with what heal read when it judged the
     // ref: a copy changed since is refused as moved and never written over, so the first pass
-    // leaves it and the second, which judged it again, refuses it unwritten. A copy the hold
-    // cannot read fails the write the same way. Mutations: pass no copy to the write → main is
-    // rebuilt over the copy, red; compare the meta copy's path → it reads absent, as judged, and
-    // main is rebuilt, red.
-    #[cfg(unix)]
+    // leaves it and the second, which judged it again, refuses it unwritten. The planted copy, a
+    // parcel heal did not judge, separates the user copy's path from the meta copy's, which stays
+    // absent as heal judged the user copy. Mutations: pass no copy to the write → main is rebuilt
+    // over the copy, red; compare the meta copy's path → it reads absent, as judged, and main is
+    // rebuilt, red.
     #[test]
     fn a_user_rebuild_refuses_a_copy_changed_since_it_was_judged() {
-        use std::os::unix::fs::PermissionsExt;
         let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::reset_activation_for_test();
         let (_root, _scope) = scratch("ref-heal-user-copy-moved");
@@ -3263,7 +3279,7 @@ mod tests {
         // Damaged, its bytes still naming the head, and no copy when heal judges it.
         std::fs::write(&path, &head.as_bytes()[..20]).unwrap();
         let copy = pallet_utils::copy_durable_path(PalletNamespace::User, "main").as_path().to_path_buf();
-        let folder = copy.parent().unwrap().to_path_buf();
+        let meta_copy = pallet_utils::get_meta_copy_path("main");
         let planted = format!("{}\n", other);
 
         for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
@@ -3282,19 +3298,46 @@ mod tests {
             assert_eq!(main, match pass { Pass::BeforeTaint => vec![], Pass::AfterTaint => vec![moved] }, "{:?}", pass);
             assert_eq!(std::fs::read(&path).unwrap(), &head.as_bytes()[..20], "{:?}: the ref is left alone", pass);
             assert_eq!(std::fs::read_to_string(&copy).unwrap(), planted, "{:?}: the copy is left as it was changed", pass);
+            assert!(!meta_copy.exists(), "{:?}: the meta copy's path stays absent", pass);
             crate::util::file_utils::remove_file(&copy).unwrap();
         }
+    }
+
+    // A copy file the hold cannot read fails the rebuild's write: the first pass leaves the ref,
+    // and the second refuses it unwritten, naming the copy, which is left as it was. Only the
+    // hold's compare reads the copy's bytes there, since the copy path's clearing step only stats
+    // it; its folder stays readable, so that step passes. The copy names the head the ref's own
+    // bytes name, so heal judges it readable and rebuilds at that head. Mutation: pass no copy to
+    // the write → main is rebuilt and the copy replaced, red.
+    #[cfg(unix)]
+    #[test]
+    fn a_user_rebuild_refuses_a_copy_its_hold_cannot_read() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // A file without read permission does not refuse root.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: an unreadable copy file does not refuse root");
+            return;
+        }
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        taint_utils::reset_activation_for_test();
+        let (_root, _scope) = scratch("ref-heal-user-copy-unreadable");
+        let head = stub_parcel("head");
+        let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "main");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &head.as_bytes()[..20]).unwrap();
+        let copy = pallet_utils::copy_durable_path(PalletNamespace::User, "main").as_path().to_path_buf();
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        let planted = format!("{}\n", head);
+        std::fs::write(&copy, &planted).unwrap();
+        let inode = std::fs::metadata(&copy).unwrap().ino();
 
         for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
-            let at = folder.clone();
+            let at = copy.clone();
             pallet_utils::tests::set_before_hold(move || {
-                std::fs::create_dir_all(&at).unwrap();
                 std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o000)).unwrap();
             });
             let raced = repair(pass);
-            if folder.exists() {
-                std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
             let raced = raced.unwrap();
             assert!(raced.rebuilt.is_empty(), "{:?}: {:?}", pass, raced.rebuilt);
             let main: Vec<_> = raced.refused.iter().filter(|refused| refused.pallet == "main").map(|refused| refused.reason.as_str()).collect();
@@ -3306,7 +3349,8 @@ mod tests {
                 ),
             }
             assert_eq!(std::fs::read(&path).unwrap(), &head.as_bytes()[..20], "{:?}: the ref is left alone", pass);
-            assert!(!copy.exists(), "{:?}: no copy is written", pass);
+            assert_eq!(std::fs::read_to_string(&copy).unwrap(), planted, "{:?}: the copy keeps its bytes", pass);
+            assert_eq!(std::fs::metadata(&copy).unwrap().ino(), inode, "{:?}: the copy is not replaced", pass);
         }
     }
 
