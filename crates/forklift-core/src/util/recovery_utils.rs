@@ -9781,8 +9781,11 @@ mod tests {
         std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
         std::fs::write(&copy, format!("{}\n", orphan.hash)).unwrap();
 
+        let mut failures = Vec::new();
         let durable = durable_root_sources(Vec::new()).unwrap();
-        assert!(!durable.parcels.contains(&orphan.hash), "{:?}", durable.parcels);
+        if durable.parcels.contains(&orphan.hash) {
+            failures.push(format!("the durable roots name the copy's head: {:?}", durable.parcels));
+        }
 
         let (folder, file_name) = file_utils::get_path_for_object(&tree).unwrap();
         let absolute = PathBuf::from(&folder).join(&file_name);
@@ -9790,9 +9793,12 @@ mod tests {
         let relative = absolute.strip_prefix(&forklift).unwrap().to_path_buf();
         plant_complete_taint(&forklift, &[relative.to_string_lossy().as_ref()]);
 
-        let outcome = run_heal().expect("heal clears a taint on a tree only a ref's copy reaches");
-        assert!(outcome.was_tainted);
-        assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "the taint on the copy's lost tree clears");
+        match run_heal() {
+            Ok(outcome) if outcome.was_tainted && taint_utils::read_taints(&forklift).unwrap().recorded.is_empty() => {}
+            Ok(outcome) => failures.push(format!("heal kept the taint on the copy's lost tree: {:?}", outcome)),
+            Err(error) => failures.push(format!("heal refused over the copy's lost tree: {}", error)),
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
