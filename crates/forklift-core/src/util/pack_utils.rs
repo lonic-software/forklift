@@ -5140,7 +5140,7 @@ fn write_signature_tables(entries: &[([u8; HASH_LEN], Vec<u8>)],
             continue;
         }
         let temp = file_utils::UnpublishedTemp::new(temp_path(pack_folder, FILE_EXTENSION_SIGNATURE_TABLE));
-        write_and_sync(temp.path(), &signature_table::build(chunk))?;
+        file_utils::write_and_sync_file(temp.path(), &signature_table::build(chunk))?;
 
         // A taint already standing refuses the publish before its first rename, and the temp
         // goes. The re-check after the folder sync below covers a taint recorded since.
@@ -5843,7 +5843,7 @@ fn decode_in_file(data: &[u8],
 fn publish_rebuilt_index(folder: &Path, index: &DurablePath, index_bytes: &[u8]) -> Result<Published, String> {
     let index_path = index.as_path();
     let temp = temp_path(folder, FILE_EXTENSION_PACK_INDEX);
-    write_and_sync(&temp, index_bytes).inspect_err(|_| { let _ = file_utils::remove_file(&temp); })?;
+    file_utils::write_and_sync_file(&temp, index_bytes).inspect_err(|_| { let _ = file_utils::remove_file(&temp); })?;
 
     // Any mapping of the old index goes before it is moved.
     invalidate_cache();
@@ -6818,7 +6818,8 @@ struct PackWriter {
     data_writer: BufWriter<std::fs::File>,
     /// The temp data file `data_writer` writes, removed if the writer is dropped before
     /// [`finalize`](Self::finalize) publishes it. Declared after `data_writer` so the file is
-    /// closed before it is removed: Windows refuses to delete a file that is still open.
+    /// closed before it is removed: on Windows, a delete made while a handle is open can stay
+    /// pending until that handle closes.
     data_temp: file_utils::UnpublishedTemp,
     /// (hash, offset, length) of each blob, for the index.
     records: Vec<([u8; HASH_LEN], u64, u64)>,
@@ -6840,8 +6841,8 @@ impl PackWriter {
 
         if let Err(e) = data_writer.write_all(PACK_DATA_MAGIC)
             .and_then(|_| data_writer.write_all(&PACK_FORMAT_VERSION.to_le_bytes())) {
-            // The file is closed before the guard removes it (see `data_temp`).
-            drop(data_writer);
+            // `data_writer` was declared after `data_temp`, so it drops first: the file is closed
+            // before the guard removes it.
             return Err(format!("Error while writing pack header: {}", e));
         }
 
@@ -6959,7 +6960,7 @@ impl PackWriter {
         // Every return before the renames removes both temps: the index's through its guard, the
         // data file's through `data_temp` when `self` drops.
         let index_temp = file_utils::UnpublishedTemp::new(temp_path(&self.pack_folder, FILE_EXTENSION_PACK_INDEX));
-        write_and_sync(index_temp.path(), &index_bytes)?;
+        file_utils::write_and_sync_file(index_temp.path(), &index_bytes)?;
 
         // A store pack is renamed to its durable paths themselves, so the paths a failed folder
         // sync records are the files these renames put in place.
@@ -7396,11 +7397,6 @@ fn remove_stale_temp_files(pack_folder: &Path) {
             let _ = crate::util::file_utils::remove_file(entry.path());
         }
     }
-}
-
-/// Write a file and fsync it (used for the index, which must be durable before rename).
-fn write_and_sync(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    file_utils::write_and_sync_file(path, bytes)
 }
 
 /// Whether an object's raw bytes are a parcel, read from the type in its header (`VLQ version,

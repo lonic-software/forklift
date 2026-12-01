@@ -1473,7 +1473,8 @@ pub(crate) struct TempWriteFaultGuard;
 #[cfg(test)]
 impl TempWriteFaultGuard {
     pub(crate) fn failing() -> TempWriteFaultGuard {
-        TEMP_WRITE_FAULT.with(|fault| fault.set(true));
+        // Not nestable: an inner guard's drop would end the outer guard's faults early.
+        assert!(!TEMP_WRITE_FAULT.with(|fault| fault.replace(true)), "a temp write fault is already armed on this thread");
         TempWriteFaultGuard
     }
 }
@@ -7371,7 +7372,10 @@ pub(crate) mod tests {
         // Revert: hand the temp off before the write instead of after the rename → each case
         // leaves its `.tmp~` file → red.
         // The staged case calls the session's staging step with a list of its own: a real session
-        // is process-global and would stage other tests' writes, which run on other threads.
+        // is process-global and would stage other tests' writes, which run on other threads. The
+        // other cases need no session open, so they take the lock the one test here that opens a
+        // session holds.
+        let _serial = lock_taint_activation();
         let temp = std::env::temp_dir().join(format!("forklift-atomic-failed-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
 
