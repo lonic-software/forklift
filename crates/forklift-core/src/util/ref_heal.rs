@@ -5641,6 +5641,7 @@ mod tests {
 
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
             enum Cell { Orphan, OrphanUndurable, DamagedRef }
+            let mut failures = Vec::new();
             for cell in [Cell::Orphan, Cell::OrphanUndurable, Cell::DamagedRef] {
                 crate::util::taint_utils::reset_activation_for_test();
                 // A root per cell: a taint a cell's fault leaves stands under its root.
@@ -5684,32 +5685,37 @@ mod tests {
                     report
                 };
 
-                assert!(report.rebuilt.is_empty(), "{:?}: {:?}", cell, report.rebuilt);
-                assert!(!report.notes.iter().any(|note| note.starts_with(&opening(pallet))), "{:?}: no orphan note: {:?}", cell, report.notes);
+                // Each cell's failures are collected, so one run names every cell that fails.
+                let mut check = |holds: bool, what: &str| if !holds {
+                    failures.push(format!("{:?}: {}: {:?}", cell, what, report));
+                };
+                check(report.rebuilt.is_empty(), "nothing is rebuilt");
+                check(!report.notes.iter().any(|note| note.starts_with(&opening(pallet))), "no orphan note");
                 let maybe = format!("The ref of pallet \"{}\" may have been rebuilt at {}: the write reported {}", pallet, head, error);
                 let maybes: Vec<_> = report.notes.iter().filter(|note| note.starts_with(&maybe)).collect();
+                let refused: Vec<_> = report.refused.iter().map(|refused| refused.pallet.as_str()).collect();
                 match cell {
                     Cell::Orphan => {
-                        assert!(report.refused.is_empty() && report.undurable.is_empty(), "{:?}: {:?}", cell, report);
-                        assert_eq!(maybes.len(), 1, "{:?}: {:?}", cell, report.notes);
-                        assert!(maybes[0].contains(", and its ref could not be read back: ") && maybes[0].contains("Permission denied"),
-                            "{:?}: {}", cell, maybes[0]);
+                        check(refused.is_empty(), "nothing is refused");
+                        check(report.undurable.is_empty(), "nothing is undurable");
+                        check(maybes.len() == 1 && maybes[0].contains(", and its ref could not be read back: ") && maybes[0].contains("Permission denied"),
+                            "one \"may have been rebuilt\" note naming the unread ref");
                     }
                     Cell::OrphanUndurable => {
-                        assert!(report.refused.is_empty(), "{:?}: {:?}", cell, report.refused);
-                        assert_eq!(report.undurable.len(), 1, "{:?}: {:?}", cell, report);
-                        assert!(report.undurable[0].starts_with(&format!(
+                        check(refused.is_empty(), "nothing is refused");
+                        check(report.undurable.len() == 1 && report.undurable[0].starts_with(&format!(
                             "The ref of pallet \"lost\" may have been rebuilt at {}, and if it was, its ref is not durable: ", head
-                        )), "{:?}: {}", cell, report.undurable[0]);
+                        )), "one undurable entry for the unsynced ref");
                     }
                     Cell::DamagedRef => {
-                        assert!(report.undurable.is_empty() && maybes.is_empty(), "{:?}: {:?}", cell, report);
-                        assert_eq!(report.refused.iter().map(|refused| refused.pallet.as_str()).collect::<Vec<_>>(), vec!["main"], "{:?}: {:?}", cell, report);
-                        assert!(report.refused[0].reason.starts_with(&format!("the rebuild at {} may have been written: the write reported ", head)),
-                            "{:?}: {}", cell, report.refused[0].reason);
+                        check(report.undurable.is_empty() && maybes.is_empty(), "nothing is undurable or noted as maybe rebuilt");
+                        check(refused == ["main"] && report.refused[0].reason.starts_with(&format!(
+                            "the rebuild at {} may have been written: the write reported ", head
+                        )), "the damaged ref is refused as maybe written");
                     }
                 }
             }
+            assert!(failures.is_empty(), "{:#?}", failures);
         }
 
         // Nothing decides an orphan after its judging: a refused write whose ref then reads as a
