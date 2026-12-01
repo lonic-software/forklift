@@ -3,11 +3,11 @@ name: release
 on:
   push:
     tags: ["v*"]
-  # A pull request that edits this file runs the build matrix, so a runner label GitHub has
-  # retired fails on the PR instead of at the next tag. Nothing is published from a pull
-  # request: the release job runs only for a tag.
+  # A pull request that edits this file or the check it runs (bin/check-release-binary) runs the
+  # build matrix, so a runner label GitHub has retired fails on the PR instead of at the next tag.
+  # Nothing is published from a pull request: the release job runs only for a tag.
   pull_request:
-    paths: [".github/workflows/release.yml"]
+    paths: [".github/workflows/release.yml", "bin/check-release-binary"]
 
 # Read-only by default, so the build matrix a pull request runs cannot write to the
 # repository; only the tag-only release job below may.
@@ -45,6 +45,16 @@ jobs:
       # Only the two installable heads — the aws-lambda crate ships differently.
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }} -p forklift -p forklift-server
+
+      # A test-only debug hook must not ship. It only reads the binaries, so it runs on the
+      # cross-compiled legs too.
+      - name: Check for test-only hooks
+        shell: bash
+        run: |
+          d=target/${{ matrix.target }}/release
+          x=""
+          [ "$RUNNER_OS" = Windows ] && x=.exe
+          bin/check-release-binary "$d/forklift$x" "$d/forklift-server$x"
 
       # Each head is its own archive so users can grab just the CLI or just the
       # server. Assets are named WITHOUT the version so the installer can use the

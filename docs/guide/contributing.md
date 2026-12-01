@@ -197,11 +197,13 @@ Notes:
   write of its own, and every listed route needs a binding, read-only ones included. The traced
   writes are uploaded as `server-writes.json`. A route that writes somewhere new needs that path
   in its set, or the check fails naming the write.
-  They are outside `ci passed` and their run step continues on error, so for now they report without
-  failing; read the grades in the job summary or the uploaded report. A census row added without a
-  damage binding or an exemption in `crates/proof-load/src/bindings.rs` fails the `bindings` unit
-  test in `cargo test -p proof-load`. To run one scenario locally, build forklift, forklift-server
-  and proof-load, then `target/debug/proof-load run --source . --out <new dir> --forklift
+  They are outside `ci passed` and their run step continues on error, so for now their grades
+  fail nothing; read them in the job summary or the uploaded report. Before the run, each check
+  runs `bin/check-release-binary` on the binaries it built, and that step does fail the check.
+  A census row added without a damage binding or an exemption in
+  `crates/proof-load/src/bindings.rs` fails the `bindings` unit test in `cargo test -p proof-load`.
+  To run one scenario locally, build forklift, forklift-server and proof-load, then
+  `target/debug/proof-load run --source . --out <new dir> --forklift
   target/debug/forklift --forklift-server target/debug/forklift-server --git "$(command -v git)"
   --only <scenario>`.
 - The `proof load history` check (`.github/workflows/proof-load-history.yml`, Linux) runs the same
@@ -427,7 +429,7 @@ machine does not tell you what Windows will take.
   a different starting point than a first contact would.
 - **Crash at each step, not at a random time.** To test what a crash leaves behind, stop
   the command before each of its renames in turn with `FORKLIFT_DEBUG_CRASH_AT_RENAME`
-  (see `crash_at_every_rename` in `crash_consistency.rs`). Killing it after a guessed
+  (see `crash_at_every_rename` in `crash_consistency.rs`). Killing the command after a guessed
   delay costs a long corpus and many rounds, and still lands on the one state that matters
   only by luck: the crash suite's kills caught a reordered `load` publish in 4 runs out of
   14, and stopping at every rename catches it on every run, in half a second. The stops
@@ -436,7 +438,10 @@ machine does not tell you what Windows will take.
   at each stop only what that stop alone can show. Every check is a launch per stop, and
   a check of state that the next command heals, or that the closing read covers anyway,
   buys nothing: the `stack` and `load` crash tests took about 20 s each on Windows, when
-  most of the six or seven launches at each stop were checks.
+  most of the six or seven launches at each stop were checks. Only a debug build has the
+  hook: under `cargo test --release` no command stops, so these tests do not test what they
+  name there. `bin/check-release-binary` fails a release binary that names the variable;
+  `proof-load.yml` runs it on every pull request and `release.yml` on every release build.
 - **Repetition is the cost.** A test that repeats a run to catch a race uses the fewest
   rounds that still catch the failure, and says in a comment how the count was chosen.
 
