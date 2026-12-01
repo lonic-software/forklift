@@ -2165,10 +2165,13 @@ fn stands(path: &Path) -> std::io::Result<bool> {
 fn require_damage(namespace: PalletNamespace, name: &str, damage: &RefDamage) -> Result<(), RefUpdateError> {
     let path = get_pallet_ref_path(namespace, name);
 
-    if let Some(link) = link_on_the_way(&path).map_err(RefUpdateError::Failed)? {
+    let reference = PalletRef { namespace, name: name.to_string() }.to_wire();
+    if let Some(link) = link_on_the_way(&path).map_err(|e| RefUpdateError::Failed(format!(
+        "Error while reading whether the ref of pallet \"{}\" stands: {}", reference, e
+    )))? {
         return Err(RefUpdateError::Failed(format!(
-            "Refusing to change the damaged ref of pallet \"{}\": {}. {}",
-            name, behind_link(&link), link_step(&link, RERUN)
+            "Refusing to change the damaged ref of pallet \"{}\": {}. Nothing was written. {}",
+            reference, behind_link(&link), link_step(&link, RERUN)
         )));
     }
 
@@ -3111,7 +3114,9 @@ pub fn mend_ref_copy(namespace: PalletNamespace, name: &str, judged_ref: &[u8], 
     let _lock = crate::util::lock_utils::RefLock::acquire().map_err(CopyMendError::Refused)?;
 
     // A read that fails, a link on the way included, says nothing of the ref, so it is no move.
-    let found = match read_file_state(&get_pallet_ref_path(namespace, name)).map_err(CopyMendError::Refused)? {
+    let found = match read_file_state(&get_pallet_ref_path(namespace, name)).map_err(|e| CopyMendError::Refused(format!(
+        "Error while reading the ref of pallet \"{}\": {}", reference.to_wire(), e
+    )))? {
         MetaCopyState::Bytes(bytes) => Some(bytes),
         MetaCopyState::Absent | MetaCopyState::Other => None,
     };
@@ -4915,7 +4920,7 @@ pub(crate) mod tests {
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert!(matches!(&stands, Err(RefUpdateError::Failed(message)) if message.contains("Error while reading whether the ref of pallet \"tags\" stands")), "{:?}", stands);
             assert_eq!(mended, Err(CopyMendError::Refused(format!(
-                "Error while reading \"{}\": Permission denied (os error 13)",
+                "Error while reading the ref of pallet \"@tags\": Error while reading \"{}\": Permission denied (os error 13)",
                 get_pallet_ref_path(PalletNamespace::Meta, "tags").to_string_lossy()
             ))));
 
@@ -8002,7 +8007,7 @@ mod re_checks_behind_a_link {
         for (name, damage) in [("a/b", RefDamage::Unreadable(b"not a head\n".to_vec())), ("a/c", RefDamage::Missing)] {
             assert_eq!(require_damage(PalletNamespace::User, name, &damage), Err(RefUpdateError::Failed(format!(
                 "Refusing to change the damaged ref of pallet \"{}\": a link stands at \"{}\", a folder on the way to \
-                it, and no ref or copy is read through a link. {}",
+                it, and no ref or copy is read through a link. Nothing was written. {}",
                 name, at.to_string_lossy(), STEP
             ))), "{}", name);
         }
@@ -8015,7 +8020,9 @@ mod re_checks_behind_a_link {
         let judged = require_damage(PalletNamespace::User, "a/c", &RefDamage::Missing);
         std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(judged, Err(RefUpdateError::Failed(format!(
-            "Error while reading \"{}\": Permission denied (os error 13)", at.to_string_lossy()
+            "Error while reading whether the ref of pallet \"a/c\" stands: Error while reading \"{}\": Permission \
+            denied (os error 13)",
+            at.to_string_lossy()
         ))));
         let _ = file_utils::remove_dir_all(&root);
     }
@@ -8029,8 +8036,8 @@ mod re_checks_behind_a_link {
         let path = get_pallet_ref_path(PalletNamespace::User, "a/m");
 
         assert_eq!(mend_ref_copy(PalletNamespace::User, "a/m", &judged, &MetaCopyState::Absent), Err(CopyMendError::Refused(format!(
-            "Error while reading \"{}\": a link stands at \"{}\", a folder on the way to it, and no ref or copy is \
-            read through a link",
+            "Error while reading the ref of pallet \"a/m\": Error while reading \"{}\": a link stands at \"{}\", a \
+            folder on the way to it, and no ref or copy is read through a link",
             path.to_string_lossy(), at.to_string_lossy()
         ))));
         let copy = copy_durable_path(PalletNamespace::User, "a/m");

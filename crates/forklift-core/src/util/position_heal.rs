@@ -421,6 +421,17 @@ mod ref_step_for_a_link {
             assert_eq!(code, "ref_damaged", "{}", pallet);
             assert_eq!(next, step, "{}", pallet);
         }
+
+        // A ref path that cannot be read keeps its own step too. Mutation: keep only the two link
+        // steps and name `--ref` for the rest → red here.
+        use std::os::unix::fs::PermissionsExt;
+        let pallets = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "c").parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = chosen_position("c").expect_err("a ref that cannot be read is refused");
+        std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (code, _, next) = crate::error::deframe(&refused).unwrap();
+        assert_eq!(code, "ref_damaged");
+        assert_eq!(next, "Make the ref's file and the folders on the way to it readable, then run the command again.");
         let _ = file_utils::remove_dir_all(&root);
     }
 }
