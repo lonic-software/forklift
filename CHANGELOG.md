@@ -280,7 +280,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   refused, writing nothing, when a link,
   a file where a folder of the copy's path belongs, or a folder holding anything but empty folders
   stands at the copy's path (in `pallets-copy` or `meta-copy`); the message names it and says to move
-  it out. A folder there holding only empty folders is removed. Deleting a pallet removes its copy
+  it out, or, for a link to a folder at one of the copy's folders (the copy folder itself included),
+  to put a folder in its place with what the link points to, which `heal` says too for a copy it
+  cannot read behind such a link. A folder there holding only empty folders is removed. Deleting a pallet removes its copy
   before its ref, and is refused on the same shapes with nothing changed; `heal --remove-ref` leaves
   the copy in place for now. A pallet whose ref would go where a
   standing pallet's folder is (creating `t` beside `t/x`), or below a standing pallet's ref
