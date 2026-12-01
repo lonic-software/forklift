@@ -580,10 +580,11 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
     // A copy can name a head the ref never durably held: the target of a forward write that did
     // not land the ref, or the head an undo's put-back moved the ref off. With the ref damaged
     // too, that is two faults, and the rebuild takes the copy's head, as the meta reader does.
-    // heal --remove-ref leaves the copy in place, and removes the ref only where the copy it read
-    // named no head the store holds: a gone parcel, bytes naming no head, or something that is
-    // not a file. Such a copy names a held head only once that parcel is back, or after a hand
-    // edit or a removal run before heal read copies.
+    // heal --remove-ref leaves the copy in place, and removes the ref only where the copy, read
+    // without following a link, named no head the store holds: none at all, a gone parcel, bytes
+    // naming no head, or something that is not a file, a link included whatever it points to.
+    // Such a copy names a held head once that parcel is back, through a link's target, or after a
+    // hand edit or a removal run before heal read copies.
     let copy = pallet_utils::read_file_state(pallet_utils::copy_durable_path(PalletNamespace::User, pallet).as_path());
     match &copy {
         Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => match pallet_utils::parse_ref_bytes(bytes) {
