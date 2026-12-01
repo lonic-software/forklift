@@ -2878,9 +2878,14 @@ the warehouse still records about it: the parcel each checkout's files stand on,
 checkout's journal last recorded for it, the parcels an interrupted operation started from or was
 completing, and the parcel the damaged file's remaining bytes still name (a hash cut short of at
 least 8 characters, or one with a single damaged character, if exactly one parcel matches; bytes
-matching several parcels name a head without saying which, so the ref is refused). It
-rebuilds at the one parcel that holds a complete history and that every other head it found leads
-up to. In a warehouse with an office, that parcel's history must also pass the trust check, as an
+matching several parcels name a head without saying which, so the ref is refused), and the head
+the ref's copy (`.forklift/pallets-copy/<name>`) names. It rebuilds at the one parcel that holds a
+complete history and that every other head it found leads up to. It does not rebuild below a head
+a checkout or the damaged bytes stand on, or a head the copy names that the store holds, and such
+a head whose history is incomplete keeps the ref from being rebuilt at all. A copy that cannot be
+read keeps the ref from being rebuilt until it can be; a copy naming a parcel the store has decided
+is gone is no head, and only names that parcel when nothing else names a head. In a warehouse with
+an office, that parcel's history must also pass the trust check, as an
 undone delete's does. A pallet whose latest journal entry deletes it is never brought back, unless a
 checkout stands on it: it was then made again since, or a shift raced the delete, and the rebuild
 keeps what that checkout stands on (run the delete again if it was meant). Journals are not ordered
@@ -2911,13 +2916,14 @@ choose a head yourself:
   accepts, but not a meta pallet's history), once its history checks out as complete and passes
   the trust check. In a served warehouse it must also lead up from every parcel the warehouse still
   records a checkout or the ref's own bytes standing on (at least one of them, when the bytes match
-  several). The head the damage hid cannot be checked, and what cannot be read is skipped with a
+  several), and from the head the ref's copy names unless the bytes name one parcel the store
+  holds. The head the damage hid cannot be checked, and what cannot be read is skipped with a
   `Note:`, as are a parcel the bytes name that the store does not hold and a meta pallet whose
   history cannot be read, so choose a parcel at or above what clones fetched. Served or not, a
   `Note:` names a parcel the bytes name that the store does not hold, since setting the ref
   replaces those bytes without keeping them. Repeatable.
 - `forklift heal --remove-ref <pallet>` drops a damaged ref that nothing names a head the store
-  holds for, its bytes included, and no checkout stands on, once every checkout's saved state could
+  holds for, its bytes and a copy it can read included, and no checkout stands on, once every checkout's saved state could
   be read and no durability taint stands (while one does, it is refused naming `forklift heal`
   first). Its bytes are kept under `.forklift/removed-refs`, and whatever only that ref reached is
   no longer kept by any pallet. Repeatable.
@@ -2952,7 +2958,8 @@ before judging.
 
 Every write of a pallet's ref also writes a copy of it at `.forklift/pallets-copy/<name>`. `heal`
 sets a copy that differs from an intact ref to the ref's bytes, with a note, as the
-[recovery guide](recovery.md) describes; a copy no ref stands beside is left as it is. Any command
+[recovery guide](recovery.md) describes; a copy no ref stands beside is left as it is. Beside a
+damaged ref, the copy is one more piece of the evidence heal rebuilds the ref from. Any command
 that moves a pallet refuses, writing nothing, when a link stands at the copy's path or one of its
 folders, a file where one of its folders belongs, or a
 folder holding anything but empty folders at the copy's path; the message names what stands there.

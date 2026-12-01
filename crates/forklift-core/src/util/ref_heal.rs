@@ -16,12 +16,17 @@
 //! unless the marker is rolling back. A damaged file adds what its own bytes still name: the full
 //! hash when it survives, the one stored parcel a hex prefix of at least 8 characters matches, or
 //! the one parcel that matches at every position but one. A full hash the store has decided is
-//! gone, with no taint accounting for it, is a floor and no candidate.
+//! gone, with no taint accounting for it, is a floor and no candidate. The ref's copy, which every
+//! user ref write keeps, adds the head it names, whatever the damage. A copy naming a parcel the
+//! store has decided is gone, with no taint accounting for it, adds no candidate: a user copy's
+//! head is no root of a collection, so one left ahead by a write that never landed may name a
+//! parcel collected since. It only names that parcel in a refusal when nothing else names a head.
 //!
 //! The ref is rebuilt at the one candidate whose closure verifies, that equals or descends from
 //! every other verified candidate, and that descends from every floor: the bases, the marker
-//! heads and the salvage, which are what a checkout or the ref's own bytes stand on. A journal
-//! head is not a floor, since a later rewind or a collection may have left it behind. A journal
+//! heads, the salvage and the copy, which are what a checkout, the ref's own bytes or its last
+//! write stand on. A journal head is not a floor, since a later rewind or a collection may have
+//! left it behind. A journal
 //! head that still verifies and lies above every other candidate does win, although a rewind in
 //! another checkout may have moved past it: journals are not ordered across checkouts, and of the
 //! two wrong answers, a rebuild above a rewind loses nothing (the rewind can be run again) while
@@ -242,6 +247,9 @@ enum Source {
 
     /// The ref's own bytes.
     Salvage,
+
+    /// The ref's copy ([`pallet_utils::copy_durable_path`]).
+    Copy,
 }
 
 impl Source {
@@ -252,11 +260,13 @@ impl Source {
             Source::Started(which, kind) => format!("the start of the interrupted {} in {}", kind.as_str(), which),
             Source::Completing(which, kind) => format!("the parcel the interrupted {} in {} completes with", kind.as_str(), which),
             Source::Salvage => "what the ref's own bytes still name".to_string(),
+            Source::Copy => FROM_COPY.to_string(),
         }
     }
 
-    /// A floor is a head the rebuild may not land below: what a checkout or the ref's own bytes
-    /// stand on. A journal head is not one.
+    /// A floor is a head the rebuild may not land below: what a checkout, the ref's own bytes or
+    /// its copy stand on. A floor whose history is incomplete blocks the rebuild rather than
+    /// dropping out. A journal head is not one.
     fn is_floor(&self) -> bool {
         !matches!(self, Source::Journal(_))
     }
@@ -314,6 +324,14 @@ struct Evidence {
 
     /// Whether an ambiguous salvage also matched an object that is tainted or cannot be read.
     salvage_dropped: bool,
+
+    /// The parcel the ref's copy names, which the store has decided is gone with no taint
+    /// accounting for it. No candidate: it only names that parcel in a refusal when nothing else
+    /// names a head.
+    copy_absent: Option<String>,
+
+    /// Why the ref's copy could not be read, if it could not: what it names may be a floor.
+    copy_unknown: Option<String>,
 
     /// Whether any checkout stands on the pallet.
     stood_on: bool,
@@ -475,7 +493,7 @@ fn head_held(head: &str, tainted: &Tainted) -> bool {
     !tainted.covers(head) && matches!(object_utils::load_parcel_judged(head), Ok(Ok(_)))
 }
 
-/// Gather what every checkout and the ref's own bytes say about `damaged`'s head.
+/// Gather what every checkout, the ref's own bytes and its copy say about `damaged`'s head.
 fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> Evidence {
     let pallet = damaged.pallet.as_str();
     let (checkouts, narrowed) = checkouts(notes);
@@ -551,6 +569,40 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
                 evidence.salvage_dropped = dropped;
             }
             Err(error) => evidence.salvage_unknown = Some(format!("the store could not be searched for what its bytes name: {}", error)),
+        }
+    }
+
+    // The copy goes in last, so a head it shares with another source keeps that source's name.
+    // A copy can name a head the ref never durably held: the target of a forward write that did
+    // not land the ref, or the head an undo's put-back moved the ref off. With the ref damaged
+    // too, that is two faults, and the rebuild takes the copy's head, as the meta reader does.
+    // A copy left behind by heal --remove-ref, which is only possible where the copy named a gone
+    // parcel or could not be read at the removal, names such a head again only once that parcel
+    // is back or the copy is readable, or after a hand edit or a removal run before heal read
+    // copies.
+    let copy = pallet_utils::read_file_state(pallet_utils::copy_durable_path(PalletNamespace::User, pallet).as_path());
+    match copy {
+        Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => match pallet_utils::parse_ref_bytes(&bytes) {
+            // A user copy's head is no root of a collection, so a copy left ahead by a write that
+            // never landed may name a parcel collected since: it decides nothing on its own.
+            Some(head) if head_decided_absent(&head, tainted) => {
+                push_note(notes, format!(
+                    "The copy of pallet \"{}\"'s ref names {}, which is not in the store, so it names no head to rebuild at.",
+                    pallet, head
+                ));
+                evidence.copy_absent = Some(head);
+            }
+            Some(head) => evidence.candidates.push((head, Source::Copy)),
+            None => push_note(notes, format!("The copy of pallet \"{}\"'s ref names no head.", pallet)),
+        },
+        Ok(pallet_utils::MetaCopyState::Absent) => {}
+        Ok(pallet_utils::MetaCopyState::Other) => push_note(notes, format!("The copy of pallet \"{}\"'s ref names no head: it is not a file.", pallet)),
+        Err(error) => {
+            push_note(notes, format!(
+                "The copy of pallet \"{}\"'s ref could not be read: {}{}",
+                pallet, error, blocked_copy_path(pallet).unwrap_or_default()
+            ));
+            evidence.copy_unknown = Some(error);
         }
     }
 
@@ -826,7 +878,10 @@ fn choose(pallet: &str, evidence: &Evidence, pass: Pass) -> Choice {
 
     let mut verified = Vec::new();
     let mut floors = Vec::new();
-    let mut unknown: Option<String> = evidence.salvage_unknown.clone().map(|reason| format!("its salvage is unknown: {}", reason));
+    // A copy that cannot be read may name a floor, so it waits for the taint recovery as an
+    // unknown salvage does, and refuses after it.
+    let mut unknown: Option<String> = evidence.salvage_unknown.clone().map(|reason| format!("its salvage is unknown: {}", reason))
+        .or_else(|| evidence.copy_unknown.clone().map(|error| format!("its copy could not be read: {}", error)));
     let mut journal_unverified = false;
 
     for head in heads {
@@ -887,9 +942,16 @@ fn choose(pallet: &str, evidence: &Evidence, pass: Pass) -> Choice {
 
             Choice::Rebuild(head.to_string(), source)
         }
-        None if evidence.candidates.is_empty() => Choice::Refuse("nothing in this warehouse names its head".to_string()),
+        // A copy naming a gone parcel never decides whether to rebuild; it only says what is gone.
+        None if evidence.candidates.is_empty() => Choice::Refuse(match &evidence.copy_absent {
+            Some(parcel) => format!(
+                "its copy names {}, which is not in the store, and nothing else in this warehouse names its head: if the parcel was lost, restore it from a backup of the warehouse, or clone it afresh from a remote that holds it, and run \"forklift heal\" again; otherwise set its head yourself",
+                parcel
+            ),
+            None => "nothing in this warehouse names its head".to_string(),
+        }),
         None if verified.is_empty() => Choice::Refuse("no head the evidence names has its history complete in this warehouse".to_string()),
-        None => Choice::Refuse("the heads the evidence names have diverged, or one a checkout stands on is not complete in this warehouse".to_string()),
+        None => Choice::Refuse("the heads the evidence names have diverged, or one the rebuild may not land below is not complete in this warehouse".to_string()),
     }
 }
 
@@ -1413,26 +1475,36 @@ fn refuse_meta_history(pallet: &str, parcel: &str, head: &str, notes: &mut Vec<S
 
 /// Refuse `head` for served `damaged` unless it equals or descends from every floor the evidence
 /// still records (each checkout's base, an interrupted operation's parcels, the one parcel the
-/// ref's own bytes name) and, when those bytes match several parcels, from at least one of them.
-/// This is judged before the write's hold, and only over what can be read: a checkout whose state
-/// cannot be read, a salvage match that is lost, or an ancestry walk that fails adds a note
-/// instead, since refusing on them would leave the ref no way out, as does a parcel the bytes name
-/// that the store does not hold. With no floor at all it passes:
-/// what clones fetched is then the operator's to know.
+/// ref's own bytes name, and the ref's copy unless those bytes name one parcel the store holds)
+/// and, when those bytes match several parcels, from at least one of them. This is judged before
+/// the write's hold, and only over what can be read: a checkout whose state cannot be read, a
+/// salvage match that is lost, a copy that cannot be read, or an ancestry walk that fails adds a
+/// note instead, since refusing on them would leave the ref no way out, as does a parcel the bytes
+/// name that the store does not hold. With no floor at all it passes: what clones fetched is then
+/// the operator's to know.
 fn refuse_below_a_floor(damaged: &DamagedRef, head: &str, notes: &mut Vec<String>) -> Result<(), String> {
     let evidence = gather(damaged, &Tainted::read(notes), notes);
-    let mut partial = evidence.narrowed || evidence.salvage_dropped
+    let mut partial = evidence.narrowed || evidence.salvage_dropped || evidence.copy_unknown.is_some()
         || (evidence.salvage_unknown.is_some() && evidence.salvage_ambiguous.is_empty());
+
+    // Where the ref's own bytes name one parcel the store holds, that is its last durable state,
+    // and a copy left ahead by a write that never landed names a head the ref never held. Where
+    // they name nothing, or a parcel the store decided is gone, the copy is the best record left of
+    // the ref's head. Where they match several parcels, it is held too: with only the ref damaged,
+    // the copy is the ref's head, one of those matches, and the one that tells them apart. A copy
+    // apart from a damaged ref is two faults, and the check then refuses rather than guesses.
+    let salvaged = evidence.candidates.iter().any(|(_, source)| *source == Source::Salvage);
+    let floor = |source: &Source| source.is_floor() && (*source != Source::Copy || !salvaged);
 
     let below = |what: String| format!(
         "This warehouse is served, and {} does not descend from {}, so the ref of pallet \"{}\" is not set to it: its clones may rely on that head. Nothing was changed.",
         head, what, damaged.pallet
     );
 
-    for (floor, source) in evidence.candidates.iter().filter(|(_, source)| source.is_floor()) {
-        match at_or_below(floor, head) {
+    for (at, source) in evidence.candidates.iter().filter(|(_, source)| floor(source)) {
+        match at_or_below(at, head) {
             Ok(true) => {}
-            Ok(false) => return Err(below(format!("{} ({})", floor, source.describe()))),
+            Ok(false) => return Err(below(format!("{} ({})", at, source.describe()))),
             Err(_) => partial = true,
         }
     }

@@ -254,6 +254,7 @@ fn a_prefix_too_short_or_naming_no_parcel_salvages_nothing() {
     // Mutation: count any matching object as a parcel → the blob's prefix is "salvaged" → red.
     let area = Area::new("salvage-none");
     let (root, side) = side_only_its_bytes_name(&area);
+    copy_names_nothing(&root, "side");
 
     let blob_hash = forklift_core::util::object_utils::hash_object_bytes(&forklift_core::util::object_utils::blob_bytes(b"side\n"));
     assert!(root.join(".forklift").join("objects").join(&blob_hash[..2]).join(&blob_hash[2..]).is_file(), "the fixture must name the blob");
@@ -283,6 +284,8 @@ fn a_ref_whose_bytes_name_a_gone_parcel_is_refused_naming_it() {
     for row in ["a bay on it", "nothing else", "served"] {
         let area = Area::new(&format!("salvage-gone-{}", row.replace(' ', "-")));
         let (root, side) = side_only_its_bytes_name(&area);
+        // With the copy naming nothing, the bay is all else that names a head.
+        copy_names_nothing(&root, "side");
         let candidates = match row {
             "a bay on it" => {
                 let bay = area.bay(&root, "on");
@@ -350,6 +353,239 @@ fn a_ref_whose_hash_is_one_character_off_is_rebuilt_at_the_head_it_was() {
 
         let data = healed(&area, &root);
         assert_eq!(head(&root, "side"), side, "{}: {}", row, data);
+    }
+}
+
+/// The copy every user ref write keeps beside the ref.
+fn copy_path(root: &Path, pallet: &str) -> PathBuf {
+    root.join(".forklift").join("pallets-copy").join(pallet)
+}
+
+fn copy_head(root: &Path, pallet: &str) -> String {
+    std::fs::read_to_string(copy_path(root, pallet)).unwrap().trim_end().to_string()
+}
+
+/// Make the copy of `pallet` name nothing, so only the other evidence a test sets up names a head.
+fn copy_names_nothing(root: &Path, pallet: &str) {
+    std::fs::write(copy_path(root, pallet), b"not a head\n").unwrap();
+}
+
+// A damaged ref that only its copy still records (nothing stands on it, no journal, its bytes
+// zeroed) is rebuilt at the copy's head, and the copy reads back at it. Red first: before heal
+// read the copy, the same state was refused as nothing naming its head.
+#[test]
+fn a_damaged_ref_only_its_copy_records_is_rebuilt_at_the_copys_head() {
+    let area = Area::new("copy-only");
+    let (root, side) = side_only_its_bytes_name(&area);
+    assert_eq!(copy_head(&root, "side"), side, "the fixture's copy names the ref's head");
+    std::fs::write(ref_path(&root, "side"), vec![0u8; 65]).unwrap();
+
+    let data = healed(&area, &root);
+    assert_eq!(data["refs_rebuilt"][0]["pallet"], "side", "{}", data);
+    assert_eq!(data["refs_rebuilt"][0]["source"], "the ref's copy", "{}", data);
+    assert_eq!(head(&root, "side"), side, "{}", data);
+    assert_eq!(copy_head(&root, "side"), side, "the copy reads back at the rebuilt head: {}", data);
+}
+
+/// `side`'s parent (main's head), and the head of a new pallet `other` one parcel ahead of main,
+/// which is neither above nor below `side`.
+fn below_and_apart(area: &Area, root: &Path) -> (String, String) {
+    area.run_ok(root, &["pallet", "create", "other"]);
+    area.run_ok(root, &["shift", "other"]);
+    area.stack(root, "o.txt", "other");
+    area.run_ok(root, &["shift", "main"]);
+    (head(root, "main"), head(root, "other"))
+}
+
+// A copy that agrees with what the ref's own bytes name is judged with them by the one rule every
+// head is: a copy ahead of the bytes wins, bytes ahead of the copy win, and a copy and bytes
+// neither of which descends from the other are refused with both. Mutation: never push the copy's
+// candidate → the copy-ahead row rebuilds at the bytes and the diverged row rebuilds too, red.
+#[test]
+fn a_damaged_refs_copy_is_judged_with_what_its_bytes_name() {
+    for row in ["copy ahead", "bytes ahead", "diverged"] {
+        let area = Area::new(&format!("copy-{}", row.replace(' ', "-")));
+        let (root, side) = side_only_its_bytes_name(&area);
+        let (below, apart) = below_and_apart(&area, &root);
+        let (bytes, copy) = match row {
+            "copy ahead" => (&below, &side),
+            "bytes ahead" => (&side, &below),
+            _ => (&side, &apart),
+        };
+        std::fs::write(ref_path(&root, "side"), &bytes.as_bytes()[..20]).unwrap();
+        std::fs::write(copy_path(&root, "side"), format!("{}\n", copy)).unwrap();
+
+        match row {
+            "diverged" => {
+                let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
+                let refs = &refused["error"]["details"]["refs_refused"];
+                assert_eq!(refs[0]["pallet"], "side", "{}: {}", row, refused);
+                let candidates: Vec<(String, String)> = refs[0]["candidates"].as_array().unwrap().iter()
+                    .map(|candidate| (candidate["head"].as_str().unwrap().to_string(), candidate["source"].as_str().unwrap().to_string()))
+                    .collect();
+                assert_eq!(candidates, vec![
+                    (side.clone(), "what the ref's own bytes still name".to_string()),
+                    (apart.clone(), "the ref's copy".to_string()),
+                ], "{}: {}", row, refused);
+                assert_eq!(refs[0]["reason"], "the heads the evidence names have diverged, or one the rebuild may not land below is not complete in this warehouse", "{}: {}", row, refused);
+                assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), side.as_bytes()[..20].to_vec(), "{}: the ref is left alone", row);
+            }
+            _ => {
+                let data = healed(&area, &root);
+                let source = if row == "copy ahead" { "the ref's copy" } else { "what the ref's own bytes still name" };
+                assert_eq!(data["refs_rebuilt"][0]["source"], source, "{}: {}", row, data);
+                assert_eq!(head(&root, "side"), side, "{}: {}", row, data);
+            }
+        }
+    }
+}
+
+// A copy naming a parcel the store has decided is gone never decides whether to rebuild: beside
+// bytes that still name a whole parcel, the ref is rebuilt there; beside bytes that name nothing,
+// the refusal names the copy's parcel and the way out instead of "nothing names its head".
+// Mutation: refuse whenever the copy names a gone parcel → the first row is refused, red.
+#[test]
+fn a_copy_naming_a_gone_parcel_only_changes_the_reason() {
+    for row in ["bytes name a head", "bytes name nothing"] {
+        let area = Area::new(&format!("copy-gone-{}", row.replace(' ', "-")));
+        let (root, side) = side_only_its_bytes_name(&area);
+        let gone = gone_from(&side, 63);
+        std::fs::write(copy_path(&root, "side"), format!("{}\n", gone)).unwrap();
+
+        match row {
+            "bytes name a head" => {
+                std::fs::write(ref_path(&root, "side"), &side.as_bytes()[..20]).unwrap();
+                let data = healed(&area, &root);
+                assert_eq!(data["refs_rebuilt"][0]["source"], "what the ref's own bytes still name", "{}: {}", row, data);
+                assert_eq!(head(&root, "side"), side, "{}: {}", row, data);
+                assert_eq!(copy_head(&root, "side"), side, "{}: the rebuild sets the copy: {}", row, data);
+            }
+            _ => {
+                std::fs::write(ref_path(&root, "side"), vec![0u8; 65]).unwrap();
+                let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
+                let refs = &refused["error"]["details"]["refs_refused"];
+                assert_eq!(refs[0]["candidates"].as_array().unwrap().len(), 0, "{}: {}", row, refused);
+                assert_eq!(refs[0]["reason"], format!(
+                    "its copy names {}, which is not in the store, and nothing else in this warehouse names its head: if the parcel was lost, restore it from a backup of the warehouse, or clone it afresh from a remote that holds it, and run \"forklift heal\" again; otherwise set its head yourself",
+                    gone
+                ), "{}: {}", row, refused);
+                assert_eq!(refused["error"]["next_step"], "forklift heal --ref side=<parcel>", "{}: {}", row, refused);
+                assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), vec![0u8; 65], "{}: the ref is left alone", row);
+                assert_eq!(copy_head(&root, "side"), gone, "{}: the copy is left alone", row);
+            }
+        }
+    }
+}
+
+// A copy whose history is incomplete is a floor: it blocks the rebuild rather than dropping out,
+// so bytes naming the copy's parent are not rebuilt below it. The copy's parcel is held, and the
+// blob only it reaches is lost. Mutation: make the copy no floor → it drops out, and the ref is
+// rebuilt at what its bytes name, below the copy, red.
+#[test]
+fn a_copy_whose_history_is_incomplete_blocks_a_rebuild_below_it() {
+    let area = Area::new("copy-incomplete");
+    let (root, side) = side_only_its_bytes_name(&area);
+    let below = head(&root, "main");
+    lose(&root, &blob_hash("side\n"));
+    std::fs::write(ref_path(&root, "side"), &below.as_bytes()[..20]).unwrap();
+
+    let refused = ref_damaged(&area.run(&root, &["--json", "heal"]));
+    let refs = &refused["error"]["details"]["refs_refused"];
+    assert_eq!(refs[0]["pallet"], "side", "{}", refused);
+    assert_eq!(refs[0]["reason"], "the heads the evidence names have diverged, or one the rebuild may not land below is not complete in this warehouse", "{}", refused);
+    assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), below.as_bytes()[..20].to_vec(), "the ref is not rebuilt below its copy: {}", refused);
+    assert_eq!(copy_head(&root, "side"), side, "{}", refused);
+}
+
+// A copy that cannot be read may name a head the rebuild may not land below, so it is unknown,
+// never "names nothing": beside bytes that name nothing, the ref is refused saying so, and once the
+// copy reads, it is rebuilt there. Skipped as root, which reads any folder. Mutation: leave an
+// unreadable copy out of the choice → refused as nothing naming its head, red at the reason.
+#[cfg(unix)]
+#[test]
+fn a_copy_that_cannot_be_read_is_unknown() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+
+    let area = Area::new("copy-unreadable");
+    let (root, side) = side_only_its_bytes_name(&area);
+    std::fs::write(ref_path(&root, "side"), vec![0u8; 65]).unwrap();
+    let folder = root.join(".forklift").join("pallets-copy");
+
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let output = area.run(&root, &["--json", "heal"]);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let refused = ref_damaged(&output);
+    let refs = &refused["error"]["details"]["refs_refused"];
+    assert_eq!(refs[0]["pallet"], "side", "{}", refused);
+    let reason = refs[0]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("its copy could not be read: ") && reason.contains("pallets-copy"), "{}", refused);
+    assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), vec![0u8; 65], "the ref is left alone");
+
+    let data = healed(&area, &root);
+    assert_eq!(data["refs_rebuilt"][0]["source"], "the ref's copy", "{}", data);
+    assert_eq!(head(&root, "side"), side, "once the copy reads, the ref is rebuilt at it");
+}
+
+// A missing ref, which a checkout still stands on, reads its copy too: a copy one parcel ahead of
+// the checkout's base wins. Mutation: read the copy only for a ref whose bytes do not parse → the
+// ref is rebuilt at the base, red.
+#[test]
+fn a_missing_refs_copy_ahead_of_the_checkouts_base_wins() {
+    let area = Area::new("copy-missing");
+    let (root, side) = side_only_its_bytes_name(&area);
+    let base = head(&root, "main");
+    forklift_core::util::file_utils::remove_file(ref_path(&root, "main")).unwrap();
+    std::fs::write(copy_path(&root, "main"), format!("{}\n", side)).unwrap();
+
+    let data = healed(&area, &root);
+    assert_eq!(data["refs_rebuilt"][0]["pallet"], "main", "{}", data);
+    assert_eq!(data["refs_rebuilt"][0]["source"], "the ref's copy", "{}", data);
+    assert_eq!(head(&root, "main"), side, "rebuilt above the base {}: {}", base, data);
+}
+
+// In a served warehouse, `heal --ref` holds the copy as a floor unless the ref's own bytes name one
+// parcel the store holds: with them zeroed, or naming in full a parcel the store decided is gone, a
+// head below the copy is refused; with them naming a held head, a head below the copy but at or
+// above what they name is set. Mutations: hold the copy as a floor beside the bytes too → the
+// last row is refused, red; never hold it → the first row is set, red; release it wherever the
+// bytes name anything → the gone row is set, red.
+#[test]
+fn a_served_ref_is_held_at_its_copy_unless_its_bytes_name_a_held_parcel() {
+    for row in ["bytes zeroed", "bytes name a gone parcel", "bytes name a head"] {
+        let area = Area::new(&format!("copy-served-{}", row.replace(' ', "-")));
+        let (root, side) = side_only_its_bytes_name(&area);
+        let below = head(&root, "main");
+        {
+            let _scope = forklift_core::globals::StorageRootScope::enter(&root);
+            assert!(forklift_core::util::tombstone_utils::mark_served(true).unwrap());
+        }
+        let bytes = match row {
+            "bytes zeroed" => vec![0u8; 65],
+            "bytes name a gone parcel" => format!("{}torn", gone_from(&side, 63)).into_bytes(),
+            _ => below.as_bytes()[..20].to_vec(),
+        };
+        std::fs::write(ref_path(&root, "side"), &bytes).unwrap();
+
+        let output = area.run(&root, &["heal", "--ref", &format!("side={}", below)]);
+        match row {
+            "bytes zeroed" | "bytes name a gone parcel" => {
+                assert!(!output.status.success(), "{}: {}", row, text(&output.stdout));
+                assert!(text(&output.stderr).contains(&format!(
+                    "This warehouse is served, and {} does not descend from {} (the ref's copy), so the ref of pallet \"side\" is not set to it: its clones may rely on that head. Nothing was changed.",
+                    below, side
+                )), "{}: {}", row, text(&output.stderr));
+                assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), bytes, "{}: the ref is left alone", row);
+            }
+            _ => {
+                assert!(output.status.success(), "{}: {}{}", row, text(&output.stdout), text(&output.stderr));
+                assert_eq!(head(&root, "side"), below, "{}", row);
+            }
+        }
     }
 }
 
@@ -473,9 +709,20 @@ fn remove_ref_drops_only_an_unreadable_ref_nothing_names() {
     assert!(!named.status.success(), "{}", text(&named.stdout));
     assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), side.as_bytes()[..20].to_vec());
 
-    // Zeroed, with nothing naming a head: removed, the bytes kept aside.
+    // Zeroed, with its copy still naming its head: the copy is listed, and the ref is not removed.
+    // Mutation: leave the copy out of the evidence → the ref is removed, red.
     let zeros = vec![0u8; 65];
     std::fs::write(ref_path(&root, "side"), &zeros).unwrap();
+    let named = area.run(&root, &["heal", "--remove-ref", "side"]);
+    assert!(!named.status.success(), "{}", text(&named.stdout));
+    assert!(text(&named.stderr).contains(&format!(
+        "Something still names a head for pallet \"side\": {} (the ref's copy), so its ref is not removed: set it with \"forklift heal --ref side=<parcel>\". Nothing was changed.",
+        side
+    )), "{}", text(&named.stderr));
+    assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), zeros, "side's bytes stand");
+
+    // Zeroed, with nothing naming a head: removed, the bytes kept aside.
+    copy_names_nothing(&root, "side");
 
     // Heal never removes a meta pallet's ref, and says so before it changes anything: the
     // removable "side" beside it is not removed either. Mutation: drop the up-front refusal →
@@ -496,10 +743,9 @@ fn remove_ref_drops_only_an_unreadable_ref_nothing_names() {
     let kept = root.join(value["data"]["refs_removed"][0]["kept"].as_str().unwrap());
     assert_eq!(std::fs::read(&kept).unwrap(), zeros);
     assert!(!ref_path(&root, "side").exists());
-    // Its copy is left: it may be the only record of the head the ref last named, and whether it
-    // names one the store holds is told only by judging it, which heal does not do yet for a copy
-    // with no ref.
-    assert!(root.join(".forklift").join("pallets-copy").join("side").is_file(), "heal --remove-ref leaves the copy");
+    // Its copy is left: the removal unlinks only the ref, and what to do with a copy that has no
+    // ref is a question heal does not settle yet.
+    assert!(copy_path(&root, "side").is_file(), "heal --remove-ref leaves the copy");
 
     // A taken slot is never written over, even one holding the same bytes, so a later removal of
     // "side" keeps its bytes in the next free one; a pallet "side.1"'s keepsake is no slot of it.
@@ -1261,6 +1507,7 @@ fn a_refused_ref_keeps_its_code_when_the_walk_cannot_finish() {
     let area = Area::new("walk-error-ref");
     let (root, side) = side_only_its_bytes_name(&area);
     std::fs::write(ref_path(&root, "side"), &side.as_bytes()[..7]).unwrap();
+    copy_names_nothing(&root, "side");
     std::fs::write(root.join("c.txt"), "three\n").unwrap();
     area.run_ok(&root, &["load", "."]);
     garble_staged_shards(&root);
@@ -2783,6 +3030,8 @@ fn remove_ref_under_a_standing_taint_names_heal_first() {
                 // A journal entry names side's head, so the removal is refused.
                 area.run_ok(&root, &["shift", "side"]);
                 area.run_ok(&root, &["shift", "main"]);
+            } else {
+                copy_names_nothing(&root, "side");
             }
             damage(&root, "side", Damage::Zero);
             let zeros = vec![0u8; side.len() + 1];
