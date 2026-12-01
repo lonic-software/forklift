@@ -7630,3 +7630,47 @@ pub(crate) fn object_hashes_with_prefix(prefix: &str) -> Result<Vec<String>, Str
 
     Ok(matches)
 }
+
+// SPIKE (FORK-517 S2d design; replaced by permanent tests at implementation): what each reader
+// and the write's judgment make of a link at a folder of a ref's or a copy's path today.
+#[cfg(all(test, unix))]
+mod s2d_spike {
+    use super::*;
+
+    #[test]
+    fn spike_s2d_links_on_the_way() {
+        let (root, _scope) = tests::scratch("s2d-spike");
+        let head = tests::stub_parcel("s2d");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("b"), format!("{}\n", head)).unwrap();
+        let pallets = get_namespace_folder(PalletNamespace::User);
+        std::fs::create_dir_all(&pallets).unwrap();
+        std::os::unix::fs::symlink(&outside, pallets.join("a")).unwrap();
+
+        let bytes = MetaCopyState::Bytes(format!("{}\n", head).into_bytes());
+        // Each assertion below states today's behaviour; S2d inverts all but the first and fourth.
+        assert_eq!(list_pallets(), Ok(vec!["a".to_string()]), "S2D listing names the link, never a/b");
+        assert_eq!(get_pallet_head("a/b"), Ok(Some(head.clone())), "S2D the head read follows the link");
+        assert_eq!(does_pallet_exist("a/b"), Ok(true), "S2D exists follows the link");
+        assert!(get_pallet_head("a").unwrap_err().contains("is blocked"), "S2D the link itself reads as blocked");
+        assert_eq!(read_file_state(&get_pallet_ref_path(PalletNamespace::User, "a/b")), Ok(bytes.clone()), "S2D read_file_state follows the link");
+        assert!(judge_ref_path(PalletNamespace::User, "a/c").is_ok(), "S2D the write's judgment follows the link");
+
+        let copies = forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT);
+        std::fs::create_dir_all(&copies).unwrap();
+        let outside_copies = root.join("outside-copies");
+        std::fs::create_dir_all(&outside_copies).unwrap();
+        std::fs::write(outside_copies.join("b"), format!("{}\n", head)).unwrap();
+        std::os::unix::fs::symlink(&outside_copies, copies.join("a")).unwrap();
+        assert_eq!(read_file_state(DurablePath::pallet_copy("a/b").as_path()), Ok(bytes), "S2D a copy behind a link reads as its bytes");
+
+        // The namespace folder itself a link.
+        let moved = root.join("moved-pallets");
+        std::fs::rename(&pallets, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &pallets).unwrap();
+        assert_eq!(list_pallets(), Ok(vec!["a".to_string()]), "S2D listing follows a linked namespace folder");
+        assert_eq!(read_file_state(&get_pallet_ref_path(PalletNamespace::User, "a")), Ok(MetaCopyState::Other), "S2D a read through a linked namespace folder judges only the leaf");
+        let _ = file_utils::remove_dir_all(&root);
+    }
+}
