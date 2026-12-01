@@ -280,7 +280,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   refused, writing nothing, when a link,
   a file where a folder of the copy's path belongs, or a folder holding anything but empty folders
   stands at the copy's path (in `pallets-copy` or `meta-copy`); the message names it and says to move
-  it out. A folder there holding only empty folders is removed. Deleting a pallet removes its copy
+  it out, or, for a link to a folder at one of the copy's folders (the copy folder itself included),
+  to put a folder in its place with what the link points to, which `heal` says too for a copy it
+  cannot read behind such a link. A folder there holding only empty folders is removed. Deleting a pallet removes its copy
   before its ref, and is refused on the same shapes with nothing changed; `heal --remove-ref` leaves
   the copy in place for now. A pallet whose ref would go where a
   standing pallet's folder is (creating `t` beside `t/x`), or below a standing pallet's ref
@@ -299,7 +301,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   to rebuild it from); a
   copy that cannot be read, or a link at its path, is refused, naming what to make readable or replace.
   A link at any pallet's ref path is never followed: it refuses as blocked, naming moving it aside,
-  and `heal` leaves it with the same step. A ref whose path cannot be read refuses, naming making
+  and `heal` leaves it with the same step. Nor is a link at a folder on the way to a ref or its
+  copy, `.forklift/pallets` itself included, where a ref behind it was read, counted and written
+  through it while listings left it out: reading the ref refuses as blocked, naming the link and,
+  for a link to a folder, putting a folder in its place with what it points to, a link at `.forklift/pallets` stops listing the pallets the same
+  way, and `heal` reads a copy behind one as a copy it cannot read. A ref whose path cannot be read refuses, naming making
   the ref's file and the folders on the way to it readable, where it read as a pallet never written. A ref lost together with its copy still reads as empty. `heal`'s `objects_lost`
   report names each pallet whose ref could not be read (`pallets_unread` in `--json`) instead of
   leaving it out, and no longer says no pallet's history reaches the objects while one is named (`--json`

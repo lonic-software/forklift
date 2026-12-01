@@ -134,8 +134,7 @@ for a pallet, `.forklift/meta-copy/<name>` for a meta pallet (a name starting wi
 note. While a durability taint stands it leaves the copy for a later heal, and reports the taint
 rather than the copy; it also leaves the copy, with a note saying why, when the store does not
 give the ref's head whole as a parcel, or when something the ref write would refuse stands at the
-copy's path. One exception: a copy reached through a link at one of its folders that already holds
-the ref's bytes is left with no note, and the next change of that ref refuses at the link. A copy
+copy's path, a link at one of its folders included: no copy is read through one. A copy
 no ref stands beside is left as it is. Beside a pallet's damaged ref, the copy is evidence like the
 rest: `heal` does not rebuild the ref below a head the copy names that the store holds, a copy it
 cannot read keeps it from rebuilding the ref until the copy can be read, and `heal --remove-ref`
@@ -144,7 +143,9 @@ saying why and to run the same removal again once it can be. A removal that find
 since `heal` read it writes nothing. A ref change refuses, writing nothing, when a link stands
 where the copy or one of its folders must go, a file where one of its folders must go, or a folder
 holding anything but empty folders where the copy must go; move it out of that folder and run the
-command again. Deleting a pallet removes its copy before its ref and refuses on the same shapes;
+command again. A link to a folder at one of the copy's folders, the copy folder itself included, is replaced by
+a folder instead, with what the link points to copied into it, since that may hold the only record
+of a head; `heal` gives the same step for a copy it cannot read behind such a link. Deleting a pallet removes its copy before its ref and refuses on the same shapes;
 `heal --remove-ref` leaves the copy in place for now, so it can block a later pallet whose
 name nests with the removed one until it is moved out. A meta pallet's copy is read as follows. A
 meta ref whose file is missing
