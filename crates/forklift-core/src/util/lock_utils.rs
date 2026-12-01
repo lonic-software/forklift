@@ -1129,7 +1129,8 @@ mod tests {
     /// Each of the three refusing locks is a kernel lock on a sidecar that stays: while one is
     /// held, a second taker is refused with that lock's own code and a next step that removes
     /// nothing, and any other handle's try on the sidecar is refused by the kernel; once it is
-    /// dropped, the sidecar is still there and the lock is free.
+    /// dropped, the sidecar is still there and the lock is free. A sidecar that cannot be opened at
+    /// all is an error, never that lock's refusal: nothing holds it, and waiting would not help.
     #[test]
     fn each_refusing_lock_is_a_kernel_lock_on_a_sidecar_that_stays() {
         let temp = std::env::temp_dir().join(format!("forklift-kernel-locks-{}", std::process::id()));
@@ -1168,6 +1169,21 @@ mod tests {
             drop(held);
             assert!(sidecar.exists(), "{}: dropping the lock leaves its sidecar in place", file);
             drop(take().unwrap_or_else(|e| panic!("{}: free again once dropped: {}", file, e)));
+
+            // A sidecar that cannot be opened (here a folder in its place, which every platform
+            // refuses to open as a file, standing in for a full or read-only volume) is no holder:
+            // the error names the file and the system's reason, and never the lock's code.
+            std::fs::remove_file(&sidecar).unwrap();
+            std::fs::create_dir(&sidecar).unwrap();
+            match take() {
+                Err(CoreError::Other(message)) => assert!(
+                    message.contains("Error while opening the lock file") && message.contains(file),
+                    "{}: the error names the sidecar it could not open: {}", file, message,
+                ),
+                Err(other) => panic!("{}: an unopenable sidecar is refused as if held: {:?}", file, other),
+                Ok(_) => panic!("{}: a folder in the sidecar's place cannot be locked", file),
+            }
+            std::fs::remove_dir(&sidecar).unwrap();
         }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
