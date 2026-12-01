@@ -2954,7 +2954,9 @@ rebuild a ref: the list may record the pallet's deletion. It refuses with `tombs
 (exit 55) and names `forklift-server tombstone repair`, which the server's operator runs; heal the
 refs after that. Heal then writes no user pallet ref: the refusal names each ref it would have rebuilt,
 each other it refused with why and the heads found for it, and each damaged ref the run stopped
-before judging.
+before judging. A copy whose pallet has no ref is the exception: it is not judged then, and
+one note says why for every such copy, naming the tombstone repair; it is not refused, and such
+a copy alone does not stop the run.
 
 Every write of a pallet's ref also writes a copy of it at `.forklift/pallets-copy/<name>`. `heal`
 sets a copy that differs from an intact ref to the ref's bytes, with a note, as the

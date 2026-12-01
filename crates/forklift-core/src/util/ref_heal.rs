@@ -977,7 +977,7 @@ pub fn repair(pass: Pass) -> Result<Repair, String> {
     let detected = detect(&mut report.notes)?;
 
     if !detected.is_empty() {
-        repair_detected(&detected, pass, &mut report);
+        repair_detected(&detected, pass, Judging::DamagedRef, &mut report);
     }
 
     // A pass that stopped writes nothing, a copy included.
@@ -993,11 +993,11 @@ pub fn repair(pass: Pass) -> Result<Repair, String> {
 /// pallet's ref path holds nothing, and that [`detect`] did not return (so no checkout whose
 /// position reads stands on the pallet at a head), is judged as a lost ref by [`repair_detected`],
 /// since such a copy may hold the only record of the lost ref's head. A rebuild is reported as any
-/// other; a deferral says nothing; and a refusal is said in a note by the after-taint pass while
-/// nothing stands at the ref path, so a copy the user left behind does not fail a run. A refusal
-/// with something standing there, or a path that cannot be read, as after a write that failed and
-/// may have landed, is refused as a damaged ref's is. A ref path holding something else (a
-/// folder) before the judging is not this step's.
+/// other; a deferral says nothing; a write that may have landed is settled at the write
+/// ([`Judging::Orphan`]); and every refusal is said in a note by the after-taint pass, never
+/// refused, since `heal --ref` refuses a pallet with no ref. What is said is decided by the
+/// judging and its write alone: nothing reads the ref path again after them. A ref path holding
+/// something else (a folder) before the judging is not this step's.
 ///
 /// Before any copy is judged: a copy beside a ref `heal --remove-ref` kept for its name is not
 /// rebuilt, since it may be what that removal left; and when the removed-refs folder cannot be
@@ -1019,13 +1019,21 @@ fn repair_orphans(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
         if detected.iter().any(|damaged| damaged.pallet == pallet) {
             continue;
         }
-        match pallet_utils::read_file_state(&pallet_utils::get_pallet_ref_path(PalletNamespace::User, &pallet)) {
+        let ref_path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, &pallet);
+        match pallet_utils::read_file_state(&ref_path) {
             Ok(pallet_utils::MetaCopyState::Absent) => orphans.push(pallet),
             Ok(_) => {}
-            Err(error) => say(report, format!(
-                "Whether pallet \"{}\" lost its ref beside its copy at \"{}\" could not be told: {}. The copy is left as it is: {}.",
-                pallet, orphan_copy_path(&pallet), error.trim_end_matches('.'), ORPHAN_UNWANTED_STEP
-            )),
+            Err(error) => {
+                // A link on the way to the ref path is what stands in the way, not the copy.
+                let step = match pallet_utils::link_on_the_way(&ref_path) {
+                    Ok(Some(link)) => format!(". {}", pallet_utils::link_step(&link, "run \"forklift heal\" again")),
+                    _ => format!(": {}.", ORPHAN_UNWANTED_STEP),
+                };
+                say(report, format!(
+                    "Whether pallet \"{}\" lost its ref beside its copy at \"{}\" could not be told: {}. The copy is left as it is{}",
+                    pallet, orphan_copy_path(&pallet), error.trim_end_matches('.'), step
+                ));
+            }
         }
     }
     if orphans.is_empty() {
@@ -1057,7 +1065,7 @@ fn repair_orphans(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
     }
 
     let mut orphaned = Repair::default();
-    repair_detected(&judged, pass, &mut orphaned);
+    repair_detected(&judged, pass, Judging::Orphan, &mut orphaned);
     report.rebuilt.append(&mut orphaned.rebuilt);
     report.undurable.append(&mut orphaned.undurable);
     for note in orphaned.notes {
@@ -1065,17 +1073,12 @@ fn repair_orphans(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
     }
 
     // Tombstones damaged since they were read above stop the judging before anything is written.
-    // A refusal is a note only while nothing stands at the ref path, as the note says: a write
-    // that failed and may have landed, or a path that cannot be read now, is refused as a
-    // damaged ref's is, so the run fails over a ref it cannot show to be durable.
+    // Every other refusal is a note: a write that may have landed was settled at the write, so
+    // what is left was judged before a write, or after one that did not land at its head.
     match orphaned.stopped {
         Some(error) => say(report, orphans_tombstones_note(&error)),
         None => for refused in orphaned.refused {
-            let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, &refused.pallet);
-            match pallet_utils::read_file_state(&path) {
-                Ok(pallet_utils::MetaCopyState::Absent) => say(report, orphan_note(&refused.pallet, &refused.reason)),
-                _ => report.refused.push(refused),
-            }
+            say(report, orphan_note(&refused.pallet, &refused.reason));
         },
     }
 }
@@ -1177,9 +1180,23 @@ fn keepsakes() -> Result<BTreeMap<String, Vec<PathBuf>>, String> {
     Ok(kept)
 }
 
-/// The rebuilds of [`repair`]: judge each of the damaged user refs `detected`, and rebuild or
-/// refuse it.
-fn repair_detected(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
+/// What [`repair_detected`] judges, which decides only how a write that may have landed is answered
+/// ([`WriteAttempt::of_ref`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Judging {
+    /// A damaged ref [`detect`] returned, or a damaged meta ref: the pass after the taint recovery
+    /// refuses a write it cannot answer, and the refusal names `heal --ref` or the meta ref's step.
+    DamagedRef,
+
+    /// The copy of a pallet with no ref ([`repair_orphans`]): `heal --ref` refuses such a pallet as
+    /// not damaged, so a refusal would have no way out, and a write that may have landed is settled
+    /// at the write in either pass.
+    Orphan,
+}
+
+/// The rebuilds of [`repair`]: judge each of the user refs `detected`, the damaged refs or the
+/// orphan copies as `judging` says, and rebuild or refuse it.
+fn repair_detected(detected: &[DamagedRef], pass: Pass, judging: Judging, report: &mut Repair) {
     let tainted = Tainted::read(&mut report.notes);
     // Damaged tombstones refuse every user ref repair, and only the operator's repair mends them.
     // Read once, here, so a pass that meets them writes nothing: what it judged, it can say whole.
@@ -1248,7 +1265,7 @@ fn repair_detected(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
                     Ok(()) => report.rebuilt.push(Rebuilt { pallet: damaged.pallet.clone(), head, source }),
                     Err(error) => {
                         let mut read = read_back(PalletNamespace::User, &damaged.pallet, &head);
-                        let attempt = WriteAttempt::of_ref(pass, PalletNamespace::User, &damaged.pallet, &head, Some(&error), &read);
+                        let attempt = WriteAttempt::of_ref(pass, judging, PalletNamespace::User, &damaged.pallet, &head, Some(&error), &read);
                         let attempted = attempt.is_some();
                         if let Some((_, settled)) = attempt.and_then(|attempt| settle_attempts(vec![attempt], report).pop()) {
                             read = settled;
@@ -1512,9 +1529,10 @@ fn landed(report: &mut Repair, namespace: PalletNamespace, name: &str, head: Str
     }
 }
 
-/// A ref write [`Pass::BeforeTaint`] made that may have landed, though its ref could not be read
-/// back. The pass after the taint recovery would read a ref it landed in as undamaged and judge
-/// nothing, so the pass that wrote it settles it ([`settle_attempts`]).
+/// A ref write that may have landed, though its ref could not be read back, made by
+/// [`Pass::BeforeTaint`] or for an orphan copy in either pass. The pass after the taint recovery
+/// would read a ref it landed in as undamaged and judge nothing, and an orphan's refusal would have
+/// no way out, so the pass that wrote it settles it ([`settle_attempts`]).
 ///
 /// Where it is taken apart, an irrefutable `let` does it, so a further variant fails to build
 /// there until that site decides it.
@@ -1526,18 +1544,20 @@ enum WriteAttempt {
 }
 
 impl WriteAttempt {
-    /// The attempt a write of the ref of pallet `name` in `namespace` at `head` is in `pass`, its
-    /// write having reported `error` (`None`: `Ok`) and its ref read back as `read`. Only a write
-    /// that returned `Ok` or failed with [`RefUpdateError::Failed`] can have landed, and one that
-    /// stopped on damaged tombstones is the pass's stop instead; only an unread ref leaves it
-    /// unanswered; and [`Pass::AfterTaint`] refuses what it cannot answer, with no pass after it.
-    fn of_ref(pass: Pass, namespace: PalletNamespace, name: &str, head: &str, error: Option<&RefUpdateError>, read: &ReadBack) -> Option<WriteAttempt> {
+    /// The attempt a write of the ref of pallet `name` in `namespace` at `head` is in `pass`, made
+    /// for what `judging` names, its write having reported `error` (`None`: `Ok`) and its ref read
+    /// back as `read`. Only a write that returned `Ok` or failed with [`RefUpdateError::Failed`]
+    /// can have landed, and one that stopped on damaged tombstones is the pass's stop instead; only
+    /// an unread ref leaves it unanswered; and for a damaged ref [`Pass::AfterTaint`] refuses what
+    /// it cannot answer, with no pass after it, while an orphan's is settled in either pass.
+    fn of_ref(pass: Pass, judging: Judging, namespace: PalletNamespace, name: &str, head: &str, error: Option<&RefUpdateError>, read: &ReadBack) -> Option<WriteAttempt> {
         let may_have_landed = match error {
             None => true,
             Some(RefUpdateError::Failed(error)) => !crate::util::tombstone_utils::is_damage(error),
             Some(_) => false,
         };
-        (pass == Pass::BeforeTaint && matches!(read, ReadBack::Unread(_)) && may_have_landed).then(|| WriteAttempt::Ref {
+        let settled_here = pass == Pass::BeforeTaint || judging == Judging::Orphan;
+        (settled_here && matches!(read, ReadBack::Unread(_)) && may_have_landed).then(|| WriteAttempt::Ref {
             namespace, name: name.to_string(), head: head.to_string(), error: error.cloned(),
         })
     }
@@ -3090,7 +3110,7 @@ fn write_meta_rebuild(state: &MetaState,
     };
 
     let mut read = read_back(PalletNamespace::Meta, &state.name, &head);
-    let attempt = WriteAttempt::of_ref(pass, PalletNamespace::Meta, &state.name, &head, written.as_ref().err(), &read);
+    let attempt = WriteAttempt::of_ref(pass, Judging::DamagedRef, PalletNamespace::Meta, &state.name, &head, written.as_ref().err(), &read);
     if let Some((_, settled)) = attempt.and_then(|attempt| settle_attempts(vec![attempt], report).pop()) {
         read = settled;
     }
@@ -5601,38 +5621,123 @@ mod tests {
             }
         }
 
-        // A rebuild whose write failed, with its ref unreadable when read back, may have landed:
-        // the after-taint pass refuses it as a damaged ref's, so the run fails, rather than
-        // saying in a note that the pallet has no ref. Mutation: say every orphan's refusal in a
-        // note → `refused` is empty, red.
+        // A write that failed and may have landed, with its ref unreadable when read back, in the
+        // after-taint pass: an orphan's is settled at the write, never refused (heal --ref refuses
+        // a pallet with no ref), while a damaged ref's is still refused. Cells: an orphan whose
+        // error asks for no re-sync gets the "may have been rebuilt" note; an orphan whose error
+        // says a folder was not synced with no taint recording it, the re-sync failing with no
+        // taint recording that either, is not durable; a damaged ref in the same fault is refused.
+        // Mutations: settle only the before-taint pass's attempts → the first orphan cell loses
+        // its note and the second its undurable entry, red; settle every write in either pass →
+        // the damaged ref is not refused, red.
         #[cfg(unix)]
         #[test]
-        fn an_orphan_write_that_may_have_landed_is_refused() {
+        fn a_write_that_may_have_landed_is_settled_for_an_orphan_and_refused_for_a_damaged_ref() {
             use std::os::unix::fs::PermissionsExt;
             if unsafe { libc::geteuid() } == 0 {
                 return;
             }
-            let (_root, _scope) = scratch("ref-heal-orphan-unsettled");
+            let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            enum Cell { Orphan, OrphanUndurable, DamagedRef }
+            for cell in [Cell::Orphan, Cell::OrphanUndurable, Cell::DamagedRef] {
+                crate::util::taint_utils::reset_activation_for_test();
+                // A root per cell: a taint a cell's fault leaves stands under its root.
+                let (_root, _scope) = scratch(&format!("ref-heal-orphan-unsettled-{:?}", cell));
+                let head = stub_parcel("head");
+                let pallet = match cell {
+                    Cell::DamagedRef => "main",
+                    _ => "lost",
+                };
+                put(&user_copy_path(pallet), format!("{}\n", head).as_bytes());
+                let path = ref_of(pallet);
+                if cell == Cell::DamagedRef {
+                    // Damaged, its bytes still naming the head.
+                    put(&path, &head.as_bytes()[..20]);
+                }
+                let folder = path.parent().unwrap().to_path_buf();
+                std::fs::create_dir_all(&folder).unwrap();
+                let error = match cell {
+                    Cell::OrphanUndurable => format!(
+                        "injected directory-sync failure for \"{}\" (additionally, while recording a durability taint for the \
+                        affected object(s): injected taint-record failure)",
+                        folder.to_string_lossy()
+                    ),
+                    _ => "The write was refused for the test.".to_string(),
+                };
+
+                let report = {
+                    let _fault = (cell == Cell::OrphanUndurable).then(|| crate::util::file_utils::SyncDirFaultGuard::failing_exactly(&folder));
+                    let _taint = (cell == Cell::OrphanUndurable).then(crate::util::file_utils::TaintRecordFaultGuard::failing);
+                    USER_WRITE_REFUSED.with(|refused| *refused.borrow_mut() = Some(error.clone()));
+                    let moved = path.clone();
+                    BEFORE_READ_BACK.with(|before| before.set(Some(Box::new(move || {
+                        put(&moved, b"unread\n");
+                        std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o000)).unwrap();
+                    }))));
+                    let report = repair(Pass::AfterTaint).unwrap();
+                    let unrun = BEFORE_READ_BACK.with(std::cell::Cell::take).is_some();
+                    let unwritten = USER_WRITE_REFUSED.with(|refused| refused.borrow_mut().take()).is_some();
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+                    assert!(!unrun && !unwritten, "{:?}: the write was attempted and read back: {:?}", cell, report);
+                    report
+                };
+
+                assert!(report.rebuilt.is_empty(), "{:?}: {:?}", cell, report.rebuilt);
+                assert!(!report.notes.iter().any(|note| note.starts_with(&opening(pallet))), "{:?}: no orphan note: {:?}", cell, report.notes);
+                let maybe = format!("The ref of pallet \"{}\" may have been rebuilt at {}: the write reported {}", pallet, head, error);
+                let maybes: Vec<_> = report.notes.iter().filter(|note| note.starts_with(&maybe)).collect();
+                match cell {
+                    Cell::Orphan => {
+                        assert!(report.refused.is_empty() && report.undurable.is_empty(), "{:?}: {:?}", cell, report);
+                        assert_eq!(maybes.len(), 1, "{:?}: {:?}", cell, report.notes);
+                        assert!(maybes[0].contains(", and its ref could not be read back: ") && maybes[0].contains("Permission denied"),
+                            "{:?}: {}", cell, maybes[0]);
+                    }
+                    Cell::OrphanUndurable => {
+                        assert!(report.refused.is_empty(), "{:?}: {:?}", cell, report.refused);
+                        assert_eq!(report.undurable.len(), 1, "{:?}: {:?}", cell, report);
+                        assert!(report.undurable[0].starts_with(&format!(
+                            "The ref of pallet \"lost\" may have been rebuilt at {}, and if it was, its ref is not durable: ", head
+                        )), "{:?}: {}", cell, report.undurable[0]);
+                    }
+                    Cell::DamagedRef => {
+                        assert!(report.undurable.is_empty() && maybes.is_empty(), "{:?}: {:?}", cell, report);
+                        assert_eq!(report.refused.iter().map(|refused| refused.pallet.as_str()).collect::<Vec<_>>(), vec!["main"], "{:?}: {:?}", cell, report);
+                        assert!(report.refused[0].reason.starts_with(&format!("the rebuild at {} may have been written: the write reported ", head)),
+                            "{:?}: {}", cell, report.refused[0].reason);
+                    }
+                }
+            }
+        }
+
+        // Nothing decides an orphan after its judging: a refused write whose ref then reads as a
+        // ref at another head (one made while heal runs) still gives the orphan note, and nothing
+        // is refused. Mutation: read the ref path again after the judging and refuse an orphan
+        // whose path no longer reads as absent → `refused` holds it, red.
+        #[test]
+        fn a_ref_made_after_an_orphan_is_judged_leaves_its_note() {
+            let (_root, _scope) = scratch("ref-heal-orphan-raced");
             let head = stub_parcel("head");
+            let other = stub_parcel("other");
             put(&user_copy_path("lost"), format!("{}\n", head).as_bytes());
 
-            let path = ref_of("lost");
-            let moved = path.clone();
+            let moved = ref_of("lost");
+            let made = format!("{}\n", other);
             USER_WRITE_REFUSED.with(|refused| *refused.borrow_mut() = Some("The write was refused for the test.".to_string()));
-            BEFORE_READ_BACK.with(|before| before.set(Some(Box::new(move || {
-                put(&moved, b"unread\n");
-                std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o000)).unwrap();
-            }))));
+            BEFORE_READ_BACK.with(|before| before.set(Some(Box::new(move || put(&moved, made.as_bytes())))));
             let report = repair(Pass::AfterTaint).unwrap();
             let unrun = BEFORE_READ_BACK.with(std::cell::Cell::take).is_some();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-
             assert!(!unrun, "the write was attempted and read back: {:?}", report);
-            assert_eq!(report.refused.iter().map(|refused| refused.pallet.as_str()).collect::<Vec<_>>(), vec!["lost"], "{:?}", report);
-            assert!(report.refused[0].reason.starts_with(&format!("the rebuild at {} may have been written: the write reported ", head)),
-                "{}", report.refused[0].reason);
-            assert!(report.rebuilt.is_empty(), "{:?}", report.rebuilt);
-            assert!(!report.notes.iter().any(|note| note.starts_with(&opening("lost"))), "{:?}", report.notes);
+
+            assert!(report.refused.is_empty() && report.undurable.is_empty() && report.rebuilt.is_empty(), "{:?}", report);
+            let said: Vec<_> = report.notes.iter().filter(|note| note.starts_with(&opening("lost"))).collect();
+            assert_eq!(said, vec![&format!(
+                "{} Heal did not rebuild the ref from it: the rebuild at {} was not written: The write was refused for the test. \
+                The copy is left as it is: {}.",
+                opening("lost"), head, UNWANTED
+            )], "{:?}", report.notes);
         }
 
         // A copy nested under a pallet that has a ref is left with its way out on every platform:
@@ -5652,6 +5757,37 @@ mod tests {
             let said: Vec<_> = report.notes.iter().filter(|note| note.contains(&format!("\"{}\"", path))).collect();
             assert_eq!(said.len(), 1, "{:?}", report.notes);
             assert!(said[0].ends_with(&format!("The copy is left as it is: {}.", UNWANTED)), "{}", said[0]);
+            assert_eq!(std::fs::read(user_copy_path("a/b")).unwrap(), copy);
+        }
+
+        // A copy whose ref path cannot be told for a link at a folder on the way to it is left
+        // with the link's way out, not the step for an unwanted copy: the link stands in the way.
+        // Mutation: end every such note with the unwanted step → red.
+        #[cfg(unix)]
+        #[test]
+        fn a_ref_path_behind_a_link_names_the_link() {
+            let (_root, _scope) = scratch("ref-heal-orphan-ref-link");
+            let target = std::fs::canonicalize(std::env::temp_dir()).unwrap()
+                .join(format!("forklift-ref-heal-orphan-ref-link-{}", std::process::id()));
+            std::fs::create_dir_all(&target).unwrap();
+            let link = ref_of("a");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let copy = format!("{}\n", stub_parcel("head")).into_bytes();
+            put(&user_copy_path("a/b"), &copy);
+
+            let report = repair(Pass::AfterTaint);
+            let _ = file_utils::remove_dir_all(&target);
+            let report = report.unwrap();
+            assert!(report.rebuilt.is_empty() && report.refused.is_empty(), "{:?}", report);
+            let path = absolute(&user_copy_path("a/b"));
+            let said: Vec<_> = report.notes.iter().filter(|note| note.contains(&format!("\"{}\"", path))).collect();
+            assert_eq!(said.len(), 1, "{:?}", report.notes);
+            assert!(said[0].starts_with(&format!("Whether pallet \"a/b\" lost its ref beside its copy at \"{}\" could not be told: ", path))
+                && said[0].ends_with(&format!(
+                    "The copy is left as it is. Put a folder where the link stands, moving the link aside (with what it points to \
+                    copied into the folder, if it belongs to this warehouse), then run \"forklift heal\" again."
+                )), "{}", said[0]);
             assert_eq!(std::fs::read(user_copy_path("a/b")).unwrap(), copy);
         }
 
