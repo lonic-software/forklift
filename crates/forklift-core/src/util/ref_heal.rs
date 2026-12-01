@@ -581,9 +581,8 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
     // not land the ref, or the head an undo's put-back moved the ref off. With the ref damaged
     // too, that is two faults, and the rebuild takes the copy's head, as the meta reader does.
     // A copy left behind by heal --remove-ref, which is only possible where the copy named a gone
-    // parcel or could not be read at the removal, names such a head again only once that parcel
-    // is back or the copy is readable, or after a hand edit or a removal run before heal read
-    // copies.
+    // parcel at the removal, names such a head again only once that parcel is back, or after a
+    // hand edit or a removal run before heal read copies.
     let copy = pallet_utils::read_file_state(pallet_utils::copy_durable_path(PalletNamespace::User, pallet).as_path());
     match &copy {
         Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => match pallet_utils::parse_ref_bytes(bytes) {
@@ -604,7 +603,7 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
         Err(error) => {
             push_note(notes, format!(
                 "The copy of pallet \"{}\"'s ref could not be read: {}{}",
-                pallet, error, blocked_copy_path(pallet).unwrap_or_default()
+                pallet, error, blocked_copy_path(pallet, "run \"forklift heal\" again").unwrap_or_default()
             ));
             evidence.copy_unknown = Some(error.clone());
         }
@@ -1128,7 +1127,7 @@ fn mend_user_copies(pass: Pass, report: &mut Repair) {
             }
             Err(error) if pass == Pass::AfterTaint => push_note(&mut report.notes, format!(
                 "The copy of pallet \"{}\"'s ref could not be read, so it was not set to the ref's head {}: {}{}",
-                pallet, head, error, blocked_copy_path(pallet).unwrap_or_default()
+                pallet, head, error, blocked_copy_path(pallet, "run \"forklift heal\" again").unwrap_or_default()
             )),
             Err(_) => {}
         }
@@ -1154,8 +1153,9 @@ fn store_refusal(head: &str) -> Option<String> {
 /// folder (read without following a link), with the step that clears it; `None` when none is. A
 /// file there below the copy folder stands where the copy of a shorter pallet name goes, and may
 /// be the only record of a lost ref's head, so its step says to keep it. A file where a folder of
-/// the path must go fails the read as "not a directory" on some hosts.
-fn blocked_copy_path(name: &str) -> Option<String> {
+/// the path must go fails the read as "not a directory" on some hosts. The step ends with
+/// `rerun`, the command that judges the copy again, said as a clause.
+fn blocked_copy_path(name: &str, rerun: &str) -> Option<String> {
     let root = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
     let at = first_non_folder(&root, name)?;
     let copy_of = match std::fs::symlink_metadata(&at) {
@@ -1169,13 +1169,13 @@ fn blocked_copy_path(name: &str) -> Option<String> {
         Some(shorter) => format!(
             " A file stands at \"{}\", where a folder of the copy's path must be. It is where the copy of pallet \
             \"{}\"'s ref goes and may be the only record of a head, so keep it: move it out of the {} folder to a \
-            place of your own, and run \"forklift heal\" again.",
-            at.to_string_lossy(), shorter, pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT
+            place of your own, and {}.",
+            at.to_string_lossy(), shorter, pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT, rerun
         ),
         None => format!(
             " Something other than a folder stands at \"{}\", where a folder of the copy's path must be; move it \
-            out of the {} folder, and run \"forklift heal\" again.",
-            at.to_string_lossy(), pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT
+            out of the {} folder, and {}.",
+            at.to_string_lossy(), pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT, rerun
         ),
     })
 }
@@ -1591,17 +1591,20 @@ pub(crate) const FOLDER_NAME_REMOVED_REFS: &str = "removed-refs";
 /// `forklift heal --remove-ref <pallet>`: remove damaged `pallet`'s unreadable ref, keeping its
 /// bytes in a file of their own. Allowed only when no checkout stands on the pallet, nothing names
 /// a head the store holds for it (its own bytes included: bytes naming a parcel the store decided
-/// is gone are kept, so they allow it), every checkout's state could be read, and no durability
-/// taint stands.
+/// is gone are kept, so they allow it), every checkout's state and the ref's copy could be read,
+/// and no durability taint stands. The write is refused unless the copy still stands, under the
+/// ref lock, as it was judged here.
 pub fn remove_damaged_ref(pallet: &str, notes: &mut Vec<String>) -> Result<Removed, String> {
-    let damaged = admit_remove(pallet, notes)?;
+    let (damaged, copy) = admit_remove(pallet, notes)?;
     let RefDamage::Unreadable(bytes) = &damaged.damage else {
         unreachable!("admit_remove admits only an unreadable ref");
     };
 
     let kept = kept_path(pallet);
 
-    pallet_utils::remove_damaged_ref(pallet, bytes, &kept).map_err(|error| error.to_string())?;
+    // The copy compared is the one admission judged, never one read again here: a copy read
+    // after admission could name a held head no refusal saw.
+    pallet_utils::remove_damaged_ref(pallet, bytes, &copy, &kept).map_err(|error| error.to_string())?;
 
     Ok(Removed { pallet: pallet.to_string(), kept: kept.as_path().to_string_lossy().into_owned() })
 }
@@ -1746,8 +1749,9 @@ pub fn check_remove_damaged_ref(pallet: &str, notes: &mut Vec<String>) -> Result
     admit_remove(pallet, notes).map(|_| ())
 }
 
-/// Every refusal of [`remove_damaged_ref`], before its write: the damaged ref, always unreadable.
-fn admit_remove(pallet: &str, notes: &mut Vec<String>) -> Result<DamagedRef, String> {
+/// Every refusal of [`remove_damaged_ref`], before its write: the damaged ref, always unreadable,
+/// and the state its copy was read in, which the write compares under the ref lock.
+fn admit_remove(pallet: &str, notes: &mut Vec<String>) -> Result<(DamagedRef, pallet_utils::MetaCopyState), String> {
     let damaged = damaged_ref(pallet, notes)?;
 
     let RefDamage::Unreadable(_) = &damaged.damage else {
@@ -1758,7 +1762,7 @@ fn admit_remove(pallet: &str, notes: &mut Vec<String>) -> Result<DamagedRef, Str
     };
 
     let tainted = Tainted::read(notes);
-    let evidence = gather(&damaged, &tainted, notes);
+    let mut evidence = gather(&damaged, &tainted, notes);
 
     if evidence.stood_on {
         return Err(format!("A checkout stands on pallet \"{}\", so its ref is not removed. Nothing was changed.", pallet));
@@ -1770,6 +1774,18 @@ fn admit_remove(pallet: &str, notes: &mut Vec<String>) -> Result<DamagedRef, Str
             pallet
         ));
     }
+
+    // A copy that cannot be read may name a head the store holds, so the ref stays until it can
+    // be. This is a fault of its own, so its step is its own whether or not a taint stands.
+    let Some(copy) = evidence.copy.take() else {
+        let rerun = format!("run \"forklift heal --remove-ref {}\" again", pallet);
+        let step = blocked_copy_path(pallet, &rerun)
+            .unwrap_or_else(|| format!(" Settle why the copy could not be read, as the error says, then {}.", rerun));
+        return Err(format!(
+            "The copy of pallet \"{}\"'s ref could not be read, so its ref is not removed: {}.{} Nothing was changed.",
+            pallet, evidence.copy_unknown.as_deref().unwrap_or("no reason was recorded"), step
+        ));
+    };
 
     // While a taint stands, the removal is refused up front, and the step is the heal that
     // resolves the taint first; once it has, the removal is judged again.
@@ -1799,7 +1815,7 @@ fn admit_remove(pallet: &str, notes: &mut Vec<String>) -> Result<DamagedRef, Str
         return Err(format!("The ref of pallet \"{}\" is not removed. {} Nothing was changed.", pallet, taint));
     }
 
-    Ok(damaged)
+    Ok((damaged, copy))
 }
 
 /// A meta pallet's ref and its copy, as heal read them before any hold.
@@ -3395,11 +3411,14 @@ mod tests {
         }
     }
 
-    // S2c spike (a): heal --remove-ref while the copy cannot be read. Expected after the fix: the
-    // removal is refused, saying the copy could not be read, and the ref is left. Red today.
+    // heal --remove-ref refuses while the ref's copy cannot be read, which may name a head the
+    // store holds: the refusal names the copy and its own way out, ending in the same removal, and
+    // the dry run refuses alike. Nothing is written. Unix only: a copy file without read
+    // permission. Mutation: admit a copy that could not be read as absent → the removal returns
+    // Ok, red.
     #[cfg(unix)]
     #[test]
-    fn spike_a_removal_refuses_while_the_copy_cannot_be_read() {
+    fn a_removal_refuses_while_the_copy_cannot_be_read() {
         use std::os::unix::fs::PermissionsExt;
         if unsafe { libc::geteuid() } == 0 {
             eprintln!("skipped: an unreadable copy file does not refuse root");
@@ -3407,7 +3426,7 @@ mod tests {
         }
         let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::reset_activation_for_test();
-        let (_root, _scope) = scratch("ref-heal-spike-remove-copy-unread");
+        let (_root, _scope) = scratch("ref-heal-remove-copy-unread");
         let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "side");
         put(&path, b"garbage\n");
         let copy = user_copy_path("side");
@@ -3415,42 +3434,125 @@ mod tests {
         pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
         std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o000)).unwrap();
 
-        let mut notes = Vec::new();
-        let removal = remove_damaged_ref("side", &mut notes);
+        let (mut removal_notes, mut check_notes) = (Vec::new(), Vec::new());
+        let removal = remove_damaged_ref("side", &mut removal_notes);
+        let check = check_remove_damaged_ref("side", &mut check_notes);
         std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
-        eprintln!("removal: {:?}\nnotes: {:?}", removal, notes);
-        assert!(!notes.iter().any(|note| note.contains("could not be told")), "the bay position reads: {:?}", notes);
-        assert!(removal.is_err(), "the removal is refused while the copy cannot be read: {:?}", removal);
-        let refusal = removal.unwrap_err();
-        assert!(refusal.contains("copy") && refusal.contains("could not be read"), "the refusal says the copy could not be read: {}", refusal);
+        assert!(!removal_notes.iter().any(|note| note.contains("could not be told")), "the bay position reads: {:?}", removal_notes);
+
+        let refused = format!(
+            "The copy of pallet \"side\"'s ref could not be read, so its ref is not removed: Error while reading \"{}\": \
+            Permission denied (os error 13). Settle why the copy could not be read, as the error says, then run \
+            \"forklift heal --remove-ref side\" again. Nothing was changed.",
+            copy.to_string_lossy()
+        );
+        assert_eq!(removal, Err(refused.clone()), "the removal is refused");
+        assert_eq!(check, Err(refused), "the dry run refuses alike");
         assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "the ref is left");
+        assert!(!DurablePath::keepsake("side").as_path().exists(), "no keepsake is written");
     }
 
-    // S2c spike (b): a copy written between the removal's judgment and its hold. Expected after
-    // the fix: the write is refused as moved and the ref is left. Red today: the write takes no
-    // copy and removes the ref.
+    // A copy whose read fails on a file standing where a folder of its path must go gets that
+    // file's step, closed by the same removal, not by heal. Unix only: the read failing on the
+    // file (elsewhere it may read as absent).
+    #[cfg(unix)]
     #[test]
-    fn spike_a_removal_write_refuses_a_copy_changed_since_it_was_judged() {
+    fn a_removal_refused_over_a_blocked_copy_path_names_the_blocking_file() {
         let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::reset_activation_for_test();
-        let (_root, _scope) = scratch("ref-heal-spike-remove-copy-moved");
-        let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "side");
+        let (_root, _scope) = scratch("ref-heal-remove-copy-blocked");
+        let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "g/h");
         put(&path, b"garbage\n");
-        let copy = user_copy_path("side");
+        let copies = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
+        put(&copies.join("g"), b"stray\n");
         pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
 
         let mut notes = Vec::new();
-        let judged = check_remove_damaged_ref("side", &mut notes);
-        eprintln!("judged: {:?}\nnotes: {:?}", judged, notes);
-        assert!(judged.is_ok(), "with no copy, the removal is admitted: {:?}", judged);
-
-        // The copy now names a head the store holds, which admission would have refused on.
-        let held = stub_parcel("head");
-        put(&copy, format!("{}\n", held).as_bytes());
-        let removed = pallet_utils::remove_damaged_ref("side", b"garbage\n", &DurablePath::keepsake("side"));
-        eprintln!("removed: {:?}", removed);
-        assert!(matches!(removed, Err(pallet_utils::RefUpdateError::Moved(_))), "the write is refused as moved: {:?}", removed);
+        let refusal = remove_damaged_ref("g/h", &mut notes).unwrap_err();
+        let step = format!(
+            ": Not a directory (os error 20). A file stands at \"{}\", where a folder of the copy's path must be. It is \
+            where the copy of pallet \"g\"'s ref goes and may be the only record of a head, so keep it: move it out of \
+            the pallets-copy folder to a place of your own, and run \"forklift heal --remove-ref g/h\" again. Nothing \
+            was changed.",
+            absolute(&copies.join("g"))
+        );
+        assert!(refusal.starts_with("The copy of pallet \"g/h\"'s ref could not be read, so its ref is not removed: "), "{}", refusal);
+        assert!(refusal.ends_with(&step), "the step names the blocking file and the removal: {}", refusal);
         assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "the ref is left");
+        assert_eq!(std::fs::read(copies.join("g")).unwrap(), b"stray\n", "the blocking file is left");
+    }
+
+    // The removal's write compares the copy with the state admission judged, under the ref lock
+    // after the ref's own compare, and before its first write: a copy written since, naming a
+    // head the store holds, refuses it as moved, and one that cannot be read since fails it. The
+    // ref is left and no keepsake is written either way. Mutation: drop the copy's compare from
+    // the write → Ok, red.
+    #[test]
+    fn a_removal_write_refuses_a_copy_changed_since_it_was_judged() {
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut cases = vec!["held"];
+        #[cfg(unix)]
+        if unsafe { libc::geteuid() } != 0 {
+            cases.push("unreadable");
+        }
+        for case in cases {
+            taint_utils::reset_activation_for_test();
+            let (_root, _scope) = scratch(&format!("ref-heal-remove-copy-moved-{}", case));
+            let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "side");
+            put(&path, b"garbage\n");
+            let copy = user_copy_path("side");
+            pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
+
+            let mut notes = Vec::new();
+            let (_, judged) = admit_remove("side", &mut notes).unwrap_or_else(|error| panic!("{}: with no copy, the removal is admitted: {}", case, error));
+            assert_eq!(judged, pallet_utils::MetaCopyState::Absent, "{}: admission judged the copy absent", case);
+
+            // The copy now names a head the store holds, which admission would have refused on.
+            put(&copy, format!("{}\n", stub_parcel("head")).as_bytes());
+            #[cfg(unix)]
+            if case == "unreadable" {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            let removed = pallet_utils::remove_damaged_ref("side", b"garbage\n", &judged, &DurablePath::keepsake("side"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            match case {
+                "held" => assert!(matches!(removed, Err(pallet_utils::RefUpdateError::Moved(_))), "{}: the write is refused as moved: {:?}", case, removed),
+                _ => assert!(
+                    matches!(&removed, Err(pallet_utils::RefUpdateError::Failed(error)) if error.contains("Permission denied")),
+                    "{}: the write fails on the copy's read: {:?}", case, removed
+                ),
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "{}: the ref is left", case);
+            assert!(!DurablePath::keepsake("side").as_path().exists(), "{}: no keepsake is written", case);
+        }
+    }
+
+    // heal --remove-ref hands the write the copy state admission judged: a copy whose bytes name
+    // no head is admitted, and the removal goes through with the copy left in place. The copy's
+    // bytes separate the judged state from a constant one (absent), which would refuse as moved.
+    // Mutation: hand the write an absent copy → Moved, red.
+    #[test]
+    fn a_removal_passes_the_judged_copy_to_its_write() {
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        taint_utils::reset_activation_for_test();
+        let (_root, _scope) = scratch("ref-heal-remove-copy-judged");
+        let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "side");
+        put(&path, b"garbage\n");
+        let copy = user_copy_path("side");
+        put(&copy, b"garbage\n");
+        pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
+
+        let mut notes = Vec::new();
+        let removed = remove_damaged_ref("side", &mut notes).unwrap_or_else(|error| panic!("the removal goes through: {}", error));
+        assert_eq!(removed.kept, DurablePath::keepsake("side").as_path().to_string_lossy());
+        assert!(!path.exists(), "the ref is removed");
+        assert_eq!(std::fs::read(DurablePath::keepsake("side").as_path()).unwrap(), b"garbage\n", "its bytes are kept");
+        assert_eq!(std::fs::read(&copy).unwrap(), b"garbage\n", "the copy is left in place");
     }
 
     // A meta ref waiting on an office refused over a parcel its bytes name is given the office's
