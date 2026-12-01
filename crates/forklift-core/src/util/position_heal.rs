@@ -422,8 +422,8 @@ mod ref_step_for_a_link {
             assert_eq!(next, step, "{}", pallet);
         }
 
-        // A ref path that cannot be read keeps its own step too. Mutation: keep only the two link
-        // steps and name `--ref` for the rest → red here.
+        // A ref path that cannot be read keeps its own step too. Mutation: keep only the
+        // link-on-the-way and blocked steps and name `--ref` for the rest → red here.
         use std::os::unix::fs::PermissionsExt;
         let pallets = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "c").parent().unwrap().to_path_buf();
         std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o000)).unwrap();
