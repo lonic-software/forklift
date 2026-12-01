@@ -531,6 +531,49 @@ fn a_copy_that_cannot_be_read_is_unknown() {
     assert_eq!(head(&root, "side"), side, "once the copy reads, the ref is rebuilt at it");
 }
 
+// heal --remove-ref refuses while the ref's copy cannot be read, naming the copy and a way out
+// that ends in the same removal, with or without a standing taint: an unreadable copy is a fault
+// of its own, and the taint's step does not replace it. Skipped as root, which reads any file.
+// Mutation: let a standing taint skip the copy's refusal → the taint's refusal, red.
+#[cfg(unix)]
+#[test]
+fn remove_ref_refuses_while_the_copy_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+
+    for tainted in [false, true] {
+        let area = Area::new(&format!("remove-copy-unreadable-{}", tainted));
+        let (root, _) = side_only_its_bytes_name(&area);
+        copy_names_nothing(&root, "side");
+        damage(&root, "side", Damage::Zero);
+        let reference = std::fs::read(ref_path(&root, "side")).unwrap();
+        if tainted {
+            let dir = forklift_core::util::taint_utils::taint_dir_path_under(&root);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("taint-1-0"), b"torn").unwrap();
+        }
+        let copy = copy_path(&root, "side");
+
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let removal = area.run(&root, &["heal", "--remove-ref", "side"]);
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let said = text(&removal.stderr);
+        assert!(!removal.status.success(), "{}: {}", tainted, said);
+        assert!(said.contains("The copy of pallet \"side\"'s ref could not be read, so its ref is not removed: "), "{}: {}", tainted, said);
+        assert!(said.contains(
+            "Permission denied (os error 13). Settle why the copy could not be read, as the error says, then run \
+            \"forklift heal --remove-ref side\" again. Nothing was changed."
+        ), "{}: {}", tainted, said);
+        assert!(!said.contains("A durability taint stands"), "{}: the taint's step does not replace the copy's: {}", tainted, said);
+        assert_eq!(std::fs::read(ref_path(&root, "side")).unwrap(), reference, "{}: the ref is left as it was", tainted);
+        assert!(!root.join(".forklift").join("removed-refs").exists(), "{}: nothing is kept", tainted);
+    }
+}
+
 // A missing ref, which a checkout still stands on, reads its copy too: a copy one parcel ahead of
 // the checkout's base wins. Mutation: read the copy only for a ref whose bytes do not parse → the
 // ref is rebuilt at the base, red.

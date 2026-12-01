@@ -2923,9 +2923,9 @@ choose a head yourself:
   `Note:` names a parcel the bytes name that the store does not hold, since setting the ref
   replaces those bytes without keeping them. Repeatable.
 - `forklift heal --remove-ref <pallet>` drops a damaged ref that nothing names a head the store
-  holds for, its bytes and a copy it can read included, and no checkout stands on, once every checkout's saved state could
-  be read and no durability taint stands (while one does, it is refused naming `forklift heal`
-  first). Its bytes are kept under `.forklift/removed-refs`, and whatever only that ref reached is
+  holds for, its bytes and its copy included, and no checkout stands on, once the ref's copy and
+  every checkout's saved state could be read and no durability taint stands (while one does, it is
+  refused naming `forklift heal` first; while the copy cannot be read, it is refused naming why). Its bytes are kept under `.forklift/removed-refs`, and whatever only that ref reached is
   no longer kept by any pallet. Repeatable.
 - `--ref` and `--remove-ref` take a user pallet only: `heal` never sets or removes a metadata
   pallet's ref (`@<name>`) by hand, and refuses either option for one, or for an invalid pallet name,

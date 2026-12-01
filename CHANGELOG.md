@@ -274,8 +274,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   still records is rebuilt from it (`refs_rebuilt` names "the ref's copy"), the ref is not rebuilt
   below a head the copy names that the store holds, a copy that cannot be read holds the rebuild
   back, a copy naming a parcel the store no longer holds is named in the refusal when nothing else
-  names a head, and `heal --remove-ref` is refused while a copy it can read names a head the store
-  holds. A ref change is
+  names a head, and `heal --remove-ref` is refused, writing nothing, while a copy it can read names
+  a head the store holds, while the copy cannot be read, and when the copy changed since `heal`
+  read it. A ref change is
   refused, writing nothing, when a link,
   a file where a folder of the copy's path belongs, or a folder holding anything but empty folders
   stands at the copy's path (in `pallets-copy` or `meta-copy`); the message names it and says to move

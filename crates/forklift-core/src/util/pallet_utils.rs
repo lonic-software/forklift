@@ -1958,13 +1958,17 @@ fn require_copy(namespace: PalletNamespace, name: &str, judged: &MetaCopyState) 
 }
 
 /// Remove the unreadable ref of user pallet `name`, which must still hold exactly `bytes` inside
-/// the ref lock, after keeping those bytes in the new file `kept`. Nothing else is written: no
-/// tombstone and no journal entry, since nothing the ref held could be read. What only that ref
-/// reached is no longer rooted.
-pub fn remove_damaged_ref(name: &str, bytes: &[u8], kept: &DurablePath) -> Result<(), RefUpdateError> {
+/// the ref lock, after keeping those bytes in the new file `kept`. Its copy must still stand as
+/// `copy`, the state the caller judged, read under the same lock after the ref's compare: a copy
+/// changed since refuses with [`RefUpdateError::Moved`], and one that cannot be read is a failure,
+/// both before anything is written. Nothing else is written: no tombstone and no journal entry,
+/// since nothing the ref held could be read, and the copy is left as it stands. What only that
+/// ref reached is no longer rooted.
+pub fn remove_damaged_ref(name: &str, bytes: &[u8], copy: &MetaCopyState, kept: &DurablePath) -> Result<(), RefUpdateError> {
     let _lock = crate::util::lock_utils::RefLock::acquire()?;
 
     require_damage(PalletNamespace::User, name, &RefDamage::Unreadable(bytes.to_vec()))?;
+    require_copy(PalletNamespace::User, name, copy)?;
 
     keep_removed(kept, bytes, name)?;
 
