@@ -13139,7 +13139,7 @@ fn scope_prune_keeps_the_unlifted_history_a_lost_refs_copy_names_and_points_at_h
     let blob = path_object_hash(&area, "sparse", &head, "docs/guide.md");
     assert_success(&area.forklift("sparse", &["shift", "main"]));
     assert_success(&area.forklift("sparse", &["scope", "narrow", "docs"]));
-    std::fs::remove_file(area.path("sparse/.forklift/pallets/side")).unwrap();
+    forklift_core::util::file_utils::remove_file(area.path("sparse/.forklift/pallets/side")).unwrap();
     assert!(area.path("sparse/.forklift/pallets-copy/side").is_file(), "the copy stands");
 
     let pruned = area.forklift("sparse", &["scope", "prune", "--confirm", "docs"]);

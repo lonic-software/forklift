@@ -1641,7 +1641,7 @@ mod tests {
         assert_eq!(plan.to_free, vec![f.web_blob.clone()], "a copy's history is kept like a deleted pallet's");
         assert_eq!((plan.kept_for_copies, plan.kept_unlifted, plan.kept_for_deleted), (3, 0, 0));
         assert!(plan.unlifted_pallets.is_empty(), "no pallet is named to lift a copy's history: {:?}", plan.unlifted_pallets);
-        let plan = plan_from(&["src/web".to_string()], &post_prune, std::slice::from_ref(&f.parcel), &HashSet::new(), &[deleted.clone()], copying())
+        let plan = plan_from(&["src/web".to_string()], &post_prune, std::slice::from_ref(&f.parcel), &HashSet::new(), std::slice::from_ref(&deleted), copying())
             .unwrap();
         assert_eq!((plan.kept_for_copies, plan.kept_for_deleted), (3, 0), "held by both, it counts for the copy");
         let mut mirrored = copying();

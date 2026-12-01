@@ -700,7 +700,7 @@ pub(crate) mod tests {
                 }
                 _ => {
                     // Only the copy of a ref whose file is gone is read.
-                    file_utils::remove_file(&pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "main")).unwrap();
+                    file_utils::remove_file(pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "main")).unwrap();
                     mode(&user_copy("main"), 0o000);
                     format!(
                         "{}Error while reading \"{}\": Permission denied (os error 13). Make the copy and the folders on the way \
