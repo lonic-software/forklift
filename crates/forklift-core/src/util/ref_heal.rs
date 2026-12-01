@@ -3714,6 +3714,8 @@ mod tests {
             if row == "a link to a folder" {
                 assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{}: nothing is kept behind the link", row);
             } else {
+                // The folder's create refuses a link to nothing as well, so this row is red under
+                // a dropped judgment only at its refusal text, above.
                 assert!(std::fs::symlink_metadata(&outside).is_err(), "{}: nothing is made behind the link", row);
             }
             crate::util::file_utils::remove_dir_all(&root).ok();

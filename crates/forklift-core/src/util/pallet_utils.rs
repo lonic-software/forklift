@@ -351,7 +351,7 @@ pub fn read_meta_copy_state(name: &str) -> Result<MetaCopyState, String> {
 pub(crate) fn link_on_the_way(path: &Path) -> Result<Option<PathBuf>, String> {
     let root = forklift_root();
     let below = path.strip_prefix(&root).map_err(|_| format!(
-        "Refusing to read \"{}\" as a ref or a ref's copy: it does not lie in the warehouse's folder (\"{}\")",
+        "Refusing to read \"{}\" as a ref, a ref's copy or a kept ref: it does not lie in the warehouse's folder (\"{}\")",
         path.to_string_lossy(), root.to_string_lossy()
     ))?;
     let parts: Vec<_> = below.components().collect();
