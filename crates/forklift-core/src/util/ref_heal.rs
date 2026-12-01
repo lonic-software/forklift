@@ -5252,4 +5252,85 @@ mod tests {
             "what the copy names now, not what step 1 judged");
         assert_eq!(std::fs::read(&ref_path).unwrap(), b"not a head\n", "nothing was written");
     }
+
+    /// FORK-517 S2e1 design spike: today's behaviour over an orphan copy (a copy whose pallet has
+    /// no ref, and no checkout standing on it). Replaced by the implementation's tests.
+    mod s2e1_spike {
+        use super::*;
+
+        fn lost_ref() -> PathBuf {
+            pallet_utils::get_pallet_ref_path(PalletNamespace::User, "lost")
+        }
+
+        // Today: neither pass finds the orphan, and nothing rebuilds its ref. Inverts with S2e1.
+        #[test]
+        fn an_orphan_copy_is_not_found_today() {
+            let (_root, _scope) = scratch("ref-heal-s2e1-spike-today");
+            let head = stub_parcel("head");
+            put(&user_copy_path("lost"), format!("{}\n", head).as_bytes());
+
+            assert!(detect(&mut Vec::new()).unwrap().is_empty(), "detect lists no orphan");
+            for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
+                let report = repair(pass).unwrap();
+                assert!(report.rebuilt.is_empty() && report.refused.is_empty(), "{:?}: {:?} {:?}", pass, report.rebuilt, report.refused);
+                assert!(!lost_ref().exists(), "{:?}: no ref was written", pass);
+            }
+        }
+
+        // Handed the orphan as a lost ref, the existing gather, choose and write rebuild it from
+        // its copy alone, with no checkout standing on it.
+        #[test]
+        fn repair_detected_rebuilds_an_orphan_handed_to_it() {
+            let (_root, _scope) = scratch("ref-heal-s2e1-spike-handed");
+            let head = stub_parcel("head");
+            put(&user_copy_path("lost"), format!("{}\n", head).as_bytes());
+
+            let mut report = Repair::default();
+            repair_detected(&[DamagedRef { pallet: "lost".to_string(), damage: RefDamage::Missing }], Pass::AfterTaint, &mut report);
+
+            assert_eq!(report.rebuilt, vec![Rebuilt { pallet: "lost".to_string(), head: head.clone(), source: "the ref's copy".to_string() }], "{:?}", report.refused);
+            assert_eq!(std::fs::read_to_string(lost_ref()).unwrap(), format!("{}\n", head));
+        }
+
+        // A served warehouse holding a tombstone for the name: the rebuild is a creation, and the
+        // tombstone check refuses it into the report's refusals.
+        #[test]
+        fn a_tombstoned_orphan_is_refused_by_its_write() {
+            let (_root, _scope) = scratch("ref-heal-s2e1-spike-tombstone");
+            let head = stub_parcel("head");
+            let old = stub_parcel("old");
+            assert!(crate::util::tombstone_utils::mark_served(true).unwrap());
+            {
+                let lock = crate::util::lock_utils::RefLock::acquire().unwrap();
+                let mut tombstones = crate::util::tombstone_utils::read_tombstones().unwrap();
+                tombstones.named.insert("lost".to_string(), old.clone());
+                crate::util::tombstone_utils::write_tombstones(&lock, &tombstones).unwrap();
+            }
+            put(&user_copy_path("lost"), format!("{}\n", head).as_bytes());
+
+            let mut report = Repair::default();
+            repair_detected(&[DamagedRef { pallet: "lost".to_string(), damage: RefDamage::Missing }], Pass::AfterTaint, &mut report);
+
+            assert!(report.rebuilt.is_empty(), "{:?}", report.rebuilt);
+            assert_eq!(report.refused.len(), 1, "{:?}", report.notes);
+            assert!(report.refused[0].reason.contains("tombstone"), "{}", report.refused[0].reason);
+            assert!(!lost_ref().exists(), "no ref was written");
+        }
+
+        // An orphan whose copy names a gone parcel is refused into the report's refusals, which a
+        // heal run reports as a failure.
+        #[test]
+        fn an_orphan_naming_a_gone_parcel_is_a_refusal() {
+            let (_root, _scope) = scratch("ref-heal-s2e1-spike-gone");
+            let gone = blake3::hash(b"never stored here").to_hex().to_string();
+            put(&user_copy_path("lost"), format!("{}\n", gone).as_bytes());
+
+            let mut report = Repair::default();
+            repair_detected(&[DamagedRef { pallet: "lost".to_string(), damage: RefDamage::Missing }], Pass::AfterTaint, &mut report);
+
+            assert!(report.rebuilt.is_empty(), "{:?}", report.rebuilt);
+            assert_eq!(report.refused.len(), 1);
+            assert!(report.refused[0].reason.starts_with(&format!("its copy names {}, which is not in the store", gone)), "{}", report.refused[0].reason);
+        }
+    }
 }
