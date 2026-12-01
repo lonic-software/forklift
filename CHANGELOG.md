@@ -1009,12 +1009,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   judged, though the ref's copy in `.forklift/pallets-copy` may hold the only record of its head:
   `heal` left the copy as it was and said nothing. It now rebuilds the ref from such a copy as from
   any lost ref's evidence. Where it does not (for example, the copy names a parcel the store does
-  not hold, a tombstone of a served warehouse reserves the name, or the tombstones are damaged), it
-  leaves the copy with a note saying why and to move the copy out of the warehouse folder if the
-  pallet is not wanted, and such a copy does not fail the run. A copy whose ref path cannot be read
-  is left as it is with a note naming the error. A rebuild whose write failed and may have landed,
-  its ref unreadable after it, is said in a note naming its head; it fails the run only when what
-  the write left unsynced cannot be synced again and no taint records it. A copy beside a ref
+  not hold, or a tombstone of a served warehouse reserves the name), it leaves the copy with a note
+  saying why and to move the copy out of the warehouse folder if the pallet is not wanted, and such
+  a copy does not fail the run. Damaged tombstones leave every such copy unjudged, under one note
+  naming the tombstone repair. A copy whose ref path cannot be read is left as it is with a note
+  naming the error. A rebuild whose write failed and may have landed, its ref unreadable after it,
+  is said in a note naming its head; it fails the run only when what the write left unsynced cannot
+  be synced again and no taint records it. A copy beside a ref
   `heal --remove-ref` kept for the same name is never rebuilt from, since it may be what that
   removal left: the note names both, and moving the kept ref out of `.forklift/removed-refs` lets
   the next `heal` rebuild from the copy.

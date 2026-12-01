@@ -2961,10 +2961,10 @@ the tombstone repair; such a copy is not refused, and alone it does not stop the
 Every write of a pallet's ref also writes a copy of it at `.forklift/pallets-copy/<name>`. `heal`
 sets a copy that differs from an intact ref to the ref's bytes, with a note, as the
 [recovery guide](recovery.md) describes; from a copy whose pallet has no ref, and no checkout
-whose position heal can read standing on it at a head, `heal` rebuilds the ref, or leaves the copy with a note saying why and
-naming the way out, a copy beside a ref `heal --remove-ref` kept for the same name included; a copy
-whose ref path holds a folder is left as it is, and one whose ref path cannot be read is left with a
-note naming the error. Beside a
+whose position heal can read standing on it at a head, `heal` rebuilds the ref, or leaves the copy
+with a note saying why; a copy it judged and refused, or one beside a ref `heal --remove-ref` kept
+for the same name, gets a note naming the way out. A copy whose ref path holds a folder is left as
+it is, and one whose ref path cannot be read is left with a note naming the error. Beside a
 damaged ref, the copy is one more piece of the evidence heal rebuilds the ref from. Any command
 that moves a pallet refuses, writing nothing, when a link stands at the copy's path or one of its
 folders, a file where one of its folders belongs, or a

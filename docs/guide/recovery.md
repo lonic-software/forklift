@@ -143,8 +143,9 @@ write may have landed but its ref could not be read back, the note names the hea
 copy's ref path could not be read, the note names the error and the copy is not judged. It never
 rebuilds from a copy beside a ref `heal --remove-ref` kept for the same name, since the copy may be
 what that removal left: the note names both, and to rebuild from the copy, move the kept ref out of
-`.forklift/removed-refs` and run `heal` again. Such a note never fails the run. A copy whose ref
-path holds a folder is left as it is. Beside a pallet's damaged ref, the copy is evidence like the
+`.forklift/removed-refs` and run `heal` again. None of these notes fails the run, unless what a
+write that may have landed left unsynced cannot be synced again and no taint records it. A copy
+whose ref path holds a folder is left as it is. Beside a pallet's damaged ref, the copy is evidence like the
 rest: `heal` does not rebuild the ref below a head the copy names that the store holds, a copy it
 cannot read keeps it from rebuilding the ref until the copy can be read, and `heal --remove-ref`
 refuses while a copy it can read names a head the store holds, and while the copy cannot be read,
