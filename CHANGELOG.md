@@ -1004,14 +1004,6 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
-- **A lock file that cannot be opened is no longer reported as another process holding it.**
-  When a lock file in `.forklift` could not be opened (wrong permissions, a folder in its place),
-  `forklift-server` refused the warehouse with a `503` saying another server or maintenance was
-  running, and kept a drained warehouse refused while logging the same. `heal` said the object
-  store was busy and skipped rebuilding pack indexes, and a command in an unfinished clone said a
-  forklift process still running held its lock. Each now names the lock file and the error:
-  the server refuses the warehouse as unreadable, `heal` reports that pack indexes could not be
-  rebuilt, and the clone's next step says the lock could not be checked.
 - **A write that fails on a full disk no longer keeps the disk full.** When writing an object, a
   pack, a signature table or a warehouse record failed partway (for example, with no space left on
   the device), the partly written temporary file stayed in `.forklift`, so the retry the error
