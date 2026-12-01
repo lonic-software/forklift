@@ -1739,9 +1739,7 @@ fn write_file_atomically_as(durable: &DurablePath, content: &[u8], compensating:
                     file_path.to_string_lossy()
                 ));
             }
-            create_and_write_file(temp.path(), content)?;
-            pending.push((temp.hand_off(), file_path.to_path_buf()));
-            return Ok(());
+            return stage_write(pending, temp, file_path, content);
         }
     }
 
@@ -1929,6 +1927,15 @@ fn write_replacement(mut file: std::fs::File, path: &Path, replaced: &Path, cont
         file.sync_all()
             .map_err(|e| format!("Error while syncing file \"{}\": {}", path.to_string_lossy(), e))?;
     }
+    Ok(())
+}
+
+/// A write staged into an open session's `pending` list: the bytes are written under the temp
+/// name, and the temp joins the list only once they are. If the write fails, the guard removes the
+/// temp and the list never holds it.
+fn stage_write(pending: &mut Vec<(PathBuf, PathBuf)>, temp: UnpublishedTemp, file_path: &Path, content: &[u8]) -> Result<(), String> {
+    create_and_write_file(temp.path(), content)?;
+    pending.push((temp.hand_off(), file_path.to_path_buf()));
     Ok(())
 }
 
@@ -7363,8 +7370,8 @@ pub(crate) mod tests {
         // write the disk filled up under keeps the disk full for the retry.
         // Revert: hand the temp off before the write instead of after the rename → each case
         // leaves its `.tmp~` file → red.
-        // A bulk session is process-global, so this holds the lock its other tests hold.
-        let _serial = lock_taint_activation();
+        // The staged case calls the session's staging step with a list of its own: a real session
+        // is process-global and would stage other tests' writes, which run on other threads.
         let temp = std::env::temp_dir().join(format!("forklift-atomic-failed-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
 
@@ -7380,12 +7387,13 @@ pub(crate) mod tests {
                     write_file_atomically(&scratch_file(&target), b"bytes the disk has no room for")
                 }
                 Step::StagedWrite => {
-                    let session = BulkStoreSession::open().unwrap();
+                    let mut pending = Vec::new();
                     let staged = {
                         let _fault = TempWriteFaultGuard::failing();
-                        write_file_atomically(&scratch_file(&target), b"bytes the disk has no room for")
+                        let temp = UnpublishedTemp::new(temp_path_for(&target).unwrap());
+                        stage_write(&mut pending, temp, &target, b"bytes the disk has no room for")
                     };
-                    session.finish().expect("a session whose only write failed has nothing to publish");
+                    assert!(pending.is_empty(), "a failed staged write joins no list: {:?}", pending);
                     staged
                 }
                 Step::Rename => {
