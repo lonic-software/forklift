@@ -5790,10 +5790,10 @@ mod tests {
             let said: Vec<_> = report.notes.iter().filter(|note| note.contains(&format!("\"{}\"", path))).collect();
             assert_eq!(said.len(), 1, "{:?}", report.notes);
             assert!(said[0].starts_with(&format!("Whether pallet \"a/b\" lost its ref beside its copy at \"{}\" could not be told: ", path))
-                && said[0].ends_with(&format!(
+                && said[0].ends_with(
                     "The copy is left as it is. Put a folder where the link stands, moving the link aside (with what it points to \
                     copied into the folder, if it belongs to this warehouse), then run \"forklift heal\" again."
-                )), "{}", said[0]);
+                ), "{}", said[0]);
             assert_eq!(std::fs::read(user_copy_path("a/b")).unwrap(), copy);
         }
 
