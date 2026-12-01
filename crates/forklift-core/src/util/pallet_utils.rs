@@ -347,7 +347,7 @@ pub fn read_meta_copy_state(name: &str) -> Result<MetaCopyState, String> {
 /// * `Err(String)`    - A folder on the way could not be judged, or `path` does not lie below
 ///   [`forklift_root`], where every ref and copy path is built, so nothing on its way can be
 ///   judged.
-fn link_on_the_way(path: &Path) -> Result<Option<PathBuf>, String> {
+pub(crate) fn link_on_the_way(path: &Path) -> Result<Option<PathBuf>, String> {
     let root = forklift_root();
     let below = path.strip_prefix(&root).map_err(|_| format!(
         "Refusing to read \"{}\" as a ref or a ref's copy: it does not lie in the warehouse's folder (\"{}\")",
