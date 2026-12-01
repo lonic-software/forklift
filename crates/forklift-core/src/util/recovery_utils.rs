@@ -5152,8 +5152,9 @@ fn torn_rescan_dangling_refusal(root: &Path, lines: &[String]) -> CoreError {
 ///
 /// `ways_out`: the steps of the dangling records that have one of their own, each already ending in
 /// rerunning heal; `covered`: how many of `lines` those steps cover. With none, the next step is
-/// the heavyweight one alone. With some, it opens with them; the heavyweight text follows unless
-/// they cover every line with no degraded source, and then speaks of "every other" reference.
+/// the heavyweight one alone. With some, it opens with them, and what follows depends on the rest:
+/// with a degraded source, the degraded text, unchanged; with none, the heavyweight text speaking
+/// of "every other" reference, unless the ways out cover every line, when nothing follows.
 fn dangling_refusal(root: &Path, lines: &[String], degraded: &[String], ways_out: &[String], covered: usize) -> CoreError {
     let named: Vec<&String> = lines.iter().take(MAX_NAMED_DANGLING).collect();
     let overflow = lines.len().saturating_sub(named.len());
@@ -13074,7 +13075,9 @@ mod tests {
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
 
-        /// A way to the ref that cannot be judged is an error, never "no ref file".
+        /// A way to the ref that cannot be judged is an error, never "no ref file". This checks the
+        /// answer: a link judgment error read as "no link" would still err here, since the ref's
+        /// own stat reads the same folders and fails the same way.
         #[test]
         fn a_keepsake_ref_whose_way_cannot_be_read_is_an_error() {
             use std::os::unix::fs::PermissionsExt;

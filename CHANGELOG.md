@@ -319,9 +319,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   judge for a link on the way rather than leaving it out unsaid. `heal` keeps the record of a lost
   keepsake of a removed ref whose ref lies behind a link to a folder on the way, rather than
   clearing it as though that ref stood, and its refusal opens with that link's own step: put a
-  folder where the link stands, then run `heal` again. A ref whose path cannot be read refuses, naming making
-  the ref's file and the folders on the way to it readable, where it read as a pallet never written. A ref lost together with its copy still reads as empty. `heal`'s `objects_lost`
-  report names each pallet whose ref could not be read (`pallets_unread` in `--json`) instead of
+  folder where the link stands, then run `heal` again. A ref whose path cannot be read refuses,
+  naming the step of making the ref's file and the folders on the way to it readable, where it
+  read as a pallet never written. A ref lost together with its copy still reads as empty.
+  `heal`'s `objects_lost` report names each pallet whose ref could not be read (`pallets_unread` in `--json`) instead of
   leaving it out, and no longer says no pallet's history reaches the objects while one is named (`--json`
   schema 60).
 - **A killed process no longer leaves a lock to remove by hand.** The bay's lock, the object
