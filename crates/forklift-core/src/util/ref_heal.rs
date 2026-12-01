@@ -3395,6 +3395,64 @@ mod tests {
         }
     }
 
+    // S2c spike (a): heal --remove-ref while the copy cannot be read. Expected after the fix: the
+    // removal is refused, saying the copy could not be read, and the ref is left. Red today.
+    #[cfg(unix)]
+    #[test]
+    fn spike_a_removal_refuses_while_the_copy_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: an unreadable copy file does not refuse root");
+            return;
+        }
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        taint_utils::reset_activation_for_test();
+        let (_root, _scope) = scratch("ref-heal-spike-remove-copy-unread");
+        let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "side");
+        put(&path, b"garbage\n");
+        let copy = user_copy_path("side");
+        put(&copy, format!("{}\n", stub_parcel("head")).as_bytes());
+        pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let mut notes = Vec::new();
+        let removal = remove_damaged_ref("side", &mut notes);
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
+        eprintln!("removal: {:?}\nnotes: {:?}", removal, notes);
+        assert!(!notes.iter().any(|note| note.contains("could not be told")), "the bay position reads: {:?}", notes);
+        assert!(removal.is_err(), "the removal is refused while the copy cannot be read: {:?}", removal);
+        let refusal = removal.unwrap_err();
+        assert!(refusal.contains("copy") && refusal.contains("could not be read"), "the refusal says the copy could not be read: {}", refusal);
+        assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "the ref is left");
+    }
+
+    // S2c spike (b): a copy written between the removal's judgment and its hold. Expected after
+    // the fix: the write is refused as moved and the ref is left. Red today: the write takes no
+    // copy and removes the ref.
+    #[test]
+    fn spike_a_removal_write_refuses_a_copy_changed_since_it_was_judged() {
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        taint_utils::reset_activation_for_test();
+        let (_root, _scope) = scratch("ref-heal-spike-remove-copy-moved");
+        let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "side");
+        put(&path, b"garbage\n");
+        let copy = user_copy_path("side");
+        pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
+
+        let mut notes = Vec::new();
+        let judged = check_remove_damaged_ref("side", &mut notes);
+        eprintln!("judged: {:?}\nnotes: {:?}", judged, notes);
+        assert!(judged.is_ok(), "with no copy, the removal is admitted: {:?}", judged);
+
+        // The copy now names a head the store holds, which admission would have refused on.
+        let held = stub_parcel("head");
+        put(&copy, format!("{}\n", held).as_bytes());
+        let removed = pallet_utils::remove_damaged_ref("side", b"garbage\n", &DurablePath::keepsake("side"));
+        eprintln!("removed: {:?}", removed);
+        assert!(matches!(removed, Err(pallet_utils::RefUpdateError::Moved(_))), "the write is refused as moved: {:?}", removed);
+        assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "the ref is left");
+    }
+
     // A meta ref waiting on an office refused over a parcel its bytes name is given the office's
     // way out: the parcel restored, never heal again. Mutation: leave a lost office out of the
     // cascade → "forklift heal", red.
