@@ -823,7 +823,7 @@ async fn resolve_the_rest(
                     ));
                     let way_out = format!(
                         "For the link at \"{}\": {}",
-                        link.to_string_lossy(), pallet_utils::link_on_the_way_step("run \"forklift heal\" again")
+                        link.to_string_lossy(), pallet_utils::link_step(&link, "run \"forklift heal\" again")
                     );
                     if !ways_out.contains(&way_out) {
                         ways_out.push(way_out);
@@ -2619,18 +2619,19 @@ enum KeepsakeRef {
     Stands(String),
     /// No ref file of a pallet whose slot the keepsake is.
     NoRef,
-    /// A link to a folder stands at `link`, a folder on the way to `pallet`'s ref: every reader
-    /// refuses a ref read through it, so it is no ref this warehouse reads.
+    /// A link stands at `link`, a folder on the way to `pallet`'s ref, whatever it points to (a
+    /// folder, a file, nothing, or itself): every reader refuses a ref read through it, so it is no
+    /// ref this warehouse reads.
     BehindLink { pallet: String, link: PathBuf },
 }
 
 /// What stands at the user ref a keepsake at `relative` (`removed-refs/<…>`) was taken from: the
 /// one pallet whose slot the keepsake's single name is (`ref_heal::kept_pallet`). The way to the
-/// ref is judged first ([`pallet_utils::link_on_the_way`]): a first link on the way that points to
-/// a folder is [`KeepsakeRef::BehindLink`]. A link not to a folder falls through to the ref's own
-/// reading, as does a way with no link: a file is [`KeepsakeRef::Stands`]; the path being no
-/// pallet's slot, or a link, a folder or nothing at the ref, is [`KeepsakeRef::NoRef`]. A state
-/// that cannot be read, the way to the ref included, is an error, never taken for an answer.
+/// ref is judged first ([`pallet_utils::link_on_the_way`]): a first link on the way, whatever it
+/// points to, is [`KeepsakeRef::BehindLink`]. A way with no link reaches the ref's own reading: a
+/// file is [`KeepsakeRef::Stands`]; the path being no pallet's slot, or a link, a folder or nothing
+/// at the ref, is [`KeepsakeRef::NoRef`]. A state that cannot be read, the way to the ref included,
+/// is an error, never taken for an answer.
 fn keepsake_ref_standing(relative: &Path) -> Result<KeepsakeRef, String> {
     let names: Vec<String> = relative.components().skip(1)
         .map(|component| component.as_os_str().to_string_lossy().into_owned())
@@ -2644,9 +2645,7 @@ fn keepsake_ref_standing(relative: &Path) -> Result<KeepsakeRef, String> {
 
     let path = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, &pallet);
     if let Some(link) = pallet_utils::link_on_the_way(&path)? {
-        if pallet_utils::links_to_folder(&link) {
-            return Ok(KeepsakeRef::BehindLink { pallet, link });
-        }
+        return Ok(KeepsakeRef::BehindLink { pallet, link });
     }
     match std::fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() => Ok(KeepsakeRef::Stands(pallet)),
@@ -13029,7 +13028,7 @@ mod tests {
         }
     }
 
-    /// A keepsake's ref is read only where no link to a folder stands on the way to it.
+    /// A keepsake's ref is read only where no link stands on the way to it.
     #[cfg(unix)]
     mod keepsake_ref_behind_a_link {
         use super::*;
@@ -13043,11 +13042,12 @@ mod tests {
             root
         }
 
-        /// A link at `pallets/a` to a folder holding `b` is the ref of `a/b` behind a link, named
-        /// by the link's absolute path; a link there to a file, or to nothing, falls through to the
-        /// ref's own reading, which finds no ref file.
+        /// A link at `pallets/a` is the ref of `a/b` behind a link, named by the link's absolute
+        /// path, whatever it points to: a folder holding `b`, a file, nothing, or itself. Mutation:
+        /// answer behind a link only for a link to a folder → the file and nothing rows read as no
+        /// ref and the loop row as an error, red.
         #[test]
-        fn a_keepsake_ref_behind_a_link_to_a_folder_is_named_as_such() {
+        fn a_keepsake_ref_behind_any_link_is_named_as_such() {
             let root = scratch("standing");
             let _scope = StorageRootScope::enter(&root);
             crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
@@ -13061,14 +13061,16 @@ mod tests {
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             let relative = Path::new("removed-refs").join(crate::util::ref_heal::kept_name("a/b", 0));
 
-            let rows: [(&str, &Path, KeepsakeRef); 3] = [
-                ("a link to a folder", &outside, KeepsakeRef::BehindLink { pallet: "a/b".to_string(), link: at.clone() }),
-                ("a link to a file", &file, KeepsakeRef::NoRef),
-                ("a link to nothing", &root.join("nothing"), KeepsakeRef::NoRef),
+            let behind = || KeepsakeRef::BehindLink { pallet: "a/b".to_string(), link: at.clone() };
+            let rows: [(&str, &Path); 4] = [
+                ("a link to a folder", &outside),
+                ("a link to a file", &file),
+                ("a link to nothing", &root.join("nothing")),
+                ("a link to itself", &at),
             ];
-            for (row, target, expected) in rows {
+            for (row, target) in rows {
                 std::os::unix::fs::symlink(target, &at).unwrap();
-                assert_eq!(keepsake_ref_standing(&relative), Ok(expected), "{}", row);
+                assert_eq!(keepsake_ref_standing(&relative), Ok(behind()), "{}", row);
                 crate::util::file_utils::remove_file_or_link(&at).unwrap();
             }
             assert!(at.is_absolute(), "the link is named by its absolute path: {:?}", at);
@@ -13169,82 +13171,18 @@ mod tests {
             assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing stays recorded");
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
-    }
 
-    // SPIKE (FORK-517 S2d5 design): a keepsake is written through a link at the removed-refs
-    // folder, and a link not to a folder on the way to a keepsake's ref gets only the heavyweight
-    // exits. Each assertion states today's defect and inverts with the fix.
-    #[cfg(unix)]
-    mod s2d5_spike {
-        use super::*;
-        use crate::globals::StorageRootScope;
-
-        fn scratch(tag: &str) -> PathBuf {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let base = std::env::temp_dir().canonicalize().unwrap();
-            let root = base.join(format!("forklift-s2d5-spike-{}-{}-{}", tag, std::process::id(), nanos));
-            std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
-            root
-        }
-
+        /// Heal keeps the record of a lost keepsake whose ref lies behind a link to nothing (such
+        /// as an unmounted volume), and separately behind a link to itself, naming the link and
+        /// giving its own way out: the link moved aside, never the folder step and never the
+        /// heavyweight exits. Mutation: give every link the folder step → red at the step.
         #[test]
-        fn spike_a_keepsake_is_written_through_a_link_at_the_removed_refs_folder() {
-            let _serial = lock_activation();
-            taint_utils::activate();
-            let root = scratch("keep");
-            let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
-            let forklift = forklift_root();
-
-            let unreadable = vec![0u8; 16];
-            let reference = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "side");
-            std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
-            std::fs::write(&reference, &unreadable).unwrap();
-            let outside = root.join("outside");
-            std::fs::create_dir_all(&outside).unwrap();
-            std::os::unix::fs::symlink(&outside, forklift.join("removed-refs")).unwrap();
-
-            // DEFECT: the removal keeps the ref's only bytes behind the link, outside the
-            // warehouse, and removes the ref.
-            pallet_utils::remove_damaged_ref("side", &unreadable, &pallet_utils::MetaCopyState::Absent, &taint_utils::DurablePath::keepsake("side"))
-                .expect("today the removal goes through");
-            assert_eq!(std::fs::read(outside.join("side")).unwrap(), unreadable, "the bytes are kept behind the link");
-            assert!(std::fs::symlink_metadata(&reference).is_err(), "the ref is removed");
-            crate::util::file_utils::remove_dir_all(&root).ok();
-        }
-
-        #[test]
-        fn spike_a_link_not_to_a_folder_reads_as_no_ref_or_an_error() {
-            let root = scratch("standing");
-            let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
-
-            let file = root.join("file");
-            std::fs::write(&file, b"anything\n").unwrap();
-            let at = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a");
-            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            let relative = Path::new("removed-refs").join(crate::util::ref_heal::kept_name("a/b", 0));
-
-            // DEFECT: a first link on the way is not named unless it points to a folder.
-            for (row, target) in [("a link to a file", file.clone()), ("a link to nothing", root.join("nothing"))] {
-                std::os::unix::fs::symlink(&target, &at).unwrap();
-                assert_eq!(keepsake_ref_standing(&relative), Ok(KeepsakeRef::NoRef), "{}", row);
-                crate::util::file_utils::remove_file_or_link(&at).unwrap();
-            }
-            std::os::unix::fs::symlink(&at, &at).unwrap();
-            let looped = keepsake_ref_standing(&relative);
-            assert!(matches!(&looped, Err(error) if error.contains("symbolic links")), "a link loop: {:?}", looped);
-            assert_eq!(pallet_utils::link_on_the_way(&pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a/b")), Ok(Some(at.clone())));
-            crate::util::file_utils::remove_dir_all(&root).ok();
-        }
-
-        #[test]
-        fn spike_heal_gives_a_keepsake_behind_a_dangling_or_looped_link_only_the_heavyweight_exits() {
+        fn heal_names_a_dangling_or_looped_link_before_a_keepsake_ref() {
             use crate::util::file_utils::SyncDirFaultGuard;
 
             let _serial = lock_activation();
             taint_utils::activate();
-            let root = scratch("heal");
+            let root = scratch("heal-not-folder");
             let _scope = StorageRootScope::enter(&root);
             crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
             let forklift = forklift_root();
@@ -13263,23 +13201,26 @@ mod tests {
 
             let folder = reference.parent().unwrap().to_path_buf();
             crate::util::file_utils::remove_dir_all(&folder).unwrap();
-            for (row, target, line) in [
-                ("a dangling link", root.join("unmounted"), "beside no ref file"),
-                ("a link loop", folder.clone(), "whose ref cannot be read"),
-            ] {
+            for (row, target) in [("a dangling link", root.join("unmounted")), ("a link loop", folder.clone())] {
                 std::os::unix::fs::symlink(&target, &folder).unwrap();
                 match run_heal().expect_err("the record stays") {
-                    CoreError::Refusal { message, next_step, .. } => {
-                        // DEFECT: the line does not name the link, and the step is the heavyweight
-                        // one alone, "accept the loss" included, with no word of the link.
-                        assert!(message.contains(line), "{}: {}", row, message);
-                        assert!(!message.contains(&format!("\"{}\"", folder.to_string_lossy())), "{}: {}", row, message);
-                        assert!(next_step.starts_with("Every dangling reference needs a heavyweight resolution"), "{}: {}", row, next_step);
-                        assert!(next_step.contains("accept the loss"), "{}: {}", row, next_step);
-                        assert!(!next_step.contains("link"), "{}: {}", row, next_step);
+                    CoreError::Refusal { code, message, next_step, .. } => {
+                        assert_eq!(code, RefusalCode::DurabilityTaint, "{}", row);
+                        assert!(message.contains(&format!(
+                            "a lost keepsake of pallet \"a/b\"'s ref, which lies behind a link at \"{}\"", folder.to_string_lossy()
+                        )), "{}: the message names the link: {}", row, message);
+                        assert_eq!(next_step, format!(
+                            "For the link at \"{}\": Move the link aside, then run \"forklift heal\" again.",
+                            folder.to_string_lossy()
+                        ), "{}", row);
                     }
                     other => panic!("{}: not a refusal: {:?}", row, other),
                 }
+                let recorded = taint_utils::read_taints(&forklift).unwrap().recorded;
+                assert!(
+                    recorded.iter().any(|path| path.to_string_lossy().ends_with(kept.as_str())),
+                    "{}: the record stays recorded: {:?}", row, recorded
+                );
                 crate::util::file_utils::remove_file_or_link(&folder).unwrap();
             }
             crate::util::file_utils::remove_dir_all(&root).ok();

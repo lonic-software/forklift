@@ -1607,7 +1607,8 @@ pub(crate) const FOLDER_NAME_REMOVED_REFS: &str = "removed-refs";
 /// bytes in a file of their own. Allowed only when no checkout stands on the pallet, nothing names
 /// a head the store holds for it (its own bytes included: bytes naming a parcel the store decided
 /// is gone are kept, so they allow it), every checkout's state and the ref's copy could be read,
-/// and no durability taint stands. The write is refused unless the copy still stands, under the
+/// no durability taint stands, and no link stands at the removed-refs folder the bytes are kept
+/// in ([`pallet_utils::judge_keep_path`]). The write is refused unless the copy still stands, under the
 /// ref lock, as it was judged here.
 pub fn remove_damaged_ref(pallet: &str, notes: &mut Vec<String>) -> Result<Removed, String> {
     let (damaged, copy) = admit_remove(pallet, notes)?;
@@ -1829,6 +1830,12 @@ fn admit_remove(pallet: &str, notes: &mut Vec<String>) -> Result<(DamagedRef, pa
     if let Some(taint) = taint {
         return Err(format!("The ref of pallet \"{}\" is not removed. {} Nothing was changed.", pallet, taint));
     }
+
+    // Judged last, as the write judges it after the ref and its copy: a link at the removed-refs
+    // folder feeds none of the evidence above, so every refusal that moving the link cannot clear
+    // is said first. Every slot is one name in that folder, so slot 0 judges the way to each.
+    pallet_utils::judge_keep_path(DurablePath::keepsake(&kept_name(pallet, 0)).as_path(), pallet)
+        .map_err(|error| error.to_string())?;
 
     Ok((damaged, copy))
 }
@@ -3653,6 +3660,64 @@ mod tests {
         assert!(!path.exists(), "the ref is removed");
         assert_eq!(std::fs::read(DurablePath::keepsake("side").as_path()).unwrap(), b"garbage\n", "its bytes are kept");
         assert_eq!(std::fs::read(&copy).unwrap(), b"garbage\n", "the copy is left in place");
+    }
+
+    // No ref's bytes are kept through a link at the removed-refs folder, whatever it points to:
+    // the removal's write refuses before anything is written, naming the link, with a folder step
+    // for a link to a folder and the link moved aside for a link to nothing; heal --remove-ref and
+    // its dry run refuse alike, with the write's text. The ref keeps its bytes and the link's
+    // target holds nothing. Unix only: links. Mutations: drop the write's judgment → the folder
+    // row's write keeps the bytes behind the link and removes the ref, red; drop admission's
+    // judgment → the dry run is admitted while the removal refuses, red.
+    #[cfg(unix)]
+    #[test]
+    fn no_keepsake_is_written_through_a_link_at_the_removed_refs_folder() {
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let folder_step = "Put a folder where the link stands, moving the link aside (with what it points to copied into \
+            the folder, if it belongs to this warehouse), then run the command again.";
+        for (row, step) in [("a link to a folder", folder_step), ("a link to nothing", "Move the link aside, then run the command again.")] {
+            taint_utils::reset_activation_for_test();
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let root = std::env::temp_dir().canonicalize().unwrap()
+                .join(format!("forklift-ref-heal-keep-link-{}-{}", std::process::id(), nanos));
+            std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+            let _scope = crate::globals::StorageRootScope::enter(&root);
+            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+
+            let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "side");
+            put(&path, b"garbage\n");
+            pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
+            let outside = root.join("outside");
+            if row == "a link to a folder" {
+                std::fs::create_dir_all(&outside).unwrap();
+            }
+            let link = crate::globals::forklift_root().join(FOLDER_NAME_REMOVED_REFS);
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let kept = DurablePath::keepsake(&kept_name("side", 0));
+
+            let refused = format!(
+                "Refusing to keep the ref of pallet \"side\" in \"{}\": a link stands where a folder the kept file needs \
+                must be (\"{}\"), and no ref's bytes are kept through a link. Nothing was written. {}",
+                kept.as_path().to_string_lossy(), absolute(&link), step
+            );
+            let check = check_remove_damaged_ref("side", &mut Vec::new());
+            let removal = remove_damaged_ref("side", &mut Vec::new()).map(|_| ());
+            let write = pallet_utils::remove_damaged_ref("side", b"garbage\n", &pallet_utils::MetaCopyState::Absent, &kept);
+
+            assert!(
+                matches!(&write, Err(pallet_utils::RefUpdateError::Failed(error)) if *error == refused),
+                "{}: the write refuses, naming the link: {:?}", row, write
+            );
+            assert_eq!(removal, Err(refused.clone()), "{}: the removal refuses with the write's text", row);
+            assert_eq!(check, Err(refused), "{}: the dry run refuses alike", row);
+            assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "{}: the ref keeps its bytes", row);
+            if row == "a link to a folder" {
+                assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{}: nothing is kept behind the link", row);
+            } else {
+                assert!(std::fs::symlink_metadata(&outside).is_err(), "{}: nothing is made behind the link", row);
+            }
+            crate::util::file_utils::remove_dir_all(&root).ok();
+        }
     }
 
     // A meta ref waiting on an office refused over a parcel its bytes name is given the office's
