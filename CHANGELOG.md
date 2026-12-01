@@ -1004,6 +1004,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A pack whose index failed to publish is completed, not left unreadable or removed.** Writing a
+  pack renames its data file into place and then its index. When the index rename failed, or a
+  rename took effect while reporting an error, the data file was left with no index beside it, so
+  no read reached its objects until `heal` ran. Installing a bundle also removed such a data file,
+  or an index with no data beside it, before putting its own copy in place, which raced another
+  process publishing the same pack at that moment. Nothing is removed from a pack's place now, a
+  rename that took effect is recognised as done, and `store compact` gives each pack data file it
+  finds with no index the index its records derive, the way `heal` rebuilds one.
 - **A write that fails on a full disk no longer keeps the disk full.** When writing an object, a
   pack, a signature table or a warehouse record failed partway (for example, with no space left on
   the device), the partly written temporary file stayed in `.forklift`, so the retry the error
