@@ -12920,3 +12920,31 @@ mod tests {
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
 }
+
+// SPIKE (FORK-517 S2d2 design): keepsake_ref_standing follows a link on the way today.
+#[cfg(all(test, unix))]
+mod s2d2_spike {
+    use super::*;
+    use crate::globals::StorageRootScope;
+
+    #[test]
+    fn spike_a_keepsake_ref_behind_a_link_reads_as_standing() {
+        let root = std::env::temp_dir().join(format!("forklift-recovery-s2d2-spike-{}", std::process::id()));
+        let _ = file_utils::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        let _scope = StorageRootScope::enter(&root);
+        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("b"), b"anything\n").unwrap();
+        let at = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &at).unwrap();
+
+        let relative = Path::new("removed-refs").join(crate::util::ref_heal::kept_name("a/b", 0));
+        // DEFECT: the file behind the link is taken for a standing ref, so the record is resolved.
+        assert_eq!(keepsake_ref_standing(&relative), Ok(Some("a/b".to_string())));
+        let _ = file_utils::remove_dir_all(&root);
+    }
+}

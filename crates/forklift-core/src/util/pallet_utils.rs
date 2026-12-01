@@ -7954,3 +7954,35 @@ mod links_on_the_way {
         let _ = file_utils::remove_dir_all(&base);
     }
 }
+
+// SPIKE (FORK-517 S2d2 design): the leaf-only re-checks follow a link on the way today. Each
+// assertion states today's defect and inverts with the fix. Replaced by permanent tests.
+#[cfg(all(test, unix))]
+mod s2d2_spike {
+    use super::*;
+
+    #[test]
+    fn spike_the_re_checks_follow_a_link_on_the_way() {
+        let (root, _scope) = tests::scratch("s2d2-spike");
+        let head = tests::stub_parcel("head");
+        let bytes = b"not a head\n".to_vec();
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("b"), &bytes).unwrap();
+        std::fs::write(outside.join("m"), format!("{}\n", head)).unwrap();
+        let at = get_namespace_folder(PalletNamespace::User).join("a");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &at).unwrap();
+
+        // DEFECT: the rebuild's and the removal's re-check takes the bytes behind the link for
+        // the judged damage.
+        assert_eq!(require_damage(PalletNamespace::User, "a/b", &RefDamage::Unreadable(bytes.clone())), Ok(()));
+        // DEFECT: a ref behind the link that is not there reads as still missing.
+        assert_eq!(require_damage(PalletNamespace::User, "a/c", &RefDamage::Missing), Ok(()));
+        // DEFECT: the mend's ref re-read takes the head behind the link for the judged ref and
+        // mends the copy.
+        let judged = format!("{}\n", head).into_bytes();
+        assert_eq!(mend_ref_copy(PalletNamespace::User, "a/m", &judged, &MetaCopyState::Absent), Ok(CopyMend::Mended));
+        let _ = file_utils::remove_dir_all(&root);
+    }
+}

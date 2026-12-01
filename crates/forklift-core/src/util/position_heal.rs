@@ -376,3 +376,32 @@ mod tests {
         let _ = file_utils::remove_dir_all(&root);
     }
 }
+
+// SPIKE (FORK-517 S2d2 design): heal --position replaces a link refusal's own step.
+#[cfg(all(test, unix))]
+mod s2d2_spike {
+    use super::*;
+    use crate::globals::StorageRootScope;
+
+    #[test]
+    fn spike_a_link_refusal_gets_the_ref_step() {
+        let root = std::env::temp_dir().join(format!("forklift-position-heal-s2d2-spike-{}", std::process::id()));
+        let _ = file_utils::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        let _scope = StorageRootScope::enter(&root);
+        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let at = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &at).unwrap();
+
+        let refused = chosen_position("a/b").expect_err("a ref behind a link is refused");
+        let (code, _, next) = crate::error::deframe(&refused).unwrap();
+        assert_eq!(code, "ref_damaged");
+        // DEFECT: the link's own step is replaced by a --ref step that heal refuses.
+        assert_eq!(next, "forklift heal --position a/b --ref a/b=<parcel>");
+        let _ = file_utils::remove_dir_all(&root);
+    }
+}
