@@ -121,8 +121,9 @@ file names a parcel the store no longer holds, it changes nothing and names that
 parcel was lost, restore it from a backup or from a remote that holds it and run `heal` again. A copy
 naming a parcel the store no longer holds is not a head to rebuild at; where nothing else names a
 head, the refusal names that parcel, with the same way out. Otherwise pick a head with
-`forklift heal --ref <pallet>=<parcel>`. If nothing names a head the store holds, no checkout
-stands on the pallet and no durability taint stands, `forklift heal --remove-ref <pallet>` drops the ref and keeps its bytes under
+`forklift heal --ref <pallet>=<parcel>`. If nothing names a head the store holds, the ref's copy
+can be read, no checkout stands on the pallet and no durability taint stands,
+`forklift heal --remove-ref <pallet>` drops the ref and keeps its bytes under
 `.forklift/removed-refs`; what only that ref reached is then no longer kept by any pallet.
 
 **Do not** write the ref file by hand: `heal --ref` checks that the parcel's history is complete.
@@ -138,7 +139,9 @@ the ref's bytes is left with no note, and the next change of that ref refuses at
 no ref stands beside is left as it is. Beside a pallet's damaged ref, the copy is evidence like the
 rest: `heal` does not rebuild the ref below a head the copy names that the store holds, a copy it
 cannot read keeps it from rebuilding the ref until the copy can be read, and `heal --remove-ref`
-refuses while a copy it can read names a head the store holds. A ref change refuses, writing nothing, when a link stands
+refuses while a copy it can read names a head the store holds, and while the copy cannot be read,
+saying why and to run the same removal again once it can be. A removal that finds the copy changed
+since `heal` read it writes nothing. A ref change refuses, writing nothing, when a link stands
 where the copy or one of its folders must go, a file where one of its folders must go, or a folder
 holding anything but empty folders where the copy must go; move it out of that folder and run the
 command again. Deleting a pallet removes its copy before its ref and refuses on the same shapes;
