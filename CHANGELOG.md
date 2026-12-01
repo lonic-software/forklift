@@ -1004,6 +1004,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A write that fails on a full disk no longer keeps the disk full.** When writing an object, a
+  pack, a signature table or a warehouse record failed partway (for example, with no space left on
+  the device), the partly written temporary file stayed in `.forklift`, so the retry the error
+  asked for failed the same way. The temporary file is now removed whenever such a write fails.
 - **`heal` rebuilds a pallet's lost ref from a copy no ref stands beside.** A pallet whose ref file
   was lost, with no checkout whose position heal could read standing on it at a head, was never
   judged, though the ref's copy in `.forklift/pallets-copy` may hold the only record of its head:
