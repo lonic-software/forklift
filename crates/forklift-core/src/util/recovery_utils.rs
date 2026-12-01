@@ -12919,4 +12919,107 @@ mod tests {
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
+
+    // SPIKE (FORK-517 S2d4 design): a keepsake's ref is judged through a link on the way, and a
+    // keepsake is written through a link at the removed-refs folder. Each assertion states today's
+    // defect and inverts with the fix.
+    #[cfg(unix)]
+    mod s2d4_spike {
+        use super::*;
+        use crate::globals::StorageRootScope;
+
+        fn scratch(tag: &str) -> PathBuf {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let base = std::env::temp_dir().canonicalize().unwrap();
+            let root = base.join(format!("forklift-s2d4-spike-{}-{}-{}", tag, std::process::id(), nanos));
+            std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+            root
+        }
+
+        #[test]
+        fn spike_a_keepsake_ref_behind_a_link_reads_as_standing() {
+            let root = scratch("standing");
+            let _scope = StorageRootScope::enter(&root);
+            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+
+            let outside = root.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("b"), b"anything\n").unwrap();
+            let at = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a");
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&outside, &at).unwrap();
+
+            let relative = Path::new("removed-refs").join(crate::util::ref_heal::kept_name("a/b", 0));
+            // DEFECT: the file behind the link is taken for a standing ref.
+            assert_eq!(keepsake_ref_standing(&relative), Ok(Some("a/b".to_string())));
+            // A reader of the same ref refuses it, naming the link.
+            let read = pallet_utils::get_pallet_head("a/b").expect_err("a reader refuses a ref behind a link");
+            assert!(read.to_string().contains("link"), "{}", read);
+            crate::util::file_utils::remove_dir_all(&root).ok();
+        }
+
+        #[test]
+        fn spike_heal_resolves_a_keepsake_whose_ref_stands_only_behind_a_link() {
+            use crate::util::file_utils::SyncDirFaultGuard;
+
+            let _serial = lock_activation();
+            taint_utils::activate();
+            let root = scratch("heal");
+            let _scope = StorageRootScope::enter(&root);
+            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            let forklift = forklift_root();
+
+            let unreadable = vec![0u8; 16];
+            let reference = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a/b");
+            std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
+            std::fs::write(&reference, &unreadable).unwrap();
+            let kept = crate::util::ref_heal::kept_name("a/b", 0);
+            {
+                let _fault = SyncDirFaultGuard::failing_exactly(&forklift.join("removed-refs"));
+                pallet_utils::remove_damaged_ref("a/b", &unreadable, &pallet_utils::MetaCopyState::Absent, &taint_utils::DurablePath::keepsake(&kept))
+                    .expect_err("a keepsake whose folder sync fails fails the removal");
+            }
+            crate::util::file_utils::remove_file(&forklift.join("removed-refs").join(&kept)).unwrap();
+
+            // The folder holding the ref moves out of the warehouse and a link takes its place.
+            let folder = reference.parent().unwrap().to_path_buf();
+            let outside = root.join("outside");
+            std::fs::rename(&folder, &outside).unwrap();
+            std::os::unix::fs::symlink(&outside, &folder).unwrap();
+
+            // DEFECT: heal resolves the record and clears, saying the ref still stands, while every
+            // reader of that ref refuses it behind the link.
+            let outcome = run_heal().expect("today the record is resolved");
+            assert!(outcome.notes.iter().any(|note| note.contains("which still stands")), "{:?}", outcome.notes);
+            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "today nothing stays recorded");
+            assert!(pallet_utils::get_pallet_head("a/b").is_err(), "a reader refuses the ref behind the link");
+            crate::util::file_utils::remove_dir_all(&root).ok();
+        }
+
+        #[test]
+        fn spike_a_keepsake_is_written_through_a_link_at_the_removed_refs_folder() {
+            let _serial = lock_activation();
+            taint_utils::activate();
+            let root = scratch("keep");
+            let _scope = StorageRootScope::enter(&root);
+            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            let forklift = forklift_root();
+
+            let unreadable = vec![0u8; 16];
+            let reference = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "side");
+            std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
+            std::fs::write(&reference, &unreadable).unwrap();
+            let outside = root.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, forklift.join("removed-refs")).unwrap();
+
+            // DEFECT: the removal keeps the ref's only bytes behind the link, outside the
+            // warehouse, and removes the ref.
+            pallet_utils::remove_damaged_ref("side", &unreadable, &pallet_utils::MetaCopyState::Absent, &taint_utils::DurablePath::keepsake("side"))
+                .expect("today the removal goes through");
+            assert_eq!(std::fs::read(outside.join("side")).unwrap(), unreadable, "the bytes are kept behind the link");
+            assert!(std::fs::symlink_metadata(&reference).is_err(), "the ref is removed");
+            crate::util::file_utils::remove_dir_all(&root).ok();
+        }
+    }
 }
