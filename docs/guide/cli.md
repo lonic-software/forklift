@@ -2803,10 +2803,10 @@ carries no report, so its `message` says, after the failure, what the run repair
 every other command refuses first, precisely so nothing durable is ever recorded on top of
 unproven state.
 
-Before anything else, every `heal` run syncs every folder of the pallet refs and the folders of
-the metadata refs and their copies, so a ref an earlier `heal` rebuilt with its folder sync failing,
-and no taint recording that, is synced again by running `heal` again. A folder that cannot be synced
-stops the run with nothing changed, naming the folder; with fsync turned off this step does nothing.
+Before anything else, every `heal` run syncs every folder of the pallet refs and of their copies,
+and the folders of the metadata refs and their copies, so a ref or copy an earlier `heal` wrote with
+its folder sync failing, and no taint recording that, is synced again by running `heal` again. A
+folder that cannot be synced stops the run with nothing changed, naming the folder; with fsync turned off this step does nothing.
 
 Every `heal` run also rebuilds each lost, unparseable or damaged pack index whose data file is
 sound, from that data file: it checks the file's records parse end to end, decodes each object
