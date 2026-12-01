@@ -597,6 +597,7 @@ mod tests {
 
         // No history names the film any more; it counts until a repair walks again.
         file_utils::remove_file(globals::forklift_root().join("pallets").join("main")).unwrap();
+        file_utils::remove_file(globals::forklift_root().join("pallets-copy").join("main")).unwrap();
         assert_eq!(withholding::unaccounted_count().unwrap(), 1);
 
         let rerun = repair_withheld().unwrap();

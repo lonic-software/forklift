@@ -18,9 +18,10 @@
 //! the one parcel that matches at every position but one. A full hash the store has decided is
 //! gone, with no taint accounting for it, is a floor and no candidate. The ref's copy, which every
 //! user ref write keeps, adds the head it names, whatever the damage. A copy naming a parcel the
-//! store has decided is gone, with no taint accounting for it, adds no candidate: a user copy's
-//! head is no root of a collection, so one left ahead by a write that never landed may name a
-//! parcel collected since. It only names that parcel in a refusal when nothing else names a head.
+//! store has decided is gone, with no taint accounting for it, adds no candidate: a collection
+//! keeps what a copy names only while its ref file is gone, so a copy beside a damaged ref may name
+//! a parcel a collection freed, and any copy may name a parcel lost by other means. It only names
+//! that parcel in a refusal when nothing else names a head.
 //!
 //! The ref is rebuilt at the one candidate whose closure verifies, that equals or descends from
 //! every other verified candidate, and that descends from every floor: the bases, the marker
@@ -590,8 +591,9 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
     let copy = pallet_utils::read_file_state(pallet_utils::copy_durable_path(PalletNamespace::User, pallet).as_path());
     match &copy {
         Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => match pallet_utils::parse_ref_bytes(bytes) {
-            // A user copy's head is no root of a collection, so a copy left ahead by a write that
-            // never landed may name a parcel collected since: it decides nothing on its own.
+            // A collection keeps what a copy names only while its ref file is gone, so beside a
+            // damaged ref a collection may have freed it, and a copy may name a parcel lost by
+            // other means too: it decides nothing on its own.
             Some(head) if head_decided_absent(&head, tainted) => {
                 push_note(notes, format!(
                     "The copy of pallet \"{}\"'s ref names {}, which is not in the store, so it names no head to rebuild at.",
@@ -1011,8 +1013,8 @@ fn repair_orphans(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
     let say = |report: &mut Repair, note: String| if said { push_note(&mut report.notes, note) };
 
     let (copies, walked) = pallet_utils::list_user_copies();
-    for note in walked {
-        say(report, note);
+    for finding in &walked {
+        say(report, copy_finding_note(finding));
     }
 
     let mut orphans = Vec::new();
@@ -1071,6 +1073,41 @@ fn repair_orphans(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
         None => for refused in orphaned.refused {
             say(report, orphan_note(&refused.pallet, &refused.reason));
         },
+    }
+}
+
+/// The after-taint note for what the copy folder's walk met beside the copies it listed. An entry
+/// gone since the listing is noted as any entry that could not be read.
+fn copy_finding_note(finding: &pallet_utils::CopyFinding) -> String {
+    use pallet_utils::CopyFinding;
+    const IN_FOLDER: &str = "in the folder that holds the copies of the pallets' refs";
+    let rerun = "run \"forklift heal\" again";
+    match finding {
+        CopyFinding::FolderUnread { path, error } => format!(
+            "The folder that holds the copies of the pallets' refs (\"{}\") could not be read to find a pallet whose ref is lost: {}",
+            path.to_string_lossy(), error
+        ),
+        CopyFinding::Unread { path, error } | CopyFinding::Gone { path, error } => format!(
+            "\"{}\", {}, could not be read to find a pallet whose ref is lost: {}",
+            path.to_string_lossy(), IN_FOLDER, error
+        ),
+        CopyFinding::Link { path, at_folder: true } => format!(
+            "A link stands at \"{}\", the folder that holds the copies of the pallets' refs, so no copy was read through it \
+            to find a pallet whose ref is lost. {}",
+            path.to_string_lossy(), pallet_utils::link_step(path, rerun)
+        ),
+        CopyFinding::Link { path, at_folder: false } => format!(
+            "A link stands at \"{}\", {}, so heal did not judge it as a copy of a pallet's ref. {}",
+            path.to_string_lossy(), IN_FOLDER, pallet_utils::link_step(path, rerun)
+        ),
+        CopyFinding::NotUtf8 { path } => format!(
+            "\"{}\", {}, does not name a valid pallet: its name is not UTF-8, so heal did not judge it as a copy.",
+            path.to_string_lossy(), IN_FOLDER
+        ),
+        CopyFinding::InvalidName { path, error } => format!(
+            "\"{}\", {}, does not name a valid pallet: {}, so heal did not judge it as a copy.",
+            path.to_string_lossy(), IN_FOLDER, error.trim_end_matches('.')
+        ),
     }
 }
 
@@ -6014,18 +6051,21 @@ mod tests {
                 put(&user_copy_path(name), &bytes);
             }
 
-            let (names, notes) = pallet_utils::list_user_copies();
-            assert_eq!(names, vec!["m/n", "ok"], "{:?}", notes);
+            let (names, findings) = pallet_utils::list_user_copies();
+            assert_eq!(names, vec!["m/n", "ok"], "{:?}", findings);
             let bad = absolute(&user_copy_path("bad%name"));
-            assert_eq!(notes.len(), 1, "{:?}", notes);
-            assert!(notes[0].starts_with(&format!(
-                "\"{}\", in the folder that holds the copies of the pallets' refs, does not name a valid pallet: ", bad
-            )) && notes[0].ends_with(", so heal did not judge it as a copy."), "{}", notes[0]);
+            assert!(matches!(
+                findings.as_slice(),
+                [pallet_utils::CopyFinding::InvalidName { path, .. }] if path.to_string_lossy() == bad
+            ), "{:?}", findings);
 
+            // Heal words the finding as it always has.
             let report = repair(Pass::AfterTaint).unwrap();
             let rebuilt: Vec<_> = report.rebuilt.iter().map(|rebuilt| rebuilt.pallet.as_str()).collect();
             assert_eq!(rebuilt, vec!["m/n", "ok"], "{:?} {:?}", report.refused, report.notes);
-            assert!(report.notes.contains(&notes[0]), "{:?}", report.notes);
+            let opening = format!("\"{}\", in the folder that holds the copies of the pallets' refs, does not name a valid pallet: ", bad);
+            let said: Vec<_> = report.notes.iter().filter(|note| note.starts_with(&opening)).collect();
+            assert!(said.len() == 1 && said[0].ends_with(", so heal did not judge it as a copy."), "{:?}", report.notes);
         }
 
         #[cfg(unix)]
@@ -6043,16 +6083,19 @@ mod tests {
             let link = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
             std::os::unix::fs::symlink(&outside, &link).unwrap();
 
-            let (names, notes) = pallet_utils::list_user_copies();
+            let (names, findings) = pallet_utils::list_user_copies();
             assert!(names.is_empty(), "{:?}", names);
-            assert_eq!(notes, vec![format!(
+            assert_eq!(findings, vec![pallet_utils::CopyFinding::Link { path: link.clone(), at_folder: true }]);
+            // Heal words the finding as it always has.
+            let report = repair(Pass::AfterTaint).unwrap();
+            assert!(report.rebuilt.is_empty() && !ref_of("inside").exists(), "{:?}", report);
+            let said = format!(
                 "A link stands at \"{}\", the folder that holds the copies of the pallets' refs, so no copy was read through it \
                 to find a pallet whose ref is lost. Put a folder where the link stands, moving the link aside (with what it points \
                 to copied into the folder, if it belongs to this warehouse), then run \"forklift heal\" again.",
                 link.to_string_lossy()
-            )]);
-            let report = repair(Pass::AfterTaint).unwrap();
-            assert!(report.rebuilt.is_empty() && !ref_of("inside").exists(), "{:?}", report);
+            );
+            assert!(report.notes.contains(&said), "{:?}", report.notes);
 
             // A link inside the copy folder is named, not listed as a copy. Mutation: judge it as
             // any other entry → "team" is listed, red.
@@ -6060,14 +6103,35 @@ mod tests {
             let team = link.join("team");
             std::fs::create_dir_all(&link).unwrap();
             std::os::unix::fs::symlink(&outside, &team).unwrap();
-            let (names, notes) = pallet_utils::list_user_copies();
+            let (names, findings) = pallet_utils::list_user_copies();
             assert!(names.is_empty(), "{:?}", names);
-            assert_eq!(notes, vec![format!(
+            assert_eq!(findings, vec![pallet_utils::CopyFinding::Link { path: team.clone(), at_folder: false }]);
+            let report = repair(Pass::AfterTaint).unwrap();
+            let said = format!(
                 "A link stands at \"{}\", in the folder that holds the copies of the pallets' refs, so heal did not judge it as a \
                 copy of a pallet's ref. Put a folder where the link stands, moving the link aside (with what it points to copied \
                 into the folder, if it belongs to this warehouse), then run \"forklift heal\" again.",
                 team.to_string_lossy()
-            )]);
+            );
+            assert!(report.notes.contains(&said), "{:?}", report.notes);
+
+            // A folder in the copy folder that cannot be listed is noted with its error. Skipped
+            // as root, which lists a mode-000 folder.
+            if unsafe { libc::geteuid() } == 0 {
+                return;
+            }
+            use std::os::unix::fs::PermissionsExt;
+            crate::util::file_utils::remove_file(&team).unwrap();
+            std::fs::create_dir_all(&team).unwrap();
+            std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let report = repair(Pass::AfterTaint);
+            std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let said = format!(
+                "\"{}\", in the folder that holds the copies of the pallets' refs, could not be read to find a pallet whose ref \
+                is lost: Permission denied (os error 13)",
+                team.to_string_lossy()
+            );
+            assert!(report.unwrap().notes.contains(&said), "{}", said);
         }
     }
 }

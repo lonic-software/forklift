@@ -6726,6 +6726,12 @@ A command not listed here either reports only the generic human-message shape `{
       "minimum": 0,
       "type": "integer"
     },
+    "kept_for_copies": {
+      "description": "Candidates kept because they belong to unlifted history that only the copy of a pallet's\nref names, where the ref itself is missing and no pallet, haul or mirror root reaches it.\nNo ref holds that history, so lifting cannot free these; `forklift heal` rebuilds such a\npallet from its copy, or says why it cannot.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
     "kept_for_deleted": {
       "description": "Candidates kept because lifting the unlifted history of a pallet deleted here reads them,\nwhile `undo` can still bring that pallet back. Lifting cannot free these; a later prune\ndoes once the delete can no longer be undone.",
       "format": "uint",
@@ -6813,6 +6819,7 @@ A command not listed here either reports only the generic human-message shape `{
     "kept_unlifted",
     "kept_for_hauls",
     "kept_for_mirror",
+    "kept_for_copies",
     "kept_for_deleted",
     "kept_for_deltas",
     "unlifted_pallets",

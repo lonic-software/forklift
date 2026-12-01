@@ -142,10 +142,13 @@ impl Warehouse {
             .to_string()
     }
 
-    /// What a pallet-deletion verb would do: unlink the ref file.
+    /// What a pallet-deletion verb would do: unlink the ref file and its copy, which a collection
+    /// would otherwise keep what it names for.
     fn delete_pallet_ref(&self, pallet: &str) {
         file_utils::remove_file(self.root.join(".forklift").join("pallets").join(pallet))
             .expect("the ref existed");
+        file_utils::remove_file(self.root.join(".forklift").join("pallets-copy").join(pallet))
+            .expect("the ref's copy existed");
     }
 
     /// Every loose object hash currently in the store, as `<dir><file>`. Used to name the exact

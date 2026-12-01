@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::util::lock_utils::StoreAccessLock;
 use crate::util::remote_utils::{self, HandshakeError, RemoteClient};
 use crate::util::{
-    bay_utils, cache_miss, file_utils, gc_utils, held_heads, object_utils, office_utils, pallet_utils,
+    cache_miss, file_utils, gc_utils, held_heads, object_utils, office_utils, pallet_utils,
     recovery_utils, sealed_utils,
 };
 
@@ -185,13 +185,7 @@ fn met_under(heads: &[String], targets: &BTreeSet<String>, withheld: &HashSet<St
 /// Every object the local meta pallet heads and the trust anchor's adopted pin reach, present or
 /// not: evict keeps those closures in full, so none of it was sealed by a writer this stands in for.
 fn meta_reach() -> Result<HashSet<String>, String> {
-    let bay_dirs = bay_utils::all_bay_state_dirs()?;
-    let sources = recovery_utils::gc_root_sources(
-        &bay_dirs, bay_utils::BayReadPolicy::FailClosed, office_utils::TrustPinReadPolicy::FailClosed, recovery_utils::NotedIn::Other,
-    )?;
-
-    let mut heads = sources.meta_heads.clone();
-    heads.extend(sources.adopted_heads());
+    let heads = recovery_utils::meta_root_heads()?;
 
     let mut reach: HashSet<String> = HashSet::new();
     let mut stack: Vec<String> = Vec::new();

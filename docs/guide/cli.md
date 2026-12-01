@@ -2184,12 +2184,15 @@ lifting it would read under the path. The report counts what was kept
 then run the same `scope prune --confirm` again, which frees the rest. Other work that exists only here is
 never freed either, whatever its path: content loaded but not yet stacked, parked parcels, an
 unfinished consolidation, the head a haul not yet merged proposes, history the git mirror's
-roots record holds, and the history of a deleted pallet while `undo` can still bring it back, in
-any bay. The report counts those last three keeps apart (`kept_for_hauls`, `kept_for_mirror`,
-`kept_for_deleted`), since lifting cannot free them; a haul's goes once it is merged and its
-target lifted (a closed haul keeps it, since reopening proposes the same head), the mirror's once
-the remote holds it again, a deleted pallet's once
-the delete leaves the undo journal. Content the remote's host withholds is never freed either, nor
+roots record holds, history only the copy of a pallet's ref names where the ref itself is missing
+(`heal` rebuilds a lost ref from that copy), and the history of a deleted pallet while `undo` can
+still bring it back, in any bay. The report counts those last four keeps apart
+(`kept_for_hauls`, `kept_for_mirror`, `kept_for_copies`, `kept_for_deleted`), since lifting
+cannot free them; a haul's goes once it is merged and its target lifted (a closed haul keeps it,
+since reopening proposes the same head), the mirror's once the remote holds it again, a deleted
+pallet's once the delete leaves the undo journal. No ref names a copy's history, so there is
+nothing to lift: run `forklift heal`, which rebuilds such a pallet from its copy or says why it
+cannot. History a copy and a deleted pallet both hold counts as the copy's. Content the remote's host withholds is never freed either, nor
 the folders above it under the path (`kept_withheld`), since the remote may not serve it again. So you can park edits
 under the path, narrow and prune; the parked edits survive, and `park pop` re-applies them once
 `scope fetch` has brought the path back. If any of that state cannot be read, the prune refuses
@@ -2556,8 +2559,10 @@ existing packs alone (cheap, but packs accumulate over time). `store compact --a
 repack**: it rewrites every pack too, **dropping unreachable objects** that were stuck in
 packs (garbage from undone stacks, abandoned pushes) and **consolidating many packs into
 few**. Content you have loaded but not yet stacked is never garbage: every bay's staged files
-are kept, alongside everything reachable from a pallet or from the head an open or closed haul
-proposes (so a haul still merges after its source pallet moved off that head). It **reuses** each object's existing
+are kept, alongside everything reachable from a pallet, from the head the copy of a pallet's
+ref names where the ref itself is missing (which `heal` rebuilds a lost ref from), or from the
+head an open or closed haul proposes (so a
+haul still merges after its source pallet moved off that head). It **reuses** each object's existing
 delta (a byte-copy, not a re-compress), so it is
 fast and never balloons the store — but heavier than incremental; run it occasionally (auto
 does when packs pile up). Because it drops unreachable packed objects with no grace period,

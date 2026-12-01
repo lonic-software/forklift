@@ -713,7 +713,8 @@ pub struct BayScopeOutcome {
 ///
 /// This loop used to be hand-duplicated in both callers. Extracted here so the two can never
 /// drift apart: recovery's walk roots must stay a *superset* of gc's live-set roots (see
-/// `collect_walk_roots`'s own doc comment for the full invariant), and a future edit adding a
+/// `collect_walk_roots`'s own doc comment for the full invariant and its one exception, which is
+/// no bay-local source), and a future edit adding a
 /// new bay-local ref source to only one copy of a duplicated loop would silently break that
 /// superset relationship — a live object in one recovery/gc pair but not the other, and quiet
 /// data loss (`heal` clearing a taint over an object `gc` still refuses to delete, or `gc`

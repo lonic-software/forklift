@@ -405,7 +405,8 @@ pub fn drop_present() -> Result<usize, String> {
 /// Drop every entry whose object is present, and, when the live walk was whole
 /// ([`gc_utils::LiveSet::whole`]), every one
 /// whose object is absent and that nothing the live set's roots reach names (every pallet, meta and
-/// tombstoned head, haul head, mirror root, bay root, trust pin and staged shard), read
+/// tombstoned head, held head a pallet ref's copy names, haul head, mirror root, bay root, trust pin
+/// and staged shard), read
 /// fail-closed. It takes exclusive store access, held
 /// by the caller, so no writer, fetch or checkout that recorded an entry and has not yet written
 /// its head runs meanwhile.

@@ -91,8 +91,9 @@ pub struct PrunePlan {
     /// stacked here and never lifted, or lifted to a remote head the remote did not confirm it
     /// still holds. Some may be the only copy; the rest are the base trees that lift compares against.
     /// A later prune of the same path frees them once the remote's heads reach that history.
-    /// Excludes what only a haul's, the git mirror's or a deleted pallet's history reads, counted
-    /// in `kept_for_hauls`, `kept_for_mirror` and `kept_for_deleted`.
+    /// Excludes what only a haul's, the git mirror's, a lost ref's copy's or a deleted pallet's
+    /// history reads, counted in `kept_for_hauls`, `kept_for_mirror`, `kept_for_copies` and
+    /// `kept_for_deleted`.
     pub kept_unlifted: usize,
 
     /// Candidates kept because lifting the unlifted history a haul not yet merged proposes reads
@@ -105,6 +106,12 @@ pub struct PrunePlan {
     /// hold, where no pallet or haul reaches it. The mirror only exports what the remote held, so
     /// this is normally zero; a later prune frees them once the remote holds that history again.
     pub kept_for_mirror: usize,
+
+    /// Candidates kept because lifting the unlifted history that only a copy of a pallet ref whose
+    /// file is gone names reads them, where no pallet, haul or mirror root reaches it. No ref names
+    /// that history, so lifting cannot free these; `heal` rebuilds such a pallet from its copy, or
+    /// says why it cannot. A deleted pallet's history a copy also names is counted here.
+    pub kept_for_copies: usize,
 
     /// Candidates kept because lifting the unlifted history of a pallet deleted here, which
     /// `undo` can still put back, reads them. Lifting cannot free these; a later prune does once
@@ -173,41 +180,59 @@ fn plan_from(
     sources: recovery_utils::GcRootSources,
 ) -> Result<PrunePlan, String> {
     let tolerated = sealed_utils::read_tolerated().map_err(|error| format!("{} Then run the prune again.", error))?;
-    let (live_parcels, meta_parcels) = reachable_parcels(&sources.adopted_heads())?;
+    let adopted = sources.adopted_heads();
+    // Taken apart in full, so a root field added later is judged here before this compiles.
+    let recovery_utils::GcRootSources {
+        parcels, copy_heads, haul_heads, tombstone_heads, mirror_roots, pin_parcels, shard_leaves,
+        // Meta history is rooted at the meta refs and the adopted pin (`reachable_parcels`); the
+        // notes are empty, since the sources are read fail-closed.
+        meta_heads: _, degraded: _, unread_refs: _,
+    } = sources;
+    let (live_parcels, meta_parcels) = reachable_parcels(&adopted)?;
     // A haul's proposed head joins the local pallet heads like a removed one: a merge reads the
     // recorded head, which no ref need still reach.
-    let proposed = gc_utils::collect_reachable_for_sweep(&sources.haul_heads)?;
+    let proposed = gc_utils::collect_reachable_for_sweep(&haul_heads)?;
     // A tombstone of a served root holds a deleted pallet's head as this delete's removed heads do.
-    let removed: Vec<String> = removed_heads.iter().chain(&sources.tombstone_heads).cloned().collect();
+    let removed: Vec<String> = removed_heads.iter().chain(&tombstone_heads).cloned().collect();
     let removed = gc_utils::collect_reachable_for_sweep(&removed)?;
     // The git mirror's roots are held the same way: the mirror exports only what the remote held,
     // but a remote reset since would leave the only copy here.
-    let mirrored = gc_utils::collect_reachable_for_sweep(&sources.mirror_roots)?;
-    let user_parcels = with_held(&live_parcels, proposed.iter().chain(&mirrored).chain(&removed));
-    let local = local_roots(&user_parcels, &meta_parcels, sources)?;
+    let mirrored = gc_utils::collect_reachable_for_sweep(&mirror_roots)?;
+    // A copy of a pallet ref whose file is gone is held the same way, apart from the live pallets:
+    // no ref names its head, so no lift can carry that history, and `heal` rebuilds the pallet
+    // from the copy or says why it cannot.
+    let copied = gc_utils::collect_reachable_for_sweep(&copy_heads)?;
+    let user_parcels = with_held(&live_parcels, proposed.iter().chain(&mirrored).chain(&copied).chain(&removed));
+    let local = local_roots(&user_parcels, &meta_parcels, parcels, pin_parcels, shard_leaves)?;
 
     let mut retained = collect_retained(&user_parcels, &meta_parcels, post_prune, &tolerated)?;
     retain_local_closure(&local, post_prune, &mut retained)?;
 
     let unlifted = unlifted_parcels(&user_parcels, remote_heads)?;
 
-    // The live pallets' unlifted history, a haul's, the mirror's and a deleted pallet's are judged
-    // apart, each once: the report counts the last three apart because lifting cannot free them.
-    // A parcel several hold counts for the first of haul, mirror, delete. retain_unlifted judges one parcel at a time,
-    // so the keeps together are exactly the keep of the whole.
+    // The live pallets' unlifted history, a haul's, the mirror's, a lost ref's copy's and a
+    // deleted pallet's are judged apart, each once: the report counts the last four apart because
+    // lifting cannot free them. A parcel several hold counts for the first of haul, mirror, copy,
+    // delete: a deleted pallet's keep ends once the delete cannot be undone, which is false while
+    // a copy still names that history. retain_unlifted judges one parcel at a time, so the keeps
+    // together are exactly the keep of the whole.
     let live: HashSet<&String> = live_parcels.iter().collect();
     let (live_unlifted, held_unlifted): (HashSet<String>, HashSet<String>) =
         unlifted.iter().cloned().partition(|parcel| live.contains(parcel));
     let (haul_unlifted, rest_unlifted): (HashSet<String>, HashSet<String>) =
         held_unlifted.into_iter().partition(|parcel| proposed.contains(parcel));
-    let (mirror_unlifted, deleted_unlifted): (HashSet<String>, HashSet<String>) =
+    let (mirror_unlifted, rest_unlifted): (HashSet<String>, HashSet<String>) =
         rest_unlifted.into_iter().partition(|parcel| mirrored.contains(parcel));
+    let (copy_unlifted, deleted_unlifted): (HashSet<String>, HashSet<String>) =
+        rest_unlifted.into_iter().partition(|parcel| copied.contains(parcel));
     let (kept_for_live, mut touching) = retain_unlifted(&live_unlifted, pruned_prefixes, &tolerated)?;
     let (kept_for_proposed, touching_proposed) = retain_unlifted(&haul_unlifted, pruned_prefixes, &tolerated)?;
     let (kept_for_mirrored, touching_mirrored) = retain_unlifted(&mirror_unlifted, pruned_prefixes, &tolerated)?;
+    let (kept_for_copied, touching_copied) = retain_unlifted(&copy_unlifted, pruned_prefixes, &tolerated)?;
     let (kept_for_removed, touching_removed) = retain_unlifted(&deleted_unlifted, pruned_prefixes, &tolerated)?;
     touching.extend(touching_proposed);
     touching.extend(touching_mirrored);
+    touching.extend(touching_copied);
     touching.extend(touching_removed);
 
     // Ordered children-before-parents (see the module doc): filtering this sequence (never
@@ -222,6 +247,7 @@ fn plan_from(
     let mut kept_unlifted = 0usize;
     let mut kept_for_hauls = 0usize;
     let mut kept_for_mirror = 0usize;
+    let mut kept_for_copies = 0usize;
     let mut kept_for_deleted = 0usize;
 
     for hash in &targets.ordered {
@@ -258,6 +284,11 @@ fn plan_from(
 
         if kept_for_mirrored.contains(hash) {
             kept_for_mirror += 1;
+            continue;
+        }
+
+        if kept_for_copied.contains(hash) {
+            kept_for_copies += 1;
             continue;
         }
 
@@ -299,7 +330,10 @@ fn plan_from(
         kept_for_deltas = candidates - to_free.len();
     }
 
-    Ok(PrunePlan { to_free, still_packed, retained_shared, kept_withheld, kept_unlifted, kept_for_hauls, kept_for_mirror, kept_for_deleted, kept_for_deltas, unlifted_pallets })
+    Ok(PrunePlan {
+        to_free, still_packed, retained_shared, kept_withheld, kept_unlifted, kept_for_hauls, kept_for_mirror, kept_for_copies, kept_for_deleted,
+        kept_for_deltas, unlifted_pallets,
+    })
 }
 
 /// What [`collect_prune_targets`] finds under the pruned paths.
@@ -314,8 +348,8 @@ struct PruneTargets {
 }
 
 /// `live_parcels`, then every `held` parcel they do not reach, once: the user history a prune
-/// judges once deleted pallets that can still be restored, and hauls not yet merged, count as
-/// pallets.
+/// judges once deleted pallets that can still be restored, hauls not yet merged, the git mirror's
+/// roots and the copies of lost pallet refs count as pallets.
 fn with_held<'a>(live_parcels: &[String], held: impl Iterator<Item = &'a String>) -> Vec<String> {
     let mut seen: HashSet<&String> = live_parcels.iter().collect();
     let extra: Vec<String> = held.filter(|parcel| seen.insert(*parcel)).cloned().collect();
@@ -576,8 +610,9 @@ fn reachable_parcels(adopted: &[String]) -> Result<(Vec<String>, Vec<String>), S
 /// targets through them.
 struct LocalRoots {
     /// Every parcel reachable from a bay's base or parked parcel, an in-progress consolidation or
-    /// cherry-pick, or a `boundary` or `distrust_boundary` pin, in any bay, that the pallet heads
-    /// and `adopts` do not already reach. Walked scoped, like history (see [`retain_local_closure`]).
+    /// cherry-pick, or a `boundary` or `distrust_boundary` pin, in any bay, that the user history
+    /// a prune judges ([`with_held`]) and `adopts` do not already reach. Walked scoped, like
+    /// history (see [`retain_local_closure`]).
     parcels: Vec<String>,
     /// Every staged inventory shard leaf, in any bay. Retained whatever its path.
     staged: Vec<(String, DirEntryType)>,
@@ -603,18 +638,24 @@ fn root_sources() -> Result<recovery_utils::GcRootSources, String> {
 /// # Arguments
 /// * `user_parcels` - The parcels the user pallet heads reach, already retained.
 /// * `meta_parcels` - The parcels the meta pallet heads and `adopts` reach, already retained.
-/// * `sources`      - The root sources; their haul heads are already in `user_parcels`.
-fn local_roots(user_parcels: &[String], meta_parcels: &[String], sources: recovery_utils::GcRootSources) -> Result<LocalRoots, String> {
+/// * `parcels`      - The root sources' [`recovery_utils::GcRootSources::parcels`]: the pallet
+///   heads and every bay's parcels.
+/// * `pin_parcels`  - The root sources' trust-pin roots.
+/// * `shard_leaves` - The root sources' staged inventory shard leaves.
+fn local_roots(
+    user_parcels: &[String], meta_parcels: &[String], parcels: Vec<String>, pin_parcels: Vec<(String, office_utils::PinAbsencePolicy)>,
+    shard_leaves: Vec<(String, DirEntryType)>,
+) -> Result<LocalRoots, String> {
     let known: HashSet<&String> = user_parcels.iter().chain(meta_parcels).collect();
-    let mut roots: Vec<String> = sources.parcels.into_iter().filter(|p| !known.contains(p)).collect();
-    roots.extend(sources.pin_parcels.into_iter().map(|(p, _)| p).filter(|p| !known.contains(p)));
+    let mut roots: Vec<String> = parcels.into_iter().filter(|p| !known.contains(p)).collect();
+    roots.extend(pin_parcels.into_iter().map(|(p, _)| p).filter(|p| !known.contains(p)));
 
     let parcels: Vec<String> = gc_utils::collect_reachable_for_sweep(&roots)?
         .into_iter()
         .filter(|p| !known.contains(p))
         .collect();
 
-    Ok(LocalRoots { parcels, staged: sources.shard_leaves })
+    Ok(LocalRoots { parcels, staged: shard_leaves })
 }
 
 /// Every object pallet history needs to survive the prune if the remote holds all of it: exactly
@@ -1586,6 +1627,28 @@ mod tests {
         assert_eq!(plan.to_free, vec![f.web_blob.clone()], "a tombstone's history is kept like a deleted pallet's");
         assert_eq!((plan.kept_for_deleted, plan.kept_unlifted), (3, 0));
 
+        // A lost ref's copy naming it holds it the same way, counted apart: no ref names it, so it
+        // is no pallet's to lift. Held by a deleted pallet too, it counts for the copy, since the
+        // delete's keep ends while the copy still names it. Mutations: fold the copies' history
+        // into the live pallets' → counted as unlifted; partition the
+        // deleted pallets' history before the copies' → counted for the delete.
+        let copying = || {
+            let mut sources = root_sources().unwrap();
+            sources.copy_heads = vec![deleted.clone()];
+            sources
+        };
+        let plan = plan_from(&["src/web".to_string()], &post_prune, std::slice::from_ref(&f.parcel), &HashSet::new(), &[], copying()).unwrap();
+        assert_eq!(plan.to_free, vec![f.web_blob.clone()], "a copy's history is kept like a deleted pallet's");
+        assert_eq!((plan.kept_for_copies, plan.kept_unlifted, plan.kept_for_deleted), (3, 0, 0));
+        assert!(plan.unlifted_pallets.is_empty(), "no pallet is named to lift a copy's history: {:?}", plan.unlifted_pallets);
+        let plan = plan_from(&["src/web".to_string()], &post_prune, std::slice::from_ref(&f.parcel), &HashSet::new(), std::slice::from_ref(&deleted), copying())
+            .unwrap();
+        assert_eq!((plan.kept_for_copies, plan.kept_for_deleted), (3, 0), "held by both, it counts for the copy");
+        let mut mirrored = copying();
+        mirrored.mirror_roots = vec![deleted.clone()];
+        let plan = plan_from(&["src/web".to_string()], &post_prune, std::slice::from_ref(&f.parcel), &HashSet::new(), &[], mirrored).unwrap();
+        assert_eq!((plan.kept_for_mirror, plan.kept_for_copies), (3, 0), "the mirror comes before a copy");
+
         // A live pallet sharing the unlifted history counts it as its own.
         pallet_utils::update_pallet_head("feature", None, &deleted, &pallet_utils::RefPreconditions::NONE).unwrap();
         let plan = plan_prune(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[deleted.clone()], &store_access())
@@ -1724,6 +1787,24 @@ mod tests {
         let post_prune = PathScope::from_prefixes(["src/api"]);
         let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
         assert!(!plan.to_free.contains(&f.web_blob), "a blob parked in scope must not be freed");
+        assert!(plan.to_free.contains(&f.web_tree), "the head's own unique tree is still freed");
+    }
+
+    /// A pallet ref's copy, left with no ref, names a parcel holding the pruned blob's bytes in
+    /// scope: heal rebuilds the ref from that copy, so the blob is its content and must stay.
+    ///
+    /// Revert: drop the copy heads from the local roots → the blob is freed.
+    #[test]
+    fn plan_prune_keeps_a_blob_a_ref_copys_parcel_holds_in_scope() {
+        let _scratch = Scratch::new("copy-in-scope");
+        let f = build_fixture();
+        let copied = store_parcel(&src_tree_with("api", "y.txt", &f.web_blob), Vec::new());
+        let copy = pallet_utils::copy_durable_path(PalletNamespace::User, "lost").as_path().to_path_buf();
+        std::fs::write(&copy, format!("{}\n", copied)).unwrap();
+
+        let post_prune = PathScope::from_prefixes(["src/api"]);
+        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        assert!(!plan.to_free.contains(&f.web_blob), "a blob a ref's copy holds in scope must not be freed");
         assert!(plan.to_free.contains(&f.web_tree), "the head's own unique tree is still freed");
     }
 
