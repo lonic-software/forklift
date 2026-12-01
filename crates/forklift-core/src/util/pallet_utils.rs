@@ -4925,6 +4925,10 @@ pub(crate) mod tests {
         fn a_ref_whose_state_cannot_be_read_has_not_moved() {
             use std::os::unix::fs::PermissionsExt;
 
+            // Root reads a file or folder whatever its mode, so the test runs only as another user.
+            if unsafe { libc::geteuid() } == 0 {
+                return;
+            }
             let (_root, _scope) = scratch("meta-ref-stat-fails");
             let h1 = stub_parcel("h1");
             write("tags", None, &h1).unwrap();
