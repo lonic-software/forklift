@@ -610,11 +610,12 @@ pub(crate) mod tests {
     }
 
     /// What may hide a copy refuses gc, which then deletes nothing: an unreadable copy folder, a
-    /// link at it or in it, and a copy that cannot be read. Unix only (links and mode 000), and
-    /// skipped as root, which reads through mode 000.
+    /// link at it or in it, a folder in it whose entries cannot be judged, and a copy that cannot
+    /// be read. Unix only (links and modes), and skipped as root, which reads through modes.
     ///
-    /// Revert: pass over the walk's findings → the folder and link rows collect the garbage;
-    /// read an unreadable copy as absent → the copy row does.
+    /// Revert: pass over the walk's findings → the folder, link and unsearchable rows collect the
+    /// garbage; skip an entry that cannot be judged → the unsearchable row does; read an
+    /// unreadable copy as absent → the copy row does.
     #[cfg(unix)]
     #[test]
     fn gc_refuses_and_deletes_nothing_where_a_copy_may_be_hidden() {
@@ -628,7 +629,7 @@ pub(crate) mod tests {
         let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 
         let mut failures = Vec::new();
-        for row in ["unreadable folder", "link at the folder", "link in the folder", "unreadable copy"] {
+        for row in ["unreadable folder", "link at the folder", "link in the folder", "unsearchable folder in it", "unreadable copy"] {
             let base = std::env::temp_dir().canonicalize().unwrap();
             let scratch = Scratch::new_in(&base, "gc-copy-faults");
             let (_, _, garbage) = two_stacked_parcels();
@@ -657,6 +658,16 @@ pub(crate) mod tests {
                         opening, team.to_string_lossy(), folder_step
                     )
                 }
+                "unsearchable folder in it" => {
+                    // Listed, but no entry in it can be judged: its copy may be any pallet's.
+                    std::fs::create_dir_all(folder.join("team")).unwrap();
+                    std::fs::write(folder.join("team/x"), format!("{}\n", "ab".repeat(32))).unwrap();
+                    mode(&folder.join("team"), 0o444);
+                    format!(
+                        "{}\"{}\" could not be read: Permission denied (os error 13)",
+                        opening, folder.join("team/x").to_string_lossy()
+                    )
+                }
                 _ => {
                     mode(&user_copy("main"), 0o000);
                     format!("Error while reading \"{}\": Permission denied (os error 13)", user_copy("main").to_string_lossy())
@@ -665,6 +676,9 @@ pub(crate) mod tests {
 
             let result = collect_garbage(0);
             mode(&folder, 0o755);
+            if row == "unsearchable folder in it" {
+                mode(&folder.join("team"), 0o755);
+            }
             if row == "unreadable copy" {
                 mode(&user_copy("main"), 0o644);
             }
