@@ -1,5 +1,5 @@
 # Frozen warehouse fixtures are byte-exact: a line-ending conversion would corrupt them.
 crates/forklift/tests/fixtures/** -text
-# Shell scripts keep LF on every checkout: the Windows runners' Git would otherwise convert them to
-# CRLF, and bash refuses `set -euo pipefail\r`.
+# Shell scripts keep LF on every checkout, whatever core.autocrlf a machine sets: bash refuses
+# `set -euo pipefail\r`, and a release workflow leg runs bin/check-release-binary on Windows.
 bin/** text eol=lf
