@@ -89,7 +89,7 @@ pub struct PrunePlan {
 
     /// Candidates kept because lifting history the remote is not known to hold reads them: work
     /// stacked here and never lifted, or lifted to a remote head the remote did not confirm it
-    /// still holds. Some may be the only copy; the rest are the base trees that lift compares against.
+    /// still holds, on a pallet or on one `heal` can rebuild from its ref's copy. Some may be the only copy; the rest are the base trees that lift compares against.
     /// A later prune of the same path frees them once the remote's heads reach that history.
     /// Excludes what only a haul's, the git mirror's or a deleted pallet's history reads, counted
     /// in `kept_for_hauls`, `kept_for_mirror` and `kept_for_deleted`.
@@ -174,6 +174,11 @@ fn plan_from(
 ) -> Result<PrunePlan, String> {
     let tolerated = sealed_utils::read_tolerated().map_err(|error| format!("{} Then run the prune again.", error))?;
     let (live_parcels, meta_parcels) = reachable_parcels(&sources.adopted_heads())?;
+    // A head a user ref's copy names is a pallet's that heal can rebuild, so it is judged as a
+    // live pallet's: its history is walked scoped as user history, and its unlifted work keeps
+    // what lifting it reads.
+    let copied = gc_utils::collect_reachable_for_sweep(&sources.copy_heads)?;
+    let live_parcels = with_held(&live_parcels, copied.iter());
     // A haul's proposed head joins the local pallet heads like a removed one: a merge reads the
     // recorded head, which no ref need still reach.
     let proposed = gc_utils::collect_reachable_for_sweep(&sources.haul_heads)?;
@@ -576,8 +581,8 @@ fn reachable_parcels(adopted: &[String]) -> Result<(Vec<String>, Vec<String>), S
 /// targets through them.
 struct LocalRoots {
     /// Every parcel reachable from a bay's base or parked parcel, an in-progress consolidation or
-    /// cherry-pick, a held head a pallet ref's copy names, or a `boundary` or `distrust_boundary`
-    /// pin, in any bay, that the pallet heads and `adopts` do not already reach. Walked scoped,
+    /// cherry-pick, or a `boundary` or `distrust_boundary` pin, in any bay, that the pallet heads,
+    /// the heads their refs' copies name, and `adopts` do not already reach. Walked scoped,
     /// like history (see [`retain_local_closure`]).
     parcels: Vec<String>,
     /// Every staged inventory shard leaf, in any bay. Retained whatever its path.
@@ -1586,6 +1591,15 @@ mod tests {
         let plan = plan_from(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], tombstoned).unwrap();
         assert_eq!(plan.to_free, vec![f.web_blob.clone()], "a tombstone's history is kept like a deleted pallet's");
         assert_eq!((plan.kept_for_deleted, plan.kept_unlifted), (3, 0));
+
+        // A ref's copy naming it holds it as a live pallet does: heal can rebuild that pallet, and
+        // lifting it then reads the same history. Mutation: leave the copy heads out of the live
+        // parcels → the parent's web tree is freed.
+        let mut copied = root_sources().unwrap();
+        copied.copy_heads = vec![deleted.clone()];
+        let plan = plan_from(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], copied).unwrap();
+        assert_eq!(plan.to_free, vec![f.web_blob.clone()], "a copy's history is kept like a live pallet's");
+        assert_eq!((plan.kept_unlifted, plan.kept_for_deleted), (3, 0));
 
         // A live pallet sharing the unlifted history counts it as its own.
         pallet_utils::update_pallet_head("feature", None, &deleted, &pallet_utils::RefPreconditions::NONE).unwrap();

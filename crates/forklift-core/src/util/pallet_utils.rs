@@ -398,8 +398,20 @@ pub fn read_file_state(path: &Path) -> Result<MetaCopyState, String> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(MetaCopyState::Absent),
         Err(e) => Err(unreadable(e)),
-        Ok(metadata) if metadata.is_file() => std::fs::read(path).map(MetaCopyState::Bytes).map_err(unreadable),
+        Ok(metadata) if metadata.is_file() => bytes_or_absent(std::fs::read(path)).map_err(unreadable),
         Ok(_) => Ok(MetaCopyState::Other),
+    }
+}
+
+/// The state a file's read gives, made after its metadata said a file stands: NotFound means it
+/// was removed since, as a pallet's deletion removes its ref and its copy beside a reader that
+/// does not hold the store exclusively, so nothing stands, as the metadata would have said a
+/// moment later.
+fn bytes_or_absent(read: std::io::Result<Vec<u8>>) -> std::io::Result<MetaCopyState> {
+    match read {
+        Ok(bytes) => Ok(MetaCopyState::Bytes(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(MetaCopyState::Absent),
+        Err(e) => Err(e),
     }
 }
 
@@ -3666,18 +3678,28 @@ impl CopyFinding {
     /// cannot be kept unread. An entry gone since the listing, and a name no pallet can have, hide
     /// none.
     pub(crate) fn refusal(&self) -> Option<String> {
-        const UNREAD: &str = "The copies of the pallets' refs could not all be read, so what they name cannot be kept";
         match self {
-            Self::FolderUnread { path, error } | Self::Unread { path, error } => {
-                Some(format!("{}: \"{}\" could not be read: {}", UNREAD, path.to_string_lossy(), error))
-            }
+            Self::FolderUnread { path, error } | Self::Unread { path, error } => Some(format!(
+                "{}: \"{}\" could not be read: {}. Make it readable, then run the command again.",
+                COPIES_UNREAD, path.to_string_lossy(), error
+            )),
             Self::Link { path, at_folder } => Some(format!(
                 "{}: a link stands at \"{}\", {}the folder that holds them, and no copy is read through a link. {}",
-                UNREAD, path.to_string_lossy(), if *at_folder { "" } else { "in " }, link_step(path, RERUN)
+                COPIES_UNREAD, path.to_string_lossy(), if *at_folder { "" } else { "in " }, link_step(path, RERUN)
             )),
             Self::Gone { .. } | Self::NotUtf8 { .. } | Self::InvalidName { .. } => None,
         }
     }
+}
+
+/// The opening of every refusal a reader that keeps the heads the user refs' copies name gives
+/// over a copy it cannot read.
+const COPIES_UNREAD: &str = "The copies of the pallets' refs could not all be read, so what they name cannot be kept";
+
+/// The refusal of a reader that keeps the heads the user refs' copies name, where the copy at
+/// `path` failed its read ([`read_file_state`]) with `error`.
+pub(crate) fn unreadable_user_copy(path: &Path, error: &str) -> String {
+    format!("{}: {}. {}", COPIES_UNREAD, error, unreadable_copy_step(path))
 }
 
 /// The finding for an entry of the copy folder that the listing named and whose read then failed
@@ -3798,9 +3820,24 @@ pub(crate) mod tests {
         assert!(matches!(unread, CopyFinding::Unread { .. }), "{:?}", unread);
         assert_eq!(unread.refusal().unwrap(), format!(
             "The copies of the pallets' refs could not all be read, so what they name cannot be kept: \"/w/.forklift/pallets-copy/a\" \
-            could not be read: {}",
+            could not be read: {}. Make it readable, then run the command again.",
             std::io::Error::from(std::io::ErrorKind::PermissionDenied)
         ));
+    }
+
+    // A ref or copy removed between its metadata read and its read stands no more, as a pallet's
+    // deletion beside a reader that does not hold the store exclusively leaves it; any other
+    // failure is unread. The race cannot be staged deterministically, so the classifier is pinned
+    // directly. Mutation: let NotFound through as an error → the removed copy reads unread, red.
+    #[test]
+    fn a_file_removed_after_its_metadata_read_reads_absent() {
+        let removed = bytes_or_absent(Err(std::io::Error::from(std::io::ErrorKind::NotFound)));
+        let unread = bytes_or_absent(Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+        let read = bytes_or_absent(Ok(b"bytes".to_vec()));
+
+        assert!(matches!(removed, Ok(MetaCopyState::Absent)), "{:?}", removed.map_err(|e| e.kind()));
+        assert!(matches!(unread, Err(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied), "{:?}", unread.map_err(|e| e.kind()));
+        assert!(matches!(read, Ok(MetaCopyState::Bytes(ref bytes)) if bytes == b"bytes"));
     }
 
     // Every folder that can hold a ref is synced: each folder of the user ref tree, the meta refs'

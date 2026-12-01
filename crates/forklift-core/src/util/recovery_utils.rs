@@ -2818,14 +2818,17 @@ pub(crate) enum NotedIn {
 /// nothing and fails nothing; one that cannot be read is an error under `FailClosed` and a note
 /// under `Tolerate`, as a ref is. The copy of a ref that does not read is not consulted here.
 ///
-/// Under `FailClosed` only, the user parcels also gain every held head a user ref's copy names
-/// ([`user_copy_heads`]), whatever stands at its ref's path, and a copy that cannot be read is an
-/// error. Under `Tolerate` no user copy is read: heal's walk and a tombstone repair both read
-/// through it, and neither may count a copy as a holder ([`collect_walk_roots`],
-/// [`durable_root_sources`]).
+/// With `copies` at [`UserCopies::Read`], every held head a user ref's copy names is returned
+/// apart ([`user_copy_heads`]), whatever stands at its ref's path, and a copy that cannot be read
+/// is an error.
+///
+/// # Returns
+/// * `Ok((user_heads, copy_heads, meta_heads))` - The user pallet heads, the copies' heads (empty
+///   under [`UserCopies::Skip`]), and the meta pallet heads with their copies' heads.
+/// * `Err(String)` - A ref or copy that cannot be read, where that fails the read.
 fn pallet_ref_heads(
-    bay_policy: &bay_utils::BayReadPolicy, noted_in: NotedIn, degraded: &mut Vec<String>, unread: &mut Vec<String>,
-) -> Result<(Vec<String>, Vec<String>), String> {
+    bay_policy: &bay_utils::BayReadPolicy, copies: UserCopies, noted_in: NotedIn, degraded: &mut Vec<String>, unread: &mut Vec<String>,
+) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
     let mut parcels: Vec<String> = Vec::new();
     let mut meta_heads: Vec<String> = Vec::new();
 
@@ -2883,12 +2886,40 @@ fn pallet_ref_heads(
         }
     }
 
-    if matches!(bay_policy, bay_utils::BayReadPolicy::FailClosed) {
-        let copied = user_copy_heads(&parcels)?;
-        parcels.extend(copied);
-    }
+    let copy_heads = match copies {
+        UserCopies::Read => user_copy_heads(&parcels)?,
+        UserCopies::Skip => Vec::new(),
+    };
 
-    Ok((parcels, meta_heads))
+    Ok((parcels, copy_heads, meta_heads))
+}
+
+/// Whether [`pallet_ref_heads`] reads the user refs' copies.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UserCopies {
+    Read,
+    /// Heal's walk and a tombstone repair both read through a copy, and neither may count one as
+    /// a holder ([`collect_walk_roots`], [`durable_root_sources`]); a reader of meta history alone
+    /// has no use for one ([`meta_root_heads`]).
+    Skip,
+}
+
+/// The roots of meta history alone: every meta pallet head, its copy's head among them, and the
+/// trust anchor's `adopts` pin ([`GcRootSources::adopted_heads`]), read fail-closed. No user ref's
+/// copy is read, nor any bay, haul, tombstone, mirror or shard record [`gc_root_sources`] reads:
+/// none roots meta history, so none may fail this read.
+pub(crate) fn meta_root_heads() -> Result<Vec<String>, String> {
+    let (mut degraded, mut unread_refs) = (Vec::new(), Vec::new());
+    let (_, _, mut heads) = pallet_ref_heads(
+        &bay_utils::BayReadPolicy::FailClosed, UserCopies::Skip, NotedIn::Other, &mut degraded, &mut unread_refs,
+    )?;
+    let trust_pins = office_utils::collect_trust_pin_roots(office_utils::TrustPinReadPolicy::FailClosed)?;
+    heads.extend(
+        trust_pins.roots.into_iter()
+            .filter(|(_, policy)| *policy == office_utils::PinAbsencePolicy::Loss)
+            .map(|(hash, _)| hash),
+    );
+    Ok(heads)
 }
 
 /// Every head a user ref's copy names that the store holds and `ref_heads` lacks, whatever stands
@@ -2915,7 +2946,9 @@ fn user_copy_heads(ref_heads: &[String]) -> Result<Vec<String>, String> {
     let mut heads: Vec<String> = Vec::new();
     for name in names {
         let path = pallet_utils::copy_durable_path(pallet_utils::PalletNamespace::User, &name);
-        let head = match pallet_utils::read_file_state(path.as_path())? {
+        let state = pallet_utils::read_file_state(path.as_path())
+            .map_err(|error| pallet_utils::unreadable_user_copy(path.as_path(), &error))?;
+        let head = match state {
             pallet_utils::MetaCopyState::Bytes(bytes) => pallet_utils::parse_ref_bytes(&bytes),
             pallet_utils::MetaCopyState::Absent | pallet_utils::MetaCopyState::Other => None,
         };
@@ -2937,11 +2970,14 @@ fn user_copy_heads(ref_heads: &[String]) -> Result<Vec<String>, String> {
 pub(crate) fn durable_root_sources(tombstone_heads: Vec<String>) -> Result<GcRootSources, String> {
     let mut degraded: Vec<String> = Vec::new();
     let mut unread_refs: Vec<String> = Vec::new();
-    let (parcels, meta_heads) = pallet_ref_heads(&bay_utils::BayReadPolicy::Tolerate, NotedIn::Other, &mut degraded, &mut unread_refs)?;
+    let (parcels, copy_heads, meta_heads) = pallet_ref_heads(
+        &bay_utils::BayReadPolicy::Tolerate, UserCopies::Skip, NotedIn::Other, &mut degraded, &mut unread_refs,
+    )?;
     let trust_pins = office_utils::collect_trust_pin_roots(office_utils::TrustPinReadPolicy::FailClosed)?;
 
     Ok(GcRootSources {
         parcels,
+        copy_heads,
         meta_heads,
         haul_heads: Vec::new(),
         tombstone_heads,
@@ -2956,9 +2992,12 @@ pub(crate) fn durable_root_sources(tombstone_heads: Vec<String>) -> Result<GcRoo
 /// [`gc_root_sources`]'s result — see that function's own doc comment.
 pub(crate) struct GcRootSources {
     /// Every user pallet head plus every readable bay's base, parked parcels and in-progress
-    /// consolidation and cherry-pick parcels; read `FailClosed`, also every held head a user ref's
-    /// copy names ([`pallet_ref_heads`]).
+    /// consolidation and cherry-pick parcels.
     pub parcels: Vec<String>,
+    /// Read `FailClosed` only: every held head a user ref's copy names and no user pallet head
+    /// does ([`user_copy_heads`]). Kept apart from [`Self::parcels`] because each is the head of a
+    /// pallet heal can rebuild, which a prune judges as it judges a live pallet's.
+    pub copy_heads: Vec<String>,
     /// Every meta pallet head. With [`Self::adopted_heads`], the only roots of meta history
     /// ([`WalkClass`]).
     pub meta_heads: Vec<String>,
@@ -2995,10 +3034,11 @@ pub(crate) struct GcRootSources {
 }
 
 impl GcRootSources {
-    /// Every parcel a walk starts from: [`Self::parcels`], the meta pallet heads, the haul,
-    /// tombstone and mirror heads, and the trust-pin parcels.
+    /// Every parcel a walk starts from: [`Self::parcels`], the copies' heads, the meta pallet
+    /// heads, the haul, tombstone and mirror heads, and the trust-pin parcels.
     pub fn heads(&self) -> Vec<String> {
         let mut heads = self.parcels.clone();
+        heads.extend(self.copy_heads.iter().cloned());
         heads.extend(self.meta_heads.iter().cloned());
         heads.extend(self.haul_heads.iter().cloned());
         heads.extend(self.tombstone_heads.iter().cloned());
@@ -3077,7 +3117,12 @@ pub(crate) fn gc_root_sources(
 ) -> Result<GcRootSources, String> {
     let mut degraded: Vec<String> = Vec::new();
     let mut unread_refs: Vec<String> = Vec::new();
-    let (mut parcels, meta_heads) = pallet_ref_heads(&bay_policy, noted_in, &mut degraded, &mut unread_refs)?;
+    // A user ref's copy is read under `FailClosed` only: see `UserCopies::Skip`.
+    let copies = match bay_policy {
+        bay_utils::BayReadPolicy::FailClosed => UserCopies::Read,
+        bay_utils::BayReadPolicy::Tolerate => UserCopies::Skip,
+    };
+    let (mut parcels, copy_heads, meta_heads) = pallet_ref_heads(&bay_policy, copies, noted_in, &mut degraded, &mut unread_refs)?;
 
     // A haul's proposed head is merged from the recorded hash, whatever its source pallet holds
     // now. Read under `bay_policy`: like a bay's state, it is a record outside the pallet refs
@@ -3162,7 +3207,9 @@ pub(crate) fn gc_root_sources(
         walk_shard_files(&dir.join(FOLDER_NAME_INVENTORY_ROOT), &mut shard_leaves)?;
     }
 
-    Ok(GcRootSources { parcels, meta_heads, haul_heads, tombstone_heads, mirror_roots, pin_parcels: trust_pins.roots, shard_leaves, degraded, unread_refs })
+    Ok(GcRootSources {
+        parcels, copy_heads, meta_heads, haul_heads, tombstone_heads, mirror_roots, pin_parcels: trust_pins.roots, shard_leaves, degraded, unread_refs,
+    })
 }
 
 /// Collect every durable ref source's roots — see [`WalkRoots`].
@@ -9350,7 +9397,7 @@ mod tests {
             its copy from a backup, then run the command again.))";
         for (noted_in, heal_named) in [(NotedIn::Heal, false), (NotedIn::Other, true)] {
             let (mut degraded, mut unread) = (Vec::new(), Vec::new());
-            pallet_ref_heads(&bay_utils::BayReadPolicy::Tolerate, noted_in, &mut degraded, &mut unread).unwrap();
+            pallet_ref_heads(&bay_utils::BayReadPolicy::Tolerate, UserCopies::Skip, noted_in, &mut degraded, &mut unread).unwrap();
             assert_eq!(unread, vec!["side".to_string(), "@kv".to_string(), "@tags".to_string()], "{:?}", degraded);
             let side = degraded.iter().find(|note| note.contains("the ref of pallet \"side\"")).expect("side is noted");
             assert!(side.contains("does not hold a parcel hash. Nothing was changed."), "{:?}: {}", noted_in, side);

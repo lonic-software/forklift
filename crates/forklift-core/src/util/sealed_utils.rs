@@ -1185,6 +1185,7 @@ pub fn walk(parcels: &[String], tolerated: &Tolerated, unrecorded: Unrecorded) -
     // The roots whose absence is loss: what this warehouse's own refs set, and what the caller named.
     let mut loss_roots: HashSet<String> = parcels.iter().cloned().collect();
     loss_roots.extend(sources.parcels.iter().cloned());
+    loss_roots.extend(sources.copy_heads.iter().cloned());
     loss_roots.extend(sources.meta_heads.iter().cloned());
     loss_roots.extend(sources.tombstone_heads.iter().cloned());
     loss_roots.extend(sources.adopted_heads());

@@ -627,6 +627,7 @@ pub(crate) mod tests {
         let opening = "The copies of the pallets' refs could not all be read, so what they name cannot be kept: ";
         let folder_step = "Put a folder where the link stands, moving the link aside (with what it points to copied into \
             the folder, if it belongs to this warehouse), then run the command again.";
+        let readable_step = "Make it readable, then run the command again.";
         let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 
         let mut failures = Vec::new();
@@ -641,7 +642,7 @@ pub(crate) mod tests {
             let expected = match row {
                 "unreadable folder" => {
                     mode(&folder, 0o000);
-                    format!("{}\"{}\" could not be read: Permission denied (os error 13)", opening, folder.to_string_lossy())
+                    format!("{}\"{}\" could not be read: Permission denied (os error 13). {}", opening, folder.to_string_lossy(), readable_step)
                 }
                 "link at the folder" => {
                     file_utils::rename(&folder, outside.join("copies")).unwrap();
@@ -665,13 +666,17 @@ pub(crate) mod tests {
                     std::fs::write(folder.join("team/x"), format!("{}\n", "ab".repeat(32))).unwrap();
                     mode(&folder.join("team"), 0o444);
                     format!(
-                        "{}\"{}\" could not be read: Permission denied (os error 13)",
-                        opening, folder.join("team/x").to_string_lossy()
+                        "{}\"{}\" could not be read: Permission denied (os error 13). {}",
+                        opening, folder.join("team/x").to_string_lossy(), readable_step
                     )
                 }
                 _ => {
                     mode(&user_copy("main"), 0o000);
-                    format!("Error while reading \"{}\": Permission denied (os error 13)", user_copy("main").to_string_lossy())
+                    format!(
+                        "{}Error while reading \"{}\": Permission denied (os error 13). Make the copy and the folders on the way \
+                        to it readable, moving aside anything that stands where one of those folders goes, then run the command again.",
+                        opening, user_copy("main").to_string_lossy()
+                    )
                 }
             };
 
@@ -691,6 +696,31 @@ pub(crate) mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The roots of meta history, which reseal reads, read no copy of a user ref: a link at the
+    /// copy folder, which refuses gc, leaves them reading as they read before it stood.
+    ///
+    /// Revert: read the user copies there → they refuse as gc does.
+    #[cfg(unix)]
+    #[test]
+    fn the_meta_roots_read_no_copy_of_a_user_ref() {
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let scratch = Scratch::new_in(&base, "meta-roots-no-copy");
+        two_stacked_parcels();
+        let before = crate::util::recovery_utils::meta_root_heads().expect("the meta roots read");
+
+        let folder = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
+        let outside = scratch.root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        file_utils::rename(&folder, outside.join("copies")).unwrap();
+        std::os::unix::fs::symlink(outside.join("copies"), &folder).unwrap();
+
+        assert!(collect_garbage(0).is_err(), "the link at the copy folder refuses gc");
+        match crate::util::recovery_utils::meta_root_heads() {
+            Ok(after) => assert_eq!(after, before),
+            Err(error) => panic!("the meta roots refused over a user ref's copy: {}", error),
+        }
     }
 
     /// A copy naming a parcel the store may hold behind a pack index that does not parse refuses
