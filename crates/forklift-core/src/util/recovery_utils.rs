@@ -643,6 +643,10 @@ async fn resolve_the_rest(
 ) -> Result<HealOutcome, RunRefused> {
     let mut remainder: BTreeSet<PathBuf> = BTreeSet::new();
     let mut dangling_lines: Vec<String> = Vec::new();
+    // A dangling record's own way out, once per distinct step in the order first met, and how many
+    // dangling records those ways out cover (see `dangling_refusal`).
+    let mut ways_out: Vec<String> = Vec::new();
+    let mut covered: usize = 0;
 
     // §3.2 D4: a corrupt-present recorded path is force-fetch-eligible when a remote is
     // configured — computed up front (cheap, local, no network) since the hash-mismatch
@@ -805,9 +809,28 @@ async fn resolve_the_rest(
             // The removal that was keeping a ref's bytes in it stopped before it removed the ref.
             // While that ref stands, it holds the bytes, so the absence is the visible state and
             // is made durable, as a removed ref's is. Beside no standing ref, the record stays:
-            // the bytes may be in neither file.
+            // the bytes may be in neither file. A ref behind a link is read by no reader, so the
+            // bytes are not shown to be in a ref either: the record stays, and the refusal carries
+            // that link's own way out.
             VanishedClass::Keepsake => match keepsake_ref_standing(relative) {
-                Ok(Some(pallet)) => match sync_nearest_ancestor(root, relative) {
+                Ok(KeepsakeRef::BehindLink { pallet, link }) => {
+                    let link = std::path::absolute(&link).unwrap_or(link);
+                    remainder.insert(relative.clone());
+                    dangling_lines.push(format!(
+                        "a lost keepsake of pallet \"{}\"'s ref, which lies behind a link at \"{}\", a folder \
+                        on the way to it: \"{}\"",
+                        pallet, link.to_string_lossy(), relative.to_string_lossy()
+                    ));
+                    let way_out = format!(
+                        "For the link at \"{}\": {}",
+                        link.to_string_lossy(), pallet_utils::link_on_the_way_step("run \"forklift heal\" again")
+                    );
+                    if !ways_out.contains(&way_out) {
+                        ways_out.push(way_out);
+                    }
+                    covered += 1;
+                }
+                Ok(KeepsakeRef::Stands(pallet)) => match sync_nearest_ancestor(root, relative) {
                     Ok(()) => {
                         refs_resolved.push(relative.to_string_lossy().into_owned());
                         vanished_notes.push(format!(
@@ -824,7 +847,7 @@ async fn resolve_the_rest(
                         ));
                     }
                 },
-                Ok(None) => {
+                Ok(KeepsakeRef::NoRef) => {
                     remainder.insert(relative.clone());
                     dangling_lines.push(format!(
                         "a lost keepsake of a pallet's ref, beside no ref file of a pallet whose slot it is: \"{}\"",
@@ -1345,7 +1368,7 @@ async fn resolve_the_rest(
         })
     } else {
         let kept_by_unread_refs = if kept_for_an_incomplete_walk { walk.unread_refs } else { Vec::new() };
-        Err(RunRefused { error: dangling_refusal(root, &dangling_lines, &incomplete_reasons), kept_by_unread_refs, notes })
+        Err(RunRefused { error: dangling_refusal(root, &dangling_lines, &incomplete_reasons, &ways_out, covered), kept_by_unread_refs, notes })
     }
 }
 
@@ -2589,30 +2612,49 @@ fn meta_partner_lacks_head(state: Result<pallet_utils::MetaCopyState, String>) -
     }
 }
 
-/// The user pallet whose ref a keepsake at `relative` (`removed-refs/<…>`) was taken from, when
-/// that ref still stands as a file: the one pallet whose slot the keepsake's single name is
-/// (`ref_heal::kept_pallet`). `None` when the path is no pallet's slot, or nothing stands at the
-/// ref but a link, a folder or nothing at all; a state that cannot be read is an error, never
-/// taken for either answer.
-fn keepsake_ref_standing(relative: &Path) -> Result<Option<String>, String> {
+/// What stands at the user ref a keepsake was taken from (see [`keepsake_ref_standing`]).
+#[derive(Debug, PartialEq, Eq)]
+enum KeepsakeRef {
+    /// The ref of this pallet stands as a file, read with no link on the way.
+    Stands(String),
+    /// No ref file of a pallet whose slot the keepsake is.
+    NoRef,
+    /// A link to a folder stands at `link`, a folder on the way to `pallet`'s ref: every reader
+    /// refuses a ref read through it, so it is no ref this warehouse reads.
+    BehindLink { pallet: String, link: PathBuf },
+}
+
+/// What stands at the user ref a keepsake at `relative` (`removed-refs/<…>`) was taken from: the
+/// one pallet whose slot the keepsake's single name is (`ref_heal::kept_pallet`). The way to the
+/// ref is judged first ([`pallet_utils::link_on_the_way`]): a first link on the way that points to
+/// a folder is [`KeepsakeRef::BehindLink`]. A link not to a folder falls through to the ref's own
+/// reading, as does a way with no link: a file is [`KeepsakeRef::Stands`]; the path being no
+/// pallet's slot, or a link, a folder or nothing at the ref, is [`KeepsakeRef::NoRef`]. A state
+/// that cannot be read, the way to the ref included, is an error, never taken for an answer.
+fn keepsake_ref_standing(relative: &Path) -> Result<KeepsakeRef, String> {
     let names: Vec<String> = relative.components().skip(1)
         .map(|component| component.as_os_str().to_string_lossy().into_owned())
         .collect();
     let [name] = names.as_slice() else {
-        return Ok(None);
+        return Ok(KeepsakeRef::NoRef);
     };
     let Some(pallet) = crate::util::ref_heal::kept_pallet(name) else {
-        return Ok(None);
+        return Ok(KeepsakeRef::NoRef);
     };
 
     let path = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, &pallet);
+    if let Some(link) = pallet_utils::link_on_the_way(&path)? {
+        if pallet_utils::links_to_folder(&link) {
+            return Ok(KeepsakeRef::BehindLink { pallet, link });
+        }
+    }
     match std::fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.is_file() => Ok(Some(pallet)),
-        Ok(_) => Ok(None),
+        Ok(metadata) if metadata.is_file() => Ok(KeepsakeRef::Stands(pallet)),
+        Ok(_) => Ok(KeepsakeRef::NoRef),
         // As `pallet_utils::does_pallet_exist` reads them: a ref under a parent that is a file,
         // or at a name the host cannot hold, is not there.
         Err(error) if matches!(error.kind(),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory | std::io::ErrorKind::InvalidFilename) => Ok(None),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory | std::io::ErrorKind::InvalidFilename) => Ok(KeepsakeRef::NoRef),
         Err(error) => Err(format!("\"{}\": {}", path.to_string_lossy(), error)),
     }
 }
@@ -5107,7 +5149,12 @@ fn torn_rescan_dangling_refusal(root: &Path, lines: &[String]) -> CoreError {
 /// (not because it definitely still is), so the message says so plainly and points at the actual
 /// fix (repair the named source) rather than only the heavyweight exits, which do not apply to a
 /// hash that may turn out fine once every source is readable again.
-fn dangling_refusal(root: &Path, lines: &[String], degraded: &[String]) -> CoreError {
+///
+/// `ways_out`: the steps of the dangling records that have one of their own, each already ending in
+/// rerunning heal; `covered`: how many of `lines` those steps cover. With none, the next step is
+/// the heavyweight one alone. With some, it opens with them; the heavyweight text follows unless
+/// they cover every line with no degraded source, and then speaks of "every other" reference.
+fn dangling_refusal(root: &Path, lines: &[String], degraded: &[String], ways_out: &[String], covered: usize) -> CoreError {
     let named: Vec<&String> = lines.iter().take(MAX_NAMED_DANGLING).collect();
     let overflow = lines.len().saturating_sub(named.len());
 
@@ -5126,14 +5173,18 @@ fn dangling_refusal(root: &Path, lines: &[String], degraded: &[String]) -> CoreE
         ));
     }
 
-    let next_step = if degraded.is_empty() {
-        format!(
-            "Every dangling reference needs a heavyweight resolution: {} Re-run \"forklift heal\" \
-            once you have resolved what you can; it reports exactly what is left.",
-            HEAVYWEIGHT_EXITS
-        )
+    let heavyweight = if degraded.is_empty() {
+        if !ways_out.is_empty() && covered >= lines.len() {
+            None
+        } else {
+            Some(format!(
+                "{} dangling reference needs a heavyweight resolution: {} Re-run \"forklift heal\" \
+                once you have resolved what you can; it reports exactly what is left.",
+                if ways_out.is_empty() { "Every" } else { "Every other" }, HEAVYWEIGHT_EXITS
+            ))
+        }
     } else {
-        format!(
+        Some(format!(
             "At least one of these could not be conclusively checked because a source of durable \
             references (a bay's saved state, the office record, or a pallet ref), or a pack index holding \
             objects they reach, could not be read this run — fix it (for a pack index: restore its pack files from a good \
@@ -5144,8 +5195,9 @@ fn dangling_refusal(root: &Path, lines: &[String], degraded: &[String]) -> CoreE
             \"forklift heal\"; it may resolve on its own once everything is readable. Whatever \
             is still dangling after that needs a heavyweight resolution: {}",
             HEAVYWEIGHT_EXITS
-        )
+        ))
     };
+    let next_step = ways_out.iter().cloned().chain(heavyweight).collect::<Vec<_>>().join(" ");
 
     CoreError::refusal(RefusalCode::DurabilityTaint, message, next_step)
 }
@@ -12920,24 +12972,79 @@ mod tests {
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
 
-    // SPIKE (FORK-517 S2d4 design): a keepsake's ref is judged through a link on the way, and a
-    // keepsake is written through a link at the removed-refs folder. Each assertion states today's
-    // defect and inverts with the fix.
+    /// The next step of the dangling refusal, over every shape of its ways out: none, or one
+    /// covering every dangling record or only some, each with no degraded source or one. With no
+    /// way out the step is the heavyweight one alone; a way out comes first, and the heavyweight
+    /// text follows it, speaking of "every other" reference, unless the ways out cover every record
+    /// with nothing degraded. (No way out covering every record would need no records at all, which
+    /// never reaches this refusal.)
+    #[test]
+    fn the_dangling_refusal_opens_with_the_records_own_ways_out() {
+        const HEAVY: &str = "clone afresh from a configured remote if one still has what is missing (\"forklift clone\"), \
+            reproduce it by re-running whatever operation created it if its content still exists in your working tree \
+            (\"forklift load\" then \"forklift stack\"), or accept the loss — Forklift has no in-tool way to drop a single \
+            dangling reference yet, so an object neither remedy reaches stays lost until one of those two applies.";
+        let plain = format!(
+            "Every dangling reference needs a heavyweight resolution: {} Re-run \"forklift heal\" once you have resolved \
+            what you can; it reports exactly what is left.", HEAVY
+        );
+        let other = format!(
+            "Every other dangling reference needs a heavyweight resolution: {} Re-run \"forklift heal\" once you have \
+            resolved what you can; it reports exactly what is left.", HEAVY
+        );
+        let degraded_step = format!(
+            "At least one of these could not be conclusively checked because a source of durable references (a bay's saved \
+            state, the office record, or a pallet ref), or a pack index holding objects they reach, could not be read this \
+            run — fix it (for a pack index: restore its pack files from a good copy, move an index that does not parse out \
+            of the pack folder only if it holds nothing this warehouse needs, or re-create the warehouse for one of another \
+            format version; for a pallet ref: restore it and its copy, with the parcels they name, from a backup of the \
+            warehouse), then re-run \"forklift heal\"; it may resolve on its own once everything is readable. Whatever is \
+            still dangling after that needs a heavyweight resolution: {}", HEAVY
+        );
+        let way = "For the link at \"/w/l\": Put a folder there, then run \"forklift heal\" again.";
+        let lines = vec!["one".to_string(), "two".to_string()];
+        let none: Vec<String> = Vec::new();
+        let ways = vec![way.to_string()];
+        let degraded = vec!["a bay could not be read.".to_string()];
+
+        let rows: [(&str, &[String], usize, &[String], String); 6] = [
+            ("no ways, none degraded", &none, 0, &none, plain.clone()),
+            ("no ways, degraded", &none, 0, &degraded, degraded_step.clone()),
+            ("one way covering all, none degraded", &ways, 2, &none, way.to_string()),
+            ("one way covering all, degraded", &ways, 2, &degraded, format!("{} {}", way, degraded_step)),
+            ("one way covering some, none degraded", &ways, 1, &none, format!("{} {}", way, other)),
+            ("one way covering some, degraded", &ways, 1, &degraded, format!("{} {}", way, degraded_step)),
+        ];
+        for (row, ways_out, covered, degraded, expected) in rows {
+            match dangling_refusal(Path::new("/w"), &lines, degraded, ways_out, covered) {
+                CoreError::Refusal { code, next_step, .. } => {
+                    assert_eq!(code, RefusalCode::DurabilityTaint, "{}", row);
+                    assert_eq!(next_step, expected, "{}", row);
+                }
+                other => panic!("{}: not a refusal: {:?}", row, other),
+            }
+        }
+    }
+
+    /// A keepsake's ref is read only where no link to a folder stands on the way to it.
     #[cfg(unix)]
-    mod s2d4_spike {
+    mod keepsake_ref_behind_a_link {
         use super::*;
         use crate::globals::StorageRootScope;
 
         fn scratch(tag: &str) -> PathBuf {
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
             let base = std::env::temp_dir().canonicalize().unwrap();
-            let root = base.join(format!("forklift-s2d4-spike-{}-{}-{}", tag, std::process::id(), nanos));
+            let root = base.join(format!("forklift-keepsake-link-{}-{}-{}", tag, std::process::id(), nanos));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             root
         }
 
+        /// A link at `pallets/a` to a folder holding `b` is the ref of `a/b` behind a link, named
+        /// by the link's absolute path; a link there to a file, or to nothing, falls through to the
+        /// ref's own reading, which finds no ref file.
         #[test]
-        fn spike_a_keepsake_ref_behind_a_link_reads_as_standing() {
+        fn a_keepsake_ref_behind_a_link_to_a_folder_is_named_as_such() {
             let root = scratch("standing");
             let _scope = StorageRootScope::enter(&root);
             crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
@@ -12945,21 +13052,55 @@ mod tests {
             let outside = root.join("outside");
             std::fs::create_dir_all(&outside).unwrap();
             std::fs::write(outside.join("b"), b"anything\n").unwrap();
+            let file = root.join("file");
+            std::fs::write(&file, b"anything\n").unwrap();
             let at = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a");
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::os::unix::fs::symlink(&outside, &at).unwrap();
-
             let relative = Path::new("removed-refs").join(crate::util::ref_heal::kept_name("a/b", 0));
-            // DEFECT: the file behind the link is taken for a standing ref.
-            assert_eq!(keepsake_ref_standing(&relative), Ok(Some("a/b".to_string())));
-            // A reader of the same ref refuses it, naming the link.
-            let read = pallet_utils::get_pallet_head("a/b").expect_err("a reader refuses a ref behind a link");
-            assert!(read.to_string().contains("link"), "{}", read);
+
+            let rows: [(&str, &Path, KeepsakeRef); 3] = [
+                ("a link to a folder", &outside, KeepsakeRef::BehindLink { pallet: "a/b".to_string(), link: at.clone() }),
+                ("a link to a file", &file, KeepsakeRef::NoRef),
+                ("a link to nothing", &root.join("nothing"), KeepsakeRef::NoRef),
+            ];
+            for (row, target, expected) in rows {
+                std::os::unix::fs::symlink(target, &at).unwrap();
+                assert_eq!(keepsake_ref_standing(&relative), Ok(expected), "{}", row);
+                crate::util::file_utils::remove_file_or_link(&at).unwrap();
+            }
+            assert!(at.is_absolute(), "the link is named by its absolute path: {:?}", at);
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
 
+        /// A way to the ref that cannot be judged is an error, never "no ref file".
         #[test]
-        fn spike_heal_resolves_a_keepsake_whose_ref_stands_only_behind_a_link() {
+        fn a_keepsake_ref_whose_way_cannot_be_read_is_an_error() {
+            use std::os::unix::fs::PermissionsExt;
+
+            if unsafe { libc::geteuid() } == 0 {
+                return;
+            }
+            let root = scratch("unreadable");
+            let _scope = StorageRootScope::enter(&root);
+            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+
+            let pallets = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a").parent().unwrap().to_path_buf();
+            std::fs::create_dir_all(pallets.join("a")).unwrap();
+            std::fs::write(pallets.join("a").join("b"), b"anything\n").unwrap();
+            std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let relative = Path::new("removed-refs").join(crate::util::ref_heal::kept_name("a/b", 0));
+            let read = keepsake_ref_standing(&relative);
+            std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            assert!(read.is_err(), "an unreadable way to the ref is never an answer: {:?}", read);
+            crate::util::file_utils::remove_dir_all(&root).ok();
+        }
+
+        /// Heal keeps the record of a lost keepsake whose ref lies behind a link to a folder,
+        /// refusing with that link's own way out; once a folder stands where the link stood, the
+        /// next heal resolves it.
+        #[test]
+        fn heal_keeps_a_keepsake_whose_ref_lies_behind_a_link() {
             use crate::util::file_utils::SyncDirFaultGuard;
 
             let _serial = lock_activation();
@@ -12980,45 +13121,47 @@ mod tests {
                     .expect_err("a keepsake whose folder sync fails fails the removal");
             }
             crate::util::file_utils::remove_file(&forklift.join("removed-refs").join(&kept)).unwrap();
+            // A second lost keepsake, of a/c, whose ref stands beside a/b's: two records lie behind
+            // the one link below and share its way out. (The standing taint refuses a second
+            // removal, so its record is planted as the first one left its own.)
+            std::fs::write(pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a/c"), &unreadable).unwrap();
+            let kept_c = crate::util::ref_heal::kept_name("a/c", 0);
+            taint_utils::record_taint(&[&forklift.join("removed-refs").join(&kept_c)]).unwrap();
 
-            // The folder holding the ref moves out of the warehouse and a link takes its place.
+            // The folder holding the refs moves out of the warehouse and a link takes its place.
             let folder = reference.parent().unwrap().to_path_buf();
             let outside = root.join("outside");
             std::fs::rename(&folder, &outside).unwrap();
             std::os::unix::fs::symlink(&outside, &folder).unwrap();
 
-            // DEFECT: heal resolves the record and clears, saying the ref still stands, while every
-            // reader of that ref refuses it behind the link.
-            let outcome = run_heal().expect("today the record is resolved");
+            let refused = run_heal().expect_err("a keepsake whose ref lies behind a link is not resolved");
+            let recorded = taint_utils::read_taints(&forklift).unwrap().recorded;
+            for kept in [&kept, &kept_c] {
+                assert!(
+                    recorded.iter().any(|path| path.to_string_lossy().ends_with(kept.as_str())),
+                    "the record of {} stays recorded: {:?}", kept, recorded
+                );
+            }
+            match refused {
+                CoreError::Refusal { code, message, next_step, .. } => {
+                    assert_eq!(code, RefusalCode::DurabilityTaint);
+                    assert!(message.contains(": 2 reference(s) remain dangling"), "both records dangle: {}", message);
+                    assert!(message.contains(&format!("\"{}\"", folder.to_string_lossy())), "the message names the link: {}", message);
+                    assert_eq!(next_step, format!(
+                        "For the link at \"{}\": Put a folder where the link stands, moving the link aside (with what it \
+                        points to copied into the folder, if it belongs to this warehouse), then run \"forklift heal\" again.",
+                        folder.to_string_lossy()
+                    ));
+                }
+                other => panic!("not a refusal: {:?}", other),
+            }
+
+            // The way out: a folder holding what the link pointed to, where the link stood.
+            crate::util::file_utils::remove_file_or_link(&folder).unwrap();
+            std::fs::rename(&outside, &folder).unwrap();
+            let outcome = run_heal().expect("with a folder where the link stood, the ref stands");
             assert!(outcome.notes.iter().any(|note| note.contains("which still stands")), "{:?}", outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "today nothing stays recorded");
-            assert!(pallet_utils::get_pallet_head("a/b").is_err(), "a reader refuses the ref behind the link");
-            crate::util::file_utils::remove_dir_all(&root).ok();
-        }
-
-        #[test]
-        fn spike_a_keepsake_is_written_through_a_link_at_the_removed_refs_folder() {
-            let _serial = lock_activation();
-            taint_utils::activate();
-            let root = scratch("keep");
-            let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
-            let forklift = forklift_root();
-
-            let unreadable = vec![0u8; 16];
-            let reference = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "side");
-            std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
-            std::fs::write(&reference, &unreadable).unwrap();
-            let outside = root.join("outside");
-            std::fs::create_dir_all(&outside).unwrap();
-            std::os::unix::fs::symlink(&outside, forklift.join("removed-refs")).unwrap();
-
-            // DEFECT: the removal keeps the ref's only bytes behind the link, outside the
-            // warehouse, and removes the ref.
-            pallet_utils::remove_damaged_ref("side", &unreadable, &pallet_utils::MetaCopyState::Absent, &taint_utils::DurablePath::keepsake("side"))
-                .expect("today the removal goes through");
-            assert_eq!(std::fs::read(outside.join("side")).unwrap(), unreadable, "the bytes are kept behind the link");
-            assert!(std::fs::symlink_metadata(&reference).is_err(), "the ref is removed");
+            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing stays recorded");
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
     }
