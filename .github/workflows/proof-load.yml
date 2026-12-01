@@ -4,7 +4,8 @@
 # damaged-file binding, and the environment and volume faults against one small seed.
 #
 # Non-blocking while its flake rate is unknown: the run step continues on error, so the job reports
-# its grades without failing the check. Whether and how it gates after the trial is FORK-445.
+# its grades without failing the check. Whether and how it gates after the trial is FORK-445. The
+# build and the test-only-hook check that follows it do fail the job.
 #
 # The replay job replays this repository's own merges through Forklift, the merge the pull request
 # would land included, and compares each with git's merge of the same two commits. A history gives
@@ -54,6 +55,16 @@ jobs:
 
       - name: Build the binaries under test
         run: cargo build --release --locked --target ${{ matrix.target }} -p forklift -p forklift-server
+
+      # Not continued on error, unlike the run step: a release binary that holds a test-only hook
+      # fails this job on the pull request, rather than at the next tag's release build.
+      - name: Check for test-only hooks
+        shell: bash
+        run: |
+          d=target/${{ matrix.target }}/release
+          x=""
+          [ "$RUNNER_OS" = Windows ] && x=.exe
+          bin/check-release-binary "$d/forklift$x" "$d/forklift-server$x"
 
       - name: Build the harness
         run: cargo build --release --locked -p proof-load

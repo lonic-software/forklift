@@ -5,7 +5,8 @@
 # only. A binary that never names the variable cannot read it, so finding the name in a binary is
 # the failure. FORKLIFT_FSYNC, read in every build, is the control: a binary where it is not found
 # is one this search cannot see into, and that fails too rather than passing unchecked.
-# release.yml runs this on every head it builds, before packaging.
+# release.yml runs this on every head it builds, before packaging, and proof-load.yml on the
+# release binaries it builds for every pull request.
 set -euo pipefail
 
 [ "$#" -gt 0 ] || { echo "check-release-binary: name at least one binary." >&2; exit 2; }
@@ -17,7 +18,7 @@ for bin in "$@"; do
         echo "check-release-binary: $bin does not name FORKLIFT_FSYNC, so this search cannot read it." >&2
         status=1
     elif grep -q -a -F FORKLIFT_DEBUG_CRASH_AT_RENAME "$bin"; then
-        echo "check-release-binary: $bin holds the test-only crash hook (FORKLIFT_DEBUG_CRASH_AT_RENAME); build it with --release." >&2
+        echo "check-release-binary: $bin holds the test-only crash hook (FORKLIFT_DEBUG_CRASH_AT_RENAME): the debug_assertions gate in file_utils::crash_point did not exclude it, or this build has debug assertions on." >&2
         status=1
     else
         echo "check-release-binary: $bin holds no test-only hook."

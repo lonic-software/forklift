@@ -4,9 +4,8 @@ on:
   push:
     tags: ["v*"]
   # A pull request that edits this file or the check it runs (bin/check-release-binary) runs the
-  # build matrix, so a runner label GitHub has
-  # retired fails on the PR instead of at the next tag. Nothing is published from a pull
-  # request: the release job runs only for a tag.
+  # build matrix, so a runner label GitHub has retired fails on the PR instead of at the next tag.
+  # Nothing is published from a pull request: the release job runs only for a tag.
   pull_request:
     paths: [".github/workflows/release.yml", "bin/check-release-binary"]
 
