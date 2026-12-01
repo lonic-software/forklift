@@ -220,9 +220,12 @@ fn chosen_position(pallet: &str) -> Result<BayPosition, String> {
     pallet_utils::validate_pallet_name(pallet)?;
 
     // `--ref` writes run before this step, so a damaged ref can be set in the same run: the
-    // refusal's next step says so, where a bare heal would refuse the lost position again.
+    // refusal's next step says so, where a bare heal would refuse the lost position again. Only a
+    // refusal whose own way out is heal names `--ref`: the others (a link on the way, something
+    // that is not a file at the ref's path, a path that cannot be read) are not damage `--ref`
+    // admits, so they keep their own step.
     let head = pallet_utils::get_pallet_head(pallet).map_err(|error| match CoreError::from(error) {
-        CoreError::Refusal { code: RefusalCode::RefDamaged, message, details, .. } => {
+        CoreError::Refusal { code: RefusalCode::RefDamaged, message, next_step, details } if next_step == pallet_utils::HEAL_STEP => {
             let next = format!("forklift heal --position {} --ref {}=<parcel>", pallet, pallet);
             match details {
                 Some(details) => CoreError::refusal_with_details(RefusalCode::RefDamaged, message, next, details),
@@ -377,15 +380,24 @@ mod tests {
     }
 }
 
-// SPIKE (FORK-517 S2d2 design): heal --position replaces a link refusal's own step.
+// heal --position names `--ref` only for a ref `--ref` admits: a refusal for a link, on the way
+// or at the ref's path itself, keeps its own step. Unix only: planted symbolic links. The
+// opposite direction, a ref whose bytes are no head naming `--ref`, is the integration test
+// position_on_a_pallet_whose_ref_is_damaged_names_ref.
 #[cfg(all(test, unix))]
-mod s2d2_spike {
+mod ref_step_for_a_link {
     use super::*;
     use crate::globals::StorageRootScope;
 
+    // pallets/a and pallets/b are links to an outside folder: a/b lies behind a link on the way,
+    // and b's ref path is itself a link. Mutations: name `--ref` for every refusal → red at a/b;
+    // keep only the link-on-the-way step and name `--ref` for the rest → red at b, green at a/b.
     #[test]
-    fn spike_a_link_refusal_gets_the_ref_step() {
-        let root = std::env::temp_dir().join(format!("forklift-position-heal-s2d2-spike-{}", std::process::id()));
+    fn a_link_refusal_keeps_its_own_step() {
+        // Resolved, so the planted links are the only ones on the way (macOS reaches its
+        // temporary folder through /var, a link).
+        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap()
+            .join(format!("forklift-position-heal-ref-step-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
@@ -393,15 +405,22 @@ mod s2d2_spike {
 
         let outside = root.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
-        let at = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a");
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&outside, &at).unwrap();
+        for name in ["a", "b"] {
+            let at = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&outside, &at).unwrap();
+        }
 
-        let refused = chosen_position("a/b").expect_err("a ref behind a link is refused");
-        let (code, _, next) = crate::error::deframe(&refused).unwrap();
-        assert_eq!(code, "ref_damaged");
-        // DEFECT: the link's own step is replaced by a --ref step that heal refuses.
-        assert_eq!(next, "forklift heal --position a/b --ref a/b=<parcel>");
+        for (pallet, step) in [
+            ("a/b", "Put a folder where the link stands, moving the link aside (with what it points to copied into the \
+                folder, if it belongs to this warehouse), then run the command again."),
+            ("b", "Move aside what stands at the ref's path, then run the command again."),
+        ] {
+            let refused = chosen_position(pallet).expect_err("a ref at or behind a link is refused");
+            let (code, _, next) = crate::error::deframe(&refused).unwrap();
+            assert_eq!(code, "ref_damaged", "{}", pallet);
+            assert_eq!(next, step, "{}", pallet);
+        }
         let _ = file_utils::remove_dir_all(&root);
     }
 }

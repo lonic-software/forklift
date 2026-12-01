@@ -2159,9 +2159,18 @@ fn stands(path: &Path) -> std::io::Result<bool> {
 }
 
 /// Refuse with [`RefUpdateError::Moved`] unless the ref of `name` is damaged exactly as `damage`
-/// says: still absent, or still holding exactly those bytes.
+/// says: still absent, or still holding exactly those bytes. A link at a folder on the way
+/// ([`link_on_the_way`]) is refused with [`RefUpdateError::Failed`] naming it, never read through:
+/// a link appearing there is no move of the ref.
 fn require_damage(namespace: PalletNamespace, name: &str, damage: &RefDamage) -> Result<(), RefUpdateError> {
     let path = get_pallet_ref_path(namespace, name);
+
+    if let Some(link) = link_on_the_way(&path).map_err(RefUpdateError::Failed)? {
+        return Err(RefUpdateError::Failed(format!(
+            "Refusing to change the damaged ref of pallet \"{}\": {}. {}",
+            name, behind_link(&link), link_step(&link, RERUN)
+        )));
+    }
 
     let holds = match damage {
         // A ref whose state cannot be read is not known to be lost.
@@ -3078,7 +3087,8 @@ pub enum CopyMend {
 /// * `Err(CopyMendError::Moved)`       - The ref no longer holds `judged_ref`; nothing was written.
 /// * `Err(CopyMendError::Refused)`     - `name` is not a pallet name, `judged_ref` is not a head,
 ///                                       the copy changed since it was judged, a user copy's path
-///                                       was refused, or a read or the hold failed; the copy was
+///                                       was refused, or a read (a link on the way to the ref or
+///                                       the copy included) or the hold failed; the copy was
 ///                                       not written (a refusal of a user copy's path may follow
 ///                                       its removal of a chain of empty folders there).
 /// * `Err(CopyMendError::WriteFailed)` - The copy's write failed, and may still have landed: read
@@ -3100,17 +3110,10 @@ pub fn mend_ref_copy(namespace: PalletNamespace, name: &str, judged_ref: &[u8], 
 
     let _lock = crate::util::lock_utils::RefLock::acquire().map_err(CopyMendError::Refused)?;
 
-    let path = get_pallet_ref_path(namespace, name);
-    let found = match std::fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.is_file() => Some(std::fs::read(&path).map_err(|e| CopyMendError::Refused(format!(
-            "Error while reading the ref of pallet \"{}\": {}", reference.to_wire(), e
-        )))?),
-        Ok(_) => None,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        // A stat that fails says nothing of the ref, so it is no move.
-        Err(e) => return Err(CopyMendError::Refused(format!(
-            "Error while reading whether the ref of pallet \"{}\" stands: {}", reference.to_wire(), e
-        ))),
+    // A read that fails, a link on the way included, says nothing of the ref, so it is no move.
+    let found = match read_file_state(&get_pallet_ref_path(namespace, name)).map_err(CopyMendError::Refused)? {
+        MetaCopyState::Bytes(bytes) => Some(bytes),
+        MetaCopyState::Absent | MetaCopyState::Other => None,
     };
 
     if found.as_deref() != Some(judged_ref) {
@@ -7955,34 +7958,69 @@ mod links_on_the_way {
     }
 }
 
-// SPIKE (FORK-517 S2d2 design): the leaf-only re-checks follow a link on the way today. Each
-// assertion states today's defect and inverts with the fix. Replaced by permanent tests.
+// The re-checks made under the RefLock judge a link on the way too: the damage a rebuild or a
+// removal re-checks, and the ref a copy's mend re-reads, are never read through one, though what
+// it points to holds exactly what was judged. Unix only: planted symbolic links.
 #[cfg(all(test, unix))]
-mod s2d2_spike {
+mod re_checks_behind_a_link {
     use super::*;
+    use crate::globals::StorageRootScope;
 
-    #[test]
-    fn spike_the_re_checks_follow_a_link_on_the_way() {
-        let (root, _scope) = tests::scratch("s2d2-spike");
-        let head = tests::stub_parcel("head");
-        let bytes = b"not a head\n".to_vec();
+    // pallets/a is a link to an outside folder holding b (bytes that are no head) and m (a head).
+    // Resolved, so the planted link is the only one on the way (macOS reaches its temporary
+    // folder through /var, a link).
+    fn behind_a_link(name: &str) -> (PathBuf, PathBuf, StorageRootScope) {
+        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap()
+            .join(format!("forklift-pallet-utils-{}-{}", name, std::process::id()));
+        let _ = file_utils::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        let scope = StorageRootScope::enter(&root);
+        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
         let outside = root.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(outside.join("b"), &bytes).unwrap();
-        std::fs::write(outside.join("m"), format!("{}\n", head)).unwrap();
+        std::fs::write(outside.join("b"), b"not a head\n").unwrap();
+        std::fs::write(outside.join("m"), format!("{}\n", tests::stub_parcel("head"))).unwrap();
         let at = get_namespace_folder(PalletNamespace::User).join("a");
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&outside, &at).unwrap();
 
-        // DEFECT: the rebuild's and the removal's re-check takes the bytes behind the link for
-        // the judged damage.
-        assert_eq!(require_damage(PalletNamespace::User, "a/b", &RefDamage::Unreadable(bytes.clone())), Ok(()));
-        // DEFECT: a ref behind the link that is not there reads as still missing.
-        assert_eq!(require_damage(PalletNamespace::User, "a/c", &RefDamage::Missing), Ok(()));
-        // DEFECT: the mend's ref re-read takes the head behind the link for the judged ref and
-        // mends the copy.
-        let judged = format!("{}\n", head).into_bytes();
-        assert_eq!(mend_ref_copy(PalletNamespace::User, "a/m", &judged, &MetaCopyState::Absent), Ok(CopyMend::Mended));
+        (root, at, scope)
+    }
+
+    const STEP: &str = "Put a folder where the link stands, moving the link aside (with what it points to copied into \
+        the folder, if it belongs to this warehouse), then run the command again.";
+
+    // Both damage kinds: the bytes behind the link equal the judged damage, and nothing stands
+    // behind it at a/c. Mutation: drop the judgment of the way → Ok(()) for both, red.
+    #[test]
+    fn the_damage_re_check_refuses_a_link_on_the_way() {
+        let (root, at, _scope) = behind_a_link("re-check-damage");
+
+        for (name, damage) in [("a/b", RefDamage::Unreadable(b"not a head\n".to_vec())), ("a/c", RefDamage::Missing)] {
+            assert_eq!(require_damage(PalletNamespace::User, name, &damage), Err(RefUpdateError::Failed(format!(
+                "Refusing to change the damaged ref of pallet \"{}\": a link stands at \"{}\", a folder on the way to \
+                it, and no ref or copy is read through a link. {}",
+                name, at.to_string_lossy(), STEP
+            ))), "{}", name);
+        }
+        let _ = file_utils::remove_dir_all(&root);
+    }
+
+    // The ref behind the link holds the judged head and the copy is absent as judged. Mutation:
+    // re-read the ref following the folders on the way → Ok(Mended) and a copy written, red.
+    #[test]
+    fn the_mend_re_read_refuses_a_link_on_the_way() {
+        let (root, at, _scope) = behind_a_link("re-check-mend");
+        let judged = format!("{}\n", tests::stub_parcel("head")).into_bytes();
+        let path = get_pallet_ref_path(PalletNamespace::User, "a/m");
+
+        assert_eq!(mend_ref_copy(PalletNamespace::User, "a/m", &judged, &MetaCopyState::Absent), Err(CopyMendError::Refused(format!(
+            "Error while reading \"{}\": a link stands at \"{}\", a folder on the way to it, and no ref or copy is \
+            read through a link",
+            path.to_string_lossy(), at.to_string_lossy()
+        ))));
+        let copy = copy_durable_path(PalletNamespace::User, "a/m");
+        assert!(std::fs::symlink_metadata(copy.as_path()).is_err(), "nothing is written at the copy's path");
         let _ = file_utils::remove_dir_all(&root);
     }
 }
