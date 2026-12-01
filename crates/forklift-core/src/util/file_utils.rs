@@ -486,10 +486,6 @@ fn rename_held(from: &Path, to: &Path) -> std::io::Result<()> {
 /// The exit code of a process that stopped at its [`crash_point`].
 pub const CRASH_POINT_EXIT_CODE: i32 = 86;
 
-/// Renames this process has started, counted by [`crash_point`].
-#[cfg(debug_assertions)]
-static RENAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// Undocumented, test-only debug hook, compiled into debug builds only: a release build has an
 /// empty body here and never reads the variable, and `bin/check-release-binary` fails a release
 /// binary that holds its name. Gated on `debug_assertions` rather than a cargo feature, because
@@ -508,29 +504,28 @@ static RENAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// And an exit keeps everything the kernel already holds, so it models a process crash, not a
 /// power loss: the order of the syncs is not what it checks.
 fn crash_point() {
+    // One gate over the whole hook, statics included, so a release build holds none of it.
     #[cfg(debug_assertions)]
-    crash_point_armed();
-}
+    {
+        static AT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+        // Renames this process has started.
+        static RENAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// [`crash_point`]'s body, which exists in debug builds only.
-#[cfg(debug_assertions)]
-fn crash_point_armed() {
-    static AT:std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+        let at = AT.get_or_init(|| std::env::var("FORKLIFT_DEBUG_CRASH_AT_RENAME").ok()
+            .and_then(|n| n.parse().ok()).filter(|&n| n > 0));
 
-    let at = AT.get_or_init(|| std::env::var("FORKLIFT_DEBUG_CRASH_AT_RENAME").ok()
-        .and_then(|n| n.parse().ok()).filter(|&n| n > 0));
+        if let Some(at) = *at {
+            let nth = RENAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
 
-    if let Some(at) = *at {
-        let nth = RENAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if nth == at {
+                std::process::exit(CRASH_POINT_EXIT_CODE);
+            }
 
-        if nth == at {
-            std::process::exit(CRASH_POINT_EXIT_CODE);
-        }
-
-        // Another thread's rename past the crash point must not land while the exit runs.
-        if nth > at {
-            loop {
-                std::thread::park();
+            // Another thread's rename past the crash point must not land while the exit runs.
+            if nth > at {
+                loop {
+                    std::thread::park();
+                }
             }
         }
     }
