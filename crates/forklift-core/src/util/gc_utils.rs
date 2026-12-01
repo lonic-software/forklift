@@ -693,9 +693,11 @@ pub(crate) mod tests {
     }
 
     /// A copy naming a parcel the store may hold behind a pack index that does not parse refuses
-    /// gc, which cannot tell that parcel absent; with no such copy, the same store collects.
+    /// gc, which cannot tell that parcel absent, before anything else is judged; with no such
+    /// copy, the same store collects. (gc's own guard against an unreadable pack would refuse the
+    /// sweep too, once it has garbage to delete: this pins that the copy's refusal comes first.)
     ///
-    /// Revert: read an unanswered presence as absent → gc returns Ok with the copy standing.
+    /// Revert: read an unanswered presence as absent → the refusal is the unreadable pack's.
     #[test]
     fn gc_refuses_a_copy_naming_a_parcel_an_unreadable_index_may_hold() {
         let _scratch = Scratch::new("gc-copy-presence");
