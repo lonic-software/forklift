@@ -3260,6 +3260,49 @@ mod tests {
         }
     }
 
+    // Spike (S2b-sync): a user rebuild whose ref's write and sync held, and only its copy's folder
+    // sync did not, with no taint recording that. Heal syncs the copy's folder again, as it does a
+    // meta copy's: once that sync holds, the ref is rebuilt with what the write reported beside
+    // it; while it does not, the copy is said to be what is not durable.
+    #[cfg(unix)]
+    #[test]
+    fn a_user_rebuild_syncs_its_copy_folder_again() {
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        taint_utils::reset_activation_for_test();
+        let (_root, _scope) = scratch("ref-heal-user-copy-sync");
+        let head = stub_parcel("head");
+        let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "main");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let copy_path = pallet_utils::copy_durable_path(PalletNamespace::User, "main").as_path().to_path_buf();
+        let copies = copy_path.parent().unwrap().to_path_buf();
+        assert_ne!(copies, path.parent().unwrap(), "the copy's folder is not the ref's");
+
+        // The re-sync holds: two syncs of the copy's folder, the write's and heal's own.
+        std::fs::write(&path, &head.as_bytes()[..20]).unwrap();
+        let (mended, syncs) = {
+            let _fault = crate::util::file_utils::SyncDirFaultGuard::failing_exactly_once(&copies);
+            let _taint = crate::util::file_utils::TaintRecordFaultGuard::failing();
+            let mended = repair(Pass::BeforeTaint).unwrap();
+            (mended, crate::util::file_utils::sync_dir_attempts().into_iter().filter(|synced| *synced == copies).count())
+        };
+        assert_eq!(std::fs::read(&copy_path).unwrap(), format!("{}\n", head).into_bytes(), "the copy was written");
+        assert_eq!(syncs, 2, "the write's sync, then heal's own");
+        assert!(mended.undurable.is_empty(), "{:?}", mended.undurable);
+        assert_eq!(mended.rebuilt.iter().map(|rebuilt| (rebuilt.pallet.as_str(), rebuilt.head.as_str())).collect::<Vec<_>>(), vec![("main", head.as_str())]);
+
+        // The re-sync fails too: the copy is named as what is not durable.
+        crate::util::file_utils::remove_file(&copy_path).unwrap();
+        std::fs::write(&path, &head.as_bytes()[..20]).unwrap();
+        let before = {
+            let _fault = crate::util::file_utils::SyncDirFaultGuard::failing_exactly(&copies);
+            let _taint = crate::util::file_utils::TaintRecordFaultGuard::failing();
+            repair(Pass::BeforeTaint).unwrap()
+        };
+        let said = format!("The ref of pallet \"main\" was rebuilt at {}, but its copy is not durable: injected directory-sync failure for \"{}\"", head, copies.to_string_lossy());
+        assert!(before.rebuilt.is_empty(), "{:?}", before.rebuilt);
+        assert!(before.undurable.len() == 1 && before.undurable[0].starts_with(&said), "{:?}", before.undurable);
+    }
+
     // A rebuild's write compares the copy, in its hold, with what heal read when it judged the
     // ref: a copy changed since is refused as moved and never written over, so the first pass
     // leaves it and the second, which judged it again, refuses it unwritten. The planted copy, a
