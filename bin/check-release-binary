@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Fails if a release binary holds a test-only debug hook. Usage: bin/check-release-binary BINARY...
+#
+# The crash hook (file_utils::crash_point) reads FORKLIFT_DEBUG_CRASH_AT_RENAME in debug builds
+# only. A binary that never names the variable cannot read it, so finding the name in a binary is
+# the failure. FORKLIFT_FSYNC, read in every build, is the control: a binary where it is not found
+# is one this search cannot see into, and that fails too rather than passing unchecked.
+# release.yml runs this on every head it builds, before packaging.
+set -euo pipefail
+
+[ "$#" -gt 0 ] || { echo "check-release-binary: name at least one binary." >&2; exit 2; }
+
+status=0
+for bin in "$@"; do
+    [ -f "$bin" ] || { echo "check-release-binary: $bin is missing." >&2; status=1; continue; }
+    if ! grep -q -a -F FORKLIFT_FSYNC "$bin"; then
+        echo "check-release-binary: $bin does not name FORKLIFT_FSYNC, so this search cannot read it." >&2
+        status=1
+    elif grep -q -a -F FORKLIFT_DEBUG_CRASH_AT_RENAME "$bin"; then
+        echo "check-release-binary: $bin holds the test-only crash hook (FORKLIFT_DEBUG_CRASH_AT_RENAME); build it with --release." >&2
+        status=1
+    else
+        echo "check-release-binary: $bin holds no test-only hook."
+    fi
+done
+exit "$status"

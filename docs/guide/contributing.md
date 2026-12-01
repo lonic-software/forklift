@@ -427,7 +427,9 @@ machine does not tell you what Windows will take.
   a different starting point than a first contact would.
 - **Crash at each step, not at a random time.** To test what a crash leaves behind, stop
   the command before each of its renames in turn with `FORKLIFT_DEBUG_CRASH_AT_RENAME`
-  (see `crash_at_every_rename` in `crash_consistency.rs`). Killing it after a guessed
+  (see `crash_at_every_rename` in `crash_consistency.rs`). Only a debug build has the hook, so
+  these tests fail under `cargo test --release`; `release.yml` runs `bin/check-release-binary` on
+  every head it builds, which fails a binary that names the variable. Killing it after a guessed
   delay costs a long corpus and many rounds, and still lands on the one state that matters
   only by luck: the crash suite's kills caught a reordered `load` publish in 4 runs out of
   14, and stopping at every rename catches it on every run, in half a second. The stops

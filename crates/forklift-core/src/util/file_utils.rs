@@ -487,9 +487,14 @@ fn rename_held(from: &Path, to: &Path) -> std::io::Result<()> {
 pub const CRASH_POINT_EXIT_CODE: i32 = 86;
 
 /// Renames this process has started, counted by [`crash_point`].
+#[cfg(debug_assertions)]
 static RENAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Undocumented, test-only debug hook: under `FORKLIFT_DEBUG_CRASH_AT_RENAME=N` (N from 1; any
+/// Undocumented, test-only debug hook, compiled into debug builds only: a release build has an
+/// empty body here and never reads the variable, and `bin/check-release-binary` fails a release
+/// binary that holds its name. Gated on `debug_assertions` rather than a cargo feature, because
+/// a feature only the tests enable would build the workspace twice, once for `cargo build` and
+/// once for `cargo test`. In a debug build, under `FORKLIFT_DEBUG_CRASH_AT_RENAME=N` (N from 1; any
 /// other value is ignored), the process exits with [`CRASH_POINT_EXIT_CODE`] just before its Nth
 /// rename, running no destructor, so it leaves the store as a crash there would: this rename and
 /// every later one did not land. A rename another thread started earlier and has not finished may
@@ -503,7 +508,14 @@ static RENAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// And an exit keeps everything the kernel already holds, so it models a process crash, not a
 /// power loss: the order of the syncs is not what it checks.
 fn crash_point() {
-    static AT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    #[cfg(debug_assertions)]
+    crash_point_armed();
+}
+
+/// [`crash_point`]'s body, which exists in debug builds only.
+#[cfg(debug_assertions)]
+fn crash_point_armed() {
+    static AT:std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
 
     let at = AT.get_or_init(|| std::env::var("FORKLIFT_DEBUG_CRASH_AT_RENAME").ok()
         .and_then(|n| n.parse().ok()).filter(|&n| n > 0));
