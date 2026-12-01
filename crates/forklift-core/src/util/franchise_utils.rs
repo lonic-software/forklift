@@ -1007,21 +1007,28 @@ pub fn gate(root: &Path) -> Result<(), CoreError> {
         Ok(None) | Err(MarkerError::Torn(_) | MarkerError::Foreign(_)) => None,
         Err(e) => return Err(unknowable(e.describe(&record_path(&forklift)))),
     };
-    let locked = crate::util::lock_utils::held_by_another_handle(&forklift.join(FILE_NAME_LOCK));
+    let probe = lock_utils::probe_holder(&forklift.join(FILE_NAME_LOCK));
+    // A lock whose sidecar cannot be opened says nothing about a running clone either way, so the
+    // next step neither claims one nor rules one out.
+    let unknown = |why: &str, resume: &str| format!(
+        "Whether a forklift process holds its lock cannot be checked ({}). If no clone is running \
+        there, {}, or delete \"{}\".",
+        why.trim_end_matches('.'), resume, directory
+    );
 
     let Some(record) = record else {
-        let next_step = if locked {
-            format!(
+        let resume = format!("run \"forklift clone <url> {}\" with the URL it was started with", quote(&directory));
+        let next_step = match &probe {
+            lock_utils::LockProbe::Held => format!(
                 "A forklift process that is still running holds its lock. Let it finish; if the clone \
-                is still unfinished then, run \"forklift clone <url> {}\" with the URL it was started with, \
-                or delete \"{}\".",
-                quote(&directory), directory
-            )
-        } else {
-            format!(
+                is still unfinished then, {}, or delete \"{}\".",
+                resume, directory
+            ),
+            lock_utils::LockProbe::Unknown(why) => unknown(why, &resume),
+            lock_utils::LockProbe::Free => format!(
                 "Run \"forklift clone <url> {}\" with the URL it was started with, or delete \"{}\".",
                 quote(&directory), directory
-            )
+            ),
         };
 
         return Err(CoreError::refusal_with_details(
@@ -1040,7 +1047,7 @@ pub fn gate(root: &Path) -> Result<(), CoreError> {
             "\"{}\" holds a clone of {} that has not finished: its last attempt failed ({}).",
             directory, record.url, failure.cause_code
         ),
-        None if locked => format!(
+        None if probe != lock_utils::LockProbe::Free => format!(
             "\"{}\" holds a clone of {} that has not finished: it may still be running.",
             directory, record.url
         ),
@@ -1049,17 +1056,17 @@ pub fn gate(root: &Path) -> Result<(), CoreError> {
         ),
     };
 
-    let next_step = if locked {
-        format!(
+    let next_step = match &probe {
+        lock_utils::LockProbe::Held => format!(
             "A forklift process that is still running holds its lock. Let it finish; if the clone is \
             still unfinished then, run \"{}\" to resume it, or delete \"{}\".",
             command, directory
-        )
-    } else {
-        match failure {
+        ),
+        lock_utils::LockProbe::Unknown(why) => unknown(why, &format!("run \"{}\" to resume it", command)),
+        lock_utils::LockProbe::Free => match failure {
             Some(failure) => failed_next_step(&command, &directory, failure.retry),
             None => failed_next_step(&command, &directory, Retry::Same),
-        }
+        },
     };
 
     Err(CoreError::refusal_with_details(
@@ -1484,6 +1491,33 @@ mod tests {
             held.try_lock().unwrap();
             assert!(running(gate(&dir)), "torn {}: a held lock is a running clone", torn);
             drop(held);
+
+            // A sidecar that cannot be opened (mode 000 on Unix; a folder in its place on Windows,
+            // where opening one fails) is neither: the next step says why it cannot be checked,
+            // and claims no running process.
+            #[cfg(unix)]
+            let restore = {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+                || std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o644)).unwrap()
+            };
+            #[cfg(windows)]
+            let restore = {
+                file_utils::remove_file(&lock).unwrap();
+                std::fs::create_dir(&lock).unwrap();
+                || { file_utils::remove_dir(&lock).unwrap(); std::fs::write(&lock, b"").unwrap(); }
+            };
+            assert!(std::fs::File::open(&lock).is_err(), "torn {}: the sidecar must not open (not run as root)", torn);
+            match gate(&dir) {
+                Err(CoreError::Refusal { next_step, .. }) => {
+                    assert!(!next_step.contains("still running holds its lock") && !next_step.to_lowercase().contains("remov"),
+                        "torn {}: an unopenable lock is not a running clone: {}", torn, next_step);
+                    assert!(next_step.contains("cannot be checked") && next_step.contains(&*lock.to_string_lossy()),
+                        "torn {}: the next step says why the lock cannot be checked: {}", torn, next_step);
+                }
+                other => panic!("expected a refusal, got {:?}", other),
+            }
+            restore();
         }
         file_utils::remove_file(&lock).unwrap();
 

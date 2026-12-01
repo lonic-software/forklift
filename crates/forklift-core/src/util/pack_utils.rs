@@ -5651,7 +5651,8 @@ pub(crate) struct IndexRebuild {
 ///
 /// # Returns
 /// * `Ok(IndexRebuild)` - What was rebuilt, what could not be and why, or why nothing ran.
-/// * `Err(String)`      - The pack folder could not be listed.
+/// * `Err(String)`      - The pack folder could not be listed, or the store lock's sidecar could
+///                        not be opened or locked.
 pub(crate) fn rebuild_pack_indexes() -> Result<IndexRebuild, String> {
     let folder = pack_folder();
     if rebuild_candidates(&folder)?.is_empty() {
@@ -5660,8 +5661,10 @@ pub(crate) fn rebuild_pack_indexes() -> Result<IndexRebuild, String> {
 
     let _store = match lock_utils::StoreLock::acquire() {
         Ok(lock) => lock,
-        // Readable text, not a frame: heal prints it as a note.
-        Err(error) => return Ok(IndexRebuild { skipped: Some(error.to_string()), ..IndexRebuild::default() }),
+        // Readable text, not a frame: heal prints it as a note. Only a holder is a reason to skip;
+        // a sidecar that cannot be opened is a failure, which no wait for another process mends.
+        Err(refused @ crate::error::CoreError::Refusal { .. }) => return Ok(IndexRebuild { skipped: Some(refused.to_string()), ..IndexRebuild::default() }),
+        Err(crate::error::CoreError::Other(error)) => return Err(error),
     };
 
     let mut report = IndexRebuild::default();
@@ -13627,9 +13630,9 @@ pub(crate) mod tests {
     }
 
     /// While another process holds the object-store lock the rebuild does not run and says why, in
-    /// readable text.
+    /// readable text; a lock sidecar that cannot be opened fails it instead.
     /// Mutation: rebuild without the lock → the index is published → red; pass the refusal on as a
-    /// frame → the separator assertion is red.
+    /// frame → the separator assertion is red; skip on any lock error → the unopenable leg is red.
     #[test]
     fn the_rebuild_is_skipped_while_the_store_lock_is_held() {
         let (temp, _scope) = salvage_root("fork449-rebuild-busy");
@@ -13648,6 +13651,18 @@ pub(crate) mod tests {
         assert!(skipped.contains("is maintaining the object store") && skipped.contains("run the command again"), "{:?}", skipped);
         assert!(!index.exists());
         drop(held);
+
+        // A sidecar that cannot be opened (a folder in its place) is no holder: the rebuild fails
+        // naming it, rather than reporting a busy store a re-run would mend.
+        let sidecar = crate::globals::forklift_root().join("store.lock");
+        let _ = file_utils::remove_file(&sidecar);
+        std::fs::create_dir(&sidecar).unwrap();
+        match rebuild_pack_indexes() {
+            Err(error) => assert!(error.contains(&*sidecar.to_string_lossy()), "the error names the sidecar: {}", error),
+            Ok(report) => panic!("an unopenable store lock is a failure, not a skip: {:?}", report),
+        }
+        assert!(!index.exists());
+        file_utils::remove_dir(&sidecar).unwrap();
 
         assert_eq!(rebuild_pack_indexes().unwrap().rebuilt.len(), 1);
         assert_eq!(salvage_read(&hash), "Verified");

@@ -315,8 +315,9 @@ pub struct HealOutcome {
     /// [`run`]'s own doc comment) — and (F6, PR #120 round 2) one line per trust-pin root this run
     /// confirmed is genuinely never held locally (see [`never_held_pin_note`]).
     pub notes: Vec<String>,
-    /// Whether the pack-index rebuild ([`pack_utils::rebuild_pack_indexes`]) had work to do but
-    /// did not run because another process held the object-store lock, so a re-run may recover
+    /// Whether the pack-index rebuild ([`pack_utils::rebuild_pack_indexes`]) did not run this
+    /// time: another process held the object-store lock while it had work to do, or it failed
+    /// (the pack folder or the lock's sidecar could not be read). Either way a re-run may recover
     /// what this one could not read.
     pub index_rebuild_skipped: bool,
 }
@@ -414,8 +415,12 @@ pub async fn run(progress: Option<&dyn Fn(&str)>) -> Result<HealOutcome, RunRefu
     //
     // The index rebuild goes first, so the snapshot and the passes after it see what it rebuilt.
     let mut pack_warnings = Vec::new();
+    // A rebuild that failed is as undone as one skipped for a busy store: objects only its indexes
+    // reach read as lost, and the way out is another heal once the failure is mended, not a backup.
+    let mut rebuild_failed = false;
     let rebuild = pack_utils::rebuild_pack_indexes().unwrap_or_else(|e| {
         pack_warnings.push(format!("pack indexes could not be rebuilt this run: {}", e));
+        rebuild_failed = true;
         pack_utils::IndexRebuild::default()
     });
     pack_warnings.extend(index_rebuild_lines(&rebuild));
@@ -427,7 +432,7 @@ pub async fn run(progress: Option<&dyn Fn(&str)>) -> Result<HealOutcome, RunRefu
     match run_pass(&root, progress).await {
         Ok(mut outcome) => {
             outcome.notes.extend(pack_warnings);
-            outcome.index_rebuild_skipped = rebuild.skipped.is_some();
+            outcome.index_rebuild_skipped = rebuild.skipped.is_some() || rebuild_failed;
             Ok(outcome)
         }
         Err(refused) => Err(RunRefused { error: with_pack_warnings(refused.error, &pack_warnings), ..refused }),

@@ -392,15 +392,32 @@ impl StoreAccessLock {
     /// * `Err(String)`         - A deleter is running on this store, or the sidecar could not be
     ///                           opened or locked.
     pub fn try_shared() -> Result<StoreAccessLock, String> {
+        StoreAccessLock::try_shared_or_held()?.ok_or_else(StoreAccessLock::held_message)
+    }
+
+    /// Why [`StoreAccessLock::try_shared`] is refused while a deleter holds the store at the
+    /// current storage root.
+    pub fn held_message() -> String {
+        format!(
+            "Object-store maintenance (a full repack, gc or scope prune) is running on the \
+            warehouse at \"{}\". Try again once it finishes.",
+            warehouse_root_of(&absolute(forklift_root().join(FILE_NAME_STORE_ACCESS_LOCK)))
+        )
+    }
+
+    /// [`StoreAccessLock::try_shared`] for a caller that treats a deleter's hold apart from a
+    /// failure: one that waits out the hold, but must not wait out a sidecar it cannot open.
+    ///
+    /// # Returns
+    /// * `Ok(Some(StoreAccessLock))` - The shared hold (released when dropped).
+    /// * `Ok(None)`                  - A deleter holds the store exclusively.
+    /// * `Err(String)`               - The sidecar could not be opened or locked.
+    pub fn try_shared_or_held() -> Result<Option<StoreAccessLock>, String> {
         let (file, path) = open_store_access_sidecar()?;
 
         match file.try_lock_shared() {
-            Ok(()) => Ok(StoreAccessLock { _file: file }),
-            Err(std::fs::TryLockError::WouldBlock) => Err(format!(
-                "Object-store maintenance (a full repack, gc or scope prune) is running on the \
-                warehouse at \"{}\". Try again once it finishes.",
-                warehouse_root_of(&path)
-            )),
+            Ok(()) => Ok(Some(StoreAccessLock { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(e)) => Err(lock_error(&path, &e)),
         }
     }
@@ -832,20 +849,38 @@ fn open_lock_sidecar(path: &Path) -> Result<std::fs::File, String> {
     }.map_err(|e| format!("Error while opening the lock file \"{}\": {}", path.to_string_lossy(), e))
 }
 
+/// What [`probe_holder`] found about a kernel lock's sidecar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockProbe {
+    /// Another handle holds the lock.
+    Held,
+    /// Nothing holds it, or the sidecar is missing.
+    Free,
+    /// The sidecar could not be opened or tried, for this reason, so whether anything holds it
+    /// cannot be told.
+    Unknown(String),
+}
+
 /// Whether another handle — in this process or another — holds the kernel lock on the sidecar at
 /// `path`, which [`WarehouseLock`] takes. A missing sidecar is held by nothing; one that cannot be
-/// opened or tried counts as held, so the caller says a holder may be running rather than that
-/// none is. The probe never creates the sidecar. It tries the lock *shared*, which an exclusive
-/// holder refuses, and releases it at once: for that instant a command taking the lock exclusively
-/// is refused as if another forklift process held it, and running it again succeeds.
-pub fn held_by_another_handle(path: &Path) -> bool {
+/// opened or tried is [`LockProbe::Unknown`], never either answer. The probe never creates the
+/// sidecar. It tries the lock *shared*, which an exclusive holder refuses, and releases it at
+/// once: for that instant a command taking the lock exclusively is refused as if another forklift
+/// process held it, and running it again succeeds.
+pub fn probe_holder(path: &Path) -> LockProbe {
     let sidecar = match std::fs::File::open(path) {
         Ok(sidecar) => sidecar,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return LockProbe::Free,
+        Err(e) => return LockProbe::Unknown(format!(
+            "Error while opening the lock file \"{}\": {}", path.to_string_lossy(), e
+        )),
     };
 
-    !matches!(sidecar.try_lock_shared(), Ok(()))
+    match sidecar.try_lock_shared() {
+        Ok(()) => LockProbe::Free,
+        Err(std::fs::TryLockError::WouldBlock) => LockProbe::Held,
+        Err(std::fs::TryLockError::Error(e)) => LockProbe::Unknown(lock_error(path, &e)),
+    }
 }
 
 /// Open the sidecar at `path` (creating it if needed) and take its kernel lock without waiting.
@@ -1177,7 +1212,7 @@ mod tests {
             std::fs::create_dir(&sidecar).unwrap();
             match take() {
                 Err(CoreError::Other(message)) => assert!(
-                    message.contains("Error while opening the lock file") && message.contains(file),
+                    message.contains("Error while opening the lock file") && message.contains(&*sidecar.to_string_lossy()),
                     "{}: the error names the sidecar it could not open: {}", file, message,
                 ),
                 Err(other) => panic!("{}: an unopenable sidecar is refused as if held: {:?}", file, other),
