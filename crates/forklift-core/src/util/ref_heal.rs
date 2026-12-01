@@ -222,7 +222,7 @@ pub struct Repair {
     /// `rebuilt` all the same.
     pub stopped: Option<String>,
 
-    /// The rebuilds whose ref (or a meta ref's copy) landed but is not durable, each said in a
+    /// The rebuilds whose ref (or the ref's copy) landed but is not durable, each said in a
     /// sentence: heal synced its folder again, and neither that sync nor a taint recording it
     /// held. A later pass reads such a ref as undamaged, so the pass that wrote it is the only one
     /// that can say so, and heal ends the run with it. A later heal syncs it again, as every
@@ -1214,8 +1214,9 @@ fn mended(error: &RefUpdateError, namespace: PalletNamespace, name: &str) -> Res
     }
 }
 
-/// Sync again the folder of each file a rebuild of the ref of pallet `name` in `namespace` wrote:
-/// its ref, and a meta ref's copy. A sync that fails records a taint, as any write's does.
+/// Sync again the folders of the ref of pallet `name` in `namespace` and of its copy, the files a
+/// rebuild writes. A copy that is there is synced again whether or not this rebuild wrote it. A
+/// sync that fails records a taint, as any write's does.
 ///
 /// # Returns
 /// * `Ok(None)` - If every folder synced.
@@ -1223,11 +1224,7 @@ fn mended(error: &RefUpdateError, namespace: PalletNamespace, name: &str) -> Res
 /// * `Err(why)` - If a sync failed and no taint records it either: which file is not durable, and
 ///   the error.
 fn sync_again(namespace: PalletNamespace, name: &str) -> Result<Option<String>, String> {
-    let mut written = vec![("ref", pallet_utils::ref_durable_path(namespace, name))];
-    if namespace == PalletNamespace::Meta {
-        written.push(("copy", DurablePath::meta_copy(name)));
-    }
-    sync_files_again(&written)
+    sync_files_again(&[("ref", pallet_utils::ref_durable_path(namespace, name)), ("copy", pallet_utils::copy_durable_path(namespace, name))])
 }
 
 /// [`sync_again`] for the folder of each of `written`, each named by the word its error says.
@@ -3260,10 +3257,11 @@ mod tests {
         }
     }
 
-    // Spike (S2b-sync): a user rebuild whose ref's write and sync held, and only its copy's folder
-    // sync did not, with no taint recording that. Heal syncs the copy's folder again, as it does a
-    // meta copy's: once that sync holds, the ref is rebuilt with what the write reported beside
-    // it; while it does not, the copy is said to be what is not durable.
+    // A user rebuild whose ref's write and sync held, and only its copy's folder sync did not,
+    // with no taint recording that. Heal syncs the copy's folder again, as it does a meta copy's:
+    // once that sync holds, the ref is rebuilt with what the write reported beside it; while it
+    // does not, the copy is said to be what is not durable. Mutation: sync a user ref's folder
+    // alone again (the copy only for a meta ref) → one sync of the copy's folder, red.
     #[cfg(unix)]
     #[test]
     fn a_user_rebuild_syncs_its_copy_folder_again() {
