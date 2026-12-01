@@ -78,8 +78,8 @@
 //! gives that back: it drops the record of an absent object that nothing present references, since
 //! a walk only meets an object through a parent, and one whose every parent is absent and recorded
 //! is never met. "Present" is judged from the roots a sweep keeps (every pallet, haul, tombstone,
-//! mirror and trust-pin head, every held head a pallet ref's copy names, every bay's checkout and
-//! in-progress parcels, every staged leaf),
+//! mirror and trust-pin head, every held head a copy of a pallet ref whose file is gone names,
+//! every bay's checkout and in-progress parcels, every staged leaf),
 //! plus the parcels the caller names: every parcel they reach references its tree and its parents,
 //! and the walk descends every present tree and recipe from there. A present object nothing reaches
 //! is garbage a sweep deletes, so what only it references is dropped with it in view. A walk that
@@ -1181,14 +1181,24 @@ pub fn walk(parcels: &[String], tolerated: &Tolerated, unrecorded: Unrecorded) -
 
     let mut heads: Vec<String> = parcels.to_vec();
     heads.extend(sources.heads());
+    let adopted = sources.adopted_heads();
 
-    // The roots whose absence is loss: what this warehouse's own refs set, and what the caller named.
+    // The roots whose absence is loss: what this warehouse's own refs set, and what the caller
+    // named. Taken apart in full, so a root field added later is judged here before this compiles.
+    let recovery_utils::GcRootSources {
+        parcels: own, copy_heads, meta_heads, tombstone_heads,
+        // Declared heads this warehouse may never have fetched, or the remote holds: a gap.
+        haul_heads: _, mirror_roots: _,
+        // The adopted pin is loss (above); the other pins name declared heads, whose absence is a gap.
+        pin_parcels: _,
+        shard_leaves, degraded: _, unread_refs: _,
+    } = sources;
     let mut loss_roots: HashSet<String> = parcels.iter().cloned().collect();
-    loss_roots.extend(sources.parcels.iter().cloned());
-    loss_roots.extend(sources.copy_heads.iter().cloned());
-    loss_roots.extend(sources.meta_heads.iter().cloned());
-    loss_roots.extend(sources.tombstone_heads.iter().cloned());
-    loss_roots.extend(sources.adopted_heads());
+    loss_roots.extend(own);
+    loss_roots.extend(copy_heads);
+    loss_roots.extend(meta_heads);
+    loss_roots.extend(tombstone_heads);
+    loss_roots.extend(adopted);
 
     let (present_parcels, gaps) = audit_utils::collect_reachable_noting_gaps(&heads, is_present)?;
     let mut walked = Walked { referenced: gaps.iter().cloned().collect(), ..Walked::default() };
@@ -1206,7 +1216,7 @@ pub fn walk(parcels: &[String], tolerated: &Tolerated, unrecorded: Unrecorded) -
     }
     walked.lost_parcels = gaps.into_iter().filter(|gap| loss_roots.contains(gap) || parents.contains(gap)).collect();
 
-    for (hash, item_type) in &sources.shard_leaves {
+    for (hash, item_type) in &shard_leaves {
         // A tree is met when it is popped.
         if *item_type == DirEntryType::Tree {
             trees.push((hash.clone(), "staged work".to_string()));

@@ -86,6 +86,7 @@ pub async fn handle_command(paths: Vec<String>, confirm: bool) -> Result<(), Str
             kept_unlifted: plan.kept_unlifted,
             kept_for_hauls: plan.kept_for_hauls,
             kept_for_mirror: plan.kept_for_mirror,
+            kept_for_copies: plan.kept_for_copies,
             kept_for_deleted: plan.kept_for_deleted,
             kept_for_deltas: plan.kept_for_deltas,
             unlifted_pallets: plan.unlifted_pallets,
@@ -139,6 +140,7 @@ pub async fn handle_command(paths: Vec<String>, confirm: bool) -> Result<(), Str
         kept_unlifted: plan.kept_unlifted,
         kept_for_hauls: plan.kept_for_hauls,
         kept_for_mirror: plan.kept_for_mirror,
+        kept_for_copies: plan.kept_for_copies,
         kept_for_deleted: plan.kept_for_deleted,
         kept_for_deltas: plan.kept_for_deltas,
         unlifted_pallets: plan.unlifted_pallets,
@@ -325,6 +327,12 @@ pub(crate) struct ScopePruneReport {
     /// the remote held; a later prune frees them once the remote holds that history again.
     kept_for_mirror: usize,
 
+    /// Candidates kept because they belong to unlifted history that only the copy of a pallet's
+    /// ref names, where the ref itself is missing and no pallet, haul or mirror root reaches it.
+    /// No ref holds that history, so lifting cannot free these; `forklift heal` rebuilds such a
+    /// pallet from its copy, or says why it cannot.
+    kept_for_copies: usize,
+
     /// Candidates kept because lifting the unlifted history of a pallet deleted here reads them,
     /// while `undo` can still bring that pallet back. Lifting cannot free these; a later prune
     /// does once the delete can no longer be undone.
@@ -445,6 +453,15 @@ impl CommandOutput for ScopePruneReport {
                 remote is not known to hold, and no pallet or haul does; some may be the only copy. \
                 A later prune frees them once the remote holds that history again.",
                 self.kept_for_mirror
+            );
+        }
+
+        if self.kept_for_copies > 0 {
+            println!(
+                "{} object(s) were kept because they belong to history that only the copy of a pallet's \
+                ref names, where the ref itself is missing, so there is no ref to lift. \"forklift heal\" \
+                rebuilds such a pallet from its copy, or says why it cannot.",
+                self.kept_for_copies
             );
         }
 

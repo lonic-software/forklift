@@ -13123,6 +13123,44 @@ fn scope_prune_keeps_unlifted_history_behind_a_deleted_pallet_for_its_undo() {
     assert_eq!(pallet_head(&area, "sparse", "side"), head);
 }
 
+// A pallet whose ref file is lost and whose copy stands holds its unlifted work in a class of its
+// own: no ref names it, so the report points at heal, never at lifting. Red-first: the sentence and
+// the field did not exist before.
+#[test]
+fn scope_prune_keeps_the_unlifted_history_a_lost_refs_copy_names_and_points_at_heal() {
+    let area = TestArea::new("scope-prune-copy");
+    let _server = sparse_with_docs(&area);
+
+    assert_success(&area.forklift("sparse", &["pallet", "create", "side"]));
+    std::fs::write(area.path("sparse/docs/guide.md"), "guide on side, never lifted\n").unwrap();
+    assert_success(&area.forklift("sparse", &["load", "."]));
+    assert_success(&area.forklift("sparse", &["stack", "-m", "side docs edit"]));
+    let head = pallet_head(&area, "sparse", "side");
+    let blob = path_object_hash(&area, "sparse", &head, "docs/guide.md");
+    assert_success(&area.forklift("sparse", &["shift", "main"]));
+    assert_success(&area.forklift("sparse", &["scope", "narrow", "docs"]));
+    std::fs::remove_file(area.path("sparse/.forklift/pallets/side")).unwrap();
+    assert!(area.path("sparse/.forklift/pallets-copy/side").is_file(), "the copy stands");
+
+    let pruned = area.forklift("sparse", &["scope", "prune", "--confirm", "docs"]);
+    assert_success(&pruned);
+    let said = stdout(&pruned);
+    assert!(said.contains(
+        "object(s) were kept because they belong to history that only the copy of a pallet's ref names, where the ref itself \
+        is missing, so there is no ref to lift. \"forklift heal\" rebuilds such a pallet from its copy, or says why it cannot."
+    ), "{}", said);
+    assert!(!said.contains("Lift that work"), "{}", said);
+    assert!(object_present(&area, "sparse", &blob), "the copy's unlifted work is kept");
+
+    // Run again, the plan counts the same keeps.
+    let again = area.forklift("sparse", &["--json", "scope", "prune", "--confirm", "docs"]);
+    assert_success(&again);
+    let report = json_of(&again);
+    assert!(report["data"]["kept_for_copies"].as_u64().unwrap() > 0, "{}", report);
+    assert_eq!(report["data"]["kept_unlifted"], 0, "{}", report);
+    assert_eq!(report["data"]["unlifted_pallets"], serde_json::json!([]), "{}", report);
+}
+
 // A remote whose trust changed is not asked what it holds: the delete refuses before reading its
 // heads, which still name the pallet's head.
 #[test]

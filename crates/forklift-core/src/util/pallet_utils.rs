@@ -3702,6 +3702,36 @@ pub(crate) fn unreadable_user_copy(path: &Path, error: &str) -> String {
     format!("{}: {}. {}", COPIES_UNREAD, error, unreadable_copy_step(path))
 }
 
+/// The refusal of a reader that keeps the heads the user refs' copies name, where user pallet
+/// `pallet`'s copy stands at `copy` and the read of its ref path `ref_path` failed with `error`
+/// ([`read_file_state`]): whether the ref is gone, and so whether the copy roots, cannot be told.
+/// Only a file on the way to the ref gets a step. Such a file is another pallet's ref, beneath
+/// which this pallet cannot stand, and moving the copy out lets the reader run. Any other failure
+/// names the path it failed at, which may be the refs folder, a folder on the way or the ref
+/// itself, each with a different way out, so the error is said alone.
+pub(crate) fn unread_copy_ref_path(pallet: &str, copy: &Path, ref_path: &Path, error: &str) -> String {
+    let refusal = format!(
+        "The ref of pallet \"{}\" could not be read, so what its copy at \"{}\" names cannot be kept: {}.",
+        pallet, absolute(copy).to_string_lossy(), error.trim_end_matches('.')
+    );
+    match file_on_the_way(ref_path) {
+        true => format!(
+            "{} If pallet \"{}\" is not wanted, move its copy out of the warehouse folder, then run the command again.",
+            refusal, pallet
+        ),
+        false => refusal,
+    }
+}
+
+/// Whether a file stands at a folder on the way to `path`, inside the warehouse's folder, read
+/// without following a link.
+fn file_on_the_way(path: &Path) -> bool {
+    let root = forklift_root();
+    path.ancestors().skip(1)
+        .take_while(|folder| folder.starts_with(&root) && *folder != root)
+        .any(|folder| std::fs::symlink_metadata(folder).is_ok_and(|metadata| metadata.is_file()))
+}
+
 /// The finding for an entry of the copy folder that the listing named and whose read then failed
 /// with `error`. NotFound means it was removed since the listing, by a ref's removal or a copy's
 /// write racing the walk, so it names no copy; every other failure leaves it unread.
@@ -3810,6 +3840,22 @@ pub(crate) mod tests {
     // keeps what copies name passes it over; any other failure may hide one, so that reader
     // refuses. A real vanishing entry cannot be staged deterministically, so the classifier is
     // pinned directly. Mutation: read NotFound as unread → the gone entry refuses, red.
+    // A copy's ref path that fails its read with no file on the way gets the error alone: the step
+    // to move the copy out is for a file on the way only (the other arm is gc's refusal test).
+    // Mutation: give the step whatever failed → red.
+    #[test]
+    fn a_copy_whose_ref_path_fails_with_no_file_on_the_way_is_refused_with_the_error_alone() {
+        let root = forklift_root();
+        let refused = unread_copy_ref_path(
+            "a/b", &root.join("pallets-copy/a/b"), &root.join("pallets/a/b"), "Error while reading \"x\": Permission denied (os error 13).",
+        );
+        assert_eq!(refused, format!(
+            "The ref of pallet \"a/b\" could not be read, so what its copy at \"{}\" names cannot be kept: Error while reading \"x\": \
+            Permission denied (os error 13).",
+            absolute(&root.join("pallets-copy/a/b")).to_string_lossy()
+        ));
+    }
+
     #[test]
     fn a_copy_entry_gone_since_the_listing_hides_no_copy() {
         let path = PathBuf::from("/w/.forklift/pallets-copy/a");

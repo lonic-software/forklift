@@ -260,9 +260,9 @@ fn walk_live_set(excluded: &HashSet<String>) -> Result<LiveWalk, String> {
     // parcel roots, trust-pin roots and staged shard leaves: the sources this function shares, hash
     // for hash, with `recovery_utils::collect_walk_roots` through `recovery_utils::gc_root_sources`
     // (see that function's doc comment, and `collect_walk_roots`' for the superset invariant this
-    // list must stay a subset of). Read `FailClosed`, they also hold the held heads user refs'
-    // copies name, which heal's walk, reading `Tolerate`, does not: that invariant's one
-    // exception. GC does
+    // list must stay a subset of). Read `FailClosed`, they also hold the held heads the copies of
+    // user refs whose file is gone name, which heal's walk, reading `Tolerate`, does not: that
+    // invariant's one exception. GC does
     // not need the pin/ordinary distinction `collect_walk_roots` cares about (an absent root, pin
     // or ordinary, is just a gap to `collect_reachable_for_sweep` below — see this
     // function's own doc comment), so both lists are flattened into one plain `roots` bag.
@@ -572,27 +572,29 @@ pub(crate) mod tests {
         (lower, vec![upper.hash, tree, blob], store_blob("garbage\n"))
     }
 
-    /// gc keeps what a user ref's copy names, whatever stands at the ref's path: nothing (the
-    /// copy an orphan), a folder (which reads as an unborn pallet), or a ref at the parcel below
-    /// (the copy a Forward write left ahead when it crashed before the ref landed). Each row's
-    /// garbage goes, so gc ran.
+    /// gc keeps what a user ref's copy names exactly where heal would rebuild the pallet from the
+    /// copy: where nothing stands at the ref's path (the copy an orphan). A folder there (which
+    /// reads as an unborn pallet, and heal never rebuilds beside) roots nothing, nor does a ref
+    /// at the parcel below (the copy a Forward write left ahead when it crashed before the ref
+    /// landed, which heal sets back to the ref). Each row's garbage goes, so gc ran.
     ///
-    /// Revert: drop the copy heads from the roots → every row frees the upper parcel; root a copy
-    /// only beside an absent ref file → the folder and ahead rows do.
+    /// Revert: drop the copy heads from the roots → the lost row frees the upper parcel; root a
+    /// copy whatever its ref reads → the ahead row keeps it; root a copy wherever its ref reads no
+    /// head → the folder row keeps it.
     #[test]
-    fn gc_keeps_what_a_user_refs_copy_names_whatever_stands_at_the_ref() {
+    fn gc_keeps_what_a_user_refs_copy_names_only_where_its_ref_file_is_gone() {
         type Stand = fn(&Path, &str);
-        let rows: [(&str, Stand); 3] = [
-            ("ref lost", |ref_path, _| file_utils::remove_file(ref_path).unwrap()),
+        let rows: [(&str, Stand, bool); 3] = [
+            ("ref lost", |ref_path, _| file_utils::remove_file(ref_path).unwrap(), true),
             ("folder at the ref", |ref_path, _| {
                 file_utils::remove_file(ref_path).unwrap();
                 std::fs::create_dir(ref_path).unwrap();
-            }),
-            ("copy ahead of its ref", |ref_path, lower| std::fs::write(ref_path, format!("{}\n", lower)).unwrap()),
+            }, false),
+            ("copy ahead of its ref", |ref_path, lower| std::fs::write(ref_path, format!("{}\n", lower)).unwrap(), false),
         ];
 
         let mut failures = Vec::new();
-        for (row, stand) in rows {
+        for (row, stand, kept) in rows {
             let _scratch = Scratch::new("gc-copy-heads");
             let (lower, upper, garbage) = two_stacked_parcels();
             stand(&pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "main"), &lower);
@@ -600,9 +602,16 @@ pub(crate) mod tests {
             match collect_garbage(0) {
                 Err(error) => failures.push(format!("{}: gc refused: {}", row, error)),
                 Ok(_) => {
-                    let freed: Vec<_> = upper.iter().chain([&lower]).filter(|hash| !loose_path(hash).exists()).collect();
-                    if !freed.is_empty() || loose_path(&garbage).exists() {
-                        failures.push(format!("{}: freed {:?}, garbage kept: {}", row, freed, loose_path(&garbage).exists()));
+                    let present: Vec<_> = upper.iter().filter(|hash| loose_path(hash).exists()).collect();
+                    let as_expected = match kept {
+                        true => present.len() == upper.len(),
+                        false => present.is_empty(),
+                    };
+                    if !as_expected || loose_path(&garbage).exists() {
+                        failures.push(format!(
+                            "{}: of the copy's closure {:?} is present (kept expected: {}), garbage kept: {}",
+                            row, present, kept, loose_path(&garbage).exists()
+                        ));
                     }
                 }
             }
@@ -611,12 +620,15 @@ pub(crate) mod tests {
     }
 
     /// What may hide a copy refuses gc, which then deletes nothing: an unreadable copy folder, a
-    /// link at it or in it, a folder in it whose entries cannot be judged, and a copy that cannot
-    /// be read. Unix only (links and modes), and skipped as root, which reads through modes.
+    /// link at it or in it, a folder in it whose entries cannot be judged, a copy that cannot be
+    /// read, and a copy whose own ref path cannot be read because another pallet's ref file stands
+    /// on the way to it. Unix only (links, modes, and the error a file on the way gives), and
+    /// skipped as root, which reads through modes.
     ///
     /// Revert: pass over the walk's findings → the folder, link and unsearchable rows collect the
     /// garbage; skip an entry that cannot be judged → the unsearchable row does; read an
-    /// unreadable copy as absent → the copy row does.
+    /// unreadable copy as absent → the copy row does; skip a copy whose ref path does not read →
+    /// the beneath row does.
     #[cfg(unix)]
     #[test]
     fn gc_refuses_and_deletes_nothing_where_a_copy_may_be_hidden() {
@@ -631,7 +643,8 @@ pub(crate) mod tests {
         let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 
         let mut failures = Vec::new();
-        for row in ["unreadable folder", "link at the folder", "link in the folder", "unsearchable folder in it", "unreadable copy"] {
+        let rows = ["unreadable folder", "link at the folder", "link in the folder", "unsearchable folder in it", "unreadable copy", "copy beneath a ref file"];
+        for row in rows {
             let base = std::env::temp_dir().canonicalize().unwrap();
             let scratch = Scratch::new_in(&base, "gc-copy-faults");
             let (_, _, garbage) = two_stacked_parcels();
@@ -670,7 +683,24 @@ pub(crate) mod tests {
                         opening, folder.join("team/x").to_string_lossy(), readable_step
                     )
                 }
+                "copy beneath a ref file" => {
+                    // A copy "a/b" beside pallet "a"'s ref file: whether its own ref is gone
+                    // cannot be read, since a file stands on the way to it.
+                    let head = std::fs::read_to_string(user_copy("main")).unwrap();
+                    let ref_a = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a");
+                    std::fs::write(&ref_a, &head).unwrap();
+                    std::fs::create_dir_all(folder.join("a")).unwrap();
+                    std::fs::write(user_copy("a/b"), &head).unwrap();
+                    format!(
+                        "The ref of pallet \"a/b\" could not be read, so what its copy at \"{}\" names cannot be kept: Error while \
+                        reading \"{}\": Not a directory (os error 20). If pallet \"a/b\" is not wanted, move its copy out of the \
+                        warehouse folder, then run the command again.",
+                        user_copy("a/b").to_string_lossy(), ref_a.join("b").to_string_lossy()
+                    )
+                }
                 _ => {
+                    // Only the copy of a ref whose file is gone is read.
+                    file_utils::remove_file(&pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "main")).unwrap();
                     mode(&user_copy("main"), 0o000);
                     format!(
                         "{}Error while reading \"{}\": Permission denied (os error 13). Make the copy and the folders on the way \
@@ -698,39 +728,51 @@ pub(crate) mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// The readers that root no copy of a user ref read none: a link at the copy folder, which
-    /// refuses gc, leaves the roots of meta history (which reseal reads) reading as they read
-    /// before it stood, and heal's tolerant read of every root source reading.
+    /// The readers that root no copy of a user ref read none, and the roots of meta history read
+    /// no user ref at all. Each row's state refuses gc: a link at the copy folder, and a user ref
+    /// that does not hold a parcel hash. Each leaves the roots of meta history (which reseal reads)
+    /// reading as they read before it stood, and heal's tolerant read of every root source
+    /// reading.
     ///
-    /// Reverts: read the user copies in either → it refuses as gc does.
+    /// Reverts: read the user copies in either → the link row refuses as gc does; read the user
+    /// refs in the meta roots → the damaged ref row does.
     #[cfg(unix)]
     #[test]
     fn the_readers_that_root_no_copy_read_none() {
         use crate::util::recovery_utils;
-        let base = std::env::temp_dir().canonicalize().unwrap();
-        let scratch = Scratch::new_in(&base, "meta-roots-no-copy");
-        two_stacked_parcels();
-        let before = recovery_utils::meta_root_heads().expect("the meta roots read");
-
-        let folder = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
-        let outside = scratch.root.join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        file_utils::rename(&folder, outside.join("copies")).unwrap();
-        std::os::unix::fs::symlink(outside.join("copies"), &folder).unwrap();
-
-        assert!(collect_garbage(0).is_err(), "the link at the copy folder refuses gc");
         let mut failures = Vec::new();
-        match recovery_utils::meta_root_heads() {
-            Ok(after) if after == before => {}
-            Ok(after) => failures.push(format!("the meta roots moved: {:?}, not {:?}", after, before)),
-            Err(error) => failures.push(format!("the meta roots refused over a user ref's copy: {}", error)),
-        }
-        let tolerated = recovery_utils::gc_root_sources(
-            &bay_utils::all_bay_state_dirs().unwrap(), bay_utils::BayReadPolicy::Tolerate,
-            crate::util::office_utils::TrustPinReadPolicy::Tolerate, recovery_utils::NotedIn::Heal,
-        );
-        if let Err(error) = tolerated {
-            failures.push(format!("heal's read refused over a user ref's copy: {}", error));
+        for row in ["link at the copy folder", "damaged user ref"] {
+            let base = std::env::temp_dir().canonicalize().unwrap();
+            let scratch = Scratch::new_in(&base, "meta-roots-no-copy");
+            two_stacked_parcels();
+            let before = recovery_utils::meta_root_heads().expect("the meta roots read");
+
+            match row {
+                "link at the copy folder" => {
+                    let folder = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
+                    let outside = scratch.root.join("outside");
+                    std::fs::create_dir_all(&outside).unwrap();
+                    file_utils::rename(&folder, outside.join("copies")).unwrap();
+                    std::os::unix::fs::symlink(outside.join("copies"), &folder).unwrap();
+                }
+                _ => std::fs::write(pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "main"), "not a hash\n").unwrap(),
+            }
+
+            if collect_garbage(0).is_ok() {
+                failures.push(format!("{}: gc ran", row));
+            }
+            match recovery_utils::meta_root_heads() {
+                Ok(after) if after == before => {}
+                Ok(after) => failures.push(format!("{}: the meta roots moved: {:?}, not {:?}", row, after, before)),
+                Err(error) => failures.push(format!("{}: the meta roots refused: {}", row, error)),
+            }
+            let tolerated = recovery_utils::gc_root_sources(
+                &bay_utils::all_bay_state_dirs().unwrap(), bay_utils::BayReadPolicy::Tolerate,
+                crate::util::office_utils::TrustPinReadPolicy::Tolerate, recovery_utils::NotedIn::Heal,
+            );
+            if let Err(error) = tolerated {
+                failures.push(format!("{}: heal's read refused: {}", row, error));
+            }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }

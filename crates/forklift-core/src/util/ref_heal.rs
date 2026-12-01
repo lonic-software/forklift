@@ -19,8 +19,9 @@
 //! gone, with no taint accounting for it, is a floor and no candidate. The ref's copy, which every
 //! user ref write keeps, adds the head it names, whatever the damage. A copy naming a parcel the
 //! store has decided is gone, with no taint accounting for it, adds no candidate: a collection
-//! keeps what a copy names while the copy stands, but a copy may still name a parcel lost by other
-//! means. It only names that parcel in a refusal when nothing else names a head.
+//! keeps what a copy names only while its ref file is gone, so a copy beside a damaged ref may name
+//! a parcel a collection freed, and any copy may name a parcel lost by other means. It only names
+//! that parcel in a refusal when nothing else names a head.
 //!
 //! The ref is rebuilt at the one candidate whose closure verifies, that equals or descends from
 //! every other verified candidate, and that descends from every floor: the bases, the marker
@@ -590,8 +591,9 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
     let copy = pallet_utils::read_file_state(pallet_utils::copy_durable_path(PalletNamespace::User, pallet).as_path());
     match &copy {
         Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => match pallet_utils::parse_ref_bytes(bytes) {
-            // A collection keeps what a copy names while the copy stands, but a copy may still
-            // name a parcel lost by other means: it decides nothing on its own.
+            // A collection keeps what a copy names only while its ref file is gone, so beside a
+            // damaged ref a collection may have freed it, and a copy may name a parcel lost by
+            // other means too: it decides nothing on its own.
             Some(head) if head_decided_absent(&head, tainted) => {
                 push_note(notes, format!(
                     "The copy of pallet \"{}\"'s ref names {}, which is not in the store, so it names no head to rebuild at.",
