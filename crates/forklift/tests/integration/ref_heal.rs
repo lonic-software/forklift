@@ -387,6 +387,31 @@ fn a_damaged_ref_only_its_copy_records_is_rebuilt_at_the_copys_head() {
     assert_eq!(copy_head(&root, "side"), side, "the copy reads back at the rebuilt head: {}", data);
 }
 
+// A copy whose pallet has no ref is judged as a lost ref: one naming a parcel the store does not
+// hold is not rebuilt, and heal says so in a note naming the copy, yet the run succeeds, since a
+// copy left behind is no damage a run fails over. Mutation: refuse the orphan as a damaged ref is
+// refused → heal exits ref_damaged, red.
+#[test]
+fn heal_over_an_orphan_copy_it_cannot_rebuild_succeeds_with_a_note() {
+    let area = Area::new("orphan-gone");
+    let root = area.warehouse();
+    let gone = "ab".repeat(32);
+    std::fs::create_dir_all(copy_path(&root, "gone").parent().unwrap()).unwrap();
+    std::fs::write(copy_path(&root, "gone"), format!("{}\n", gone)).unwrap();
+
+    let data = healed(&area, &root);
+    let opening = format!(
+        "Pallet \"gone\" has no ref, and no checkout whose position heal could read stands on it at a head, but a copy of its \
+        ref stands at \"{}\".",
+        copy_path(&root, "gone").to_string_lossy()
+    );
+    let notes = data["notes"].as_array().unwrap();
+    assert!(notes.iter().any(|note| note.as_str().is_some_and(|note| note.starts_with(&opening) && note.contains(&gone))), "{}", data);
+    assert!(data["refs_rebuilt"].as_array().is_none_or(|rebuilt| rebuilt.is_empty()), "{}", data);
+    assert!(!ref_path(&root, "gone").exists(), "{}", data);
+    assert_eq!(copy_head(&root, "gone"), gone, "the copy is left as it is");
+}
+
 /// `side`'s parent (main's head), and the head of a new pallet `other` one parcel ahead of main,
 /// which is neither above nor below `side`.
 fn below_and_apart(area: &Area, root: &Path) -> (String, String) {
