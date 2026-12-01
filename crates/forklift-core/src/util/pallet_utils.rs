@@ -4914,7 +4914,10 @@ pub(crate) mod tests {
             let mended = mend_ref_copy(PalletNamespace::Meta, "tags", &bytes, &ref_bytes(&h1));
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert!(matches!(&stands, Err(RefUpdateError::Failed(message)) if message.contains("Error while reading whether the ref of pallet \"tags\" stands")), "{:?}", stands);
-            assert!(matches!(&mended, Err(CopyMendError::Refused(message)) if message.contains("Error while reading whether the ref of pallet \"@tags\" stands")), "{:?}", mended);
+            assert_eq!(mended, Err(CopyMendError::Refused(format!(
+                "Error while reading \"{}\": Permission denied (os error 13)",
+                get_pallet_ref_path(PalletNamespace::Meta, "tags").to_string_lossy()
+            ))));
 
             // Readable again, the same check holds: the domain was the stat alone.
             assert_eq!(meta_ref_stands_as("tags", &RefDamage::Unreadable(bytes.clone()), &ref_bytes(&h1)), Ok(true));
