@@ -1893,13 +1893,23 @@ pub enum RefDamage {
 /// moved. The write is judged as a creation: `new`'s closure is verified, and the tombstone and
 /// redaction checks apply. `preconditions` pins the trust state `new` was verified against (a
 /// rebuilt head becomes a local head, which a take does not verify again).
-pub fn repair_pallet_head(name: &str, damage: &RefDamage, new: &str, preconditions: &RefPreconditions) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(PalletNamespace::User, name, None, new, preconditions, ClosureSource::Verify, None, None, Some(damage), None, None, WriteOrder::Forward)
+///
+/// `copy`, when given, is what heal judged at the ref's copy path: the hold also expects the copy
+/// to still stand as it, so a copy file whose bytes changed since, or a copy that came or went, is
+/// refused as moved, and one the hold cannot read fails the write, before anything is written. A
+/// folder and a link compare as one state ([`MetaCopyState::Other`]).
+pub fn repair_pallet_head(name: &str,
+                          damage: &RefDamage,
+                          copy: Option<&MetaCopyState>,
+                          new: &str,
+                          preconditions: &RefPreconditions) -> Result<(), RefUpdateError> {
+    update_pallet_head_checked(PalletNamespace::User, name, None, new, preconditions, ClosureSource::Verify, None, None, Some(damage), copy, None, WriteOrder::Forward)
 }
 
 /// Set damaged meta pallet `name` to `new`: heal's rebuild of a meta ref that is missing or does
 /// not hold a hash, from its copy or from what its own bytes still name. The compare-and-set of
-/// [`repair_pallet_head`], which also expects the copy to still stand as `copy`, what heal judged.
+/// [`repair_pallet_head`], always given the copy heal judged: it expects the copy to still stand
+/// as `copy`.
 /// A meta write that landed since is refused by the ref's own compare-and-set; the copy's catches
 /// a copy changed alone, as a hand edit changes it. The redaction
 /// check applies; a meta pallet's history is verified by the caller, which pins the trust state it
@@ -1929,18 +1939,19 @@ pub fn repair_meta_pallet_head(name: &str,
 /// * `Ok(false)` - Either moved.
 /// * `Err`       - Either could not be read.
 pub(crate) fn meta_ref_stands_as(name: &str, damage: &RefDamage, copy: &MetaCopyState) -> Result<bool, RefUpdateError> {
-    match require_damage(PalletNamespace::Meta, name, damage).and_then(|()| require_copy(name, copy)) {
+    match require_damage(PalletNamespace::Meta, name, damage).and_then(|()| require_copy(PalletNamespace::Meta, name, copy)) {
         Ok(()) => Ok(true),
         Err(RefUpdateError::Moved(_)) => Ok(false),
         Err(error) => Err(error),
     }
 }
 
-/// Refuse with [`RefUpdateError::Moved`] unless the copy of meta pallet `name` still stands as
-/// `judged`.
-fn require_copy(name: &str, judged: &MetaCopyState) -> Result<(), RefUpdateError> {
-    if read_file_state(&get_meta_copy_path(name))? != *judged {
-        return Err(moved(PalletNamespace::Meta, name));
+/// Refuse with [`RefUpdateError::Moved`] unless the copy of pallet `name` in `namespace` still
+/// stands as `judged`, read at the path a write of that ref writes its copy at. A copy that cannot
+/// be read is a failure.
+fn require_copy(namespace: PalletNamespace, name: &str, judged: &MetaCopyState) -> Result<(), RefUpdateError> {
+    if read_file_state(copy_durable_path(namespace, name).as_path())? != *judged {
+        return Err(moved(namespace, name));
     }
 
     Ok(())
@@ -2121,8 +2132,9 @@ fn update_pallet_head_checked(
 ) -> Result<(), RefUpdateError> {
     // A repair judges the write as a creation: nothing it replaces is a head.
     debug_assert!(damaged.is_none() || expected.is_none(), "a repair expects no head");
-    debug_assert!(copy.is_none() || (damaged.is_some() && namespace == PalletNamespace::Meta), "only a meta repair expects a copy");
-    debug_assert!(judged.is_none() || copy.is_some(), "only a meta repair is judged against a chosen @redactions head");
+    debug_assert!(copy.is_none() || damaged.is_some(), "only a repair expects a copy");
+    debug_assert!(judged.is_none() || (copy.is_some() && namespace == PalletNamespace::Meta),
+        "only a meta repair is judged against a chosen @redactions head");
     debug_assert!(!matches!(source, ClosureSource::PutBack(_)) || (namespace == PalletNamespace::User && expected.is_some()),
         "only a user ref's put-back over a head is judged against a basis");
     let mut source = source;
@@ -2179,7 +2191,7 @@ fn update_pallet_head_checked(
             None => { require_head(namespace, name, expected)?; }
         }
         if let Some(copy) = copy {
-            require_copy(name, copy)?;
+            require_copy(namespace, name, copy)?;
         }
         check_preconditions(&lock, preconditions)?;
 
