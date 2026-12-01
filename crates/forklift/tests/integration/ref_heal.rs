@@ -401,7 +401,8 @@ fn heal_over_an_orphan_copy_it_cannot_rebuild_succeeds_with_a_note() {
 
     let data = healed(&area, &root);
     let opening = format!(
-        "Pallet \"gone\" has no ref, and no checkout stands on it at a head, but a copy of its ref stands at \"{}\".",
+        "Pallet \"gone\" has no ref, and no checkout whose position heal could read stands on it at a head, but a copy of its \
+        ref stands at \"{}\".",
         copy_path(&root, "gone").to_string_lossy()
     );
     let notes = data["notes"].as_array().unwrap();

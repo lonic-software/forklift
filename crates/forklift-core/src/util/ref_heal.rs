@@ -993,9 +993,11 @@ pub fn repair(pass: Pass) -> Result<Repair, String> {
 /// pallet's ref path holds nothing, and that [`detect`] did not return (so no checkout whose
 /// position reads stands on the pallet at a head), is judged as a lost ref by [`repair_detected`],
 /// since such a copy may hold the only record of the lost ref's head. A rebuild is reported as any
-/// other; a deferral says nothing; and a refusal is said in a note by the after-taint pass, never
-/// refused, so a copy the user left behind never fails a run. A ref path holding something else
-/// (a folder) is not this step's.
+/// other; a deferral says nothing; and a refusal is said in a note by the after-taint pass while
+/// nothing stands at the ref path, so a copy the user left behind does not fail a run. A refusal
+/// with something standing there, or a path that cannot be read, as after a write that failed and
+/// may have landed, is refused as a damaged ref's is. A ref path holding something else (a
+/// folder) before the judging is not this step's.
 ///
 /// Before any copy is judged: a copy beside a ref `heal --remove-ref` kept for its name is not
 /// rebuilt, since it may be what that removal left; and when the removed-refs folder cannot be
@@ -1021,8 +1023,8 @@ fn repair_orphans(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
             Ok(pallet_utils::MetaCopyState::Absent) => orphans.push(pallet),
             Ok(_) => {}
             Err(error) => say(report, format!(
-                "Whether pallet \"{}\" lost its ref beside its copy at \"{}\" could not be told: {}",
-                pallet, orphan_copy_path(&pallet), error
+                "Whether pallet \"{}\" lost its ref beside its copy at \"{}\" could not be told: {}. The copy is left as it is: {}.",
+                pallet, orphan_copy_path(&pallet), error.trim_end_matches('.'), ORPHAN_UNWANTED_STEP
             )),
         }
     }
@@ -1063,10 +1065,17 @@ fn repair_orphans(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
     }
 
     // Tombstones damaged since they were read above stop the judging before anything is written.
+    // A refusal is a note only while nothing stands at the ref path, as the note says: a write
+    // that failed and may have landed, or a path that cannot be read now, is refused as a
+    // damaged ref's is, so the run fails over a ref it cannot show to be durable.
     match orphaned.stopped {
         Some(error) => say(report, orphans_tombstones_note(&error)),
         None => for refused in orphaned.refused {
-            say(report, orphan_note(&refused.pallet, &refused.reason));
+            let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, &refused.pallet);
+            match pallet_utils::read_file_state(&path) {
+                Ok(pallet_utils::MetaCopyState::Absent) => say(report, orphan_note(&refused.pallet, &refused.reason)),
+                _ => report.refused.push(refused),
+            }
         },
     }
 }
@@ -1080,7 +1089,8 @@ fn orphan_copy_path(pallet: &str) -> String {
 /// How every note about an orphan copy opens.
 fn orphan_opening(pallet: &str) -> String {
     format!(
-        "Pallet \"{}\" has no ref, and no checkout stands on it at a head, but a copy of its ref stands at \"{}\".",
+        "Pallet \"{}\" has no ref, and no checkout whose position heal could read stands on it at a head, but a copy of its \
+        ref stands at \"{}\".",
         pallet, orphan_copy_path(pallet)
     )
 }
@@ -5461,7 +5471,8 @@ mod tests {
 
         fn opening(pallet: &str) -> String {
             format!(
-                "Pallet \"{}\" has no ref, and no checkout stands on it at a head, but a copy of its ref stands at \"{}\".",
+                "Pallet \"{}\" has no ref, and no checkout whose position heal could read stands on it at a head, but a copy \
+                of its ref stands at \"{}\".",
                 pallet, absolute(&user_copy_path(pallet))
             )
         }
@@ -5590,6 +5601,60 @@ mod tests {
             }
         }
 
+        // A rebuild whose write failed, with its ref unreadable when read back, may have landed:
+        // the after-taint pass refuses it as a damaged ref's, so the run fails, rather than
+        // saying in a note that the pallet has no ref. Mutation: say every orphan's refusal in a
+        // note → `refused` is empty, red.
+        #[cfg(unix)]
+        #[test]
+        fn an_orphan_write_that_may_have_landed_is_refused() {
+            use std::os::unix::fs::PermissionsExt;
+            if unsafe { libc::geteuid() } == 0 {
+                return;
+            }
+            let (_root, _scope) = scratch("ref-heal-orphan-unsettled");
+            let head = stub_parcel("head");
+            put(&user_copy_path("lost"), format!("{}\n", head).as_bytes());
+
+            let path = ref_of("lost");
+            let moved = path.clone();
+            USER_WRITE_REFUSED.with(|refused| *refused.borrow_mut() = Some("The write was refused for the test.".to_string()));
+            BEFORE_READ_BACK.with(|before| before.set(Some(Box::new(move || {
+                put(&moved, b"unread\n");
+                std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o000)).unwrap();
+            }))));
+            let report = repair(Pass::AfterTaint).unwrap();
+            let unrun = BEFORE_READ_BACK.with(std::cell::Cell::take).is_some();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+            assert!(!unrun, "the write was attempted and read back: {:?}", report);
+            assert_eq!(report.refused.iter().map(|refused| refused.pallet.as_str()).collect::<Vec<_>>(), vec!["lost"], "{:?}", report);
+            assert!(report.refused[0].reason.starts_with(&format!("the rebuild at {} may have been written: the write reported ", head)),
+                "{}", report.refused[0].reason);
+            assert!(report.rebuilt.is_empty(), "{:?}", report.rebuilt);
+            assert!(!report.notes.iter().any(|note| note.starts_with(&opening("lost"))), "{:?}", report.notes);
+        }
+
+        // A copy nested under a pallet that has a ref is left with its way out on every platform:
+        // where the ref path cannot be told (under a file, on unix) and where it reads as absent
+        // and the copy is judged (on Windows). Nothing is rebuilt or refused.
+        #[test]
+        fn a_copy_under_a_live_ref_is_left_with_its_way_out() {
+            let (_root, _scope) = scratch("ref-heal-orphan-under-live");
+            put(&ref_of("a"), format!("{}\n", stub_parcel("head")).as_bytes());
+            let gone = blake3::hash(b"never stored here").to_hex().to_string();
+            let copy = format!("{}\n", gone).into_bytes();
+            put(&user_copy_path("a/b"), &copy);
+
+            let report = repair(Pass::AfterTaint).unwrap();
+            assert!(report.rebuilt.is_empty() && report.refused.is_empty(), "{:?}", report);
+            let path = absolute(&user_copy_path("a/b"));
+            let said: Vec<_> = report.notes.iter().filter(|note| note.contains(&format!("\"{}\"", path))).collect();
+            assert_eq!(said.len(), 1, "{:?}", report.notes);
+            assert!(said[0].ends_with(&format!("The copy is left as it is: {}.", UNWANTED)), "{}", said[0]);
+            assert_eq!(std::fs::read(user_copy_path("a/b")).unwrap(), copy);
+        }
+
         // The surfaces that set or remove a damaged ref still refuse an orphan as not damaged:
         // only the orphan step judges it. Mutation: list orphans among the damaged refs → both are
         // accepted, red.
@@ -5658,6 +5723,21 @@ mod tests {
             )]);
             let report = repair(Pass::AfterTaint).unwrap();
             assert!(report.rebuilt.is_empty() && !ref_of("inside").exists(), "{:?}", report);
+
+            // A link inside the copy folder is named, not listed as a copy. Mutation: judge it as
+            // any other entry → "team" is listed, red.
+            crate::util::file_utils::remove_file(&link).unwrap();
+            let team = link.join("team");
+            std::fs::create_dir_all(&link).unwrap();
+            std::os::unix::fs::symlink(&outside, &team).unwrap();
+            let (names, notes) = pallet_utils::list_user_copies();
+            assert!(names.is_empty(), "{:?}", names);
+            assert_eq!(notes, vec![format!(
+                "A link stands at \"{}\", in the folder that holds the copies of the pallets' refs, so heal did not judge it as a \
+                copy of a pallet's ref. Put a folder where the link stands, moving the link aside (with what it points to copied \
+                into the folder, if it belongs to this warehouse), then run \"forklift heal\" again.",
+                team.to_string_lossy()
+            )]);
         }
     }
 }

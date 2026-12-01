@@ -3711,6 +3711,12 @@ fn walk_user_copies(folder: &Path, prefix: &str, names: &mut Vec<String>, notes:
 
         match std::fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_dir() => walk_user_copies(&path, &full_name, names, notes),
+            // Never followed, as the copy folder itself is not: what stands behind it is named.
+            Ok(metadata) if metadata.file_type().is_symlink() => notes.push(format!(
+                "A link stands at \"{}\", in the folder that holds the copies of the pallets' refs, so heal did not judge it \
+                as a copy of a pallet's ref. {}",
+                absolute(&path), link_step(&path, "run \"forklift heal\" again")
+            )),
             Ok(_) if OS_LITTER_FILE_NAMES.iter().any(|litter| full_name.rsplit('/').next() == Some(*litter)) => {}
             Ok(_) if file_utils::staged_temp_base(&full_name).is_some_and(|name| validate_pallet_name(name).is_ok()) => {}
             Ok(_) => match validate_pallet_name(&full_name) {
