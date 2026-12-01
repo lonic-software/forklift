@@ -303,8 +303,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   A link at any pallet's ref path is never followed: it refuses as blocked, naming moving it aside,
   and `heal` leaves it with the same step. Nor is a link at a folder on the way to a ref or its
   copy, `.forklift/pallets` itself included, where a ref behind it was read, counted and written
-  through it while listings left it out: reading the ref refuses as blocked, naming the link and
-  putting a folder in its place, a link at `.forklift/pallets` stops listing the pallets the same
+  through it while listings left it out: reading the ref refuses as blocked, naming the link and,
+  for a link to a folder, putting a folder in its place with what it points to, a link at `.forklift/pallets` stops listing the pallets the same
   way, and `heal` reads a copy behind one as a copy it cannot read. A ref whose path cannot be read refuses, naming making
   the ref's file and the folders on the way to it readable, where it read as a pallet never written. A ref lost together with its copy still reads as empty. `heal`'s `objects_lost`
   report names each pallet whose ref could not be read (`pallets_unread` in `--json`) instead of

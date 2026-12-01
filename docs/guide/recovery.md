@@ -143,7 +143,7 @@ saying why and to run the same removal again once it can be. A removal that find
 since `heal` read it writes nothing. A ref change refuses, writing nothing, when a link stands
 where the copy or one of its folders must go, a file where one of its folders must go, or a folder
 holding anything but empty folders where the copy must go; move it out of that folder and run the
-command again. A link at one of the copy's folders, the copy folder itself included, is replaced by
+command again. A link to a folder at one of the copy's folders, the copy folder itself included, is replaced by
 a folder instead, with what the link points to copied into it, since that may hold the only record
 of a head; `heal` gives the same step for a copy it cannot read behind such a link. Deleting a pallet removes its copy before its ref and refuses on the same shapes;
 `heal --remove-ref` leaves the copy in place for now, so it can block a later pallet whose

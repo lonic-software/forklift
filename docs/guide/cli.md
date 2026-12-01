@@ -2963,8 +2963,8 @@ damaged ref, the copy is one more piece of the evidence heal rebuilds the ref fr
 that moves a pallet refuses, writing nothing, when a link stands at the copy's path or one of its
 folders, a file where one of its folders belongs, or a
 folder holding anything but empty folders at the copy's path; the message names what stands there.
-Move it out of `.forklift/pallets-copy` and run the command again, except a link at one of the
-folders (`.forklift/pallets-copy` itself included): put a folder in its place, with what the link
+Move it out of `.forklift/pallets-copy` and run the command again, except a link to a folder at one
+of the folders (`.forklift/pallets-copy` itself included): put a folder in its place, with what the link
 points to copied into it, since that may hold the only record of a head. The same holds for a metadata
 pallet's copy in `.forklift/meta-copy`. Deleting a pallet removes its copy before its ref, and
 refuses on the same shapes at the copy's path.
@@ -2989,8 +2989,8 @@ cannot be read, or something not a file at the ref's or the copy's path, where i
 nothing to tell it from one never written, and reads as empty. A link at any pallet's ref path is
 never followed: the read refuses it as blocked, naming moving it aside, and `heal` leaves it with
 a `Note:` naming the same. Nor is a link at a folder on the way to a ref, `.forklift/pallets`
-itself included: the read of a ref behind it refuses with `ref_damaged`, naming the link and
-putting a folder in its place, and a link at `.forklift/pallets` stops any listing of the
+itself included: the read of a ref behind it refuses with `ref_damaged`, naming the link and,
+for a link to a folder, putting a folder in its place with what it points to, and a link at `.forklift/pallets` stops any listing of the
 pallets the same way. A ref whose path cannot be read is refused, never read as a pallet never
 written, naming making the ref's file and the folders on the way to it readable.
 

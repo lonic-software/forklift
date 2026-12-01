@@ -1037,7 +1037,7 @@ pub fn get_pallet_head_in(namespace: PalletNamespace, name: &str) -> Result<Opti
                 path.to_string_lossy(),
                 behind_link(&link)
             ),
-            link_on_the_way_step(RERUN),
+            link_step(&link, RERUN),
         ).into()),
         Err(error) => return Err(CoreError::refusal(
             RefusalCode::RefDamaged,
@@ -1168,6 +1168,16 @@ pub(crate) fn link_on_the_way_step(rerun: &str) -> String {
         if it belongs to this warehouse), then {}.",
         rerun
     )
+}
+
+/// The step for what stands behind `link`, a link on the way, closed by `rerun`: the folder step
+/// ([`link_on_the_way_step`]) where it points to a folder, which may hold records of heads; else
+/// (a link to a file, or to nothing) the link is only moved aside.
+pub(crate) fn link_step(link: &Path, rerun: &str) -> String {
+    match links_to_folder(link) {
+        true => link_on_the_way_step(rerun),
+        false => format!("Move the link aside, then {}.", rerun),
+    }
 }
 
 /// Whether a link to a folder stands at `at`, read without following it and then through it.
@@ -2819,7 +2829,7 @@ fn judge_ref_path(namespace: PalletNamespace, name: &str) -> Result<(), RefUpdat
         return Err(RefUpdateError::Failed(format!(
             "Refusing to write the ref of pallet \"{}\": a link stands where a folder its ref needs must be \
             (\"{}\"), and no ref is written through a link. Nothing was written. {}",
-            name, absolute(&link), link_on_the_way_step(RERUN)
+            name, absolute(&link), link_step(&link, RERUN)
         )));
     }
 
@@ -3482,7 +3492,7 @@ pub fn list_pallets_in(namespace: PalletNamespace) -> Result<Vec<String>, String
             "Refusing to list the pallets: a link stands at \"{}\", the folder that holds their refs, and no ref is \
             listed through a link. Nothing was changed. {}",
             std::path::absolute(&folder).unwrap_or_else(|_| folder.clone()).to_string_lossy(),
-            link_on_the_way_step(RERUN)
+            link_step(&folder, RERUN)
         )),
         Ok(metadata) if metadata.is_dir() => collect_pallet_names(&folder, "", &mut names)?,
         _ => {}
@@ -7851,6 +7861,14 @@ mod links_on_the_way {
             shown(&at), STEP
         ))), "the write's judgment refuses, naming the link");
         assert!(!outside.join("c").exists(), "nothing is written behind the link");
+
+        // A link to nothing on the way holds no record, so its step only moves it aside. Mutation:
+        // give every link the folder step → red at the step.
+        let dangling = get_namespace_folder(PalletNamespace::User).join("d");
+        link(&root.join("nowhere"), &dangling);
+        let refused = get_pallet_head("d/e").expect_err("a ref behind a dangling link is refused");
+        let (_, _, next) = crate::error::deframe(&refused).unwrap();
+        assert_eq!(next, "Move the link aside, then run the command again.", "a link to nothing is only moved aside");
         let _ = file_utils::remove_dir_all(&root);
     }
 
