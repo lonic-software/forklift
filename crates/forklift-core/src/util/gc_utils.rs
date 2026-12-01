@@ -581,7 +581,8 @@ pub(crate) mod tests {
     /// only beside an absent ref file → the folder and ahead rows do.
     #[test]
     fn gc_keeps_what_a_user_refs_copy_names_whatever_stands_at_the_ref() {
-        let rows: [(&str, fn(&Path, &str)); 3] = [
+        type Stand = fn(&Path, &str);
+        let rows: [(&str, Stand); 3] = [
             ("ref lost", |ref_path, _| file_utils::remove_file(ref_path).unwrap()),
             ("folder at the ref", |ref_path, _| {
                 file_utils::remove_file(ref_path).unwrap();
@@ -643,7 +644,7 @@ pub(crate) mod tests {
                     format!("{}\"{}\" could not be read: Permission denied (os error 13)", opening, folder.to_string_lossy())
                 }
                 "link at the folder" => {
-                    file_utils::rename(&folder, &outside.join("copies")).unwrap();
+                    file_utils::rename(&folder, outside.join("copies")).unwrap();
                     std::os::unix::fs::symlink(outside.join("copies"), &folder).unwrap();
                     format!(
                         "{}a link stands at \"{}\", the folder that holds them, and no copy is read through a link. {}",
