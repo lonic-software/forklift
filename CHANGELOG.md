@@ -311,9 +311,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   (only a ref file that holds no parcel hash still names `heal --ref`); and `heal`'s rebuild of a
   damaged ref, its `--remove-ref` and its mend of a copy refuse a link that appeared on the way
   after `heal` judged the ref, rather than read through it. What could not be judged no longer reads
-  as no pallets: listing the pallets fails when `.forklift/pallets` cannot be read, rather than
-  listing none; a meta pallet whose copy is behind a link on the way is listed, so reading it refuses
-  naming the link; `heal --position` says the pallets could not be listed rather than that the
+  as no pallets: listing the pallets fails when whether `.forklift/pallets` stands cannot be told,
+  rather than listing none; with a link at `.forklift/meta-copy`, every meta pallet is listed, so
+  reading one refuses naming the link, and so does every command that reads all pallets' heads, as
+  a link at `.forklift/pallets` already makes it; `heal --position` says the pallets could not be listed rather than that the
   warehouse has none; and `heal` notes a meta ref it could not judge for a link on the way rather
   than leaving it out unsaid. A ref whose path cannot be read refuses, naming making
   the ref's file and the folders on the way to it readable, where it read as a pallet never written. A ref lost together with its copy still reads as empty. `heal`'s `objects_lost`

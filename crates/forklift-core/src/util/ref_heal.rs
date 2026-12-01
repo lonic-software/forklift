@@ -1878,11 +1878,11 @@ fn meta_wire(name: &str) -> String {
     pallet_utils::PalletRef { namespace: PalletNamespace::Meta, name: name.to_string() }.to_wire()
 }
 
-/// Every meta pallet this forklift knows that has something at its ref or its copy, or either of
-/// them that cannot be judged, read without the ref lock. The names are looked up, never the folders listed, so a stray file in either is
-/// neither a pallet nor a reason to stop. One whose ref or copy cannot be read is left out, with a
-/// note, and so is one with no ref and something other than a file at its copy, which names no
-/// head and so leaves the pallet unborn.
+/// Every meta pallet this forklift knows that has something at its ref or its copy, read without
+/// the ref lock. The names are looked up, never the folders listed, so a stray file in either is
+/// neither a pallet nor a reason to stop. One whose ref or copy cannot be read, a link on the way
+/// included, is left out with a note, never unsaid; and so is one with no ref and something other
+/// than a file at its copy, which names no head and so leaves the pallet unborn.
 fn meta_states(notes: &mut Vec<String>) -> Result<Vec<MetaState>, String> {
     let mut skipped = Vec::new();
     let states = meta_states_skipping(&mut skipped);

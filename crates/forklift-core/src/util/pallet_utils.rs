@@ -1207,7 +1207,9 @@ const COPY_READABLE_STEP: &str = "Make the copy and the folders on the way to it
 /// Read the ref file at `path`, which stands, as [`get_pallet_head_in`] does.
 fn read_ref_file(namespace: PalletNamespace, name: &str, path: &Path) -> Result<Option<String>, String> {
     let bytes = std::fs::read(path)
-        .map_err(|e| format!("Error while reading the ref of pallet \"{}\": {}", name, e))?;
+        .map_err(|e| format!(
+            "Error while reading the ref of pallet \"{}\": {}", PalletRef { namespace, name: name.to_string() }.to_wire(), e
+        ))?;
 
     if let Some(hash) = parse_ref_bytes(&bytes) {
         return Ok(Some(hash));
@@ -4940,6 +4942,14 @@ pub(crate) mod tests {
 
             // Readable again, the same check holds: the domain was the stat alone.
             assert_eq!(meta_ref_stands_as("tags", &RefDamage::Unreadable(bytes.clone()), &ref_bytes(&h1)), Ok(true));
+
+            // A meta ref that stands but cannot be read is named by its wire name, never as the
+            // user pallet of the same name. Mutation: name it bare → "tags", red.
+            let path = get_pallet_ref_path(PalletNamespace::Meta, "tags");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let read = get_meta_pallet_head("tags");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(read, Err("Error while reading the ref of pallet \"@tags\": Permission denied (os error 13)".to_string()));
         }
 
         /// The mend re-reads the ref under the hold, and writes nothing when the ref moved since
