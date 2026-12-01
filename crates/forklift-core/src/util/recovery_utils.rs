@@ -13131,7 +13131,7 @@ mod tests {
             // The folder holding the refs moves out of the warehouse and a link takes its place.
             let folder = reference.parent().unwrap().to_path_buf();
             let outside = root.join("outside");
-            std::fs::rename(&folder, &outside).unwrap();
+            crate::util::file_utils::rename(&folder, &outside).unwrap();
             std::os::unix::fs::symlink(&outside, &folder).unwrap();
 
             let refused = run_heal().expect_err("a keepsake whose ref lies behind a link is not resolved");
@@ -13158,7 +13158,7 @@ mod tests {
 
             // The way out: a folder holding what the link pointed to, where the link stood.
             crate::util::file_utils::remove_file_or_link(&folder).unwrap();
-            std::fs::rename(&outside, &folder).unwrap();
+            crate::util::file_utils::rename(&outside, &folder).unwrap();
             let outcome = run_heal().expect("with a folder where the link stood, the ref stands");
             assert!(outcome.notes.iter().any(|note| note.contains("which still stands")), "{:?}", outcome.notes);
             assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing stays recorded");
