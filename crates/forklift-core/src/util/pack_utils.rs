@@ -5139,21 +5139,19 @@ fn write_signature_tables(entries: &[([u8; HASH_LEN], Vec<u8>)],
             names.insert(final_path.to_path_buf());
             continue;
         }
-        let temp = temp_path(pack_folder, FILE_EXTENSION_SIGNATURE_TABLE);
-        write_and_sync(&temp, &signature_table::build(chunk))?;
+        let temp = file_utils::UnpublishedTemp::new(temp_path(pack_folder, FILE_EXTENSION_SIGNATURE_TABLE));
+        file_utils::write_and_sync_file(temp.path(), &signature_table::build(chunk))?;
 
         // A taint already standing refuses the publish before its first rename, and the temp
         // goes. The re-check after the folder sync below covers a taint recorded since.
         if written.is_empty() {
-            if let Err(refused) = file_utils::refuse_if_taint_standing(&[&durable]) {
-                let _ = file_utils::remove_file(&temp);
-                return Err(refused);
-            }
+            file_utils::refuse_if_taint_standing(&[&durable])?;
         }
 
-        file_utils::rename(&temp, final_path).map_err(|e| format!(
+        file_utils::rename(temp.path(), final_path).map_err(|e| format!(
             "Error while finalizing signature table \"{}\": {}", final_path.to_string_lossy(), e
         ))?;
+        temp.hand_off();
         names.insert(final_path.to_path_buf());
         written.push(durable);
     }
@@ -5845,7 +5843,7 @@ fn decode_in_file(data: &[u8],
 fn publish_rebuilt_index(folder: &Path, index: &DurablePath, index_bytes: &[u8]) -> Result<Published, String> {
     let index_path = index.as_path();
     let temp = temp_path(folder, FILE_EXTENSION_PACK_INDEX);
-    write_and_sync(&temp, index_bytes).inspect_err(|_| { let _ = file_utils::remove_file(&temp); })?;
+    file_utils::write_and_sync_file(&temp, index_bytes).inspect_err(|_| { let _ = file_utils::remove_file(&temp); })?;
 
     // Any mapping of the old index goes before it is moved.
     invalidate_cache();
@@ -6817,8 +6815,12 @@ impl PackPlace {
 struct PackWriter {
     pack_folder: PathBuf,
     place: PackPlace,
-    data_temp_path: PathBuf,
     data_writer: BufWriter<std::fs::File>,
+    /// The temp data file `data_writer` writes, removed if the writer is dropped before
+    /// [`finalize`](Self::finalize) publishes it. Declared after `data_writer` so the file is
+    /// closed before it is removed: on Windows, a delete made while a handle is open can stay
+    /// pending until that handle closes.
+    data_temp: file_utils::UnpublishedTemp,
     /// (hash, offset, length) of each blob, for the index.
     records: Vec<([u8; HASH_LEN], u64, u64)>,
     /// The loose files this pack now holds, deleted only after it is durably written.
@@ -6831,21 +6833,24 @@ impl PackWriter {
     /// Start a new pack, writing to a temp data file in `place`'s folder, to be published there.
     fn new(place: PackPlace) -> Result<PackWriter, String> {
         let pack_folder = place.folder();
-        let data_temp_path = temp_path(&pack_folder, FILE_EXTENSION_PACK_DATA);
-        let file = std::fs::File::create(&data_temp_path).map_err(|e| format!(
-            "Error while creating pack file \"{}\": {}", data_temp_path.to_string_lossy(), e
+        let data_temp = file_utils::UnpublishedTemp::new(temp_path(&pack_folder, FILE_EXTENSION_PACK_DATA));
+        let file = std::fs::File::create(data_temp.path()).map_err(|e| format!(
+            "Error while creating pack file \"{}\": {}", data_temp.path().to_string_lossy(), e
         ))?;
         let mut data_writer = BufWriter::new(file);
 
-        data_writer.write_all(PACK_DATA_MAGIC)
-            .and_then(|_| data_writer.write_all(&PACK_FORMAT_VERSION.to_le_bytes()))
-            .map_err(|e| format!("Error while writing pack header: {}", e))?;
+        if let Err(e) = data_writer.write_all(PACK_DATA_MAGIC)
+            .and_then(|_| data_writer.write_all(&PACK_FORMAT_VERSION.to_le_bytes())) {
+            // `data_writer` was declared after `data_temp`, so it drops first: the file is closed
+            // before the guard removes it.
+            return Err(format!("Error while writing pack header: {}", e));
+        }
 
         Ok(PackWriter {
             pack_folder,
             place,
-            data_temp_path,
             data_writer,
+            data_temp,
             records: Vec::new(),
             sources: Vec::new(),
             offset: PACK_DATA_HEADER_LEN,
@@ -6952,8 +6957,10 @@ impl PackWriter {
         let pack_id = compute_pack_id(&self.records);
         let index_bytes = build_index_bytes(&self.records);
 
-        let index_temp_path = temp_path(&self.pack_folder, FILE_EXTENSION_PACK_INDEX);
-        write_and_sync(&index_temp_path, &index_bytes)?;
+        // Every return before the renames removes both temps: the index's through its guard, the
+        // data file's through `data_temp` when `self` drops.
+        let index_temp = file_utils::UnpublishedTemp::new(temp_path(&self.pack_folder, FILE_EXTENSION_PACK_INDEX));
+        file_utils::write_and_sync_file(index_temp.path(), &index_bytes)?;
 
         // A store pack is renamed to its durable paths themselves, so the paths a failed folder
         // sync records are the files these renames put in place.
@@ -6971,19 +6978,17 @@ impl PackWriter {
         // temps go (see `published_before` above). A staging pack has no durable path, so
         // nothing is re-checked for it.
         if published_before.is_empty() {
-            if let Err(refused) = file_utils::refuse_if_taint_standing(&durable.iter().collect::<Vec<_>>()) {
-                let _ = file_utils::remove_file(&self.data_temp_path);
-                let _ = file_utils::remove_file(&index_temp_path);
-                return Err(refused);
-            }
+            file_utils::refuse_if_taint_standing(&durable.iter().collect::<Vec<_>>())?;
         }
 
-        file_utils::rename(&self.data_temp_path, &data_final).map_err(|e| format!(
+        file_utils::rename(self.data_temp.path(), &data_final).map_err(|e| format!(
             "Error while finalizing pack data \"{}\": {}", data_final.to_string_lossy(), e
         ))?;
-        file_utils::rename(&index_temp_path, &index_final).map_err(|e| format!(
+        self.data_temp.hand_off();
+        file_utils::rename(index_temp.path(), &index_final).map_err(|e| format!(
             "Error while finalizing pack index \"{}\": {}", index_final.to_string_lossy(), e
         ))?;
+        index_temp.hand_off();
 
         Ok(Finalized { sources: self.sources, files: vec![data_final, index_final], durable })
     }
@@ -7392,19 +7397,6 @@ fn remove_stale_temp_files(pack_folder: &Path) {
             let _ = crate::util::file_utils::remove_file(entry.path());
         }
     }
-}
-
-/// Write a file and fsync it (used for the index, which must be durable before rename).
-fn write_and_sync(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file = std::fs::File::create(path)
-        .map_err(|e| format!("Error while creating \"{}\": {}", path.to_string_lossy(), e))?;
-    file.write_all(bytes)
-        .map_err(|e| format!("Error while writing \"{}\": {}", path.to_string_lossy(), e))?;
-    if file_utils::fsync_enabled() {
-        file.sync_all()
-            .map_err(|e| format!("Error while syncing \"{}\": {}", path.to_string_lossy(), e))?;
-    }
-    Ok(())
 }
 
 /// Whether an object's raw bytes are a parcel, read from the type in its header (`VLQ version,
@@ -8172,6 +8164,47 @@ pub(crate) mod tests {
         assert!(finalized.files.iter().all(|path| path.parent() == Some(elsewhere.as_path()) && path.exists()),
             "a staging pack is in its own folder: {:?}", finalized.files);
         assert!(finalized.durable.is_empty(), "a staging pack records no durable path");
+
+        crate::util::file_utils::remove_dir_all(&temp).ok();
+    }
+
+    // A pack or signature table that fails before it is published removes its temps: a writer
+    // dropped after an error, a finalize whose index write fails, and a table write that fails.
+    // A full disk would otherwise stay full for a day, until the stale-temp sweep.
+    // Revert: hand the data temp off when the writer is made, the index temp before its write, or
+    // the table temp before its write → that case leaves a `.compact-` file → red.
+    #[test]
+    fn a_pack_or_table_that_fails_before_publishing_leaves_no_temp() {
+        let temp = std::env::temp_dir().join(format!("forklift-pack-failed-temp-{}", std::process::id()));
+        let _ = crate::util::file_utils::remove_dir_all(&temp);
+        let _scope = StorageRootScope::enter(&temp);
+        let active = temp.join(".forklift").join("objects").join("pack");
+        std::fs::create_dir_all(&active).unwrap();
+        let listing = || std::fs::read_dir(&active).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
+        let compressed = zstd::encode_all(&b"blob 1\0x"[..], 0).unwrap();
+
+        let mut writer = PackWriter::new(PackPlace::Store).unwrap();
+        writer.append_full([9u8; HASH_LEN], &compressed, None).unwrap();
+        assert_eq!(listing().len(), 1, "dropped writer: the data temp exists while the writer does");
+        drop(writer);
+        assert_eq!(listing(), Vec::<std::ffi::OsString>::new(), "dropped writer: no temp is left");
+
+        let mut writer = PackWriter::new(PackPlace::Store).unwrap();
+        writer.append_full([9u8; HASH_LEN], &compressed, None).unwrap();
+        let error = {
+            let _fault = crate::util::file_utils::TempWriteFaultGuard::failing();
+            writer.finalize(&[]).err().expect("a failed index write fails the pack")
+        };
+        assert!(error.contains("No space left on device (injected)"), "failed index: got {}", error);
+        assert_eq!(listing(), Vec::<std::ffi::OsString>::new(), "failed index: neither temp is left");
+
+        let entries = vec![([7u8; HASH_LEN], vec![1u8, 2, 3])];
+        let error = {
+            let _fault = crate::util::file_utils::TempWriteFaultGuard::failing();
+            publish_signature_tables(&entries, 16).expect_err("a failed table write fails the publish")
+        };
+        assert!(error.contains("No space left on device (injected)"), "failed table: got {}", error);
+        assert_eq!(listing(), Vec::<std::ffi::OsString>::new(), "failed table: no temp is left");
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }

@@ -1556,24 +1556,18 @@ pub fn store_object_stream(claimed_hash: &str,
     // value, which is stronger than relying on the counters staying apart.
     static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let write_id = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let temp_path = folder_path.join(format!(
+    // Every return before the rename hands the temp off removes it, so a failed import leaves no
+    // partial file behind.
+    let temp = file_utils::UnpublishedTemp::new(folder_path.join(format!(
         "{}.stream.tmp{}-{}", file_name, std::process::id(), write_id
-    ));
+    )));
 
-    // Stream to the temp file, hashing and (chunk-)ceiling-checking as we go. Wrapped so any error
-    // path removes the temp file below — a failed import must not leave a partial file behind.
-    let outcome = match stream_to_temp(claimed_hash, reader, expected_len, &temp_path) {
-        Ok(outcome) => outcome,
-        Err(e) => {
-            let _ = file_utils::remove_file(&temp_path);
-            return Err(e);
-        }
-    };
+    // Stream to the temp file, hashing and (chunk-)ceiling-checking as we go.
+    let outcome = stream_to_temp(claimed_hash, reader, expected_len, temp.path())?;
 
     // Exactly `expected_len`, not fewer: a short stream is a truncated record, reported the same
     // way the buffered import path reports it.
     if outcome.read_total != expected_len {
-        let _ = file_utils::remove_file(&temp_path);
         return Err(format!(
             "The bundle is truncated: a record declared {} bytes but only {} remained.",
             expected_len, outcome.read_total
@@ -1582,21 +1576,16 @@ pub fn store_object_stream(claimed_hash: &str,
 
     // Content-addressing: nothing unverified may land.
     if outcome.hash != claimed_hash {
-        let _ = file_utils::remove_file(&temp_path);
         return Err(format!(
             "Object content does not match its claimed hash {} (actual: {}); refusing to store it.",
             claimed_hash, outcome.hash
         ));
     }
 
-    if let Err(refusal) = outcome.form.finish() {
-        let _ = file_utils::remove_file(&temp_path);
-        return Err(refusal);
-    }
+    outcome.form.finish()?;
 
     // Already present (an idempotent re-import): drop the temp and report the skip.
     if file_utils::does_object_exist(claimed_hash)? {
-        let _ = file_utils::remove_file(&temp_path);
         return Ok(false);
     }
 
@@ -1609,12 +1598,10 @@ pub fn store_object_stream(claimed_hash: &str,
     // re-checked against any taint already standing for this root before this function may report
     // `Ok(true)` — see `file_utils::sync_dir_or_taint`. A taint already standing refuses the
     // promotion before the rename, and the temp goes.
-    if let Err(refused) = file_utils::refuse_if_taint_standing(&[&final_path]) {
-        let _ = file_utils::remove_file(&temp_path);
-        return Err(refused);
-    }
-    file_utils::rename(&temp_path, final_path.as_path())
+    file_utils::refuse_if_taint_standing(&[&final_path])?;
+    file_utils::rename(temp.path(), final_path.as_path())
         .map_err(|e| format!("Error while moving a streamed object into place: {}", e))?;
+    temp.hand_off();
     file_utils::sync_dir_or_taint(folder_path, &[&final_path])?;
 
     Ok(true)
@@ -2516,6 +2503,36 @@ mod tests {
 
         let (folder, file_name) = file_utils::get_path_for_object(&object.hash).unwrap();
         assert!(!std::path::Path::new(&folder).join(&file_name).exists(), "a refused promote renames nothing");
+        assert!(no_temp_files_left(&scratch.root), "the temp file must be cleaned up");
+    }
+
+    /// A presence check that fails after the stream reached its temp removes the temp, as every
+    /// other refusal does.
+    /// Revert: hand the temp off before the presence check → the temp stays → red.
+    #[test]
+    fn store_object_stream_removes_its_temp_when_the_presence_check_fails() {
+        use crate::util::taint_utils;
+
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        taint_utils::activate();
+
+        let scratch = Scratch::new("stream-presence-fails");
+        let content = vec![0x44u8; STREAM_STORE_THRESHOLD_BYTES + 10_000];
+        let object = LooseObjectBuilder::build_blob(&Blob { content });
+        let raw = object.content.clone();
+
+        // The in-memory gate makes the loose-path presence check refuse.
+        let unrelated = crate::globals::forklift_root().join("objects").join("ff").join("unrelated");
+        taint_utils::record_taint(&[unrelated.as_path()]).unwrap();
+
+        let mut reader = std::io::Cursor::new(raw.clone());
+        let error = store_object_stream(&object.hash, &mut reader, raw.len() as u64)
+            .expect_err("a failed presence check must refuse the store");
+        assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "got: {}", error);
+
+        let (folder, file_name) = file_utils::get_path_for_object(&object.hash).unwrap();
+        assert!(std::path::Path::new(&folder).is_dir(), "the stream reached its fan-out folder");
+        assert!(!std::path::Path::new(&folder).join(&file_name).exists(), "nothing landed");
         assert!(no_temp_files_left(&scratch.root), "the temp file must be cleaned up");
     }
 
