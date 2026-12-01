@@ -9830,8 +9830,8 @@ mod tests {
 
         let mut failures = Vec::new();
         let durable = durable_root_sources(Vec::new()).unwrap();
-        if durable.parcels.contains(&orphan.hash) {
-            failures.push(format!("the durable roots name the copy's head: {:?}", durable.parcels));
+        if durable.heads().contains(&orphan.hash) {
+            failures.push(format!("the durable roots name the copy's head: {:?}", durable.heads()));
         }
 
         let (folder, file_name) = file_utils::get_path_for_object(&tree).unwrap();

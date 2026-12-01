@@ -2178,14 +2178,15 @@ everywhere first. The pruned history is sealed by hash and re-fetchable from the
 `scope fetch`, so the prune frees only history the origin holds. It asks the remote for its pallet
 heads first, and which earlier heads recorded here it still holds (see below), and refuses,
 changing nothing, if the remote cannot be reached or is not trusted. History none of those heads
-reach (stacks never lifted, or lifted to a head the remote no longer confirms) keeps whatever
-lifting it would read under the path. The report counts what was kept
+reach (stacks never lifted, or lifted to a head the remote no longer confirms, on a pallet or on
+one whose lost ref `heal` can rebuild from its copy) keeps whatever lifting it would read under
+the path. The report counts what was kept
 (`kept_unlifted`), names the pallets (`unlifted_pallets`), and asks you to lift (or lower) and
 then run the same `scope prune --confirm` again, which frees the rest. Other work that exists only here is
 never freed either, whatever its path: content loaded but not yet stacked, parked parcels, an
 unfinished consolidation, the head a haul not yet merged proposes, history the git mirror's
-roots record holds, the head a pallet ref's copy names (which `heal` rebuilds a lost ref from),
-and the history of a deleted pallet while `undo` can still bring it back, in any bay. The report counts those last three keeps apart (`kept_for_hauls`, `kept_for_mirror`,
+roots record holds, and the history of a deleted pallet while `undo` can still bring it back, in
+any bay. The report counts those last three keeps apart (`kept_for_hauls`, `kept_for_mirror`,
 `kept_for_deleted`), since lifting cannot free them; a haul's goes once it is merged and its
 target lifted (a closed haul keeps it, since reopening proposes the same head), the mirror's once
 the remote holds it again, a deleted pallet's once

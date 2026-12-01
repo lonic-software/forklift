@@ -1022,12 +1022,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 - **`gc` and the other collections keep what a pallet ref's copy names.** A copy in
   `.forklift/pallets-copy` whose ref file was lost, or that a write interrupted between the copy and
   the ref left ahead of its ref, can name a head no ref names, and `heal` rebuilds a lost ref from
-  it. `gc`, `store compact --all`, `scope prune` (where the pruned history shares an object with
-  the copy's), and the sweeps that drop an absent object's record or a redacted chunk did not count
-  such a head, so they freed what it named and the rebuild then refused. They now keep it while
-  the store holds it. Each of them, and the checks that judge what history a warehouse has lost,
-  now refuses while the copy folder, a folder or entry in it, or a copy cannot be read, or a link
-  stands at any of them, naming the path, rather than free what an unread copy may name.
+  it. `gc`, `store compact --all`, `scope prune`, and the sweeps that drop an absent object's
+  record or a redacted chunk did not count such a head, so they freed what it named and the
+  rebuild then refused. They now keep it while the store holds it, and `scope prune` judges its
+  history as a pallet's: what lifting its unlifted work would read under the pruned path is kept
+  and counted in `kept_unlifted`. Each of them, and the checks that judge what history a warehouse
+  has lost, now refuses while the copy folder, a folder or entry in it, or a copy cannot be read,
+  or a link stands at any of them, naming the path and the way out, rather than free what an
+  unread copy may name.
 - **`heal` keeps a removed path's record when a folder above it cannot be examined.** When a
   recorded path is gone, `heal` syncs the nearest folder above it that still stands, then clears
   the record. A folder it could not examine (no permission, an I/O error, a path too long, or a
