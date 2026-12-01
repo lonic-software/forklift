@@ -1173,7 +1173,7 @@ mod tests {
             // A sidecar that cannot be opened (here a folder in its place, which every platform
             // refuses to open as a file, standing in for a full or read-only volume) is no holder:
             // the error names the file and the system's reason, and never the lock's code.
-            std::fs::remove_file(&sidecar).unwrap();
+            crate::util::file_utils::remove_file(&sidecar).unwrap();
             std::fs::create_dir(&sidecar).unwrap();
             match take() {
                 Err(CoreError::Other(message)) => assert!(
@@ -1183,7 +1183,7 @@ mod tests {
                 Err(other) => panic!("{}: an unopenable sidecar is refused as if held: {:?}", file, other),
                 Ok(_) => panic!("{}: a folder in the sidecar's place cannot be locked", file),
             }
-            std::fs::remove_dir(&sidecar).unwrap();
+            crate::util::file_utils::remove_dir(&sidecar).unwrap();
         }
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
