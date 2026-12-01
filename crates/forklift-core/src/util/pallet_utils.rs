@@ -7859,7 +7859,10 @@ mod links_on_the_way {
     // read refuses at the storage root's link, red.
     #[test]
     fn a_warehouse_reached_through_a_link_reads_its_refs() {
-        let base = std::env::temp_dir().join(format!("forklift-pallet-utils-links-root-{}", std::process::id()));
+        // Resolved, so the planted link is the only one above the warehouse (macOS reaches its
+        // temporary folder through /var, a link).
+        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap()
+            .join(format!("forklift-pallet-utils-links-root-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&base);
         let real = base.join("real");
         std::fs::create_dir_all(real.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
