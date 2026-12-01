@@ -1177,7 +1177,7 @@ mod tests {
             std::fs::create_dir(&sidecar).unwrap();
             match take() {
                 Err(CoreError::Other(message)) => assert!(
-                    message.contains("Error while opening the lock file") && message.contains(file),
+                    message.contains("Error while opening the lock file") && message.contains(&*sidecar.to_string_lossy()),
                     "{}: the error names the sidecar it could not open: {}", file, message,
                 ),
                 Err(other) => panic!("{}: an unopenable sidecar is refused as if held: {:?}", file, other),
