@@ -3641,6 +3641,90 @@ fn collect_pallet_names(folder: &Path, prefix: &str, names: &mut Vec<String>) ->
     Ok(())
 }
 
+/// The names of the user pallets whose ref's copy stands in [`FOLDER_NAME_PALLETS_COPY_ROOT`],
+/// each `/`-part of a name a folder, sorted, with a note for each part of the folder that could
+/// not be listed. Heal judges the copies of pallets with no ref from it, so a stray entry never
+/// stops it: unlike [`collect_pallet_names`], an entry whose path is not a valid pallet name, or a
+/// folder that cannot be read, is noted and the walk goes on.
+///
+/// No link is followed: each entry is judged by its own metadata, so a link is listed as a name
+/// (what stands at a copy path is the copy's reader's to judge), never descended. A link at the
+/// copy folder itself lists nothing. OS litter files and the temps of atomic writes beside a valid
+/// name are skipped, as [`collect_pallet_names`] skips them. Every note names an absolute path.
+pub(crate) fn list_user_copies() -> (Vec<String>, Vec<String>) {
+    let folder = forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT);
+    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned();
+    let (mut names, mut notes) = (Vec::new(), Vec::new());
+
+    match std::fs::symlink_metadata(&folder) {
+        Ok(metadata) if metadata.file_type().is_symlink() => notes.push(format!(
+            "A link stands at \"{}\", the folder that holds the copies of the pallets' refs, so no copy was read through it \
+            to find a pallet whose ref is lost. {}",
+            absolute(&folder), link_step(&folder, "run \"forklift heal\" again")
+        )),
+        Ok(metadata) if metadata.is_dir() => walk_user_copies(&folder, "", &mut names, &mut notes),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => notes.push(format!(
+            "The folder that holds the copies of the pallets' refs (\"{}\") could not be read to find a pallet whose ref is lost: {}",
+            absolute(&folder), e
+        )),
+    }
+
+    names.sort();
+    (names, notes)
+}
+
+/// The walk of [`list_user_copies`] below `folder`, whose names start with `prefix`.
+fn walk_user_copies(folder: &Path, prefix: &str, names: &mut Vec<String>, notes: &mut Vec<String>) {
+    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned();
+    let unread = |path: &Path, error: String| format!(
+        "\"{}\", in the folder that holds the copies of the pallets' refs, could not be read to find a pallet whose ref is lost: {}",
+        absolute(path), error
+    );
+
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) => return notes.push(unread(folder, e.to_string())),
+    };
+
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                notes.push(unread(folder, e.to_string()));
+                continue;
+            }
+        };
+        let path = entry.path();
+        let full_name = match entry.file_name().into_string() {
+            Ok(name) if prefix.is_empty() => name,
+            Ok(name) => format!("{}/{}", prefix, name),
+            Err(_) => {
+                notes.push(format!(
+                    "\"{}\", in the folder that holds the copies of the pallets' refs, does not name a valid pallet: its name is not UTF-8, so heal did not judge it as a copy.",
+                    absolute(&path)
+                ));
+                continue;
+            }
+        };
+
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => walk_user_copies(&path, &full_name, names, notes),
+            Ok(_) if OS_LITTER_FILE_NAMES.iter().any(|litter| full_name.rsplit('/').next() == Some(*litter)) => {}
+            Ok(_) if file_utils::staged_temp_base(&full_name).is_some_and(|name| validate_pallet_name(name).is_ok()) => {}
+            Ok(_) => match validate_pallet_name(&full_name) {
+                Ok(()) => names.push(full_name),
+                Err(e) => notes.push(format!(
+                    "\"{}\", in the folder that holds the copies of the pallets' refs, does not name a valid pallet: {}, so heal did not judge it as a copy.",
+                    absolute(&path), e.trim_end_matches('.')
+                )),
+            },
+            Err(e) => notes.push(unread(&path, e.to_string())),
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

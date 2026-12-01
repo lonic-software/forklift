@@ -134,8 +134,14 @@ for a pallet, `.forklift/meta-copy/<name>` for a meta pallet (a name starting wi
 note. While a durability taint stands it leaves the copy for a later heal, and reports the taint
 rather than the copy; it also leaves the copy, with a note saying why, when the store does not
 give the ref's head whole as a parcel, or when something the ref write would refuse stands at the
-copy's path, a link at one of its folders included: no copy is read through one. A copy
-no ref stands beside is left as it is. Beside a pallet's damaged ref, the copy is evidence like the
+copy's path, a link at one of its folders included: no copy is read through one. A copy whose
+pallet has no ref, where no checkout stands on that pallet at a head, may be the only record of a
+lost ref's head: `heal` rebuilds the ref from it as it would any lost ref, or leaves the copy as it is
+with a note saying why and to move the copy out of the warehouse folder if the pallet is not
+wanted. It never rebuilds from a copy beside a ref `heal --remove-ref` kept for the same name, since
+the copy may be what that removal left: the note names both, and to rebuild from the copy, move the
+kept ref out of `.forklift/removed-refs` and run `heal` again. Such a note never fails the run. A copy
+whose ref path holds a folder is left as it is. Beside a pallet's damaged ref, the copy is evidence like the
 rest: `heal` does not rebuild the ref below a head the copy names that the store holds, a copy it
 cannot read keeps it from rebuilding the ref until the copy can be read, and `heal --remove-ref`
 refuses while a copy it can read names a head the store holds, and while the copy cannot be read,

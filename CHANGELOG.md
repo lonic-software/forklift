@@ -1004,6 +1004,16 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`heal` rebuilds a pallet's lost ref from a copy no ref stands beside.** A pallet whose ref file
+  was lost, with no checkout standing on it at a head, was never judged, though the ref's copy in
+  `.forklift/pallets-copy` may hold the only record of its head: `heal` left the copy as it was and
+  said nothing. It now rebuilds the ref from such a copy as from any lost ref's evidence. Where it
+  does not (the copy names a parcel the store does not hold, a tombstone of a served warehouse
+  reserves the name, or the tombstones are damaged), it leaves the copy with a note saying why and
+  to move the copy out of the warehouse folder if the pallet is not wanted; the run still succeeds.
+  A copy beside a ref `heal --remove-ref` kept for the same name is never rebuilt from, since it may
+  be what that removal left: the note names both, and moving the kept ref out of
+  `.forklift/removed-refs` lets the next `heal` rebuild from the copy.
 - **`heal` keeps a removed path's record when a folder above it cannot be examined.** When a
   recorded path is gone, `heal` syncs the nearest folder above it that still stands, then clears
   the record. A folder it could not examine (no permission, an I/O error, a path too long, or a

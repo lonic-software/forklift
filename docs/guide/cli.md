@@ -2958,7 +2958,9 @@ before judging.
 
 Every write of a pallet's ref also writes a copy of it at `.forklift/pallets-copy/<name>`. `heal`
 sets a copy that differs from an intact ref to the ref's bytes, with a note, as the
-[recovery guide](recovery.md) describes; a copy no ref stands beside is left as it is. Beside a
+[recovery guide](recovery.md) describes; from a copy whose pallet has no ref, and no checkout
+standing on it at a head, `heal` rebuilds the ref, or leaves the copy with a note saying why and
+naming the way out, a copy beside a ref `heal --remove-ref` kept for the same name included. Beside a
 damaged ref, the copy is one more piece of the evidence heal rebuilds the ref from. Any command
 that moves a pallet refuses, writing nothing, when a link stands at the copy's path or one of its
 folders, a file where one of its folders belongs, or a
