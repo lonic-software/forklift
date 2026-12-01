@@ -2828,7 +2828,7 @@ pub(crate) enum NotedIn {
 /// * `Err(String)` - A ref or copy that cannot be read, where that fails the read.
 fn pallet_ref_heads(
     bay_policy: &bay_utils::BayReadPolicy, copies: UserCopies, noted_in: NotedIn, degraded: &mut Vec<String>, unread: &mut Vec<String>,
-) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
+) -> Result<RefHeads, String> {
     let mut parcels: Vec<String> = Vec::new();
     let mut meta_heads: Vec<String> = Vec::new();
 
@@ -2893,6 +2893,9 @@ fn pallet_ref_heads(
 
     Ok((parcels, copy_heads, meta_heads))
 }
+
+/// [`pallet_ref_heads`]'s heads: the user pallets', the user copies', and the meta pallets'.
+type RefHeads = (Vec<String>, Vec<String>, Vec<String>);
 
 /// Whether [`pallet_ref_heads`] reads the user refs' copies.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

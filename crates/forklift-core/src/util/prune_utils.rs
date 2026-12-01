@@ -1597,7 +1597,7 @@ mod tests {
         // parcels → the parent's web tree is freed.
         let mut copied = root_sources().unwrap();
         copied.copy_heads = vec![deleted.clone()];
-        let plan = plan_from(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], copied).unwrap();
+        let plan = plan_from(&["src/web".to_string()], &post_prune, std::slice::from_ref(&f.parcel), &HashSet::new(), &[], copied).unwrap();
         assert_eq!(plan.to_free, vec![f.web_blob.clone()], "a copy's history is kept like a live pallet's");
         assert_eq!((plan.kept_unlifted, plan.kept_for_deleted), (3, 0));
 
