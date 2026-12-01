@@ -305,7 +305,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   copy, `.forklift/pallets` itself included, where a ref behind it was read, counted and written
   through it while listings left it out: reading the ref refuses as blocked, naming the link and,
   for a link to a folder, putting a folder in its place with what it points to, a link at `.forklift/pallets` stops listing the pallets the same
-  way, and `heal` reads a copy behind one as a copy it cannot read. A ref whose path cannot be read refuses, naming making
+  way, and `heal` reads a copy behind one as a copy it cannot read. `heal --position` on a pallet
+  whose ref is behind such a link, or is itself a link, names that refusal's
+  own step rather than a `heal --ref` step that `heal` would refuse; and `heal`'s rebuild of a
+  damaged ref, its `--remove-ref` and its mend of a copy refuse a link that appeared on the way
+  after `heal` judged the ref, rather than read through it. A ref whose path cannot be read refuses, naming making
   the ref's file and the folders on the way to it readable, where it read as a pallet never written. A ref lost together with its copy still reads as empty. `heal`'s `objects_lost`
   report names each pallet whose ref could not be read (`pallets_unread` in `--json`) instead of
   leaving it out, and no longer says no pallet's history reaches the objects while one is named (`--json`
