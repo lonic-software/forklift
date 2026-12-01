@@ -248,7 +248,7 @@ fn chosen_position(pallet: &str) -> Result<BayPosition, String> {
 
 /// The refusal when nothing says exactly where the bay stood.
 fn no_evidence(path: &std::path::Path, reason: &str) -> String {
-    let pallets = pallet_utils::list_pallets().unwrap_or_default();
+    let pallets = pallet_utils::list_pallets();
 
     let hint = journal_utils::peek().ok().flatten()
         .map(|entry| entry.after.current_pallet)
@@ -259,9 +259,11 @@ fn no_evidence(path: &std::path::Path, reason: &str) -> String {
         ))
         .unwrap_or_default();
 
-    let known = match pallets.is_empty() {
-        true => " The warehouse has no pallets yet.".to_string(),
-        false => format!(" The pallets are: {}.", quoted(&pallets)),
+    // A listing that fails says nothing of which pallets there are, so it is never read as none.
+    let known = match pallets {
+        Ok(pallets) if pallets.is_empty() => " The warehouse has no pallets yet.".to_string(),
+        Ok(pallets) => format!(" The pallets are: {}.", quoted(&pallets)),
+        Err(error) => format!(" The pallets could not be listed: {}.", error.trim_end_matches('.')),
     };
 
     CoreError::refusal(
@@ -432,6 +434,41 @@ mod ref_step_for_a_link {
         let (code, _, next) = crate::error::deframe(&refused).unwrap();
         assert_eq!(code, "ref_damaged");
         assert_eq!(next, "Make the ref's file and the folders on the way to it readable, then run the command again.");
+        let _ = file_utils::remove_dir_all(&root);
+    }
+
+    // A damaged position with nothing to rebuild it from names the pallets; a listing that
+    // fails is said, never read as a warehouse with none. Mutation: read a failed listing as
+    // empty → "has no pallets yet", red.
+    #[test]
+    fn a_listing_that_fails_is_never_read_as_no_pallets() {
+        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap()
+            .join(format!("forklift-position-heal-no-evidence-{}", std::process::id()));
+        let _ = file_utils::remove_dir_all(&root);
+        let dir = root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _scope = StorageRootScope::enter(&root);
+        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        std::fs::write(dir.join(pallet_utils::FILE_NAME_POSITION), b"not a position\n").unwrap();
+        let main = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "main");
+        std::fs::create_dir_all(main.parent().unwrap()).unwrap();
+        std::fs::write(&main, b"garbage\n").unwrap();
+
+        let refusal = |error: String| crate::error::deframe(&error).unwrap().1.into_owned();
+        let listed = refusal(repair(None, &mut Vec::new()).expect_err("nothing says where the bay stood"));
+        assert!(listed.contains(" The pallets are: \"main\"."), "{}", listed);
+
+        // Root reads a folder whatever its mode, so the failing listing runs only as another user.
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let pallets = main.parent().unwrap();
+            std::fs::set_permissions(pallets, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let unlisted = repair(None, &mut Vec::new());
+            std::fs::set_permissions(pallets, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let unlisted = refusal(unlisted.expect_err("nothing says where the bay stood"));
+            assert!(unlisted.contains(" The pallets could not be listed: "), "{}", unlisted);
+            assert!(!unlisted.contains("no pallets yet"), "{}", unlisted);
+        }
         let _ = file_utils::remove_dir_all(&root);
     }
 }

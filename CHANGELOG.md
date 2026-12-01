@@ -310,7 +310,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   be read, names that refusal's own step rather than a `heal --ref` step that `heal` would refuse
   (only a ref file that holds no parcel hash still names `heal --ref`); and `heal`'s rebuild of a
   damaged ref, its `--remove-ref` and its mend of a copy refuse a link that appeared on the way
-  after `heal` judged the ref, rather than read through it. A ref whose path cannot be read refuses, naming making
+  after `heal` judged the ref, rather than read through it. What could not be judged no longer reads
+  as no pallets: listing the pallets fails when whether `.forklift/pallets` stands cannot be told,
+  rather than listing none; with a link at `.forklift/meta-copy`, every meta pallet is listed, so
+  reading one refuses naming the link, and so does every command that reads all pallets' heads, as
+  a link at `.forklift/pallets` already makes them refuse; `heal --position` says the pallets could
+  not be listed rather than that the warehouse has none; and `heal` notes a meta ref it could not
+  judge for a link on the way rather than leaving it out unsaid. A ref whose path cannot be read refuses, naming making
   the ref's file and the folders on the way to it readable, where it read as a pallet never written. A ref lost together with its copy still reads as empty. `heal`'s `objects_lost`
   report names each pallet whose ref could not be read (`pallets_unread` in `--json`) instead of
   leaving it out, and no longer says no pallet's history reaches the objects while one is named (`--json`

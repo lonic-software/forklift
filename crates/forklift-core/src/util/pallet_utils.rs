@@ -1207,7 +1207,9 @@ const COPY_READABLE_STEP: &str = "Make the copy and the folders on the way to it
 /// Read the ref file at `path`, which stands, as [`get_pallet_head_in`] does.
 fn read_ref_file(namespace: PalletNamespace, name: &str, path: &Path) -> Result<Option<String>, String> {
     let bytes = std::fs::read(path)
-        .map_err(|e| format!("Error while reading the ref of pallet \"{}\": {}", name, e))?;
+        .map_err(|e| format!(
+            "Error while reading the ref of pallet \"{}\": {}", PalletRef { namespace, name: name.to_string() }.to_wire(), e
+        ))?;
 
     if let Some(hash) = parse_ref_bytes(&bytes) {
         return Ok(Some(hash));
@@ -2167,7 +2169,7 @@ fn require_damage(namespace: PalletNamespace, name: &str, damage: &RefDamage) ->
 
     let reference = PalletRef { namespace, name: name.to_string() }.to_wire();
     if let Some(link) = link_on_the_way(&path).map_err(|e| RefUpdateError::Failed(format!(
-        "Error while reading whether the ref of pallet \"{}\" stands: {}", reference, e
+        "Could not judge whether the ref of pallet \"{}\" stands: {}", reference, e
     )))? {
         return Err(RefUpdateError::Failed(format!(
             "Refusing to change the damaged ref of pallet \"{}\": {}. Nothing was written. {}",
@@ -2178,18 +2180,18 @@ fn require_damage(namespace: PalletNamespace, name: &str, damage: &RefDamage) ->
     let holds = match damage {
         // A ref whose state cannot be read is not known to be lost.
         RefDamage::Missing => !stands(&path).map_err(|e| RefUpdateError::Failed(format!(
-            "Error while reading whether the ref of pallet \"{}\" stands: {}", name, e
+            "Error while reading whether the ref of pallet \"{}\" stands: {}", reference, e
         )))?,
         // Nor is one whose state cannot be read known to have moved: a stat that fails is no
         // answer, and filed as moved it would be judged again into the same failure.
         RefDamage::Unreadable(bytes) | RefDamage::AbsentHead(bytes) => match std::fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() => std::fs::read(&path).map_err(|e| RefUpdateError::Failed(format!(
-                "Error while reading the ref of pallet \"{}\": {}", name, e
+                "Error while reading the ref of pallet \"{}\": {}", reference, e
             )))? == *bytes,
             Ok(_) => false,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(e) => return Err(RefUpdateError::Failed(format!(
-                "Error while reading whether the ref of pallet \"{}\" stands: {}", name, e
+                "Error while reading whether the ref of pallet \"{}\" stands: {}", reference, e
             ))),
         },
     };
@@ -3115,7 +3117,7 @@ pub fn mend_ref_copy(namespace: PalletNamespace, name: &str, judged_ref: &[u8], 
 
     // A read that fails, a link on the way included, says nothing of the ref, so it is no move.
     let found = match read_file_state(&get_pallet_ref_path(namespace, name)).map_err(|e| CopyMendError::Refused(format!(
-        "Error while reading the ref of pallet \"{}\": {}", reference.to_wire(), e
+        "Could not judge whether the ref of pallet \"{}\" moved: {}", reference.to_wire(), e
     )))? {
         MetaCopyState::Bytes(bytes) => Some(bytes),
         MetaCopyState::Absent | MetaCopyState::Other => None,
@@ -3486,8 +3488,9 @@ pub fn list_meta_pallets() -> Result<Vec<String>, String> {
 ///
 /// # Returns
 /// * `Ok(Vec<String>)` - The pallet names.
-/// * `Err(String)`     - If the folder could not be read, or a link stands at the namespace
-///                       folder itself.
+/// * `Err(String)`     - If the folder could not be read or judged, or a link stands at the
+///                       namespace folder itself. Nothing there, or something other than a
+///                       folder or a link, lists no refs from it.
 pub fn list_pallets_in(namespace: PalletNamespace) -> Result<Vec<String>, String> {
     let mut names: Vec<String> = Vec::new();
     let folder = get_namespace_folder(namespace);
@@ -3503,14 +3506,27 @@ pub fn list_pallets_in(namespace: PalletNamespace) -> Result<Vec<String>, String
             link_step(&folder, RERUN)
         )),
         Ok(metadata) if metadata.is_dir() => collect_pallet_names(&folder, "", &mut names)?,
-        _ => {}
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // A folder that cannot be judged is not known to hold no refs.
+        Err(e) => return Err(format!(
+            "Error while reading \"{}\", the folder that holds the pallets' refs: {}",
+            folder.to_string_lossy(), e
+        )),
     }
 
     if namespace == PalletNamespace::Meta {
         for name in crate::util::meta_tree::META_PALLET_NAMES {
             // A folder at the copy path holds the copies of names below this one; anything else
-            // there is a copy, or something the head read refuses.
-            match std::fs::symlink_metadata(get_meta_copy_path(name)) {
+            // there is a copy, or something the head read refuses. A copy behind a link on the
+            // way, or whose way cannot be judged, is not known to be absent, so it is listed too
+            // and its head read names the link or the fault.
+            let path = get_meta_copy_path(name);
+            if !matches!(link_on_the_way(&path), Ok(None)) {
+                names.push(name.to_string());
+                continue;
+            }
+            match std::fs::symlink_metadata(&path) {
                 Ok(metadata) if !metadata.is_dir() => names.push(name.to_string()),
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -4909,6 +4925,10 @@ pub(crate) mod tests {
         fn a_ref_whose_state_cannot_be_read_has_not_moved() {
             use std::os::unix::fs::PermissionsExt;
 
+            // Root reads a file or folder whatever its mode, so the test runs only as another user.
+            if unsafe { libc::geteuid() } == 0 {
+                return;
+            }
             let (_root, _scope) = scratch("meta-ref-stat-fails");
             let h1 = stub_parcel("h1");
             write("tags", None, &h1).unwrap();
@@ -4918,14 +4938,22 @@ pub(crate) mod tests {
             let stands = meta_ref_stands_as("tags", &RefDamage::Unreadable(bytes.clone()), &ref_bytes(&h1));
             let mended = mend_ref_copy(PalletNamespace::Meta, "tags", &bytes, &ref_bytes(&h1));
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-            assert!(matches!(&stands, Err(RefUpdateError::Failed(message)) if message.contains("Error while reading whether the ref of pallet \"tags\" stands")), "{:?}", stands);
+            assert!(matches!(&stands, Err(RefUpdateError::Failed(message)) if message.contains("Error while reading whether the ref of pallet \"@tags\" stands")), "{:?}", stands);
             assert_eq!(mended, Err(CopyMendError::Refused(format!(
-                "Error while reading the ref of pallet \"@tags\": Error while reading \"{}\": Permission denied (os error 13)",
+                "Could not judge whether the ref of pallet \"@tags\" moved: Error while reading \"{}\": Permission denied (os error 13)",
                 get_pallet_ref_path(PalletNamespace::Meta, "tags").to_string_lossy()
             ))));
 
             // Readable again, the same check holds: the domain was the stat alone.
             assert_eq!(meta_ref_stands_as("tags", &RefDamage::Unreadable(bytes.clone()), &ref_bytes(&h1)), Ok(true));
+
+            // A meta ref that stands but cannot be read is named by its wire name, never as the
+            // user pallet of the same name. Mutation: name it bare → "tags", red.
+            let path = get_pallet_ref_path(PalletNamespace::Meta, "tags");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let read = get_meta_pallet_head("tags");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(read, Err("Error while reading the ref of pallet \"@tags\": Permission denied (os error 13)".to_string()));
         }
 
         /// The mend re-reads the ref under the hold, and writes nothing when the ref moved since
@@ -7917,6 +7945,11 @@ mod links_on_the_way {
         assert!(message.contains(&format!("a link stands at \"{}\", a folder on the way to it", shown(&meta_copies))), "{}", message);
         assert_eq!(next, STEP, "the meta copy behind a link gets the link's step");
 
+        // A meta copy behind that link, where its target holds nothing, is not known to be absent:
+        // the listing names the pallet, so its head read refuses. Mutation: judge the copy path
+        // with a stat that follows the folders on the way → NotFound, tags unlisted, red.
+        assert!(list_pallets_in(PalletNamespace::Meta).unwrap().contains(&"tags".to_string()), "a meta copy behind a link is listed");
+
         let pallets = get_namespace_folder(PalletNamespace::User);
         let outside = root.join("outside-pallets");
         std::fs::create_dir_all(&outside).unwrap();
@@ -7927,6 +7960,20 @@ mod links_on_the_way {
             listed through a link. Nothing was changed. {}",
             shown(&pallets), STEP
         )), "a linked pallets folder is refused, not listed through");
+
+        // A pallets folder that cannot be judged is not known to hold no refs: the listing fails,
+        // never lists none. Mutation: read a stat error at the folder as nothing there → Ok([]),
+        // red. Root reads a folder whatever its mode, so the case runs only as another user.
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(forklift_root(), std::fs::Permissions::from_mode(0o000)).unwrap();
+            let listed = list_pallets();
+            std::fs::set_permissions(forklift_root(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(listed, Err(format!(
+                "Error while reading \"{}\", the folder that holds the pallets' refs: Permission denied (os error 13)",
+                pallets.to_string_lossy()
+            )));
+        }
         let _ = file_utils::remove_dir_all(&root);
     }
 
@@ -8020,7 +8067,7 @@ mod re_checks_behind_a_link {
         let judged = require_damage(PalletNamespace::User, "a/c", &RefDamage::Missing);
         std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(judged, Err(RefUpdateError::Failed(format!(
-            "Error while reading whether the ref of pallet \"a/c\" stands: Error while reading \"{}\": Permission \
+            "Could not judge whether the ref of pallet \"a/c\" stands: Error while reading \"{}\": Permission \
             denied (os error 13)",
             at.to_string_lossy()
         ))));
@@ -8036,7 +8083,7 @@ mod re_checks_behind_a_link {
         let path = get_pallet_ref_path(PalletNamespace::User, "a/m");
 
         assert_eq!(mend_ref_copy(PalletNamespace::User, "a/m", &judged, &MetaCopyState::Absent), Err(CopyMendError::Refused(format!(
-            "Error while reading the ref of pallet \"a/m\": Error while reading \"{}\": a link stands at \"{}\", a \
+            "Could not judge whether the ref of pallet \"a/m\" moved: Error while reading \"{}\": a link stands at \"{}\", a \
             folder on the way to it, and no ref or copy is read through a link",
             path.to_string_lossy(), at.to_string_lossy()
         ))));
