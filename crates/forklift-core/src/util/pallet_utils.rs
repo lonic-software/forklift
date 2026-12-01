@@ -331,11 +331,12 @@ pub fn read_meta_copy_state(name: &str) -> Result<MetaCopyState, String> {
     read_file_state(&get_meta_copy_path(name))
 }
 
-/// The first link standing at a folder on the way to `path`, the path of a ref or of a ref's copy:
-/// every folder from its tree folder (the folder below [`forklift_root`] it lies in: pallets,
-/// pallets-copy, meta or meta-copy, that folder included) down to the folder that holds its last
-/// part is judged without following a link. Nothing behind such a link is read, written or listed
-/// as a ref or a copy of this warehouse. [`forklift_root`] and the folders above it are never
+/// The first link standing at a folder on the way to `path`, the path of a ref, of a ref's copy,
+/// or of a removed ref's keepsake: every folder from its tree folder (the folder below
+/// [`forklift_root`] it lies in: pallets, pallets-copy, meta, meta-copy or removed-refs, that
+/// folder included) down to the folder that holds its last part is judged without following a
+/// link. Nothing behind such a link is read, written or listed as a ref, a copy or a keepsake of
+/// this warehouse. [`forklift_root`] and the folders above it are never
 /// judged: where the warehouse lives is the user's to choose. The last part is not judged here;
 /// each reader judges it as it stands. A folder on the way that is not there, or that is something
 /// other than a folder or a link (such as the ref of a shorter name), ends the walk with no link
@@ -345,12 +346,12 @@ pub fn read_meta_copy_state(name: &str) -> Result<MetaCopyState, String> {
 /// * `Ok(None)`       - No link stands on the way.
 /// * `Ok(Some(link))` - The first link on the way, from the tree folder down.
 /// * `Err(String)`    - A folder on the way could not be judged, or `path` does not lie below
-///   [`forklift_root`], where every ref and copy path is built, so nothing on its way can be
-///   judged.
+///   [`forklift_root`], where every ref, copy and keepsake path is built, so nothing on its way
+///   can be judged.
 pub(crate) fn link_on_the_way(path: &Path) -> Result<Option<PathBuf>, String> {
     let root = forklift_root();
     let below = path.strip_prefix(&root).map_err(|_| format!(
-        "Refusing to read \"{}\" as a ref or a ref's copy: it does not lie in the warehouse's folder (\"{}\")",
+        "Refusing to read \"{}\" as a ref, a ref's copy or a kept ref: it does not lie in the warehouse's folder (\"{}\")",
         path.to_string_lossy(), root.to_string_lossy()
     ))?;
     let parts: Vec<_> = below.components().collect();
@@ -2125,9 +2126,32 @@ pub fn blocked_copy_step(name: &str, rerun: &str) -> String {
     )
 }
 
-/// Keep `bytes`, removed from a file of pallet `name`, in `kept`, a new file.
+/// Judge `kept`, the path the removed ref of pallet `name` is to be kept in, before anything is
+/// written, never following a link: a link at a folder the kept file needs ([`link_on_the_way`])
+/// is refused naming it, whatever it points to, since no ref's bytes are kept through a link.
+/// Nothing is written.
+pub(crate) fn judge_keep_path(kept: &Path, name: &str) -> Result<(), RefUpdateError> {
+    let link = link_on_the_way(kept).map_err(|e| RefUpdateError::Failed(format!(
+        "Could not judge whether the file \"{}\" the ref of pallet \"{}\" was to be kept in can be written: {}",
+        kept.to_string_lossy(), name, e
+    )))?;
+    match link {
+        None => Ok(()),
+        Some(link) => Err(RefUpdateError::Failed(format!(
+            "Refusing to keep the ref of pallet \"{}\" in \"{}\": a link stands where a folder the kept file needs \
+            must be (\"{}\"), and no ref's bytes are kept through a link. Nothing was written. {}",
+            name, kept.to_string_lossy(),
+            std::path::absolute(&link).unwrap_or_else(|_| link.clone()).to_string_lossy(), link_step(&link, RERUN)
+        ))),
+    }
+}
+
+/// Keep `bytes`, removed from a file of pallet `name`, in `kept`, a new file, judged first
+/// ([`judge_keep_path`]).
 fn keep_removed(durable: &DurablePath, bytes: &[u8], name: &str) -> Result<(), RefUpdateError> {
     let kept = durable.as_path();
+    judge_keep_path(kept, name)?;
+
     // A file there whose state cannot be read may hold other bytes: it is never written over.
     if stands(kept).map_err(|e| RefUpdateError::Failed(format!(
         "Whether the file \"{}\" the ref of pallet \"{}\" was to be kept in already exists could not be read: {}",
