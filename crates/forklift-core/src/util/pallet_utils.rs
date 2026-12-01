@@ -1037,7 +1037,7 @@ pub fn get_pallet_head_in(namespace: PalletNamespace, name: &str) -> Result<Opti
                 path.to_string_lossy(),
                 behind_link(&link)
             ),
-            LINK_ON_THE_WAY_STEP,
+            link_on_the_way_step(RERUN),
         ).into()),
         Err(error) => return Err(CoreError::refusal(
             RefusalCode::RefDamaged,
@@ -1113,7 +1113,7 @@ pub fn get_pallet_head_in(namespace: PalletNamespace, name: &str) -> Result<Opti
         // Whether the ref was lost or never written cannot be told until the copy reads.
         Err(error) => (
             format!("its copy (\"{}\") could not be read: {}", shown, error.trim_end_matches('.')),
-            COPY_READABLE_STEP.to_string(),
+            unreadable_copy_step(&copy_path),
         ),
     };
 
@@ -1159,10 +1159,31 @@ const RERUN: &str = "run the command again";
 /// The step for a ref something that is not a file stands at: heal judges no such ref.
 const BLOCKED_REF_STEP: &str = "Move aside what stands at the ref's path, then run the command again.";
 
-/// The step for a ref behind a link at a folder on the way to it: the link, not the ref's path,
-/// is what stands in the way.
-const LINK_ON_THE_WAY_STEP: &str = "Put a folder where the link stands, moving the link aside (with what it points to \
-    copied into the folder, if those refs belong to this warehouse), then run the command again.";
+/// The step for a ref or a copy behind a link at a folder on the way to it, closed by `rerun`: the
+/// link, not the path behind it, is what stands in the way. What the link points to may hold the
+/// only record of a head, so it is copied into the folder rather than left behind.
+pub(crate) fn link_on_the_way_step(rerun: &str) -> String {
+    format!(
+        "Put a folder where the link stands, moving the link aside (with what it points to copied into the folder, \
+        if it belongs to this warehouse), then {}.",
+        rerun
+    )
+}
+
+/// Whether a link to a folder stands at `at`, read without following it and then through it.
+pub(crate) fn links_to_folder(at: &Path) -> bool {
+    std::fs::symlink_metadata(at).is_ok_and(|metadata| metadata.file_type().is_symlink())
+        && std::fs::metadata(at).is_ok_and(|metadata| metadata.is_dir())
+}
+
+/// The step for a meta ref whose copy at `copy_path` could not be read: the link's own step where
+/// a link to a folder on the way is what failed the read, else [`COPY_READABLE_STEP`].
+fn unreadable_copy_step(copy_path: &Path) -> String {
+    match link_on_the_way(copy_path) {
+        Ok(Some(link)) if links_to_folder(&link) => link_on_the_way_step(RERUN),
+        _ => COPY_READABLE_STEP.to_string(),
+    }
+}
 
 /// The step for a ref whose file could not be read: what fails may be the file or a folder on
 /// the way to it.
@@ -1190,7 +1211,7 @@ fn read_ref_file(namespace: PalletNamespace, name: &str, path: &Path) -> Result<
             match read_file_state(&copy_path) {
                 Ok(MetaCopyState::Bytes(copy)) if parse_ref_bytes(&copy).is_some() => HEAL_STEP.to_string(),
                 // heal judges no ref whose copy it cannot read, whatever the ref's own bytes name.
-                Err(_) => COPY_READABLE_STEP.to_string(),
+                Err(_) => unreadable_copy_step(&copy_path),
                 // What is not a file at the copy's path is replaced, or the ref restored, first.
                 Ok(copy) if copy_blocks(name, &copy) => blocked_copy_step(name, RERUN),
                 // With no head named by the copy, the bytes decide: where they name none, the
@@ -2798,7 +2819,7 @@ fn judge_ref_path(namespace: PalletNamespace, name: &str) -> Result<(), RefUpdat
         return Err(RefUpdateError::Failed(format!(
             "Refusing to write the ref of pallet \"{}\": a link stands where a folder its ref needs must be \
             (\"{}\"), and no ref is written through a link. Nothing was written. {}",
-            name, absolute(&link), LINK_ON_THE_WAY_STEP
+            name, absolute(&link), link_on_the_way_step(RERUN)
         )));
     }
 
@@ -2895,18 +2916,18 @@ fn clear_copy_path(namespace: PalletNamespace,
     let root = forklift_root().join(folder_name);
     let path = copy.as_path();
     let wire = PalletRef { namespace, name: name.to_string() }.to_wire();
-    let refuse = |at: &Path, what: &str| {
+    let move_out = format!("Move it out of the {} folder, and run the command again.", folder_name);
+    let refuse = |at: &Path, what: &str, step: &str| {
         let at = std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf());
         RefUpdateError::Failed(match for_ {
             CopyPathFor::Write => format!(
-                "Refusing to write the copy of pallet \"{}\"'s ref: {} (\"{}\"). Nothing was written. \
-                Move it out of the {} folder, and run the command again.",
-                wire, what, at.to_string_lossy(), folder_name
+                "Refusing to write the copy of pallet \"{}\"'s ref: {} (\"{}\"). Nothing was written. {}",
+                wire, what, at.to_string_lossy(), step
             ),
             CopyPathFor::Removal => format!(
                 "Refusing to remove pallet \"{}\" with its ref's copy: {} (\"{}\"). Nothing was \
-                changed. Move it out of the {} folder, and run the command again.",
-                wire, what, at.to_string_lossy(), folder_name
+                changed. {}",
+                wire, what, at.to_string_lossy(), step
             ),
         })
     };
@@ -2926,8 +2947,17 @@ fn clear_copy_path(namespace: PalletNamespace,
             // Nothing stands below a folder that is not there.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(unreadable(folder, e)),
-            Ok(metadata) if metadata.file_type().is_symlink() => return Err(refuse(folder, "a link stands where a folder it needs must be")),
-            Ok(metadata) if !metadata.is_dir() => return Err(refuse(folder, "something other than a folder stands where a folder it needs must be")),
+            // The copies a link to a folder points to may hold the only record of a head: they go
+            // into the folder put in its place, never out of the warehouse with the link.
+            Ok(metadata) if metadata.file_type().is_symlink() => return Err(refuse(
+                folder,
+                "a link stands where a folder it needs must be",
+                &match links_to_folder(folder) {
+                    true => link_on_the_way_step(RERUN),
+                    false => move_out.clone(),
+                },
+            )),
+            Ok(metadata) if !metadata.is_dir() => return Err(refuse(folder, "something other than a folder stands where a folder it needs must be", &move_out)),
             Ok(_) => {}
         }
     }
@@ -2935,7 +2965,7 @@ fn clear_copy_path(namespace: PalletNamespace,
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(unreadable(path, e)),
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(refuse(path, "a link stands where the copy must go")),
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(refuse(path, "a link stands where the copy must go", &move_out)),
         Ok(metadata) if metadata.is_dir() => {
             // Every folder of the tree at the copy path, each listed before the folders inside it.
             let mut folders = vec![path.to_path_buf()];
@@ -2948,7 +2978,7 @@ fn clear_copy_path(namespace: PalletNamespace,
                     let entry = entry.map_err(|e| unreadable(&folder, e))?;
                     match entry.file_type().map_err(|e| unreadable(&entry.path(), e))?.is_dir() {
                         true => folders.push(entry.path()),
-                        false => return Err(refuse(path, "a folder that holds more than empty folders stands where the copy must go")),
+                        false => return Err(refuse(path, "a folder that holds more than empty folders stands where the copy must go", &move_out)),
                     }
                 }
             }
@@ -3452,7 +3482,7 @@ pub fn list_pallets_in(namespace: PalletNamespace) -> Result<Vec<String>, String
             "Refusing to list the pallets: a link stands at \"{}\", the folder that holds their refs, and no ref is \
             listed through a link. Nothing was changed. {}",
             std::path::absolute(&folder).unwrap_or_else(|_| folder.clone()).to_string_lossy(),
-            LINK_ON_THE_WAY_STEP
+            link_on_the_way_step(RERUN)
         )),
         Ok(metadata) if metadata.is_dir() => collect_pallet_names(&folder, "", &mut names)?,
         _ => {}
@@ -4687,10 +4717,15 @@ pub(crate) mod tests {
 
                 let written = write_in(namespace, name, None, &stub_parcel("h1"));
 
+                // A link's target may hold copies, so its step keeps them rather than moving them out.
+                let step = match middle.starts_with("a link") {
+                    true => "Put a folder where the link stands, moving the link aside (with what it points to copied \
+                        into the folder, if it belongs to this warehouse), then run the command again.".to_string(),
+                    false => format!("Move it out of the {} folder, and run the command again.", folder),
+                };
                 assert_eq!(written, Err(RefUpdateError::Failed(format!(
-                    "Refusing to write the copy of pallet \"{}\"'s ref: {} (\"{}\"). Nothing was written. Move it out of \
-                    the {} folder, and run the command again.",
-                    wire, middle, std::path::absolute(&planted).unwrap().to_string_lossy(), folder
+                    "Refusing to write the copy of pallet \"{}\"'s ref: {} (\"{}\"). Nothing was written. {}",
+                    wire, middle, std::path::absolute(&planted).unwrap().to_string_lossy(), step
                 ))), "{}", label);
                 assert_eq!(get_pallet_head_in(namespace, name), Ok(None), "{}: no ref is born", label);
                 assert_eq!(std::fs::symlink_metadata(&planted).unwrap().file_type(), before, "{}: what stood there is unchanged", label);
@@ -7771,7 +7806,7 @@ mod links_on_the_way {
     }
 
     const STEP: &str = "Put a folder where the link stands, moving the link aside (with what it points to copied into \
-        the folder, if those refs belong to this warehouse), then run the command again.";
+        the folder, if it belongs to this warehouse), then run the command again.";
 
     // pallets/a is a link to a folder holding b, which names a stored head. The listing names
     // only "a" and reads it blocked, as before; every reader of a/b, and the write's judgment of
@@ -7838,6 +7873,20 @@ mod links_on_the_way {
             read through a link",
             copy.as_path().to_string_lossy(), shown(&copies)
         )), "a copy behind a linked copy folder is refused");
+
+        // A meta ref with no file whose copy is behind a linked meta-copy folder: the copy's read
+        // fails, and the step is the link's, which keeps what it points to. Mutation: give it the
+        // unreadable copy's step → red at the step.
+        let meta_copies = forklift_root().join(FOLDER_NAME_META_COPY_ROOT);
+        let outside_meta = root.join("outside-meta-copies");
+        std::fs::create_dir_all(&outside_meta).unwrap();
+        std::fs::write(outside_meta.join("kv"), &bytes).unwrap();
+        link(&outside_meta, &meta_copies);
+        let refused = get_pallet_head_in(PalletNamespace::Meta, "kv").expect_err("a meta copy behind a link is not read");
+        let (code, message, next) = crate::error::deframe(&refused).unwrap();
+        assert_eq!(code, "ref_damaged");
+        assert!(message.contains(&format!("a link stands at \"{}\", a folder on the way to it", shown(&meta_copies))), "{}", message);
+        assert_eq!(next, STEP, "the meta copy behind a link gets the link's step");
 
         let pallets = get_namespace_folder(PalletNamespace::User);
         let outside = root.join("outside-pallets");

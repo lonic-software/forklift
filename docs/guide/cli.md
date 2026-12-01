@@ -2963,7 +2963,9 @@ damaged ref, the copy is one more piece of the evidence heal rebuilds the ref fr
 that moves a pallet refuses, writing nothing, when a link stands at the copy's path or one of its
 folders, a file where one of its folders belongs, or a
 folder holding anything but empty folders at the copy's path; the message names what stands there.
-Move it out of `.forklift/pallets-copy` and run the command again. The same holds for a metadata
+Move it out of `.forklift/pallets-copy` and run the command again, except a link at one of the
+folders (`.forklift/pallets-copy` itself included): put a folder in its place, with what the link
+points to copied into it, since that may hold the only record of a head. The same holds for a metadata
 pallet's copy in `.forklift/meta-copy`. Deleting a pallet removes its copy before its ref, and
 refuses on the same shapes at the copy's path.
 

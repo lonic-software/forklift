@@ -1156,12 +1156,23 @@ fn store_refusal(head: &str) -> Option<String> {
 /// first of the folders the path needs, from the copy folder down, that is there and is not a
 /// folder (read without following a link), with the step that clears it; `None` when none is. A
 /// file there below the copy folder stands where the copy of a shorter pallet name goes, and may
-/// be the only record of a lost ref's head, so its step says to keep it. A file where a folder of
+/// be the only record of a lost ref's head, so its step says to keep it; a link to a folder there,
+/// which may hold such records, is replaced by a folder holding what it points to. A file where a folder of
 /// the path must go fails the read as "not a directory" on some hosts. The step ends with
 /// `rerun`, the command that judges the copy again, said as a clause.
 fn blocked_copy_path(name: &str, rerun: &str) -> Option<String> {
     let root = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
     let at = first_non_folder(&root, name)?;
+    // A link to a folder may hold this copy and others, the only record of their heads: what it
+    // points to goes into a folder in the link's place, never out of the warehouse with the link.
+    // The copy folder itself may be the link.
+    if pallet_utils::links_to_folder(&at) {
+        let at = std::path::absolute(&at).unwrap_or(at);
+        return Some(format!(
+            " A link stands at \"{}\", where a folder of the copy's path must be. {}",
+            at.to_string_lossy(), pallet_utils::link_on_the_way_step(rerun)
+        ));
+    }
     let copy_of = match std::fs::symlink_metadata(&at) {
         Ok(metadata) if metadata.is_file() => at.strip_prefix(&root).ok()
             .filter(|below| !below.as_os_str().is_empty())
@@ -3487,8 +3498,9 @@ mod tests {
 
         // A copy behind a link at a folder of its path is not read through it, though what the
         // link points to holds bytes naming no head, which a read through it would admit: the
-        // removal is refused, naming the link. Mutation: read the copy through the link on the
-        // way → the removal goes through, red.
+        // removal is refused, naming the link, and its step keeps what the link points to, which
+        // may name a head. Mutations: read the copy through the link on the way → the removal goes
+        // through, red; give the link the move-out step → red at the step.
         let outside = root.join("outside");
         put(&outside.join("n"), b"no head\n");
         std::os::unix::fs::symlink(&outside, copies.join("m")).unwrap();
@@ -3496,9 +3508,10 @@ mod tests {
         put(&path, b"garbage\n");
         let refusal = remove_damaged_ref("m/n", &mut notes).expect_err("a copy behind a link is not read");
         let step = format!(
-            ", a folder on the way to it, and no ref or copy is read through a link. Something other than a folder \
-            stands at \"{}\", where a folder of the copy's path must be; move it out of the pallets-copy folder, and \
-            run \"forklift heal --remove-ref m/n\" again. Nothing was changed.",
+            ", a folder on the way to it, and no ref or copy is read through a link. A link stands at \"{}\", where a \
+            folder of the copy's path must be. Put a folder where the link stands, moving the link aside (with what it \
+            points to copied into the folder, if it belongs to this warehouse), then run \"forklift heal --remove-ref \
+            m/n\" again. Nothing was changed.",
             absolute(&copies.join("m"))
         );
         assert!(refusal.starts_with("The copy of pallet \"m/n\"'s ref could not be read, so its ref is not removed: "), "{}", refusal);
@@ -3506,6 +3519,39 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "the ref is left");
         assert_eq!(std::fs::read(outside.join("n")).unwrap(), b"no head\n", "the link's target is left");
         assert!(!DurablePath::keepsake("m/n").as_path().exists(), "no keepsake is written");
+    }
+
+    // The copy folder itself a link to a folder: the removal is refused, and the step puts a
+    // folder in the copy folder's place with what the link points to, which here names a head
+    // the store holds; moving the copy folder out of itself could not be done. Mutation: judge
+    // the folders from below the copy folder → no step names the link, red at the step.
+    #[cfg(unix)]
+    #[test]
+    fn a_removal_refused_under_a_linked_copy_folder_keeps_what_it_points_to() {
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        taint_utils::reset_activation_for_test();
+        let (root, _scope) = scratch("ref-heal-remove-copy-folder-linked");
+        let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "p");
+        put(&path, b"garbage\n");
+        let outside = root.join("outside-copies");
+        let held = format!("{}\n", stub_parcel("held")).into_bytes();
+        put(&outside.join("p"), &held);
+        let copies = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
+        std::os::unix::fs::symlink(&outside, &copies).unwrap();
+        pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
+
+        let refusal = remove_damaged_ref("p", &mut Vec::new()).expect_err("a copy behind a linked copy folder is not read");
+        let step = format!(
+            "A link stands at \"{}\", where a folder of the copy's path must be. Put a folder where the link stands, \
+            moving the link aside (with what it points to copied into the folder, if it belongs to this warehouse), \
+            then run \"forklift heal --remove-ref p\" again. Nothing was changed.",
+            absolute(&copies)
+        );
+        assert!(refusal.starts_with("The copy of pallet \"p\"'s ref could not be read, so its ref is not removed: "), "{}", refusal);
+        assert!(refusal.ends_with(&step), "the step puts a folder in the link's place: {}", refusal);
+        assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "the ref is left");
+        assert_eq!(std::fs::read(outside.join("p")).unwrap(), held, "what the link points to is left");
+        assert!(!DurablePath::keepsake("p").as_path().exists(), "no keepsake is written");
     }
 
     // The removal's write compares the copy with the state admission judged, under the ref lock
@@ -4089,7 +4135,8 @@ mod tests {
     // read failing on the file (elsewhere it may read as absent). Mutations: skip clear_copy_path
     // on the user path → c's note is not the judgment's refusal, red; read the copy through the
     // link on the way → a/b's note is the write's refusal, red; leave the blocking file out of the
-    // read's note → red; give g's file the plain step → red.
+    // read's note → red; give g's file the plain step → red; give the link to a folder the plain
+    // step → red at a/b; give every link the folder step → red at k/l.
     #[cfg(unix)]
     #[test]
     fn a_user_copy_path_the_ref_write_refuses_is_left_with_its_way_out() {
@@ -4123,9 +4170,11 @@ mod tests {
             the pallets-copy folder, and run \"forklift heal\" again.",
             absolute(&copies.join("k"))
         );
+        // A link to a folder may hold copies naming heads: its step keeps what it points to.
         let linked_folder = format!(
-            "Something other than a folder stands at \"{}\", where a folder of the copy's path must be; move it out of \
-            the pallets-copy folder, and run \"forklift heal\" again.",
+            "A link stands at \"{}\", where a folder of the copy's path must be. Put a folder where the link stands, \
+            moving the link aside (with what it points to copied into the folder, if it belongs to this warehouse), \
+            then run \"forklift heal\" again.",
             absolute(&copies.join("a"))
         );
 

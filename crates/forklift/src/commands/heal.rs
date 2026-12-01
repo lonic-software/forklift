@@ -463,9 +463,15 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
             // later run notes them.
             let notes: Vec<String> = refused.notes.iter().chain(&ref_notes).cloned().collect();
             let mut error = changed_after(String::from(refused.error), &refs_rebuilt, &refs_removed, &notes);
-            let damaged = ref_heal::detect(&mut Vec::new()).unwrap_or_default();
-            for sentence in damaged_user_ref_sentences(&damaged, &kept) {
-                error = forklift_core::error::append_to_message(error, &sentence);
+            // A listing that fails (a link at the pallets folder, say) is said, never read as no
+            // damaged refs: every user ref may be what it leaves unread.
+            match ref_heal::detect(&mut Vec::new()) {
+                Ok(damaged) => for sentence in damaged_user_ref_sentences(&damaged, &kept) {
+                    error = forklift_core::error::append_to_message(error, &sentence);
+                },
+                Err(listing) => error = forklift_core::error::append_to_message(error, &format!(
+                    "Whether any pallet's ref is damaged could not be told: {}", listing
+                )),
             }
             return Err(match operation_utils::read() {
                 Ok(Some(operation)) => forklift_core::error::append_to_message(error, &format!(
