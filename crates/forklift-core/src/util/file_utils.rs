@@ -9817,6 +9817,7 @@ pub(crate) mod tests {
             ("forklift-core/src/util/pack_utils.rs", "import_transport_packs", "sync_pack_folder_or_taint"),
             ("forklift-core/src/util/pack_utils.rs", "compact_held", "sync_pack_folder_or_taint"),
             ("forklift-core/src/util/pack_utils.rs", "adopt_index_less_pack", "sync_pack_folder_or_taint"),
+            ("forklift-core/src/util/pack_utils.rs", "sync_after_failed_publish", "sync_pack_folder_or_taint"),
             ("forklift-core/src/util/pack_utils.rs", "write_signature_tables", "sync_pack_folder_or_taint"),
             ("forklift-core/src/util/pack_utils.rs", "finish", "sync_pack_folder_or_taint"),
             // Heal's index rebuild, through the pack folder's form with no standing-taint re-check.
