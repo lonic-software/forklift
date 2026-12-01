@@ -8003,6 +8003,17 @@ mod re_checks_behind_a_link {
                 name, at.to_string_lossy(), STEP
             ))), "{}", name);
         }
+
+        // A way that cannot be judged is no move of the ref either. Mutation: file the failed
+        // judgment as moved → Moved, red.
+        use std::os::unix::fs::PermissionsExt;
+        let pallets = get_namespace_folder(PalletNamespace::User);
+        std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let judged = require_damage(PalletNamespace::User, "a/c", &RefDamage::Missing);
+        std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(judged, Err(RefUpdateError::Failed(format!(
+            "Error while reading \"{}\": Permission denied (os error 13)", at.to_string_lossy()
+        ))));
         let _ = file_utils::remove_dir_all(&root);
     }
 
