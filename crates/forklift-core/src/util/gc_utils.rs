@@ -698,17 +698,19 @@ pub(crate) mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// The roots of meta history, which reseal reads, read no copy of a user ref: a link at the
-    /// copy folder, which refuses gc, leaves them reading as they read before it stood.
+    /// The readers that root no copy of a user ref read none: a link at the copy folder, which
+    /// refuses gc, leaves the roots of meta history (which reseal reads) reading as they read
+    /// before it stood, and heal's tolerant read of every root source reading.
     ///
-    /// Revert: read the user copies there → they refuse as gc does.
+    /// Reverts: read the user copies in either → it refuses as gc does.
     #[cfg(unix)]
     #[test]
-    fn the_meta_roots_read_no_copy_of_a_user_ref() {
+    fn the_readers_that_root_no_copy_read_none() {
+        use crate::util::recovery_utils;
         let base = std::env::temp_dir().canonicalize().unwrap();
         let scratch = Scratch::new_in(&base, "meta-roots-no-copy");
         two_stacked_parcels();
-        let before = crate::util::recovery_utils::meta_root_heads().expect("the meta roots read");
+        let before = recovery_utils::meta_root_heads().expect("the meta roots read");
 
         let folder = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
         let outside = scratch.root.join("outside");
@@ -717,10 +719,20 @@ pub(crate) mod tests {
         std::os::unix::fs::symlink(outside.join("copies"), &folder).unwrap();
 
         assert!(collect_garbage(0).is_err(), "the link at the copy folder refuses gc");
-        match crate::util::recovery_utils::meta_root_heads() {
-            Ok(after) => assert_eq!(after, before),
-            Err(error) => panic!("the meta roots refused over a user ref's copy: {}", error),
+        let mut failures = Vec::new();
+        match recovery_utils::meta_root_heads() {
+            Ok(after) if after == before => {}
+            Ok(after) => failures.push(format!("the meta roots moved: {:?}, not {:?}", after, before)),
+            Err(error) => failures.push(format!("the meta roots refused over a user ref's copy: {}", error)),
         }
+        let tolerated = recovery_utils::gc_root_sources(
+            &bay_utils::all_bay_state_dirs().unwrap(), bay_utils::BayReadPolicy::Tolerate,
+            crate::util::office_utils::TrustPinReadPolicy::Tolerate, recovery_utils::NotedIn::Heal,
+        );
+        if let Err(error) = tolerated {
+            failures.push(format!("heal's read refused over a user ref's copy: {}", error));
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     /// A copy naming a parcel the store may hold behind a pack index that does not parse refuses
