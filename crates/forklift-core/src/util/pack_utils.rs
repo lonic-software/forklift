@@ -2967,7 +2967,7 @@ pub(crate) fn import_transport_packs<R: Read, T>(
                 // stands has the layout its name fixes, and an index standing without its data
                 // is replaced by this one.
                 _ => {
-                    publish_pack_pair(&pair.data_path, &data_final, &pair.index_path, &index_final, |from, to| file_utils::rename(from, to))
+                    publish_pack_pair(&pair.data_path, data_final, &pair.index_path, index_final, |from, to| file_utils::rename(from, to))
                         .map_err(|(file, e)| match file {
                             PackFile::Data => format!("Error while publishing bundle pack data: {}", e),
                             PackFile::Index => format!("Error while publishing bundle pack index: {}", e),
@@ -13728,7 +13728,7 @@ pub(crate) mod tests {
         let mut writer = PackWriter::new(PackPlace::Store).unwrap();
         writer.append_full(hash_to_bytes(&hash).unwrap(), &compressed, None).unwrap();
         let mut records = writer.records.clone();
-        records.sort_by(|a, b| a.0.cmp(&b.0));
+        records.sort_by_key(|record| record.0);
         let pack_id = compute_pack_id(&records);
         let (data_final, index_final) = (DurablePath::pack(&pack_id), DurablePath::pack_index(&pack_id));
         let (data_final, index_final) = (data_final.as_path().to_path_buf(), index_final.as_path().to_path_buf());
