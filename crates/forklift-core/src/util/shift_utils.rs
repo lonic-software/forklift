@@ -1403,9 +1403,10 @@ pub struct CarriedItem {
 /// The unstaged walk reads no ignore file (see
 /// [`stocktake_utils::collect_unstaged_tracked_changes`]), so a `.forkliftignore` that is refused,
 /// such as one a conflicted merge wrote markers into, does not stop the operation that carries the
-/// changes across. An unstaged move reads there as a removal of its old path alone. Its new path,
-/// an untracked file, would hold no entry, and the rebuild leaves out a path with none just as it
-/// leaves out an untracked one.
+/// changes across. An unstaged move reads there as a removal of its old path alone: its new path is
+/// an untracked file, which the rebuild leaves out whether carried with no entry or not carried.
+/// A caller that must refuse a file in the way of its writes judges the new path as any untracked
+/// file, not through [`carried_overlaps`].
 pub async fn collect_carried(head_tree: Option<&str>) -> Result<Vec<CarriedEntry>, String> {
     let (staged, unstaged) = tokio::try_join!(stocktake_utils::collect_staged_changes(head_tree), stocktake_utils::collect_unstaged_tracked_changes())?;
 

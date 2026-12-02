@@ -218,6 +218,16 @@ pub(crate) async fn abort(kind: MergeKind, confirm: bool, command: &str) -> Resu
         ));
     }
 
+    // Checked after the overlaps, so it names a file no carried change covers: an untracked one,
+    // or the new path of an unstaged move, which the carried changes leave out.
+    if let Some((file, write)) = file_where_a_folder_goes(&ops, &removed) {
+        return Err(format!(
+            "Cannot abort the {}: \"{}\" is a file where the head has a folder, and putting back \"{}\" \
+            would have to delete it. Move it aside first.",
+            kind.noun(), file, write
+        ));
+    }
+
     if !discards.is_empty() && !confirm {
         return Err(discard_refusal(kind, &discards, command));
     }
@@ -400,6 +410,23 @@ fn first_file_not_in(folder: &str, removed: &[String]) -> Result<Option<String>,
     }
 
     Ok(None)
+}
+
+/// The first path on disk that is not a folder where a write in `ops` needs one, a parent of the
+/// written path that the abort does not remove, with that write's path.
+fn file_where_a_folder_goes(ops: &[FileOp], removed: &[String]) -> Option<(String, String)> {
+    for op in ops {
+        let FileOp::Write { path, .. } = op else { continue };
+        let mut parents = path.match_indices('/').map(|(slash, _)| &path[..slash]);
+        let found = parents.find(|parent| {
+            std::fs::symlink_metadata(parent).is_ok_and(|metadata| !metadata.is_dir())
+                && !removed.iter().any(|gone| gone == parent)
+        });
+        if let Some(parent) = found {
+            return Some((parent.to_string(), path.clone()));
+        }
+    }
+    None
 }
 
 /// The folders that removing `removed` may leave empty and `our_tree` does not hold, deepest

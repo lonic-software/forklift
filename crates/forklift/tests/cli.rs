@@ -16497,6 +16497,96 @@ fn abort_puts_back_a_merge_that_conflicted_on_the_ignore_file() {
         "the edit the merge left alone stays an unstaged change");
 }
 
+/// A consolidate that removes the head's folder `d` leaves room for a file named `d`: an
+/// untracked one, or the new path of an unstaged move. The abort must put the folder back, so it
+/// refuses before it changes anything, naming the file, and once the file is moved aside, as the
+/// refusal says, the same abort succeeds.
+#[test]
+fn abort_refuses_over_an_untracked_file_where_the_head_has_a_folder() {
+    abort_over_a_file_where_the_head_has_a_folder(false);
+}
+
+/// As above, with the file at `d` the new path of an unstaged move, which the abort's carried
+/// changes leave out.
+#[test]
+fn abort_refuses_over_a_moved_file_where_the_head_has_a_folder() {
+    abort_over_a_file_where_the_head_has_a_folder(true);
+}
+
+/// The file standing where the head has a folder is one the merge wrote: the other side turned
+/// the folder `d` into a file. The abort removes it before it puts the folder back, so it is not
+/// in the way.
+#[test]
+fn abort_puts_back_a_folder_the_other_side_made_a_file() {
+    let warehouse = TestWarehouse::new("abort-folder-made-file");
+    warehouse.write_file("d/z.txt", "z\n");
+    warehouse.write_file("c.txt", "base\n");
+    assert_success(&warehouse.run(&["prepare"]));
+    configure_operator(&warehouse);
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "base"]));
+    assert_success(&warehouse.run(&["pallet", "create", "other"]));
+    forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("d")).unwrap();
+    warehouse.write_file("d", "a file now\n");
+    warehouse.write_file("c.txt", "theirs\n");
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "theirs"]));
+    assert_success(&warehouse.run(&["shift", "main"]));
+    warehouse.write_file("c.txt", "ours\n");
+    assert_success(&warehouse.run(&["load", "c.txt"]));
+    assert_success(&warehouse.run(&["stack", "-m", "ours"]));
+
+    let merge = warehouse.run(&["consolidate", "other"]);
+    assert!(stdout(&merge).contains("conflict: c.txt"), "{}{}", stdout(&merge), stderr(&merge));
+    assert!(warehouse.root.join("d").is_file(), "the merge made the folder a file");
+
+    assert_success(&warehouse.run(&["abort", "--confirm"]));
+    assert_eq!(read(&warehouse, "d/z.txt"), "z\n");
+    assert_eq!(read(&warehouse, "c.txt"), "ours\n");
+}
+
+fn abort_over_a_file_where_the_head_has_a_folder(moved: bool) {
+    {
+        let warehouse = TestWarehouse::new(&format!("abort-file-in-folder-{}", moved));
+        warehouse.write_file("d/z.txt", "z\n");
+        warehouse.write_file("c.txt", "base\n");
+        warehouse.write_file("y.txt", "y\n");
+        assert_success(&warehouse.run(&["prepare"]));
+        configure_operator(&warehouse);
+        assert_success(&warehouse.run(&["load", "."]));
+        assert_success(&warehouse.run(&["stack", "-m", "base"]));
+        assert_success(&warehouse.run(&["pallet", "create", "other"]));
+        std::fs::remove_file(warehouse.root.join("d/z.txt")).unwrap();
+        warehouse.write_file("c.txt", "theirs\n");
+        assert_success(&warehouse.run(&["load", "."]));
+        assert_success(&warehouse.run(&["stack", "-m", "theirs"]));
+        assert_success(&warehouse.run(&["shift", "main"]));
+        warehouse.write_file("c.txt", "ours\n");
+        assert_success(&warehouse.run(&["load", "c.txt"]));
+        assert_success(&warehouse.run(&["stack", "-m", "ours"]));
+
+        let merge = warehouse.run(&["consolidate", "other"]);
+        assert!(stdout(&merge).contains("conflict: c.txt"), "{}{}", stdout(&merge), stderr(&merge));
+        assert!(!warehouse.root.join("d").exists(), "the merge removed the folder");
+        match moved {
+            true => std::fs::rename(warehouse.root.join("y.txt"), warehouse.root.join("d")).unwrap(),
+            false => warehouse.write_file("d", "untracked\n"),
+        }
+
+        let refused = warehouse.run(&["abort", "--confirm"]);
+        assert!(!refused.status.success(), "moved {}: {}", moved, stdout(&refused));
+        assert!(stderr(&refused).contains("\"d\"") && stderr(&refused).contains("Move it aside first"),
+            "moved {}: {}", moved, stderr(&refused));
+        assert!(warehouse.root.join("d").is_file(), "moved {}: a refused abort changes nothing", moved);
+        assert!(stdout(&warehouse.run(&["stocktake"])).contains("in progress"), "moved {}: the consolidation stays in progress", moved);
+
+        std::fs::rename(warehouse.root.join("d"), warehouse.root.join("aside")).unwrap();
+        assert_success(&warehouse.run(&["abort", "--confirm"]));
+        assert_eq!(read(&warehouse, "d/z.txt"), "z\n", "moved {}", moved);
+        assert_eq!(read(&warehouse, "c.txt"), "ours\n", "moved {}", moved);
+    }
+}
+
 #[test]
 fn abort_refuses_to_discard_a_resolution_until_confirmed() {
     let warehouse = a_conflicted_consolidation("abort-confirm");

@@ -1009,10 +1009,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   `^target(/.*)?$`, could be shifted to, but then `shift`, `consolidate` and the other commands
   that check for local changes refused with the ignore file's error, and every way out led back to
   it. That check now reads no ignore file, since a rule from an ignore file never applies to a
-  tracked file; it still refuses over any tracked change. `abort` and a `lower` that does not merge
-  no longer read the file either when they carry local changes across, so an abort puts back a
-  consolidate that conflicted on `.forkliftignore` or a `.gitignore` and wrote conflict markers into
-  it. `stocktake` and `load` still refuse such a file, naming the line and how to fix it.
+  tracked file; it still refuses over any tracked change. `stocktake` and `load` still refuse such
+  a file, naming the line and how to fix it.
+- **`abort` puts back a consolidate or pick that conflicted on an ignore file.** A conflict on
+  `.forkliftignore` or a `.gitignore` writes conflict markers into it, and `abort`, the way out the
+  conflict report names, refused over them. `abort`, and a `lower` that does not merge, no longer
+  read ignore files when they carry local changes across, so neither stops on a refused one.
+  `abort` also refuses up front, naming the file, when a local file stands where it must put back
+  a folder, where before it could stop part-way and leave the rest to `heal`.
 - **`forklift-server` no longer reports a lock file it cannot open as another process holding it.**
   When a warehouse served with `--warehouses` had a serve lock or store-access lock file in
   `.forklift` that could not be opened or locked (wrong permissions, a folder in its place, or one
