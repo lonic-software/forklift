@@ -1019,10 +1019,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   a folder, an empty folder stands inside one it must turn back into a file, or, on a volume that
   folds case, something keeps a folder the merge renamed by case only. A file or folder you
   renamed by case yourself is refused too, asking you to rename it back, since the head's files
-  would otherwise land under your spelling. Before, it could stop part-way and leave the rest to `heal`, or write
-  the head's files under the wrong spelling. It no longer refuses over a file the merge wrote in
-  another case on a volume that folds case, or over a folder you made where the head has nothing,
-  which it now leaves in place.
+  would otherwise land under your spelling. Before, it could stop part-way and leave the rest to
+  `heal`, or write the head's files under the wrong spelling. It no longer refuses over a file the
+  merge wrote in another case on a volume that folds case, or over a folder you made where the
+  head has nothing, which it now leaves in place.
 - **`forklift-server` no longer reports a lock file it cannot open as another process holding it.**
   When a warehouse served with `--warehouses` had a serve lock or store-access lock file in
   `.forklift` that could not be opened or locked (wrong permissions, a folder in its place, or one
