@@ -1053,8 +1053,12 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
         if let Some(CoreError::Refusal { message, next_step, .. }) = standing {
             lines.push(format!("{} Its own next step, after the rebuild: {}", message, next_step));
         }
-        if report.objects_lost.is_some() && (outcome.index_rebuild != IndexRebuildRun::Ran || origin_unanswered) {
-            lines.push("The check for lost objects may be short; a heal after the rebuild checks again.".to_string());
+        if report.objects_lost.is_some() {
+            if let Some(line) = index_rebuild_failed_line(&outcome.index_rebuild) {
+                lines.push(line);
+            } else if outcome.index_rebuild == IndexRebuildRun::Busy || origin_unanswered {
+                lines.push("The check for lost objects may be short; a heal after the rebuild checks again.".to_string());
+            }
         }
         // The step that failed leads, with its own code and next step when it has them. A failure
         // without one (a store that cannot be listed, a write that fails) stays uncoded: no code
@@ -1110,7 +1114,8 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
 
     if let Some(lost) = &report.objects_lost {
         if let Some(refused) = remote_refused {
-            return Err(with_report(&report, refused, objects_lost_lines(&report, lost)).into());
+            let lines = objects_lost_lines(&report, lost).into_iter().chain(index_rebuild_failed_line(&outcome.index_rebuild));
+            return Err(with_report(&report, refused, lines.collect()).into());
         }
         return Err(objects_lost_refusal(&report, lost, &outcome.index_rebuild, origin_unanswered).into());
     }
@@ -1441,6 +1446,19 @@ impl ObjectsLost {
     }
 }
 
+/// The line a refusal led by another step carries when this run's pack-index rebuild failed:
+/// objects only a lost index reaches read as lost until that failure is fixed and heal runs again.
+fn index_rebuild_failed_line(rebuild: &IndexRebuildRun) -> Option<String> {
+    match rebuild {
+        IndexRebuildRun::Failed(why) => Some(format!(
+            "The check for lost objects may be short: the pack-index rebuild could not run, so fix what stopped it, \
+            then run \"forklift heal\"; it failed with: {}",
+            why
+        )),
+        IndexRebuildRun::Ran | IndexRebuildRun::Busy => None,
+    }
+}
+
 /// The `objects_lost` refusal of a run that found reachable objects the store cannot give back,
 /// carrying the whole report. A damaged ref left standing is listed too. While this run's index
 /// rebuild did not run, or the origin did not answer, the loss may be short of final, so the step
@@ -1451,7 +1469,7 @@ fn objects_lost_refusal(report: &HealReport, lost: &ObjectsLost, rebuild: &Index
     let next_step = if lost.foreign_index {
         "re-create the warehouse with this build of Forklift: the pack folder holds an index another build wrote".to_string()
     } else if let IndexRebuildRun::Failed(why) = rebuild {
-        format!("fix what stopped the pack-index rebuild ({}), then run \"forklift heal\"", why.trim_end_matches('.'))
+        format!("fix what stopped the pack-index rebuild, then run \"forklift heal\"; the rebuild failed with: {}", why)
     } else if *rebuild == IndexRebuildRun::Busy || origin_unanswered {
         "forklift heal".to_string()
     } else if lost.staged_only && !lost.staged.is_empty() {

@@ -459,9 +459,9 @@ fn heal_names_what_stopped_the_index_rebuild_before_calling_objects_lost() {
     std::fs::create_dir(&store_lock).unwrap();
     let error = area.refused("w", &["heal"], "objects_lost", 58);
     let step = error["next_step"].as_str().unwrap();
-    assert!(step.starts_with("fix what stopped the pack-index rebuild ("), "{}", error);
-    assert!(step.contains(&*store_lock.to_string_lossy()), "the step names the lock file: {}", error);
-    assert!(step.ends_with("), then run \"forklift heal\""), "{}", error);
+    assert!(step.starts_with("fix what stopped the pack-index rebuild, then run \"forklift heal\"; the rebuild failed with: "), "{}", error);
+    // Named by its file and its warehouse: the process spells the path natively, the test does not.
+    assert!(step.contains("store.lock") && step.contains("rebuild-stopped"), "the step names the lock file: {}", error);
     // The index-less pack is said to wait on that failure, not to have failed its own rebuild.
     assert!(error["details"]["notes"].to_string().contains("was not rebuilt from its data file this run because the rebuild could not run"),
         "{}", error);
