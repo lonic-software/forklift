@@ -1496,7 +1496,7 @@ fn a_lock_file_the_deletion_cannot_open_fails_it_naming_the_file() {
     for name in ["store.lock", "serve.lock", "store-access.lock"] {
         let lock = warehouse.root.join(".forklift").join(name);
         if lock.exists() {
-            std::fs::remove_file(&lock).unwrap();
+            forklift_core::util::file_utils::remove_file(&lock).unwrap();
         }
         std::fs::create_dir(&lock).unwrap();
 
@@ -1510,7 +1510,7 @@ fn a_lock_file_the_deletion_cannot_open_fails_it_naming_the_file() {
         assert!(message.contains(&format!("{}\"", name)), "the failure names {}: {}", name, message);
         assert!(warehouse.holds_loose(&hash), "{}", name);
 
-        std::fs::remove_dir(&lock).unwrap();
+        forklift_core::util::file_utils::remove_dir(&lock).unwrap();
     }
 
     let applied = warehouse.json(&["redact", "apply"]);
