@@ -659,10 +659,9 @@ Before any merge is replayed, the history is rewritten once, and the header coun
 - **Gitlink entries** (submodules), which Forklift's import skips.
 - **Changes to `.forkliftignore` files.** A history's own `.forkliftignore` files can predate the
   current ignore dialect, or meet in a consolidate that writes conflict markers into them. Forklift
-  refuses to read such a file, so the stocktake the replay runs after a merge stops on it, and so
-  does `forklift abort`, which the replay runs to leave a conflicted merge. Until the abort is fixed
-  and the replay classes such a row, it drops these changes, and the header names the ticket for
-  it.
+  refuses to read such a file, so the stocktake the replay runs after a merge stops on it.
+  (`forklift abort`, which the replay runs to leave a conflicted merge, does not.) Until the replay
+  classes such a row, it drops these changes, and the header names the ticket for it.
 
 Forklift then imports the rewritten mirror once. Each merge M with parents P1 and P2 gets three
 branches, `m-<M>-o`, `m-<M>-t` and `m-<M>-m`, at P1, P2 and M. To replay M, the harness shifts to
@@ -679,12 +678,13 @@ files Forklift checked out before they are compared.
 
 A consolidate that reports an outcome the harness does not know, or conflicts that are not a list
 of paths, makes the row an `error`. Once a row is compared, a conflicted consolidate is aborted.
-When Forklift refuses the abort, the harness puts the conflicted files back as P1 has them and
-aborts again, and the row is an `error` that keeps the paths its comparison found. Where the
-comparison itself failed, its failure is the row's reason, and a failed clean-up after it is
-recorded apart, as `clearing` in both reports. After any `forklift-refused`, `both-refused` or
+When Forklift refuses the abort, the row is an `error` that keeps the paths its comparison found.
+Where the comparison itself failed, its failure is the row's reason, and a failed clean-up after it
+is recorded apart, as `clearing` in both reports. After any `forklift-refused`, `both-refused` or
 `error` row the harness shifts to the ref's branch; when that is refused, no later row could
-replay, so the run stops with exit status 2, naming the row, its reason and its `clearing`.
+replay, so the run stops with exit status 2, naming the row, its reason and its `clearing`. A
+refused abort leaves the merge in progress, and Forklift refuses a shift while one is, so a
+refused abort always stops the run this way.
 
 ### Comparing with git
 

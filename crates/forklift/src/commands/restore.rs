@@ -570,8 +570,8 @@ fn ensure_restorable(file_path: &str) -> Result<(), String> {
     // case-only directory rename staged under the new name while the old one stays): writing
     // the one that is not on disk would overwrite the other through the alias. A file where the
     // path needs a directory is refused too, rather than failing inside the write.
-    match alias_utils::AliasCheck::new().occupancy(file_path)? {
-        alias_utils::Occupancy::Alias { occupant, .. } | alias_utils::Occupancy::Unidentified { component: occupant } => {
+    match alias_utils::AliasCheck::new().obstacle(file_path)? {
+        Some(alias_utils::Obstacle::Alias { occupant }) => {
             Err(format!(
                 "Cannot restore \"{}\": on this file system it names the same file as \"{}\", which \
                 restoring would overwrite. Stage the one you mean to keep (load or unload the other) \
@@ -579,13 +579,13 @@ fn ensure_restorable(file_path: &str) -> Result<(), String> {
                 file_path, occupant
             ))
         }
-        alias_utils::Occupancy::NonDirectory { occupant } => {
+        Some(alias_utils::Obstacle::NotADirectory { occupant }) => {
             Err(format!(
                 "Cannot restore \"{}\": \"{}\" is not a directory. Move it aside first.",
                 file_path, occupant
             ))
         }
-        alias_utils::Occupancy::Vacant | alias_utils::Occupancy::Listed => Ok(()),
+        None => Ok(()),
     }
 }
 #[cfg(test)]

@@ -559,7 +559,8 @@ impl alias_utils::Removals for OpRemovals {
 
 /// Find the new-file writes in `ops` that would overwrite something already on disk: used up
 /// front, before anything is touched, by every diff-driven materializer (`shift`, consolidate's
-/// fast-forward, [`materialize_tree`], `park` and `unpark`).
+/// fast-forward, [`materialize_tree`], `park` and `unpark`). `abort`, which puts a recomputed
+/// merge's paths back rather than applying a diff, runs [`first_blocked_rewrite`] instead.
 ///
 /// A new path is judged by what the file system resolves it to, not by `exists()` (see
 /// [`alias_utils`]): a path that only resolves through a case alias of an entry this diff
@@ -619,6 +620,52 @@ pub fn collect_collisions(ops: &[FileOp], removed_dirs: &[String]) -> Result<Vec
     collisions.extend(check.created_pairs(created, &removals)?);
 
     Ok(collisions)
+}
+
+/// A write that puts a file back over the working directory, and what stops it (see
+/// [`first_blocked_rewrite`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Blocker {
+    /// The path being put back.
+    pub write: String,
+    /// What stops it.
+    pub stop: alias_utils::PutBack,
+}
+
+/// Find the first write in `ops` that something on disk would stop. It runs up front, before
+/// anything is touched, for `abort`: its writes put files back over paths that already exist
+/// (`is_new: false`), worked out from a recomputed merge rather than read from a diff, so nothing
+/// vouches that the folders on their way are still folders. [`collect_collisions`] is its
+/// sibling for a diff, and judges new paths only.
+///
+/// Each write is judged by [`alias_utils::AliasCheck::put_back`], against what `ops` and
+/// `removed_dirs` remove first. What a write replaces at its own path is left to the caller.
+///
+/// Every operation's path first goes through [`check_planned_paths`].
+///
+/// # Arguments
+/// * `ops`          - The file operations to apply.
+/// * `removed_dirs` - The directories the operation removes once they are empty.
+///
+/// # Returns
+/// * `Ok(Option<Blocker>)` - The first write stopped, and by what (`None` when nothing stops one).
+/// * `Err(String)`         - If some operation's path is refused (see [`check_planned_paths`]), or
+///                           a path's metadata or a directory could not be read.
+pub fn first_blocked_rewrite(ops: &[FileOp], removed_dirs: &[String]) -> Result<Option<Blocker>, String> {
+    check_planned_paths(ops.iter().map(op_path))?;
+
+    let removals = OpRemovals::of(ops, removed_dirs);
+    let mut check = alias_utils::AliasCheck::new();
+
+    for op in ops {
+        let FileOp::Write { path: write, .. } = op else { continue };
+
+        if let Some(stop) = check.put_back(write, &removals)? {
+            return Ok(Some(Blocker { write: write.clone(), stop }));
+        }
+    }
+
+    Ok(None)
 }
 
 /// Apply a diff's file operations to the working directory: every removal first (so a
@@ -1397,14 +1444,22 @@ pub struct CarriedItem {
 }
 
 /// Collect the local changes of the bay standing on `head_tree` as carried entries: the path of
-/// every staged change and every unstaged one but an untracked file, with a move's old path, each
-/// with the entry the inventory holds for it now.
+/// every staged change and every unstaged change to a tracked path, with a staged move's old path,
+/// each with the entry the inventory holds for it now.
+///
+/// The unstaged walk reads no ignore file (see
+/// [`stocktake_utils::collect_unstaged_tracked_changes`]), so a `.forkliftignore` that is refused,
+/// such as one a conflicted merge wrote markers into, does not stop the operation that carries the
+/// changes across. An unstaged move reads there as a removal of its old path alone: its new path is
+/// an untracked file, which the rebuild leaves out whether carried with no entry or not carried.
+/// A caller that must refuse a file in the way of its writes judges the new path as any untracked
+/// file, not through [`carried_overlaps`].
 pub async fn collect_carried(head_tree: Option<&str>) -> Result<Vec<CarriedEntry>, String> {
-    let (staged, unstaged) = tokio::try_join!(stocktake_utils::collect_staged_changes(head_tree), stocktake_utils::collect_unstaged_changes())?;
+    let (staged, unstaged) = tokio::try_join!(stocktake_utils::collect_staged_changes(head_tree), stocktake_utils::collect_unstaged_tracked_changes())?;
 
     let mut paths: BTreeSet<String> = BTreeSet::new();
 
-    for change in staged.iter().chain(unstaged.iter().filter(|change| change.kind.is_tracked_change())) {
+    for change in staged.iter().chain(unstaged.iter()) {
         paths.insert(change.path.clone());
         paths.extend(change.moved_from.clone());
     }

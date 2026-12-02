@@ -4867,7 +4867,7 @@ impl IgnoreRules {
     /// the rules in force does. It does not report the same changes: a move reads as a removal of
     /// the old path, since its new path is untracked and hidden. It never reads an ignore file, so
     /// one that is refused or cannot be read does not stop it. This is for a caller that asks only
-    /// whether a tracked path changed.
+    /// which tracked paths changed.
     pub fn tracked_only() -> Result<IgnoreRules, String> {
         Ok(IgnoreRules { built_in: get_default_ignored_paths()?, forklift: Vec::new(), user: UserRules::HideUntracked })
     }

@@ -12,9 +12,14 @@
 //! them, but a second directory is entered silently, so its entries merge into the first.
 //!
 //! Every working-directory materializer runs its up-front collision check through
-//! [`AliasCheck`], so a case-only rename is a rename (not an "untracked" collision), and two
-//! entries that would land on one file are refused naming both instead of one silently
-//! overwriting the other.
+//! [`AliasCheck`] (`shift_utils::collect_collisions` for a diff, and
+//! `shift_utils::first_blocked_rewrite` for an abort's put-back), so a case-only rename is a
+//! rename (not an "untracked" collision), and two entries that would land on one file are refused
+//! naming both instead of one silently overwriting the other.
+//!
+//! What occupies a path is private to this module, so every verdict on it is given here: the
+//! components on a path's way are judged by one function, [`AliasCheck::judge`] and
+//! [`AliasCheck::put_back`] both start from it, and a caller sees only their verdicts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -103,7 +108,7 @@ pub fn fold_key(name: &str) -> String {
 
 /// What sits at a path a materialization is about to create.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Occupancy {
+enum Occupancy {
     /// Nothing: some component of the path does not resolve.
     Vacant,
     /// The path resolves, and every component is listed by its parent under exactly its own name.
@@ -134,6 +139,69 @@ pub enum Occupancy {
     },
 }
 
+/// Where a path's way (every component short of the last) leaves it (see [`AliasCheck::way`]).
+enum Way {
+    /// Nothing is on disk, or the entry on the way is one the operation clears: the path is
+    /// vacant once the removals have run.
+    Free,
+    /// Every component short of the last is a folder listed under exactly its own name, and the
+    /// last is what the [`Leaf`] says.
+    Leaf(Leaf),
+    /// An entry on the way stays and stops the write.
+    Blocked(WayBlock),
+}
+
+/// What stands at the last component of a path whose way is listed folders.
+enum Leaf {
+    Listed,
+    Alias { occupant: String, occupant_is_dir: bool },
+    Unidentified { component: String },
+}
+
+/// What stops a path on its way.
+enum WayBlock {
+    /// An entry that is not a folder, which the operation does not remove.
+    NotAFolder { occupant: String },
+    /// A folder spelled `folder` on disk, which `kept` keeps in place.
+    Respelled { component: String, folder: String, kept: String },
+    /// An entry no listed name can be identified as.
+    Unidentified { component: String },
+}
+
+/// What stops one path an operation puts back over the working directory: a path the tree it
+/// restores holds, written over whatever stands there now (see [`AliasCheck::put_back`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum PutBack {
+    /// An entry that is not a folder (a file, or a symlink, which is never followed) stands where
+    /// the path needs one, and the operation does not remove it. `occupant` is its key on disk.
+    NotAFolder { occupant: String },
+    /// A folder stands where the path puts a file, and `kept` (an entry in it, or the folder
+    /// itself when the operation does not remove it) is not removed first, so the folder stays.
+    /// Both are keys on disk.
+    KeptFolder { folder: String, kept: String },
+    /// A folder on the way is spelled `folder` on disk where the path spells it `component`, and
+    /// `kept` (an entry in it, or the folder itself when the operation does not remove it) keeps
+    /// it in place, so the write would land under the folder's other spelling.
+    Respelled { component: String, folder: String, kept: String },
+    /// The path's file is spelled `occupant` on disk, and the operation does not remove it, so
+    /// the write would keep that spelling.
+    RespelledFile { occupant: String },
+    /// Something stands at `component` that no name its folder lists can be identified as, or
+    /// its folder cannot be listed.
+    Unidentified { component: String },
+}
+
+/// What stops a write of a path that removes nothing first and takes no case alias (see
+/// [`AliasCheck::obstacle`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Obstacle {
+    /// A component resolves to the entry `occupant` under another name, or to an entry that
+    /// cannot be named (then `occupant` is the component).
+    Alias { occupant: String },
+    /// A component short of the last is not a directory.
+    NotADirectory { occupant: String },
+}
+
 /// What a planned materialization is about to remove, so an occupant it clears is not a
 /// collision (a case-only rename).
 pub trait Removals {
@@ -144,14 +212,25 @@ pub trait Removals {
     fn removes_directory(&self, key: &str) -> bool;
 }
 
-/// Whether the directory at `key` is certain to be gone once `removals` have run: the operation
-/// removes it, and every entry on disk beneath it, recursively — each file, and each directory
-/// (empty ones included). Anything else — untracked or ignored content, an empty directory
-/// nothing removes, a tracked file that stays — keeps the directory, so a case-only rename's
-/// new spelling would be written into the old one.
-fn vacated(key: &str, removals: &dyn Removals) -> Result<bool, String> {
+/// The first entry that keeps the directory at `key` in place once `removals` have run, or `None`
+/// when the directory is certain to be gone: the operation removes it, and every entry on disk
+/// beneath it, recursively — each file, and each directory (empty ones included). Anything else
+/// keeps it: untracked or ignored content, an empty directory nothing removes, a tracked file
+/// that stays. The entry returned is `key` itself when the operation does not remove the
+/// directory; an entry whose name cannot be read is returned under a lossy rendering of it, for
+/// a message only. A directory that stays would take a
+/// case-only rename's new spelling into the old one.
+///
+/// # Arguments
+/// * `key`      - The directory, as a warehouse key relative to the working directory.
+/// * `removals` - What the operation removes before it writes.
+///
+/// # Returns
+/// * `Ok(Option<String>)` - The key of the first entry that keeps the directory, if any.
+/// * `Err(String)`        - If a directory could not be read.
+fn first_kept(key: &str, removals: &dyn Removals) -> Result<Option<String>, String> {
     if !removals.removes_directory(key) {
-        return Ok(false);
+        return Ok(Some(key.to_string()));
     }
 
     let entries = std::fs::read_dir(key)
@@ -159,18 +238,24 @@ fn vacated(key: &str, removals: &dyn Removals) -> Result<bool, String> {
 
     for entry in entries {
         let entry = entry.map_err(|e| format!("Error while reading directory \"{}\": {}", key, e))?;
-        let Ok(name) = entry.file_name().into_string() else { return Ok(false) };
+        let name = match entry.file_name().into_string() {
+            Ok(name) => name,
+            Err(name) => return Ok(Some(format!("{}/{}", key, name.to_string_lossy()))),
+        };
         let child = format!("{}/{}", key, name);
         let is_dir = entry.file_type().is_ok_and(|file_type| file_type.is_dir());
 
-        let gone = if is_dir { vacated(&child, removals)? } else { removals.removes_file(&child) };
+        let kept = match is_dir {
+            true => first_kept(&child, removals)?,
+            false => (!removals.removes_file(&child)).then_some(child),
+        };
 
-        if !gone {
-            return Ok(false);
+        if kept.is_some() {
+            return Ok(kept);
         }
     }
 
-    Ok(true)
+    Ok(None)
 }
 
 /// Why a path a materialization would create is refused.
@@ -206,6 +291,7 @@ pub enum Verdict {
 pub struct AliasCheck<'l> {
     listings: HashMap<String, Option<BTreeSet<String>>>,
     directories: HashMap<String, (bool, bool)>,
+    kept: HashMap<String, Option<String>>,
     ledger: inventory_utils::LazyLedger<'l>,
 }
 
@@ -223,7 +309,7 @@ impl<'l> AliasCheck<'l> {
     }
 
     fn over_ledger(ledger: inventory_utils::LazyLedger<'l>) -> AliasCheck<'l> {
-        AliasCheck { listings: HashMap::new(), directories: HashMap::new(), ledger }
+        AliasCheck { listings: HashMap::new(), directories: HashMap::new(), kept: HashMap::new(), ledger }
     }
 
     /// The registered set this check judges by (read on first use, or lent by the caller).
@@ -261,7 +347,7 @@ impl<'l> AliasCheck<'l> {
     /// # Returns
     /// * `Ok(Occupancy)` - What is at the path.
     /// * `Err(String)`   - If a component's metadata could not be read.
-    pub fn occupancy(&mut self, path: &str) -> Result<Occupancy, String> {
+    fn occupancy(&mut self, path: &str) -> Result<Occupancy, String> {
         let mut parent = String::new();
         let mut names = path.split('/').peekable();
 
@@ -546,41 +632,159 @@ impl<'l> AliasCheck<'l> {
     /// * `Ok(Verdict)` - Whether the path may be written.
     /// * `Err(String)` - If the disk or the inventory could not be read.
     pub fn judge(&mut self, path: &str, removals: &dyn Removals) -> Result<Verdict, String> {
-        Ok(match self.occupancy(path)? {
-            Occupancy::Vacant => Verdict::Proceed,
-            Occupancy::Listed => Verdict::Exists,
-            Occupancy::Unidentified { component } => Verdict::Refuse(Collision::Untracked(component)),
-            Occupancy::Alias { occupant, occupant_is_dir: false, .. } | Occupancy::NonDirectory { occupant } => {
-                if removals.removes_file(&occupant) {
-                    Verdict::Proceed
-                } else if self.tracked_file(&occupant)? {
-                    Verdict::Refuse(Collision::Alias { path: path.to_string(), occupant })
-                } else {
-                    Verdict::Refuse(Collision::Untracked(occupant))
-                }
+        Ok(match self.way(path, removals)? {
+            Way::Free => Verdict::Proceed,
+            Way::Leaf(Leaf::Listed) => Verdict::Exists,
+            Way::Blocked(WayBlock::Unidentified { component }) | Way::Leaf(Leaf::Unidentified { component }) => {
+                Verdict::Refuse(Collision::Untracked(component))
             }
-            Occupancy::Alias { occupant, occupant_is_dir: true, .. } => {
-                let (tracked, vacated) = self.directory(&occupant, removals)?;
-
-                if vacated {
-                    Verdict::Proceed
-                } else if tracked {
-                    Verdict::Refuse(Collision::Alias { path: path.to_string(), occupant })
-                } else {
-                    Verdict::Refuse(Collision::Untracked(occupant))
-                }
-            }
+            Way::Blocked(WayBlock::NotAFolder { occupant }) => Verdict::Refuse(self.collision(path, occupant, false)?),
+            Way::Blocked(WayBlock::Respelled { folder, .. }) => Verdict::Refuse(self.collision(path, folder, true)?),
+            Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: false }) => match removals.removes_file(&occupant) {
+                true => Verdict::Proceed,
+                false => Verdict::Refuse(self.collision(path, occupant, false)?),
+            },
+            Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: true }) => match self.directory(&occupant, removals)? {
+                (_, true) => Verdict::Proceed,
+                (tracked, false) => Verdict::Refuse(match tracked {
+                    true => Collision::Alias { path: path.to_string(), occupant },
+                    false => Collision::Untracked(occupant),
+                }),
+            },
         })
     }
 
-    /// Whether a directory is tracked, and whether `removals` vacate it, read once per check.
+    /// Judge one path an operation puts back: a path the tree it restores holds, written over
+    /// whatever stands there now rather than created. Its way is judged as [`judge`] judges it.
+    /// At the path itself, a folder (under its own name or another spelling) stops the write
+    /// unless the removals empty it entirely, whether or not it is tracked. A file under its own
+    /// name is overwritten, and what it holds is the caller's to judge; one under another
+    /// spelling stops the write unless the operation removes it, since writing through it would
+    /// keep that spelling. An entry no
+    /// listed name can be identified as stops the write.
+    ///
+    /// # Arguments
+    /// * `path`     - The warehouse path being put back.
+    /// * `removals` - What the same operation removes before it writes.
+    ///
+    /// # Returns
+    /// * `Ok(Option<PutBack>)` - What stops the write (`None` when nothing does).
+    /// * `Err(String)`         - If the disk or the inventory could not be read.
+    ///
+    /// [`judge`]: AliasCheck::judge
+    pub fn put_back(&mut self, path: &str, removals: &dyn Removals) -> Result<Option<PutBack>, String> {
+        let kept_folder = |check: &mut Self, folder: String| -> Result<Option<PutBack>, String> {
+            Ok(check.kept(&folder, removals)?.map(|kept| PutBack::KeptFolder { folder, kept }))
+        };
+
+        Ok(match self.way(path, removals)? {
+            Way::Free => None,
+            Way::Blocked(WayBlock::NotAFolder { occupant }) => Some(PutBack::NotAFolder { occupant }),
+            Way::Blocked(WayBlock::Respelled { component, folder, kept }) => Some(PutBack::Respelled { component, folder, kept }),
+            Way::Blocked(WayBlock::Unidentified { component }) | Way::Leaf(Leaf::Unidentified { component }) => {
+                Some(PutBack::Unidentified { component })
+            }
+            Way::Leaf(Leaf::Listed) => {
+                let metadata = std::fs::symlink_metadata(path)
+                    .map_err(|e| format!("Error while getting metadata for path \"{}\": {}", path, e))?;
+
+                match metadata.is_dir() {
+                    true => kept_folder(self, path.to_string())?,
+                    false => None,
+                }
+            }
+            Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: true }) => kept_folder(self, occupant)?,
+            Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: false }) => match removals.removes_file(&occupant) {
+                true => None,
+                false => Some(PutBack::RespelledFile { occupant }),
+            },
+        })
+    }
+
+    /// What stops a write of `path` that removes nothing first and takes no case alias: any
+    /// component that resolves under a name its folder does not list, or that cannot be named, and
+    /// any component short of the last that is not a directory. Stricter than [`judge`], which
+    /// lets a path through an alias the operation clears.
+    ///
+    /// # Returns
+    /// * `Ok(Option<Obstacle>)` - What stops the write (`None` when nothing does).
+    /// * `Err(String)`          - If a component's metadata could not be read.
+    ///
+    /// [`judge`]: AliasCheck::judge
+    pub fn obstacle(&mut self, path: &str) -> Result<Option<Obstacle>, String> {
+        Ok(match self.occupancy(path)? {
+            Occupancy::Alias { occupant, .. } | Occupancy::Unidentified { component: occupant } => Some(Obstacle::Alias { occupant }),
+            Occupancy::NonDirectory { occupant } => Some(Obstacle::NotADirectory { occupant }),
+            Occupancy::Vacant | Occupancy::Listed => None,
+        })
+    }
+
+    /// Judge `path`'s way: every component short of the last, against what the operation removes.
+    /// This is the one place a component on a path's way is judged ([`judge`] and [`put_back`]
+    /// both start here). The walk stops at the first component not listed under exactly its own
+    /// name and never goes on in its occupant's spelling: an occupant the operation clears leaves
+    /// nothing beneath it to stop the write, and one that stays stops it. A folder there stays
+    /// unless the removals empty it entirely (see [`first_kept`]), tracked or not.
+    ///
+    /// [`judge`]: AliasCheck::judge
+    /// [`put_back`]: AliasCheck::put_back
+    fn way(&mut self, path: &str, removals: &dyn Removals) -> Result<Way, String> {
+        Ok(match self.occupancy(path)? {
+            Occupancy::Vacant => Way::Free,
+            Occupancy::Listed => Way::Leaf(Leaf::Listed),
+            Occupancy::Alias { component, occupant, occupant_is_dir } if component == path => {
+                Way::Leaf(Leaf::Alias { occupant, occupant_is_dir })
+            }
+            Occupancy::Unidentified { component } if component == path => Way::Leaf(Leaf::Unidentified { component }),
+            Occupancy::NonDirectory { occupant } | Occupancy::Alias { occupant, occupant_is_dir: false, .. } => {
+                match removals.removes_file(&occupant) {
+                    true => Way::Free,
+                    false => Way::Blocked(WayBlock::NotAFolder { occupant }),
+                }
+            }
+            Occupancy::Alias { component, occupant, occupant_is_dir: true } => match self.kept(&occupant, removals)? {
+                None => Way::Free,
+                Some(kept) => Way::Blocked(WayBlock::Respelled { component, folder: occupant, kept }),
+            },
+            Occupancy::Unidentified { component } => Way::Blocked(WayBlock::Unidentified { component }),
+        })
+    }
+
+    /// The collision for `path`, refused for the entry `occupant` that stays: an alias when the
+    /// inventory tracks the occupant, untracked content otherwise.
+    fn collision(&mut self, path: &str, occupant: String, occupant_is_dir: bool) -> Result<Collision, String> {
+        let tracked = match occupant_is_dir {
+            true => self.ledger.get()?.holds(&occupant),
+            false => self.tracked_file(&occupant)?,
+        };
+
+        Ok(match tracked {
+            true => Collision::Alias { path: path.to_string(), occupant },
+            false => Collision::Untracked(occupant),
+        })
+    }
+
+    /// [`first_kept`] for the directory at `key`, read once per check.
+    fn kept(&mut self, key: &str, removals: &dyn Removals) -> Result<Option<String>, String> {
+        if let Some(known) = self.kept.get(key) {
+            return Ok(known.clone());
+        }
+
+        let kept = first_kept(key, removals)?;
+        self.kept.insert(key.to_string(), kept.clone());
+        Ok(kept)
+    }
+
+    /// Whether a directory is tracked, and whether `removals` vacate it, read once per check. A
+    /// directory is vacated by the rule the way uses ([`first_kept`]), tracked or not: being
+    /// tracked only decides how a collision with it is named.
     fn directory(&mut self, key: &str, removals: &dyn Removals) -> Result<(bool, bool), String> {
         if let Some(&known) = self.directories.get(key) {
             return Ok(known);
         }
 
         let tracked = self.ledger.get()?.holds(key);
-        let known = (tracked, tracked && vacated(key, removals)?);
+        let known = (tracked, self.kept(key, removals)?.is_none());
         self.directories.insert(key.to_string(), known);
         Ok(known)
     }

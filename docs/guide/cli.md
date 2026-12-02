@@ -391,8 +391,10 @@ the character. A byte order mark at the start of either file is
 skipped. The check that no tracked file has changed, which commands such as `shift`,
 `consolidate`, `haul consolidate`, `pick`, `pallet create`, `lift` and a merging `lower` make
 before they move the bay, reads neither file, since a rule from these files never
-applies to a tracked file. So a revision whose `.forkliftignore` is refused, such as one imported
-from a history older than the current dialect, can be shifted away from as well as to.
+applies to a tracked file. Nor does the collection of local changes that `abort` and `lower` carry
+across. So a revision whose `.forkliftignore` is refused, such as one imported from a history older
+than the current dialect, can be shifted away from as well as to, and a consolidate that wrote
+conflict markers into either file can be aborted.
 
 As in git, a rule covers only **untracked** paths. A path inside a folder a rule
 covers is covered too, even where no rule matches the path itself. A tracked path
@@ -1543,8 +1545,14 @@ not, so an edit made while resolving is kept.
 A file the merge touched that you changed since it stopped — a resolution, an edit, a `load`
 — would be thrown away, so `abort` lists those files and refuses without `--confirm`
 (`confirmation_required`, exit 39). It also refuses, touching nothing, where putting the head
-back would delete a file it does not account for: an untracked file inside a folder the merge
-made out of one of the head's files. Move that file aside first.
+back would delete something it does not account for: an untracked file or folder, even an empty
+one, inside a folder the merge made out of one of the head's files, or a file standing where the
+head has a folder the merge removed. On a volume that folds case, the same goes for anything
+inside a folder the merge renamed by case only. Move it aside first. A file or folder you renamed
+by case yourself is refused too, since the abort would otherwise write the head's files under
+your spelling: rename it back first. A folder you made where the merge added a file and the head
+has nothing is in the way of nothing, so `abort` leaves it, with what it holds, as untracked
+content.
 
 `abort` cannot run when the pallet has moved since the merge started (another bay stacked on
 it), when the other side's parcel is no longer readable, or when the record of what is in
