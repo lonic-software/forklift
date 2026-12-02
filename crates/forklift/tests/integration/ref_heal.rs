@@ -865,6 +865,7 @@ fn a_folder_at_a_bays_ref_is_left_where_it_is_and_the_bay_moves_keeping_its_parc
         .unwrap();
     assert!(gc.status.success(), "{}{}", text(&gc.stdout), text(&gc.stderr));
     assert!(area.run(&root, &["store", "peek", &parcel]).status.success(), "the bay's parcel is still stored");
+    assert_eq!(area.run_ok(&root, &["show", &format!("{}:c.txt", parcel)]).stdout, b"only the bay\n", "what only the parcel reached is kept");
     assert_eq!(head(&root, "team-kept"), parcel, "the new pallet holds the bay's parcel");
 
     let notes = healed(&area, &root)["notes"].to_string();

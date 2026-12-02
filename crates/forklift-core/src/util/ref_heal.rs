@@ -376,9 +376,11 @@ fn not_a_file_note(pallet: &str, path: &Path) -> String {
 /// that is not a file stands there. A folder at a user ref's path is where the refs of the
 /// pallets named under it are kept, so moving it aside would take theirs: the way out is to move
 /// the checkout off the pallet instead. The checkout's base may be held by nothing else, since the
-/// ref does not read and a shift's undo entry roots nothing, so a plain shift could leave it to be
-/// collected before heal judges the ref. `pallet create` with no revision first writes a new
-/// pallet's ref at that base, then moves the checkout there.
+/// ref does not read and the undo journal roots only the heads delete entries removed, so a plain
+/// shift could leave it to be collected before heal judges the ref. `pallet create` with no
+/// revision first writes a new pallet's ref at that base, then moves the checkout there. Where the
+/// base's history is not all present, that write is refused and nothing moves, so the base stays
+/// held by the checkout.
 fn checkout_not_a_file_note(which: &str, pallet: &str, path: &Path) -> String {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => format!(
