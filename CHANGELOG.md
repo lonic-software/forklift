@@ -1038,7 +1038,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   deletion as owed and told you to run `redact apply` again once the other process finished,
   which met the same fault. It now fails the deletion, naming the lock file and the error (`lower`
   and `clone` warn), and `redact apply` finishes it once that is fixed. A lock another process
-  holds still leaves the deletion owed.
+  holds still leaves the deletion owed. `forklift-server` logs such a fault in its own deletion of
+  redacted content as an error naming the file, not as an owed deletion; it still tries again in
+  a later round.
 - **A warehouse on a local volume mounted read-only can take its locks.** Forklift opens a lock
   file read-only when it may not write it, but did so only when the file's permissions refused
   the write, not when the volume did (except for the format lock), so a command or server taking

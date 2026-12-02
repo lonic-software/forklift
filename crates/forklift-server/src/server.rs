@@ -5179,7 +5179,7 @@ async fn delete_applied_content(state: &AppState, warehouse: &Arc<WarehouseHandl
 
     let worker = Arc::clone(warehouse);
     let (deletion, holds_store) = tokio::task::spawn_blocking(move || delete_drained(&worker)).await
-        .unwrap_or_else(|error| (Err(format!("The deletion task failed: {}", error)), false));
+        .unwrap_or_else(|error| (Err(NotDeleted::Failed(format!("The deletion task failed: {}", error))), false));
 
     let owed = match deletion {
         Ok(deletion) => {
@@ -5192,8 +5192,12 @@ async fn delete_applied_content(state: &AppState, warehouse: &Arc<WarehouseHandl
             );
             false
         }
-        Err(error) => {
+        Err(NotDeleted::Held(error)) => {
             tracing::warn!(error, "deleting redacted content is owed");
+            true
+        }
+        Err(NotDeleted::Failed(error)) => {
+            tracing::error!(error, "deleting redacted content failed; a later round tries again");
             true
         }
     };
@@ -5255,6 +5259,18 @@ fn undrain(state: &AppState, warehouse: &WarehouseHandle) {
     warehouse.draining.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Why a drained warehouse's deletion of redacted content did not land ([`delete_drained`]). Either
+/// way it stays owed and a later round tries again; only the log tells the two apart.
+#[derive(Debug)]
+enum NotDeleted {
+    /// Another process holds the store lock or the store exclusively: a later round may find it
+    /// free.
+    Held(String),
+    /// A lock file could not be opened or locked, or the deletion itself failed: waiting does not
+    /// mend it, so it is logged as an error, naming what failed.
+    Failed(String),
+}
+
 /// Delete the applied content of a drained warehouse that no bay here holds, under the store lock
 /// and exclusive store access: the handle's shared store-access hold is traded for the exclusive
 /// side for the deletion and taken back after it. The serve lock and the format lease stay held
@@ -5262,14 +5278,14 @@ fn undrain(state: &AppState, warehouse: &WarehouseHandle) {
 /// objects are forgotten after, so nothing answers "present" for what was deleted.
 ///
 /// # Returns
-/// The deletion, or why it is owed (the store lock or the exclusive side was taken, or the
-/// deletion failed), and whether the handle holds its shared store-access hold again: when it was
-/// released and another process took the exclusive side before it was taken back, it does not.
-fn delete_drained(warehouse: &WarehouseHandle) -> (Result<redaction_deleter::Deletion, String>, bool) {
+/// The deletion, or why it did not land ([`NotDeleted`]), and whether the handle holds its shared
+/// store-access hold again: when it was released and another process took the exclusive side
+/// before it was taken back, it does not.
+fn delete_drained(warehouse: &WarehouseHandle) -> (Result<redaction_deleter::Deletion, NotDeleted>, bool) {
     let _scope = StorageRootScope::enter(&warehouse.root);
 
     let Some(serve_lock) = warehouse._serve_lock.as_ref() else {
-        return (Err("The warehouse is not served.".to_string()), true);
+        return (Err(NotDeleted::Failed("The warehouse is not served.".to_string())), true);
     };
     let mut store_access = warehouse.store_access.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -5277,13 +5293,20 @@ fn delete_drained(warehouse: &WarehouseHandle) -> (Result<redaction_deleter::Del
         // Taken before the shared hold is let go, so other maintenance refuses this attempt
         // without the hold ever being released for it.
         // Readable text, not a frame: the reason goes to the log.
-        let store_lock = lock_utils::StoreLock::acquire().map_err(|refused| refused.to_string())?;
+        let store_lock = match lock_utils::StoreLock::acquire() {
+            Ok(lock) => lock,
+            Err(held @ forklift_core::error::CoreError::Refusal { .. }) => return Err(NotDeleted::Held(held.to_string())),
+            Err(forklift_core::error::CoreError::Other(fault)) => return Err(NotDeleted::Failed(fault)),
+        };
 
         *store_access = None;
 
-        let exclusive = StoreAccessLock::try_exclusive()?;
+        let exclusive = StoreAccessLock::try_exclusive_or_held()
+            .map_err(NotDeleted::Failed)?
+            .map_err(NotDeleted::Held)?;
 
         redaction_deleter::delete_applied(&store_lock, serve_lock, &exclusive, &progress_utils::Progress::NONE)
+            .map_err(NotDeleted::Failed)
     })();
 
     pack_utils::forget_warehouse();
@@ -10025,8 +10048,10 @@ mod tests {
 
     /// The deleter trades the served warehouse's shared store-access hold for the exclusive side,
     /// and takes the shared hold back after: from then on another process's deleter is refused
-    /// again. While another holder shares the store, the deletion is owed and the hold is kept.
+    /// again. While another holder shares the store, the deletion is owed and the hold is kept. A
+    /// lock file that cannot be opened fails it instead, naming the file.
     ///
+    /// Revert: read a store-lock or store-access-lock fault as a holder → `Held` → red.
     /// Revert: leave the shared hold released after the deletion → a deleter runs beside the served
     /// warehouse → red. Keep the shared hold while trying the exclusive side → the deletion is
     /// always owed → red. Take the hold back after the deletion without recording a lock-file fault
@@ -10050,10 +10075,24 @@ mod tests {
 
         let other = StoreAccessLock::try_shared().unwrap();
         let (deletion, holds_store) = delete_drained(&handle);
-        assert!(deletion.is_err(), "owed while another holder shares the store");
+        assert!(matches!(deletion, Err(NotDeleted::Held(_))), "owed while another holder shares the store: {:?}", deletion);
         assert!(holds_store);
         drop(other);
         assert!(StoreAccessLock::try_exclusive().is_err(), "the served warehouse still holds the store");
+
+        // A store lock file that cannot be opened fails the deletion, naming it; it is no holder.
+        let store_lock = handle.root.join(FOLDER_NAME_FORKLIFT_ROOT).join("store.lock");
+        if store_lock.exists() {
+            forklift_core::util::file_utils::remove_file(&store_lock).unwrap();
+        }
+        std::fs::create_dir(&store_lock).unwrap();
+        let (deletion, holds_store) = delete_drained(&handle);
+        assert!(
+            matches!(&deletion, Err(NotDeleted::Failed(why)) if why.contains("store.lock\"")),
+            "an unopenable store lock is a failure: {:?}", deletion
+        );
+        assert!(holds_store, "the shared hold is never let go for it");
+        forklift_core::util::file_utils::remove_dir(&store_lock).unwrap();
 
         // A lock file that cannot be opened: the deletion's own try to take the hold back records
         // the fault at once, so a request is not told to wait in the second before the retake loop.
@@ -10062,7 +10101,11 @@ mod tests {
         forklift_core::util::file_utils::remove_file(&sidecar).unwrap();
         std::fs::create_dir(&sidecar).unwrap();
         let (deletion, holds_store) = delete_drained(&handle);
-        assert!(deletion.is_err() && !holds_store, "nothing is held on a lock file that cannot be opened");
+        assert!(
+            matches!(&deletion, Err(NotDeleted::Failed(why)) if why.contains("store-access.lock\"")),
+            "an unopenable store-access lock is a failure: {:?}", deletion
+        );
+        assert!(!holds_store, "nothing is held on a lock file that cannot be opened");
         let refused = drained_refusal(&handle);
         assert_eq!(refused.0, StatusCode::INTERNAL_SERVER_ERROR, "the deletion's retake records the fault: {:?}", refused);
         forklift_core::util::file_utils::remove_dir(&sidecar).unwrap();

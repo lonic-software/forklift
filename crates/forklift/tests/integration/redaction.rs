@@ -1484,14 +1484,23 @@ fn a_lock_file_the_deletion_cannot_open_fails_it_naming_the_file() {
     let leak = warehouse.leaked("secret.env", b"TOKEN=hunter2\n");
     let hash = hash_of(b"TOKEN=hunter2\n");
 
-    // Recorded while another process uses the store, so the deletion is owed and the copy kept.
-    {
-        let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
-        let _store_access = forklift_core::util::lock_utils::StoreAccessLock::try_shared().unwrap();
-
-        let recorded = recorded_hash(&warehouse, &format!("{}:secret.env", leak), "leaked token");
-        assert!(recorded["data"]["deletion"]["owed"].is_string(), "{}", recorded);
+    // `redact record` keeps the redaction it recorded, and fails on the deletion that follows.
+    let store_lock = warehouse.root.join(".forklift/store.lock");
+    if store_lock.exists() {
+        forklift_core::util::file_utils::remove_file(&store_lock).unwrap();
     }
+    std::fs::create_dir(&store_lock).unwrap();
+    let failed = warehouse.run(&["--json", "redact", "record", &format!("{}:secret.env", leak), "-m", "leaked token"]);
+    let stdout = String::from_utf8_lossy(&failed.stdout).into_owned();
+    assert_eq!(failed.status.code(), Some(1), "{}{}", stdout, String::from_utf8_lossy(&failed.stderr));
+    let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let message = document["error"]["message"].as_str().unwrap();
+    assert!(message.contains("is recorded, but deleting the redacted content failed: Error while opening the lock file"), "{}", message);
+    assert!(message.contains("store.lock\": "), "{}", message);
+    assert!(message.contains(". Copies already deleted stay deleted"), "the fault ends its sentence: {}", message);
+    assert_eq!(warehouse.redactions().len(), 1, "the redaction stays recorded");
+    assert!(warehouse.holds_loose(&hash));
+    forklift_core::util::file_utils::remove_dir(&store_lock).unwrap();
 
     for name in ["store.lock", "serve.lock", "store-access.lock"] {
         let lock = warehouse.root.join(".forklift").join(name);

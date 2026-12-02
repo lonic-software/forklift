@@ -168,10 +168,10 @@ fn record(target: &str, reason: &str) -> Result<(), String> {
 /// Delete the copies of every applied redaction's content that nothing here still needs, under the
 /// locks a full repack takes, in its order and without waiting. A lock another process holds
 /// leaves the deletion owed, with the reason: other maintenance is running, the store is in use by
-/// another process, or the root is served. A census taken first, without locks, decides whether to try: when every
-/// copy left is held, the held copies are reported and no lock is taken. That census can race a
-/// writer in another bay, so its failure only means trying under the locks, whose own census
-/// decides.
+/// another process, or the root is served. A census taken first, without locks, decides whether
+/// to try: when every copy left is held, the held copies are reported and no lock is taken. That
+/// census can race a writer in another bay, so its failure only means trying under the locks,
+/// whose own census decides.
 ///
 /// # Returns
 /// * `Ok(None)`              - If no applied redaction's object may be present, nor a chunk a
@@ -191,14 +191,18 @@ pub(crate) fn delete_applied() -> Result<Option<DeletionView>, String> {
         Ok(copies) => (copies.held, None),
         Err(why) => (BTreeMap::new(), Some(why)),
     };
-    // A failure that was not a race shows again under the locks; until they are free, say it.
-    let owed = |why: String| Some(DeletionView::owed(&held, match &uncounted {
+    // A failure that was not a race shows again under the locks; until they are free, or when a
+    // lock file fails, say it.
+    let with_census = |why: String| match &uncounted {
         Some(census) => format!(
             "{} Which copies are still held could not be told either: {}",
             why.trim_end(), census.trim_end()
         ),
         None => why,
-    }));
+    };
+    let owed = |why: String| Some(DeletionView::owed(&held, with_census(why)));
+    // A lock file's error ends without a full stop, and the callers' text goes on after it.
+    let failed = |fault: String| with_census(format!("{}.", fault.trim_end().trim_end_matches('.')));
 
     // The store lock keeps out other maintenance, the serve lock a server answering for an object
     // about to go, and exclusive store access every writer that could publish a new reference to
@@ -208,13 +212,13 @@ pub(crate) fn delete_applied() -> Result<Option<DeletionView>, String> {
     let store_lock = match StoreLock::acquire() {
         Ok(lock) => lock,
         Err(held @ CoreError::Refusal { .. }) => return Ok(owed(held.to_string())),
-        Err(CoreError::Other(fault)) => return Err(fault),
+        Err(CoreError::Other(fault)) => return Err(failed(fault)),
     };
-    let serve_lock = match ServeLock::try_acquire()? {
+    let serve_lock = match ServeLock::try_acquire().map_err(failed)? {
         Ok(lock) => lock,
         Err(held) => return Ok(owed(held.to_string())),
     };
-    let store_access = match StoreAccessLock::try_exclusive_or_held()? {
+    let store_access = match StoreAccessLock::try_exclusive_or_held().map_err(failed)? {
         Ok(hold) => hold,
         Err(held) => return Ok(owed(held)),
     };
