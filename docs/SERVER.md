@@ -449,7 +449,9 @@ revocation by more than about a day.
   ran past the 30 seconds or a `forklift` command in one of the root's bays holds the object store,
   stays owed. The server takes the object store's lock before it drains, so while a command holds
   it, or its lock file (`store.lock`) cannot be opened or locked, the attempt ends without
-  refusing any request. The server logs it and retries, 30 seconds later and then twice as long each time up
+  refusing any request. A command that maintains the store in one of the root's bays (`store
+  compact`, `heal`'s index rebuild) is refused that lock while the server drains and deletes.
+  The server logs it and retries, 30 seconds later and then twice as long each time up
   to an hour, at the next pallet update, and whenever it serves the warehouse anew, including at
   startup. A copy that a bay in the root still holds is kept until the bay lets it go and
   `forklift redact apply` runs there, or the server's next deletion. A clone or `lower` that takes

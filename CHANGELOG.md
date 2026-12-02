@@ -1041,12 +1041,16 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   holds still leaves the deletion owed. `forklift-server` logs such a fault in its own deletion of
   redacted content as an error naming the file, not as an owed deletion; it still tries again in
   a later round.
-- **`forklift-server` no longer drains a warehouse for a deletion it cannot start.** Before each
-  try at deleting redacted or withheld content, the server refused the warehouse's requests (`503`)
-  for up to 30 seconds while they ended, and only then took the object store's lock. While a
-  `forklift` command held that lock, or its file (`.forklift/store.lock`) could not be opened or
-  locked, every retry refused requests for nothing, for as long as the warehouse was served. The
-  server now takes the lock first, and such a try ends without refusing any request.
+- **`forklift-server` no longer drains a warehouse for a deletion the object store's lock
+  refuses.** Before each try at deleting redacted or withheld content, the server refused the
+  warehouse's requests (`503`) for up to 30 seconds while they ended, and only then took the
+  object store's lock. While a `forklift` command held that lock, or its file
+  (`.forklift/store.lock`) could not be opened or locked, every retry refused requests for nothing,
+  for as long as the warehouse was served. The server now takes the lock first, and such a try ends
+  without refusing any request. A command that maintains the store in one of the root's bays is
+  refused that lock while the server drains, not only while it deletes. A command that is only
+  using the store still costs each try a drain, as before: the server can tell it is there only
+  once drained.
 - **A warehouse on a local volume mounted read-only can take its locks.** Forklift opens a lock
   file read-only when it may not write it, but did so only when the file's permissions refused
   the write, not when the volume did (except for the format lock), so a command or server taking

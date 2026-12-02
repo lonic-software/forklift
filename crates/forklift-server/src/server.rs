@@ -5143,9 +5143,11 @@ fn finish_round(state: &Arc<AppState>, warehouse: &Arc<WarehouseHandle>, applied
 }
 
 /// Delete the applied and withheld content this warehouse holds that no census root holds
-/// ([`redaction_deleter::applied_copies`]), when there is any: drain the warehouse ([`drain`]),
-/// then delete it ([`delete_drained`]) and serve the warehouse again. A handle that is not a
-/// served warehouse's (a test fixture) holds no locks to delete under, and deletes nothing.
+/// ([`redaction_deleter::applied_copies`]), when there is any: take the store lock
+/// ([`take_store_lock`]), drain the warehouse ([`drain`]), then delete it ([`delete_drained`])
+/// and serve the warehouse again. The lock comes first, so a store lock another process holds, or
+/// whose file is at fault, leaves the deletion owed without refusing any request. A handle that is
+/// not a served warehouse's (a test fixture) holds no locks to delete under, and deletes nothing.
 ///
 /// # Returns
 /// Whether the deletion is owed: the census failed, or the warehouse could not be drained, or its
@@ -5277,10 +5279,11 @@ fn deletion_owed(not_deleted: NotDeleted) -> bool {
 /// it, so holding it through the drain holds no request up; another process's maintenance is
 /// refused it meanwhile, as it is during the deletion.
 fn take_store_lock() -> Result<lock_utils::StoreLock, NotDeleted> {
-    // Readable text, not a frame: the reason goes to the log.
+    // Readable text, not a frame: the reason goes to the log. A holder's message alone, without
+    // its next step, which tells a command's user to run it again: the server retries by itself.
     match lock_utils::StoreLock::acquire() {
         Ok(lock) => Ok(lock),
-        Err(held @ forklift_core::error::CoreError::Refusal { .. }) => Err(NotDeleted::Held(held.to_string())),
+        Err(forklift_core::error::CoreError::Refusal { message, .. }) => Err(NotDeleted::Held(message)),
         Err(forklift_core::error::CoreError::Other(fault)) => Err(NotDeleted::Failed(fault)),
     }
 }
@@ -5298,8 +5301,8 @@ enum NotDeleted {
 }
 
 /// Delete the applied content of a drained warehouse that no bay here holds, under `store_lock`
-/// (taken before the drain, [`take_store_lock`]) and exclusive store access: the handle's shared store-access hold is traded for the exclusive
-/// side for the deletion and taken back after it. The serve lock and the format lease stay held
+/// (taken before the drain, [`take_store_lock`]) and exclusive store access: the handle's shared
+/// store-access hold is traded for the exclusive side for the deletion and taken back after it. The serve lock and the format lease stay held
 /// throughout, so no other server and no upgrade comes in between. The caches of the warehouse's
 /// objects are forgotten after, so nothing answers "present" for what was deleted.
 ///
@@ -10128,11 +10131,13 @@ mod tests {
     /// A deletion that cannot take the store lock, held by another process's maintenance or with a
     /// lock file at fault, is owed without draining the warehouse: a request on it holds no drain
     /// open and the next is served. The lock is told apart: a holder is `Held`, a fault `Failed`,
-    /// naming the file. With the lock free and no request running, the same round drains and
-    /// deletes the copy.
+    /// naming the file, and the shared store-access hold is kept for either. With the lock free,
+    /// the round holds it through the drain and, once the request ends, deletes the copy.
     ///
     /// Revert: take the store lock after the drain → each owed leg waits out the drain behind the
     /// running request → the timeout → red. Read a store-lock fault as a holder → `Held` → red.
+    /// Probe the lock and let it go before the drain → it is free while draining → red. Log a
+    /// holder's refusal with its next step → red.
     #[tokio::test]
     async fn a_deletion_that_cannot_take_the_store_lock_drains_nothing() {
         let base = scratch_dir("deleter-store-lock");
@@ -10162,17 +10167,29 @@ mod tests {
         let request = resolve_handle(&state, &warehouse_params("w1")).unwrap();
         let bounded = std::time::Duration::from_secs(5);
 
+        // The served warehouse still holds its shared store-access hold: no deleter runs beside it.
+        let keeps_shared_hold = || {
+            let _scope = StorageRootScope::enter(&handle.root);
+            StoreAccessLock::try_exclusive().is_err()
+        };
+
         // Another holder of the store lock.
         let holder = {
             let _scope = StorageRootScope::enter(&handle.root);
             let holder = lock_utils::StoreLock::acquire().expect("the store lock is free");
-            assert!(matches!(take_store_lock(), Err(NotDeleted::Held(_))), "a holder is held");
+            let held = take_store_lock();
+            assert!(
+                matches!(&held, Err(NotDeleted::Held(why)) if why.contains("maintaining the object store")
+                    && !why.contains("run the command again")),
+                "a holder is held, its reason without a command's next step: {:?}", held.as_ref().err()
+            );
             holder
         };
         let owed = tokio::time::timeout(bounded, delete_applied_content(&state, &handle)).await
             .expect("owed at once, with no drain behind the request");
         assert!(owed, "the deletion is owed while another process holds the store lock");
         drop(resolve_handle(&state, &warehouse_params("w1")).expect("never drained"));
+        assert!(keeps_shared_hold(), "the shared hold is never let go for a held store lock");
         drop(holder);
 
         // A store lock file that cannot be opened.
@@ -10192,12 +10209,28 @@ mod tests {
             .expect("owed at once, with no drain behind the request");
         assert!(owed, "the deletion is owed while the store lock file is at fault");
         drop(resolve_handle(&state, &warehouse_params("w1")).expect("never drained"));
+        assert!(keeps_shared_hold(), "the shared hold is never let go for a store lock at fault");
         forklift_core::util::file_utils::remove_dir(&store_lock_path).unwrap();
         assert!(still_stored(), "nothing was deleted while the lock could not be taken");
 
-        // The lock free and the request ended: the round drains and deletes.
-        drop(request);
-        assert!(!delete_applied_content(&state, &handle).await, "deleted");
+        // The lock free: the round holds it through the drain, so no other process's maintenance
+        // comes in while the request ends; then it deletes.
+        let (deleted, ()) = tokio::join!(delete_applied_content(&state, &handle), async {
+            let deadline = tokio::time::Instant::now() + bounded;
+            while !handle.draining.load(std::sync::atomic::Ordering::SeqCst) {
+                assert!(tokio::time::Instant::now() < deadline, "the round drains behind the request");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            {
+                let _scope = StorageRootScope::enter(&handle.root);
+                assert!(
+                    matches!(lock_utils::StoreLock::acquire(), Err(forklift_core::error::CoreError::Refusal { .. })),
+                    "the round holds the store lock while it drains"
+                );
+            }
+            drop(request);
+        });
+        assert!(!deleted, "deleted");
         assert!(!still_stored(), "the withheld copy is gone");
         drop(resolve_handle(&state, &warehouse_params("w1")).expect("served again after the deletion"));
 
