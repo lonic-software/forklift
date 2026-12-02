@@ -5275,8 +5275,15 @@ fn delete_drained(warehouse: &WarehouseHandle) -> (Result<redaction_deleter::Del
     if store_access.is_none() {
         match take_shared_back(warehouse, &mut store_access) {
             Ok(true) => {}
-            Ok(false) => tracing::warn!("another process holds the store exclusively; the shared store-access hold could not be taken back yet"),
-            Err(error) => tracing::warn!(error, "the shared store-access hold could not be taken back yet"),
+            Ok(false) => tracing::warn!(
+                root = %warehouse.root.display(),
+                "another process holds the store exclusively; the shared store-access hold could not be taken back yet"
+            ),
+            Err(error) => tracing::warn!(
+                root = %warehouse.root.display(),
+                error,
+                "the shared store-access hold could not be taken back yet"
+            ),
         }
     }
 
