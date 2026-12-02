@@ -221,9 +221,13 @@ pub fn record_mismatch(outcome: &str, stocktake: &serde_json::Value) -> bool {
 
 /// Whether a stocktake's error message is Forklift refusing an ignore file's content: it opens
 /// with the file's quoted path, the root `.forkliftignore` or a `.gitignore` at any depth, then
-/// names the refused line. A merge can leave such a file, from a line older than the current
-/// dialect or a committed conflict marker, and the stocktake must refuse it. Any other failure,
-/// an unreadable or linked ignore file included, is not this refusal.
+/// names the refused line. A merged tree can hold such a file, from a line older than the current
+/// dialect or a committed conflict marker, and the stocktake must refuse it. Any other failure is
+/// not this refusal: a linked ignore file, an unreadable one, and one that is not UTF-8, which
+/// Forklift reports as unreadable, stay error rows. So does a `.gitignore` under a folder whose
+/// name holds a quote: Forklift writes the path unescaped, so the path is read up to the next
+/// quote: reading further would let a message that quotes a `.gitignore` path after its first
+/// one pass as a refusal, hiding a real failure behind an unchecked record.
 pub fn ignore_refusal(message: &str) -> bool {
     let Some(rest) = message.strip_prefix('"') else { return false };
     let Some((path, said)) = rest.split_once('"') else { return false };
@@ -338,9 +342,9 @@ pub struct Row {
     /// refused abort does not cover a comparison that starts failing on the same merge.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clearing: Option<String>,
-    /// On a merged or fast-forwarded row, what the stocktake after the consolidate said when it
-    /// refused an ignore file the merge left, so the record-mismatch check could not run. The
-    /// row's class still comes from its paths.
+    /// On a merged or fast-forwarded row that is not an error, what the stocktake after the
+    /// consolidate said when it refused an ignore file the merged tree holds, so the
+    /// record-mismatch check could not run. The row's class still comes from its paths.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record_unchecked: Option<String>,
     pub millis: u64,
@@ -358,7 +362,7 @@ impl Row {
             out.push_str(&format!("- clearing: {}\n", clearing));
         }
         if let Some(refused) = &self.record_unchecked {
-            out.push_str(&format!("- record not checked: the stocktake after the consolidate refused an ignore file: {}\n", refused));
+            out.push_str(&format!("- record not checked: the stocktake after the consolidate refused an ignore file the merged tree holds: {}\n", refused));
         }
         out
     }
@@ -651,7 +655,8 @@ impl ReplayReport {
         }
         let unchecked = self.rows.iter().filter(|row| row.record_unchecked.is_some()).count();
         if unchecked > 0 {
-            let _ = writeln!(out, "\nThe record of {} merged rows was not checked: the stocktake after the consolidate refused an ignore file the merge left.", unchecked);
+            let (record, rows, was) = if unchecked == 1 { ("record", "row", "was") } else { ("records", "rows", "were") };
+            let _ = writeln!(out, "\nThe {} of {} merged {} {} not checked: the stocktake after the consolidate refused an ignore file the merged tree holds.", record, unchecked, rows, was);
         }
 
         out.push_str("\n## Verdict\n\n");
@@ -1000,8 +1005,8 @@ fn consolidate_said(succeeded: bool, document: &serde_json::Value) -> Result<Res
 }
 
 /// What the stocktake after a consolidate that came to `outcome` says about its record: Ok(Ok)
-/// whether it is a record mismatch, Ok(Err) the stocktake's refusal of an ignore file the merge
-/// left, which leaves the record unchecked; Err any other failure, an error row's reason.
+/// whether it is a record mismatch, Ok(Err) the stocktake's refusal of an ignore file the merged
+/// tree holds, which leaves the record unchecked; Err any other failure, an error row's reason.
 fn stocktake_said(outcome: &str, stocktake: &Outcome) -> Result<Result<bool, String>, String> {
     if stocktake.succeeded() {
         return Ok(Ok(record_mismatch(outcome, &crate::runner::document(&stocktake.stdout))));
@@ -1044,16 +1049,21 @@ fn replay(tools: &Tools, merge: &str, row: &mut Row) -> Result<(), String> {
 }
 
 /// A row's result from its comparison's and its clean-up's: the comparison's failure is the
-/// reason, and a clean-up failure after it goes to `clearing`, apart from it.
+/// reason, and a clean-up failure after it goes to `clearing`, apart from it. An error row's
+/// record is not counted as unchecked: its comparison is what failed.
 fn outcome(row: &mut Row, compared: Result<(), String>, cleared: Result<(), String>) -> Result<(), String> {
-    match (compared, cleared) {
+    let result = match (compared, cleared) {
         (Ok(()), cleared) => cleared,
         (Err(reason), Ok(())) => Err(reason),
         (Err(reason), Err(cleared)) => {
             row.clearing = Some(cleared);
             Err(reason)
         }
+    };
+    if result.is_err() {
+        row.record_unchecked = None;
     }
+    result
 }
 
 /// Whether a row of `class` is followed by a probe that the warehouse can still shift: one whose
@@ -1587,21 +1597,35 @@ mod tests {
     /// An error row whose comparison failed keeps that failure as its reason, and a clean-up
     /// failure after it apart, so a row entry for the clean-up's refusal does not cover a
     /// comparison that starts failing on the same merge; with only the clean-up failing, its
-    /// failure is the reason.
+    /// failure is the reason. A row that ends as an error, whichever failed, carries no unchecked
+    /// record, while one that does not keeps it.
     ///
-    /// Revert: join the two into the reason → the refused abort's entry covers the new failure.
+    /// Revert: join the two into the reason → the refused abort's entry covers the new failure;
+    /// keep the unchecked record on an error row → the failed comparison's row still has it.
     #[test]
     fn a_failed_comparison_is_not_covered_by_its_clean_up_entry() {
         let refusal = "aborting the conflicted consolidate failed: has an unresolved conflict marker";
+        let unchecked = || Some("\".forkliftignore\", line 1: a pattern".to_string());
         let entry = [row_entry(Kind::Error, "has an unresolved conflict marker")];
         let mut both = row(Class::Error, Vec::new());
+        both.record_unchecked = unchecked();
         both.reason = outcome(&mut both, Err("stocktake failed".to_string()), Err(refusal.to_string())).err();
         assert_eq!((both.reason.as_deref(), both.clearing.as_deref()), (Some("stocktake failed"), Some(refusal)));
+        assert_eq!(both.record_unchecked, None);
         assert_eq!(judge(&[both], &entry).failures.len(), 1, "the clean-up's entry covered a failed comparison");
         let mut cleanup = row(Class::Error, Vec::new());
+        cleanup.record_unchecked = unchecked();
         cleanup.reason = outcome(&mut cleanup, Ok(()), Err(refusal.to_string())).err();
-        assert_eq!(cleanup.clearing, None);
+        assert_eq!((cleanup.clearing.as_deref(), cleanup.record_unchecked.as_deref()), (None, None));
         assert!(judge(&[cleanup], &entry).failures.is_empty());
+        let mut compared = row(Class::Error, Vec::new());
+        compared.record_unchecked = unchecked();
+        assert_eq!(outcome(&mut compared, Err("git did not merge where Forklift did".to_string()), Ok(())), Err("git did not merge where Forklift did".to_string()));
+        assert_eq!(compared.record_unchecked, None);
+        let mut agreed = row(Class::Agree, Vec::new());
+        agreed.record_unchecked = unchecked();
+        assert_eq!(outcome(&mut agreed, Ok(()), Ok(())), Ok(()));
+        assert_eq!(agreed.record_unchecked, unchecked());
     }
 
     /// replay.md lists a row's failed clean-up apart from its reason, and the run's stop names
@@ -1661,7 +1685,9 @@ mod tests {
 
     /// A stocktake refusal is read as an ignore file's content refused only when it opens with
     /// the quoted root .forkliftignore or a .gitignore at any depth and names the refused line;
-    /// the messages are Forklift's own forms, copied from file_utils.rs.
+    /// the messages are Forklift's own forms, copied from file_utils.rs. A message quoting a
+    /// .gitignore path after its first quoted path is not one, and nor, loudly, is a .gitignore
+    /// under a folder whose name holds a quote.
     ///
     /// Revert: accept any quoted path → the "a.txt" message reads as a refusal.
     #[test]
@@ -1679,6 +1705,10 @@ mod tests {
             "\"docs/.forkliftignore\", line 1: a pattern",
             "\"x.gitignore\", line 1: a pattern",
             "\".forkliftignore\" is a symbolic link. Replace it with a regular file.",
+            "\".forkliftignore\" must be a regular file; a symbolic link or a folder is not read as ignore rules.",
+            "Error while reading \".forkliftignore\": stream did not contain valid UTF-8",
+            "\"a.txt\" names \"src/.gitignore\", line 1",
+            "\"a\"b/.gitignore\" has an unresolved conflict marker on line 1. Resolve the file first.",
             "Cannot read \".forkliftignore\", line 1",
             "\".forkliftignore",
             "",
@@ -1926,14 +1956,24 @@ mod tests {
         let plain = git(&["rev-parse", "HEAD"]);
 
         // A merge bringing in a .forkliftignore line older than the current dialect, which the
-        // stocktake after the consolidate refuses. The commit after it rewrites the line in the
-        // dialect, so the merges after it in the history are stocktaken as before.
+        // stocktake after the consolidate refuses, then a merge whose parents both already hold
+        // it, so its replay shifts to, checks out and consolidates from a revision whose ignore
+        // file is refused. The commit after them rewrites the line in the dialect, so the merges
+        // after it in the history are stocktaken as before.
         git(&["switch", "-q", "-c", "old-ignore"]);
         write(".forkliftignore", "^target(/.*)?$\n");
         commit(&source, "old ignore", &scratch, &environment);
         git(&["switch", "-q", "main"]);
         git(&["merge", "-q", "--no-ff", "--no-edit", "old-ignore"]);
         let old_ignore = git(&["rev-parse", "HEAD"]);
+        git(&["switch", "-q", "-c", "inherited"]);
+        write("h", "h\n");
+        commit(&source, "h", &scratch, &environment);
+        git(&["switch", "-q", "main"]);
+        write("i", "i\n");
+        commit(&source, "i", &scratch, &environment);
+        git(&["merge", "-q", "--no-ff", "--no-edit", "inherited"]);
+        let inherited = git(&["rev-parse", "HEAD"]);
         write(".forkliftignore", "a/\n");
         commit(&source, "ignore a/", &scratch, &environment);
 
@@ -1947,7 +1987,7 @@ mod tests {
         git(&["merge", "-q", "-s", "ours", "--no-edit", "forklift-ignore"]);
         let forklift_ignore = git(&["rev-parse", "HEAD"]);
 
-        // HEAD's merge, so it is replayed first and the seven above come after it.
+        // HEAD's merge, so it is replayed first and the eight above come after it.
         write(".gitignore", "a\n");
         commit(&source, "ignore a", &scratch, &environment);
         git(&["switch", "-q", "-c", "ignore"]);
@@ -1964,7 +2004,7 @@ mod tests {
         let report = run(&options, &|_| {}).unwrap();
         let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out.join("replay.json")).unwrap()).unwrap();
         let rows: BTreeMap<String, &serde_json::Value> = written["rows"].as_array().unwrap().iter().map(|row| (row["merge"].as_str().unwrap().to_string(), row)).collect();
-        assert_eq!(rows.len(), 8, "{}", report.markdown());
+        assert_eq!(rows.len(), 9, "{}", report.markdown());
         assert_eq!(written["rows"][0]["merge"], ignored.as_str(), "{}", report.markdown());
         let paths = |merge: &str| rows[merge]["paths"].as_array().unwrap().iter()
             .map(|path| format!("{} {} {}", path["path"].as_str().unwrap(), path["kind"].as_str().unwrap(), path["direction"].as_str().unwrap_or("-")))
@@ -1996,16 +2036,19 @@ mod tests {
         assert_eq!(rows[&forklift_ignore]["forklift_conflicts"], serde_json::json!([".forkliftignore"]), "{}", report.markdown());
         assert!(rows[&forklift_ignore]["reason"].is_null() && rows[&forklift_ignore]["clearing"].is_null(), "{}", report.markdown());
 
-        // The old-dialect line reaches the merge, so the stocktake after it refuses the file: the
-        // row keeps the class its paths give it, with the refusal as its unchecked record, and no
-        // other row has one. The rows replayed after it shift away from that revision.
-        assert_eq!(rows[&old_ignore]["class"], "agree", "{}", report.markdown());
-        let unchecked = rows[&old_ignore]["record_unchecked"].as_str().unwrap_or_default();
-        assert!(unchecked.starts_with("\".forkliftignore\", line 1: the pattern \"^target(/.*)?$\""), "{}", report.markdown());
-        let others: Vec<&String> = rows.iter().filter(|(merge, row)| **merge != old_ignore && !row["record_unchecked"].is_null()).map(|(merge, _)| merge).collect();
+        // The old-dialect line reaches both merges, so the stocktake after each refuses the file:
+        // each row keeps the class its paths give it, with the refusal as its unchecked record,
+        // and no other row has one. The second shifted to a revision holding the refused file,
+        // and the rows replayed after them shift away from one.
+        for merge in [&old_ignore, &inherited] {
+            assert_eq!(rows[merge]["class"], "agree", "{}: {}", merge, report.markdown());
+            let unchecked = rows[merge]["record_unchecked"].as_str().unwrap_or_default();
+            assert!(unchecked.starts_with("\".forkliftignore\", line 1: the pattern \"^target(/.*)?$\""), "{}: {}", merge, report.markdown());
+            assert!(report.markdown().contains(&format!("### {} — agree\n", merge)), "{}", report.markdown());
+        }
+        let others: Vec<&String> = rows.iter().filter(|(merge, row)| **merge != old_ignore && **merge != inherited && !row["record_unchecked"].is_null()).map(|(merge, _)| merge).collect();
         assert!(others.is_empty(), "{:?}", others);
-        assert!(report.markdown().contains(&format!("### {} — agree\n", old_ignore)), "{}", report.markdown());
-        assert!(report.markdown().contains("The record of 1 merged rows was not checked"), "{}", report.markdown());
+        assert!(report.markdown().contains("The records of 2 merged rows were not checked: the stocktake after the consolidate refused an ignore file the merged tree holds.\n"), "{}", report.markdown());
 
         assert_eq!(written["verdict"]["failures"], serde_json::json!([]), "{}", report.markdown());
         assert!(!report.failed());
