@@ -388,7 +388,11 @@ and its escape, so an invisible one can be found. A `.forkliftignore` line witho
 with `^` or ends with `$` reads as a regex written before ignore files spoke gitignore, so it is
 refused rather than matched as a name; write `re:` before it, or `\^` and `\$` for a name that holds
 the character. A byte order mark at the start of either file is
-skipped.
+skipped. The check that no tracked file has changed, which `shift`, `consolidate`, `haul
+consolidate`, `pick`, `pallet create` and a merging `lower` make before they move the bay, reads
+neither file, since a rule never
+applies to a tracked file. So a revision whose `.forkliftignore` is refused, such as one imported
+from a history older than the current dialect, can be shifted away from as well as to.
 
 As in git, a rule covers only **untracked** paths. A path inside a folder a rule
 covers is covered too, even where no rule matches the path itself. A tracked path
