@@ -1548,9 +1548,9 @@ A file the merge touched that you changed since it stopped — a resolution, an 
 back would delete something it does not account for: an untracked file or folder, even an empty
 one, inside a folder the merge made out of one of the head's files, or a file standing where the
 head has a folder the merge removed. On a volume that folds case, the same goes for anything
-inside a folder the merge renamed by case only. Move it aside first. A folder you renamed by case
-yourself, which the abort would otherwise write the head's files into under your spelling, is
-refused too: rename it back first. A folder you made where the merge added a file and the head
+inside a folder the merge renamed by case only. Move it aside first. A file or folder you renamed
+by case yourself, which the abort would otherwise write the head's files into under your
+spelling, is refused too: rename it back first. A folder you made where the merge added a file and the head
 has nothing is in the way of nothing, so `abort` leaves it, with what it holds, as untracked
 content.
 

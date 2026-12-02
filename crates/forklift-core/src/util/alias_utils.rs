@@ -176,12 +176,16 @@ pub enum PutBack {
     /// the path needs one, and the operation does not remove it. `occupant` is its key on disk.
     NotAFolder { occupant: String },
     /// A folder stands where the path puts a file, and `kept` (an entry in it, or the folder
-    /// itself) is not removed first, so the folder stays. Both are keys on disk.
+    /// itself when the operation does not remove it) is not removed first, so the folder stays.
+    /// Both are keys on disk.
     KeptFolder { folder: String, kept: String },
     /// A folder on the way is spelled `folder` on disk where the path spells it `component`, and
     /// `kept` (an entry in it, or the folder itself when the operation does not remove it) keeps
     /// it in place, so the write would land under the folder's other spelling.
     Respelled { component: String, folder: String, kept: String },
+    /// The path's file is spelled `occupant` on disk, and the operation does not remove it, so
+    /// the write would keep that spelling.
+    RespelledFile { occupant: String },
     /// Something stands at `component` that no name its folder lists can be identified as, or
     /// its folder cannot be listed.
     Unidentified { component: String },
@@ -213,7 +217,8 @@ pub trait Removals {
 /// beneath it, recursively — each file, and each directory (empty ones included). Anything else
 /// keeps it: untracked or ignored content, an empty directory nothing removes, a tracked file
 /// that stays. The entry returned is `key` itself when the operation does not remove the
-/// directory, or when an entry's name in it cannot be read. A directory that stays would take a
+/// directory; an entry whose name cannot be read is returned under a lossy rendering of it, for
+/// a message only. A directory that stays would take a
 /// case-only rename's new spelling into the old one.
 ///
 /// # Arguments
@@ -233,7 +238,10 @@ fn first_kept(key: &str, removals: &dyn Removals) -> Result<Option<String>, Stri
 
     for entry in entries {
         let entry = entry.map_err(|e| format!("Error while reading directory \"{}\": {}", key, e))?;
-        let Ok(name) = entry.file_name().into_string() else { return Ok(Some(key.to_string())) };
+        let name = match entry.file_name().into_string() {
+            Ok(name) => name,
+            Err(name) => return Ok(Some(format!("{}/{}", key, name.to_string_lossy()))),
+        };
         let child = format!("{}/{}", key, name);
         let is_dir = entry.file_type().is_ok_and(|file_type| file_type.is_dir());
 
@@ -649,8 +657,10 @@ impl<'l> AliasCheck<'l> {
     /// Judge one path an operation puts back: a path the tree it restores holds, written over
     /// whatever stands there now rather than created. Its way is judged as [`judge`] judges it.
     /// At the path itself, a folder (under its own name or another spelling) stops the write
-    /// unless the removals empty it entirely, whether or not it is tracked; a file there, under
-    /// either spelling, is overwritten, and what it holds is the caller's to judge. An entry no
+    /// unless the removals empty it entirely, whether or not it is tracked. A file under its own
+    /// name is overwritten, and what it holds is the caller's to judge; one under another
+    /// spelling stops the write unless the operation removes it, since writing through it would
+    /// keep that spelling. An entry no
     /// listed name can be identified as stops the write.
     ///
     /// # Arguments
@@ -684,7 +694,10 @@ impl<'l> AliasCheck<'l> {
                 }
             }
             Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: true }) => kept_folder(self, occupant)?,
-            Way::Leaf(Leaf::Alias { occupant_is_dir: false, .. }) => None,
+            Way::Leaf(Leaf::Alias { occupant, occupant_is_dir: false }) => match removals.removes_file(&occupant) {
+                true => None,
+                false => Some(PutBack::RespelledFile { occupant }),
+            },
         })
     }
 
@@ -762,15 +775,16 @@ impl<'l> AliasCheck<'l> {
         Ok(kept)
     }
 
-    /// Whether a directory is tracked, and whether it is tracked and `removals` vacate it, read
-    /// once per check.
+    /// Whether a directory is tracked, and whether `removals` vacate it, read once per check. A
+    /// directory is vacated by the rule the way uses ([`first_kept`]), tracked or not: being
+    /// tracked only decides how a collision with it is named.
     fn directory(&mut self, key: &str, removals: &dyn Removals) -> Result<(bool, bool), String> {
         if let Some(&known) = self.directories.get(key) {
             return Ok(known);
         }
 
         let tracked = self.ledger.get()?.holds(key);
-        let known = (tracked, tracked && self.kept(key, removals)?.is_none());
+        let known = (tracked, self.kept(key, removals)?.is_none());
         self.directories.insert(key.to_string(), known);
         Ok(known)
     }

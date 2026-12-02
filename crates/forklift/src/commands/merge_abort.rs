@@ -404,6 +404,11 @@ fn blocked_refusal(kind: MergeKind, blocker: shift_utils::Blocker) -> String {
             must remove that folder to put back \"{}\", and \"{}\" would keep it. Move it aside first.",
             kind.noun(), kept, folder, component, write, kept
         ),
+        PutBack::RespelledFile { occupant } => format!(
+            "Cannot abort the {}: the head spells \"{}\" as \"{}\", and putting it back would leave the \
+            file misspelled. Rename it to \"{}\" first.",
+            kind.noun(), occupant, write, write
+        ),
         PutBack::Unidentified { component } => format!(
             "Cannot abort the {}: what stands at \"{}\" cannot be identified on this volume, or its folder \
             cannot be listed, so whether putting back \"{}\" would overwrite something cannot be told. \

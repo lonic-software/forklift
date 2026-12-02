@@ -16680,12 +16680,13 @@ fn abort_refuses_where_a_folder_respelled_by_case_would_stay() {
     }
 }
 
-/// A file the abort puts back that the user renamed by case and nothing removes is overwritten
-/// through the alias, so what it holds is judged by the discard check like the file under its own
-/// name: renamed alone it holds what the merge wrote and the abort runs, edited it is a change the
-/// abort would throw away, refused until confirmed.
+/// A file the abort puts back that the user renamed by case and nothing removes would be written
+/// through the alias and keep the user's spelling, so the abort refuses, naming the spelling to
+/// rename it back to, and changes nothing. Once renamed back, what it holds is judged by the
+/// discard check like any file: renamed alone it holds what the merge wrote and the abort runs,
+/// edited it is a change the abort would throw away, refused until confirmed.
 #[test]
-fn abort_judges_a_file_renamed_by_case_by_what_it_holds() {
+fn abort_refuses_a_file_renamed_by_case_until_it_is_renamed_back() {
     for edited in [false, true] {
         let warehouse = a_consolidation_over(&format!("abort-aliased-leaf-{}", edited), &[("A.txt", "head\n")], |warehouse| {
             warehouse.write_file("A.txt", "theirs\n");
@@ -16694,21 +16695,32 @@ fn abort_judges_a_file_renamed_by_case_by_what_it_holds() {
             return;
         }
         rename_by_case(&warehouse, "A.txt", "a.txt");
-        if edited {
-            warehouse.write_file("a.txt", "mine\n");
-        }
+        let held = if edited { "mine\n" } else { "theirs\n" };
+        warehouse.write_file("a.txt", held);
 
+        let refused = warehouse.run(&["abort"]);
+        assert!(!refused.status.success(), "edited: {}: the abort went through", edited);
+        for named in ["\"a.txt\"", "\"A.txt\"", "Rename it to \"A.txt\" first"] {
+            assert!(stderr(&refused).contains(named), "edited: {}: no {} in: {}", edited, named, stderr(&refused));
+        }
+        assert!(root_names(&warehouse).contains(&"a.txt".to_string()), "a refused abort leaves the spelling");
+        assert_eq!(read(&warehouse, "a.txt"), held, "a refused abort changes nothing");
+
+        // The abort below succeeding shows the refusal left the consolidation in progress.
+        rename_by_case(&warehouse, "a.txt", "A.txt");
         let aborted = warehouse.run(&["abort"]);
         match edited {
             false => assert_success(&aborted),
             true => {
                 assert_eq!(aborted.status.code(), Some(39), "{}", stderr(&aborted));
                 assert!(stdout(&aborted).contains("  A.txt"), "the refusal lists the renamed file: {}", stdout(&aborted));
-                assert_eq!(read(&warehouse, "a.txt"), "mine\n", "a refused abort changes nothing");
+                assert_eq!(read(&warehouse, "A.txt"), "mine\n", "a refused abort changes nothing");
                 assert_success(&warehouse.run(&["abort", "--confirm"]));
             },
         }
         assert_eq!(read(&warehouse, "A.txt"), "head\n", "edited: {}", edited);
+        let names = root_names(&warehouse);
+        assert!(names.contains(&"A.txt".to_string()) && !names.contains(&"a.txt".to_string()), "edited: {}: the head's spelling: {:?}", edited, names);
     }
 }
 
