@@ -315,9 +315,10 @@ revocation by more than about a day.
   or a journal holds plain text. A request that fails on a fault of the server's own answers
   500 with a fixed message and no code; the cause, which may name the server's files, is logged
   only. The same holds for a warehouse refused because another process holds its lock: the client
-  gets a 503, and the log names the lock. A warehouse served for the first time while a command in
-  it holds its ref lock (a ref write, a trust install) also gets a 503, telling the client a command
-  is writing to it, and a warning in the log. A lock file the server cannot open or lock for any
+  gets a 503, and the log names the lock. Under `--warehouses`, a warehouse served for the first
+  time while a command in it holds its ref lock (a ref write, a trust install) also gets a 503,
+  telling the client a command is writing to it, and a warning in the log; under `--root`, the
+  server waits for the command before it serves. A lock file the server cannot open or lock for any
   other reason (wrong permissions, a folder in its place, a volume without file locks, the server
   out of file handles) is a fault of its own: under `--warehouses`, a 500, with the file and the error in the log, and the
   next request tries again; under `--root`, the server does not start.

@@ -406,9 +406,10 @@ enum ServingRefusal {
     /// lock serving needs. It can be served once that ends.
     Busy(String),
 
-    /// It has never been served, and a command in it holds its ref lock (a ref write, a trust
-    /// install, a write of its held-heads, sealed-object or withheld record), so its served mark
-    /// cannot be written yet. It can be served once that command finishes.
+    /// It has never been served, and a command in it holds its ref lock (such as a ref write, a
+    /// trust install, `heal`'s restage of a ref, a write of its held-heads, sealed-object or
+    /// withheld record), so its served mark cannot be written yet. It can be served once that
+    /// command finishes.
     Changing,
 
     /// It holds a clone that has not finished: it is resumed or deleted first.
@@ -2832,9 +2833,8 @@ fn resolve_handle(state: &AppState,
     // Acquire this warehouse's serve lock as it is served, and hold it in the registry's handle
     // until the handle is let go. Refuses (503) if a `gc` or full repack is running against this
     // warehouse, or another server already serves it — serving it then would be unsafe — and
-    // (503) while a command writes to one never served before. A partial
-    // or sealed warehouse, or one that records an origin, stays refused (409) until it is
-    // replaced, one lacking content its unavailable record lists (409) until that is back, one a
+    // (503) while a command writes to one never served before. A partial or sealed warehouse, or
+    // one that records an origin, stays refused (409) until it is replaced, one lacking content its unavailable record lists (409) until that is back, one a
     // repair of its record of withheld content left anything unaccounted (409) until the operator
     // accounts for it, one whose records or lock files cannot be read gets a 500, and an unfinished
     // clone (503) until it is resumed or deleted.
@@ -2855,9 +2855,10 @@ fn resolve_handle(state: &AppState,
                     ),
                 )
             }
-            // Not a lock serving keeps, and nothing is at fault: the first serve waits for the
-            // command, which ends by itself, so the client is told to try again. Logged, so the
-            // operator can tell this 503 from a held lock's.
+            // The ref lock is held, not a lock serving keeps, and nothing is at fault: the first
+            // serve waits for the command, which ends by itself, so the client is told to try
+            // again. Logged, so the operator can tell this 503 from a held serve or store-access
+            // lock's.
             ServingRefusal::Changing => {
                 tracing::warn!(warehouse = %id, "the warehouse is not served yet: a command holds its ref lock at its first serve");
                 (
