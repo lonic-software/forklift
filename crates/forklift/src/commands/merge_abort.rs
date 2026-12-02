@@ -597,7 +597,9 @@ mod tests {
     /// untracked (the warehouse holds nothing), so only that rule can clear it; anything the
     /// removals do not take keeps it, and the path is refused for it. No command reaches this
     /// state on its own, since an operation's removals name tracked folders, so it is judged
-    /// directly.
+    /// directly. It lives here rather than beside `AliasCheck` because it needs a warehouse
+    /// owning the working directory (this crate's `Warehouse` fixture), and abort is where a put
+    /// back meets the rule.
     #[test]
     fn a_folder_alias_the_removals_empty_is_cleared_tracked_or_not() {
         use forklift_core::util::alias_utils;
