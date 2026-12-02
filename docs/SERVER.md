@@ -438,7 +438,11 @@ revocation by more than about a day.
   packs included), its
   bundle downloads are cut, and the requests already running get 30 seconds to end. Then it
   deletes the content, packed or loose, and serves the warehouse again, all without letting go of
-  the warehouse's serve lock or format lease. A deletion it cannot carry out, because requests
+  the warehouse's serve lock or format lease. While the warehouse's store-access lock file cannot
+  be opened or locked to take its shared hold back after the deletion, its requests get `500`
+  instead, with the file and the error in the log; the server tries again about once a second and
+  serves the warehouse once it can take the hold back (while another process holds the store
+  exclusively, requests get `503` again). A deletion it cannot carry out, because requests
   ran past the 30 seconds or a `forklift` command in one of the root's bays holds the object store,
   stays owed. The server logs it and retries, 30 seconds later and then twice as long each time up
   to an hour, at the next pallet update, and whenever it serves the warehouse anew, including at
