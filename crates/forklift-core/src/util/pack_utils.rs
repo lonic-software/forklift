@@ -7148,15 +7148,15 @@ fn rename_landed(from: &Path, to: &Path) -> bool {
 
 /// After a pack publish failed partway, sync the pack folder through the taint funnel over the
 /// files this run already put in place, `published`, so none of them stands unsynced with no
-/// taint recording it. The publish `error` leads; a failed sync is appended to it.
+/// taint recording it. The publish `error` leads; what the sync step returned, a failed sync or a
+/// taint found standing after it, is appended to it.
 fn sync_after_failed_publish(folder: &Path, published: &[DurablePath], error: String) -> String {
     if published.is_empty() {
         return error;
     }
     match sync_pack_folder_or_taint(folder, published) {
         Ok(()) => error,
-        Err(sync_error) => format!("{} (additionally, the pack folder sync over the files already put in place \
-            failed: {})", error, sync_error),
+        Err(sync_error) => format!("{} (additionally, after the files already put in place: {})", error, sync_error),
     }
 }
 
