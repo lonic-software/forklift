@@ -2540,12 +2540,24 @@ pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
 
 #[cfg(test)]
 mod tests {
-    use super::{append_notes, deferred_sentences, ref_heal, taint_sentence, trust_after_said, unjudged_sentences, unload_step_when, LostObject, ObjectsLost, OperationOutcome, OperationRecovery, UnreadPallet};
+    use super::{append_notes, deferred_sentences, index_rebuild_failed_line, ref_heal, taint_sentence, trust_after_said, unjudged_sentences, unload_step_when, LostObject, ObjectsLost, OperationOutcome, OperationRecovery, UnreadPallet};
     use forklift_core::util::office_utils::{TrustFileWritten, TrustRestored};
     use forklift_core::util::recovery_utils::{HealOutcome, IndexRebuildRun};
 
     // A failure after the taint recovery says the taint it cleared, with the paths it restaged and
     // resolved, and nothing when no taint stood.
+    // Only a failed rebuild adds a line to a refusal another step leads, and it names the failure.
+    #[test]
+    fn only_a_failed_index_rebuild_is_named_beside_another_step() {
+        assert_eq!(index_rebuild_failed_line(&IndexRebuildRun::Ran), None);
+        assert_eq!(index_rebuild_failed_line(&IndexRebuildRun::Busy), None);
+        assert_eq!(
+            index_rebuild_failed_line(&IndexRebuildRun::Failed("the lock file is a folder".to_string())).as_deref(),
+            Some("The check for lost objects may be short: the pack-index rebuild could not run, so fix what stopped it, \
+                then run \"forklift heal\"; it failed with: the lock file is a folder"),
+        );
+    }
+
     #[test]
     fn a_cleared_taint_is_one_sentence_naming_what_it_restaged_and_resolved() {
         let outcome = |was_tainted: bool, restaged: &[&str], resolved: &[&str]| HealOutcome {
