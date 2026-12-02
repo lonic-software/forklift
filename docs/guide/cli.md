@@ -1547,9 +1547,12 @@ A file the merge touched that you changed since it stopped — a resolution, an 
 (`confirmation_required`, exit 39). It also refuses, touching nothing, where putting the head
 back would delete something it does not account for: an untracked file or folder, even an empty
 one, inside a folder the merge made out of one of the head's files, or a file standing where the
-head has a folder the merge removed. Move it aside first. It refuses the same way when a folder on
-the way cannot be listed. A folder you made where the merge added a file and the head has
-nothing is in the way of nothing, so `abort` leaves it, with what it holds, as untracked content.
+head has a folder the merge removed. On a volume that folds case, the same goes for anything
+inside a folder the merge renamed by case only. Move it aside first. A folder you renamed by case
+yourself, which the abort would otherwise write the head's files into under your spelling, is
+refused too: rename it back first. A folder you made where the merge added a file and the head
+has nothing is in the way of nothing, so `abort` leaves it, with what it holds, as untracked
+content.
 
 `abort` cannot run when the pallet has moved since the merge started (another bay stacked on
 it), when the other side's parcel is no longer readable, or when the record of what is in

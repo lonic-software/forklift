@@ -32,10 +32,10 @@ const HEAD_BRANCH: &str = "proof-load-replay";
 const HUNKS_PER_ROW: usize = 5;
 /// How many lines of one hunk the report keeps.
 const HUNK_LINES: usize = 40;
-/// The ticket the .forkliftignore drop waits on. While .forkliftignore is refused (a line older
-/// than the current dialect, or conflict markers), the stocktake after a merge stops, as it must,
-/// and the row is an error. (`abort` does not stop on it.) The replay drops .forkliftignore
-/// changes until this ticket has it class such a row instead.
+/// The ticket the .forkliftignore drop waits on. While a .forkliftignore is refused (a line older
+/// than the current dialect, or conflict markers), the stocktake the replay runs after a merge
+/// stops on it, as it must, and the row is an error; `abort` does not stop on it. The replay drops
+/// .forkliftignore changes until this ticket makes the replay class such a row instead.
 const IGNORE_TICKET: &str = "FORK-643";
 /// git's empty tree, which every repository resolves without holding it.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";

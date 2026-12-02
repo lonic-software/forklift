@@ -205,7 +205,7 @@ pub(crate) async fn abort(kind: MergeKind, confirm: bool, command: &str) -> Resu
     // Checked after the overlaps, so it names what no carried change covers: an untracked entry,
     // or the new path of an unstaged move, which the carried changes leave out.
     let blocker = shift_utils::first_blocked_rewrite(&ops, &removed_dirs)
-        .map_err(|e| format!("Cannot abort the {}: {}. Nothing was aborted.", kind.noun(), e))?;
+        .map_err(|e| format!("Cannot abort the {}, and nothing was aborted. {}", kind.noun(), e))?;
     if let Some(blocker) = blocker {
         return Err(blocked_refusal(kind, blocker));
     }
@@ -375,25 +375,39 @@ fn holds(path: &str, expected: Option<&(String, DirEntryType)>, anchor: file_uti
 
 /// The refusal for an abort that `blocker` would stop part-way.
 fn blocked_refusal(kind: MergeKind, blocker: shift_utils::Blocker) -> String {
-    match blocker {
-        shift_utils::Blocker::NotAFolder { occupant, write } => format!(
+    use forklift_core::util::alias_utils::PutBack;
+
+    let shift_utils::Blocker { write, stop } = blocker;
+    match stop {
+        PutBack::NotAFolder { occupant } => format!(
             "Cannot abort the {}: \"{}\" is not a folder, but the head has one there, and putting back \
             \"{}\" would have to delete it. Move it aside first.",
             kind.noun(), occupant, write
         ),
-        shift_utils::Blocker::KeptFolder { folder, kept, .. } if kept == folder => format!(
-            "Cannot abort the {}: \"{}\" is a folder where the head has a file, and the abort would have \
-            to delete it. Move it aside first.",
+        PutBack::KeptFolder { folder, kept } if kept == folder => format!(
+            "Cannot abort the {}: \"{}\" is a folder where the head has a file, so it is in the way of \
+            putting the file back. Move it aside first.",
             kind.noun(), folder
         ),
-        shift_utils::Blocker::KeptFolder { folder, kept, .. } => format!(
-            "Cannot abort the {}: \"{}\" lies in the folder \"{}\", where the head has a file, and the \
-            abort would have to delete it. Move it aside first.",
+        PutBack::KeptFolder { folder, kept } => format!(
+            "Cannot abort the {}: \"{}\" lies in the folder \"{}\", where the head has a file, and keeps \
+            the folder in the way of putting the file back. Move it aside first.",
             kind.noun(), kept, folder
         ),
-        shift_utils::Blocker::Unlisted { component, write } => format!(
-            "Cannot abort the {}: the folder holding \"{}\" could not be listed, so whether putting back \
-            \"{}\" would delete something cannot be told. Make the folder readable first.",
+        PutBack::Respelled { component, folder, kept } if kept == folder => format!(
+            "Cannot abort the {}: the head spells the folder \"{}\" as \"{}\", and putting back \"{}\" \
+            through it would leave the folder misspelled. Rename it to \"{}\" first.",
+            kind.noun(), folder, component, write, component
+        ),
+        PutBack::Respelled { component, folder, kept } => format!(
+            "Cannot abort the {}: \"{}\" lies in the folder \"{}\", which the head spells \"{}\". The abort \
+            must remove that folder to put back \"{}\", and \"{}\" would keep it. Move it aside first.",
+            kind.noun(), kept, folder, component, write, kept
+        ),
+        PutBack::Unidentified { component } => format!(
+            "Cannot abort the {}: what stands at \"{}\" cannot be identified on this volume, or its folder \
+            cannot be listed, so whether putting back \"{}\" would overwrite something cannot be told. \
+            Move it aside, or make its folder readable, first.",
             kind.noun(), component, write
         ),
     }
@@ -598,7 +612,10 @@ mod tests {
         if !matches!(sealed_read, Err(ref error) if error.kind() == std::io::ErrorKind::PermissionDenied) {
             return;
         }
-        assert_eq!(unlisted, Ok(Some(shift_utils::Blocker::Unlisted { component: "a/b".to_string(), write: "a/b/x.txt".to_string() })));
+        assert_eq!(unlisted, Ok(Some(shift_utils::Blocker {
+            write: "a/b/x.txt".to_string(),
+            stop: forklift_core::util::alias_utils::PutBack::Unidentified { component: "a/b".to_string() },
+        })));
         // Whichever look meets it first (the planned-path check reads `a/.forklift`) fails.
         let error = unentered.expect_err("a folder that cannot be entered was answered with a guess");
         assert!(error.contains("\"a/") && error.contains("Permission denied"), "{}", error);

@@ -622,21 +622,14 @@ pub fn collect_collisions(ops: &[FileOp], removed_dirs: &[String]) -> Result<Vec
     Ok(collisions)
 }
 
-/// What stands in the way of a write that puts a file back over the working directory (see
-/// [`first_blocked_rewrite`]). Each names the write it stops.
+/// A write that puts a file back over the working directory, and what stops it (see
+/// [`first_blocked_rewrite`]).
 #[derive(Debug, PartialEq, Eq)]
-pub enum Blocker {
-    /// An entry that is not a folder (a file, or a symlink, which is never followed) stands where
-    /// the write needs one, and the operation does not remove it. `occupant` is its key on disk.
-    NotAFolder { occupant: String, write: String },
-
-    /// A folder stands where the write puts a file, and `kept` (an entry in it, or the folder
-    /// itself) is not removed first, so the folder stays. Both are keys on disk.
-    KeptFolder { folder: String, kept: String, write: String },
-
-    /// A folder on the way can be entered but not listed, so what stands at `component` in it
-    /// cannot be named.
-    Unlisted { component: String, write: String },
+pub struct Blocker {
+    /// The path being put back.
+    pub write: String,
+    /// What stops it.
+    pub stop: alias_utils::PutBack,
 }
 
 /// Find the first write in `ops` that something on disk would stop. It runs up front, before
@@ -645,16 +638,8 @@ pub enum Blocker {
 /// vouches that the folders on their way are still folders. [`collect_collisions`] is its
 /// sibling for a diff, and judges new paths only.
 ///
-/// Each path is judged by what the file system resolves it to (see [`alias_utils`]), against what
-/// `ops` and `removed_dirs` remove first:
-/// - an entry that is not a folder, where the write needs one, stops it unless it is removed;
-/// - a folder where the write puts a file stops it unless the removals empty it entirely (see
-///   [`alias_utils::first_kept`]);
-/// - a folder reached through a case alias is walked on as the entry it aliases;
-/// - a folder on the way that cannot be listed stops it.
-///
-/// A last component that aliases a file, or that cannot be identified, is left to the caller,
-/// which judges the content the write would replace there.
+/// Each write is judged by [`alias_utils::AliasCheck::put_back`], against what `ops` and
+/// `removed_dirs` remove first. What a write replaces at its own path is left to the caller.
 ///
 /// Every operation's path first goes through [`check_planned_paths`].
 ///
@@ -667,56 +652,16 @@ pub enum Blocker {
 /// * `Err(String)`         - If some operation's path is refused (see [`check_planned_paths`]), or
 ///                           a path's metadata or a directory could not be read.
 pub fn first_blocked_rewrite(ops: &[FileOp], removed_dirs: &[String]) -> Result<Option<Blocker>, String> {
-    use alias_utils::{Occupancy, Removals};
-
     check_planned_paths(ops.iter().map(op_path))?;
 
     let removals = OpRemovals::of(ops, removed_dirs);
     let mut check = alias_utils::AliasCheck::new();
 
-    let kept_folder = |folder: String, write: &str| -> Result<Option<Blocker>, String> {
-        Ok(alias_utils::first_kept(&folder, &removals)?
-            .map(|kept| Blocker::KeptFolder { folder, kept, write: write.to_string() }))
-    };
-
     for op in ops {
         let FileOp::Write { path: write, .. } = op else { continue };
-        let mut walked = write.clone();
 
-        let blocker = loop {
-            break match check.occupancy(&walked)? {
-                Occupancy::Vacant => None,
-                Occupancy::Listed => {
-                    let metadata = std::fs::symlink_metadata(&walked)
-                        .map_err(|e| format!("Error while getting metadata for path \"{}\": {}", walked, e))?;
-
-                    match metadata.is_dir() {
-                        true => kept_folder(walked, write)?,
-                        false => None,
-                    }
-                },
-                Occupancy::NonDirectory { occupant } => {
-                    (!removals.removes_file(&occupant)).then(|| Blocker::NotAFolder { occupant, write: write.clone() })
-                },
-                Occupancy::Alias { component, occupant, occupant_is_dir: false } if component != walked => {
-                    (!removals.removes_file(&occupant)).then(|| Blocker::NotAFolder { occupant, write: write.clone() })
-                },
-                // Walked on inside the folder the component aliases, since what lies beneath it
-                // can still stop the write.
-                Occupancy::Alias { component, occupant, occupant_is_dir: true } if component != walked => {
-                    walked = format!("{}{}", occupant, &walked[component.len()..]);
-                    continue;
-                },
-                Occupancy::Alias { occupant, occupant_is_dir: true, .. } => kept_folder(occupant, write)?,
-                Occupancy::Unidentified { component } if component != walked => {
-                    Some(Blocker::Unlisted { component, write: write.clone() })
-                },
-                Occupancy::Alias { .. } | Occupancy::Unidentified { .. } => None,
-            };
-        };
-
-        if blocker.is_some() {
-            return Ok(blocker);
+        if let Some(stop) = check.put_back(write, &removals)? {
+            return Ok(Some(Blocker { write: write.clone(), stop }));
         }
     }
 

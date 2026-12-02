@@ -16594,32 +16594,122 @@ fn abort_puts_back_a_folder_the_other_side_made_a_file() {
     }
 }
 
-/// On a volume that folds case, a merge that renamed the head's folder `D` to `d` leaves `d` on
-/// disk, and the head's `D/x/y` resolves through it. A file the user left at `d/x` stands where
-/// putting `D/x/y` back needs a folder, beneath the renamed one, so the abort refuses, naming it.
+/// The names the working directory's root lists.
+fn root_names(warehouse: &TestWarehouse) -> Vec<String> {
+    std::fs::read_dir(&warehouse.root).unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Rename `from` to `to`, which may differ from it only in case, by way of a third name.
+fn rename_by_case(warehouse: &TestWarehouse, from: &str, to: &str) {
+    forklift_core::util::file_utils::rename(warehouse.root.join(from), warehouse.root.join("case-rename")).unwrap();
+    forklift_core::util::file_utils::rename(warehouse.root.join("case-rename"), warehouse.root.join(to)).unwrap();
+}
+
+/// One state in which the head's folder `D` stands on disk as `d`, a volume that folds case
+/// resolves the head's `D/x/y` through it, and putting it back would land under the wrong
+/// spelling.
+struct Respelled {
+    name: &'static str,
+    /// What the other side did, after the base stacked `D/x/y`.
+    theirs: fn(&TestWarehouse),
+    /// What the user did after the consolidate stopped.
+    left: fn(&TestWarehouse),
+    /// What the refusal must say.
+    named: &'static [&'static str],
+    /// The way out the refusal names.
+    way_out: fn(&TestWarehouse),
+}
+
+/// A merge that renamed the head's folder `D` to `d` leaves `d` on disk: the abort removes it
+/// and writes `D` afresh, unless something the merge did not put there keeps it (a file where
+/// `D/x` needs a folder, or a file added beside the merge's). A folder the user renamed by hand,
+/// which nothing removes, is refused too, saying to rename it back. Each refusal changes nothing,
+/// and once its way out is taken the same abort puts back `D/x/y` under the head's spelling.
 #[test]
-fn abort_refuses_over_a_file_beneath_a_folder_the_merge_renamed_by_case() {
-    let warehouse = a_consolidation_over("abort-file-under-case-rename", &[("D/x/y", "y\n")], |warehouse| {
+fn abort_refuses_where_a_folder_respelled_by_case_would_stay() {
+    fn renamed_by_merge(warehouse: &TestWarehouse) {
         forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("D")).unwrap();
         warehouse.write_file("d/x/y", "y\n");
-    });
-    if !warehouse.root.join("C.TXT").exists() {
-        return;
     }
-    let names: Vec<String> = std::fs::read_dir(&warehouse.root).unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert!(names.contains(&"d".to_string()) && !names.contains(&"D".to_string()), "the merge renamed the folder: {:?}", names);
+    let cases = [
+        Respelled {
+            name: "file-in-folder",
+            theirs: renamed_by_merge,
+            left: |warehouse| {
+                forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("d/x")).unwrap();
+                warehouse.write_file("d/x", "untracked\n");
+            },
+            named: &["\"d/x\"", "Move it aside first"],
+            way_out: |warehouse| forklift_core::util::file_utils::rename(warehouse.root.join("d/x"), warehouse.root.join("aside")).unwrap(),
+        },
+        Respelled {
+            name: "untracked-beside",
+            theirs: renamed_by_merge,
+            left: |warehouse| warehouse.write_file("d/u.txt", "untracked\n"),
+            named: &["\"d/u.txt\"", "\"d\"", "Move it aside first"],
+            way_out: |warehouse| forklift_core::util::file_utils::rename(warehouse.root.join("d/u.txt"), warehouse.root.join("aside")).unwrap(),
+        },
+        Respelled {
+            name: "renamed-by-hand",
+            theirs: |warehouse| warehouse.write_file("D/x/y", "theirs y\n"),
+            left: |warehouse| rename_by_case(warehouse, "D", "d"),
+            named: &["\"d\"", "\"D\"", "Rename it to \"D\" first"],
+            way_out: |warehouse| rename_by_case(warehouse, "d", "D"),
+        },
+    ];
 
-    forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("d/x")).unwrap();
-    warehouse.write_file("d/x", "untracked\n");
+    for case in cases {
+        let warehouse = a_consolidation_over(&format!("abort-respelled-{}", case.name), &[("D/x/y", "y\n")], case.theirs);
+        if !warehouse.root.join("C.TXT").exists() {
+            return;
+        }
+        (case.left)(&warehouse);
+        let names = root_names(&warehouse);
+        assert!(names.contains(&"d".to_string()) && !names.contains(&"D".to_string()), "{}: the folder is spelled d: {:?}", case.name, names);
 
-    assert_abort_refused(&warehouse, &["\"d/x\"", "Move it aside first"], "case rename");
-    assert!(warehouse.root.join("d/x").is_file(), "a refused abort changes nothing");
+        assert_abort_refused(&warehouse, case.named, case.name);
+        assert!(root_names(&warehouse).contains(&"d".to_string()), "{}: a refused abort changes nothing", case.name);
 
-    forklift_core::util::file_utils::rename(warehouse.root.join("d/x"), warehouse.root.join("aside")).unwrap();
-    assert_success(&warehouse.run(&["abort", "--confirm"]));
-    assert_eq!(read(&warehouse, "D/x/y"), "y\n");
+        (case.way_out)(&warehouse);
+        assert_success(&warehouse.run(&["abort", "--confirm"]));
+        assert_eq!(read(&warehouse, "D/x/y"), "y\n", "{}", case.name);
+        let names = root_names(&warehouse);
+        assert!(names.contains(&"D".to_string()) && !names.contains(&"d".to_string()), "{}: the head's spelling is back: {:?}", case.name, names);
+    }
+}
+
+/// A file the abort puts back that the user renamed by case and nothing removes is overwritten
+/// through the alias, so what it holds is judged by the discard check like the file under its own
+/// name: renamed alone it holds what the merge wrote and the abort runs, edited it is a change the
+/// abort would throw away, refused until confirmed.
+#[test]
+fn abort_judges_a_file_renamed_by_case_by_what_it_holds() {
+    for edited in [false, true] {
+        let warehouse = a_consolidation_over(&format!("abort-aliased-leaf-{}", edited), &[("A.txt", "head\n")], |warehouse| {
+            warehouse.write_file("A.txt", "theirs\n");
+        });
+        if !warehouse.root.join("C.TXT").exists() {
+            return;
+        }
+        rename_by_case(&warehouse, "A.txt", "a.txt");
+        if edited {
+            warehouse.write_file("a.txt", "mine\n");
+        }
+
+        let aborted = warehouse.run(&["abort"]);
+        match edited {
+            false => assert_success(&aborted),
+            true => {
+                assert_eq!(aborted.status.code(), Some(39), "{}", stderr(&aborted));
+                assert!(stdout(&aborted).contains("  A.txt"), "the refusal lists the renamed file: {}", stdout(&aborted));
+                assert_eq!(read(&warehouse, "a.txt"), "mine\n", "a refused abort changes nothing");
+                assert_success(&warehouse.run(&["abort", "--confirm"]));
+            },
+        }
+        assert_eq!(read(&warehouse, "A.txt"), "head\n", "edited: {}", edited);
+    }
 }
 
 /// The other side turned the head's file `p` into a folder, named `p`, or `P`, which on a volume

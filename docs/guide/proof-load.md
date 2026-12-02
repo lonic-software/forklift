@@ -682,7 +682,9 @@ When Forklift refuses the abort, the row is an `error` that keeps the paths its 
 Where the comparison itself failed, its failure is the row's reason, and a failed clean-up after it
 is recorded apart, as `clearing` in both reports. After any `forklift-refused`, `both-refused` or
 `error` row the harness shifts to the ref's branch; when that is refused, no later row could
-replay, so the run stops with exit status 2, naming the row, its reason and its `clearing`.
+replay, so the run stops with exit status 2, naming the row, its reason and its `clearing`. A
+refused abort leaves the merge in progress, and Forklift refuses a shift while one is, so a
+refused abort always stops the run this way.
 
 ### Comparing with git
 
