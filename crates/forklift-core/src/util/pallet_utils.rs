@@ -4756,7 +4756,8 @@ pub(crate) mod tests {
             let said = format!(
                 "A folder stands at the ref of pallet \"main\" (\"{}\"), which the warehouse's own working tree stands on, so heal did not judge it. \
                 It may hold the refs of pallets named under \"main/\", so do not move it aside: \
-                run \"forklift shift <pallet>\" in the warehouse's own working tree to put it on another pallet, then run heal again.",
+                run \"forklift pallet create <new pallet>\" in the warehouse's own working tree to put it on a new pallet at the parcel it stands on, \
+                which keeps that parcel held, then run heal again.",
                 main.to_string_lossy()
             );
             assert!(notes.contains(&said), "{:?}", notes);

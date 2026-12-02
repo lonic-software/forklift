@@ -375,13 +375,17 @@ fn not_a_file_note(pallet: &str, path: &Path) -> String {
 /// The note for the ref of `pallet` at `path`, which checkout `which` stands on, when something
 /// that is not a file stands there. A folder at a user ref's path is where the refs of the
 /// pallets named under it are kept, so moving it aside would take theirs: the way out is to move
-/// the checkout off the pallet instead.
+/// the checkout off the pallet instead. The checkout's base may be held by nothing else, since the
+/// ref does not read and a shift's undo entry roots nothing, so a plain shift could leave it to be
+/// collected before heal judges the ref. `pallet create` with no revision first writes a new
+/// pallet's ref at that base, then moves the checkout there.
 fn checkout_not_a_file_note(which: &str, pallet: &str, path: &Path) -> String {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => format!(
             "A folder stands at the ref of pallet \"{}\" (\"{}\"), which {} stands on, so heal did not judge it. \
             It may hold the refs of pallets named under \"{}/\", so do not move it aside: \
-            run \"forklift shift <pallet>\" in {} to put it on another pallet, then run heal again.",
+            run \"forklift pallet create <new pallet>\" in {} to put it on a new pallet at the parcel it stands on, \
+            which keeps that parcel held, then run heal again.",
             pallet, path.to_string_lossy(), which, pallet, which
         ),
         _ => not_a_file_note(pallet, path),
