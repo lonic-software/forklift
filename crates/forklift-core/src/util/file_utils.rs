@@ -4814,8 +4814,21 @@ pub struct IgnoreRules {
     /// The root ignore file's rules, in file order.
     forklift: Vec<IgnoreFileRule>,
 
-    /// Whether the user's rules apply at all: `false` for [`IgnoreRules::built_in_only`].
-    user: bool,
+    /// What stands in the user's rules' place.
+    user: UserRules,
+}
+
+/// What an [`IgnoreRules`] does where the user's rules would speak.
+#[derive(Clone, Copy, PartialEq)]
+enum UserRules {
+    /// The ignore files are read and their rules apply.
+    Apply,
+
+    /// No user rule applies: [`IgnoreRules::built_in_only`].
+    None,
+
+    /// Every untracked path is excluded, and no ignore file is read: [`IgnoreRules::tracked_only`].
+    HideUntracked,
 }
 
 /// What a directory passes down to [`IgnoreRules::excludes`] for its entries: whether a user rule
@@ -4846,7 +4859,15 @@ impl RuleContext {
 impl IgnoreRules {
     /// The built-in rules alone, for a caller whose answer no user rule can change.
     pub fn built_in_only() -> Result<IgnoreRules, String> {
-        Ok(IgnoreRules { built_in: get_default_ignored_paths()?, forklift: Vec::new(), user: false })
+        Ok(IgnoreRules { built_in: get_default_ignored_paths()?, forklift: Vec::new(), user: UserRules::None })
+    }
+
+    /// The built-in rules, with every untracked path excluded. A user rule covers only untracked
+    /// paths, so a walk under these rules finds every change to a tracked path that it finds
+    /// under the rules in force. It never reads an ignore file, so one that is refused or cannot
+    /// be read does not stop it. This is for a caller that asks only about tracked paths.
+    pub fn tracked_only() -> Result<IgnoreRules, String> {
+        Ok(IgnoreRules { built_in: get_default_ignored_paths()?, forklift: Vec::new(), user: UserRules::HideUntracked })
     }
 
     /// The context a directory passes to its entries, given its parent's. A directory a user rule
@@ -4870,7 +4891,7 @@ impl IgnoreRules {
                  gitignore: impl FnOnce() -> Result<Option<String>, String>) -> Result<RuleContext, String> {
         let excluded = parent.excluded || (!dir_key.is_empty() && self.user_verdict(dir_key, true, parent) == Some(true));
 
-        if excluded || !self.user {
+        if excluded || self.user != UserRules::Apply {
             return Ok(RuleContext { excluded, levels: parent.levels.clone() });
         }
 
@@ -4946,13 +4967,17 @@ impl IgnoreRules {
             return true;
         }
 
+        if self.user == UserRules::HideUntracked {
+            return !tracked;
+        }
+
         !tracked && (parent.excluded || self.user_verdict(key, is_directory, parent) == Some(true))
     }
 
     /// The strongest user rule's verdict on the path: `Some(true)` ignored, `Some(false)`
     /// re-included, `None` when no user rule matches it.
     fn user_verdict(&self, key: &str, is_directory: bool, parent: &RuleContext) -> Option<bool> {
-        if !self.user {
+        if self.user != UserRules::Apply {
             return None;
         }
 
@@ -5017,7 +5042,7 @@ pub fn ignore_rules_from(content: Option<&str>) -> Result<IgnoreRules, String> {
         None => Vec::new(),
     };
 
-    Ok(IgnoreRules { built_in, forklift, user: true })
+    Ok(IgnoreRules { built_in, forklift, user: UserRules::Apply })
 }
 
 /// Read a directory's `.gitignore` from the listing the walk already holds, so a directory
