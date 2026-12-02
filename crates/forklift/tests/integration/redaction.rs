@@ -1471,6 +1471,62 @@ fn a_deletion_is_owed_while_another_process_uses_the_store() {
     assert_eq!(warehouse.json(&["redact", "apply"])["data"].get("deletion"), None);
 }
 
+/// A lock file the deletion cannot open fails it, naming that file, rather than leaving the
+/// deletion owed as if another process held the lock: no wait mends it. Each of the three locks
+/// the deletion takes is tried in turn, with a folder in its file's place, and once it is a file
+/// again `redact apply` deletes.
+///
+/// Revert: leave the deletion owed on any error of the store lock, of the serve lock, or of the
+/// exclusive store-access try → `redact apply` exits 0 with the deletion owed.
+#[test]
+fn a_lock_file_the_deletion_cannot_open_fails_it_naming_the_file() {
+    let warehouse = Warehouse::new("lock-fault");
+    let leak = warehouse.leaked("secret.env", b"TOKEN=hunter2\n");
+    let hash = hash_of(b"TOKEN=hunter2\n");
+
+    // `redact record` keeps the redaction it recorded, and fails on the deletion that follows.
+    let store_lock = warehouse.root.join(".forklift/store.lock");
+    if store_lock.exists() {
+        forklift_core::util::file_utils::remove_file(&store_lock).unwrap();
+    }
+    std::fs::create_dir(&store_lock).unwrap();
+    let failed = warehouse.run(&["--json", "redact", "record", &format!("{}:secret.env", leak), "-m", "leaked token"]);
+    let stdout = String::from_utf8_lossy(&failed.stdout).into_owned();
+    assert_eq!(failed.status.code(), Some(1), "{}{}", stdout, String::from_utf8_lossy(&failed.stderr));
+    let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let message = document["error"]["message"].as_str().unwrap();
+    assert!(message.contains("is recorded, but deleting the redacted content failed: Error while opening the lock file"), "{}", message);
+    assert!(message.contains("store.lock\": "), "{}", message);
+    assert!(message.contains(". Copies already deleted stay deleted"), "the fault ends its sentence: {}", message);
+    assert_eq!(warehouse.redactions().len(), 1, "the redaction stays recorded");
+    assert!(warehouse.holds_loose(&hash));
+    forklift_core::util::file_utils::remove_dir(&store_lock).unwrap();
+
+    for name in ["store.lock", "serve.lock", "store-access.lock"] {
+        let lock = warehouse.root.join(".forklift").join(name);
+        if lock.exists() {
+            forklift_core::util::file_utils::remove_file(&lock).unwrap();
+        }
+        std::fs::create_dir(&lock).unwrap();
+
+        let failed = warehouse.run(&["--json", "redact", "apply"]);
+        let stdout = String::from_utf8_lossy(&failed.stdout).into_owned();
+        assert_eq!(failed.status.code(), Some(1), "{}: {}{}", name, stdout, String::from_utf8_lossy(&failed.stderr));
+        let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(document["error"]["code"], "error", "{}", document);
+        let message = document["error"]["message"].as_str().unwrap();
+        assert!(message.contains("deleting the redacted content failed: Error while opening the lock file"), "{}", message);
+        assert!(message.contains(&format!("{}\"", name)), "the failure names {}: {}", name, message);
+        assert!(warehouse.holds_loose(&hash), "{}", name);
+
+        forklift_core::util::file_utils::remove_dir(&lock).unwrap();
+    }
+
+    let applied = warehouse.json(&["redact", "apply"]);
+    assert_eq!(applied["data"]["deletion"]["deleted"], serde_json::json!([hash]), "{}", applied);
+    assert!(!warehouse.holds_loose(&hash));
+}
+
 /// The chunks a deletion cut short still owes are deleted by the next `redact apply`, though
 /// every applied redaction's own object is gone.
 ///
