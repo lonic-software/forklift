@@ -394,7 +394,7 @@ before they move the bay, reads neither file, since a rule from these files neve
 applies to a tracked file. Nor does the collection of local changes that `abort` and `lower` carry
 across. So a revision whose `.forkliftignore` is refused, such as one imported from a history older
 than the current dialect, can be shifted away from as well as to, and a consolidate that wrote
-conflict markers into it can be aborted.
+conflict markers into either file can be aborted.
 
 As in git, a rule covers only **untracked** paths. A path inside a folder a rule
 covers is covered too, even where no rule matches the path itself. A tracked path

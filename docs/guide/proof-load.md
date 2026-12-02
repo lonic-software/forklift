@@ -678,8 +678,8 @@ files Forklift checked out before they are compared.
 
 A consolidate that reports an outcome the harness does not know, or conflicts that are not a list
 of paths, makes the row an `error`. Once a row is compared, a conflicted consolidate is aborted.
-When Forklift refuses the abort, the harness puts the conflicted files back as P1 has them and
-aborts again, and the row is an `error` that keeps the paths its comparison found. Where the
+When Forklift refuses the abort, the row is an `error` that keeps the paths its comparison found.
+Where the
 comparison itself failed, its failure is the row's reason, and a failed clean-up after it is
 recorded apart, as `clearing` in both reports. After any `forklift-refused`, `both-refused` or
 `error` row the harness shifts to the ref's branch; when that is refused, no later row could

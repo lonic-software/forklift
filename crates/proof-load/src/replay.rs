@@ -829,46 +829,6 @@ impl Tools<'_> {
         self.run(&self.forklift, arguments, &self.warehouse, self.environment, STEP_LIMIT, None)
     }
 
-    /// Puts each of `conflicted` back as `ours` has it, its mode included, or removes it where
-    /// `ours` has none, then aborts the consolidate in progress. For an abort refused over the
-    /// conflicted files' content, so one refused abort does not leave every later row unable to
-    /// shift.
-    fn settle(&self, ours: &str, conflicted: &BTreeSet<String>) -> Result<(), String> {
-        for path in conflicted {
-            let file = self.warehouse.join(path);
-            let cannot = |error: std::io::Error| format!("cannot put {} back: {}", file.display(), error);
-            let listed = self.git_ok(&["ls-tree", "-z", ours, "--", path])?;
-            let listed = String::from_utf8_lossy(&listed).into_owned();
-            let mode = listed.split(' ').next().filter(|mode| !mode.is_empty()).map(str::to_string);
-            #[allow(clippy::disallowed_methods, reason = "a file of the harness's own warehouse, which nothing else holds open")]
-            match std::fs::remove_file(&file) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(cannot(error)),
-            }
-            let Some(mode) = mode else { continue };
-            let content = self.git_ok(&["cat-file", "blob", &format!("{}:{}", ours, path)])?;
-            if let Some(parent) = file.parent() {
-                std::fs::create_dir_all(parent).map_err(cannot)?;
-            }
-            match mode.as_str() {
-                #[cfg(unix)]
-                "120000" => std::os::unix::fs::symlink(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&content), &file).map_err(cannot)?,
-                _ => std::fs::write(&file, &content).map_err(cannot)?,
-            }
-            #[cfg(unix)]
-            if mode == "100755" {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).map_err(cannot)?;
-            }
-        }
-        let aborted = self.forklift(&["--json", "abort", "--confirm"])?;
-        if !aborted.succeeded() {
-            return Err(said(&aborted));
-        }
-        Ok(())
-    }
-
     /// Forklift's working tree as a git tree id: its files' bytes as they are, hashed through an
     /// index built from nothing, so no stat cache from an earlier hash can stand in for a file's
     /// content, and with attributes read from the empty tree and line-ending conversion off, so a
@@ -1042,8 +1002,8 @@ fn consolidate_said(succeeded: bool, document: &serde_json::Value) -> Result<Res
 enum Leftover {
     /// No consolidate is in progress.
     Nothing,
-    /// A consolidate conflicted on these paths and is still in progress; the first parent's id.
-    Conflicted { ours: String, conflicted: BTreeSet<String> },
+    /// A consolidate conflicted and is still in progress.
+    Conflicted,
     /// A consolidate was refused or reported what the harness does not read, and may have left a
     /// merge in progress.
     Unknown,
@@ -1057,19 +1017,10 @@ fn replay(tools: &Tools, merge: &str, row: &mut Row) -> Result<(), String> {
     let compared = compare(tools, merge, row, &mut leftover);
     let cleared = match leftover {
         Leftover::Nothing => Ok(()),
-        Leftover::Conflicted { ours, conflicted } => match tools.forklift(&["--json", "abort", "--confirm"]) {
+        Leftover::Conflicted => match aborted(tools) {
             Err(error) => Err(format!("aborting the conflicted consolidate: {}", error)),
             Ok(aborted) if aborted.succeeded() => Ok(()),
-            Ok(aborted) => {
-                let refused = format!("aborting the conflicted consolidate failed: {}", said(&aborted));
-                // The row is an error either way. Its conflicted files are put back as the first
-                // parent has them, the way out the refusal names, so the next row starts from a
-                // warehouse with no consolidate in progress.
-                Err(match settled(tools, &ours, &conflicted) {
-                    Ok(()) => refused,
-                    Err(unsettled) => format!("{}; putting the conflicted files back did not let it abort: {}", refused, unsettled),
-                })
-            }
+            Ok(aborted) => Err(format!("aborting the conflicted consolidate failed: {}", said(&aborted))),
         }
         // Whether anything is in progress is unknown; the probe after the row says so if this one
         // leaves it behind.
@@ -1098,14 +1049,14 @@ fn probed(class: Class) -> bool {
     matches!(class, Class::ForkliftRefused | Class::BothRefused | Class::Error)
 }
 
-/// The settle step, or a stand-in that leaves the warehouse as the refused abort did, for the test
-/// showing the run stops on a warehouse it cannot shift.
-fn settled(tools: &Tools, ours: &str, conflicted: &BTreeSet<String>) -> Result<(), String> {
+/// The abort of a conflicted consolidate, or a stand-in refusal that leaves it in progress, for the
+/// test showing the run stops on a warehouse it cannot shift.
+fn aborted(tools: &Tools) -> Result<Outcome, String> {
     #[cfg(test)]
-    if tests::SKIP_SETTLE.with(std::cell::Cell::get) {
-        return Err("settling skipped by the test".to_string());
+    if tests::SKIP_ABORT.with(std::cell::Cell::get) {
+        return Err("aborting skipped by the test".to_string());
     }
-    tools.settle(ours, conflicted)
+    tools.forklift(&["--json", "abort", "--confirm"])
 }
 
 /// Compares one merge's replay with git's, into `row`, recording in `leftover` what the
@@ -1150,7 +1101,7 @@ fn compare(tools: &Tools, merge: &str, row: &mut Row, leftover: &mut Leftover) -
             Ok(Merged { conflicted: BTreeSet::new(), tree: tools.forklift_tree()? })
         }
         Ok(Some(conflicted)) => {
-            *leftover = Leftover::Conflicted { ours: our_id.clone(), conflicted: conflicted.clone() };
+            *leftover = Leftover::Conflicted;
             Ok(Merged { conflicted, tree: tools.forklift_tree()? })
         }
         Err(()) => Err(match &consolidated.failure {
@@ -1394,9 +1345,9 @@ mod tests {
     use super::*;
 
     thread_local! {
-        /// Set by the test that shows a run stops on a warehouse it cannot shift: the settle
-        /// step is skipped, leaving the warehouse as the refused abort did.
-        pub(super) static SKIP_SETTLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Set by the test that shows a run stops on a warehouse it cannot shift: the abort of a
+        /// conflicted consolidate is skipped, leaving it in progress.
+        pub(super) static SKIP_ABORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
     use crate::scrub::path_git;
 
@@ -1840,38 +1791,6 @@ mod tests {
         }
     }
 
-    /// The settle step puts each conflicted file back as the first parent has it, its mode and
-    /// any missing parent folder included, removes one the parent does not have, then aborts.
-    /// `true` stands in for Forklift, so the abort succeeds.
-    ///
-    /// Revert: write every file as a plain one → the executable is not executable.
-    #[cfg(unix)]
-    #[test]
-    fn settling_puts_files_back_with_their_modes() {
-        use std::os::unix::fs::PermissionsExt;
-        let (scratch, environment) = crate::history::tests::scratch("replay-settle");
-        let source = scratch.root().join("source");
-        std::fs::create_dir_all(source.join("x")).unwrap();
-        let git = |arguments: &[&str]| git_in(&source, arguments, &scratch, &environment);
-        git(&["init", "-q", "-b", "main"]);
-        std::fs::write(source.join("x/run.sh"), "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(source.join("x/run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::os::unix::fs::symlink("x/run.sh", source.join("l")).unwrap();
-        commit(&source, "base", &scratch, &environment);
-        let ours = git(&["rev-parse", "HEAD"]);
-        let warehouse = scratch.work().join("warehouse");
-        std::fs::create_dir_all(&warehouse).unwrap();
-        std::fs::write(warehouse.join("gone"), "conflicted\n").unwrap();
-        std::fs::write(warehouse.join("l"), "conflicted\n").unwrap();
-        let tools = Tools { forklift: PathBuf::from("/usr/bin/true"), git: path_git(), mirror: source.join(".git"), warehouse: warehouse.clone(), index: scratch.tmp().join("replay.index"), scratch: &scratch, environment: &environment };
-        let conflicted = BTreeSet::from(["x/run.sh".to_string(), "l".to_string(), "gone".to_string()]);
-        tools.settle(&ours, &conflicted).unwrap();
-        assert_eq!(std::fs::read(warehouse.join("x/run.sh")).unwrap(), b"#!/bin/sh\n");
-        assert_eq!(std::fs::metadata(warehouse.join("x/run.sh")).unwrap().permissions().mode() & 0o111, 0o111, "the executable was put back without its mode");
-        assert_eq!(std::fs::read_link(warehouse.join("l")).unwrap(), PathBuf::from("x/run.sh"));
-        assert!(!warehouse.join("gone").exists());
-    }
-
     fn commit(source: &Path, message: &str, scratch: &Scratch, environment: &Environment) {
         git_in(source, &["add", "-A"], scratch, environment);
         git_in(source, &["commit", "-q", "-m", message], scratch, environment);
@@ -1882,7 +1801,7 @@ mod tests {
     /// the other edits is a rename gap; a criss-cross merge whose virtual base merges clean and
     /// whose single bases conflict is a multi-base gap; a merge of two edits to different lines,
     /// and the criss-cross's own two merges, agree; a merge conflicted on `.gitignore`, replayed
-    /// first, is an error row whose consolidate the harness still gets out of.
+    /// first, is agree-conflicted, and its abort gets the warehouse out of the consolidate.
     #[test]
     #[ignore = "needs PROOF_LOAD_FORKLIFT"]
     fn a_constructed_history_comes_to_its_classes() {
@@ -1974,25 +1893,19 @@ mod tests {
             assert_eq!(rows[merge]["class"], "agree", "{}: {}", merge, report.markdown());
         }
 
-        // Forklift's abort refuses over the conflicted .gitignore: an error row, and
-        // the one failure, since no entry names this merge. The rows above, all replayed after
-        // it, are not errors, so the harness got the warehouse out of that consolidate.
-        assert_eq!(rows[&ignored]["class"], "error", "{}", report.markdown());
-        let reason = rows[&ignored]["reason"].as_str().unwrap();
-        assert!(reason.starts_with("aborting the conflicted consolidate failed:") && reason.contains("unresolved conflict marker"), "{}", reason);
-        assert!(!reason.contains("did not let it abort"), "{}", reason);
-        // The comparison ran before the abort was refused, so the row keeps what it found.
+        // Both tools conflict on .gitignore, and Forklift's abort puts the merge back although the
+        // conflicted file holds markers no ignore rule set reads. The rows above, all replayed
+        // after it, are not errors, so the abort got the warehouse out of that consolidate.
+        assert_eq!(rows[&ignored]["class"], "agree-conflicted", "{}", report.markdown());
         assert_eq!(rows[&ignored]["forklift_conflicts"], serde_json::json!([".gitignore"]), "{}", report.markdown());
-        let failed: Vec<(&str, &str)> = written["verdict"]["failures"].as_array().unwrap().iter()
-            .map(|failure| (failure["merge"].as_str().unwrap(), failure["kind"].as_str().unwrap())).collect();
-        assert_eq!(failed, [(ignored.as_str(), "error")], "{}", report.markdown());
-        assert!(report.failed());
+        assert!(rows[&ignored]["reason"].is_null() && rows[&ignored]["clearing"].is_null(), "{}", report.markdown());
+        assert_eq!(written["verdict"]["failures"], serde_json::json!([]), "{}", report.markdown());
+        assert!(!report.failed());
     }
 
     /// A run stops, naming the merge, when an error row leaves a warehouse that cannot shift,
     /// rather than going on to make every later row an error for the same reason. The fixture's
-    /// merge conflicts on .gitignore, Forklift's abort refuses over it, and the settle step is
-    /// skipped, so the consolidate stays in progress.
+    /// merge conflicts, and the abort after it is skipped, so the consolidate stays in progress.
     ///
     /// Revert: skip the probe after an error row → the run returns its report.
     #[test]
@@ -2018,12 +1931,12 @@ mod tests {
 
         let out = scratch.root().join("out");
         let options = ReplayOptions { source, reference: "HEAD".to_string(), out: out.clone(), forklift, git: path_git(), sample: None, seed: None };
-        SKIP_SETTLE.with(|skip| skip.set(true));
+        SKIP_ABORT.with(|skip| skip.set(true));
         let stopped = run(&options, &|_| {});
-        SKIP_SETTLE.with(|skip| skip.set(false));
+        SKIP_ABORT.with(|skip| skip.set(false));
         let reason = stopped.expect_err("the run went on past a warehouse it cannot shift");
         assert!(reason.starts_with(&format!("the warehouse cannot shift after merge {}'s error row", ignored)), "{}", reason);
-        assert!(reason.contains("settling skipped by the test"), "{}", reason);
+        assert!(reason.contains("aborting skipped by the test"), "{}", reason);
         assert!(!out.join("replay.json").exists());
     }
 }

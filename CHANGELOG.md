@@ -1011,8 +1011,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   it. That check now reads no ignore file, since a rule from an ignore file never applies to a
   tracked file; it still refuses over any tracked change. `abort` and a `lower` that does not merge
   no longer read the file either when they carry local changes across, so an abort puts back a
-  consolidate that conflicted on `.forkliftignore` and wrote conflict markers into it. `stocktake`
-  and `load` still refuse such a file, naming the line and how to fix it.
+  consolidate that conflicted on `.forkliftignore` or a `.gitignore` and wrote conflict markers into
+  it. `stocktake` and `load` still refuse such a file, naming the line and how to fix it.
 - **`forklift-server` no longer reports a lock file it cannot open as another process holding it.**
   When a warehouse served with `--warehouses` had a serve lock or store-access lock file in
   `.forklift` that could not be opened or locked (wrong permissions, a folder in its place, or one
