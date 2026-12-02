@@ -5302,9 +5302,10 @@ enum NotDeleted {
 
 /// Delete the applied content of a drained warehouse that no bay here holds, under `store_lock`
 /// (taken before the drain, [`take_store_lock`]) and exclusive store access: the handle's shared
-/// store-access hold is traded for the exclusive side for the deletion and taken back after it. The serve lock and the format lease stay held
-/// throughout, so no other server and no upgrade comes in between. The caches of the warehouse's
-/// objects are forgotten after, so nothing answers "present" for what was deleted.
+/// store-access hold is traded for the exclusive side for the deletion and taken back after it.
+/// The serve lock and the format lease stay held throughout, so no other server and no upgrade
+/// comes in between. The caches of the warehouse's objects are forgotten after, so nothing
+/// answers "present" for what was deleted.
 ///
 /// # Returns
 /// The deletion, or why it did not land ([`NotDeleted`]), and whether the handle holds its shared
