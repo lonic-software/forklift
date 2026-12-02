@@ -16556,7 +16556,7 @@ fn abort_over_a_file_where_the_head_has_a_folder(moved: bool) {
         assert_success(&warehouse.run(&["load", "."]));
         assert_success(&warehouse.run(&["stack", "-m", "base"]));
         assert_success(&warehouse.run(&["pallet", "create", "other"]));
-        std::fs::remove_file(warehouse.root.join("d/z.txt")).unwrap();
+        forklift_core::util::file_utils::remove_file(warehouse.root.join("d/z.txt")).unwrap();
         warehouse.write_file("c.txt", "theirs\n");
         assert_success(&warehouse.run(&["load", "."]));
         assert_success(&warehouse.run(&["stack", "-m", "theirs"]));
@@ -16569,7 +16569,7 @@ fn abort_over_a_file_where_the_head_has_a_folder(moved: bool) {
         assert!(stdout(&merge).contains("conflict: c.txt"), "{}{}", stdout(&merge), stderr(&merge));
         assert!(!warehouse.root.join("d").exists(), "the merge removed the folder");
         match moved {
-            true => std::fs::rename(warehouse.root.join("y.txt"), warehouse.root.join("d")).unwrap(),
+            true => forklift_core::util::file_utils::rename(warehouse.root.join("y.txt"), warehouse.root.join("d")).unwrap(),
             false => warehouse.write_file("d", "untracked\n"),
         }
 
@@ -16580,7 +16580,7 @@ fn abort_over_a_file_where_the_head_has_a_folder(moved: bool) {
         assert!(warehouse.root.join("d").is_file(), "moved {}: a refused abort changes nothing", moved);
         assert!(stdout(&warehouse.run(&["stocktake"])).contains("in progress"), "moved {}: the consolidation stays in progress", moved);
 
-        std::fs::rename(warehouse.root.join("d"), warehouse.root.join("aside")).unwrap();
+        forklift_core::util::file_utils::rename(warehouse.root.join("d"), warehouse.root.join("aside")).unwrap();
         assert_success(&warehouse.run(&["abort", "--confirm"]));
         assert_eq!(read(&warehouse, "d/z.txt"), "z\n", "moved {}", moved);
         assert_eq!(read(&warehouse, "c.txt"), "ours\n", "moved {}", moved);
