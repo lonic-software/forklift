@@ -130,15 +130,28 @@ fn open_format_sidecar(forklift: &Path) -> Result<(std::fs::File, PathBuf), Core
 /// already there is opened read-only, so a warehouse this user cannot write is not refused for a
 /// lock it has.
 fn create_format_sidecar(path: &Path) -> Result<std::fs::File, CoreError> {
-    let created = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path);
+    create_format_sidecar_with(path, open_writable_sidecar, |path: &Path| std::fs::File::open(path))
+}
 
-    match created {
+/// [`create_format_sidecar`] with its read-write and read-only opens passed in, so a test can
+/// refuse them the way a read-only volume or a file's mode does.
+fn create_format_sidecar_with(path: &Path,
+                              open_writable: impl FnOnce(&Path) -> std::io::Result<std::fs::File>,
+                              open_read_only: impl FnOnce(&Path) -> std::io::Result<std::fs::File>) -> Result<std::fs::File, CoreError> {
+    match open_writable(path) {
         Ok(file) => Ok(file),
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem)
-            && path.is_file() => std::fs::File::open(path).map_err(|e| format!(
-                "Error while opening the lock file \"{}\": {}", path.to_string_lossy(), e
-            ).into()),
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem) => Err(CoreError::refusal(
+        Err(e) if write_refused(&e) && path.is_file() => Ok(open_read_only_after(path, &e, open_read_only)?),
+        Err(e) if e.kind() == std::io::ErrorKind::ReadOnlyFilesystem => Err(CoreError::refusal(
+            RefusalCode::WarehouseLeaseMissing,
+            format!(
+                "The warehouse at \"{}\" has no lock file \"{}\", and the volume it is on is mounted \
+                read-only, so it cannot be created, and Forklift cannot keep the warehouse from being \
+                upgraded while this command runs.",
+                warehouse_root_of(path), path.to_string_lossy()
+            ),
+            "Create that empty file where the volume is mounted read-write, then run the command again.",
+        )),
+        Err(e) if write_refused(&e) => Err(CoreError::refusal(
             RefusalCode::WarehouseLeaseMissing,
             format!(
                 "The warehouse at \"{}\" has no lock file \"{}\", and this user cannot create it, so \
@@ -851,16 +864,48 @@ fn open_store_access_sidecar() -> Result<(std::fs::File, PathBuf), String> {
 
 /// Open (creating if needed) the sidecar of a kernel lock. A sidecar is never deleted, so it
 /// outlives the process that created it, and on a shared warehouse it may belong to a user whose
-/// file mode leaves it read-only to us. A kernel lock needs only a read handle, so a refused
-/// read-write open falls back to a read-only one rather than locking that user out.
+/// file mode leaves it read-only to us, or sit on a volume mounted read-only. On a local volume a
+/// kernel lock needs only a read handle, so a read-write open refused for either reason falls back
+/// to a read-only one rather than locking that user out. On Linux's NFS client, which runs `flock`
+/// as a POSIX lock (flock(2)) unless the mount sets `local_lock=flock`, an exclusive lock needs a
+/// write handle (fcntl(2), `EBADF`), so there the exclusive side may still fail, as a fault.
 fn open_lock_sidecar(path: &Path) -> Result<std::fs::File, String> {
-    let opened = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path);
+    open_lock_sidecar_with(path, open_writable_sidecar, |path: &Path| std::fs::File::open(path))
+}
 
-    match opened {
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && path.is_file() =>
-            std::fs::File::open(path),
-        opened => opened,
-    }.map_err(|e| format!("Error while opening the lock file \"{}\": {}", path.to_string_lossy(), e))
+/// [`open_lock_sidecar`] with its read-write and read-only opens passed in, so a test can refuse
+/// them the way a read-only volume or a file's mode does.
+fn open_lock_sidecar_with(path: &Path,
+                          open_writable: impl FnOnce(&Path) -> std::io::Result<std::fs::File>,
+                          open_read_only: impl FnOnce(&Path) -> std::io::Result<std::fs::File>) -> Result<std::fs::File, String> {
+    match open_writable(path) {
+        Err(e) if write_refused(&e) && path.is_file() => open_read_only_after(path, &e, open_read_only),
+        opened => opened.map_err(|e| format!("Error while opening the lock file \"{}\": {}", path.to_string_lossy(), e)),
+    }
+}
+
+/// Open a lock sidecar for reading and writing, creating it when it is missing.
+fn open_writable_sidecar(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)
+}
+
+/// Open the lock sidecar at `path` with `open_read_only`, after its read-write open was refused
+/// with `refused`. When that fails too, both errors are named.
+fn open_read_only_after(path: &Path,
+                        refused: &std::io::Error,
+                        open_read_only: impl FnOnce(&Path) -> std::io::Result<std::fs::File>) -> Result<std::fs::File, String> {
+    open_read_only(path).map_err(|e| format!(
+        "Error while opening the lock file \"{}\": it cannot be opened for writing ({}), and opening it \
+        read-only failed: {}",
+        path.to_string_lossy(), refused, e
+    ))
+}
+
+/// Whether an open for writing was refused because this user may not write the file (its mode) or
+/// nobody may (a read-only volume: `EROFS` on Unix, `ERROR_WRITE_PROTECT` on Windows). A read-only
+/// open of the same file can still succeed.
+fn write_refused(error: &std::io::Error) -> bool {
+    matches!(error.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem)
 }
 
 /// What [`probe_holder`] found on a kernel lock's sidecar.
@@ -1163,6 +1208,108 @@ mod tests {
 
         assert!(writer_ok, "a writer takes the shared side through a read-only sidecar");
         assert!(deleter_ok, "a deleter takes the exclusive side through a read-only sidecar");
+    }
+
+    /// A format lock that is missing and cannot be created is refused, and the way out depends on
+    /// why: a user who may not write the folder needs one who may, while on a volume mounted
+    /// read-only nobody can, so the step is to create it where the volume is writable. One that is
+    /// there is opened read-only instead, and when that fails too, both errors are named.
+    #[test]
+    fn a_missing_format_lock_names_the_way_out_its_refusal_allows() {
+        let temp = std::env::temp_dir().join(format!("forklift-format-erofs-{}", std::process::id()));
+        let _ = crate::util::file_utils::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        let missing = temp.join(FILE_NAME_FORMAT_LOCK);
+        let present = temp.join("present.lock");
+        std::fs::write(&present, b"").unwrap();
+        let refused = |kind: std::io::ErrorKind| move |_: &Path| -> std::io::Result<std::fs::File> {
+            Err(std::io::Error::from(kind))
+        };
+        let read = |path: &Path| std::fs::File::open(path);
+
+        let volume = create_format_sidecar_with(&missing, refused(std::io::ErrorKind::ReadOnlyFilesystem), read);
+        let mode = create_format_sidecar_with(&missing, refused(std::io::ErrorKind::PermissionDenied), read);
+        let there = create_format_sidecar_with(&present, refused(std::io::ErrorKind::ReadOnlyFilesystem), read)
+            .map(|file| file.try_lock_shared().is_ok());
+        let neither = create_format_sidecar_with(&present, refused(std::io::ErrorKind::ReadOnlyFilesystem),
+                                                 refused(std::io::ErrorKind::PermissionDenied));
+        crate::util::file_utils::remove_dir_all(&temp).ok();
+
+        assert!(matches!(there, Ok(true)), "a format lock there on a read-only volume is opened read-only and locks: {:?}", there.err());
+        let volume_refusal = std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem).to_string();
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string();
+        match neither {
+            Err(CoreError::Other(e)) => assert!(e.contains(&volume_refusal) && e.contains(&denied),
+                "a format lock neither open can take names both refusals, got: {}", e),
+            other => panic!("a format lock neither open can take is a fault, got: {:?}", other.err()),
+        }
+
+        match volume {
+            Err(CoreError::Refusal { code: RefusalCode::WarehouseLeaseMissing, message, next_step, .. }) => {
+                assert!(message.contains("read-only"), "the refusal says the volume is read-only: {}", message);
+                assert!(next_step.contains("mounted read-write"), "on a read-only volume the step is a writable mount: {}", next_step);
+                assert!(!next_step.contains("as a user who can write there"), "not another user: {}", next_step);
+            }
+            other => panic!("a format lock missing on a read-only volume is refused, got: {:?}", other.err()),
+        }
+        match mode {
+            Err(CoreError::Refusal { code: RefusalCode::WarehouseLeaseMissing, next_step, .. }) =>
+                assert!(next_step.contains("as a user who can write there"), "a mode refusal asks for a user who can write: {}", next_step),
+            other => panic!("a format lock this user cannot create is refused, got: {:?}", other.err()),
+        }
+    }
+
+    /// On a volume mounted read-only, the read-write open of a sidecar that is there is refused for
+    /// the volume, not the file's mode, and a read-only open still gives a handle that takes either
+    /// side of a kernel lock. Where the sidecar is missing, or is not a file, there is nothing to
+    /// open read-only, and the refusal is the error. Where the read-only open fails too, both
+    /// errors are named. The refusals are injected, as a read-only volume reports them, since
+    /// mounting one needs privileges a test does not have.
+    #[test]
+    fn a_sidecar_on_a_read_only_volume_is_opened_read_only_only_when_it_is_a_file() {
+        let temp = std::env::temp_dir().join(format!("forklift-sidecar-erofs-{}", std::process::id()));
+        let _ = crate::util::file_utils::remove_dir_all(&temp);
+        std::fs::create_dir_all(temp.join("folder.lock")).unwrap();
+        let sidecar = temp.join("present.lock");
+        std::fs::write(&sidecar, b"").unwrap();
+        let read_only_volume = |_: &Path| -> std::io::Result<std::fs::File> {
+            Err(std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem))
+        };
+        let read = |path: &Path| std::fs::File::open(path);
+        let unreadable = |_: &Path| -> std::io::Result<std::fs::File> {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        };
+
+        let present = open_lock_sidecar_with(&sidecar, read_only_volume, read);
+        let (shared, exclusive) = match &present {
+            Ok(file) => {
+                let shared = file.try_lock_shared().is_ok();
+                let _ = file.unlock();
+                (shared, file.try_lock().is_ok())
+            }
+            Err(_) => (false, false),
+        };
+        drop(present);
+        let missing = open_lock_sidecar_with(&temp.join("missing.lock"), read_only_volume, read);
+        let folder = open_lock_sidecar_with(&temp.join("folder.lock"), read_only_volume, read);
+        let neither = open_lock_sidecar_with(&sidecar, read_only_volume, unreadable);
+        crate::util::file_utils::remove_dir_all(&temp).ok();
+
+        assert!(shared, "a sidecar on a read-only volume is opened read-only and takes the shared side");
+        assert!(exclusive, "and the exclusive side");
+        let refusal = std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem).to_string();
+        for (what, opened) in [("a missing sidecar", missing), ("a folder in its place", folder)] {
+            match opened {
+                Err(e) => assert!(e.contains(&refusal), "{} reports the volume's refusal, got: {}", what, e),
+                Ok(_) => panic!("{} on a read-only volume is opened anyway", what),
+            }
+        }
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string();
+        match neither {
+            Err(e) => assert!(e.contains(&refusal) && e.contains(&denied),
+                "a sidecar neither open can take names both refusals, got: {}", e),
+            Ok(_) => panic!("a sidecar that cannot be read is opened anyway"),
+        }
     }
 
     #[test]
