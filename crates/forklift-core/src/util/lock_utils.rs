@@ -870,14 +870,15 @@ pub enum LockProbe {
     Held,
     /// Nothing holds it, or the sidecar is missing.
     Free,
-    /// The sidecar could not be opened or tried, for this reason, so whether anything holds it
-    /// cannot be told.
+    /// The sidecar could not be opened, read or tried, or is not a file, for this reason, so
+    /// whether anything holds it cannot be told.
     Unknown(String),
 }
 
 /// Whether another handle — in this process or another — holds the kernel lock on the sidecar at
 /// `path`, which [`WarehouseLock`] takes. A missing sidecar is held by nothing. Only a refused try
-/// is a holder: a sidecar that cannot be opened, or a try that fails with an error, is
+/// is a holder: a sidecar that cannot be opened or read, one that is not a file once opened, or a
+/// try that fails with an error, is
 /// [`LockProbe::Unknown`], never either answer. The probe never creates the sidecar. It tries the
 /// lock *shared*, which an exclusive holder refuses, and releases it at once: for that instant a
 /// command taking the lock exclusively is refused as if another forklift process held it, and
@@ -892,7 +893,8 @@ pub fn probe_holder(path: &Path) -> LockProbe {
     };
 
     // A read-only open and a lock both succeed on a folder on Unix, while the lock itself opens its
-    // sidecar for writing and fails there: anything but a file is a fault, not a free lock.
+    // sidecar for writing and fails there: an opened sidecar that is not a file is a fault, not a
+    // free lock.
     match sidecar.metadata() {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return LockProbe::Unknown(format!(
