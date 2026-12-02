@@ -2599,6 +2599,12 @@ fn a_revision_with_an_old_dialect_ignore_file_can_be_shifted_away_from() {
     assert!(stderr(&refused).contains("line 1: the pattern \"^target(/.*)?$\" reads as a regex")
         && stderr(&refused).contains("Prefix it with re:"), "{}", stderr(&refused));
 
+    // Another command that makes the same check leaves the revision too: a pallet created at
+    // another revision, which checks the bay is clean and then shifts onto it.
+    assert_success(&warehouse.run(&["pallet", "create", "from-old", "main"]));
+    assert_eq!(std::fs::read_to_string(root.join(".forkliftignore")).unwrap(), "target/\n");
+    assert_success(&warehouse.run(&["shift", "old"]));
+
     // A tracked edit, a removal, a move (whose new path is untracked, so it reads as a removal
     // alone), a file replaced by a folder, and an edit of the ignore file itself each still refuse.
     use forklift_core::util::file_utils::{remove_dir_all, remove_file, rename};
@@ -2617,8 +2623,6 @@ fn a_revision_with_an_old_dialect_ignore_file_can_be_shifted_away_from() {
         undo();
     }
 
-    // The other commands that make the same check pass it too: a pallet created here.
-    assert_success(&warehouse.run(&["pallet", "create", "from-old"]));
     let shifted = warehouse.run(&["shift", "main"]);
     assert_success(&shifted);
     assert_eq!(std::fs::read_to_string(root.join(".forkliftignore")).unwrap(), "target/\n");
