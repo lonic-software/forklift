@@ -2831,14 +2831,7 @@ fn resolve_handle(state: &AppState,
     }
 
     // Acquire this warehouse's serve lock as it is served, and hold it in the registry's handle
-    // until the handle is let go. Refuses (503) if a `gc` or full repack is running against this
-    // warehouse, or another server already serves it — serving it then would be unsafe — and
-    // (503) while a command writes to one never served before. A partial or sealed warehouse, or
-    // one that records an origin, stays refused (409) until it is replaced, one lacking content
-    // its unavailable record lists (409) until that is back, one a repair of its record of
-    // withheld content left anything unaccounted (409) until the operator accounts for it, one
-    // whose records or lock files cannot be read gets a 500, and an unfinished clone (503) until
-    // it is resumed or deleted.
+    // until the handle is let go. Each refusal's status is its arm below.
     let handle = Arc::new(
         WarehouseHandle::serving(root, false).map_err(|refusal| match refusal {
             // Not the reader's words: a lock's names its path on this server and what holds it, a
