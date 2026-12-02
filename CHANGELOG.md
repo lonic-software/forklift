@@ -1032,6 +1032,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   index reaches were reported lost (`objects_lost`, exit 58) with a backup as the way out. Now a
   failed rebuild's step names what stopped it, to fix before running `heal` again; a busy store
   still asks for another `heal` once the other process finishes.
+- **`redact` no longer reads a lock file it cannot open as another process using the store.**
+  When the deletion after `redact record`, `redact apply`, `lower` or `clone` met a store, serve or
+  store-access lock file in `.forklift` that could not be opened or locked, it reported the
+  deletion as owed and told you to run `redact apply` again once the other process finished,
+  which met the same fault. It now fails the deletion, naming the lock file and the error (`lower`
+  and `clone` warn), and `redact apply` finishes it once that is fixed. A lock another process
+  holds still leaves the deletion owed.
 - **A warehouse on a local volume mounted read-only can take its locks.** Forklift opens a lock
   file read-only when it may not write it, but did so only when the file's permissions refused
   the write, not when the volume did (except for the format lock), so a command or server taking

@@ -2309,7 +2309,8 @@ large file's chunks that no other file shares, except a copy that a checkout's b
 consolidation or pick in progress, or staged work still names. Those copies are listed with what
 holds them, and kept until the file is taken out of that state and `forklift redact apply` runs
 again. The deletion needs the object store to itself: while a command in another bay or a server is
-using it, the deletion is reported as owed, and `forklift redact apply` finishes it later.
+using it, the deletion is reported as owed, and `forklift redact apply` finishes it later. A lock
+file in `.forklift` that cannot be opened or locked fails the deletion instead, naming the file.
 
 In a warehouse with a remote, a redaction applies here only once the remote has applied it too:
 until then it lists as waiting for the remote, so the warehouse can still lift history its remote
