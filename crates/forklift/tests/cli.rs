@@ -16635,6 +16635,13 @@ fn abort_refuses_where_a_folder_respelled_by_case_would_stay() {
     }
     let cases = [
         Respelled {
+            name: "untracked-beside",
+            theirs: renamed_by_merge,
+            left: |warehouse| warehouse.write_file("d/u.txt", "untracked\n"),
+            named: &["\"d/u.txt\"", "\"d\"", "Move it aside first"],
+            way_out: |warehouse| forklift_core::util::file_utils::rename(warehouse.root.join("d/u.txt"), warehouse.root.join("aside")).unwrap(),
+        },
+        Respelled {
             name: "file-in-folder",
             theirs: renamed_by_merge,
             left: |warehouse| {
@@ -16643,13 +16650,6 @@ fn abort_refuses_where_a_folder_respelled_by_case_would_stay() {
             },
             named: &["\"d/x\"", "Move it aside first"],
             way_out: |warehouse| forklift_core::util::file_utils::rename(warehouse.root.join("d/x"), warehouse.root.join("aside")).unwrap(),
-        },
-        Respelled {
-            name: "untracked-beside",
-            theirs: renamed_by_merge,
-            left: |warehouse| warehouse.write_file("d/u.txt", "untracked\n"),
-            named: &["\"d/u.txt\"", "\"d\"", "Move it aside first"],
-            way_out: |warehouse| forklift_core::util::file_utils::rename(warehouse.root.join("d/u.txt"), warehouse.root.join("aside")).unwrap(),
         },
         Respelled {
             name: "renamed-by-hand",
