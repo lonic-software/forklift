@@ -1014,11 +1014,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   or locked, it answers a `500`, not a `503` that would have told clients to wait for ever, and the
   log names the error, not another process. The server keeps trying, about once a second, and
   serves the warehouse again once it can take its store back.
-- **`forklift-server` no longer blames its locks when a command is changing a warehouse's
-  pallets.** A warehouse served with `--warehouses` for the first time while a command in it was
-  changing its pallets was refused with a `503` saying the server could not take its locks. The
-  `503` now says a command on the server is changing its pallets, and to try again once it
-  finishes.
+- **`forklift-server` no longer blames its locks when a command is writing to a warehouse it
+  serves for the first time.** Under `--warehouses`, a warehouse never served before, asked for
+  while a command in it was writing its refs (or installing trust), was refused with a `503` saying
+  the server could not take its locks. The `503` now says a command on the server is writing to it,
+  and to try again once it finishes; the log says why.
 - **A command in an unfinished clone no longer reads a lock file it cannot open as a running
   clone.** When `.forklift`'s lock file could not be opened or locked, the refusal said a forklift
   process that was still running held the lock and to let it finish, and dropped the advice to

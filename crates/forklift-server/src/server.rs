@@ -232,8 +232,10 @@ impl WarehouseHandle {
     /// A handle for a warehouse this process is about to serve: acquires the serve lock and the
     /// shared store-access hold at `root` and keeps both in the handle for its lifetime. Errors if
     /// the root holds an unfinished clone, is already served by another process, or a `gc` or
-    /// full repack is running against it — in each case serving it would be unsafe. Every handle
-    /// the server registers must come from here, in single and multi mode alike.
+    /// full repack is running against it — in each case serving it would be unsafe — or, never
+    /// served before and not `wait`, a command holds its ref lock, so its served mark cannot be
+    /// written yet. Every handle the server registers must come from here, in single and multi
+    /// mode alike.
     ///
     /// The shared hold is tried, never waited for: this runs under the registry mutex, on a
     /// runtime thread.
@@ -241,9 +243,9 @@ impl WarehouseHandle {
     /// The root is marked as served (`tombstone_utils::mark_served`) before the handle is
     /// returned, durably, and a root whose mark cannot be written is refused. A first mark waits for
     /// a bay's ref lock only when `wait` (a single root, served once at startup, under no registry);
-    /// otherwise the root is refused as [`ServingRefusal::Changing`], and a later request serves it: from then on every ref
-    /// removal there leaves a tombstone, which a client that freed its copy of a head this server
-    /// listed relies on.
+    /// otherwise the root is refused as [`ServingRefusal::Changing`], and a later request serves
+    /// it: from then on every ref removal there leaves a tombstone, which a client that freed its
+    /// copy of a head this server listed relies on.
     ///
     /// A root that may lack content (one cloned with `--only` or `--cache`) is refused for
     /// good. Clients treat a served head as proof that the server holds its whole closure:
@@ -404,8 +406,9 @@ enum ServingRefusal {
     /// lock serving needs. It can be served once that ends.
     Busy(String),
 
-    /// It has never been served, and a command in it is changing its pallets (holds its ref lock),
-    /// so its served mark is not written yet. It can be served once that command finishes.
+    /// It has never been served, and a command in it holds its ref lock (a ref write, a trust
+    /// install, a write of its held-heads, sealed-object or withheld record), so its served mark
+    /// cannot be written yet. It can be served once that command finishes.
     Changing,
 
     /// It holds a clone that has not finished: it is resumed or deleted first.
@@ -417,7 +420,7 @@ enum ServingRefusal {
 
     /// Its warehouse marker, fetch scope, sealed-object record, origin record or unavailable record
     /// could not be read, its served mark could not be read or written, or the file of its serve
-    /// lock or store-access lock could not be opened or locked.
+    /// lock, store-access lock or ref lock could not be opened or locked.
     Unreadable(String),
 
     /// It is sparse or a cache, so it may lack content, and is never served.
@@ -452,7 +455,7 @@ impl ServingRefusal {
             | ServingRefusal::OtherFormat(reason)
             | ServingRefusal::Unreadable(reason) => reason,
             ServingRefusal::Changing => format!(
-                "{} is not served yet: a command in it is changing its pallets. Try again once it finishes.",
+                "{} is not served yet: a command is writing to it. Try again once it finishes.",
                 name
             ),
             ServingRefusal::Partial => format!(
@@ -2829,7 +2832,7 @@ fn resolve_handle(state: &AppState,
     // Acquire this warehouse's serve lock as it is served, and hold it in the registry's handle
     // until the handle is let go. Refuses (503) if a `gc` or full repack is running against this
     // warehouse, or another server already serves it — serving it then would be unsafe — and
-    // (503) while a command changes the pallets of one never served before. A partial
+    // (503) while a command writes to one never served before. A partial
     // or sealed warehouse, or one that records an origin, stays refused (409) until it is
     // replaced, one lacking content its unavailable record lists (409) until that is back, one a
     // repair of its record of withheld content left anything unaccounted (409) until the operator
@@ -2852,16 +2855,20 @@ fn resolve_handle(state: &AppState,
                     ),
                 )
             }
-            // No lock was refused and nothing is at fault: the first serve waits for the command,
-            // which ends by itself, so the client is told to try again.
-            ServingRefusal::Changing => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!(
-                    "Warehouse \"{}\" is temporarily unavailable: a command on the server is changing \
-                    its pallets. Try again once it finishes.",
-                    id
-                ),
-            ),
+            // Not a lock serving keeps, and nothing is at fault: the first serve waits for the
+            // command, which ends by itself, so the client is told to try again. Logged, so the
+            // operator can tell this 503 from a held lock's.
+            ServingRefusal::Changing => {
+                tracing::warn!(warehouse = %id, "the warehouse is not served yet: a command holds its ref lock at its first serve");
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!(
+                        "Warehouse \"{}\" is temporarily unavailable: a command on the server is \
+                        writing to it. Try again once it finishes.",
+                        id
+                    ),
+                )
+            }
             // Not the gate's own refusal: its code and next step name this server's directories,
             // and a client would read them as a clone of its own to resume.
             ServingRefusal::Unfinished(_) => (
@@ -9617,10 +9624,13 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
 
-    /// A first serve that finds a command changing the warehouse's pallets (a bay holding its ref
-    /// lock) answers a `503` that says so, not one blaming the server's locks: none was refused.
+    /// A first serve that finds a command writing to the warehouse (a bay holding its ref lock)
+    /// answers a `503` that says so, not one blaming the locks serving keeps: none was refused.
+    ///
+    /// Revert: map `mark_served`'s `false` back to `Busy` → the `503` blames the locks → red. The
+    /// hold is taken on this thread: a second handle on the lock file conflicts with it all the same.
     #[test]
-    fn a_first_serve_during_a_pallet_change_says_a_command_is_changing_them() {
+    fn a_first_serve_during_a_write_says_a_command_is_writing_to_it() {
         let base = scratch_dir("busy-changing");
         let state = Arc::new(capped_state(&base, 4, &["w"]));
         let held = {
@@ -9633,8 +9643,8 @@ mod tests {
         assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             refused.1,
-            "Warehouse \"w\" is temporarily unavailable: a command on the server is changing its \
-            pallets. Try again once it finishes."
+            "Warehouse \"w\" is temporarily unavailable: a command on the server is writing to it. \
+            Try again once it finishes."
         );
 
         drop(held);
