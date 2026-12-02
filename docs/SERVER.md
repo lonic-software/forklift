@@ -316,9 +316,9 @@ revocation by more than about a day.
   500 with a fixed message and no code; the cause, which may name the server's files, is logged
   only. The same holds for a warehouse refused because another process holds its lock: the client
   gets a 503, and the log names the lock. A lock file the server cannot open at all (wrong
-  permissions, a folder in its place, a read-only volume) is a fault of its own: a 500, with the
-  file and the error in the log. An open that may succeed on a later try (the server out of file
-  handles, say) is still a 503.
+  permissions, a folder in its place, a read-only volume, the server out of file handles) is a
+  fault of its own: under `--warehouses`, a 500, with the file and the error in the log, and the
+  next request tries again; under `--root`, the server does not start.
 - **Bundles:** `forklift-server bundle --root …` builds the snapshot served at
   `/v1/bundles/latest` (fast cloning); `rebuild_after_lifts` automates it. The
   bundle is written atomically and streamed, so rebuilds never interrupt serving. A build

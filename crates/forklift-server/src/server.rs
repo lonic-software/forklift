@@ -41,7 +41,7 @@ use forklift_core::util::office_utils::OFFICE_PALLET_NAME;
 use forklift_core::util::pallet_utils::{
     AnchorPrecondition, BoundaryScope, OfficePrecondition, PalletsPrecondition, RefPreconditions, RefUpdateError,
 };
-use forklift_core::util::lock_utils::{self, BaseServeLock, FormatLease, LockFault, ServeLock, StoreAccessLock};
+use forklift_core::util::lock_utils::{self, BaseServeLock, FormatLease, ServeLock, StoreAccessLock};
 use forklift_core::util::token_utils::{Bearer, Credentials, TokenDigest};
 use forklift_core::util::{
     applied_redactions, audit_utils, body_utils, bay_utils, bundle_utils, file_utils, franchise_utils, hook_utils, merge_utils, meta_tree,
@@ -306,9 +306,12 @@ impl WarehouseHandle {
                 return Err(ServingRefusal::Unavailable(unavailable));
             }
 
-            let serve_lock = ServeLock::try_acquire().map_err(lock_fault_refusal)?
+            // Only a holder is busy (a 503 the client waits out). A lock file that cannot be opened
+            // or locked is the server's own fault, a 500, even when it might clear: like every other
+            // read here, and a failed open is not kept, so the next request tries again.
+            let serve_lock = ServeLock::try_acquire().map_err(ServingRefusal::Unreadable)?
                 .map_err(|refused| ServingRefusal::Busy(refused.to_string()))?;
-            let store_access = StoreAccessLock::try_shared_or_held().map_err(lock_fault_refusal)?
+            let store_access = StoreAccessLock::try_shared_or_held().map_err(ServingRefusal::Unreadable)?
                 .map_err(ServingRefusal::Busy)?;
 
             if !forklift_core::util::tombstone_utils::mark_served(wait).map_err(ServingRefusal::Unreadable)? {
@@ -392,9 +395,8 @@ impl Drop for OwedApply {
 /// Why [`WarehouseHandle::serving`] would not serve a root.
 #[derive(Debug)]
 enum ServingRefusal {
-    /// Another server holds it, a `gc` or full repack is running against it, or a lock file could
-    /// not be opened for a reason that may clear by itself ([`LockFault::lasts`]). It can be served
-    /// once that ends.
+    /// Another server holds it, a `gc` or full repack is running against it, or a command in it is
+    /// changing its pallets. It can be served once that ends.
     Busy(String),
 
     /// It holds a clone that has not finished: it is resumed or deleted first.
@@ -406,8 +408,7 @@ enum ServingRefusal {
 
     /// Its warehouse marker, fetch scope, sealed-object record, origin record or unavailable record
     /// could not be read, its served mark could not be read or written, or the file of its serve
-    /// lock or store-access lock could not be opened or locked for a reason that lasts until
-    /// someone acts ([`LockFault::lasts`]).
+    /// lock or store-access lock could not be opened or locked.
     Unreadable(String),
 
     /// It is sparse or a cache, so it may lack content, and is never served.
@@ -2809,10 +2810,10 @@ fn resolve_handle(state: &AppState,
     let handle = Arc::new(
         WarehouseHandle::serving(root, false).map_err(|refusal| match refusal {
             // Not the reader's words: a lock's names its path on this server and what holds it, a
-            // process only the operator can stop. They go to the log. The cause may not clear soon (a
-            // holder that runs on, a host out of file handles), so the text promises nothing.
+            // process only the operator can stop. They go to the log. The holder may run on, so the
+            // text promises nothing about when it ends.
             ServingRefusal::Busy(reason) => {
-                tracing::error!(warehouse = %id, %reason, "the warehouse's locks could not be taken for now");
+                tracing::error!(warehouse = %id, %reason, "the warehouse is busy: another process holds its locks or is changing its pallets");
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
                     format!(
@@ -5289,16 +5290,6 @@ async fn retake_store_access(warehouse: &Arc<WarehouseHandle>) {
             ),
             _ => {}
         }
-    }
-}
-
-/// The refusal of a warehouse whose lock file could not be opened or locked. A holder is busy, and
-/// so is a fault that may clear by itself (out of file handles, say). One that lasts until someone
-/// acts (its permissions, a folder in its place, a read-only volume) is unreadable: no wait mends it.
-fn lock_fault_refusal(fault: LockFault) -> ServingRefusal {
-    match fault.lasts() {
-        true => ServingRefusal::Unreadable(fault.message),
-        false => ServingRefusal::Busy(fault.message),
     }
 }
 
@@ -9073,12 +9064,6 @@ mod tests {
             }
             forklift_core::util::file_utils::remove_dir(&path).unwrap();
         }
-        // A fault that may clear by itself (out of file handles) stays busy, a 503 the client retries.
-        let transient = LockFault { message: "out of handles".to_string(), kind: std::io::ErrorKind::OutOfMemory };
-        assert!(matches!(lock_fault_refusal(transient), ServingRefusal::Busy(m) if m == "out of handles"));
-        let lasting = LockFault { message: "a folder".to_string(), kind: std::io::ErrorKind::IsADirectory };
-        assert!(matches!(lock_fault_refusal(lasting), ServingRefusal::Unreadable(m) if m == "a folder"));
-
         // A drained handle's retake: a deleter's hold waits, an unopenable sidecar is its own error
         // naming the file, and once mended the hold is taken back.
         let handle = WarehouseHandle::serving(root.clone(), false).expect("served once the sidecars open again");
