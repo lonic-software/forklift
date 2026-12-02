@@ -863,20 +863,53 @@ fn open_lock_sidecar(path: &Path) -> Result<std::fs::File, String> {
     }.map_err(|e| format!("Error while opening the lock file \"{}\": {}", path.to_string_lossy(), e))
 }
 
+/// What [`probe_holder`] found on a kernel lock's sidecar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockProbe {
+    /// Another handle holds the lock.
+    Held,
+    /// Nothing holds it, or the sidecar is missing.
+    Free,
+    /// The sidecar could not be opened, read or tried, or is not a file, for this reason, so
+    /// whether anything holds it cannot be told.
+    Unknown(String),
+}
+
 /// Whether another handle — in this process or another — holds the kernel lock on the sidecar at
-/// `path`, which [`WarehouseLock`] takes. A missing sidecar is held by nothing; one that cannot be
-/// opened or tried counts as held, so the caller says a holder may be running rather than that
-/// none is. The probe never creates the sidecar. It tries the lock *shared*, which an exclusive
-/// holder refuses, and releases it at once: for that instant a command taking the lock exclusively
-/// is refused as if another forklift process held it, and running it again succeeds.
-pub fn held_by_another_handle(path: &Path) -> bool {
+/// `path`, which [`WarehouseLock`] takes. A missing sidecar is held by nothing. Only a refused try
+/// is a holder: a sidecar that cannot be opened or read, one that is not a file once opened, or a
+/// try that fails with an error, is
+/// [`LockProbe::Unknown`], never either answer. The probe never creates the sidecar. It tries the
+/// lock *shared*, which an exclusive holder refuses, and releases it at once: for that instant a
+/// command taking the lock exclusively is refused as if another forklift process held it, and
+/// running it again succeeds.
+pub fn probe_holder(path: &Path) -> LockProbe {
     let sidecar = match std::fs::File::open(path) {
         Ok(sidecar) => sidecar,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return LockProbe::Free,
+        Err(e) => return LockProbe::Unknown(format!(
+            "Error while opening the lock file \"{}\": {}", path.to_string_lossy(), e
+        )),
     };
 
-    !matches!(sidecar.try_lock_shared(), Ok(()))
+    // A read-only open and a lock both succeed on a folder on Unix, while the lock itself opens its
+    // sidecar for writing and fails there: an opened sidecar that is not a file is a fault, not a
+    // free lock.
+    match sidecar.metadata() {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return LockProbe::Unknown(format!(
+            "The lock file \"{}\" is not a file", path.to_string_lossy()
+        )),
+        Err(e) => return LockProbe::Unknown(format!(
+            "Error while reading the lock file \"{}\": {}", path.to_string_lossy(), e
+        )),
+    }
+
+    match sidecar.try_lock_shared() {
+        Ok(()) => LockProbe::Free,
+        Err(std::fs::TryLockError::WouldBlock) => LockProbe::Held,
+        Err(std::fs::TryLockError::Error(e)) => LockProbe::Unknown(lock_error(path, &e)),
+    }
 }
 
 /// Open the sidecar at `path` (creating it if needed) and take its kernel lock without waiting.
