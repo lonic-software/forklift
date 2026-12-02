@@ -105,9 +105,15 @@ struct WarehouseHandle {
     _format_lease: Option<FormatLease>,
 
     /// Whether the warehouse is drained for the redaction deleter: while set, every request that
-    /// resolves it is refused with a `503`, so no new reference to the handle is taken. Read and
+    /// resolves it is refused ([`drained_refusal`]), so no new reference to the handle is taken. Read and
     /// written only under the registry mutex, which every resolve takes.
     draining: std::sync::atomic::AtomicBool,
+
+    /// Why the shared store-access hold of a drained warehouse could not be taken back, while that
+    /// stands: its lock file could not be opened or locked on the last try ([`retake_once`]). A
+    /// request refused meanwhile is answered as the server's own fault, a `500`, not as a wait
+    /// ([`drained_refusal`]). Each try sets or clears it.
+    retake_fault: std::sync::Mutex<Option<String>>,
 
     /// Cancelled to cut every bundle download running from this handle, then replaced for the
     /// downloads that start after. A download takes the token in force before it opens the bundle.
@@ -204,6 +210,7 @@ impl WarehouseHandle {
             store_access: std::sync::Mutex::new(None),
             _format_lease: None,
             draining: std::sync::atomic::AtomicBool::new(false),
+            retake_fault: std::sync::Mutex::new(None),
             bundle_cut: std::sync::Mutex::new(tokio_util::sync::CancellationToken::new()),
             redacting: std::sync::atomic::AtomicBool::new(false),
             redact_again: std::sync::atomic::AtomicBool::new(false),
@@ -2723,8 +2730,18 @@ fn resolve_warehouse(state: &Arc<AppState>,
 /// told to wait before trying again (the `Retry-After` of every `503` but a damage refusal).
 const RETRY_AFTER_SECONDS: u64 = 10;
 
-/// The `503` of a request for a warehouse drained for the redaction deleter.
-fn draining_refusal() -> HandlerError {
+/// The refusal of a request for `warehouse`, drained for the redaction deleter: a `503` the client
+/// waits out, or, while the drained warehouse's store-access hold cannot be taken back because its
+/// lock file cannot be opened or locked ([`WarehouseHandle::retake_fault`]), a `500`. Only another
+/// process's hold is a wait; that lock file is the server's own fault, which waiting does not mend.
+fn drained_refusal(warehouse: &WarehouseHandle) -> HandlerError {
+    if let Some(fault) = warehouse.retake_fault.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+        return server_fault(format!(
+            "The warehouse at {} stays drained: its shared store-access hold cannot be taken back: {}",
+            warehouse.root.display(), fault
+        ));
+    }
+
     (
         StatusCode::SERVICE_UNAVAILABLE,
         "The warehouse is briefly unavailable while content redacted or withheld from it is deleted. \
@@ -2735,7 +2752,7 @@ fn draining_refusal() -> HandlerError {
 /// Resolve the warehouse a request addresses: the served one in single mode, the one
 /// named by the `warehouse` path parameter in multi mode. A warehouse that does not
 /// exist on disk is a `404` — creation is explicit (`PUT /warehouses/{id}`), never a
-/// side effect. One drained for the redaction deleter is a `503`.
+/// side effect. One drained for the redaction deleter is refused ([`drained_refusal`]).
 ///
 /// Every reference to a served handle is taken here, under the registry mutex, which is what
 /// lets the deleter's drain ([`drain`]) tell that nothing holds the handle but the registry and
@@ -2747,7 +2764,7 @@ fn resolve_handle(state: &AppState,
 
     let base = match &state.mode {
         ServeMode::Single(handle) => return match handle.draining.load(std::sync::atomic::Ordering::SeqCst) {
-            true => Err(draining_refusal()),
+            true => Err(drained_refusal(handle)),
             false => Ok(Arc::clone(handle)),
         },
         ServeMode::Multi { base } => base,
@@ -2758,7 +2775,7 @@ fn resolve_handle(state: &AppState,
 
     if let Some(handle) = registry.get(&id) {
         return match handle.draining.load(std::sync::atomic::Ordering::SeqCst) {
-            true => Err(draining_refusal()),
+            true => Err(drained_refusal(&handle)),
             false => Ok(handle),
         };
     }
@@ -4754,7 +4771,7 @@ async fn acquire_heavy(state: &AppState, warehouse: &WarehouseHandle) -> Result<
         woken.as_mut().enable();
 
         if warehouse.draining.load(Ordering::SeqCst) {
-            return Err(draining_refusal());
+            return Err(drained_refusal(warehouse));
         }
 
         tokio::select! {
@@ -4764,7 +4781,7 @@ async fn acquire_heavy(state: &AppState, warehouse: &WarehouseHandle) -> Result<
 
                 // A drain marked as the permit was granted.
                 if warehouse.draining.load(Ordering::SeqCst) {
-                    return Err(draining_refusal());
+                    return Err(drained_refusal(warehouse));
                 }
 
                 return Ok(HeavyPermit { _held: permit });
@@ -5270,11 +5287,16 @@ async fn retake_store_access(warehouse: &Arc<WarehouseHandle>) {
 
         let worker = Arc::clone(warehouse);
         let retaken = tokio::task::spawn_blocking(move || retake_once(&worker)).await
-            .unwrap_or_else(|e| Err(format!("The retake of the store-access hold did not finish: {}", e)));
+            .unwrap_or_else(|e| {
+                let error = format!("The retake of the store-access hold did not finish: {}", e);
+                *warehouse.retake_fault.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.clone());
+                Err(error)
+            });
 
-        // Said at once and every minute after: the warehouse answers 503 until this ends. A sidecar
-        // that cannot be opened is no other process: its own reason is said, and it is still
-        // retried, since it may be mended while the warehouse waits.
+        // Said at once and every minute after: the warehouse is refused until this ends, with a 503
+        // while another process holds the store and a 500 while the sidecar is at fault
+        // ([`drained_refusal`]). A sidecar that cannot be opened is no other process: its own reason
+        // is said, and it is still retried, since it may be mended while the warehouse waits.
         match retaken {
             Ok(true) => return,
             Ok(false) if attempt % 60 == 1 => tracing::warn!(
@@ -5293,7 +5315,8 @@ async fn retake_store_access(warehouse: &Arc<WarehouseHandle>) {
     }
 }
 
-/// One try of [`retake_store_access`], on a blocking thread.
+/// One try of [`retake_store_access`], on a blocking thread. The handle's
+/// [`WarehouseHandle::retake_fault`] is set to the error, or cleared, by its outcome.
 ///
 /// # Returns
 /// * `Ok(true)`     - The shared hold is the handle's again.
@@ -5303,7 +5326,10 @@ fn retake_once(warehouse: &WarehouseHandle) -> Result<bool, String> {
     let _scope = StorageRootScope::enter(&warehouse.root);
     let mut store_access = warehouse.store_access.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
-    match StoreAccessLock::try_shared_or_held()? {
+    let tried = StoreAccessLock::try_shared_or_held();
+    *warehouse.retake_fault.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = tried.as_ref().err().cloned();
+
+    match tried? {
         Ok(hold) => {
             // What the other process deleted is forgotten too.
             pack_utils::forget_warehouse();
@@ -5432,8 +5458,9 @@ async fn apply_discharging(
 ///
 /// # Returns
 /// * `Ok(())`            - No apply is owed.
-/// * `Err(HandlerError)` - A `503`: one is still owed at the bound, or the warehouse is drained, or
-///                         the last apply stopped on damage ([`WarehouseHandle::apply_damage`]).
+/// * `Err(HandlerError)` - A `503`: one is still owed at the bound, or the last apply stopped on
+///                         damage ([`WarehouseHandle::apply_damage`]); or the warehouse is drained
+///                         ([`drained_refusal`]).
 async fn await_applies(warehouse: &WarehouseHandle) -> Result<(), HandlerError> {
     let deadline = tokio::time::Instant::now() + APPLY_WAIT;
 
@@ -5459,10 +5486,11 @@ async fn await_applies(warehouse: &WarehouseHandle) -> Result<(), HandlerError> 
 /// # Returns
 /// * `Ok(true)`          - No apply is owed.
 /// * `Ok(false)`         - One is owed, which a discharge may end.
-/// * `Err(HandlerError)` - A `503`: the warehouse is drained, or the last apply stopped on damage.
+/// * `Err(HandlerError)` - The warehouse is drained ([`drained_refusal`]), or a `503`: the last
+///                         apply stopped on damage.
 fn applies_settled(warehouse: &WarehouseHandle) -> Result<bool, HandlerError> {
     if warehouse.draining.load(std::sync::atomic::Ordering::SeqCst) {
-        return Err(draining_refusal());
+        return Err(drained_refusal(warehouse));
     }
 
     if !warehouse.applies_closed() {
@@ -5827,7 +5855,7 @@ async fn get_bundle(State(state): State<Arc<AppState>>,
     // Resolved before a drain's mark, but took the token after its cut: the drain waits for this
     // request, so it stops here rather than stream past the cut.
     if warehouse.draining.load(std::sync::atomic::Ordering::SeqCst) {
-        return error_response(draining_refusal());
+        return error_response(drained_refusal(&warehouse));
     }
 
     // The path resolves synchronously under the scope; only the streaming is async.
@@ -9851,10 +9879,13 @@ mod tests {
     }
 
     /// A drained warehouse is refused with a `503` that says when to try again, and served again
-    /// once the drain ends.
+    /// once the drain ends. While its store-access hold cannot be taken back because the lock file
+    /// cannot be opened, it is refused as the server's own fault, a `500`, and once the file opens
+    /// again, with the `503` again.
     ///
     /// Revert: resolve without looking at the drain mark → the request is served → red. Drop the
-    /// `Retry-After` → red.
+    /// `Retry-After` → red. Leave the retake's fault unrecorded → a `503` → red. Never clear it → a
+    /// `500` after the mend → red.
     #[tokio::test]
     async fn a_drained_warehouse_is_refused_until_it_is_served_again() {
         let base = scratch_dir("drain-refused");
@@ -9866,6 +9897,26 @@ mod tests {
         assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE);
         let response = error_response(refused);
         assert_eq!(response.headers().get(axum::http::header::RETRY_AFTER).unwrap(), &RETRY_AFTER_SECONDS.to_string());
+
+        // The deleter let the shared hold go, and its lock file can no longer be opened.
+        *handle.store_access.lock().unwrap() = None;
+        let sidecar = base.join("w1").join(FOLDER_NAME_FORKLIFT_ROOT).join("store-access.lock");
+        forklift_core::util::file_utils::remove_file(&sidecar).unwrap();
+        std::fs::create_dir(&sidecar).unwrap();
+        assert!(retake_once(&handle).is_err(), "the folder in its place cannot be opened");
+        let refused = resolve_handle(&state, &warehouse_params("w1")).err().expect("refused while the hold is not back");
+        assert_eq!(refused.0, StatusCode::INTERNAL_SERVER_ERROR, "a lock-file fault is the server's own: {:?}", refused);
+        assert!(refused.1.contains(&*sidecar.to_string_lossy()), "the log names the lock file: {}", refused.1);
+        let response = error_response(refused);
+        assert!(response.headers().get(axum::http::header::RETRY_AFTER).is_none(), "no wait is promised");
+        let body = body_text(response).await;
+        assert!(!body.contains(&*base.to_string_lossy()) && body.contains("operator can find the cause"),
+            "the client is told the server failed, and no path: {}", body);
+
+        forklift_core::util::file_utils::remove_dir(&sidecar).unwrap();
+        assert_eq!(retake_once(&handle), Ok(true), "taken back once the lock file opens");
+        let refused = resolve_handle(&state, &warehouse_params("w1")).err().expect("still drained");
+        assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "the fault is cleared once the hold is back");
 
         undrain(&state, &handle);
         let again = resolve_handle(&state, &warehouse_params("w1")).expect("served again");
@@ -10078,7 +10129,7 @@ mod tests {
         let (_, refused) = tokio::join!(drain(&state, &handle, std::time::Duration::from_millis(200)),
                                         tokio::time::timeout(bound, waiting));
         let refused = refused.expect("woken by the drain").unwrap().unwrap_err();
-        assert_eq!(refused, draining_refusal());
+        assert_eq!(refused, drained_refusal(&handle));
 
         drop((handle, state));
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
