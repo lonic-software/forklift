@@ -1009,8 +1009,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   `.forklift` that could not be opened or locked (wrong permissions, a folder in its place, or one
   missing on a read-only volume), the server refused it with a `503` and told the client to wait,
   as if another server or maintenance were running. It now answers a `500` and logs the lock file
-  and the error; the next request tries again. While a drained warehouse waits to take its store back, the log
-  names that error too, not another process.
+  and the error; the next request tries again. While a drained warehouse waits to take its store
+  back, the log names that error too, not another process.
 - **A command in an unfinished clone no longer reads a lock file it cannot open as a running
   clone.** When `.forklift`'s lock file could not be opened or locked, the refusal said a forklift
   process that was still running held the lock and to let it finish, and dropped the advice to

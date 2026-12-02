@@ -867,8 +867,8 @@ fn open_store_access_sidecar() -> Result<(std::fs::File, PathBuf), String> {
 /// file mode leaves it read-only to us, or sit on a volume mounted read-only. On a local volume a
 /// kernel lock needs only a read handle, so a read-write open refused for either reason falls back
 /// to a read-only one rather than locking that user out. On Linux's NFS client, which runs `flock`
-/// as a POSIX lock (flock(2)), an exclusive lock needs a write handle (fcntl(2), `EBADF`), so there
-/// the exclusive side still fails, as a fault.
+/// as a POSIX lock (flock(2)) unless the mount sets `local_lock=flock`, an exclusive lock needs a
+/// write handle (fcntl(2), `EBADF`), so there the exclusive side may still fail, as a fault.
 fn open_lock_sidecar(path: &Path) -> Result<std::fs::File, String> {
     open_lock_sidecar_with(path, open_writable_sidecar, |path: &Path| std::fs::File::open(path))
 }
@@ -1210,11 +1210,6 @@ mod tests {
         assert!(deleter_ok, "a deleter takes the exclusive side through a read-only sidecar");
     }
 
-    /// On a volume mounted read-only, the read-write open of a sidecar that is there is refused for
-    /// the volume, not the file's mode, and a read-only open still gives a handle that takes either
-    /// side of a kernel lock. Where the sidecar is missing, or is not a file, there is nothing to
-    /// open read-only, and the refusal is the error. The refusal is injected, as a read-only volume
-    /// reports it, since mounting one needs privileges a test does not have.
     /// A format lock that is missing and cannot be created is refused, and the way out depends on
     /// why: a user who may not write the folder needs one who may, while on a volume mounted
     /// read-only nobody can, so the step is to create it where the volume is writable.
@@ -1248,6 +1243,12 @@ mod tests {
         }
     }
 
+    /// On a volume mounted read-only, the read-write open of a sidecar that is there is refused for
+    /// the volume, not the file's mode, and a read-only open still gives a handle that takes either
+    /// side of a kernel lock. Where the sidecar is missing, or is not a file, there is nothing to
+    /// open read-only, and the refusal is the error. Where the read-only open fails too, both
+    /// errors are named. The refusals are injected, as a read-only volume reports them, since
+    /// mounting one needs privileges a test does not have.
     #[test]
     fn a_sidecar_on_a_read_only_volume_is_opened_read_only_only_when_it_is_a_file() {
         let temp = std::env::temp_dir().join(format!("forklift-sidecar-erofs-{}", std::process::id()));
