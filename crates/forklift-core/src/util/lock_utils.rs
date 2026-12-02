@@ -1212,13 +1212,16 @@ mod tests {
 
     /// A format lock that is missing and cannot be created is refused, and the way out depends on
     /// why: a user who may not write the folder needs one who may, while on a volume mounted
-    /// read-only nobody can, so the step is to create it where the volume is writable.
+    /// read-only nobody can, so the step is to create it where the volume is writable. One that is
+    /// there is opened read-only instead, and when that fails too, both errors are named.
     #[test]
     fn a_missing_format_lock_names_the_way_out_its_refusal_allows() {
         let temp = std::env::temp_dir().join(format!("forklift-format-erofs-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let missing = temp.join(FILE_NAME_FORMAT_LOCK);
+        let present = temp.join("present.lock");
+        std::fs::write(&present, b"").unwrap();
         let refused = |kind: std::io::ErrorKind| move |_: &Path| -> std::io::Result<std::fs::File> {
             Err(std::io::Error::from(kind))
         };
@@ -1226,7 +1229,20 @@ mod tests {
 
         let volume = create_format_sidecar_with(&missing, refused(std::io::ErrorKind::ReadOnlyFilesystem), read);
         let mode = create_format_sidecar_with(&missing, refused(std::io::ErrorKind::PermissionDenied), read);
+        let there = create_format_sidecar_with(&present, refused(std::io::ErrorKind::ReadOnlyFilesystem), read)
+            .map(|file| file.try_lock_shared().is_ok());
+        let neither = create_format_sidecar_with(&present, refused(std::io::ErrorKind::ReadOnlyFilesystem),
+                                                 refused(std::io::ErrorKind::PermissionDenied));
         crate::util::file_utils::remove_dir_all(&temp).ok();
+
+        assert!(matches!(there, Ok(true)), "a format lock there on a read-only volume is opened read-only and locks: {:?}", there.err());
+        let volume_refusal = std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem).to_string();
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string();
+        match neither {
+            Err(CoreError::Other(e)) => assert!(e.contains(&volume_refusal) && e.contains(&denied),
+                "a format lock neither open can take names both refusals, got: {}", e),
+            other => panic!("a format lock neither open can take is a fault, got: {:?}", other.err()),
+        }
 
         match volume {
             Err(CoreError::Refusal { code: RefusalCode::WarehouseLeaseMissing, message, next_step, .. }) => {
