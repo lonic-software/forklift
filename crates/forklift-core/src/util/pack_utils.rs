@@ -5623,7 +5623,7 @@ pub(crate) struct IndexRebuild {
     pub unsynced: Vec<(PathBuf, String)>,
     /// Each data file whose index could not be rebuilt, with the reason.
     pub failed: Vec<(PathBuf, String)>,
-    /// Why the rebuild did not run at all: the object-store lock could not be taken.
+    /// Why the rebuild did not run at all: another process holds the object-store lock.
     pub skipped: Option<String>,
 }
 
@@ -5639,21 +5639,29 @@ pub(crate) struct IndexRebuild {
 /// with no index gets one only where none stands by the time it is renamed in. A failed sync of the pack folder after
 /// the rename records a taint for the index, and the index is listed as unsynced. Runs under
 /// [`lock_utils::StoreLock`],
-/// so it never races a compaction; when the lock is held the rebuild is skipped and says why.
+/// so it never races a compaction; when another process holds the lock the rebuild is skipped and
+/// says why. A lock file that cannot be opened or locked is no holder: no wait mends it, so it
+/// fails the rebuild instead.
 ///
 /// # Returns
 /// * `Ok(IndexRebuild)` - What was rebuilt, what could not be and why, or why nothing ran.
-/// * `Err(String)`      - The pack folder could not be listed.
+/// * `Err(String)`      - The pack folder could not be listed, or the object-store lock file could
+///                        not be opened or locked.
 pub(crate) fn rebuild_pack_indexes() -> Result<IndexRebuild, String> {
     let folder = pack_folder();
-    if rebuild_candidates(&folder)?.is_empty() {
+    // A listing that fails before the lock is taken is not yet a failure: a compaction rewriting
+    // the folder makes it fail too, and that holder is a reason to skip. The listing under the
+    // lock below decides.
+    if rebuild_candidates(&folder).is_ok_and(|candidates| candidates.is_empty()) {
         return Ok(IndexRebuild::default());
     }
 
     let _store = match lock_utils::StoreLock::acquire() {
         Ok(lock) => lock,
         // Readable text, not a frame: heal prints it as a note.
-        Err(error) => return Ok(IndexRebuild { skipped: Some(error.to_string()), ..IndexRebuild::default() }),
+        Err(held @ crate::error::CoreError::Refusal { .. }) =>
+            return Ok(IndexRebuild { skipped: Some(held.to_string()), ..IndexRebuild::default() }),
+        Err(crate::error::CoreError::Other(fault)) => return Err(fault),
     };
 
     let mut report = IndexRebuild::default();
@@ -14140,9 +14148,11 @@ pub(crate) mod tests {
     }
 
     /// While another process holds the object-store lock the rebuild does not run and says why, in
-    /// readable text.
+    /// readable text, even when the pack folder cannot be listed before the lock is tried; a lock
+    /// file that cannot be opened fails it instead.
     /// Mutation: rebuild without the lock → the index is published → red; pass the refusal on as a
-    /// frame → the separator assertion is red.
+    /// frame → the separator assertion is red; skip on any lock error → the unopenable leg is red;
+    /// fail on the listing before the lock → the unlistable leg is red.
     #[test]
     fn the_rebuild_is_skipped_while_the_store_lock_is_held() {
         let (temp, _scope) = salvage_root("fork449-rebuild-busy");
@@ -14160,7 +14170,36 @@ pub(crate) mod tests {
         assert!(!skipped.contains('\u{1f}'), "{:?}", skipped);
         assert!(skipped.contains("is maintaining the object store") && skipped.contains("run the command again"), "{:?}", skipped);
         assert!(!index.exists());
+
+        // A pack folder that cannot be listed while the lock is held (as a compaction rewriting it
+        // makes it) is the holder's doing: skipped, not failed.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let folder = pack_folder();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let listed = std::fs::read_dir(&folder).is_ok();
+            let busy = rebuild_pack_indexes();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if listed {
+                eprintln!("skipped: this process lists a folder it has no read permission on");
+            } else {
+                assert!(busy.as_ref().is_ok_and(|report| report.skipped.is_some()), "{:?}", busy);
+            }
+        }
         drop(held);
+
+        // A lock file that cannot be opened (a folder in its place) is no holder: the rebuild
+        // fails naming it, rather than reporting a busy store a wait would mend.
+        let sidecar = crate::globals::forklift_root().join("store.lock");
+        let _ = file_utils::remove_file(&sidecar);
+        std::fs::create_dir(&sidecar).unwrap();
+        match rebuild_pack_indexes() {
+            Err(error) => assert!(error.contains(&*sidecar.to_string_lossy()), "the error names the lock file: {}", error),
+            Ok(report) => panic!("an unopenable store lock is a failure, not a skip: {:?}", report),
+        }
+        assert!(!index.exists());
+        file_utils::remove_dir(&sidecar).unwrap();
 
         assert_eq!(rebuild_pack_indexes().unwrap().rebuilt.len(), 1);
         assert_eq!(salvage_read(&hash), "Verified");

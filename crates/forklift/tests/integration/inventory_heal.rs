@@ -274,6 +274,25 @@ fn a_folder_in_place_of_the_metadata_file_is_named_by_heal() {
     assert!(error["details"]["objects_lost"]["hashes"].to_string().contains(&tree), "{}", error);
     // The run checked, and may have repaired, more than the record: it does not claim otherwise.
     assert!(!error["message"].as_str().unwrap().contains("Nothing was changed"), "{}", error);
+
+    // A pack-index rebuild that could not run (a folder in place of the store's lock file, with an
+    // index lost) is named with what to fix, not left to a heal after the inventory's own step,
+    // which would meet the same fault.
+    let compacted = area.run(&["store", "compact", "--all"]);
+    assert!(compacted.status.success(), "{}", text(&compacted.stderr));
+    let packs = area.root().join(".forklift/objects/pack");
+    let listed: Vec<PathBuf> = std::fs::read_dir(&packs).map(|entries| entries.map(|entry| entry.unwrap().path()).collect()).unwrap_or_default();
+    let index = listed.iter().find(|path| path.extension().is_some_and(|extension| extension == "idx")).cloned()
+        .unwrap_or_else(|| panic!("compaction wrote an index: {:?} {}", listed, text(&compacted.stdout)));
+    forklift_core::util::file_utils::remove_file(&index).unwrap();
+    let _ = forklift_core::util::file_utils::remove_file(area.root().join(".forklift/store.lock"));
+    std::fs::create_dir(area.root().join(".forklift/store.lock")).unwrap();
+    let error = inventory_damaged(&area.run(&["--json", "heal"]));
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("the pack-index rebuild could not run, so fix what stopped it, then run \"forklift heal\"; it failed with:")
+        && message.contains("store.lock"), "{}", error);
+    assert!(!message.contains("a heal after the rebuild checks again"), "{}", error);
+    forklift_core::util::file_utils::remove_dir(area.root().join(".forklift/store.lock")).unwrap();
 }
 
 /// The folder `a/b` is gone from the working tree with its removal unstaged, so only the base's

@@ -438,6 +438,48 @@ fn heal_rebuilds_a_lost_unparseable_or_damaged_index_from_its_data_file() {
     }
 }
 
+/// Objects only a lost index reaches read as lost while heal's rebuild does not run. When another
+/// process holds the object-store lock, the way out is another heal; when the lock file cannot be
+/// opened, it is that fault fixed first, named, then a heal — never a backup, and never a bare
+/// heal that meets the same fault again.
+/// Mutation: skip the rebuild on any lock error → the unopenable leg's step is "forklift heal",
+/// red; read a failed rebuild as one that ran → its step is a backup, red.
+#[test]
+fn heal_names_what_stopped_the_index_rebuild_before_calling_objects_lost() {
+    let area = Area::new("rebuild-stopped");
+    area.prepare("w");
+    area.stack("w", "f.txt", "one\n");
+    area.ok("w", &["store", "compact", "--all"]);
+    let index = area.only_pack("w").with_extension("idx");
+    forklift_core::util::file_utils::remove_file(&index).unwrap();
+    let store_lock = area.path("w/.forklift/store.lock");
+
+    // A lock file that cannot be opened: a folder in its place.
+    let _ = forklift_core::util::file_utils::remove_file(&store_lock);
+    std::fs::create_dir(&store_lock).unwrap();
+    let error = area.refused("w", &["heal"], "objects_lost", 58);
+    let step = error["next_step"].as_str().unwrap();
+    assert!(step.starts_with("fix what stopped the pack-index rebuild, then run \"forklift heal\"; the rebuild failed with: "), "{}", error);
+    // Named by its file and its warehouse: the process spells the path natively, the test does not.
+    assert!(step.contains("store.lock") && step.contains("rebuild-stopped"), "the step names the lock file: {}", error);
+    // The index-less pack is said to wait on that failure, not to have failed its own rebuild.
+    assert!(error["details"]["notes"].to_string().contains("was not rebuilt from its data file this run because the rebuild could not run"),
+        "{}", error);
+    assert!(!index.exists());
+    forklift_core::util::file_utils::remove_dir(&store_lock).unwrap();
+
+    // Another process holds the lock: a heal once it lets go.
+    let held = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&store_lock).unwrap();
+    held.try_lock().unwrap();
+    let error = area.refused("w", &["heal"], "objects_lost", 58);
+    assert_eq!(error["next_step"], "forklift heal", "{}", error);
+    drop(held);
+
+    area.ok("w", &["heal"]);
+    assert!(index.exists());
+    area.ok("w", &["stocktake"]);
+}
+
 #[test]
 fn lost_keys_are_recovered_by_regenesis_and_every_clone_accepts_it_once_named() {
     let area = Area::new("regenesis");

@@ -13,6 +13,7 @@ use forklift_core::util::warehouse_utils::{self, WarehouseMode};
 use forklift_core::util::applied_redactions::{self, RedactionState};
 use forklift_core::util::unavailable_heal::{self, RemoteError};
 use forklift_core::util::{config_utils, file_utils, office_utils, origin_utils, pallet_utils, park_utils, recovery_utils, redaction_utils, sealed_utils, tree_utils, unavailable};
+use forklift_core::util::recovery_utils::IndexRebuildRun;
 use crate::output::{self, CommandOutput};
 
 /// The note of a re-apply of redactions that could not run, followed by why.
@@ -1052,8 +1053,12 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
         if let Some(CoreError::Refusal { message, next_step, .. }) = standing {
             lines.push(format!("{} Its own next step, after the rebuild: {}", message, next_step));
         }
-        if report.objects_lost.is_some() && (outcome.index_rebuild_skipped || origin_unanswered) {
-            lines.push("The check for lost objects may be short; a heal after the rebuild checks again.".to_string());
+        if report.objects_lost.is_some() {
+            if let Some(line) = index_rebuild_failed_line(&outcome.index_rebuild) {
+                lines.push(line);
+            } else if outcome.index_rebuild == IndexRebuildRun::Busy || origin_unanswered {
+                lines.push("The check for lost objects may be short; a heal after the rebuild checks again.".to_string());
+            }
         }
         // The step that failed leads, with its own code and next step when it has them. A failure
         // without one (a store that cannot be listed, a write that fails) stays uncoded: no code
@@ -1109,9 +1114,10 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
 
     if let Some(lost) = &report.objects_lost {
         if let Some(refused) = remote_refused {
-            return Err(with_report(&report, refused, objects_lost_lines(&report, lost)).into());
+            let lines = objects_lost_lines(&report, lost).into_iter().chain(index_rebuild_failed_line(&outcome.index_rebuild));
+            return Err(with_report(&report, refused, lines.collect()).into());
         }
-        return Err(objects_lost_refusal(&report, lost, outcome.index_rebuild_skipped || origin_unanswered).into());
+        return Err(objects_lost_refusal(&report, lost, &outcome.index_rebuild, origin_unanswered).into());
     }
 
     if report.refs_refused.is_empty() {
@@ -1440,15 +1446,38 @@ impl ObjectsLost {
     }
 }
 
+/// The line a refusal led by another step carries when this run's pack-index rebuild failed:
+/// objects only a lost index reaches read as lost until that failure is fixed and heal runs again.
+fn index_rebuild_failed_line(rebuild: &IndexRebuildRun) -> Option<String> {
+    match rebuild {
+        IndexRebuildRun::Failed(why) => Some(format!(
+            "The check for lost objects may be short: the pack-index rebuild could not run, so fix what stopped it, \
+            then run \"forklift heal\"; it failed with: {}",
+            why
+        )),
+        IndexRebuildRun::Ran | IndexRebuildRun::Busy => None,
+    }
+}
+
 /// The `objects_lost` refusal of a run that found reachable objects the store cannot give back,
-/// carrying the whole report. A damaged ref left standing is listed too.
-fn objects_lost_refusal(report: &HealReport, lost: &ObjectsLost, rebuild_skipped: bool) -> CoreError {
+/// carrying the whole report. A damaged ref left standing is listed too. While this run's index
+/// rebuild did not run, or the origin did not answer, the loss may be short of final, so the step
+/// is another heal: after the failure that stopped the rebuild is fixed, when it failed.
+fn objects_lost_refusal(report: &HealReport, lost: &ObjectsLost, rebuild: &IndexRebuildRun, origin_unanswered: bool) -> CoreError {
     let lines = objects_lost_lines(report, lost);
 
+    // Exhaustive, so a new outcome is decided here rather than falling to the backup step.
+    let rerun = match rebuild {
+        IndexRebuildRun::Failed(why) => Some(format!(
+            "fix what stopped the pack-index rebuild, then run \"forklift heal\"; the rebuild failed with: {}", why
+        )),
+        IndexRebuildRun::Busy => Some("forklift heal".to_string()),
+        IndexRebuildRun::Ran => origin_unanswered.then(|| "forklift heal".to_string()),
+    };
     let next_step = if lost.foreign_index {
         "re-create the warehouse with this build of Forklift: the pack folder holds an index another build wrote".to_string()
-    } else if rebuild_skipped {
-        "forklift heal".to_string()
+    } else if let Some(step) = rerun {
+        step
     } else if lost.staged_only && !lost.staged.is_empty() {
         let unload = unload_step_when(&lost.staged, cfg!(windows));
         match lost.staged_elsewhere.is_empty() {
@@ -2517,9 +2546,21 @@ pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
 
 #[cfg(test)]
 mod tests {
-    use super::{append_notes, deferred_sentences, ref_heal, taint_sentence, trust_after_said, unjudged_sentences, unload_step_when, LostObject, ObjectsLost, OperationOutcome, OperationRecovery, UnreadPallet};
+    use super::{append_notes, deferred_sentences, index_rebuild_failed_line, ref_heal, taint_sentence, trust_after_said, unjudged_sentences, unload_step_when, LostObject, ObjectsLost, OperationOutcome, OperationRecovery, UnreadPallet};
     use forklift_core::util::office_utils::{TrustFileWritten, TrustRestored};
-    use forklift_core::util::recovery_utils::HealOutcome;
+    use forklift_core::util::recovery_utils::{HealOutcome, IndexRebuildRun};
+
+    // Only a failed rebuild adds a line to a refusal another step leads, and it names the failure.
+    #[test]
+    fn only_a_failed_index_rebuild_is_named_beside_another_step() {
+        assert_eq!(index_rebuild_failed_line(&IndexRebuildRun::Ran), None);
+        assert_eq!(index_rebuild_failed_line(&IndexRebuildRun::Busy), None);
+        assert_eq!(
+            index_rebuild_failed_line(&IndexRebuildRun::Failed("the lock file is a folder".to_string())).as_deref(),
+            Some("The check for lost objects may be short: the pack-index rebuild could not run, so fix what stopped it, \
+                then run \"forklift heal\"; it failed with: the lock file is a folder"),
+        );
+    }
 
     // A failure after the taint recovery says the taint it cleared, with the paths it restaged and
     // resolved, and nothing when no taint stood.
@@ -2530,7 +2571,7 @@ mod tests {
             restaged: restaged.iter().map(|path| path.to_string()).collect(),
             resolved: resolved.iter().map(|path| path.to_string()).collect(),
             notes: Vec::new(),
-            index_rebuild_skipped: false,
+            index_rebuild: IndexRebuildRun::Ran,
         };
         assert_eq!(taint_sentence(&outcome(false, &[], &[])), None);
         assert_eq!(taint_sentence(&outcome(true, &[], &[])).as_deref(), Some("Durability taint cleared."));

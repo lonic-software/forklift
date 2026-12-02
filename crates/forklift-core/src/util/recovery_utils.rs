@@ -315,10 +315,23 @@ pub struct HealOutcome {
     /// [`run`]'s own doc comment) — and (F6, PR #120 round 2) one line per trust-pin root this run
     /// confirmed is genuinely never held locally (see [`never_held_pin_note`]).
     pub notes: Vec<String>,
-    /// Whether the pack-index rebuild ([`pack_utils::rebuild_pack_indexes`]) had work to do but
-    /// did not run because another process held the object-store lock, so a re-run may recover
-    /// what this one could not read.
-    pub index_rebuild_skipped: bool,
+    /// How this run's pack-index rebuild ([`pack_utils::rebuild_pack_indexes`]) went.
+    pub index_rebuild: IndexRebuildRun,
+}
+
+/// How a heal run's pack-index rebuild went. Objects only a missing or damaged index reaches read
+/// as lost until a rebuild runs, so a heal that ends on lost objects says which way out applies.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum IndexRebuildRun {
+    /// It ran, or had nothing to do.
+    #[default]
+    Ran,
+    /// It had work to do, but another process held the object-store lock: a heal after that
+    /// process finishes may recover what this one could not read.
+    Busy,
+    /// It could not run, for this reason (the pack folder could not be listed, or the object-store
+    /// lock file could not be opened or locked). No wait mends it: the failure is fixed first.
+    Failed(String),
 }
 
 /// Why [`run`] left the taint standing, or could not run.
@@ -361,7 +374,7 @@ impl std::fmt::Display for RunRefused {
 impl HealOutcome {
     fn nothing() -> HealOutcome {
         HealOutcome {
-            was_tainted: false, restaged: Vec::new(), resolved: Vec::new(), notes: Vec::new(), index_rebuild_skipped: false,
+            was_tainted: false, restaged: Vec::new(), resolved: Vec::new(), notes: Vec::new(), index_rebuild: IndexRebuildRun::Ran,
         }
     }
 }
@@ -414,12 +427,18 @@ pub async fn run(progress: Option<&dyn Fn(&str)>) -> Result<HealOutcome, RunRefu
     //
     // The index rebuild goes first, so the snapshot and the passes after it see what it rebuilt.
     let mut pack_warnings = Vec::new();
-    let rebuild = pack_utils::rebuild_pack_indexes().unwrap_or_else(|e| {
-        pack_warnings.push(format!("pack indexes could not be rebuilt this run: {}", e));
-        pack_utils::IndexRebuild::default()
-    });
+    // A rebuild that failed is not one that ran: objects only its indexes reach would read as
+    // lost for good, and the way out is the failure fixed, not a backup and not a bare re-run.
+    let (rebuild, rebuild_run) = match pack_utils::rebuild_pack_indexes() {
+        Ok(rebuild) if rebuild.skipped.is_some() => (rebuild, IndexRebuildRun::Busy),
+        Ok(rebuild) => (rebuild, IndexRebuildRun::Ran),
+        Err(e) => {
+            pack_warnings.push(format!("pack indexes could not be rebuilt this run: {}", e));
+            (pack_utils::IndexRebuild::default(), IndexRebuildRun::Failed(e))
+        }
+    };
     pack_warnings.extend(index_rebuild_lines(&rebuild));
-    match pack_health_warning_lines(&rebuild) {
+    match pack_health_warning_lines(&rebuild, &rebuild_run) {
         Ok(lines) => pack_warnings.extend(lines),
         Err(e) => pack_warnings.push(format!("pack health could not be determined this run: {}", e)),
     }
@@ -427,7 +446,7 @@ pub async fn run(progress: Option<&dyn Fn(&str)>) -> Result<HealOutcome, RunRefu
     match run_pass(&root, progress).await {
         Ok(mut outcome) => {
             outcome.notes.extend(pack_warnings);
-            outcome.index_rebuild_skipped = rebuild.skipped.is_some();
+            outcome.index_rebuild = rebuild_run;
             Ok(outcome)
         }
         Err(refused) => Err(RunRefused { error: with_pack_warnings(refused.error, &pack_warnings), ..refused }),
@@ -477,7 +496,7 @@ async fn run_pass(root: &Path, progress: Option<&dyn Fn(&str)>) -> Result<HealOu
             // like a vanished-and-unreferenced hash, not in `restaged`.
             resolved: display_paths(attempt.recovered_packed.iter()),
             notes: Vec::new(),
-            index_rebuild_skipped: false,
+            index_rebuild: IndexRebuildRun::Ran,
         });
     }
 
@@ -528,7 +547,7 @@ fn index_rebuild_lines(rebuild: &pack_utils::IndexRebuild) -> Vec<String> {
 /// its own remedy: a damaged pack still serves its sound parts, a foreign-version index means
 /// re-creating the warehouse (moving it aside would hide its objects), and an unparseable index or
 /// a data file without one says why the rebuild could not recover it.
-fn pack_health_warning_lines(rebuild: &pack_utils::IndexRebuild) -> Result<Vec<String>, String> {
+fn pack_health_warning_lines(rebuild: &pack_utils::IndexRebuild, run: &IndexRebuildRun) -> Result<Vec<String>, String> {
     let snapshot = pack_utils::pack_health_snapshot()?;
     let mut lines = Vec::with_capacity(
         snapshot.quarantined.len() + snapshot.unenumerable.len() + snapshot.damaged.len() + snapshot.foreign.len()
@@ -539,8 +558,12 @@ fn pack_health_warning_lines(rebuild: &pack_utils::IndexRebuild) -> Result<Vec<S
         if let Some((_, reason)) = rebuild.failed.iter().find(|(failed, _)| failed == data_path) {
             return format!("it could not be rebuilt from its data file: {}", reason);
         }
-        if rebuild.skipped.is_some() {
-            return "it was not rebuilt from its data file this run because the object store is busy".to_string();
+        match run {
+            IndexRebuildRun::Busy =>
+                return "it was not rebuilt from its data file this run because the object store is busy".to_string(),
+            IndexRebuildRun::Failed(_) =>
+                return "it was not rebuilt from its data file this run because the rebuild could not run".to_string(),
+            IndexRebuildRun::Ran => {}
         }
         match data_path.is_file() {
             true => "it could not be rebuilt from its data file".to_string(),
@@ -1368,7 +1391,7 @@ async fn resolve_the_rest(
             restaged: display_paths(attempt.restaged.iter()),
             resolved,
             notes,
-            index_rebuild_skipped: false,
+            index_rebuild: IndexRebuildRun::Ran,
         })
     } else {
         let kept_by_unread_refs = if kept_for_an_incomplete_walk { walk.unread_refs } else { Vec::new() };
@@ -1693,7 +1716,7 @@ fn rescan_torn_taint(
             restaged: Vec::new(),
             resolved: Vec::new(),
             notes,
-            index_rebuild_skipped: false,
+            index_rebuild: IndexRebuildRun::Ran,
         })
     } else {
         report(format!(
@@ -12782,7 +12805,7 @@ mod tests {
             crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
             let chunk = store_chunk(b"a chunk in a damaged pack");
             pack_as_unreadable(&chunk, Unreadable::CorruptBucket);
-            pack_health_warning_lines(&pack_utils::IndexRebuild::default()).unwrap()
+            pack_health_warning_lines(&pack_utils::IndexRebuild::default(), &IndexRebuildRun::Ran).unwrap()
         };
         crate::util::file_utils::remove_dir_all(&dir).ok();
 

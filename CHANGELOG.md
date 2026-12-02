@@ -1017,6 +1017,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   change the command when the last attempt fails the same way every time. It now names the lock
   file and the error, says a clone may still be running, and keeps the step the clone's last
   failure earned.
+- **`heal` no longer reads a lock file it cannot open as a busy object store, nor a failed index
+  rebuild as one that ran.** When the object store's lock file could not be opened or locked,
+  `heal` skipped its pack-index rebuild as if another process held the store, and told you to run
+  `heal` again, which met the same fault. When the rebuild failed outright, objects only a lost
+  index reaches were reported lost (`objects_lost`, exit 58) with a backup as the way out. Now a
+  failed rebuild's step names what stopped it, to fix before running `heal` again; a busy store
+  still asks for another `heal` once the other process finishes.
 - **A pack whose index failed to publish is completed, not left unreadable or removed.** Writing a
   pack renames its data file into place and then its index. When the index rename failed, or a
   rename took effect while reporting an error, the data file was left with no index beside it, so
