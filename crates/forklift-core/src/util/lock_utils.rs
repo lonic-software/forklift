@@ -891,6 +891,18 @@ pub fn probe_holder(path: &Path) -> LockProbe {
         )),
     };
 
+    // A read-only open and a lock both succeed on a folder on Unix, while the lock itself opens its
+    // sidecar for writing and fails there: anything but a file is a fault, not a free lock.
+    match sidecar.metadata() {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return LockProbe::Unknown(format!(
+            "The lock file \"{}\" is not a file", path.to_string_lossy()
+        )),
+        Err(e) => return LockProbe::Unknown(format!(
+            "Error while reading the lock file \"{}\": {}", path.to_string_lossy(), e
+        )),
+    }
+
     match sidecar.try_lock_shared() {
         Ok(()) => LockProbe::Free,
         Err(std::fs::TryLockError::WouldBlock) => LockProbe::Held,
