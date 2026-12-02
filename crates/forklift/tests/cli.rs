@@ -16622,17 +16622,22 @@ fn abort_refuses_over_a_file_beneath_a_folder_the_merge_renamed_by_case() {
     assert_eq!(read(&warehouse, "D/x/y"), "y\n");
 }
 
-/// The other side turned the head's file `p` into a folder. Anything in it the merge did not put
-/// there, a file or an empty folder, would keep the folder in place, and the head's file could not
-/// be written: the abort refuses, naming it, and succeeds once it is moved aside.
+/// The other side turned the head's file `p` into a folder, named `p`, or `P`, which on a volume
+/// that folds case is the head's path under another spelling. Anything in it the merge did not
+/// put there, a file or an empty folder, would keep the folder in place, and the head's file could
+/// not be written: the abort refuses, naming it, and succeeds once it is moved aside.
 #[test]
 fn abort_refuses_over_a_folder_that_holds_more_than_the_merge_wrote() {
-    for left in ["p/u.txt", "p/e"] {
-        let warehouse = a_consolidation_over(&format!("abort-folder-holds-{}", left.replace('/', "-")), &[("p", "head\n")], |warehouse| {
+    for (index, left) in ["p/u.txt", "p/e", "P/e"].into_iter().enumerate() {
+        let folder = &left[..1];
+        let warehouse = a_consolidation_over(&format!("abort-folder-holds-{}", index), &[("p", "head\n")], |warehouse| {
             forklift_core::util::file_utils::remove_file(warehouse.root.join("p")).unwrap();
-            warehouse.write_file("p/q.txt", "theirs\n");
+            warehouse.write_file(&format!("{}/q.txt", folder), "theirs\n");
         });
-        assert!(warehouse.root.join("p").is_dir(), "{}: the merge made the file a folder", left);
+        if folder == "P" && !warehouse.root.join("C.TXT").exists() {
+            continue;
+        }
+        assert!(warehouse.root.join(folder).is_dir(), "{}: the merge made the file a folder", left);
         match left {
             "p/u.txt" => warehouse.write_file(left, "untracked\n"),
             _ => std::fs::create_dir(warehouse.root.join(left)).unwrap(),
