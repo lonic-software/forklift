@@ -832,26 +832,42 @@ fn remove_ref_drops_only_an_unreadable_ref_nothing_names() {
     healed(&area, &root);
 }
 
-/// A bay on pallet "team" whose ref's path became the folder of pallet "team/x": heal names the
-/// folder and the bay, tells the user not to move the folder aside (it holds "team/x"'s ref), and
-/// the step it names, shifting the bay to another pallet, settles it with "team/x" untouched.
+/// A bay on pallet "team", standing on a parcel nothing else holds, whose ref's path became the
+/// folder of pallet "team/x": heal names the folder and the bay, tells the user not to move the
+/// folder aside (it holds "team/x"'s ref), and the step it names, creating a new pallet in the bay,
+/// settles it with "team/x" untouched and the bay's parcel still held through a collection.
 /// Revert: the checkout's note says to move it aside, as for a link → the first assertion, red.
+/// Revert: run a shift to "main" as the step, which the note named before → the parcel is
+/// collected → "the bay's parcel is still stored", red.
 #[test]
-fn a_folder_at_a_bays_ref_is_left_where_it_is_and_the_bay_moves() {
+fn a_folder_at_a_bays_ref_is_left_where_it_is_and_the_bay_moves_keeping_its_parcel() {
     let area = Area::new("folder-at-bay-ref");
     let root = area.warehouse();
     let bay = area.bay(&root, "team");
     let main = head(&root, "main");
+    area.stack(&bay, "c.txt", "only the bay");
+    let parcel = head(&root, "team");
+    assert_ne!(parcel, main);
     forklift_core::util::file_utils::remove_file(&ref_path(&root, "team")).unwrap();
     std::fs::create_dir_all(ref_path(&root, "team")).unwrap();
     std::fs::write(ref_path(&root, "team").join("x"), format!("{}\n", main)).unwrap();
 
     let notes = healed(&area, &root)["notes"].to_string();
     assert!(notes.contains("A folder stands at the ref of pallet \\\"team\\\"") && notes.contains("which bay \\\"team\\\" stands on")
-        && notes.contains("so do not move it aside: run \\\"forklift shift <pallet>\\\" in bay \\\"team\\\""), "{}", notes);
+        && notes.contains("so do not move it aside: run \\\"forklift pallet create <new pallet>\\\" in bay \\\"team\\\" \
+            to put it on a new pallet at the parcel it stands on, which keeps that parcel held, then run heal again."), "{}", notes);
     assert!(!notes.contains("Move it aside"), "{}", notes);
 
-    area.run_ok(&bay, &["shift", "main"]);
+    area.run_ok(&bay, &["pallet", "create", "team-kept"]);
+    let gc = common::test_command(common::server_binary())
+        .args(["gc", "--grace-hours", "0", "--root", root.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(gc.status.success(), "{}{}", text(&gc.stdout), text(&gc.stderr));
+    assert!(area.run(&root, &["store", "peek", &parcel]).status.success(), "the bay's parcel is still stored");
+    assert_eq!(area.run_ok(&root, &["show", &format!("{}:c.txt", parcel)]).stdout, b"only the bay\n", "what only the parcel reached is kept");
+    assert_eq!(head(&root, "team-kept"), parcel, "the new pallet holds the bay's parcel");
+
     let notes = healed(&area, &root)["notes"].to_string();
     // What is left is "team"'s copy, a file where a folder of "team/x"'s copy path must go:
     // "team/x"'s note may name it as what stands in the way.

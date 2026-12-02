@@ -1004,6 +1004,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`heal`'s way out for a folder at a checkout's pallet ref no longer risks the parcel it stands on.**
+  When a folder stands at the ref of the pallet a checkout stands on, `heal` told you to shift the
+  checkout to another pallet. Nothing else may hold the parcel the checkout stood on, so after that
+  shift a collection could delete it and what only it reached. `heal` now names
+  `forklift pallet create <new pallet>` in that checkout, which puts it on a new pallet at the same
+  parcel and keeps that parcel held.
 - **A revision whose `.forkliftignore` the current dialect refuses can be shifted away from.** An
   imported history whose ignore file holds a line from before ignore files spoke gitignore, such as
   `^target(/.*)?$`, could be shifted to, but then `shift`, `consolidate` and the other commands
