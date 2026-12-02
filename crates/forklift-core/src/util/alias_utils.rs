@@ -12,9 +12,10 @@
 //! them, but a second directory is entered silently, so its entries merge into the first.
 //!
 //! Every working-directory materializer runs its up-front collision check through
-//! [`AliasCheck`], so a case-only rename is a rename (not an "untracked" collision), and two
-//! entries that would land on one file are refused naming both instead of one silently
-//! overwriting the other.
+//! [`AliasCheck`] (`shift_utils::collect_collisions` for a diff, and
+//! `shift_utils::first_blocked_rewrite` for an abort's put-back), so a case-only rename is a
+//! rename (not an "untracked" collision), and two entries that would land on one file are refused
+//! naming both instead of one silently overwriting the other.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -144,14 +145,30 @@ pub trait Removals {
     fn removes_directory(&self, key: &str) -> bool;
 }
 
-/// Whether the directory at `key` is certain to be gone once `removals` have run: the operation
-/// removes it, and every entry on disk beneath it, recursively — each file, and each directory
-/// (empty ones included). Anything else — untracked or ignored content, an empty directory
-/// nothing removes, a tracked file that stays — keeps the directory, so a case-only rename's
-/// new spelling would be written into the old one.
+/// Whether the directory at `key` is certain to be gone once `removals` have run (see
+/// [`first_kept`]). A directory that stays would take a case-only rename's new spelling into the
+/// old one.
 fn vacated(key: &str, removals: &dyn Removals) -> Result<bool, String> {
+    Ok(first_kept(key, removals)?.is_none())
+}
+
+/// The first entry that keeps the directory at `key` in place once `removals` have run, or `None`
+/// when the directory is certain to be gone: the operation removes it, and every entry on disk
+/// beneath it, recursively — each file, and each directory (empty ones included). Anything else
+/// keeps it: untracked or ignored content, an empty directory nothing removes, a tracked file
+/// that stays. The entry returned is `key` itself when the operation does not remove the
+/// directory, or when an entry's name in it cannot be read.
+///
+/// # Arguments
+/// * `key`      - The directory, as a warehouse key relative to the working directory.
+/// * `removals` - What the operation removes before it writes.
+///
+/// # Returns
+/// * `Ok(Option<String>)` - The key of the first entry that keeps the directory, if any.
+/// * `Err(String)`        - If a directory could not be read.
+pub fn first_kept(key: &str, removals: &dyn Removals) -> Result<Option<String>, String> {
     if !removals.removes_directory(key) {
-        return Ok(false);
+        return Ok(Some(key.to_string()));
     }
 
     let entries = std::fs::read_dir(key)
@@ -159,18 +176,21 @@ fn vacated(key: &str, removals: &dyn Removals) -> Result<bool, String> {
 
     for entry in entries {
         let entry = entry.map_err(|e| format!("Error while reading directory \"{}\": {}", key, e))?;
-        let Ok(name) = entry.file_name().into_string() else { return Ok(false) };
+        let Ok(name) = entry.file_name().into_string() else { return Ok(Some(key.to_string())) };
         let child = format!("{}/{}", key, name);
         let is_dir = entry.file_type().is_ok_and(|file_type| file_type.is_dir());
 
-        let gone = if is_dir { vacated(&child, removals)? } else { removals.removes_file(&child) };
+        let kept = match is_dir {
+            true => first_kept(&child, removals)?,
+            false => (!removals.removes_file(&child)).then_some(child),
+        };
 
-        if !gone {
-            return Ok(false);
+        if kept.is_some() {
+            return Ok(kept);
         }
     }
 
-    Ok(true)
+    Ok(None)
 }
 
 /// Why a path a materialization would create is refused.

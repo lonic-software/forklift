@@ -145,18 +145,14 @@ pub(crate) async fn abort(kind: MergeKind, confirm: bool, command: &str) -> Resu
     let mut ops = Vec::new();
     let mut removed = Vec::new();
     let mut discards = Vec::new();
-    let mut folders = Vec::new();
 
     for path in &touched {
         let ours = object_utils::resolve_tree_file(&our_tree, path)?;
         let output = written.get(path);
 
         // A folder where the head has a file: the other side's files in it are removed below, and
-        // anything else in it is checked once they are known.
+        // anything else in it stops the abort up front (see `first_blocked_rewrite`).
         let is_folder = std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir());
-        if is_folder {
-            folders.push(path.clone());
-        }
 
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
         if !shards.contains_key(dir) {
@@ -198,18 +194,6 @@ pub(crate) async fn abort(kind: MergeKind, confirm: bool, command: &str) -> Resu
         .collect();
     let removed_dirs = emptied_directories(&removed, &our_tree)?;
 
-    // Checked before the first write: a file the abort does not remove would keep the folder in
-    // place, and the head's file could not be written there.
-    for folder in &folders {
-        if let Some(path) = first_file_not_in(folder, &removed)? {
-            return Err(format!(
-                "Cannot abort the {}: \"{}\" lies in the folder \"{}\", where the head has a file, and \
-                the abort would have to delete it. Move it aside first.",
-                kind.noun(), path, folder
-            ));
-        }
-    }
-
     if let Some(path) = shift_utils::carried_overlaps(&carried, &ops, &removed_dirs).first() {
         return Err(format!(
             "Cannot abort the {}: the local change to \"{}\" lies where the {} put a file or folder, \
@@ -218,14 +202,12 @@ pub(crate) async fn abort(kind: MergeKind, confirm: bool, command: &str) -> Resu
         ));
     }
 
-    // Checked after the overlaps, so it names a file no carried change covers: an untracked one,
+    // Checked after the overlaps, so it names what no carried change covers: an untracked entry,
     // or the new path of an unstaged move, which the carried changes leave out.
-    if let Some((file, write)) = file_where_a_folder_goes(&ops, &removed) {
-        return Err(format!(
-            "Cannot abort the {}: \"{}\" is a file where the head has a folder, and putting back \"{}\" \
-            would have to delete it. Move it aside first.",
-            kind.noun(), file, write
-        ));
+    let blocker = shift_utils::first_blocked_rewrite(&ops, &removed_dirs)
+        .map_err(|e| format!("Cannot abort the {}: {}. Nothing was aborted.", kind.noun(), e))?;
+    if let Some(blocker) = blocker {
+        return Err(blocked_refusal(kind, blocker));
     }
 
     if !discards.is_empty() && !confirm {
@@ -391,42 +373,30 @@ fn holds(path: &str, expected: Option<&(String, DirEntryType)>, anchor: file_uti
     }
 }
 
-/// The first file or link under `folder` (never followed) that is not in `removed`, if any.
-fn first_file_not_in(folder: &str, removed: &[String]) -> Result<Option<String>, String> {
-    let entries = std::fs::read_dir(folder).map_err(|e| format!("Error while reading \"{}\": {}", folder, e))?;
-
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("Error while reading \"{}\": {}", folder, e))?;
-        let path = format!("{}/{}", folder, entry.file_name().to_string_lossy());
-        let is_dir = std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir());
-
-        let found = match is_dir {
-            true => first_file_not_in(&path, removed)?,
-            false => (!removed.contains(&path)).then_some(path),
-        };
-        if found.is_some() {
-            return Ok(found);
-        }
+/// The refusal for an abort that `blocker` would stop part-way.
+fn blocked_refusal(kind: MergeKind, blocker: shift_utils::Blocker) -> String {
+    match blocker {
+        shift_utils::Blocker::NotAFolder { occupant, write } => format!(
+            "Cannot abort the {}: \"{}\" is not a folder, but the head has one there, and putting back \
+            \"{}\" would have to delete it. Move it aside first.",
+            kind.noun(), occupant, write
+        ),
+        shift_utils::Blocker::KeptFolder { folder, kept, .. } if kept == folder => format!(
+            "Cannot abort the {}: \"{}\" is a folder where the head has a file, and the abort would have \
+            to delete it. Move it aside first.",
+            kind.noun(), folder
+        ),
+        shift_utils::Blocker::KeptFolder { folder, kept, .. } => format!(
+            "Cannot abort the {}: \"{}\" lies in the folder \"{}\", where the head has a file, and the \
+            abort would have to delete it. Move it aside first.",
+            kind.noun(), kept, folder
+        ),
+        shift_utils::Blocker::Unlisted { component, write } => format!(
+            "Cannot abort the {}: the folder holding \"{}\" could not be listed, so whether putting back \
+            \"{}\" would delete something cannot be told. Make the folder readable first.",
+            kind.noun(), component, write
+        ),
     }
-
-    Ok(None)
-}
-
-/// The first path on disk that is not a folder where a write in `ops` needs one, a parent of the
-/// written path that the abort does not remove, with that write's path.
-fn file_where_a_folder_goes(ops: &[FileOp], removed: &[String]) -> Option<(String, String)> {
-    for op in ops {
-        let FileOp::Write { path, .. } = op else { continue };
-        let mut parents = path.match_indices('/').map(|(slash, _)| &path[..slash]);
-        let found = parents.find(|parent| {
-            std::fs::symlink_metadata(parent).is_ok_and(|metadata| !metadata.is_dir())
-                && !removed.iter().any(|gone| gone == parent)
-        });
-        if let Some(parent) = found {
-            return Some((parent.to_string(), path.clone()));
-        }
-    }
-    None
 }
 
 /// The folders that removing `removed` may leave empty and `our_tree` does not hold, deepest
@@ -601,6 +571,38 @@ mod tests {
         /// Run after the abort rebuilt the inventory and before it clears the in-progress state:
         /// where an interrupted abort stops.
         pub(super) static BEFORE_STATE_CLEAR: RefCell<Seam> = RefCell::new(None);
+    }
+
+    /// A folder on the way to a write that cannot be read stops the write before anything changes:
+    /// one that can be entered but not listed hides what stands in it, and one that cannot be
+    /// entered fails the look itself. Inside `abort` the walk of the working directory for the
+    /// carried changes meets such a folder first, so the check is reached here directly.
+    #[cfg(unix)]
+    #[test]
+    fn a_rewrite_through_a_folder_that_cannot_be_read_is_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let warehouse = Warehouse::with_working_tree("abort-unreadable-folder");
+        std::fs::create_dir_all(warehouse.root.join("a/b")).unwrap();
+        let ops = [FileOp::Write { path: "a/b/x.txt".to_string(), hash: "a".repeat(64), item_type: DirEntryType::Normal, is_new: false }];
+        let set_mode = |mode| std::fs::set_permissions(warehouse.root.join("a"), std::fs::Permissions::from_mode(mode)).unwrap();
+
+        set_mode(0o311);
+        let unlisted = shift_utils::first_blocked_rewrite(&ops, &[]);
+        set_mode(0o000);
+        let sealed_read = std::fs::symlink_metadata(warehouse.root.join("a/b"));
+        let unentered = shift_utils::first_blocked_rewrite(&ops, &[]);
+        set_mode(0o755);
+
+        // Root reads through a sealed folder, so there is nothing to refuse.
+        if !matches!(sealed_read, Err(ref error) if error.kind() == std::io::ErrorKind::PermissionDenied) {
+            return;
+        }
+        assert_eq!(unlisted, Ok(Some(shift_utils::Blocker::Unlisted { component: "a/b".to_string(), write: "a/b/x.txt".to_string() })));
+        // Whichever look meets it first (the planned-path check reads `a/.forklift`) fails.
+        let error = unentered.expect_err("a folder that cannot be entered was answered with a guess");
+        assert!(error.contains("\"a/") && error.contains("Permission denied"), "{}", error);
+        assert_eq!(shift_utils::first_blocked_rewrite(&ops, &[]), Ok(None), "once readable, nothing stops the write");
     }
 
     /// An abort interrupted after it put the files back, with the consolidation state still

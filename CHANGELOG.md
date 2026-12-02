@@ -1015,8 +1015,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   `.forkliftignore` or a `.gitignore` writes conflict markers into it, and `abort`, the way out the
   conflict report names, refused over them. `abort`, and a `lower` that does not merge, no longer
   read ignore files when they carry local changes across, so neither stops on a refused one.
-  `abort` also refuses up front, naming the file, when a local file stands where it must put back
-  a folder, where before it could stop part-way and leave the rest to `heal`.
+  `abort` also refuses up front, naming the entry, when a local file stands where it must put back
+  a folder, or an empty folder stands inside one it must turn back into a file. Before, it could
+  stop part-way and leave the rest to `heal`. It no longer refuses over a file the merge wrote in
+  another case on a volume that folds case, or over a folder you made where the head has nothing,
+  which it now leaves in place.
 - **`forklift-server` no longer reports a lock file it cannot open as another process holding it.**
   When a warehouse served with `--warehouses` had a serve lock or store-access lock file in
   `.forklift` that could not be opened or locked (wrong permissions, a folder in its place, or one

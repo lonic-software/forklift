@@ -1545,9 +1545,11 @@ not, so an edit made while resolving is kept.
 A file the merge touched that you changed since it stopped — a resolution, an edit, a `load`
 — would be thrown away, so `abort` lists those files and refuses without `--confirm`
 (`confirmation_required`, exit 39). It also refuses, touching nothing, where putting the head
-back would delete a file it does not account for: an untracked file inside a folder the merge
-made out of one of the head's files, or a file standing where the head has a folder the merge
-removed. Move that file aside first.
+back would delete something it does not account for: an untracked file or folder, even an empty
+one, inside a folder the merge made out of one of the head's files, or a file standing where the
+head has a folder the merge removed. Move it aside first. It refuses the same way when a folder on
+the way cannot be listed. A folder you made where the merge added a file and the head has
+nothing is in the way of nothing, so `abort` leaves it, with what it holds, as untracked content.
 
 `abort` cannot run when the pallet has moved since the merge started (another bay stacked on
 it), when the other side's parcel is no longer readable, or when the record of what is in

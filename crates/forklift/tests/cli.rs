@@ -16497,37 +16497,20 @@ fn abort_puts_back_a_merge_that_conflicted_on_the_ignore_file() {
         "the edit the merge left alone stays an unstaged change");
 }
 
-/// A consolidate that removes the head's folder `d` leaves room for a file named `d`: an
-/// untracked one, or the new path of an unstaged move. The abort must put the folder back, so it
-/// refuses before it changes anything, naming the file, and once the file is moved aside, as the
-/// refusal says, the same abort succeeds.
-#[test]
-fn abort_refuses_over_an_untracked_file_where_the_head_has_a_folder() {
-    abort_over_a_file_where_the_head_has_a_folder(false);
-}
-
-/// As above, with the file at `d` the new path of an unstaged move, which the abort's carried
-/// changes leave out.
-#[test]
-fn abort_refuses_over_a_moved_file_where_the_head_has_a_folder() {
-    abort_over_a_file_where_the_head_has_a_folder(true);
-}
-
-/// The file standing where the head has a folder is one the merge wrote: the other side turned
-/// the folder `d` into a file. The abort removes it before it puts the folder back, so it is not
-/// in the way.
-#[test]
-fn abort_puts_back_a_folder_the_other_side_made_a_file() {
-    let warehouse = TestWarehouse::new("abort-folder-made-file");
-    warehouse.write_file("d/z.txt", "z\n");
+/// A warehouse holding `files` and `c.txt` stacked on `main`, with a consolidation of `other`
+/// stopped at a conflict on `c.txt`, where `other` changed the files as `theirs` does.
+fn a_consolidation_over(name: &str, files: &[(&str, &str)], theirs: impl FnOnce(&TestWarehouse)) -> TestWarehouse {
+    let warehouse = TestWarehouse::new(name);
+    for (path, content) in files {
+        warehouse.write_file(path, content);
+    }
     warehouse.write_file("c.txt", "base\n");
     assert_success(&warehouse.run(&["prepare"]));
     configure_operator(&warehouse);
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", "base"]));
     assert_success(&warehouse.run(&["pallet", "create", "other"]));
-    forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("d")).unwrap();
-    warehouse.write_file("d", "a file now\n");
+    theirs(&warehouse);
     warehouse.write_file("c.txt", "theirs\n");
     assert_success(&warehouse.run(&["load", "."]));
     assert_success(&warehouse.run(&["stack", "-m", "theirs"]));
@@ -16538,54 +16521,146 @@ fn abort_puts_back_a_folder_the_other_side_made_a_file() {
 
     let merge = warehouse.run(&["consolidate", "other"]);
     assert!(stdout(&merge).contains("conflict: c.txt"), "{}{}", stdout(&merge), stderr(&merge));
-    assert!(warehouse.root.join("d").is_file(), "the merge made the folder a file");
-
-    assert_success(&warehouse.run(&["abort", "--confirm"]));
-    assert_eq!(read(&warehouse, "d/z.txt"), "z\n");
-    assert_eq!(read(&warehouse, "c.txt"), "ours\n");
+    warehouse
 }
 
-fn abort_over_a_file_where_the_head_has_a_folder(moved: bool) {
-    {
-        let warehouse = TestWarehouse::new(&format!("abort-file-in-folder-{}", moved));
-        warehouse.write_file("d/z.txt", "z\n");
-        warehouse.write_file("c.txt", "base\n");
-        warehouse.write_file("y.txt", "y\n");
-        assert_success(&warehouse.run(&["prepare"]));
-        configure_operator(&warehouse);
-        assert_success(&warehouse.run(&["load", "."]));
-        assert_success(&warehouse.run(&["stack", "-m", "base"]));
-        assert_success(&warehouse.run(&["pallet", "create", "other"]));
-        forklift_core::util::file_utils::remove_file(warehouse.root.join("d/z.txt")).unwrap();
-        warehouse.write_file("c.txt", "theirs\n");
-        assert_success(&warehouse.run(&["load", "."]));
-        assert_success(&warehouse.run(&["stack", "-m", "theirs"]));
-        assert_success(&warehouse.run(&["shift", "main"]));
-        warehouse.write_file("c.txt", "ours\n");
-        assert_success(&warehouse.run(&["load", "c.txt"]));
-        assert_success(&warehouse.run(&["stack", "-m", "ours"]));
+/// Run an abort that must be refused with a message holding every one of `named`, and check the
+/// consolidation stays in progress.
+fn assert_abort_refused(warehouse: &TestWarehouse, named: &[&str], case: &str) {
+    let refused = warehouse.run(&["abort", "--confirm"]);
+    assert!(!refused.status.success(), "{}: {}", case, stdout(&refused));
+    for needle in named {
+        assert!(stderr(&refused).contains(needle), "{}: no {:?} in: {}", case, needle, stderr(&refused));
+    }
+    assert!(stdout(&warehouse.run(&["stocktake"])).contains("in progress"), "{}: the consolidation stays in progress", case);
+}
 
-        let merge = warehouse.run(&["consolidate", "other"]);
-        assert!(stdout(&merge).contains("conflict: c.txt"), "{}{}", stdout(&merge), stderr(&merge));
-        assert!(!warehouse.root.join("d").exists(), "the merge removed the folder");
-        match moved {
-            true => forklift_core::util::file_utils::rename(warehouse.root.join("y.txt"), warehouse.root.join("d")).unwrap(),
-            false => warehouse.write_file("d", "untracked\n"),
+/// What stands at `d`, where the head has a folder the merge removed.
+#[derive(Clone, Copy, Debug)]
+enum FileAtD {
+    Untracked,
+
+    /// The new path of an unstaged move, which the abort's carried changes leave out.
+    Moved,
+
+    /// A hard link to a file the merge added: the abort removes that file, but under its own name,
+    /// so the link at `d` is still in the way.
+    HardLinked,
+}
+
+/// A consolidate that removes the head's folder `d` leaves room for a file named `d`. The abort
+/// must put the folder back, so it refuses before it changes anything, naming the file, and once
+/// the file is moved aside, as the refusal says, the same abort succeeds.
+#[test]
+fn abort_refuses_over_a_file_where_the_head_has_a_folder() {
+    for case in [FileAtD::Untracked, FileAtD::Moved, FileAtD::HardLinked] {
+        let warehouse = a_consolidation_over(&format!("abort-file-in-folder-{:?}", case), &[("d/z.txt", "z\n"), ("y.txt", "y\n")], |warehouse| {
+            forklift_core::util::file_utils::remove_file(warehouse.root.join("d/z.txt")).unwrap();
+            warehouse.write_file("new.txt", "added\n");
+        });
+        assert!(!warehouse.root.join("d").exists(), "{:?}: the merge removed the folder", case);
+        match case {
+            FileAtD::Untracked => warehouse.write_file("d", "untracked\n"),
+            FileAtD::Moved => forklift_core::util::file_utils::rename(warehouse.root.join("y.txt"), warehouse.root.join("d")).unwrap(),
+            FileAtD::HardLinked => std::fs::hard_link(warehouse.root.join("new.txt"), warehouse.root.join("d")).unwrap(),
         }
 
-        let refused = warehouse.run(&["abort", "--confirm"]);
-        assert!(!refused.status.success(), "moved {}: {}", moved, stdout(&refused));
-        assert!(stderr(&refused).contains("\"d\"") && stderr(&refused).contains("Move it aside first"),
-            "moved {}: {}", moved, stderr(&refused));
-        assert!(warehouse.root.join("d").is_file(), "moved {}: a refused abort changes nothing", moved);
-        assert!(stdout(&warehouse.run(&["stocktake"])).contains("in progress"), "moved {}: the consolidation stays in progress", moved);
+        assert_abort_refused(&warehouse, &["\"d\"", "Move it aside first"], &format!("{:?}", case));
+        assert!(warehouse.root.join("d").is_file(), "{:?}: a refused abort changes nothing", case);
 
         forklift_core::util::file_utils::rename(warehouse.root.join("d"), warehouse.root.join("aside")).unwrap();
         assert_success(&warehouse.run(&["abort", "--confirm"]));
-        assert_eq!(read(&warehouse, "d/z.txt"), "z\n", "moved {}", moved);
-        assert_eq!(read(&warehouse, "c.txt"), "ours\n", "moved {}", moved);
+        assert_eq!(read(&warehouse, "d/z.txt"), "z\n", "{:?}", case);
+        assert_eq!(read(&warehouse, "c.txt"), "ours\n", "{:?}", case);
     }
 }
+
+/// The file standing where the head has a folder is one the merge wrote: the other side turned
+/// the folder `d` into a file, named `d` or `D`. The abort removes it before it puts the folder
+/// back, so it is not in the way, and on a volume that folds case `D` is that same entry under
+/// another spelling.
+#[test]
+fn abort_puts_back_a_folder_the_other_side_made_a_file() {
+    for (file, case) in [("d", "lower"), ("D", "upper")] {
+        let warehouse = a_consolidation_over(&format!("abort-folder-made-file-{}", case), &[("d/z.txt", "z\n")], |warehouse| {
+            forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("d")).unwrap();
+            warehouse.write_file(file, "a file now\n");
+        });
+        assert!(warehouse.root.join(file).is_file(), "{}: the merge made the folder a file", file);
+
+        assert_success(&warehouse.run(&["abort", "--confirm"]));
+        assert_eq!(read(&warehouse, "d/z.txt"), "z\n", "{}", file);
+        assert_eq!(read(&warehouse, "c.txt"), "ours\n", "{}", file);
+    }
+}
+
+/// On a volume that folds case, a merge that renamed the head's folder `D` to `d` leaves `d` on
+/// disk, and the head's `D/x/y` resolves through it. A file the user left at `d/x` stands where
+/// putting `D/x/y` back needs a folder, beneath the renamed one, so the abort refuses, naming it.
+#[test]
+fn abort_refuses_over_a_file_beneath_a_folder_the_merge_renamed_by_case() {
+    let warehouse = a_consolidation_over("abort-file-under-case-rename", &[("D/x/y", "y\n")], |warehouse| {
+        forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("D")).unwrap();
+        warehouse.write_file("d/x/y", "y\n");
+    });
+    if !warehouse.root.join("C.TXT").exists() {
+        return;
+    }
+    let names: Vec<String> = std::fs::read_dir(&warehouse.root).unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.contains(&"d".to_string()) && !names.contains(&"D".to_string()), "the merge renamed the folder: {:?}", names);
+
+    forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("d/x")).unwrap();
+    warehouse.write_file("d/x", "untracked\n");
+
+    assert_abort_refused(&warehouse, &["\"d/x\"", "Move it aside first"], "case rename");
+    assert!(warehouse.root.join("d/x").is_file(), "a refused abort changes nothing");
+
+    forklift_core::util::file_utils::rename(warehouse.root.join("d/x"), warehouse.root.join("aside")).unwrap();
+    assert_success(&warehouse.run(&["abort", "--confirm"]));
+    assert_eq!(read(&warehouse, "D/x/y"), "y\n");
+}
+
+/// The other side turned the head's file `p` into a folder. Anything in it the merge did not put
+/// there, a file or an empty folder, would keep the folder in place, and the head's file could not
+/// be written: the abort refuses, naming it, and succeeds once it is moved aside.
+#[test]
+fn abort_refuses_over_a_folder_that_holds_more_than_the_merge_wrote() {
+    for left in ["p/u.txt", "p/e"] {
+        let warehouse = a_consolidation_over(&format!("abort-folder-holds-{}", left.replace('/', "-")), &[("p", "head\n")], |warehouse| {
+            forklift_core::util::file_utils::remove_file(warehouse.root.join("p")).unwrap();
+            warehouse.write_file("p/q.txt", "theirs\n");
+        });
+        assert!(warehouse.root.join("p").is_dir(), "{}: the merge made the file a folder", left);
+        match left {
+            "p/u.txt" => warehouse.write_file(left, "untracked\n"),
+            _ => std::fs::create_dir(warehouse.root.join(left)).unwrap(),
+        }
+
+        assert_abort_refused(&warehouse, &[&format!("\"{}\"", left), "Move it aside first"], left);
+        assert!(warehouse.root.join(left).exists(), "{}: a refused abort changes nothing", left);
+
+        forklift_core::util::file_utils::rename(warehouse.root.join(left), warehouse.root.join("aside")).unwrap();
+        assert_success(&warehouse.run(&["abort", "--confirm"]));
+        assert_eq!(read(&warehouse, "p"), "head\n", "{}", left);
+    }
+}
+
+/// A folder the user made where the merge added a file, and the head has nothing, stands in the
+/// way of nothing the abort puts back: the abort leaves it, with what it holds, as untracked
+/// content.
+#[test]
+fn abort_leaves_a_folder_where_the_head_has_nothing() {
+    let warehouse = a_consolidation_over("abort-folder-head-lacks", &[], |warehouse| warehouse.write_file("n.txt", "theirs\n"));
+    forklift_core::util::file_utils::remove_file(warehouse.root.join("n.txt")).unwrap();
+    warehouse.write_file("n.txt/u.txt", "mine\n");
+
+    assert_success(&warehouse.run(&["abort", "--confirm"]));
+    assert_eq!(read(&warehouse, "n.txt/u.txt"), "mine\n");
+    assert_eq!(read(&warehouse, "c.txt"), "ours\n");
+}
+
 
 #[test]
 fn abort_refuses_to_discard_a_resolution_until_confirmed() {
