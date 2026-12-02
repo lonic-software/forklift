@@ -654,14 +654,8 @@ in the header and not replayed.
 
 ### How a merge is replayed
 
-Before any merge is replayed, the history is rewritten once, and the header counts what was dropped:
-
-- **Gitlink entries** (submodules), which Forklift's import skips.
-- **Changes to `.forkliftignore` files.** A history's own `.forkliftignore` files can predate the
-  current ignore dialect, or meet in a consolidate that writes conflict markers into them. Forklift
-  refuses to read such a file, so the stocktake the replay runs after a merge stops on it.
-  (`forklift abort`, which the replay runs to leave a conflicted merge, does not.) Until the replay
-  classes such a row, it drops these changes, and the header names the ticket for it.
+Before any merge is replayed, the history is rewritten once to drop its gitlink entries
+(submodules), which Forklift's import skips. The header counts them.
 
 Forklift then imports the rewritten mirror once. Each merge M with parents P1 and P2 gets three
 branches, `m-<M>-o`, `m-<M>-t` and `m-<M>-m`, at P1, P2 and M. To replay M, the harness shifts to
@@ -729,6 +723,17 @@ A divergence has a subtype:
 
 A gap path also has a direction: `forklift-conflicted` or `forklift-clean`.
 
+A merged tree can hold an ignore file Forklift refuses to read, whether the merge brought it in or
+a parent already had it: a history's own `.forkliftignore` can hold a line older than the current
+ignore dialect, and any ignore file can hold conflict markers someone committed. The stocktake
+after the merge then refuses, as it must, and the record-mismatch check cannot run. The row keeps
+the class its paths give it, and its `record_unchecked` holds what the stocktake said. replay.md
+counts these rows under the classes and lists each one. An `error` row never has one. Any other
+stocktake failure makes the row an `error`, and that includes an ignore file that is a symbolic
+link, cannot be read, or is not UTF-8, and a `.gitignore` under a folder whose name holds a
+double quote. A consolidate that conflicts on an ignore file needs no stocktake: it is compared,
+then aborted, like any other conflict.
+
 ### Classes
 
 Each row comes to one class:
@@ -742,7 +747,7 @@ Each row comes to one class:
 | `divergent` | At least one path is a divergence. |
 | `both-refused` | The two commits have no merge base, and neither tool merged them. |
 | `forklift-refused` | Forklift refused where git merged. |
-| `error` | The row could not be replayed or compared: a self-check above failed, a tool failed, or git refused where Forklift merged. |
+| `error` | The row could not be replayed or compared: a self-check above failed, a tool failed, or git refused where Forklift merged. A stocktake refusing an ignore file's content is not an error: it leaves the record unchecked (above). |
 
 ### Tickets and the verdict
 
@@ -790,11 +795,13 @@ format number. `replay.md` has:
 
 1. **Header**: the source, the ref and the commit it resolved to, the sample and the seed, the merge
    counts, what the rewrite dropped, the tools, the platform, and the import and replay times.
-2. **Classes**: the number of rows in each class.
+2. **Classes**: the number of rows in each class, and how many merged rows had their record left
+   unchecked.
 3. **Verdict**: every failure, with its merge, path, kind, blob and reason, then the possibly
    closable entries.
-4. **Rows other than agree**: each row's merge-base count, what each tool came to, its differing
-   paths, and up to 5 hunks.
+4. **Rows other than agree, and rows whose record was not checked**: each row's merge-base count,
+   what each tool came to, its reason and unchecked record where it has them, its differing paths,
+   and up to 5 hunks.
 
 A hunk is the first `-U3` hunk of the diff between Forklift's file and git's, cut at 40 lines.
 Divergences come before gaps, and the row says how many paths it left out. A divergence is shown
