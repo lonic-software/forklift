@@ -1058,15 +1058,15 @@ pub fn gate(root: &Path) -> Result<(), CoreError> {
         ),
     };
 
-    let free = failed_next_step(&command, &directory, failure.map_or(Retry::Same, |failure| failure.retry));
+    let resume = failed_next_step(&command, &directory, failure.map_or(Retry::Same, |failure| failure.retry));
     let next_step = match probe {
         lock_utils::LockProbe::Held => format!(
             "A forklift process that is still running holds its lock. Let it finish; if the clone is \
             still unfinished then, run \"{}\" to resume it, or delete \"{}\".",
             command, directory
         ),
-        lock_utils::LockProbe::Unknown(why) => unchecked(&why, free),
-        lock_utils::LockProbe::Free => free,
+        lock_utils::LockProbe::Unknown(why) => unchecked(&why, resume),
+        lock_utils::LockProbe::Free => resume,
     };
 
     Err(CoreError::refusal_with_details(
