@@ -592,6 +592,36 @@ mod tests {
         pub(super) static BEFORE_STATE_CLEAR: RefCell<Seam> = RefCell::new(None);
     }
 
+    /// A folder at a written path under another spelling is cleared by the rule its way uses: the
+    /// removals empty it entirely, whether or not the inventory tracks it. Here the folder is
+    /// untracked (the warehouse holds nothing), so only that rule can clear it; anything the
+    /// removals do not take keeps it, and the path is refused for it. No command reaches this
+    /// state on its own, since an operation's removals name tracked folders, so it is judged
+    /// directly.
+    #[test]
+    fn a_folder_alias_the_removals_empty_is_cleared_tracked_or_not() {
+        use forklift_core::util::alias_utils;
+
+        struct Clears(&'static [&'static str]);
+        impl alias_utils::Removals for Clears {
+            fn removes_file(&self, key: &str) -> bool { self.0.contains(&key) }
+            fn removes_directory(&self, key: &str) -> bool { key == "lib" }
+        }
+
+        let warehouse = Warehouse::with_working_tree("abort-untracked-folder-alias");
+        std::fs::create_dir(warehouse.root.join("lib")).unwrap();
+        std::fs::write(warehouse.root.join("lib/x"), b"x\n").unwrap();
+        // Only a volume that folds case resolves "LIB" to "lib".
+        if !warehouse.root.join("LIB").exists() {
+            return;
+        }
+
+        let judge = |removals: &Clears| alias_utils::AliasCheck::new().judge("LIB", removals);
+        assert_eq!(judge(&Clears(&["lib/x"])), Ok(alias_utils::Verdict::Proceed), "emptied entirely, the folder is cleared");
+        assert_eq!(judge(&Clears(&[])), Ok(alias_utils::Verdict::Refuse(alias_utils::Collision::Untracked("lib".to_string()))),
+            "what the removals leave keeps the folder");
+    }
+
     /// A folder on the way to a write that cannot be read stops the write before anything changes:
     /// one that can be entered but not listed hides what stands in it, and one that cannot be
     /// entered fails the look itself. So does a file put back in a folder that cannot be listed,

@@ -16724,6 +16724,25 @@ fn abort_refuses_a_file_renamed_by_case_until_it_is_renamed_back() {
     }
 }
 
+/// The other side renamed the head's `A.txt` by case only. On a volume that folds case the merge
+/// left it as `a.txt`, which the abort removes before it writes, so nothing stands in the way and
+/// the head's spelling comes back.
+#[test]
+fn abort_puts_back_a_file_the_merge_renamed_by_case() {
+    let warehouse = a_consolidation_over("abort-merge-renamed-file", &[("A.txt", "head\n")], |warehouse| {
+        rename_by_case(warehouse, "A.txt", "a.txt");
+    });
+    if !warehouse.root.join("C.TXT").exists() {
+        return;
+    }
+    assert!(root_names(&warehouse).contains(&"a.txt".to_string()), "the merge wrote its spelling: {:?}", root_names(&warehouse));
+
+    assert_success(&warehouse.run(&["abort"]));
+    assert_eq!(read(&warehouse, "A.txt"), "head\n");
+    let names = root_names(&warehouse);
+    assert!(names.contains(&"A.txt".to_string()) && !names.contains(&"a.txt".to_string()), "the head's spelling: {:?}", names);
+}
+
 /// The other side turned the head's file `p` into a folder, named `p`, or `P`, which on a volume
 /// that folds case is the head's path under another spelling. Anything in it the merge did not
 /// put there, a file or an empty folder, would keep the folder in place, and the head's file could
