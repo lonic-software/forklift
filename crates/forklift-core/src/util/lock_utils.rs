@@ -290,21 +290,40 @@ impl ServeLock {
     /// * `Err(CoreError)` - A `serve_locked` refusal when another forklift process holds it, or
     ///                      the sidecar could not be opened or locked.
     pub fn acquire() -> Result<ServeLock, CoreError> {
+        ServeLock::try_acquire().map_err(CoreError::from)?
+    }
+
+    /// [`ServeLock::acquire`] for a caller that treats another holder apart from a failure.
+    ///
+    /// # Returns
+    /// * `Ok(Ok(ServeLock))`    - The acquired lock (released when dropped).
+    /// * `Ok(Err(CoreError))`   - The `serve_locked` refusal: another forklift process holds it.
+    /// * `Err(LockFault)`       - The sidecar could not be opened or locked.
+    pub fn try_acquire() -> Result<Result<ServeLock, CoreError>, LockFault> {
         // Lives at `forklift_root` (the shared store root), like the store lock: the server, `gc`
         // and a repack all enter the same storage-root scope, so they agree on the path.
         let path = absolute(forklift_root().join(FILE_NAME_SERVE_LOCK));
-        let file = try_lock_sidecar(&path, || CoreError::refusal(
+        let file = open_lock_sidecar_or_fault(&path)?;
+
+        match file.try_lock() {
+            Ok(()) => Ok(Ok(ServeLock { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(Err(ServeLock::held_refusal(&path))),
+            Err(std::fs::TryLockError::Error(e)) => Err(lock_fault(&path, &e)),
+        }
+    }
+
+    /// The `serve_locked` refusal for the sidecar at `path`.
+    fn held_refusal(path: &Path) -> CoreError {
+        CoreError::refusal(
             RefusalCode::ServeLocked,
             format!(
                 "Another forklift process that is still running holds the warehouse root at \"{}\": a \
                 server serving it, or a gc, a full repack or another operation that must not run beside \
                 a server.",
-                warehouse_root_of(&path)
+                warehouse_root_of(path)
             ),
             "Stop the server serving it, or wait for the other operation to finish, then run the command again.",
-        ))?;
-
-        Ok(ServeLock { _file: file })
+        )
     }
 }
 
@@ -392,33 +411,29 @@ impl StoreAccessLock {
     /// * `Err(String)`         - A deleter is running on this store, or the sidecar could not be
     ///                           opened or locked.
     pub fn try_shared() -> Result<StoreAccessLock, String> {
-        StoreAccessLock::try_shared_or_held()?.ok_or_else(StoreAccessLock::held_message)
-    }
-
-    /// Why [`StoreAccessLock::try_shared`] is refused while a deleter holds the store at the
-    /// current storage root.
-    pub fn held_message() -> String {
-        format!(
-            "Object-store maintenance (a full repack, gc or scope prune) is running on the \
-            warehouse at \"{}\". Try again once it finishes.",
-            warehouse_root_of(&absolute(forklift_root().join(FILE_NAME_STORE_ACCESS_LOCK)))
-        )
+        StoreAccessLock::try_shared_or_held()?
     }
 
     /// [`StoreAccessLock::try_shared`] for a caller that treats a deleter's hold apart from a
     /// failure: one that waits out the hold, but must not report a sidecar it cannot open as one.
     ///
     /// # Returns
-    /// * `Ok(Some(StoreAccessLock))` - The shared hold (released when dropped).
-    /// * `Ok(None)`                  - A deleter holds the store exclusively.
-    /// * `Err(String)`               - The sidecar could not be opened or locked.
-    pub fn try_shared_or_held() -> Result<Option<StoreAccessLock>, String> {
-        let (file, path) = open_store_access_sidecar()?;
+    /// * `Ok(Ok(StoreAccessLock))` - The shared hold (released when dropped).
+    /// * `Ok(Err(String))`         - A deleter holds the store exclusively: why, naming the
+    ///                               warehouse whose sidecar was tried.
+    /// * `Err(LockFault)`          - The sidecar could not be opened or locked.
+    pub fn try_shared_or_held() -> Result<Result<StoreAccessLock, String>, LockFault> {
+        let path = absolute(forklift_root().join(FILE_NAME_STORE_ACCESS_LOCK));
+        let file = open_lock_sidecar_or_fault(&path)?;
 
         match file.try_lock_shared() {
-            Ok(()) => Ok(Some(StoreAccessLock { _file: file })),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(std::fs::TryLockError::Error(e)) => Err(lock_error(&path, &e)),
+            Ok(()) => Ok(Ok(StoreAccessLock { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(Err(format!(
+                "Object-store maintenance (a full repack, gc or scope prune) is running on the \
+                warehouse at \"{}\". Try again once it finishes.",
+                warehouse_root_of(&path)
+            ))),
+            Err(std::fs::TryLockError::Error(e)) => Err(lock_fault(&path, &e)),
         }
     }
 
@@ -840,13 +855,61 @@ fn open_store_access_sidecar() -> Result<(std::fs::File, PathBuf), String> {
 /// file mode leaves it read-only to us. A kernel lock needs only a read handle, so a refused
 /// read-write open falls back to a read-only one rather than locking that user out.
 fn open_lock_sidecar(path: &Path) -> Result<std::fs::File, String> {
+    open_lock_sidecar_or_fault(path).map_err(String::from)
+}
+
+/// [`open_lock_sidecar`], keeping the kind of the error for a caller that sorts faults by it.
+fn open_lock_sidecar_or_fault(path: &Path) -> Result<std::fs::File, LockFault> {
     let opened = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path);
 
     match opened {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && path.is_file() =>
             std::fs::File::open(path),
         opened => opened,
-    }.map_err(|e| format!("Error while opening the lock file \"{}\": {}", path.to_string_lossy(), e))
+    }.map_err(|e| LockFault {
+        message: format!("Error while opening the lock file \"{}\": {}", path.to_string_lossy(), e),
+        kind: e.kind(),
+    })
+}
+
+/// A kernel lock's sidecar that could not be opened or tried: no holder, but an I/O error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockFault {
+    /// What failed, naming the sidecar and the system's reason.
+    pub message: String,
+    /// The kind of the I/O error.
+    pub kind: std::io::ErrorKind,
+}
+
+impl LockFault {
+    /// Whether the fault stays until someone acts: the sidecar's permissions, something other than
+    /// a file in its place, or a read-only volume. Every other kind (out of file handles or memory,
+    /// a full disk, a sharing violation, an interrupted call) may clear by itself, so a caller
+    /// should treat it as a wait, not a failure.
+    pub fn lasts(&self) -> bool {
+        use std::io::ErrorKind;
+        matches!(
+            self.kind,
+            ErrorKind::PermissionDenied | ErrorKind::IsADirectory | ErrorKind::NotADirectory | ErrorKind::ReadOnlyFilesystem
+        )
+    }
+}
+
+impl From<LockFault> for String {
+    fn from(fault: LockFault) -> String {
+        fault.message
+    }
+}
+
+impl From<LockFault> for CoreError {
+    fn from(fault: LockFault) -> CoreError {
+        CoreError::Other(fault.message)
+    }
+}
+
+/// The [`LockFault`] of a lock try on the sidecar at `path` that failed with `error`.
+fn lock_fault(path: &Path, error: &std::io::Error) -> LockFault {
+    LockFault { message: lock_error(path, error), kind: error.kind() }
 }
 
 /// Whether another handle — in this process or another — holds the kernel lock on the sidecar at
@@ -1140,6 +1203,30 @@ mod tests {
         drop(first);
         ServeLock::acquire().expect("after the first is dropped the serve lock is free again");
 
+        crate::util::file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// Only a fault that stays until someone acts lasts: the sidecar's permissions, something
+    /// other than a file in its place, a read-only volume. Every other kind may clear by itself.
+    /// Mutation: lasts() true for every kind → the transient rows are red; false for every kind →
+    /// the lasting rows are red.
+    #[test]
+    fn only_a_fault_someone_must_mend_lasts() {
+        use std::io::ErrorKind;
+        let lasts = |kind| LockFault { message: String::new(), kind }.lasts();
+
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::IsADirectory, ErrorKind::NotADirectory, ErrorKind::ReadOnlyFilesystem] {
+            assert!(lasts(kind), "{:?} stays until someone acts", kind);
+        }
+        for kind in [ErrorKind::OutOfMemory, ErrorKind::StorageFull, ErrorKind::Interrupted, ErrorKind::NotFound,
+                     ErrorKind::ResourceBusy, ErrorKind::Other, ErrorKind::WouldBlock] {
+            assert!(!lasts(kind), "{:?} may clear by itself", kind);
+        }
+        // The kinds a real open meets: a folder in the sidecar's place is a lasting fault.
+        let temp = std::env::temp_dir().join(format!("forklift-lock-fault-{}", std::process::id()));
+        std::fs::create_dir_all(temp.join("lock")).unwrap();
+        let fault = open_lock_sidecar_or_fault(&temp.join("lock")).expect_err("a folder is not a lock file");
+        assert!(fault.lasts() && fault.message.contains(&*temp.join("lock").to_string_lossy()), "{:?}", fault);
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
 
