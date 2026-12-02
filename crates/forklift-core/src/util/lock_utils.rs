@@ -392,15 +392,32 @@ impl StoreAccessLock {
     /// * `Err(String)`         - A deleter is running on this store, or the sidecar could not be
     ///                           opened or locked.
     pub fn try_shared() -> Result<StoreAccessLock, String> {
+        StoreAccessLock::try_shared_or_held()?.ok_or_else(StoreAccessLock::held_message)
+    }
+
+    /// Why [`StoreAccessLock::try_shared`] is refused while a deleter holds the store at the
+    /// current storage root.
+    pub fn held_message() -> String {
+        format!(
+            "Object-store maintenance (a full repack, gc or scope prune) is running on the \
+            warehouse at \"{}\". Try again once it finishes.",
+            warehouse_root_of(&absolute(forklift_root().join(FILE_NAME_STORE_ACCESS_LOCK)))
+        )
+    }
+
+    /// [`StoreAccessLock::try_shared`] for a caller that treats a deleter's hold apart from a
+    /// failure: one that waits out the hold, but must not report a sidecar it cannot open as one.
+    ///
+    /// # Returns
+    /// * `Ok(Some(StoreAccessLock))` - The shared hold (released when dropped).
+    /// * `Ok(None)`                  - A deleter holds the store exclusively.
+    /// * `Err(String)`               - The sidecar could not be opened or locked.
+    pub fn try_shared_or_held() -> Result<Option<StoreAccessLock>, String> {
         let (file, path) = open_store_access_sidecar()?;
 
         match file.try_lock_shared() {
-            Ok(()) => Ok(StoreAccessLock { _file: file }),
-            Err(std::fs::TryLockError::WouldBlock) => Err(format!(
-                "Object-store maintenance (a full repack, gc or scope prune) is running on the \
-                warehouse at \"{}\". Try again once it finishes.",
-                warehouse_root_of(&path)
-            )),
+            Ok(()) => Ok(Some(StoreAccessLock { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(e)) => Err(lock_error(&path, &e)),
         }
     }

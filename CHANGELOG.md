@@ -1004,6 +1004,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`forklift-server` no longer reports a lock file it cannot open as another process holding it.**
+  When a warehouse's serve lock or store-access lock file in `.forklift` could not be opened
+  (wrong permissions, a folder in its place), the server refused the warehouse with a `503` and
+  told the client to retry, as if another server or maintenance were running. It now answers a
+  `500` and logs the lock file and the error. While a drained warehouse waits to take its store
+  back, the log names that error too, not another process.
 - **A pack whose index failed to publish is completed, not left unreadable or removed.** Writing a
   pack renames its data file into place and then its index. When the index rename failed, or a
   rename took effect while reporting an error, the data file was left with no index beside it, so
