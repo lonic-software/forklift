@@ -1008,9 +1008,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   imported history whose ignore file holds a line from before ignore files spoke gitignore, such as
   `^target(/.*)?$`, could be shifted to, but then `shift`, `consolidate` and the other commands
   that check for local changes refused with the ignore file's error, and every way out led back to
-  it. That check now reads no ignore file, since a rule never applies to a tracked file; it still
-  refuses over any tracked change. `stocktake` and `load` still refuse such a file, naming the line
-  and how to fix it.
+  it. That check now reads no ignore file, since a rule from one never applies to a tracked file; it
+  still refuses over any tracked change. `stocktake` and `load` still refuse such a file, naming the
+  line and how to fix it, and so do `abort` and a `lower` that fast-forwards, which still read it.
 - **`forklift-server` no longer reports a lock file it cannot open as another process holding it.**
   When a warehouse served with `--warehouses` had a serve lock or store-access lock file in
   `.forklift` that could not be opened or locked (wrong permissions, a folder in its place, or one

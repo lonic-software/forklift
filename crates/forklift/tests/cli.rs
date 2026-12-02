@@ -2599,10 +2599,15 @@ fn a_revision_with_an_old_dialect_ignore_file_can_be_shifted_away_from() {
     assert!(stderr(&refused).contains("line 1: the pattern \"^target(/.*)?$\" reads as a regex")
         && stderr(&refused).contains("Prefix it with re:"), "{}", stderr(&refused));
 
-    // A tracked edit, a tracked removal, and an edit of the ignore file itself each still refuse.
+    // A tracked edit, a removal, a move (whose new path is untracked, so it reads as a removal
+    // alone), a file replaced by a folder, and an edit of the ignore file itself each still refuse.
+    use forklift_core::util::file_utils::{remove_dir_all, remove_file, rename};
     for (label, edit, undo) in [
         ("an edit", &(|| warehouse.write_file("f.txt", "edited\n")) as &dyn Fn(), &(|| warehouse.write_file("f.txt", "a\n")) as &dyn Fn()),
-        ("a removal", &(|| forklift_core::util::file_utils::remove_file(root.join("f.txt")).unwrap()),&(|| warehouse.write_file("f.txt", "a\n"))),
+        ("a removal", &(|| remove_file(root.join("f.txt")).unwrap()), &(|| warehouse.write_file("f.txt", "a\n"))),
+        ("a move", &(|| rename(root.join("f.txt"), root.join("g.txt")).unwrap()), &(|| rename(root.join("g.txt"), root.join("f.txt")).unwrap())),
+        ("a file replaced by a folder", &(|| { remove_file(root.join("f.txt")).unwrap(); warehouse.write_file("f.txt/inner.txt", "a\n"); }),
+            &(|| { remove_dir_all(root.join("f.txt")).unwrap(); warehouse.write_file("f.txt", "a\n"); })),
         ("an ignore file edit", &(|| warehouse.write_file(".forkliftignore", "re:^target(/.*)?$\n")),
             &(|| warehouse.write_file(".forkliftignore", "^target(/.*)?$\n"))),
     ] {
@@ -2612,6 +2617,8 @@ fn a_revision_with_an_old_dialect_ignore_file_can_be_shifted_away_from() {
         undo();
     }
 
+    // The other commands that make the same check pass it too: a pallet created here.
+    assert_success(&warehouse.run(&["pallet", "create", "from-old"]));
     let shifted = warehouse.run(&["shift", "main"]);
     assert_success(&shifted);
     assert_eq!(std::fs::read_to_string(root.join(".forkliftignore")).unwrap(), "target/\n");
