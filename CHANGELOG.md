@@ -1012,8 +1012,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   and the error; the next request tries again. The same holds after the server deletes redacted
   content: while the warehouse cannot take its store back because that lock file cannot be opened
   or locked, it answers a `500`, not a `503` that would have told clients to wait for ever, and the
-  log names the error, not another process. The server keeps trying every second, and serves the
-  warehouse again once the file opens.
+  log names the error, not another process. The server keeps trying, about once a second, and
+  serves the warehouse again once it can take its store back.
 - **A command in an unfinished clone no longer reads a lock file it cannot open as a running
   clone.** When `.forklift`'s lock file could not be opened or locked, the refusal said a forklift
   process that was still running held the lock and to let it finish, and dropped the advice to

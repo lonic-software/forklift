@@ -2734,6 +2734,10 @@ const RETRY_AFTER_SECONDS: u64 = 10;
 /// waits out, or, while the drained warehouse's store-access hold cannot be taken back because its
 /// lock file cannot be opened or locked ([`WarehouseHandle::retake_fault`]), a `500`. Only another
 /// process's hold is a wait; that lock file is the server's own fault, which waiting does not mend.
+///
+/// The fault is taken while nothing but the drain holds the handle, and cleared before it ends, so
+/// only a request resolving the handle meets it; the request-side checks (a Heavy permit's wait,
+/// owed applies, a bundle download) answer for a drain that began under them.
 fn drained_refusal(warehouse: &WarehouseHandle) -> HandlerError {
     if let Some(fault) = warehouse.retake_fault.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
         return server_fault(format!(
@@ -5269,8 +5273,9 @@ fn delete_drained(warehouse: &WarehouseHandle) -> (Result<redaction_deleter::Del
     *lock_gate(warehouse) = ChunkGate::default();
 
     if store_access.is_none() {
-        match StoreAccessLock::try_shared() {
-            Ok(hold) => *store_access = Some(hold),
+        match take_shared_back(warehouse, &mut store_access) {
+            Ok(true) => {}
+            Ok(false) => tracing::warn!("another process holds the store exclusively; the shared store-access hold could not be taken back yet"),
             Err(error) => tracing::warn!(error, "the shared store-access hold could not be taken back yet"),
         }
     }
@@ -5280,7 +5285,10 @@ fn delete_drained(warehouse: &WarehouseHandle) -> (Result<redaction_deleter::Del
 
 /// Take a drained warehouse's shared store-access hold back, once whatever took the exclusive side
 /// while it was let go is done. Until then the warehouse stays drained: serving it without the hold
-/// would let that other process delete objects a request is relying on.
+/// would let that other process delete objects a request is relying on. The handle, with its serve
+/// lock and format lease, is kept throughout, a lock-file fault included: letting it go would let
+/// another server or an upgrade in before the deletion's round ends, and single mode has no handle
+/// to serve in its place.
 async fn retake_store_access(warehouse: &Arc<WarehouseHandle>) {
     for attempt in 1u64.. {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -5315,8 +5323,7 @@ async fn retake_store_access(warehouse: &Arc<WarehouseHandle>) {
     }
 }
 
-/// One try of [`retake_store_access`], on a blocking thread. The handle's
-/// [`WarehouseHandle::retake_fault`] is set to the error, or cleared, by its outcome.
+/// One try of [`retake_store_access`], on a blocking thread ([`take_shared_back`]).
 ///
 /// # Returns
 /// * `Ok(true)`     - The shared hold is the handle's again.
@@ -5326,6 +5333,18 @@ fn retake_once(warehouse: &WarehouseHandle) -> Result<bool, String> {
     let _scope = StorageRootScope::enter(&warehouse.root);
     let mut store_access = warehouse.store_access.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
+    take_shared_back(warehouse, &mut store_access)
+}
+
+/// Try to take a drained warehouse's shared store-access hold back into `store_access` (its
+/// handle's, locked by the caller, inside the root's scope). Every try, the deletion's own first
+/// one included, sets the handle's [`WarehouseHandle::retake_fault`] to its error or clears it.
+///
+/// # Returns
+/// * `Ok(true)`     - The shared hold is the handle's again.
+/// * `Ok(false)`    - Another process still holds the store exclusively.
+/// * `Err(String)`  - The sidecar could not be opened or locked.
+fn take_shared_back(warehouse: &WarehouseHandle, store_access: &mut Option<StoreAccessLock>) -> Result<bool, String> {
     let tried = StoreAccessLock::try_shared_or_held();
     *warehouse.retake_fault.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = tried.as_ref().err().cloned();
 
@@ -9955,7 +9974,8 @@ mod tests {
     ///
     /// Revert: leave the shared hold released after the deletion → a deleter runs beside the served
     /// warehouse → red. Keep the shared hold while trying the exclusive side → the deletion is
-    /// always owed → red.
+    /// always owed → red. Take the hold back after the deletion without recording a lock-file fault
+    /// → the drained refusal is a `503` → red.
     #[tokio::test]
     async fn the_deleter_takes_the_shared_hold_back_after_it() {
         let base = scratch_dir("deleter-hold");
@@ -9979,6 +9999,19 @@ mod tests {
         assert!(holds_store);
         drop(other);
         assert!(StoreAccessLock::try_exclusive().is_err(), "the served warehouse still holds the store");
+
+        // A lock file that cannot be opened: the deletion's own try to take the hold back records
+        // the fault at once, so a request is not told to wait in the second before the retake loop.
+        *handle.store_access.lock().unwrap() = None;
+        let sidecar = handle.root.join(FOLDER_NAME_FORKLIFT_ROOT).join("store-access.lock");
+        forklift_core::util::file_utils::remove_file(&sidecar).unwrap();
+        std::fs::create_dir(&sidecar).unwrap();
+        let (deletion, holds_store) = delete_drained(&handle);
+        assert!(deletion.is_err() && !holds_store, "nothing is held on a lock file that cannot be opened");
+        let refused = drained_refusal(&handle);
+        assert_eq!(refused.0, StatusCode::INTERNAL_SERVER_ERROR, "the deletion's retake records the fault: {:?}", refused);
+        forklift_core::util::file_utils::remove_dir(&sidecar).unwrap();
+        assert_eq!(retake_once(&handle), Ok(true));
 
         drop((_scope, handle, state));
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
