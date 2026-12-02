@@ -166,9 +166,9 @@ fn record(target: &str, reason: &str) -> Result<(), String> {
 }
 
 /// Delete the copies of every applied redaction's content that nothing here still needs, under the
-/// locks a full repack takes, in its order and without waiting. A lock refused leaves the deletion
-/// owed, with the reason: other maintenance is running, the store is in use by another process,
-/// or the root is served. A census taken first, without locks, decides whether to try: when every
+/// locks a full repack takes, in its order and without waiting. A lock another process holds
+/// leaves the deletion owed, with the reason: other maintenance is running, the store is in use by
+/// another process, or the root is served. A census taken first, without locks, decides whether to try: when every
 /// copy left is held, the held copies are reported and no lock is taken. That census can race a
 /// writer in another bay, so its failure only means trying under the locks, whose own census
 /// decides.
@@ -180,8 +180,9 @@ fn record(target: &str, reason: &str) -> Result<(), String> {
 /// * `Ok(Some(DeletionView))` - What was deleted and kept, or why the deletion is owed (with the
 ///                             copies held as the first census found them, or, when it failed,
 ///                             none, and its failure added to the reason).
-/// * `Err(String)`           - If the census under the locks or the deletion could not be carried
-///                             out (an unreadable pack, bay state or recipe, or a failed delete).
+/// * `Err(String)`           - If a lock file could not be opened or locked (naming it), or the
+///                             census under the locks or the deletion could not be carried out
+///                             (an unreadable pack, bay state or recipe, or a failed delete).
 pub(crate) fn delete_applied() -> Result<Option<DeletionView>, String> {
     let (held, uncounted) = match redaction_deleter::applied_copies() {
         Ok(copies) if !copies.owes_deletion() => {
@@ -202,18 +203,20 @@ pub(crate) fn delete_applied() -> Result<Option<DeletionView>, String> {
     // The store lock keeps out other maintenance, the serve lock a server answering for an object
     // about to go, and exclusive store access every writer that could publish a new reference to
     // one. None waits. `main` takes no shared hold for this command, which would refuse the last.
-    // A refusal's own text names the holder and the way out; the deletion stays owed meanwhile.
+    // Only another holder leaves the deletion owed, its refusal's text naming it and the way out.
+    // A lock file that cannot be opened or locked is a failure naming that file: no wait mends it.
     let store_lock = match StoreLock::acquire() {
         Ok(lock) => lock,
-        Err(e) => return Ok(owed(e.to_string())),
+        Err(held @ CoreError::Refusal { .. }) => return Ok(owed(held.to_string())),
+        Err(CoreError::Other(fault)) => return Err(fault),
     };
-    let serve_lock = match ServeLock::acquire() {
+    let serve_lock = match ServeLock::try_acquire()? {
         Ok(lock) => lock,
-        Err(e) => return Ok(owed(e.to_string())),
+        Err(held) => return Ok(owed(held.to_string())),
     };
-    let store_access = match StoreAccessLock::try_exclusive() {
+    let store_access = match StoreAccessLock::try_exclusive_or_held()? {
         Ok(hold) => hold,
-        Err(e) => return Ok(owed(e)),
+        Err(held) => return Ok(owed(held)),
     };
 
     let deletion = redaction_deleter::delete_applied(&store_lock, &serve_lock, &store_access, &events::progress())?;

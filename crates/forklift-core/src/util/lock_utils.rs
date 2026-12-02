@@ -458,16 +458,29 @@ impl StoreAccessLock {
     /// * `Err(String)`              - Another forklift process is using the store, or the sidecar
     ///                                could not be opened or locked.
     pub fn try_exclusive() -> Result<StoreAccessExclusive, String> {
+        StoreAccessLock::try_exclusive_or_held()?
+    }
+
+    /// [`StoreAccessLock::try_exclusive`] for a caller that treats another holder apart from a
+    /// failure: one that leaves its deletion owed while the store is in use, but must not report a
+    /// sidecar it cannot open or lock as a holder.
+    ///
+    /// # Returns
+    /// * `Ok(Ok(StoreAccessExclusive))` - The exclusive hold (released when dropped).
+    /// * `Ok(Err(String))`              - Another holder exists: why, naming the warehouse whose
+    ///                                    sidecar was tried.
+    /// * `Err(String)`                  - The sidecar could not be opened or locked.
+    pub fn try_exclusive_or_held() -> Result<Result<StoreAccessExclusive, String>, String> {
         let (file, path) = open_store_access_sidecar()?;
 
         match file.try_lock() {
-            Ok(()) => Ok(StoreAccessExclusive { _file: file }),
-            Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+            Ok(()) => Ok(Ok(StoreAccessExclusive { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(Err(format!(
                 "Another forklift process is using the object store of the warehouse at \"{}\" \
                 (a command in another bay, a server serving it, or other maintenance). Try again \
                 once it finishes.",
                 warehouse_root_of(&path)
-            )),
+            ))),
             Err(std::fs::TryLockError::Error(e)) => Err(lock_error(&path, &e)),
         }
     }
