@@ -391,9 +391,21 @@ pub async fn collect_unstaged_changes() -> Result<Vec<Change>, String> {
 /// * `Ok(bool)`    - Whether a tracked path has an unstaged change.
 /// * `Err(String)` - If the working directory or a shard could not be read.
 pub async fn has_unstaged_tracked_changes() -> Result<bool, String> {
+    Ok(!collect_unstaged_tracked_changes().await?.is_empty())
+}
+
+/// The unstaged changes to tracked paths, sorted by path. The walk runs under
+/// [`file_utils::IgnoreRules::tracked_only`], as [`has_unstaged_tracked_changes`]'s does, so a
+/// refused or unreadable ignore file does not stop it. A move reads as a removal of its old path,
+/// since its new path is untracked and hidden.
+///
+/// # Returns
+/// * `Ok(Vec<Change>)` - The changes to tracked paths, sorted by path.
+/// * `Err(String)`     - If the working directory or a shard could not be read.
+pub async fn collect_unstaged_tracked_changes() -> Result<Vec<Change>, String> {
     let (changes, _) = collect_unstaged_changes_impl(ChangeWalkContext::new(false), file_utils::IgnoreRules::tracked_only()?).await?;
 
-    Ok(changes.iter().any(|change| change.kind.is_tracked_change()))
+    Ok(changes.into_iter().filter(|change| change.kind.is_tracked_change()).collect())
 }
 
 /// Like [`collect_unstaged_changes`], but also returns the per-directory inventories the walk

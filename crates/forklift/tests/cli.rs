@@ -16459,6 +16459,44 @@ fn abort_puts_back_what_the_merge_touched_and_keeps_every_other_change() {
     assert!(stdout(&merge).contains("conflict: f.txt"), "{}{}", stdout(&merge), stderr(&merge));
 }
 
+/// A consolidate that conflicts on `.forkliftignore` writes conflict markers into it, which every
+/// reader of the ignore rules refuses. The abort still puts the merge back: what it carries across
+/// is the tracked changes, and a user rule never covers a tracked path, so it reads no ignore file.
+/// It still carries a local change on a path the merge left alone, and the stocktake after it reads
+/// the restored file again.
+#[test]
+fn abort_puts_back_a_merge_that_conflicted_on_the_ignore_file() {
+    let warehouse = TestWarehouse::new("abort-ignore-conflict");
+    warehouse.write_file(".forkliftignore", "base/\n");
+    warehouse.write_file("k.txt", "k\n");
+    assert_success(&warehouse.run(&["prepare"]));
+    configure_operator(&warehouse);
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "base"]));
+    assert_success(&warehouse.run(&["pallet", "create", "other"]));
+    warehouse.write_file(".forkliftignore", "theirs/\n");
+    assert_success(&warehouse.run(&["load", ".forkliftignore"]));
+    assert_success(&warehouse.run(&["stack", "-m", "theirs"]));
+    assert_success(&warehouse.run(&["shift", "main"]));
+    warehouse.write_file(".forkliftignore", "ours/\n");
+    assert_success(&warehouse.run(&["load", ".forkliftignore"]));
+    assert_success(&warehouse.run(&["stack", "-m", "ours"]));
+
+    let merge = warehouse.run(&["consolidate", "other"]);
+    assert!(stdout(&merge).contains("conflict: .forkliftignore"), "{}{}", stdout(&merge), stderr(&merge));
+    assert!(read(&warehouse, ".forkliftignore").contains("<<<<<<<"), "the conflict leaves markers in the file");
+    let refused = warehouse.run(&["stocktake"]);
+    assert!(!refused.status.success(), "the markers must stay refused: {}", stdout(&refused));
+
+    warehouse.write_file("k.txt", "k edited\n");
+    let aborted = warehouse.run(&["abort", "--confirm"]);
+    assert_success(&aborted);
+    assert_eq!(read(&warehouse, ".forkliftignore"), "ours/\n");
+    assert_eq!(read(&warehouse, "k.txt"), "k edited\n");
+    assert_eq!(staged_and_unstaged(&warehouse), (Vec::new(), vec!["k.txt".to_string()]),
+        "the edit the merge left alone stays an unstaged change");
+}
+
 #[test]
 fn abort_refuses_to_discard_a_resolution_until_confirmed() {
     let warehouse = a_conflicted_consolidation("abort-confirm");

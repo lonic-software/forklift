@@ -1282,6 +1282,42 @@ fn a_lower_keeps_the_local_changes_the_remote_left_alone() {
                "{}", stdout(&status));
 }
 
+/// A lower carries local changes across without reading the ignore file, so one the current
+/// dialect refuses does not stop it: here the bay's own unstaged edit of `.forkliftignore` to an
+/// old regex-dialect line. The edit comes through as it was, and stocktake still refuses the line.
+#[test]
+fn a_lower_carries_a_change_while_the_ignore_file_is_refused() {
+    let area = TestArea::new("lower-refused-ignore");
+    let server = Server::start(&area, None);
+
+    prepare_warehouse(&area, "a", &server.url);
+    area.write_file("a/app.txt", "app v1\n");
+    area.write_file("a/.forkliftignore", "target/\n");
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "first"]));
+    assert_success(&area.forklift("a", &["lift"]));
+    assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
+
+    area.write_file("a/app.txt", "app v2\n");
+    assert_success(&area.forklift("a", &["load", "app.txt"]));
+    assert_success(&area.forklift("a", &["stack", "-m", "second"]));
+    assert_success(&area.forklift("a", &["lift"]));
+
+    area.write_file("b/.forkliftignore", "^target(/.*)?$\n");
+    let refused = area.forklift("b", &["stocktake"]);
+    assert!(!refused.status.success() && stderr(&refused).contains("reads as a regex"), "{}", stderr(&refused));
+
+    assert_success(&area.forklift("b", &["lower"]));
+    assert_eq!(area.read_file("b/app.txt"), "app v2\n");
+    assert_eq!(area.read_file("b/.forkliftignore"), "^target(/.*)?$\n");
+    let refused = area.forklift("b", &["stocktake"]);
+    assert!(!refused.status.success() && stderr(&refused).contains("reads as a regex"), "{}", stderr(&refused));
+
+    area.write_file("b/.forkliftignore", "re:^target(/.*)?$\n");
+    let status = json_of(&area.forklift("b", &["--json", "stocktake"]));
+    assert_eq!(status["data"]["unstaged"], serde_json::json!([{"kind": "modified", "path": ".forkliftignore"}]), "{}", status);
+}
+
 /// A lower whose remote parcel touches a local change refuses, naming every such path and none
 /// it leaves alone, and changes nothing: a staged and an unstaged edit the remote overwrites, a
 /// staged new file where the remote creates a directory, one where it creates a file in place of

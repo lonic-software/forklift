@@ -659,10 +659,9 @@ Before any merge is replayed, the history is rewritten once, and the header coun
 - **Gitlink entries** (submodules), which Forklift's import skips.
 - **Changes to `.forkliftignore` files.** A history's own `.forkliftignore` files can predate the
   current ignore dialect, or meet in a consolidate that writes conflict markers into them. Forklift
-  refuses to read such a file, so the stocktake the replay runs after a merge stops on it, and so
-  does `forklift abort`, which the replay runs to leave a conflicted merge. Until the abort is fixed
-  and the replay classes such a row, it drops these changes, and the header names the ticket for
-  it.
+  refuses to read such a file, so the stocktake the replay runs after a merge stops on it.
+  (`forklift abort`, which the replay runs to leave a conflicted merge, does not.) Until the replay
+  classes such a row, it drops these changes, and the header names the ticket for it.
 
 Forklift then imports the rewritten mirror once. Each merge M with parents P1 and P2 gets three
 branches, `m-<M>-o`, `m-<M>-t` and `m-<M>-m`, at P1, P2 and M. To replay M, the harness shifts to

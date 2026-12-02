@@ -1397,14 +1397,21 @@ pub struct CarriedItem {
 }
 
 /// Collect the local changes of the bay standing on `head_tree` as carried entries: the path of
-/// every staged change and every unstaged one but an untracked file, with a move's old path, each
-/// with the entry the inventory holds for it now.
+/// every staged change and every unstaged change to a tracked path, with a staged move's old path,
+/// each with the entry the inventory holds for it now.
+///
+/// The unstaged walk reads no ignore file (see
+/// [`stocktake_utils::collect_unstaged_tracked_changes`]), so a `.forkliftignore` that is refused,
+/// such as one a conflicted merge wrote markers into, does not stop the operation that carries the
+/// changes across. An unstaged move reads there as a removal of its old path alone. Its new path,
+/// an untracked file, would hold no entry, and the rebuild leaves out a path with none just as it
+/// leaves out an untracked one.
 pub async fn collect_carried(head_tree: Option<&str>) -> Result<Vec<CarriedEntry>, String> {
-    let (staged, unstaged) = tokio::try_join!(stocktake_utils::collect_staged_changes(head_tree), stocktake_utils::collect_unstaged_changes())?;
+    let (staged, unstaged) = tokio::try_join!(stocktake_utils::collect_staged_changes(head_tree), stocktake_utils::collect_unstaged_tracked_changes())?;
 
     let mut paths: BTreeSet<String> = BTreeSet::new();
 
-    for change in staged.iter().chain(unstaged.iter().filter(|change| change.kind.is_tracked_change())) {
+    for change in staged.iter().chain(unstaged.iter()) {
         paths.insert(change.path.clone());
         paths.extend(change.moved_from.clone());
     }

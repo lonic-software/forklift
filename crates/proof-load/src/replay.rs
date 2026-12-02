@@ -34,8 +34,8 @@ const HUNKS_PER_ROW: usize = 5;
 const HUNK_LINES: usize = 40;
 /// The ticket the .forkliftignore drop waits on. While .forkliftignore is refused (a line older
 /// than the current dialect, or conflict markers), the stocktake after a merge stops, as it must,
-/// and so does `abort`, which leaves a conflicted merge. The ticket fixes the abort and has the
-/// replay class such a row; the drop goes when it closes.
+/// and the row is an error. `abort` no longer stops on it. The ticket has the replay class such a
+/// row; the drop goes when it closes.
 const IGNORE_TICKET: &str = "FORK-643";
 /// git's empty tree, which every repository resolves without holding it.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
