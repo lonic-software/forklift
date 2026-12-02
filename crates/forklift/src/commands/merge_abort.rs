@@ -589,8 +589,10 @@ mod tests {
 
     /// A folder on the way to a write that cannot be read stops the write before anything changes:
     /// one that can be entered but not listed hides what stands in it, and one that cannot be
-    /// entered fails the look itself. Inside `abort` the walk of the working directory for the
-    /// carried changes meets such a folder first, so the check is reached here directly.
+    /// entered fails the look itself. So does a file put back in a folder that cannot be listed,
+    /// since what stands at its path cannot be named. Inside `abort` the walk of the working
+    /// directory for the carried changes meets such a folder first, so the check is reached here
+    /// directly.
     #[cfg(unix)]
     #[test]
     fn a_rewrite_through_a_folder_that_cannot_be_read_is_stopped() {
@@ -598,11 +600,14 @@ mod tests {
 
         let warehouse = Warehouse::with_working_tree("abort-unreadable-folder");
         std::fs::create_dir_all(warehouse.root.join("a/b")).unwrap();
-        let ops = [FileOp::Write { path: "a/b/x.txt".to_string(), hash: "a".repeat(64), item_type: DirEntryType::Normal, is_new: false }];
+        std::fs::write(warehouse.root.join("a/y.txt"), b"y\n").unwrap();
+        let write = |path: &str| [FileOp::Write { path: path.to_string(), hash: "a".repeat(64), item_type: DirEntryType::Normal, is_new: false }];
+        let (ops, leaf) = (write("a/b/x.txt"), write("a/y.txt"));
         let set_mode = |mode| std::fs::set_permissions(warehouse.root.join("a"), std::fs::Permissions::from_mode(mode)).unwrap();
 
         set_mode(0o311);
         let unlisted = shift_utils::first_blocked_rewrite(&ops, &[]);
+        let unlisted_leaf = shift_utils::first_blocked_rewrite(&leaf, &[]);
         set_mode(0o000);
         let sealed_read = std::fs::symlink_metadata(warehouse.root.join("a/b"));
         let unentered = shift_utils::first_blocked_rewrite(&ops, &[]);
@@ -616,6 +621,11 @@ mod tests {
             write: "a/b/x.txt".to_string(),
             stop: forklift_core::util::alias_utils::PutBack::Unidentified { component: "a/b".to_string() },
         })));
+        assert_eq!(unlisted_leaf, Ok(Some(shift_utils::Blocker {
+            write: "a/y.txt".to_string(),
+            stop: forklift_core::util::alias_utils::PutBack::Unidentified { component: "a/y.txt".to_string() },
+        })));
+        assert_eq!(shift_utils::first_blocked_rewrite(&leaf, &[]), Ok(None), "once readable, the file is overwritten");
         // Whichever look meets it first (the planned-path check reads `a/.forklift`) fails.
         let error = unentered.expect_err("a folder that cannot be entered was answered with a guess");
         assert!(error.contains("\"a/") && error.contains("Permission denied"), "{}", error);
