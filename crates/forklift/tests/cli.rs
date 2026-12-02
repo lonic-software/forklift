@@ -2567,6 +2567,69 @@ fn import_git_leaves_a_tracked_ignore_file_as_imported() {
     assert_eq!(unstaged_changes(&warehouse), vec![("modified".to_string(), "edited.txt".to_string())]);
 }
 
+/// A revision whose `.forkliftignore` the current dialect refuses can be left as well as reached:
+/// the clean check of `shift` asks only about tracked paths, so it reads no ignore file. It still
+/// sees every tracked change there and refuses over it. The refused file still stops stocktake,
+/// which names the line and how to fix it, rather than reading the old line as a glob.
+#[test]
+fn a_revision_with_an_old_dialect_ignore_file_can_be_shifted_away_from() {
+    let warehouse = TestWarehouse::new("old-dialect-ignore-shift");
+    let root = warehouse.root.clone();
+
+    git_in(&root, &["init", "-q", "-b", "main"]);
+    warehouse.write_file(".forkliftignore", "^target(/.*)?$\n");
+    warehouse.write_file("f.txt", "a\n");
+    git_in(&root, &["add", "-A"]);
+    git_in(&root, &["commit", "-qm", "old"]);
+    git_in(&root, &["branch", "old"]);
+    warehouse.write_file(".forkliftignore", "target/\n");
+    git_in(&root, &["commit", "-qam", "new"]);
+
+    assert_success(&warehouse.run(&["prepare"]));
+    configure_operator(&warehouse);
+    assert_success(&warehouse.run(&["git", "import", "."]));
+    assert_success(&warehouse.run(&["restore", "--confirm", "."]));
+    assert_success(&warehouse.run(&["shift", "old"]));
+    // Untracked content does not hold a shift back, here as anywhere.
+    warehouse.write_file("target/out.bin", "built\n");
+    warehouse.write_file("notes.txt", "mine\n");
+
+    let refused = warehouse.run(&["stocktake"]);
+    assert!(!refused.status.success(), "the old line must stay refused: {}", stdout(&refused));
+    assert!(stderr(&refused).contains("line 1: the pattern \"^target(/.*)?$\" reads as a regex")
+        && stderr(&refused).contains("Prefix it with re:"), "{}", stderr(&refused));
+
+    // Another command that makes the same check leaves the revision too: a pallet created at
+    // another revision, which checks the bay is clean and then shifts onto it.
+    assert_success(&warehouse.run(&["pallet", "create", "from-old", "main"]));
+    assert_eq!(std::fs::read_to_string(root.join(".forkliftignore")).unwrap(), "target/\n");
+    assert_success(&warehouse.run(&["shift", "old"]));
+
+    // A tracked edit, a removal, a move (whose new path is untracked, so it reads as a removal
+    // alone), a file replaced by a folder, and an edit of the ignore file itself each still refuse.
+    use forklift_core::util::file_utils::{remove_dir_all, remove_file, rename};
+    for (label, edit, undo) in [
+        ("an edit", &(|| warehouse.write_file("f.txt", "edited\n")) as &dyn Fn(), &(|| warehouse.write_file("f.txt", "a\n")) as &dyn Fn()),
+        ("a removal", &(|| remove_file(root.join("f.txt")).unwrap()), &(|| warehouse.write_file("f.txt", "a\n"))),
+        ("a move", &(|| rename(root.join("f.txt"), root.join("g.txt")).unwrap()), &(|| rename(root.join("g.txt"), root.join("f.txt")).unwrap())),
+        ("a file replaced by a folder", &(|| { remove_file(root.join("f.txt")).unwrap(); warehouse.write_file("f.txt/inner.txt", "a\n"); }),
+            &(|| { remove_dir_all(root.join("f.txt")).unwrap(); warehouse.write_file("f.txt", "a\n"); })),
+        ("an ignore file edit", &(|| warehouse.write_file(".forkliftignore", "re:^target(/.*)?$\n")),
+            &(|| warehouse.write_file(".forkliftignore", "^target(/.*)?$\n"))),
+    ] {
+        edit();
+        let shifted = json(&warehouse.run(&["--json", "shift", "main"]));
+        assert_eq!(shifted["error"]["code"], "conflict", "{}: a tracked change must refuse the shift: {}", label, shifted);
+        undo();
+    }
+
+    let shifted = warehouse.run(&["shift", "main"]);
+    assert_success(&shifted);
+    assert_eq!(std::fs::read_to_string(root.join(".forkliftignore")).unwrap(), "target/\n");
+    assert_eq!(std::fs::read_to_string(root.join("target/out.bin")).unwrap(), "built\n");
+    assert_success(&warehouse.run(&["stocktake"]));
+}
+
 /// Forklift has no checkout conversion, so a file git rewrote on checkout (`eol=crlf`, `ident`,
 /// `core.autocrlf=true`, a smudge filter) does not hold the bytes `git import` imports for it. It
 /// reads as an unstaged change from the first stocktake, and still does once its stat no longer

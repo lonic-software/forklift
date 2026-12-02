@@ -291,11 +291,10 @@ async fn has_staged_changes(tree_hash: Option<&str>) -> Result<bool, String> {
     Ok(!stocktake_utils::collect_staged_changes(tree_hash).await?.is_empty())
 }
 
-/// Whether the bay has unstaged changes; untracked files do not count.
+/// Whether the bay has unstaged changes; untracked files do not count. The ignore file is not
+/// read, so a refused one does not stop a bay from leaving the revision that holds it.
 async fn has_unstaged_changes() -> Result<bool, String> {
-    Ok(stocktake_utils::collect_unstaged_changes().await?
-        .into_iter()
-        .any(|change| change.kind.is_tracked_change()))
+    stocktake_utils::has_unstaged_tracked_changes().await
 }
 
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).

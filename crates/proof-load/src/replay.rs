@@ -32,9 +32,11 @@ const HEAD_BRANCH: &str = "proof-load-replay";
 const HUNKS_PER_ROW: usize = 5;
 /// How many lines of one hunk the report keeps.
 const HUNK_LINES: usize = 40;
-/// The ticket the .forkliftignore drop waits on: a revision whose .forkliftignore predates the
-/// current dialect can be shifted onto but not away from. The drop goes when it closes.
-const IGNORE_TICKET: &str = "FORK-536";
+/// The ticket the .forkliftignore drop waits on. While .forkliftignore is refused (a line older
+/// than the current dialect, or conflict markers), the stocktake after a merge stops, as it must,
+/// and so does `abort`, which leaves a conflicted merge. The ticket fixes the abort and has the
+/// replay class such a row; the drop goes when it closes.
+const IGNORE_TICKET: &str = "FORK-643";
 /// git's empty tree, which every repository resolves without holding it.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -1319,7 +1321,7 @@ pub fn run(options: &ReplayOptions, progress: &dyn Fn(&str)) -> Result<ReplayRep
 
     progress("rewriting the mirror's history");
     let exported = build("exporting the mirror", tools.run(&git, &["--git-dir", &mirror_text, "fast-export", "--no-data", "--reencode=no", "--signed-tags=strip", "--all"], &mirror, &environment, BUILD_LIMIT, None))?;
-    // Gitlinks are dropped for good; .forkliftignore changes only until FORK-536 closes.
+    // Gitlinks are dropped for good; .forkliftignore changes only until IGNORE_TICKET closes.
     let (stream, gitlinks_dropped, forkliftignore_dropped) = rewritten(&exported)?;
     drop(exported);
     let stream_path = scratch.tmp().join("replay.stream");

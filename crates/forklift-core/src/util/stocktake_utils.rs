@@ -379,7 +379,21 @@ fn walk_directory_staged(context: Arc<ChangeWalkContext>,
 /// * `Ok(Vec<Change>)` - The unstaged changes, sorted by path.
 /// * `Err(String)`     - If the working directory or a shard could not be read.
 pub async fn collect_unstaged_changes() -> Result<Vec<Change>, String> {
-    collect_unstaged_changes_impl(ChangeWalkContext::new(false)).await.map(|(changes, _)| changes)
+    collect_unstaged_changes_impl(ChangeWalkContext::new(false), file_utils::get_ignore_rules()?).await.map(|(changes, _)| changes)
+}
+
+/// Whether any tracked path has an unstaged change. The walk runs under
+/// [`file_utils::IgnoreRules::tracked_only`], so it reports no untracked path, never descends into
+/// an untracked folder, and never reads an ignore file. A bay standing on a revision whose ignore
+/// file is refused can still be judged clean, and so leave that revision.
+///
+/// # Returns
+/// * `Ok(bool)`    - Whether a tracked path has an unstaged change.
+/// * `Err(String)` - If the working directory or a shard could not be read.
+pub async fn has_unstaged_tracked_changes() -> Result<bool, String> {
+    let (changes, _) = collect_unstaged_changes_impl(ChangeWalkContext::new(false), file_utils::IgnoreRules::tracked_only()?).await?;
+
+    Ok(changes.iter().any(|change| change.kind.is_tracked_change()))
 }
 
 /// Like [`collect_unstaged_changes`], but also returns the per-directory inventories the walk
@@ -402,14 +416,15 @@ pub async fn collect_unstaged_changes() -> Result<Vec<Change>, String> {
 /// * `Err(String)` - If the working directory or a shard could not be read.
 pub async fn collect_unstaged_changes_with_shards(renders: impl Fn(&Change) -> bool + Send + Sync + 'static)
     -> Result<(Vec<Change>, HashMap<String, Arc<Inventory>>), String> {
-    collect_unstaged_changes_impl(ChangeWalkContext::new(true).with_pack_preload(renders)).await
+    collect_unstaged_changes_impl(ChangeWalkContext::new(true).with_pack_preload(renders), file_utils::get_ignore_rules()?).await
 }
 
-/// The shared body of [`collect_unstaged_changes`] and [`collect_unstaged_changes_with_shards`],
-/// over a `context` that says whether the walk fills the shard memo and reads packs ahead.
-async fn collect_unstaged_changes_impl(context: ChangeWalkContext)
+/// The shared body of [`collect_unstaged_changes`], [`collect_unstaged_changes_with_shards`] and
+/// [`has_unstaged_tracked_changes`], over a `context` that says whether the walk fills the shard
+/// memo and reads packs ahead, and the ignore rules it walks under.
+async fn collect_unstaged_changes_impl(context: ChangeWalkContext, ignore_rules: file_utils::IgnoreRules)
     -> Result<(Vec<Change>, HashMap<String, Arc<Inventory>>), String> {
-    let ignore_rules = Arc::new(file_utils::get_ignore_rules()?);
+    let ignore_rules = Arc::new(ignore_rules);
 
     let (_, metadata_opt) = file_utils::retrieve_inventory_metadata_or_none()?;
     let metadata = metadata_opt.unwrap_or_default();
