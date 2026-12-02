@@ -958,7 +958,8 @@ finish and stop the server, then run the upgrade again.
 ### `warehouse_lease_missing` (exit 44)
 
 `.forklift/format.lock` is gone and the folder cannot be written, so Forklift cannot make it again.
-Restore write access to `.forklift`, or create that empty file there.
+Restore write access to `.forklift`, or create that empty file there. If the volume is mounted
+read-only, create it where the volume is mounted read-write.
 
 ### `empty_history` (exit 19)
 

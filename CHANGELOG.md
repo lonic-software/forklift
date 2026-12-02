@@ -1007,9 +1007,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 - **`forklift-server` no longer reports a lock file it cannot open as another process holding it.**
   When a warehouse served with `--warehouses` had a serve lock or store-access lock file in
   `.forklift` that could not be opened or locked (wrong permissions, a folder in its place, or one
-  missing on a read-only volume), the server refused it with a `503` and told the client to wait, as if another
-  server or maintenance were running. It now answers a `500` and logs the lock file and the error;
-  the next request tries again. While a drained warehouse waits to take its store back, the log
+  missing on a read-only volume), the server refused it with a `503` and told the client to wait,
+  as if another server or maintenance were running. It now answers a `500` and logs the lock file
+  and the error; the next request tries again. While a drained warehouse waits to take its store back, the log
   names that error too, not another process.
 - **A command in an unfinished clone no longer reads a lock file it cannot open as a running
   clone.** When `.forklift`'s lock file could not be opened or locked, the refusal said a forklift
@@ -1024,11 +1024,15 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   index reaches were reported lost (`objects_lost`, exit 58) with a backup as the way out. Now a
   failed rebuild's step names what stopped it, to fix before running `heal` again; a busy store
   still asks for another `heal` once the other process finishes.
-- **A warehouse on a volume mounted read-only can take its locks.** Forklift opens a lock file
-  read-only when it may not write it, but did so only when the file's permissions refused the
-  write, not when the volume did (except for the format lock), so a command or server taking any
-  other lock in such a warehouse failed opening the lock file. It is now opened read-only there too. A lock file that is missing
-  on a read-only volume still fails, naming the file.
+- **A warehouse on a local volume mounted read-only can take its locks.** Forklift opens a lock
+  file read-only when it may not write it, but did so only when the file's permissions refused
+  the write, not when the volume did (except for the format lock), so a command or server taking
+  any other lock in such a warehouse failed opening the lock file. It is now opened read-only
+  there too. On a network volume (NFS on Linux) a lock taken exclusively may still fail there. A
+  lock file that is missing on a read-only volume still fails, naming the file; for the format
+  lock, the refusal (`warehouse_lease_missing`) now says the volume is read-only, and no longer
+  asks for a user who can write there. When a lock file can be opened neither for writing nor
+  read-only, the error names both reasons.
 - **A pack whose index failed to publish is completed, not left unreadable or removed.** Writing a
   pack renames its data file into place and then its index. When the index rename failed, or a
   rename took effect while reporting an error, the data file was left with no index beside it, so
