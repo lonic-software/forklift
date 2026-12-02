@@ -290,21 +290,40 @@ impl ServeLock {
     /// * `Err(CoreError)` - A `serve_locked` refusal when another forklift process holds it, or
     ///                      the sidecar could not be opened or locked.
     pub fn acquire() -> Result<ServeLock, CoreError> {
+        ServeLock::try_acquire().map_err(CoreError::Other)?
+    }
+
+    /// [`ServeLock::acquire`] for a caller that treats another holder apart from a failure.
+    ///
+    /// # Returns
+    /// * `Ok(Ok(ServeLock))`    - The acquired lock (released when dropped).
+    /// * `Ok(Err(CoreError))`   - The `serve_locked` refusal: another forklift process holds it.
+    /// * `Err(String)`          - The sidecar could not be opened or locked.
+    pub fn try_acquire() -> Result<Result<ServeLock, CoreError>, String> {
         // Lives at `forklift_root` (the shared store root), like the store lock: the server, `gc`
         // and a repack all enter the same storage-root scope, so they agree on the path.
         let path = absolute(forklift_root().join(FILE_NAME_SERVE_LOCK));
-        let file = try_lock_sidecar(&path, || CoreError::refusal(
+        let file = open_lock_sidecar(&path)?;
+
+        match file.try_lock() {
+            Ok(()) => Ok(Ok(ServeLock { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(Err(ServeLock::held_refusal(&path))),
+            Err(std::fs::TryLockError::Error(e)) => Err(lock_error(&path, &e)),
+        }
+    }
+
+    /// The `serve_locked` refusal for the sidecar at `path`.
+    fn held_refusal(path: &Path) -> CoreError {
+        CoreError::refusal(
             RefusalCode::ServeLocked,
             format!(
                 "Another forklift process that is still running holds the warehouse root at \"{}\": a \
                 server serving it, or a gc, a full repack or another operation that must not run beside \
                 a server.",
-                warehouse_root_of(&path)
+                warehouse_root_of(path)
             ),
             "Stop the server serving it, or wait for the other operation to finish, then run the command again.",
-        ))?;
-
-        Ok(ServeLock { _file: file })
+        )
     }
 }
 
@@ -392,15 +411,27 @@ impl StoreAccessLock {
     /// * `Err(String)`         - A deleter is running on this store, or the sidecar could not be
     ///                           opened or locked.
     pub fn try_shared() -> Result<StoreAccessLock, String> {
+        StoreAccessLock::try_shared_or_held()?
+    }
+
+    /// [`StoreAccessLock::try_shared`] for a caller that treats a deleter's hold apart from a
+    /// failure: one that waits out the hold, but must not report a sidecar it cannot open as one.
+    ///
+    /// # Returns
+    /// * `Ok(Ok(StoreAccessLock))` - The shared hold (released when dropped).
+    /// * `Ok(Err(String))`         - A deleter holds the store exclusively: why, naming the
+    ///                               warehouse whose sidecar was tried.
+    /// * `Err(String)`             - The sidecar could not be opened or locked.
+    pub fn try_shared_or_held() -> Result<Result<StoreAccessLock, String>, String> {
         let (file, path) = open_store_access_sidecar()?;
 
         match file.try_lock_shared() {
-            Ok(()) => Ok(StoreAccessLock { _file: file }),
-            Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+            Ok(()) => Ok(Ok(StoreAccessLock { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(Err(format!(
                 "Object-store maintenance (a full repack, gc or scope prune) is running on the \
                 warehouse at \"{}\". Try again once it finishes.",
                 warehouse_root_of(&path)
-            )),
+            ))),
             Err(std::fs::TryLockError::Error(e)) => Err(lock_error(&path, &e)),
         }
     }

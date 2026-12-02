@@ -315,7 +315,10 @@ revocation by more than about a day.
   or a journal holds plain text. A request that fails on a fault of the server's own answers
   500 with a fixed message and no code; the cause, which may name the server's files, is logged
   only. The same holds for a warehouse refused because another process holds its lock: the client
-  gets a 503, and the log names the lock.
+  gets a 503, and the log names the lock. A lock file the server cannot open or lock for any
+  other reason (wrong permissions, a folder in its place, a volume without file locks, the server
+  out of file handles) is a fault of its own: under `--warehouses`, a 500, with the file and the error in the log, and the
+  next request tries again; under `--root`, the server does not start.
 - **Bundles:** `forklift-server bundle --root …` builds the snapshot served at
   `/v1/bundles/latest` (fast cloning); `rebuild_after_lifts` automates it. The
   bundle is written atomically and streamed, so rebuilds never interrupt serving. A build

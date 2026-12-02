@@ -306,8 +306,13 @@ impl WarehouseHandle {
                 return Err(ServingRefusal::Unavailable(unavailable));
             }
 
-            let serve_lock = ServeLock::acquire().map_err(|refused| ServingRefusal::Busy(refused.to_string()))?;
-            let store_access = StoreAccessLock::try_shared().map_err(ServingRefusal::Busy)?;
+            // Only a holder is busy (a 503 the client waits out). A lock file that cannot be opened
+            // or locked is the server's own fault, a 500, even when it might clear: like every other
+            // read here, and a failed open is not kept, so the next request tries again.
+            let serve_lock = ServeLock::try_acquire().map_err(ServingRefusal::Unreadable)?
+                .map_err(|refused| ServingRefusal::Busy(refused.to_string()))?;
+            let store_access = StoreAccessLock::try_shared_or_held().map_err(ServingRefusal::Unreadable)?
+                .map_err(ServingRefusal::Busy)?;
 
             if !forklift_core::util::tombstone_utils::mark_served(wait).map_err(ServingRefusal::Unreadable)? {
                 return Err(ServingRefusal::Busy(
@@ -390,8 +395,8 @@ impl Drop for OwedApply {
 /// Why [`WarehouseHandle::serving`] would not serve a root.
 #[derive(Debug)]
 enum ServingRefusal {
-    /// Another server holds it, or a `gc` or full repack is running against it. It can be served
-    /// once that ends.
+    /// Another server holds it, a `gc` or full repack is running against it, or a command in it is
+    /// changing its pallets. It can be served once that ends.
     Busy(String),
 
     /// It holds a clone that has not finished: it is resumed or deleted first.
@@ -402,7 +407,8 @@ enum ServingRefusal {
     OtherFormat(String),
 
     /// Its warehouse marker, fetch scope, sealed-object record, origin record or unavailable record
-    /// could not be read, or its served mark could not be read or written.
+    /// could not be read, its served mark could not be read or written, or the file of its serve
+    /// lock or store-access lock could not be opened or locked.
     Unreadable(String),
 
     /// It is sparse or a cache, so it may lack content, and is never served.
@@ -2799,15 +2805,15 @@ fn resolve_handle(state: &AppState,
     // or sealed warehouse, or one that records an origin, stays refused (409) until it is
     // replaced, one lacking content its unavailable record lists (409) until that is back, one a
     // repair of its record of withheld content left anything unaccounted (409) until the operator
-    // accounts for it, one whose records cannot be read gets a 500, and an unfinished clone (503) until
-    // it is resumed or deleted.
+    // accounts for it, one whose records or lock files cannot be read gets a 500, and an unfinished
+    // clone (503) until it is resumed or deleted.
     let handle = Arc::new(
         WarehouseHandle::serving(root, false).map_err(|refusal| match refusal {
             // Not the reader's words: a lock's names its path on this server and what holds it, a
-            // process only the operator can stop. They go to the log. The cause may be one that does
-            // not clear by itself (a holder that runs on, an I/O error), so the text promises nothing.
+            // process only the operator can stop. They go to the log. The holder may run on, so the
+            // text promises nothing about when it ends.
             ServingRefusal::Busy(reason) => {
-                tracing::error!(warehouse = %id, %reason, "the warehouse's locks could not be taken");
+                tracing::error!(warehouse = %id, %reason, "the warehouse is busy: another process holds its locks or is changing its pallets");
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
                     format!(
@@ -5262,34 +5268,49 @@ async fn retake_store_access(warehouse: &Arc<WarehouseHandle>) {
     for attempt in 1u64.. {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
-        // Said at once and every minute after: the warehouse answers 503 until this ends.
-        if attempt % 60 == 1 {
-            tracing::warn!(
+        let worker = Arc::clone(warehouse);
+        let retaken = tokio::task::spawn_blocking(move || retake_once(&worker)).await
+            .unwrap_or_else(|e| Err(format!("The retake of the store-access hold did not finish: {}", e)));
+
+        // Said at once and every minute after: the warehouse answers 503 until this ends. A sidecar
+        // that cannot be opened is no other process: its own reason is said, and it is still
+        // retried, since it may be mended while the warehouse waits.
+        match retaken {
+            Ok(true) => return,
+            Ok(false) if attempt % 60 == 1 => tracing::warn!(
                 root = %warehouse.root.display(),
                 seconds = attempt - 1,
                 "another process holds the warehouse's store exclusively; it is refused until that ends"
-            );
+            ),
+            Err(error) if attempt % 60 == 1 => tracing::warn!(
+                root = %warehouse.root.display(),
+                seconds = attempt - 1,
+                error,
+                "the warehouse's shared store-access hold cannot be taken back; it is refused until it can"
+            ),
+            _ => {}
         }
+    }
+}
 
-        let worker = Arc::clone(warehouse);
-        let retaken = tokio::task::spawn_blocking(move || {
-            let _scope = StorageRootScope::enter(&worker.root);
-            let mut store_access = worker.store_access.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+/// One try of [`retake_store_access`], on a blocking thread.
+///
+/// # Returns
+/// * `Ok(true)`     - The shared hold is the handle's again.
+/// * `Ok(false)`    - Another process still holds the store exclusively.
+/// * `Err(String)`  - The sidecar could not be opened or locked.
+fn retake_once(warehouse: &WarehouseHandle) -> Result<bool, String> {
+    let _scope = StorageRootScope::enter(&warehouse.root);
+    let mut store_access = warehouse.store_access.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
-            match StoreAccessLock::try_shared() {
-                Ok(hold) => {
-                    // What the other process deleted is forgotten too.
-                    pack_utils::forget_warehouse();
-                    *store_access = Some(hold);
-                    true
-                }
-                Err(_) => false,
-            }
-        }).await.unwrap_or(false);
-
-        if retaken {
-            return;
+    match StoreAccessLock::try_shared_or_held()? {
+        Ok(hold) => {
+            // What the other process deleted is forgotten too.
+            pack_utils::forget_warehouse();
+            *store_access = Some(hold);
+            Ok(true)
         }
+        Err(_held) => Ok(false),
     }
 }
 
@@ -8998,6 +9019,73 @@ mod tests {
         assert_eq!(live_ids(&state), ["w1"].map(String::from).into());
 
         drop((gc, state));
+        let _ = forklift_core::util::file_utils::remove_dir_all(&base);
+    }
+
+    /// Only a holder makes a warehouse busy. With its serve lock or its store held by another
+    /// process it is refused as busy; with either sidecar unopenable (a folder in its place, which
+    /// every platform refuses to open as a file) it is refused as unreadable, naming the sidecar,
+    /// since no wait mends that. A client is answered a 500 whose body names no path on this host.
+    ///
+    /// Revert: map a serve-lock or store-access error to busy, whatever it is → the unopenable
+    /// sidecar reads as busy → red.
+    #[tokio::test]
+    async fn only_a_held_lock_makes_a_warehouse_busy_and_an_unopenable_sidecar_is_unreadable() {
+        let base = scratch_dir("lock-unopenable");
+        let root = base.join("wh");
+        mark_warehouse(&root);
+        let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
+
+        for sidecar in ["serve.lock", "store-access.lock"] {
+            let held = {
+                let _scope = StorageRootScope::enter(&root);
+                match sidecar {
+                    "serve.lock" => Box::new(ServeLock::acquire().unwrap()) as Box<dyn std::any::Any>,
+                    _ => Box::new(StoreAccessLock::try_exclusive().unwrap()),
+                }
+            };
+            let refused = WarehouseHandle::serving(root.clone(), false).err().expect("a held lock is refused");
+            assert!(matches!(refused, ServingRefusal::Busy(_)), "{}: {:?}", sidecar, refused);
+            drop(held);
+
+            let path = forklift.join(sidecar);
+            let _ = forklift_core::util::file_utils::remove_file(&path);
+            std::fs::create_dir(&path).unwrap();
+            match WarehouseHandle::serving(root.clone(), false).err().expect("an unopenable sidecar is refused") {
+                ServingRefusal::Unreadable(reason) => {
+                    assert!(reason.contains(&*path.to_string_lossy()), "{}: the reason names the sidecar: {}", sidecar, reason);
+                    let response = error_response(damage_refusal(reason));
+                    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR, "{}", sidecar);
+                    let body = body_text(response).await;
+                    assert!(!body.contains(&*root.to_string_lossy()) && body.contains("operator can find the cause"),
+                        "{}: the client is told the server failed, and no path: {}", sidecar, body);
+                }
+                other => panic!("{}: an unopenable sidecar is refused as unreadable, not {:?}", sidecar, other),
+            }
+            forklift_core::util::file_utils::remove_dir(&path).unwrap();
+        }
+        // A drained handle's retake: a deleter's hold waits, an unopenable sidecar is its own error
+        // naming the file, and once mended the hold is taken back.
+        let handle = WarehouseHandle::serving(root.clone(), false).expect("served once the sidecars open again");
+        *handle.store_access.lock().unwrap() = None;
+        let path = forklift.join("store-access.lock");
+        let exclusive = {
+            let _scope = StorageRootScope::enter(&root);
+            StoreAccessLock::try_exclusive().unwrap()
+        };
+        assert_eq!(retake_once(&handle), Ok(false), "a deleter's hold is waited out");
+        drop(exclusive);
+        forklift_core::util::file_utils::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        match retake_once(&handle) {
+            Err(error) => assert!(error.contains(&*path.to_string_lossy()), "the retake names the sidecar: {}", error),
+            other => panic!("an unopenable sidecar is no other process's hold: {:?}", other),
+        }
+        forklift_core::util::file_utils::remove_dir(&path).unwrap();
+        assert_eq!(retake_once(&handle), Ok(true), "taken back once the sidecar opens");
+        assert!(handle.store_access.lock().unwrap().is_some());
+        drop(handle);
+
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
 
