@@ -1466,12 +1466,18 @@ fn index_rebuild_failed_line(rebuild: &IndexRebuildRun) -> Option<String> {
 fn objects_lost_refusal(report: &HealReport, lost: &ObjectsLost, rebuild: &IndexRebuildRun, origin_unanswered: bool) -> CoreError {
     let lines = objects_lost_lines(report, lost);
 
+    // Exhaustive, so a new outcome is decided here rather than falling to the backup step.
+    let rerun = match rebuild {
+        IndexRebuildRun::Failed(why) => Some(format!(
+            "fix what stopped the pack-index rebuild, then run \"forklift heal\"; the rebuild failed with: {}", why
+        )),
+        IndexRebuildRun::Busy => Some("forklift heal".to_string()),
+        IndexRebuildRun::Ran => origin_unanswered.then(|| "forklift heal".to_string()),
+    };
     let next_step = if lost.foreign_index {
         "re-create the warehouse with this build of Forklift: the pack folder holds an index another build wrote".to_string()
-    } else if let IndexRebuildRun::Failed(why) = rebuild {
-        format!("fix what stopped the pack-index rebuild, then run \"forklift heal\"; the rebuild failed with: {}", why)
-    } else if *rebuild == IndexRebuildRun::Busy || origin_unanswered {
-        "forklift heal".to_string()
+    } else if let Some(step) = rerun {
+        step
     } else if lost.staged_only && !lost.staged.is_empty() {
         let unload = unload_step_when(&lost.staged, cfg!(windows));
         match lost.staged_elsewhere.is_empty() {
@@ -2544,8 +2550,6 @@ mod tests {
     use forklift_core::util::office_utils::{TrustFileWritten, TrustRestored};
     use forklift_core::util::recovery_utils::{HealOutcome, IndexRebuildRun};
 
-    // A failure after the taint recovery says the taint it cleared, with the paths it restaged and
-    // resolved, and nothing when no taint stood.
     // Only a failed rebuild adds a line to a refusal another step leads, and it names the failure.
     #[test]
     fn only_a_failed_index_rebuild_is_named_beside_another_step() {
@@ -2558,6 +2562,8 @@ mod tests {
         );
     }
 
+    // A failure after the taint recovery says the taint it cleared, with the paths it restaged and
+    // resolved, and nothing when no taint stood.
     #[test]
     fn a_cleared_taint_is_one_sentence_naming_what_it_restaged_and_resolved() {
         let outcome = |was_tainted: bool, restaged: &[&str], resolved: &[&str]| HealOutcome {
