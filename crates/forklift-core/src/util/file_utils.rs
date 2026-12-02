@@ -9816,11 +9816,14 @@ pub(crate) mod tests {
             ("forklift-core/src/util/pack_utils.rs", "sync_pack_folder_or_taint", "sync_dir_or_taint"),
             ("forklift-core/src/util/pack_utils.rs", "import_transport_packs", "sync_pack_folder_or_taint"),
             ("forklift-core/src/util/pack_utils.rs", "compact_held", "sync_pack_folder_or_taint"),
+            ("forklift-core/src/util/pack_utils.rs", "adopt_index_less_pack", "sync_pack_folder_or_taint"),
+            ("forklift-core/src/util/pack_utils.rs", "sync_after_failed_publish", "sync_pack_folder_or_taint"),
             ("forklift-core/src/util/pack_utils.rs", "write_signature_tables", "sync_pack_folder_or_taint"),
             ("forklift-core/src/util/pack_utils.rs", "finish", "sync_pack_folder_or_taint"),
             // Heal's index rebuild, through the pack folder's form with no standing-taint re-check.
             ("forklift-core/src/util/pack_utils.rs", "sync_pack_folder_again_or_taint", "sync_dir_again_or_taint"),
             ("forklift-core/src/util/pack_utils.rs", "publish_rebuilt_index", "sync_pack_folder_again_or_taint"),
+            ("forklift-core/src/util/pack_utils.rs", "rebuild_index", "sync_pack_folder_again_or_taint"),
             ("forklift-core/src/util/pallet_utils.rs", "restore_copy", "sync_dir_again_or_taint"),
             // The removal of an empty folder chain at a copy path, compensating or not.
             ("forklift-core/src/util/pallet_utils.rs", "clear_copy_path", "sync_dir_again_or_taint"),

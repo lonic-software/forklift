@@ -2516,6 +2516,10 @@ promises, `store compact` skips it and leaves it in place rather than packing or
 to check the store. A loose object larger than the 64 MiB object ceiling is skipped the same
 way, but it is not corrupt — it predates the ceiling — so it is counted separately as
 `over_ceiling_skipped` and left loose, fully readable, forever.
+A pack data file with no index beside it, which a pack write that failed or was killed between
+its data and index renames leaves, is given its index first, rebuilt the way `heal` rebuilds a lost
+one; a data file whose records do not decode or do not re-derive its name is left as it is, for
+`heal` to report.
 
 A signed warehouse writes one small signature file per parcel it signs (a clone or `lower`
 writes the signatures it fetches straight into tables). `store compact` moves those into
@@ -2816,7 +2820,8 @@ folder that cannot be synced stops the run with nothing changed, naming the fold
 Every `heal` run also rebuilds each lost, unparseable or damaged pack index whose data file is
 sound, from that data file: it checks the file's records parse end to end, decodes each object
 (a delta's base from the same file first, then the store), and publishes the index only when it
-re-derives the pack's name. A replaced index is kept beside it as `<name>.idx.damaged-<time>`.
+re-derives the pack's name. A replaced index is kept beside it as `<name>.idx.damaged-<time>`;
+a lost index is put back only where no other index has appeared in the meantime.
 Packs whose delta bases sit in another rebuilt pack are rebuilt in a later round of the same run.
 The rebuild takes the store lock; when another process holds it, `heal` skips the rebuild, says
 so, and asks to be re-run once that process finishes.

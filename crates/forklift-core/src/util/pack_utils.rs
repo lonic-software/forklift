@@ -2960,35 +2960,25 @@ pub(crate) fn import_transport_packs<R: Read, T>(
                     // An identical layout is already published. Its content-addressed reads were
                     // previously validated; keep it and discard this redundant staging pair.
                 }
-                (true, false) => {
-                    // A prior crash may have published data but not its index. It is invisible;
-                    // replace it with the just-verified bytes before publishing the index.
-                    crate::util::file_utils::remove_file(&data_final)
-                        .map_err(|e| format!("Error while replacing incomplete pack data: {}", e))?;
-                    file_utils::rename(&pair.data_path, &data_final)
-                        .map_err(|e| format!("Error while publishing bundle pack data: {}", e))?;
-                    file_utils::rename(&pair.index_path, &index_final)
-                        .map_err(|e| format!("Error while publishing bundle pack index: {}", e))?;
-                    published_this_run.push(data.clone());
-                    published_this_run.push(index.clone());
-                }
-                (false, true) => {
-                    // An index without data is reader-visible corruption. Remove the stale commit
-                    // point first, then publish the verified pair data-first/index-last.
-                    crate::util::file_utils::remove_file(&index_final)
-                        .map_err(|e| format!("Error while replacing incomplete pack index: {}", e))?;
-                    file_utils::rename(&pair.data_path, &data_final)
-                        .map_err(|e| format!("Error while publishing bundle pack data: {}", e))?;
-                    file_utils::rename(&pair.index_path, &index_final)
-                        .map_err(|e| format!("Error while publishing bundle pack index: {}", e))?;
-                    published_this_run.push(data.clone());
-                    published_this_run.push(index.clone());
-                }
-                (false, false) => {
-                    file_utils::rename(&pair.data_path, &data_final)
-                        .map_err(|e| format!("Error while publishing bundle pack data: {}", e))?;
-                    file_utils::rename(&pair.index_path, &index_final)
-                        .map_err(|e| format!("Error while publishing bundle pack index: {}", e))?;
+                // Anything else is published by renaming the verified pair over whatever stands,
+                // data first, index last, removing nothing first: a removal here would race
+                // another publisher of the same id (compaction's adoption included), and could
+                // leave its index standing with no data beside it. A same-id data file that
+                // stands has the layout its name fixes, and an index standing without its data
+                // is replaced by this one. On a failure, what this run already put in place, and a
+                // data file that landed, is synced or tainted before the error returns.
+                _ => {
+                    if let Err((file, e)) = publish_pack_pair(&pair.data_path, data_final, &pair.index_path, index_final,
+                                                              |from, to| file_utils::rename(from, to)) {
+                        let error = match file {
+                            PackFile::Data => format!("Error while publishing bundle pack data: {}", e),
+                            PackFile::Index => {
+                                published_this_run.push(data.clone());
+                                format!("Error while publishing bundle pack index: {}", e)
+                            }
+                        };
+                        return Err(sync_after_failed_publish(&folder, &published_this_run, error));
+                    }
                     published_this_run.push(data.clone());
                     published_this_run.push(index.clone());
                 }
@@ -4265,6 +4255,7 @@ fn compact_held(all: bool,
                 kept: &HashSet<String>) -> Result<CompactStats, String> {
     let pack_folder = pack_folder();
     remove_stale_temp_files(&pack_folder);
+    adopt_index_less_packs(&pack_folder);
 
     // A repack rewrites every signature table, so one it cannot read would be lost with the rest
     // of the rewrite: refuse before anything is written, naming it. The checked tables are kept
@@ -5643,8 +5634,9 @@ pub(crate) struct IndexRebuild {
 /// the layout, so a match proves the index is the one the writer published. Candidates are taken
 /// in rounds, so a delta whose base sits in another candidate decodes once that one is rebuilt.
 ///
-/// A published index is written to a temp file and synced first; the index it replaces is moved
-/// aside to `<name>.idx.damaged-<nanos>`, never deleted. A failed sync of the pack folder after
+/// A published index is written to a temp file and synced first. A damaged or unparseable index
+/// it replaces is moved aside to `<name>.idx.damaged-<nanos>`, never deleted; a data file listed
+/// with no index gets one only where none stands by the time it is renamed in. A failed sync of the pack folder after
 /// the rename records a taint for the index, and the index is listed as unsynced. Runs under
 /// [`lock_utils::StoreLock`],
 /// so it never races a compaction; when the lock is held the rebuild is skipped and says why.
@@ -5668,9 +5660,11 @@ pub(crate) fn rebuild_pack_indexes() -> Result<IndexRebuild, String> {
     let mut remaining = rebuild_candidates(&folder)?;
     loop {
         let mut failed = Vec::new();
+        let mut retry = Vec::new();
         let mut published = false;
-        for data_path in std::mem::take(&mut remaining) {
-            match rebuild_index(&folder, &data_path) {
+        for candidate in std::mem::take(&mut remaining) {
+            let data_path = candidate.data_path.clone();
+            match rebuild_index(&folder, &candidate) {
                 // An index put in place serves reads, so a later round may decode over it, and
                 // it is never taken again, even unsynced: a second rebuild would move this sound
                 // index aside as damaged.
@@ -5682,37 +5676,58 @@ pub(crate) fn rebuild_pack_indexes() -> Result<IndexRebuild, String> {
                     }
                     report.rebuilt.push((index, set_aside));
                 }
-                Err(reason) => failed.push((data_path, reason)),
+                Err(reason) => {
+                    failed.push((data_path, reason));
+                    retry.push(candidate);
+                }
             }
         }
         if !published || failed.is_empty() {
             report.failed = failed;
             break;
         }
-        remaining = failed.into_iter().map(|(path, _)| path).collect();
+        remaining = retry;
     }
 
     Ok(report)
 }
 
+/// A data file [`rebuild_pack_indexes`] would rebuild the index of.
+struct RebuildCandidate {
+    data_path: PathBuf,
+    /// Whether no index stood beside it when it was listed. Its rebuilt index is then published
+    /// only where none stands by then ([`place_index_if_absent`]); otherwise the standing index is
+    /// moved aside as damaged ([`publish_rebuilt_index`]).
+    index_less: bool,
+}
+
 /// The data files whose index [`rebuild_pack_indexes`] would rebuild, in name order: those with
 /// no index, an index that does not parse and is not of another version, or an index that fails
 /// full validation. Only `<64 hex>.pack` names qualify, the names a writer gives.
-fn rebuild_candidates(folder: &Path) -> Result<Vec<PathBuf>, String> {
+fn rebuild_candidates(folder: &Path) -> Result<Vec<RebuildCandidate>, String> {
     let PackSet { unenumerable, damaged, stamp, .. } = load_packs_from_disk(folder, IndexCheck::Full)?;
 
-    let mut candidates: Vec<PathBuf> = unenumerable.iter()
+    let indexed = unenumerable.iter()
         .filter(|pack| !pack.foreign_version)
         .map(|pack| &pack.index_path)
         .chain(damaged.iter().map(|pack| &pack.index_path))
         .map(|index| index.with_extension(FILE_EXTENSION_PACK_DATA))
         .filter(|data| data.is_file())
-        .chain(orphan_data_files(folder, &stamp.names))
-        .filter(|data| data.file_stem().and_then(|stem| stem.to_str()).and_then(hash_to_bytes).is_some())
+        .map(|data_path| RebuildCandidate { data_path, index_less: false });
+    let index_less = orphan_data_files(folder, &stamp.names).into_iter()
+        .map(|data_path| RebuildCandidate { data_path, index_less: true });
+
+    let mut candidates: Vec<RebuildCandidate> = indexed.chain(index_less)
+        .filter(|candidate| is_written_pack_name(&candidate.data_path))
         .collect();
-    candidates.sort();
-    candidates.dedup();
+    candidates.sort_by(|a, b| a.data_path.cmp(&b.data_path));
+    candidates.dedup_by(|a, b| a.data_path == b.data_path);
     Ok(candidates)
+}
+
+/// Whether a data file has the name a writer gives one: a 64-hex stem.
+fn is_written_pack_name(data_path: &Path) -> bool {
+    data_path.file_stem().and_then(|stem| stem.to_str()).and_then(hash_to_bytes).is_some()
 }
 
 /// A rebuilt index that [`publish_rebuilt_index`] put in place.
@@ -5724,12 +5739,36 @@ struct Published {
     unsynced: Option<String>,
 }
 
-/// Rebuild one data file's index and publish it (see [`rebuild_pack_indexes`]).
+/// Rebuild one data file's index and publish it (see [`rebuild_pack_indexes`]): where no index
+/// stood when it was listed, only if none stands by then; otherwise in place of the standing one.
 ///
 /// # Returns
 /// * `Ok(Published)` - The rebuilt index is in place.
 /// * `Err(String)`   - Why this file's index was not rebuilt.
-fn rebuild_index(folder: &Path, data_path: &Path) -> Result<Published, String> {
+fn rebuild_index(folder: &Path, candidate: &RebuildCandidate) -> Result<Published, String> {
+    let (stem, index_bytes) = decode_index_from_data(&candidate.data_path)?;
+    let index = DurablePath::pack_index(&stem);
+
+    if !candidate.index_less {
+        return publish_rebuilt_index(folder, &index, &index_bytes);
+    }
+    match place_index_if_absent(folder, &index, &index_bytes, file_utils::rename_no_replace)? {
+        IndexPlacement::Placed => {
+            let synced = sync_pack_folder_again_or_taint(folder, std::slice::from_ref(&index));
+            Ok(Published { set_aside: None, unsynced: synced.err() })
+        }
+        IndexPlacement::AlreadyPresent => Err("an index for it appeared while it was rebuilt".to_string()),
+    }
+}
+
+/// Derive a data file's index from its records, as heal's rebuild and compaction's adoption do:
+/// only when its records walk end to end, every one decodes, and the rebuilt layout re-derives the
+/// file's own name ([`compute_pack_id`]).
+///
+/// # Returns
+/// * `Ok((String, Vec<u8>))` - The file's pack id and the bytes of its index.
+/// * `Err(String)`           - Why no index is derived for it.
+fn decode_index_from_data(data_path: &Path) -> Result<(String, Vec<u8>), String> {
     let data = std::fs::read(data_path)
         .map_err(|e| format!("its data file could not be read: {}", e))?;
     if data.len() < PACK_DATA_HEADER_LEN as usize || &data[0..8] != PACK_DATA_MAGIC {
@@ -5751,7 +5790,71 @@ fn rebuild_index(folder: &Path, data_path: &Path) -> Result<Published, String> {
         return Err("its data file is damaged: the records it holds do not re-derive its name".to_string());
     }
 
-    publish_rebuilt_index(folder, &DurablePath::pack_index(stem), &build_index_bytes(&records))
+    Ok((stem.to_string(), build_index_bytes(&records)))
+}
+
+/// What [`place_index_if_absent`] found at the index's name.
+#[derive(Debug, PartialEq, Eq)]
+enum IndexPlacement {
+    /// Nothing stood there, and the index is now in place, its folder not yet synced.
+    Placed,
+    /// An index already stood there, and it is kept as it is.
+    AlreadyPresent,
+}
+
+/// Put a derived index at `index`, in `folder`, only where nothing stands: written and synced
+/// under a temp name, then renamed in through `rename_no_replace` (production passes
+/// [`file_utils::rename_no_replace`]). The caller syncs the folder. Heal's rebuild and
+/// compaction's adoption both publish an index-less data file's index through here, so neither
+/// replaces an index another publisher put in place meanwhile, except where `rename_no_replace`
+/// falls back to a check before a plain rename; that index then lists the same records, since a
+/// pack's id is derived from them. A rename that returns another error is read back as
+/// [`publish_pack_pair`] reads one: when it landed, the index is `Placed`, so the caller syncs it.
+fn place_index_if_absent(folder: &Path,
+                         index: &DurablePath,
+                         index_bytes: &[u8],
+                         rename_no_replace: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<IndexPlacement, String> {
+    let temp = file_utils::UnpublishedTemp::new(temp_path(folder, FILE_EXTENSION_PACK_INDEX));
+    file_utils::write_and_sync_file(temp.path(), index_bytes)?;
+
+    match rename_no_replace(temp.path(), index.as_path()) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(IndexPlacement::AlreadyPresent),
+        Err(e) if !rename_landed(temp.path(), index.as_path()) => Err(format!("its rebuilt index could not be put in place: {}", e)),
+        _ => {
+            temp.hand_off();
+            invalidate_cache();
+            Ok(IndexPlacement::Placed)
+        }
+    }
+}
+
+/// Give each index-less data file in the store's pack folder the index its records derive, the
+/// way heal's rebuild does, so a publish that failed or crashed between its data and index renames
+/// is completed forward. Runs under [`lock_utils::StoreLock`], from [`compact_held`]. A file that
+/// does not decode or re-derive its name, or whose index cannot be put in place, is left as found
+/// for `forklift heal`. No adoption error is returned to the compaction; a taint an adoption's
+/// failed folder sync records refuses the compaction's later writes as any standing taint does.
+fn adopt_index_less_packs(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let mut names: Vec<OsString> = entries.flatten().map(|entry| entry.file_name()).collect();
+    names.sort();
+
+    for data_path in orphan_data_files(folder, &names).into_iter().filter(|data| is_written_pack_name(data)) {
+        let _ = adopt_index_less_pack(folder, &data_path);
+    }
+}
+
+/// [`adopt_index_less_packs`] for one data file. A standing taint refuses it before any effect, as
+/// it refuses every store write.
+fn adopt_index_less_pack(folder: &Path, data_path: &Path) -> Result<(), String> {
+    let (stem, index_bytes) = decode_index_from_data(data_path)?;
+    let index = DurablePath::pack_index(&stem);
+    file_utils::refuse_if_taint_standing(&[&index])?;
+
+    match place_index_if_absent(folder, &index, &index_bytes, file_utils::rename_no_replace)? {
+        IndexPlacement::Placed => sync_pack_folder_or_taint(folder, std::slice::from_ref(&index)),
+        IndexPlacement::AlreadyPresent => Ok(()),
+    }
 }
 
 /// Decode every record of a walked data file and give the sorted index records for it. A delta's
@@ -6981,16 +7084,79 @@ impl PackWriter {
             file_utils::refuse_if_taint_standing(&durable.iter().collect::<Vec<_>>())?;
         }
 
-        file_utils::rename(self.data_temp.path(), &data_final).map_err(|e| format!(
-            "Error while finalizing pack data \"{}\": {}", data_final.to_string_lossy(), e
-        ))?;
+        // A failed publish removes no final name: a data file left without its index is
+        // completed forward by the next compaction (`adopt_index_less_packs`). The temps' guards
+        // remove only a temp still standing. The run's earlier packs, and a data file that
+        // landed, are synced or tainted before the error returns.
+        if let Err((file, e)) = publish_pack_pair(self.data_temp.path(), &data_final, index_temp.path(), &index_final,
+                                                  |from, to| file_utils::rename(from, to)) {
+            let mut landed = published_before.to_vec();
+            if file == PackFile::Index {
+                landed.extend(durable.first().cloned());
+            }
+            let error = match file {
+                PackFile::Data => format!("Error while finalizing pack data \"{}\": {}", data_final.to_string_lossy(), e),
+                PackFile::Index => format!("Error while finalizing pack index \"{}\": {}", index_final.to_string_lossy(), e),
+            };
+            return Err(sync_after_failed_publish(&self.pack_folder, &landed, error));
+        }
         self.data_temp.hand_off();
-        file_utils::rename(index_temp.path(), &index_final).map_err(|e| format!(
-            "Error while finalizing pack index \"{}\": {}", index_final.to_string_lossy(), e
-        ))?;
         index_temp.hand_off();
 
         Ok(Finalized { sources: self.sources, files: vec![data_final, index_final], durable })
+    }
+}
+
+/// Which of a pack's two files a failed [`publish_pack_pair`] rename was publishing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PackFile {
+    Data,
+    Index,
+}
+
+/// Publish a pack's data temp and then its index temp at their final names, through `rename`
+/// (production passes [`file_utils::rename`]), renaming over whatever stands there and removing
+/// nothing. Data goes first because the index is the commit point (see
+/// [`PackWriter::finalize`]).
+///
+/// A rename that returns an error is read back: it counts as landed only when its source temp is
+/// gone and something stands at its final name. Each source is a [`temp_path`] name unique to
+/// this live process, and only the 24-hour stale sweep removes one otherwise. A landed data rename
+/// goes on to the index rename, and a landed index rename completes the publish. Any other state,
+/// including an existence that cannot be read, returns the error as it came, naming the file.
+fn publish_pack_pair(data_temp: &Path,
+                     data_final: &Path,
+                     index_temp: &Path,
+                     index_final: &Path,
+                     rename: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<(), (PackFile, std::io::Error)> {
+    let publish = |from: &Path, to: &Path, file: PackFile| match rename(from, to) {
+        Err(_) if rename_landed(from, to) => Ok(()),
+        result => result.map_err(|e| (file, e)),
+    };
+
+    publish(data_temp, data_final, PackFile::Data)?;
+    publish(index_temp, index_final, PackFile::Index)
+}
+
+/// Whether a rename of the temp `from` to `to` that returned an error took effect: `from` is gone
+/// and something stands at `to`. Sound only for a `from` named by [`temp_path`], which nothing
+/// but the 24-hour stale sweep removes otherwise. An existence that cannot be read is not landed.
+fn rename_landed(from: &Path, to: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(from), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        && std::fs::symlink_metadata(to).is_ok()
+}
+
+/// After a pack publish failed partway, sync the pack folder through the taint funnel over the
+/// files this run already put in place, `published`, so none of them stands unsynced with no
+/// taint recording it. The publish `error` leads; what the sync step returned, a failed sync or a
+/// taint found standing after it, is appended to it.
+fn sync_after_failed_publish(folder: &Path, published: &[DurablePath], error: String) -> String {
+    if published.is_empty() {
+        return error;
+    }
+    match sync_pack_folder_or_taint(folder, published) {
+        Ok(()) => error,
+        Err(sync_error) => format!("{} (additionally, after the files already put in place: {})", error, sync_error),
     }
 }
 
@@ -13515,6 +13681,353 @@ pub(crate) mod tests {
         assert_eq!(scan.unchecked.iter().map(|(hash, _)| hash).collect::<Vec<_>>(), vec![&delta], "{:?}", scan);
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// A pack publish reads back a rename that returned an error: it counts as landed only when
+    /// its source is gone and the final name stands. One row per {data, index} rename × {failed
+    /// with its source left, landed and then returned an error} × {final names absent, standing
+    /// with other bytes}. No row removes a final name: a standing one keeps its old bytes unless
+    /// a rename put new ones there.
+    /// Revert: drop the read-back, so every rename error returns as it came → the landed rows are
+    /// Err → red.
+    #[test]
+    fn a_pack_publish_reads_back_a_failed_rename_and_removes_no_final_name() {
+        let temp = fresh_root("fork634-read-back");
+
+        for (failing, lands, standing) in [
+            (PackFile::Data, false, false), (PackFile::Data, false, true),
+            (PackFile::Data, true, false), (PackFile::Data, true, true),
+            (PackFile::Index, false, false), (PackFile::Index, false, true),
+            (PackFile::Index, true, false), (PackFile::Index, true, true),
+        ] {
+            let row = format!("{:?} rename {} over {} finals", failing,
+                if lands { "lands, then errs" } else { "fails" }, if standing { "standing" } else { "absent" });
+            let folder = temp.join(format!("{:?}-{}-{}", failing, lands, standing));
+            std::fs::create_dir_all(&folder).unwrap();
+            let (data_temp, data_final) = (folder.join("d.tmp"), folder.join("p.pack"));
+            let (index_temp, index_final) = (folder.join("i.tmp"), folder.join("p.idx"));
+            std::fs::write(&data_temp, b"new data").unwrap();
+            std::fs::write(&index_temp, b"new index").unwrap();
+            if standing {
+                std::fs::write(&data_final, b"old data").unwrap();
+                std::fs::write(&index_final, b"old index").unwrap();
+            }
+
+            let call = std::cell::Cell::new(0);
+            let scripted = |from: &Path, to: &Path| {
+                let this = if call.get() == 0 { PackFile::Data } else { PackFile::Index };
+                call.set(call.get() + 1);
+                if this != failing {
+                    return file_utils::rename(from, to);
+                }
+                if lands {
+                    file_utils::rename(from, to).unwrap();
+                }
+                Err(std::io::Error::other("injected rename failure"))
+            };
+            let result = publish_pack_pair(&data_temp, &data_final, &index_temp, &index_final, scripted);
+
+            let read = |path: &Path| std::fs::read(path).ok();
+            let old_or_absent = |old: &[u8]| standing.then(|| old.to_vec());
+            match (failing, lands) {
+                (_, true) => {
+                    assert!(result.is_ok(), "{}: a landed rename completes the publish: {:?}", row, result);
+                    assert_eq!(read(&data_final).as_deref(), Some(&b"new data"[..]), "{}", row);
+                    assert_eq!(read(&index_final).as_deref(), Some(&b"new index"[..]), "{}", row);
+                }
+                (PackFile::Data, false) => {
+                    assert_eq!(result.as_ref().map_err(|(file, _)| *file), Err(PackFile::Data), "{}", row);
+                    assert_eq!(read(&data_final), old_or_absent(b"old data"), "{}", row);
+                    assert_eq!(read(&index_final), old_or_absent(b"old index"), "{}", row);
+                }
+                (PackFile::Index, false) => {
+                    assert_eq!(result.as_ref().map_err(|(file, _)| *file), Err(PackFile::Index), "{}", row);
+                    assert_eq!(read(&data_final).as_deref(), Some(&b"new data"[..]), "{}", row);
+                    assert_eq!(read(&index_final), old_or_absent(b"old index"), "{}", row);
+                }
+            }
+        }
+
+        crate::util::file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// A store pack whose index rename fails after its data rename landed keeps its data file
+    /// standing and leaves no temp; the next compaction gives that file its index, and the object
+    /// reads back verified. The failure is a non-empty directory at the index's name, which a file
+    /// cannot be renamed onto (observed on macOS; other platforms run in CI).
+    /// Revert: remove the data file when the index rename fails → "still standing" red. Revert:
+    /// skip adoption in the compaction → no index appears → red.
+    #[test]
+    fn a_failed_index_rename_keeps_the_data_file_and_compaction_completes_it() {
+        let (temp, _scope) = salvage_root("fork634-finalize");
+        let (bytes, hash) = blob449("a pack whose index rename fails");
+        let compressed = zstd::encode_all(&bytes[..], 0).unwrap();
+        std::fs::create_dir_all(pack_folder()).unwrap();
+
+        let mut writer = PackWriter::new(PackPlace::Store).unwrap();
+        writer.append_full(hash_to_bytes(&hash).unwrap(), &compressed, None).unwrap();
+        let mut records = writer.records.clone();
+        records.sort_by_key(|record| record.0);
+        let pack_id = compute_pack_id(&records);
+        let (data_final, index_final) = (DurablePath::pack(&pack_id), DurablePath::pack_index(&pack_id));
+        let (data_final, index_final) = (data_final.as_path().to_path_buf(), index_final.as_path().to_path_buf());
+        std::fs::create_dir_all(index_final.join("keep")).unwrap();
+
+        let error = writer.finalize(&[]).err().expect("an index rename onto a directory fails the pack");
+        assert!(error.contains("Error while finalizing pack index"), "got: {}", error);
+        assert!(data_final.is_file(), "the published data file is still standing: {}", data_final.display());
+        let temps: Vec<_> = std::fs::read_dir(pack_folder()).unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".compact-")).collect();
+        assert!(temps.is_empty(), "no temp is left: {:?}", temps);
+
+        file_utils::remove_dir_all(&index_final).unwrap();
+        invalidate_cache();
+        assert_ne!(salvage_read(&hash), "Verified", "an index-less data file serves no read");
+        compact(false, false, false, &Progress::NONE).unwrap();
+        assert!(index_final.is_file(), "compaction gave the data file its index: {}", index_final.display());
+        assert_eq!(salvage_read(&hash), "Verified");
+
+        crate::util::file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// A bundle install whose pack has no data file yet and something at its index's name renames
+    /// its data in and then fails the index rename, leaving the data file standing and removing
+    /// nothing that stood: here a non-empty directory, which the rename cannot replace (observed
+    /// on macOS; other platforms run in CI).
+    /// Revert: remove what stands at the index's name first, as the install did → the removal of
+    /// the directory fails before any data rename, so no data file stands → red.
+    #[test]
+    fn a_bundle_install_removes_nothing_at_a_final_name_and_keeps_its_landed_data() {
+        let (temp, _scope) = salvage_root("fork634-bundle");
+        let staging = temp.join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let mut builder = TransportPackBuilder::new(&staging).unwrap();
+        let content = crate::util::object_utils::blob_bytes(b"fork634 bundle content");
+        builder.append_full(blake3::hash(&content).to_hex().as_ref(), &content).unwrap();
+        let artifacts = builder.finish().unwrap();
+        let pack_id = artifacts[0].data_path.file_stem().unwrap().to_string_lossy().into_owned();
+        let data_bytes = std::fs::read(&artifacts[0].data_path).unwrap();
+        let index_bytes = std::fs::read(&artifacts[0].index_path).unwrap();
+        let sections = vec![(data_bytes.len() as u64, index_bytes.len() as u64)];
+        let mut combined = data_bytes;
+        combined.extend_from_slice(&index_bytes);
+
+        let (data_final, index_final) = (DurablePath::pack(&pack_id), DurablePath::pack_index(&pack_id));
+        let (data_final, index_final) = (data_final.as_path().to_path_buf(), index_final.as_path().to_path_buf());
+        std::fs::create_dir_all(index_final.join("keep")).unwrap();
+
+        let error = match import_transport_packs(&mut std::io::Cursor::new(combined), &sections, |_, _| Ok(())) {
+            Err(error) => error,
+            Ok(_) => panic!("an index rename onto a directory must fail the install"),
+        };
+        assert!(error.contains("Error while publishing bundle pack index"), "got: {}", error);
+        assert!(data_final.is_file(), "the data rename landed and is kept: {}", data_final.display());
+        assert!(index_final.join("keep").is_dir(), "what stood at the index's name is not removed");
+
+        crate::util::file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// The publish step heal's rebuild and compaction's adoption share for an index-less data file
+    /// keeps an index another publisher put in place after the file was listed and decoded: the
+    /// step itself, heal's rebuild of a candidate listed with no index, and an adoption.
+    /// Revert: publish with a plain rename → the placed bytes are replaced → red. Revert: route
+    /// heal's index-less candidate through the move-aside → the placed index is moved → red.
+    #[test]
+    fn an_index_placed_after_selection_is_kept_by_heal_and_adoption() {
+        let (temp, _scope) = salvage_root("fork634-no-replace");
+        let folder = pack_folder();
+        let placed = b"an index another publisher placed".to_vec();
+
+        for caller in ["the shared step", "heal's rebuild", "an adoption"] {
+            let (bytes, hash) = blob449(&format!("fork634 no-replace via {}", caller));
+            let (data_path, index_path) = write_named_pack(&[(hash, full_record(&bytes))]);
+            file_utils::remove_file(&index_path).unwrap();
+            let (stem, derived) = decode_index_from_data(&data_path).unwrap();
+            std::fs::write(&index_path, &placed).unwrap();
+
+            match caller {
+                "the shared step" => assert_eq!(
+                    place_index_if_absent(&folder, &DurablePath::pack_index(&stem), &derived, file_utils::rename_no_replace),
+                    Ok(IndexPlacement::AlreadyPresent), "{}", caller),
+                "heal's rebuild" => {
+                    let candidate = RebuildCandidate { data_path: data_path.clone(), index_less: true };
+                    let error = rebuild_index(&folder, &candidate).err().expect("an index that appeared is not replaced");
+                    assert!(error.contains("appeared"), "{}: got {}", caller, error);
+                }
+                _ => assert_eq!(adopt_index_less_pack(&folder, &data_path), Ok(()), "{}", caller),
+            }
+            assert_eq!(std::fs::read(&index_path).unwrap(), placed, "{}: the placed index is kept", caller);
+            let names: Vec<String> = std::fs::read_dir(&folder).unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with(&stem) || name.starts_with(".compact-")).collect();
+            assert_eq!(names.len(), 2, "{}: nothing set aside and no temp left: {:?}", caller, names);
+        }
+
+        crate::util::file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// A compaction over an index-less data file that does not decode still succeeds, and leaves
+    /// the file exactly as found, with no index, for heal.
+    /// Revert: fail on an adoption error → the compaction fails → red.
+    #[test]
+    fn a_compaction_over_an_undecodable_index_less_data_file_succeeds_and_leaves_it() {
+        let (temp, _scope) = salvage_root("fork634-undecodable");
+        let folder = pack_folder();
+        std::fs::create_dir_all(&folder).unwrap();
+        let data_path = folder.join(format!("{}.{}", "ab".repeat(32), FILE_EXTENSION_PACK_DATA));
+        let garbage = b"not a pack data file at all".to_vec();
+        std::fs::write(&data_path, &garbage).unwrap();
+
+        compact(false, false, false, &Progress::NONE).expect("adoption never fails the compaction");
+
+        assert_eq!(std::fs::read(&data_path).unwrap(), garbage, "the data file is left as found");
+        assert!(!data_path.with_extension(FILE_EXTENSION_PACK_INDEX).exists(), "no index is given to it");
+
+        crate::util::file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// The no-replace publish heal's rebuild and compaction's adoption share reads back a rename
+    /// that returns an error other than `AlreadyExists`: one that landed has placed the index, so
+    /// its caller syncs it; one that did not leaves no index. Neither leaves a temp.
+    /// Revert: drop the read-back → the landed row is Err → red.
+    #[test]
+    fn a_no_replace_index_publish_reads_back_a_failed_rename() {
+        let (temp, _scope) = salvage_root("fork634-no-replace-read-back");
+        let folder = pack_folder();
+
+        for lands in [true, false] {
+            let (bytes, hash) = blob449(&format!("fork634 no-replace read-back, lands: {}", lands));
+            let (data_path, index_path) = write_named_pack(&[(hash, full_record(&bytes))]);
+            file_utils::remove_file(&index_path).unwrap();
+            let (stem, derived) = decode_index_from_data(&data_path).unwrap();
+
+            let scripted = |from: &Path, to: &Path| {
+                if lands {
+                    file_utils::rename_no_replace(from, to).unwrap();
+                }
+                Err(std::io::Error::other("injected rename failure"))
+            };
+            let result = place_index_if_absent(&folder, &DurablePath::pack_index(&stem), &derived, scripted);
+
+            if lands {
+                assert_eq!(result, Ok(IndexPlacement::Placed), "a rename that landed has placed the index");
+                assert_eq!(std::fs::read(&index_path).unwrap(), derived, "the placed index is the derived one");
+            } else {
+                assert!(result.as_ref().is_err_and(|e| e.contains("injected rename failure")), "got: {:?}", result);
+                assert!(!index_path.exists(), "a rename that did not land places nothing");
+            }
+            let temps: Vec<String> = std::fs::read_dir(&folder).unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with(".compact-")).collect();
+            assert!(temps.is_empty(), "lands {}: no temp is left: {:?}", lands, temps);
+        }
+
+        crate::util::file_utils::remove_dir_all(&temp).ok();
+    }
+
+    /// A pack publish that fails after its data rename landed syncs the pack folder over that data
+    /// file before the error returns, through the taint funnel: with that sync failing, a taint
+    /// records the data file, for a store pack's finalize and a bundle install alike. The index
+    /// rename fails on a non-empty directory at its name (observed on macOS; other platforms run
+    /// in CI).
+    /// Revert: return the publish error with no sync → nothing is recorded → red.
+    #[test]
+    #[cfg(unix)]
+    fn a_publish_failing_after_its_data_landed_taints_the_data_when_the_folder_sync_fails() {
+        use crate::util::file_utils::SyncDirFaultGuard;
+        use crate::util::taint_utils;
+
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        taint_utils::activate();
+
+        for row in ["finalize", "bundle"] {
+            let (temp, _scope) = salvage_root(&format!("fork634-landed-sync-{}", row));
+            let forklift = crate::globals::forklift_root();
+            std::fs::create_dir_all(pack_folder()).unwrap();
+            let (bytes, hash) = blob449(&format!("fork634 landed data via {}", row));
+
+            let mut writer = PackWriter::new(PackPlace::Store).unwrap();
+            writer.append_full(hash_to_bytes(&hash).unwrap(), &zstd::encode_all(&bytes[..], 0).unwrap(), None).unwrap();
+            let mut records = writer.records.clone();
+            records.sort_by_key(|record| record.0);
+            let pack_id = compute_pack_id(&records);
+            let index_final = DurablePath::pack_index(&pack_id).as_path().to_path_buf();
+
+            let error = if row == "finalize" {
+                std::fs::create_dir_all(index_final.join("keep")).unwrap();
+                let _guard = SyncDirFaultGuard::failing_exactly(&pack_folder());
+                writer.finalize(&[]).err().expect("an index rename onto a directory fails the pack")
+            } else {
+                drop(writer);
+                let staging = temp.join("staging");
+                std::fs::create_dir_all(&staging).unwrap();
+                let mut builder = TransportPackBuilder::new(&staging).unwrap();
+                builder.append_full(&hash, &bytes).unwrap();
+                let artifacts = builder.finish().unwrap();
+                assert_eq!(artifacts[0].data_path.file_stem().unwrap().to_string_lossy(), pack_id, "one layout, one id");
+                let data_bytes = std::fs::read(&artifacts[0].data_path).unwrap();
+                let index_bytes = std::fs::read(&artifacts[0].index_path).unwrap();
+                let sections = vec![(data_bytes.len() as u64, index_bytes.len() as u64)];
+                let mut combined = data_bytes;
+                combined.extend_from_slice(&index_bytes);
+
+                std::fs::create_dir_all(index_final.join("keep")).unwrap();
+                let _guard = SyncDirFaultGuard::failing_exactly(&pack_folder());
+                match import_transport_packs(&mut std::io::Cursor::new(combined), &sections, |_, _| Ok(())) {
+                    Err(error) => error,
+                    Ok(_) => panic!("an index rename onto a directory must fail the install"),
+                }
+            };
+
+            assert!(error.contains("pack index") && error.contains("injected directory-sync failure"), "{}: got {}", row, error);
+            let state = taint_utils::read_taints(&forklift).unwrap();
+            let data = PathBuf::from("objects").join("pack").join(format!("{}.{}", pack_id, FILE_EXTENSION_PACK_DATA));
+            assert_eq!(state.recorded.iter().collect::<Vec<_>>(), vec![&data], "{}: the landed data file is recorded", row);
+
+            crate::util::file_utils::remove_dir_all(&temp).ok();
+        }
+    }
+
+    /// An adoption is refused before any effect while a taint stands, and an adopted index whose
+    /// folder sync fails is recorded by a taint: what every other pack publish does.
+    /// Revert: drop the standing-taint check → the index is placed → red. Revert: skip the sync
+    /// after the placement → the adoption succeeds and nothing is recorded → red.
+    #[test]
+    #[cfg(unix)]
+    fn an_adoption_is_refused_by_a_standing_taint_and_taints_its_index_when_the_folder_sync_fails() {
+        use crate::util::file_utils::SyncDirFaultGuard;
+        use crate::util::taint_utils;
+
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        taint_utils::activate();
+
+        for row in ["standing-taint", "failed-sync"] {
+            let (temp, _scope) = salvage_root(&format!("fork634-adopt-{}", row));
+            let forklift = crate::globals::forklift_root();
+            let (bytes, hash) = blob449(&format!("fork634 adoption, {}", row));
+            let (data_path, index_path) = write_named_pack(&[(hash, full_record(&bytes))]);
+            file_utils::remove_file(&index_path).unwrap();
+
+            if row == "standing-taint" {
+                let taint = forklift.join("taint");
+                std::fs::create_dir_all(&taint).unwrap();
+                std::fs::write(taint.join("taint-99999-0"), taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
+                let error = adopt_index_less_pack(&pack_folder(), &data_path).expect_err("a standing taint refuses an adoption");
+                assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "{}: got {}", row, error);
+                assert!(!index_path.exists(), "{}: nothing is placed", row);
+            } else {
+                let _guard = SyncDirFaultGuard::failing_exactly(&pack_folder());
+                let error = adopt_index_less_pack(&pack_folder(), &data_path).expect_err("a failed folder sync fails the adoption");
+                assert!(error.contains("injected directory-sync failure"), "{}: got {}", row, error);
+                assert!(index_path.is_file(), "{}: the index is placed", row);
+                let index = PathBuf::from("objects").join("pack").join(index_path.file_name().unwrap());
+                let state = taint_utils::read_taints(&forklift).unwrap();
+                assert_eq!(state.recorded.iter().collect::<Vec<_>>(), vec![&index], "{}: the index is recorded", row);
+            }
+
+            crate::util::file_utils::remove_dir_all(&temp).ok();
+        }
     }
 
     /// Heal's rebuild re-derives a deleted, an unparseable and a damaged index from the data file,
