@@ -1007,21 +1007,30 @@ pub fn gate(root: &Path) -> Result<(), CoreError> {
         Ok(None) | Err(MarkerError::Torn(_) | MarkerError::Foreign(_)) => None,
         Err(e) => return Err(unknowable(e.describe(&record_path(&forklift)))),
     };
-    let locked = crate::util::lock_utils::held_by_another_handle(&forklift.join(FILE_NAME_LOCK));
+    let probe = lock_utils::probe_holder(&forklift.join(FILE_NAME_LOCK));
+
+    // A lock that cannot be checked rules a running clone neither in nor out: the next step names
+    // the fault, then gives the step a lock nothing holds would have earned.
+    let unchecked = |why: &str, then: String| format!(
+        "Its lock cannot be checked ({}), so a clone may still be running there. Fix the lock file; \
+        then, once no clone is running: {}",
+        why.trim_end_matches('.'), then
+    );
 
     let Some(record) = record else {
-        let next_step = if locked {
-            format!(
+        let free = format!(
+            "Run \"forklift clone <url> {}\" with the URL it was started with, or delete \"{}\".",
+            quote(&directory), directory
+        );
+        let next_step = match probe {
+            lock_utils::LockProbe::Held => format!(
                 "A forklift process that is still running holds its lock. Let it finish; if the clone \
                 is still unfinished then, run \"forklift clone <url> {}\" with the URL it was started with, \
                 or delete \"{}\".",
                 quote(&directory), directory
-            )
-        } else {
-            format!(
-                "Run \"forklift clone <url> {}\" with the URL it was started with, or delete \"{}\".",
-                quote(&directory), directory
-            )
+            ),
+            lock_utils::LockProbe::Unknown(why) => unchecked(&why, free),
+            lock_utils::LockProbe::Free => free,
         };
 
         return Err(CoreError::refusal_with_details(
@@ -1040,7 +1049,7 @@ pub fn gate(root: &Path) -> Result<(), CoreError> {
             "\"{}\" holds a clone of {} that has not finished: its last attempt failed ({}).",
             directory, record.url, failure.cause_code
         ),
-        None if locked => format!(
+        None if probe != lock_utils::LockProbe::Free => format!(
             "\"{}\" holds a clone of {} that has not finished: it may still be running.",
             directory, record.url
         ),
@@ -1049,17 +1058,15 @@ pub fn gate(root: &Path) -> Result<(), CoreError> {
         ),
     };
 
-    let next_step = if locked {
-        format!(
+    let free = failed_next_step(&command, &directory, failure.map_or(Retry::Same, |failure| failure.retry));
+    let next_step = match probe {
+        lock_utils::LockProbe::Held => format!(
             "A forklift process that is still running holds its lock. Let it finish; if the clone is \
             still unfinished then, run \"{}\" to resume it, or delete \"{}\".",
             command, directory
-        )
-    } else {
-        match failure {
-            Some(failure) => failed_next_step(&command, &directory, failure.retry),
-            None => failed_next_step(&command, &directory, Retry::Same),
-        }
+        ),
+        lock_utils::LockProbe::Unknown(why) => unchecked(&why, free),
+        lock_utils::LockProbe::Free => free,
     };
 
     Err(CoreError::refusal_with_details(
@@ -1484,6 +1491,51 @@ mod tests {
             held.try_lock().unwrap();
             assert!(running(gate(&dir)), "torn {}: a held lock is a running clone", torn);
             drop(held);
+
+            // A sidecar that cannot be opened (mode 000 on Unix; a folder in its place on Windows,
+            // where opening one fails) is neither: the next step names the fault, claims no running
+            // process, and keeps the step a free lock earns — under a record whose failure repeats
+            // unchanged, that step says to change the command.
+            if !torn {
+                let mut repeats = record();
+                repeats.last_failure.as_mut().unwrap().retry = Retry::Change;
+                write(&forklift, &repeats).unwrap();
+            }
+            #[cfg(unix)]
+            let restore = {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+                || std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o644)).unwrap()
+            };
+            #[cfg(windows)]
+            let restore = {
+                file_utils::remove_file(&lock).unwrap();
+                std::fs::create_dir(&lock).unwrap();
+                || { file_utils::remove_dir(&lock).unwrap(); std::fs::write(&lock, b"").unwrap(); }
+            };
+            assert!(std::fs::File::open(&lock).is_err(), "torn {}: the sidecar must not open (not run as root)", torn);
+            let result = gate(&dir);
+            restore();
+            match result {
+                Err(CoreError::Refusal { message, next_step, .. }) => {
+                    assert!(!next_step.contains("still running holds its lock") && !next_step.to_lowercase().contains("remov"),
+                        "torn {}: an unopenable lock is not a running clone: {}", torn, next_step);
+                    assert!(next_step.contains("Its lock cannot be checked") && next_step.contains(&*lock.to_string_lossy()),
+                        "torn {}: the next step names the fault and the lock file: {}", torn, next_step);
+                    if torn {
+                        assert!(next_step.contains("with the URL it was started with"),
+                            "torn: the next step keeps the free lock's step: {}", next_step);
+                    } else {
+                        assert!(next_step.contains("Running it unchanged fails the same way"),
+                            "a failure that repeats keeps its advice to change the command: {}", next_step);
+                        assert!(message.contains("its last attempt failed"), "{}", message);
+                    }
+                }
+                other => panic!("torn {}: expected a refusal, got {:?}", torn, other),
+            }
+            if !torn {
+                write(&forklift, &record()).unwrap();
+            }
         }
         file_utils::remove_file(&lock).unwrap();
 

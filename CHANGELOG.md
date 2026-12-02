@@ -1011,6 +1011,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   server or maintenance were running. It now answers a `500` and logs the lock file and the error;
   the next request tries again. While a drained warehouse waits to take its store back, the log
   names that error too, not another process.
+- **A command in an unfinished clone no longer reads a lock file it cannot open as a running
+  clone.** When `.forklift`'s lock file could not be opened or locked, the refusal said a forklift
+  process that was still running held the lock and to let it finish, and dropped the advice to
+  change the command when the last attempt fails the same way every time. It now names the lock
+  file and the error, says a clone may still be running, and keeps the step the clone's last
+  failure earned.
 - **A pack whose index failed to publish is completed, not left unreadable or removed.** Writing a
   pack renames its data file into place and then its index. When the index rename failed, or a
   rename took effect while reporting an error, the data file was left with no index beside it, so
