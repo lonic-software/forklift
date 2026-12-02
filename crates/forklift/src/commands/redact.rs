@@ -201,8 +201,10 @@ pub(crate) fn delete_applied() -> Result<Option<DeletionView>, String> {
         None => why,
     };
     let owed = |why: String| Some(DeletionView::owed(&held, with_census(why)));
-    // A lock file's error ends without a full stop, and the callers' text goes on after it.
-    let failed = |fault: String| with_census(format!("{}.", fault.trim_end().trim_end_matches('.')));
+    // A lock file's error (and the census's) ends without a full stop, and the callers' text goes
+    // on after it.
+    let sentence = |text: &str| format!("{}.", text.trim_end().trim_end_matches('.'));
+    let failed = |fault: String| sentence(&with_census(sentence(&fault)));
 
     // The store lock keeps out other maintenance, the serve lock a server answering for an object
     // about to go, and exclusive store access every writer that could publish a new reference to

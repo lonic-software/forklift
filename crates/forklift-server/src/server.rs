@@ -4828,8 +4828,9 @@ async fn acquire_heavy(state: &AppState, warehouse: &WarehouseHandle) -> Result<
 /// when an apply is owed (the handle's first, or one a write could not carry out), cuts the
 /// downloads of the bundle that apply withdrew, deletes the applied and withheld content no census
 /// root holds ([`delete_applied_content`]) and rebuilds the bundle an apply or a takedown
-/// withdrew. A deletion that could not be carried out — the warehouse could not be drained, or
-/// other maintenance holds its store — is owed, as is an apply that failed: the run tries again
+/// withdrew. A deletion that could not be carried out — the warehouse could not be drained, other
+/// maintenance holds its store, or a lock file or the deletion itself failed ([`NotDeleted`]) — is
+/// owed, as is an apply that failed: the run tries again
 /// later, waiting longer each time, while the warehouse is served. A run starts after each ref
 /// write, once for each handle served, and when the withheld record gains a hash
 /// ([`watch_withheld`]), so a deletion owed when a process stopped is carried out by the next one
