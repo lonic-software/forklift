@@ -16546,6 +16546,20 @@ enum FileAtD {
     /// A hard link to a file the merge added: the abort removes that file, but under its own name,
     /// so the link at `d` is still in the way.
     HardLinked,
+
+    /// An untracked file named `D`: on a volume that folds case, the head's folder under another
+    /// spelling, which nothing removes.
+    Respelled,
+}
+
+impl FileAtD {
+    /// The name the file stands under.
+    fn name(self) -> &'static str {
+        match self {
+            FileAtD::Respelled => "D",
+            _ => "d",
+        }
+    }
 }
 
 /// A consolidate that removes the head's folder `d` leaves room for a file named `d`. The abort
@@ -16553,22 +16567,26 @@ enum FileAtD {
 /// the file is moved aside, as the refusal says, the same abort succeeds.
 #[test]
 fn abort_refuses_over_a_file_where_the_head_has_a_folder() {
-    for case in [FileAtD::Untracked, FileAtD::Moved, FileAtD::HardLinked] {
+    for case in [FileAtD::Untracked, FileAtD::Moved, FileAtD::HardLinked, FileAtD::Respelled] {
         let warehouse = a_consolidation_over(&format!("abort-file-in-folder-{:?}", case), &[("d/z.txt", "z\n"), ("y.txt", "y\n")], |warehouse| {
             forklift_core::util::file_utils::remove_file(warehouse.root.join("d/z.txt")).unwrap();
             warehouse.write_file("new.txt", "added\n");
         });
         assert!(!warehouse.root.join("d").exists(), "{:?}: the merge removed the folder", case);
+        if matches!(case, FileAtD::Respelled) && !warehouse.root.join("C.TXT").exists() {
+            continue;
+        }
+        let name = case.name();
         match case {
-            FileAtD::Untracked => warehouse.write_file("d", "untracked\n"),
-            FileAtD::Moved => forklift_core::util::file_utils::rename(warehouse.root.join("y.txt"), warehouse.root.join("d")).unwrap(),
-            FileAtD::HardLinked => std::fs::hard_link(warehouse.root.join("new.txt"), warehouse.root.join("d")).unwrap(),
+            FileAtD::Untracked | FileAtD::Respelled => warehouse.write_file(name, "untracked\n"),
+            FileAtD::Moved => forklift_core::util::file_utils::rename(warehouse.root.join("y.txt"), warehouse.root.join(name)).unwrap(),
+            FileAtD::HardLinked => std::fs::hard_link(warehouse.root.join("new.txt"), warehouse.root.join(name)).unwrap(),
         }
 
-        assert_abort_refused(&warehouse, &["\"d\"", "Move it aside first"], &format!("{:?}", case));
-        assert!(warehouse.root.join("d").is_file(), "{:?}: a refused abort changes nothing", case);
+        assert_abort_refused(&warehouse, &[&format!("\"{}\"", name), "Move it aside first"], &format!("{:?}", case));
+        assert!(warehouse.root.join(name).is_file(), "{:?}: a refused abort changes nothing", case);
 
-        forklift_core::util::file_utils::rename(warehouse.root.join("d"), warehouse.root.join("aside")).unwrap();
+        forklift_core::util::file_utils::rename(warehouse.root.join(name), warehouse.root.join("aside")).unwrap();
         assert_success(&warehouse.run(&["abort", "--confirm"]));
         assert_eq!(read(&warehouse, "d/z.txt"), "z\n", "{:?}", case);
         assert_eq!(read(&warehouse, "c.txt"), "ours\n", "{:?}", case);
