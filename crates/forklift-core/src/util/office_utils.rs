@@ -2504,6 +2504,14 @@ pub(crate) fn unverified_trust_refusal(refused: &str, closing: &str) -> Option<S
     }
 }
 
+/// The refusal of an office chain that does not verify against the trust file's anchor when no copy
+/// heal could restore verifies it either, `refused` saying why: the chain's own refusal with the
+/// ways out of a lost anchor that hold on this root. Nothing here tells a replaced anchor from a
+/// damaged or tampered office, so the ways out are the generic ones, true of either.
+pub(crate) fn unrestorable_trust_refusal(refused: &str) -> String {
+    format!("{} {}", refused.trim_end(), lost_anchor_ways_out(served_or_unknown()))
+}
+
 /// The next step and the ways out a refusal of the trust file names: `forklift heal` when heal
 /// writes the trust file back from its copy ([`heal_restores_trust`]), and otherwise no step,
 /// with the ways out of a lost anchor that hold on this root, a served one's or a client's.
@@ -4169,6 +4177,32 @@ pub(crate) mod tests {
             drop(_scope);
             file_utils::remove_dir_all(&dir).ok();
         }
+    }
+
+    /// A chain refusal no copy can answer keeps the chain's own words and names the ways out of a
+    /// lost anchor for the root it is on: lower on a client's, never on a served one's.
+    // Revert: pass `false` for served in `unrestorable_trust_refusal` → the served pass names lower.
+    #[test]
+    fn an_unrestorable_trust_refusal_names_the_ways_out_of_its_root() {
+        let dir = trust_read_root("unrestorable", None, true, false);
+        let _scope = crate::globals::StorageRootScope::enter(&dir);
+        let chain = "The office chain does not reach the genesis parcel g.\n";
+
+        let client = unrestorable_trust_refusal(chain);
+        assert!(client.starts_with("The office chain does not reach the genesis parcel g. Restore the trust file from a backup"), "{}", client);
+        assert!(client.contains("\"forklift lower\" takes the anchor"), "{}", client);
+
+        let lock = crate::util::lock_utils::RefLock::acquire().unwrap();
+        crate::util::tombstone_utils::write_mark(&lock).unwrap();
+        crate::util::tombstone_utils::write_tombstones(&lock, &Default::default()).unwrap();
+        drop(lock);
+        assert!(crate::util::tombstone_utils::is_served().unwrap());
+        let served = unrestorable_trust_refusal(chain);
+        assert!(served.contains("a served warehouse's trust changes only through its server"), "{}", served);
+        assert!(!served.contains("forklift lower"), "a served root is never told to lower: {}", served);
+
+        drop(_scope);
+        file_utils::remove_dir_all(&dir).ok();
     }
 
     /// An unborn office beside the trust file is a lost ref on a client, named `ref_damaged`: lower
