@@ -498,10 +498,9 @@ accepted.
 An acceptance writes the trust file before it moves the office. One that stopped
 between the two leaves the new anchor beside the old office, and running
 `office accept-regenesis` again refuses rather than saying there is nothing to
-accept. When the trust file's copy still holds the previous anchor, it refuses
-`trust_damaged` with the next step `forklift heal`, which puts that anchor back;
-then accept again. Without that copy, the message names the ways out of a lost
-anchor, such as a backup.
+accept. While the trust file's copy still holds the previous anchor, it refuses
+`trust_damaged` with the next step `forklift heal`, which puts the trust file
+back from its copy; then accept again.
 
 A remote whose anchor is malformed — a value that is not an object hash — is
 refused by every command (`what_changed: "malformed"`); servers refuse to store

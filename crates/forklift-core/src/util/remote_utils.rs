@@ -8867,16 +8867,23 @@ pub async fn pending_regenesis(client: &RemoteClient) -> Result<RegenesisState, 
     Ok(RegenesisState::Pending { local, local_bytes, remote, info })
 }
 
-/// What [`pending_regenesis`]'s refusals left as they were.
+/// What [`pending_regenesis`]'s refusal of an unborn office left as it was.
 const REGENESIS_NOT_ACCEPTED: &str = "Nothing was changed.";
 
+/// What [`pending_regenesis`]'s refusal of an office chain says when heal restores the trust file
+/// from a copy that verifies the office: the state an acceptance stopped after its trust file write
+/// leaves, the copy being written last ([`office_utils::install_trust`]).
+const REGENESIS_STOPPED_PART_WAY: &str = "Nothing was changed. An acceptance of the remote's re-genesis that \
+    stopped after writing the trust file leaves this state: heal puts the trust file back from its copy, then \
+    accept again.";
+
 /// Whether this warehouse's office pallet verifies against `local`, the anchor just found equal to
-/// the remote's (whose handshake is `info`): the anchor compared is the one judged, never one read
+/// the remote's (whose handshake is `info`): the verdict is on the anchor compared, never one read
 /// again. An unborn office is refused as such, naming `forklift lower` when the remote holds the
-/// office. A chain the store cannot give, or one a newer Forklift may have written, says nothing of
-/// the anchor and refuses as itself ([`audit_utils::office_chain_refusal`]). Only a chain the
-/// anchor does not vouch for is what an acceptance stopped part way leaves
-/// ([`office_off_held_anchor_refusal`]).
+/// office. Any chain that does not verify is refused as every reader of the office refuses it
+/// ([`audit_utils::office_chain_refusal`]), which tells the acceptance stopped part way only where
+/// heal restores the trust file from its copy: what marks that state is the copy, not the kind of
+/// failure.
 fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo) -> Result<(), String> {
     let head = crate::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)?.ok_or_else(|| {
         office_utils::office_unborn_refusal_over(
@@ -8885,35 +8892,9 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
         )
     })?;
 
-    match audit_utils::verify_office_chain(local, &head) {
-        Ok(_) => Ok(()),
-        Err(refused @ (audit_utils::OfficeChainError::Inauthentic(_) | audit_utils::OfficeChainError::Unauthorized { .. })) =>
-            Err(office_off_held_anchor_refusal(&local.genesis, String::from(refused))),
-        Err(refused) => Err(audit_utils::office_chain_refusal(refused, REGENESIS_NOT_ACCEPTED)),
-    }
-}
-
-/// The refusal of [`pending_regenesis`] when the remote's anchor, `genesis`, is the held one but
-/// does not vouch for the office pallet, `refused` saying why. Heal's refusal
-/// ([`office_utils::unverified_trust_refusal`]) where it writes the trust file back from a copy
-/// that verifies the office, which is what an acceptance stopped after its trust file write
-/// leaves; otherwise the ways out of a lost anchor that hold on this root
-/// ([`office_utils::trust_remedy`]), since nothing here tells that state from an office changed or
-/// damaged since.
-fn office_off_held_anchor_refusal(genesis: &str, refused: String) -> String {
-    let said = format!(
-        "This warehouse holds the remote's trust anchor (genesis {}), but its office pallet does not stand on it, \
-        so the re-genesis is not accepted here. An acceptance that stopped after writing the trust file and \
-        before moving the office leaves this state, as does an office pallet changed or damaged since.",
-        genesis
-    );
-
-    match office_utils::unverified_trust_refusal(&refused, REGENESIS_NOT_ACCEPTED).map(CoreError::from) {
-        Some(CoreError::Refusal { code, message, next_step, details }) =>
-            CoreError::Refusal { code, message: format!("{} {}", said, message), next_step, details }.into(),
-        Some(CoreError::Other(message)) => format!("{} {}", said, message),
-        None => format!("{} {} {} {}", said, refused.trim_end(), REGENESIS_NOT_ACCEPTED, office_utils::trust_remedy().1),
-    }
+    audit_utils::verify_office_chain(local, &head)
+        .map(|_| ())
+        .map_err(|refused| audit_utils::office_chain_refusal(refused, REGENESIS_STOPPED_PART_WAY))
 }
 
 /// Consciously accept a remote's re-genesis (§8.7): the loud, deliberate counterpart

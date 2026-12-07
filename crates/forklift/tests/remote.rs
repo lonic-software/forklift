@@ -3725,8 +3725,8 @@ fn stop_an_acceptance_between_its_writes(area: &TestArea) -> (Server, String, Ve
 
 /// FORK-546: an acceptance stopped before its office move holds the remote's anchor beside the
 /// replaced office. Describing or accepting again is refused, never answered "nothing to accept",
-/// and the next step the refusal names works from that state: heal puts the previous anchor back
-/// from its copy, and the acceptance then runs.
+/// and the next step the refusal names works from that state: heal puts the trust file back from
+/// its copy, which holds the previous anchor, and the acceptance then runs.
 // Revert: return `InSync` from `pending_regenesis` without verifying the office → both commands
 // answer "nothing to accept" and succeed.
 #[test]
@@ -3742,9 +3742,10 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
         let value = json_of(&refused);
         assert_eq!(value["error"]["code"], "trust_damaged", "{:?}: {}", args, value);
         assert_eq!(value["error"]["next_step"], "forklift heal", "{:?}: {}", args, value);
-        assert!(value["error"]["message"].as_str().unwrap().contains(&format!(
-            "This warehouse holds the remote's trust anchor (genesis {}), but its office pallet does not stand on it", current
-        )), "{:?}: {}", args, value);
+        assert!(value["error"]["message"].as_str().unwrap().contains(
+            "An acceptance of the remote's re-genesis that stopped after writing the trust file leaves this state: heal \
+            puts the trust file back from its copy, then accept again."
+        ), "{:?}: {}", args, value);
         assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), interrupted, "{:?}: the refusal writes nothing", args);
     }
 
@@ -3756,10 +3757,12 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
 }
 
 /// The same state with the trust file's copy lost too: heal has nothing to restore the trust file
-/// from, so the refusal names no heal and gives the ways out of a lost anchor on a client.
-// Revert: drop `trust_remedy().1` from `office_off_held_anchor_refusal` → no ways out.
+/// from, and nothing tells the state from an office damaged or tampered with, so the refusal is the
+/// one every reader of the office gives, with no heal and no story of a stopped acceptance.
+// Revert: tell the stopped acceptance whatever heal would do (append `REGENESIS_STOPPED_PART_WAY`
+// to every chain refusal) → the message carries it.
 #[test]
-fn an_acceptance_stopped_before_its_office_move_with_no_copy_names_the_backup_and_the_clone() {
+fn an_acceptance_stopped_before_its_office_move_with_no_copy_refuses_as_every_reader_does() {
     let area = TestArea::new("regenesis-accept-interrupted-no-copy");
     let (_server, current, _) = stop_an_acceptance_between_its_writes(&area);
     forklift_core::util::file_utils::remove_file(area.path("b/.forklift/trust-copy")).unwrap();
@@ -3770,17 +3773,16 @@ fn an_acceptance_stopped_before_its_office_move_with_no_copy_names_the_backup_an
     let value = json_of(&refused);
     assert_ne!(value["error"]["next_step"], "forklift heal", "{}", value);
     let message = value["error"]["message"].as_str().unwrap();
-    assert!(message.contains("but its office pallet does not stand on it"), "{}", value);
-    assert!(message.contains("Restore the trust file from a backup if you have one."), "{}", value);
-    assert!(message.contains("if that remote has reset its trust, clone it again instead."), "{}", value);
+    assert!(message.contains(&format!("The office chain does not reach the genesis parcel {}", current)), "{}", value);
+    assert!(!message.contains("An acceptance of the remote's re-genesis"), "{}", value);
 }
 
 /// Beside an anchor equal to the remote's, an office that cannot be judged is refused as itself,
 /// never as an acceptance stopped part way, and never answered "nothing to accept": an unborn
 /// office names `forklift lower`, since the remote holds it, and a ref naming a parcel the store
 /// lacks refuses as the unreadable object it is.
-// Revert: send every refusal of `office_on_held_anchor` through `office_off_held_anchor_refusal`
-// → both rows say the office "does not stand on" the anchor.
+// Revert: tell the stopped acceptance on every chain refusal → the "missing parcel" row carries it;
+// refuse the unborn office without asking the handshake → the "unborn" row names no lower.
 #[test]
 fn an_office_beside_the_remote_anchor_that_cannot_be_judged_refuses_as_itself() {
     let area = TestArea::new("regenesis-accept-office-unjudged");
@@ -3807,7 +3809,7 @@ fn an_office_beside_the_remote_anchor_that_cannot_be_judged_refuses_as_itself() 
         assert!(!stdout(&refused).contains("nothing to accept"), "{}: {}", row, stdout(&refused));
         let value = json_of(&refused);
         let message = value["error"]["message"].as_str().unwrap();
-        assert!(!message.contains("does not stand on it"), "{}: {}", row, value);
+        assert!(!message.contains("An acceptance of the remote's re-genesis"), "{}: {}", row, value);
         match row {
             "unborn" => {
                 assert_eq!(value["error"]["code"], "ref_damaged", "{}: {}", row, value);

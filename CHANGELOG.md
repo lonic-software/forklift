@@ -1010,8 +1010,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   `office accept-regenesis` again (with or without `--confirm`) said there was nothing to accept,
   though nothing had been. It now refuses unless the office verifies against the anchor held. Where
   the trust file's copy still holds the previous anchor, the next step is `forklift heal`, which puts
-  that anchor back so the acceptance can run again; without it, the message names the ways out of a
-  lost anchor. An office that is unborn or cannot be read is refused as such, with its own next step.
+  the trust file back from its copy so the acceptance can run again. Any other office that does not
+  verify is refused as every command refuses it, with its own next step.
 - **`heal`'s way out for a folder at a checkout's pallet ref no longer risks the parcel it stands on.**
   When a folder stands at the ref of the pallet a checkout stands on, `heal` told you to shift the
   checkout to another pallet. Nothing else may hold the parcel the checkout stood on, so after that
