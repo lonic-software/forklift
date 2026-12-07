@@ -1130,8 +1130,10 @@ pub fn verified_local_office() -> Result<VerifiedOffice, String> {
 /// the store cannot give, or one a newer Forklift may have written, says nothing of the anchor and
 /// stands as it is. Any other is answered by what heal would do with the trust file
 /// ([`office_utils::unverified_trust_refusal`]): restore it, naming heal, `closing` saying what the
-/// refused command left as it was; restore nothing, naming the ways out that hold whichever of the
-/// anchor and the office changed; or not judge it, the chain's refusal standing alone.
+/// refused command left as it was; name the tombstone repair, where the anchor is a server's
+/// re-genesis on a root whose served witnesses were lost; restore nothing, naming the ways out that
+/// hold whichever of the anchor and the office changed; or not judge it, the chain's refusal
+/// standing alone.
 pub fn office_chain_refusal(refused: OfficeChainError, closing: &str) -> String {
     match refused {
         OfficeChainError::Unreadable(why, _) | OfficeChainError::SignatureDamaged(why) | OfficeChainError::Newer(why) => why,
@@ -4937,7 +4939,7 @@ pub(crate) mod tests {
         use crate::error::RefusalCode;
         let garbled = b"not a trust file".to_vec();
 
-        for case in 0..11 {
+        for case in 0..12 {
             let fixture = PrivilegeFixture::new(&format!("first-serve-way-out-{}", case));
             let settled = anchor_bytes();
             let head = office_head().unwrap();
@@ -4947,6 +4949,9 @@ pub(crate) mod tests {
                 prior_genesis: Some(fixture.anchor.genesis.clone()), adopts: Some(head.clone()),
             });
             let resettled = encode(&TrustAnchor { enabled_at: fixture.anchor.enabled_at + 1, ..fixture.anchor.clone() });
+            let stranger = encode(&TrustAnchor {
+                genesis: "d".repeat(64), enabled_at: 1_700_000_004, boundary: Vec::new(), prior_genesis: None, adopts: Some(head.clone()),
+            });
             let newer = String::from_utf8(settled.clone()).unwrap().replace("version = 1", "version = 2").into_bytes();
             assert_ne!(newer, settled, "the fixture's anchor names its version");
 
@@ -4967,6 +4972,10 @@ pub(crate) mod tests {
                 // none.
                 UnsettledTrust { name: "client re-genesis, no copy", trust: Some(regenesis), copy: None, unborn: false,
                     code: Some(RefusalCode::TrustDamaged), says: "Nothing here tells whether the anchor", not: Some("forklift lower") },
+                // Adopting the office head, but succeeding no genesis, is no server's re-genesis,
+                // which a repaired served mark would not make the anchor serve.
+                UnsettledTrust { name: "stranger twins", trust: Some(stranger.clone()), copy: Some(stranger), unborn: false,
+                    code: Some(RefusalCode::TrustDamaged), says: "Nothing here tells whether the anchor", not: Some("tombstone repair") },
                 UnsettledTrust { name: "nothing verifies", trust: Some(garbled.clone()), copy: None, unborn: false,
                     code: Some(RefusalCode::TrustDamaged), says: "forklift lower", not: None },
                 UnsettledTrust { name: "newer copy", trust: Some(settled.clone()), copy: Some(newer.clone()), unborn: false,
@@ -5006,6 +5015,24 @@ pub(crate) mod tests {
                 let repaired = crate::util::office_utils::repair_trust().expect(case.name);
                 assert!(repaired.restored.is_some(), "{}: heal must write one file from the other", case.name);
                 assert!(crate::util::tombstone_utils::mark_served(true).expect(case.name), "{}", case.name);
+            }
+            // The tombstone repair named: heal judges the same state so, and once the repair writes
+            // the witnesses, the re-genesis serves and heal leaves nothing to do with the trust file.
+            if case.says.starts_with("forklift-server tombstone repair") {
+                use crate::util::office_utils::TrustWaysOut;
+                assert_eq!(crate::util::office_utils::heal_trust_verdict(), TrustWaysOut::LostWitness, "{}", case.name);
+                let step = crate::error::deframe(&refused).map(|(_, _, step)| step.to_string());
+                assert_eq!(step, Some(crate::util::tombstone_utils::repair_command()), "{}: {}", case.name, refused);
+                let noted = crate::util::office_utils::repair_trust().expect(case.name).notes.join("\n");
+                assert!(noted.contains("neither a served mark nor a tombstone list") && noted.contains(&crate::util::tombstone_utils::repair_command()),
+                    "{}: {}", case.name, noted);
+
+                crate::util::tombstone_repair::repair_tombstones().expect(case.name);
+
+                assert_eq!(crate::util::office_utils::heal_trust_verdict(), TrustWaysOut::Settled { served: true }, "{}", case.name);
+                let healed = crate::util::office_utils::repair_trust().expect(case.name);
+                assert!(healed.restored.is_none() && healed.notes.is_empty(), "{}: {:?}", case.name, healed.notes);
+                assert!(crate::util::tombstone_utils::is_served().unwrap(), "{}", case.name);
             }
         }
     }
@@ -5329,7 +5356,13 @@ pub(crate) mod tests {
 
     /// What stands at the trust file's path, in [`every_refusal_of_the_trust_names_what_heal_leaves`].
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum TrustEntry { Missing, Folder, Garbled, Verifies, Unverified }
+    enum TrustEntry {
+        Missing, Folder, Garbled, Verifies, Unverified,
+        /// A server's re-genesis over the office head as it stands, which serves on a served root.
+        Regenesis,
+        /// An anchor of another chain that adopts the office head but succeeds no genesis.
+        Stranger,
+    }
 
     /// What stands at the copy's path, in [`every_refusal_of_the_trust_names_what_heal_leaves`].
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5337,12 +5370,20 @@ pub(crate) mod tests {
 
     /// The ways out heal's judgement leaves over `trust` and `copy`, on a root `served` or not,
     /// beside an office `born` or not: the contract, written from the variants' definitions and not
-    /// from the classifier. A file serves where it verifies the born office, and on a served root
-    /// any anchor serves an unborn one.
+    /// from the classifier. A file serves where it verifies the born office, or on a served root
+    /// is a server's re-genesis over it, and on a served root any anchor serves an unborn one. A
+    /// served root installs a re-genesis in both files, so a root never served holding one so has
+    /// lost its served witnesses; a re-genesis in the trust file beside the anchor it succeeds, in
+    /// the copy, is its install on a served root stopped before the copy was written.
     fn expected_ways_out(trust: TrustEntry, copy: CopyEntry, born: bool, served: bool) -> crate::util::office_utils::TrustWaysOut {
-        use crate::util::office_utils::TrustWaysOut::{Differ, LostAnchor, MoveAside, Restores, Settled, Unverified};
+        use crate::util::office_utils::TrustWaysOut::{Differ, LostAnchor, LostWitness, MoveAside, Restores, Settled, Unverified};
 
-        let trust_parses = matches!(trust, TrustEntry::Verifies | TrustEntry::Unverified);
+        // The copy that does not verify holds the stranger's bytes.
+        let copy = match (trust, copy) {
+            (TrustEntry::Stranger, CopyEntry::Unverified) => CopyEntry::Identical,
+            _ => copy,
+        };
+        let trust_parses = matches!(trust, TrustEntry::Verifies | TrustEntry::Unverified | TrustEntry::Regenesis | TrustEntry::Stranger);
         let copy_parses = match copy {
             CopyEntry::Identical => trust_parses,
             copy => matches!(copy, CopyEntry::Verifies | CopyEntry::Unverified),
@@ -5351,7 +5392,7 @@ pub(crate) mod tests {
             true => verifies,
             false => served,
         };
-        let trust_serves = serves(trust_parses, trust == TrustEntry::Verifies);
+        let trust_serves = serves(trust_parses, trust == TrustEntry::Verifies || trust == TrustEntry::Regenesis && served);
         let copy_serves = match copy {
             CopyEntry::Identical => trust_serves,
             copy => serves(copy_parses, copy == CopyEntry::Verifies),
@@ -5370,8 +5411,13 @@ pub(crate) mod tests {
                 (_, false, _) => LostAnchor { served },
             };
         }
+        if born && !served && trust == TrustEntry::Regenesis && copy == CopyEntry::Identical {
+            return LostWitness;
+        }
+        let successor = born && trust == TrustEntry::Regenesis && copy == CopyEntry::Verifies;
         match (copy == CopyEntry::Identical, trust_serves, copy_serves) {
             (true, true, _) | (false, true, false) => Settled { served },
+            (false, true, true) if successor => Settled { served },
             (false, true, true) => Differ,
             (false, false, true) => restores,
             (_, false, _) if trust_parses || copy_parses => Unverified { served },
@@ -5381,18 +5427,19 @@ pub(crate) mod tests {
 
     /// Whether a refusal names lower; says nothing tells whether the anchor or the office changed;
     /// names moving the trust file aside for heal; names moving aside the one of two you do not
-    /// trust; and names a served root's restore of a lost anchor: the marks of each way out.
-    fn ways_out_marks(said: &str) -> [bool; 5] {
+    /// trust; names a served root's restore of a lost anchor; and names the tombstone repair: the
+    /// marks of each way out.
+    fn ways_out_marks(said: &str) -> [bool; 6] {
         ["forklift lower", "Nothing here tells whether", "Move what stands at the trust file's path aside, then run \"forklift heal\"",
-            "you do not trust", "Restore the trust file or its copy from a backup"].map(|mark| said.contains(mark))
+            "you do not trust", "Restore the trust file or its copy from a backup", "forklift-server tombstone repair --root "].map(|mark| said.contains(mark))
     }
 
     /// The marks a refusal rendering `ways_out` carries (written from the contract: lower only over
     /// a client's lost anchor, and a served root's own restore over its lost anchor; the
     /// anchor-or-office ways out over an anchor heal keeps or one that does not verify; the move
     /// aside only where heal would restore over what is not a file; the choice of one only where
-    /// both serve and differ).
-    fn expected_marks(ways_out: crate::util::office_utils::TrustWaysOut) -> [bool; 5] {
+    /// both serve and differ; the tombstone repair only where the served witnesses were lost).
+    fn expected_marks(ways_out: crate::util::office_utils::TrustWaysOut) -> [bool; 6] {
         use crate::util::office_utils::TrustWaysOut;
         [
             ways_out == TrustWaysOut::LostAnchor { served: false },
@@ -5400,6 +5447,7 @@ pub(crate) mod tests {
             ways_out == TrustWaysOut::MoveAside,
             ways_out == TrustWaysOut::Differ,
             ways_out == TrustWaysOut::LostAnchor { served: true },
+            ways_out == TrustWaysOut::LostWitness,
         ]
     }
 
@@ -5412,6 +5460,8 @@ pub(crate) mod tests {
             TrustEntry::Garbled => Some(b.garbled.clone()),
             TrustEntry::Verifies => Some(b.settled.clone()),
             TrustEntry::Unverified => Some(b.foreign.clone()),
+            TrustEntry::Regenesis => Some(b.regenesis.clone()),
+            TrustEntry::Stranger => Some(b.stranger.clone()),
         };
         let copy_bytes = match copy {
             CopyEntry::Absent | CopyEntry::Folder => None,
@@ -5441,18 +5491,23 @@ pub(crate) mod tests {
     /// the coded trust read (a born office's), a chain refusal, and the first serve (a born office's,
     /// on a root not yet served). The classifier meets the contract written beside it; each refusal
     /// carries exactly the marks of the classifier's way out; a first serve that names heal is one
-    /// heal mends; and nothing names lower beside an anchor that parses and does not verify a born
+    /// heal mends; a lost served witness is refused with the tombstones' code wherever it is
+    /// refused; and nothing names lower beside an anchor that parses and does not verify a born
     /// office. Two states outside the product are not judged at all: a chain the store cannot give,
     /// and a copy a newer version wrote, beside a missing trust file.
     // Revert: judge only the trust file for `Unverified` (copy parsing ignored) → the copy rows
     // read `LostAnchor` and name lower. Revert: render `Unverified` as the lost-anchor ways out → the
     // marks disagree. Revert: render `Unjudged` as the lost-anchor ways out → the unjudged rows name
     // lower. Revert: name heal in the first serve over a copy that is not a file → heal refuses it.
+    // Revert: drop heal's lost-witness arm → the re-genesis twins of a root never served read
+    // `Unverified` and name a backup or a clone. Revert: judge a lost served witness by `adopts`
+    // alone → the stranger twins name the tombstone repair, which would not make them serve.
     #[test]
     fn every_refusal_of_the_trust_names_what_heal_leaves() {
         use crate::error::RefusalCode;
         use crate::util::office_utils::TrustWaysOut;
-        let trusts = [TrustEntry::Missing, TrustEntry::Folder, TrustEntry::Garbled, TrustEntry::Verifies, TrustEntry::Unverified];
+        let trusts = [TrustEntry::Missing, TrustEntry::Folder, TrustEntry::Garbled, TrustEntry::Verifies, TrustEntry::Unverified,
+            TrustEntry::Regenesis, TrustEntry::Stranger];
         let copies = [CopyEntry::Absent, CopyEntry::Folder, CopyEntry::Garbled, CopyEntry::Verifies, CopyEntry::Unverified, CopyEntry::Identical];
         let unrestorable = "Refused: the office chain does not verify. Nothing was changed.";
         let mut rows = 0;
@@ -5481,6 +5536,8 @@ pub(crate) mod tests {
                     assert_eq!(ways_out, expected_ways_out(trust, copy, born, served), "{}", row);
                     let marks = expected_marks(ways_out);
                     let mut said = Vec::new();
+                    // A trust file that parses and does not verify the born office.
+                    let unverified_trust = matches!(trust, TrustEntry::Unverified | TrustEntry::Regenesis | TrustEntry::Stranger);
 
                     // The coded trust read, and a chain refusal over it, beside a born office.
                     if born {
@@ -5488,16 +5545,22 @@ pub(crate) mod tests {
                         assert_eq!(read.is_err(), trust != TrustEntry::Verifies, "{}: {:?}", row, read.as_ref().map(|_| ()));
                         if let Err(read) = read {
                             // A trust file that parses is refused by its chain's verdict, uncoded,
-                            // unless heal would restore it from its copy.
+                            // unless heal would restore it from its copy, or the served witnesses
+                            // beside a server's re-genesis were lost, which the first serve's code
+                            // and step say.
                             assert_eq!(crate::error::frames_code(&read, RefusalCode::TrustDamaged),
-                                trust != TrustEntry::Unverified || ways_out == TrustWaysOut::Restores, "{}: {}", row, read);
+                                !unverified_trust || ways_out == TrustWaysOut::Restores, "{}: {}", row, read);
+                            assert_eq!(crate::error::frames_code(&read, RefusalCode::TombstonesDamaged),
+                                ways_out == TrustWaysOut::LostWitness, "{}: {}", row, read);
                             assert_eq!(ways_out_marks(&read), marks, "{}: {:?}\nreader: {}", row, ways_out, read);
                             said.push(read);
                         }
                     }
                     let chain = crate::util::office_utils::unverified_trust_refusal(unrestorable, "Closing.", unrestorable);
                     assert_eq!(ways_out_marks(&chain), marks, "{}: {:?}\nchain refusal: {}", row, ways_out, chain);
+                    // The caller's closing follows only the restore heal makes.
                     assert_eq!(chain.contains("forklift heal") && chain.contains("Closing."), ways_out == TrustWaysOut::Restores, "{}: {}", row, chain);
+                    assert_eq!(chain.contains("Closing."), ways_out == TrustWaysOut::Restores, "{}: {}", row, chain);
                     said.push(chain);
 
                     // The first serve, which judges a trust file heal keeps by its own arms.
@@ -5515,7 +5578,11 @@ pub(crate) mod tests {
                         }
                         Some(Err(refused)) => {
                             assert!(!(trust == TrustEntry::Verifies && matches!(copy, CopyEntry::Absent | CopyEntry::Identical)), "{}: {}", row, refused);
-                            assert!(crate::error::frames_code(&refused, RefusalCode::TrustDamaged), "{}: {}", row, refused);
+                            let code = match ways_out {
+                                TrustWaysOut::LostWitness => RefusalCode::TombstonesDamaged,
+                                _ => RefusalCode::TrustDamaged,
+                            };
+                            assert!(crate::error::frames_code(&refused, code), "{}: {}", row, refused);
                             if !matches!(ways_out, TrustWaysOut::Settled { .. }) {
                                 assert_eq!(ways_out_marks(&refused), marks, "{}: {:?}\nfirst serve: {}", row, ways_out, refused);
                             }
@@ -5546,7 +5613,7 @@ pub(crate) mod tests {
                     said.push(heal_said);
 
                     // No lower beside an anchor that parses and does not verify a born office.
-                    let unverified = trust == TrustEntry::Unverified || copy == CopyEntry::Unverified;
+                    let unverified = unverified_trust || copy == CopyEntry::Unverified;
                     if born && unverified {
                         for said in &said {
                             assert!(!said.contains("forklift lower"), "{}: {}", row, said);
@@ -5556,7 +5623,7 @@ pub(crate) mod tests {
             }
             drop(fixture);
         }
-        assert_eq!(rows, 4 * (5 * 6 - 2));
+        assert_eq!(rows, 4 * (7 * 6 - 2));
 
         // Not judged: a chain the store cannot give, and a copy a newer version wrote, each beside a
         // missing trust file. No lower is named, only what heal says when it runs.
