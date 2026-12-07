@@ -3707,8 +3707,8 @@ fn accepting_a_regenesis_refuses_an_anchor_adopting_anything_but_office_history(
 /// Clone B before a re-genesis on the remote, then leave it as an acceptance stopped between its
 /// two writes leaves it: the remote's new anchor in the trust file (taken from a clone made after
 /// the reset), the office and the trust file's copy as they were. Returns the remote's genesis now
-/// and the anchor B held before.
-fn stop_an_acceptance_between_its_writes(area: &TestArea) -> (String, Vec<u8>) {
+/// and the anchor B held before, with the server, which stops when dropped.
+fn stop_an_acceptance_between_its_writes(area: &TestArea) -> (Server, String, Vec<u8>) {
     let server = regenesis_on_remote(area, |server| {
         assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
     });
@@ -3720,7 +3720,7 @@ fn stop_an_acceptance_between_its_writes(area: &TestArea) -> (String, Vec<u8>) {
     assert_ne!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), previous, "the trust file holds the new anchor");
     assert_eq!(std::fs::read(area.path("b/.forklift/trust-copy")).unwrap(), previous, "the copy holds the previous anchor");
 
-    (current, previous)
+    (server, current, previous)
 }
 
 /// FORK-546: an acceptance stopped before its office move holds the remote's anchor beside the
@@ -3732,7 +3732,7 @@ fn stop_an_acceptance_between_its_writes(area: &TestArea) -> (String, Vec<u8>) {
 #[test]
 fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_again() {
     let area = TestArea::new("regenesis-accept-interrupted");
-    let (current, previous) = stop_an_acceptance_between_its_writes(&area);
+    let (_server, current, previous) = stop_an_acceptance_between_its_writes(&area);
     let interrupted = std::fs::read(area.path("b/.forklift/trust")).unwrap();
 
     for args in [vec!["--json", "office", "accept-regenesis"], vec!["--json", "office", "accept-regenesis", "--confirm", &current]] {
@@ -3762,7 +3762,7 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
 #[test]
 fn an_acceptance_stopped_before_its_office_move_with_no_copy_names_the_backup_and_the_clone() {
     let area = TestArea::new("regenesis-accept-interrupted-no-copy");
-    let (current, _) = stop_an_acceptance_between_its_writes(&area);
+    let (_server, current, _) = stop_an_acceptance_between_its_writes(&area);
     forklift_core::util::file_utils::remove_file(area.path("b/.forklift/trust-copy")).unwrap();
 
     let refused = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current]);
