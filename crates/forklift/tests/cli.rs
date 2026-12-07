@@ -8225,7 +8225,7 @@ fn an_anchor_and_copy_that_both_fail_the_office_keep_the_chains_refusal() {
         assert_ne!(value["error"]["code"], "trust_damaged", "{}: {}", row, value);
         let message = value["error"]["message"].as_str().unwrap();
         assert!(message.contains(
-            "Nothing here tells whether the trust file or the office pallet changed. Restore this warehouse from a \
+            "Nothing here tells whether the anchor or the office pallet changed. Restore this warehouse from a \
             backup if you have one, or clone it again (\"forklift clone\") from a remote you trust."
         ), "{}: {}", row, value);
         assert!(!message.contains("forklift lower"), "{}: {}", row, value);
@@ -8237,7 +8237,7 @@ fn an_anchor_and_copy_that_both_fail_the_office_keep_the_chains_refusal() {
     let healed = warehouse.run(&["heal"]);
     let said = format!("{}{}", stdout(&healed), stderr(&healed));
     assert!(said.contains("hold the same anchor, but it does not verify the office pallet"), "{}", said);
-    assert!(said.contains("Nothing here tells whether the trust file or the office pallet changed."), "{}", said);
+    assert!(said.contains("Nothing here tells whether the anchor or the office pallet changed."), "{}", said);
     assert!(!said.contains("forklift lower"), "{}", said);
 
     // A backup of the two files is a way out that works.
