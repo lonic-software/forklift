@@ -5263,9 +5263,13 @@ pub(crate) mod tests {
             assert!(refused.contains("Nothing was changed."), "{}: {}", state.name, refused);
             assert_eq!(trust_files(), before, "{}: nothing is written", state.name);
             assert_eq!(folder.is_dir(), state.name == "trust is a folder", "{}", state.name);
-            // No lower moves a served root's trust.
+            // No lower moves a served root's trust, nor stands beside a file that does not verify the
+            // office: that is an anchor or an office changed, and lower would trade the anchor away.
             if refused.contains("nothing to restore the anchor from") {
-                assert_eq!(refused.contains("forklift lower"), !state.served, "{}: {}", state.name, refused);
+                let unverified = refused.contains("does not verify the office pallet");
+                assert_eq!(refused.contains("forklift lower"), !state.served && !unverified, "{}: {}", state.name, refused);
+                assert_eq!(refused.contains("Nothing here tells whether the trust file or the office pallet changed."), unverified,
+                    "{}: {}", state.name, refused);
             }
             // What heal noted before refusing goes along.
             assert_eq!(refused.contains("Note: The office pallet is unborn beside a trust file"), state.name == "both parse, office unborn",
