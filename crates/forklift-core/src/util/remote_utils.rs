@@ -8837,8 +8837,8 @@ pub enum RegenesisState {
 /// * `Ok(RegenesisState)` - Whether a re-genesis is pending, with the anchors on each side. In sync
 ///                          only when the office also verifies against the held anchor.
 /// * `Err(String)`        - This warehouse or the remote holds no anchor, the handshake failed, or
-///                          the anchors match but the office does not stand on the held one
-///                          ([`office_off_held_anchor_refusal`]).
+///                          the anchors match but the office does not verify against the held one
+///                          ([`office_on_held_anchor`]).
 pub async fn pending_regenesis(client: &RemoteClient) -> Result<RegenesisState, String> {
     let Some((local, local_bytes)) = office_utils::read_trust_anchor_with_bytes()? else {
         return Err(
@@ -8859,8 +8859,7 @@ pub async fn pending_regenesis(client: &RemoteClient) -> Result<RegenesisState, 
         // An acceptance writes the trust file before it moves the office, so one stopped between
         // the two holds the remote's anchor beside the replaced office: the same genesis on both
         // sides, and nothing accepted. In sync is said only of an office the held anchor verifies.
-        crate::util::audit_utils::verified_local_trust()
-            .map_err(|refused| office_off_held_anchor_refusal(&local.genesis, refused))?;
+        office_on_held_anchor(&local, &info)?;
 
         return Ok(RegenesisState::InSync { local });
     }
@@ -8868,30 +8867,52 @@ pub async fn pending_regenesis(client: &RemoteClient) -> Result<RegenesisState, 
     Ok(RegenesisState::Pending { local, local_bytes, remote, info })
 }
 
-/// The refusal of [`pending_regenesis`] when the remote's anchor is the held one but the office
-/// does not stand on it, `refused` being why the office did not verify against the held anchor
-/// ([`audit_utils::verified_local_trust`](crate::util::audit_utils::verified_local_trust)). Its
-/// code and next step are kept. A refusal with no code tells no remedy of its own, so it gets the
-/// ways out that hold in every such state.
+/// What [`pending_regenesis`]'s refusals left as they were.
+const REGENESIS_NOT_ACCEPTED: &str = "Nothing was changed.";
+
+/// Whether this warehouse's office pallet verifies against `local`, the anchor just found equal to
+/// the remote's (whose handshake is `info`): the anchor compared is the one judged, never one read
+/// again. An unborn office is refused as such, naming `forklift lower` when the remote holds the
+/// office. A chain the store cannot give, or one a newer Forklift may have written, says nothing of
+/// the anchor and refuses as itself ([`audit_utils::office_chain_refusal`]). Only a chain the
+/// anchor does not vouch for is what an acceptance stopped part way leaves
+/// ([`office_off_held_anchor_refusal`]).
+fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo) -> Result<(), String> {
+    let head = crate::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)?.ok_or_else(|| {
+        office_utils::office_unborn_refusal_over(
+            REGENESIS_NOT_ACCEPTED,
+            Some(info.pallets.contains_key(&office_utils::office_wire_key())),
+        )
+    })?;
+
+    match audit_utils::verify_office_chain(local, &head) {
+        Ok(_) => Ok(()),
+        Err(refused @ (audit_utils::OfficeChainError::Inauthentic(_) | audit_utils::OfficeChainError::Unauthorized { .. })) =>
+            Err(office_off_held_anchor_refusal(&local.genesis, String::from(refused))),
+        Err(refused) => Err(audit_utils::office_chain_refusal(refused, REGENESIS_NOT_ACCEPTED)),
+    }
+}
+
+/// The refusal of [`pending_regenesis`] when the remote's anchor, `genesis`, is the held one but
+/// does not vouch for the office pallet, `refused` saying why. Heal's refusal
+/// ([`office_utils::unverified_trust_refusal`]) where it writes the trust file back from a copy
+/// that verifies the office, which is what an acceptance stopped after its trust file write
+/// leaves; otherwise the ways out of a lost anchor that hold on this root
+/// ([`office_utils::trust_remedy`]), since nothing here tells that state from an office changed or
+/// damaged since.
 fn office_off_held_anchor_refusal(genesis: &str, refused: String) -> String {
-    let coded = matches!(CoreError::from(refused.clone()), CoreError::Refusal { .. });
-    let refused = crate::error::prefix_message(
-        &format!(
-            "This warehouse holds the remote's trust anchor (genesis {}), but its office pallet does not \
-            stand on it, so the re-genesis is not accepted here: an acceptance may have stopped after \
-            writing the trust file and before moving the office, or the office changed since",
-            genesis
-        ),
-        refused,
+    let said = format!(
+        "This warehouse holds the remote's trust anchor (genesis {}), but its office pallet does not stand on it, \
+        so the re-genesis is not accepted here. An acceptance that stopped after writing the trust file and \
+        before moving the office leaves this state, as does an office pallet changed or damaged since.",
+        genesis
     );
 
-    match coded {
-        true => refused,
-        false => crate::error::append_to_message(
-            refused,
-            "Restore the trust file, the office pallet's ref and their copies from a backup if you have one; \
-            otherwise clone the remote again.",
-        ),
+    match office_utils::unverified_trust_refusal(&refused, REGENESIS_NOT_ACCEPTED).map(CoreError::from) {
+        Some(CoreError::Refusal { code, message, next_step, details }) =>
+            CoreError::Refusal { code, message: format!("{} {}", said, message), next_step, details }.into(),
+        Some(CoreError::Other(message)) => format!("{} {}", said, message),
+        None => format!("{} {} {} {}", said, refused.trim_end(), REGENESIS_NOT_ACCEPTED, office_utils::trust_remedy().1),
     }
 }
 

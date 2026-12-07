@@ -3756,9 +3756,8 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
 }
 
 /// The same state with the trust file's copy lost too: heal has nothing to restore the trust file
-/// from, so the refusal names no heal and gives the ways out that hold in every such state.
-// Revert: drop the appended ways out from `office_off_held_anchor_refusal` → no "clone the remote
-// again".
+/// from, so the refusal names no heal and gives the ways out of a lost anchor on a client.
+// Revert: drop `trust_remedy().1` from `office_off_held_anchor_refusal` → no ways out.
 #[test]
 fn an_acceptance_stopped_before_its_office_move_with_no_copy_names_the_backup_and_the_clone() {
     let area = TestArea::new("regenesis-accept-interrupted-no-copy");
@@ -3772,8 +3771,56 @@ fn an_acceptance_stopped_before_its_office_move_with_no_copy_names_the_backup_an
     assert_ne!(value["error"]["next_step"], "forklift heal", "{}", value);
     let message = value["error"]["message"].as_str().unwrap();
     assert!(message.contains("but its office pallet does not stand on it"), "{}", value);
-    assert!(message.contains("Restore the trust file, the office pallet's ref and their copies from a backup if you have one; \
-        otherwise clone the remote again."), "{}", value);
+    assert!(message.contains("Restore the trust file from a backup if you have one."), "{}", value);
+    assert!(message.contains("if that remote has reset its trust, clone it again instead."), "{}", value);
+}
+
+/// Beside an anchor equal to the remote's, an office that cannot be judged is refused as itself,
+/// never as an acceptance stopped part way, and never answered "nothing to accept": an unborn
+/// office names `forklift lower`, since the remote holds it, and a ref naming a parcel the store
+/// lacks refuses as the unreadable object it is.
+// Revert: send every refusal of `office_on_held_anchor` through `office_off_held_anchor_refusal`
+// → both rows say the office "does not stand on" the anchor.
+#[test]
+fn an_office_beside_the_remote_anchor_that_cannot_be_judged_refuses_as_itself() {
+    let area = TestArea::new("regenesis-accept-office-unjudged");
+    let (_server, current, _) = stop_an_acceptance_between_its_writes(&area);
+    let office = area.path("c/.forklift/meta/office");
+    let office_copy = area.path("c/.forklift/meta-copy/office");
+    let head = std::fs::read(&office).unwrap();
+    let missing = format!("{}\n", "e".repeat(64));
+
+    for row in ["unborn", "missing parcel"] {
+        match row {
+            "unborn" => {
+                forklift_core::util::file_utils::remove_file(&office).unwrap();
+                forklift_core::util::file_utils::remove_file(&office_copy).unwrap();
+            }
+            _ => {
+                std::fs::write(&office, &missing).unwrap();
+                std::fs::write(&office_copy, &missing).unwrap();
+            }
+        }
+
+        let refused = area.forklift("c", &["--json", "office", "accept-regenesis", "--confirm", &current]);
+        assert!(!refused.status.success(), "{}: {}{}", row, stdout(&refused), stderr(&refused));
+        assert!(!stdout(&refused).contains("nothing to accept"), "{}: {}", row, stdout(&refused));
+        let value = json_of(&refused);
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(!message.contains("does not stand on it"), "{}: {}", row, value);
+        match row {
+            "unborn" => {
+                assert_eq!(value["error"]["code"], "ref_damaged", "{}: {}", row, value);
+                assert_eq!(value["error"]["next_step"], "forklift lower", "{}: {}", row, value);
+            }
+            _ => assert_eq!(value["error"]["code"], "object_unreadable", "{}: {}", row, value),
+        }
+
+        std::fs::write(&office, &head).unwrap();
+        std::fs::write(&office_copy, &head).unwrap();
+    }
+
+    assert_success(&area.forklift("c", &["office", "accept-regenesis", "--confirm", &current]));
 }
 
 /// A warehouse that lost its anchor but holds an office is refused a new one, unchanged, and each
