@@ -522,7 +522,11 @@ between the two leaves the new anchor beside the old office, and running
 `office accept-regenesis` again refuses rather than saying there is nothing to
 accept. While the trust file's copy still holds the previous anchor, it refuses
 `trust_damaged` with the next step `forklift heal`, which puts the trust file
-back from its copy; then accept again.
+back from its copy; then accept again. One that stopped after moving the office
+and before writing the copy is accepted already: running `office accept-regenesis
+--confirm` again says there is nothing to accept, and writes the copy, as
+`forklift heal` would. If the copy differs from the trust file in a way heal would
+not settle by writing it, nothing is written and the answer names `forklift heal`.
 
 A remote whose anchor is malformed — a value that is not an object hash — is
 refused by every command (`what_changed: "malformed"`); servers refuse to store

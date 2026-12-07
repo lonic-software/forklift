@@ -3866,6 +3866,99 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
     assert_success(&area.forklift("b", &["lower"]));
 }
 
+/// FORK-647: an acceptance stopped after its office move and before its copy write leaves the
+/// trust file and the office new and the copy old, or missing. Accepting the same genesis again
+/// answers in sync and writes the copy where heal would, and says so, so a trust file lost after it
+/// is restored from a copy that verifies the office. A wrong `--confirm` writes nothing. A copy
+/// that differs but also verifies the office, which heal refuses to choose over, is left as it is
+/// and the answer names heal.
+// Revert: write nothing in `level_trust_copy` → the "previous" and "missing" rows keep the stale
+// copy. Write the copy unjudged (`mend_trust_copy`) → the "differ" row loses its copy. Level the
+// copy before the `confirmed` check → the wrong confirm writes it.
+#[test]
+fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
+    for copy_left in ["previous", "missing", "differ", "directory", "newer"] {
+        let area = TestArea::new(&format!("regenesis-accept-copy-left-{}", copy_left));
+        let _server = regenesis_on_remote(&area, |server| {
+            assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
+        });
+        let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"].as_str().unwrap().to_string();
+        let previous = std::fs::read(area.path("b/.forklift/trust")).unwrap();
+        assert_success(&area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]));
+
+        let trust = area.path("b/.forklift/trust");
+        let copy = area.path("b/.forklift/trust-copy");
+        let accepted = std::fs::read(&trust).unwrap();
+        assert_ne!(accepted, previous, "{}: the acceptance wrote the new anchor", copy_left);
+        // "differ": the accepted anchor with another enabling time, which still verifies the office.
+        let differing = String::from_utf8(accepted.clone()).unwrap().lines()
+            .map(|line| match line.starts_with("enabled_at = ") {
+                true => format!("enabled_at = {}", line["enabled_at = ".len()..].parse::<i64>().unwrap() + 1),
+                false => line.to_string(),
+            })
+            .map(|line| line + "\n")
+            .collect::<String>().into_bytes();
+        match copy_left {
+            "previous" => std::fs::write(&copy, &previous).unwrap(),
+            "missing" => forklift_core::util::file_utils::remove_file(&copy).unwrap(),
+            "differ" => std::fs::write(&copy, &differing).unwrap(),
+            "directory" => {
+                forklift_core::util::file_utils::remove_file(&copy).unwrap();
+                std::fs::create_dir(&copy).unwrap();
+            }
+            _ => std::fs::write(&copy, "version = 999\n").unwrap(),
+        }
+        let left = std::fs::read(&copy).ok();
+
+        // A confirm naming another genesis is refused and writes nothing.
+        let wrong = area.forklift("b", &["office", "accept-regenesis", "--confirm", &"0".repeat(64)]);
+        assert!(!wrong.status.success(), "{}: {}{}", copy_left, stdout(&wrong), stderr(&wrong));
+        assert_eq!(std::fs::read(&copy).ok(), left, "{}: a refused confirm leaves the copy", copy_left);
+        assert_eq!(copy.is_dir(), copy_left == "directory", "{}: a refused confirm leaves the copy's path", copy_left);
+
+        let again = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current]);
+        assert_success(&again);
+        let value = json_of(&again);
+        let message = value["data"]["message"].as_str().unwrap();
+        assert_eq!(value["data"]["accepted"], false, "{}: {}", copy_left, value);
+        assert!(message.contains("nothing to accept"), "{}: {}", copy_left, value);
+        assert_eq!(std::fs::read(&trust).unwrap(), accepted, "{}: the trust file is untouched", copy_left);
+
+        let left_for_heal = "The trust file's copy does not match the trust file in a way this command settles, and \
+            it was not written; run \"forklift heal\" to see what stands.";
+        // A copy that cannot be written over is left, and the answer still succeeds.
+        if copy_left == "directory" || copy_left == "newer" {
+            assert!(message.contains(left_for_heal), "{}: {}", copy_left, value);
+            match copy_left {
+                "directory" => assert!(copy.is_dir(), "directory: the copy's path is left"),
+                _ => assert_eq!(std::fs::read(&copy).unwrap(), b"version = 999\n".to_vec(), "newer: the copy is left"),
+            }
+            continue;
+        }
+
+        if copy_left == "differ" {
+            assert_eq!(std::fs::read(&copy).unwrap(), differing, "differ: a copy heal would not choose over is left");
+            assert!(message.contains(left_for_heal), "{}", value);
+            let healed = area.forklift("b", &["heal"]);
+            assert!(!healed.status.success(), "differ: heal refuses to choose: {}{}", stdout(&healed), stderr(&healed));
+            assert!(stderr(&healed).contains("differ, and both verify the office pallet"), "{}", stderr(&healed));
+            continue;
+        }
+
+        assert_eq!(std::fs::read(&copy).ok(), Some(accepted.clone()), "{}: the copy is brought level with the trust file", copy_left);
+        assert!(message.contains(
+            "The trust file's copy did not match the trust file (an acceptance that stopped before writing it leaves \
+            it so) and was written from it."
+        ), "{}: {}", copy_left, value);
+
+        // The copy now stands in for a lost trust file.
+        forklift_core::util::file_utils::remove_file(&trust).unwrap();
+        assert_success(&area.forklift("b", &["heal"]));
+        assert_eq!(std::fs::read(&trust).unwrap(), accepted, "{}: heal restores the accepted anchor from the copy", copy_left);
+        assert_success(&area.forklift("b", &["lower"]));
+    }
+}
+
 /// The same state with the trust file's copy lost too: heal has nothing to restore the trust file
 /// from, and nothing tells the state from an office damaged or tampered with, so every reader of the
 /// office refuses the same way, with no heal and no story of a stopped acceptance, naming the ways

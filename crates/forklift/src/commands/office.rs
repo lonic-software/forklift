@@ -936,20 +936,15 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
     // Said whenever the consent went unused, so that a stale belief about the office shows.
     let not_dropped = "No office head was dropped by this run.";
 
-    let Some(acceptance) = remote_utils::accept_regenesis(&client, &confirmed, drop_office.as_deref()).await? else {
-        let mut message = "The remote's trust anchor matches this warehouse's; nothing to accept.".to_string();
-        if drop_office.is_some() {
-            message = format!("{}\n{}", message, not_dropped);
-        }
-        output::emit(&RegenesisAcceptance { accepted: false, dropped_office_head: None, message });
-
-        return Ok(());
+    let acceptance = match remote_utils::accept_regenesis(&client, &confirmed, drop_office.as_deref()).await? {
+        remote_utils::RegenesisAnswer::Accepted(acceptance) => acceptance,
+        remote_utils::RegenesisAnswer::InSync(copy) => return in_sync_answer(copy, drop_office.is_some(), not_dropped),
     };
 
     let opening = if acceptance.written {
         "Accepted the re-genesis."
     } else {
-        "The re-genesis was already accepted: another run installed it first, and this one changed nothing."
+        "The re-genesis was already accepted: another run installed it first, and this one moved neither the trust anchor nor the office."
     };
     let mut message = format!(
         "{}\n\
@@ -977,12 +972,39 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
     Ok(())
 }
 
+/// What `office accept-regenesis --confirm` says when the confirmed re-genesis is already accepted:
+/// nothing to accept, plus what was done with the trust file's copy (`copy`), and, when
+/// `--drop-office` was given (`drop_office`), that it went unused (`not_dropped`).
+fn in_sync_answer(copy: office_utils::TrustCopyLevel, drop_office: bool, not_dropped: &str) -> Result<(), String> {
+    let mut message = "The remote's trust anchor matches this warehouse's; nothing to accept.".to_string();
+    match copy {
+        office_utils::TrustCopyLevel::Unchanged => {}
+        office_utils::TrustCopyLevel::Written => message = format!(
+            "{}\nThe trust file's copy did not match the trust file (an acceptance that stopped before writing it \
+            leaves it so) and was written from it.",
+            message
+        ),
+        office_utils::TrustCopyLevel::LeftForHeal => message = format!(
+            "{}\nThe trust file's copy does not match the trust file in a way this command settles, and it was not \
+            written; run \"forklift heal\" to see what stands.",
+            message
+        ),
+    }
+    if drop_office {
+        message = format!("{}\n{}", message, not_dropped);
+    }
+    output::emit(&RegenesisAcceptance { accepted: false, dropped_office_head: None, message });
+
+    Ok(())
+}
+
 /// What `office accept-regenesis --confirm` did.
 #[cfg_attr(feature = "docgen", derive(schemars::JsonSchema))]
 #[derive(Serialize)]
 pub(crate) struct RegenesisAcceptance {
     /// Whether this run accepted the re-genesis (false: it was already accepted, by an earlier
-    /// run or a concurrent one, and this run changed nothing).
+    /// run or a concurrent one, and this run moved neither the trust anchor nor the office; it
+    /// writes only the trust file's copy, when an earlier run left it behind).
     accepted: bool,
 
     /// The office head this run dropped: an office change made here that the remote's office
