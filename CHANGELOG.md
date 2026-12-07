@@ -1004,6 +1004,15 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`heal` agrees with the first serve over a server's re-genesis whose served mark and tombstone
+  list were lost.** Where the trust file and its copy hold a re-genesis that adopts the office
+  pallet as it stands, and the warehouse has neither its `served` mark nor its tombstone list,
+  `forklift-server serve` told you to run `forklift-server tombstone repair`, but `heal` and every
+  command that reads the trust file told you to restore from a backup or clone again. They now all
+  name the repair, and those commands refuse with `tombstones_damaged` (exit 55); once it has run,
+  `heal` finds nothing left to do with the trust file. An anchor that adopts the office but succeeds no earlier genesis is no server's
+  re-genesis, so the first serve no longer names the repair for it, which would not have made it
+  trusted.
 - **`office accept-regenesis` no longer drops an office change made here and never lifted.** An
   office head of this warehouse that the remote's office history does not reach (an enrollment or
   admission made here and never lifted) was replaced with no warning, and after the reset it can no

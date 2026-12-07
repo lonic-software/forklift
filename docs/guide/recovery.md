@@ -252,6 +252,11 @@ The list of pallets deleted on a server (`.forklift/tombstones`) or its `served`
 damaged. That list keeps the deleted pallets' history from gc, since clones may have pruned
 against it, so nothing that frees history runs until it is repaired. Nothing was changed.
 
+`heal` and the commands that read the trust file say the same where both the list and the mark
+are gone and the trust file and its copy hold a server's re-genesis of the office pallet as it
+stands: only a served warehouse installs one, so the repair writes them again and the re-genesis
+is trusted once more.
+
 **If you run the server**, stop it, then run the next step the message names:
 
 ```sh

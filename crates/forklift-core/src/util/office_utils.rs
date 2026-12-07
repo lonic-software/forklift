@@ -968,13 +968,29 @@ const UNVERIFIED_ANCHOR: &str = "holds an anchor it does not verify against";
 fn anchor_serves(bytes: &Result<Vec<u8>, String>, anchor: &TrustAnchor, office_head: Option<&str>, served: bool) -> Result<bool, ChainUnjudged> {
     match office_head {
         None => Ok(served),
-        // A server's re-genesis adopts the office head and names the genesis it succeeds; an
-        // anchor that names none is no re-genesis. The named genesis is not required to root the
-        // head: a second re-genesis before the office moves names the first one's, which roots
-        // nothing, and the server reads its trust file through this same window.
-        Some(head) if served && anchor.prior_genesis.is_some() && anchor.adopts.as_deref() == Some(head) => Ok(true),
+        Some(head) if served && is_server_regenesis_of(anchor, head) => Ok(true),
         Some(head) => Ok(judge_trust_bytes(bytes, head)? == TrustJudged::Usable),
     }
+}
+
+/// Whether `anchor` is a server's re-genesis over the office head `office_head`, which a served
+/// root's anchor serves by ([`anchor_serves`]): it adopts that head and names the genesis it
+/// succeeds; an anchor that names none is no re-genesis. The named genesis is not required to
+/// root the head: a second re-genesis before the office moves names the first one's, which roots
+/// nothing, and the server reads its trust file through this same window.
+fn is_server_regenesis_of(anchor: &TrustAnchor, office_head: &str) -> bool {
+    anchor.prior_genesis.is_some() && anchor.adopts.as_deref() == Some(office_head)
+}
+
+/// Whether a root that was never served, by its witness files, holds what only a served root's
+/// server installs: a trust file and an equal copy holding a server's re-genesis over the office
+/// head as it stands ([`is_server_regenesis_of`]). A finished re-genesis wrote its copy too, and a
+/// client's moves the office before it writes its copy, so this is a served root whose served mark
+/// and tombstone list were lost. Both the first serve and heal judge it so ([`TrustWaysOut::LostWitness`]).
+fn lost_served_witnesses(trust: &[u8], copy: Option<&Result<Vec<u8>, String>>, office_head: &str) -> bool {
+    let anchor = std::str::from_utf8(trust).ok().and_then(|text| parse_trust_anchor_classified(text).ok());
+    anchor.is_some_and(|anchor| is_server_regenesis_of(&anchor, office_head))
+        && copy.is_some_and(|copy| copy.as_ref().is_ok_and(|copy| copy == trust))
 }
 
 /// Why the trust file's bytes could not be read.
@@ -2103,21 +2119,12 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
             "forklift heal".to_string(),
         ),
         // A server's re-genesis adopts the office as it stands and leaves it there, so its anchor
-        // verifies no office until the office moves on. Finished, it wrote its copy too: standing
-        // so in a root with no served mark, it is a served root whose witnesses were lost. A
-        // client's re-genesis stopped before its office move adopts the same head, but has not
-        // written its copy.
-        (TrustJudged::Unverified(anchor), false)
-            if anchor.adopts.as_deref() == Some(office_head.as_str()) && copy.as_ref() == Some(&trust) => (
+        // verifies no office until the office moves on: a served root whose witnesses were lost.
+        (TrustJudged::Unverified(_), false) if trust.as_ref().is_ok_and(|bytes| lost_served_witnesses(bytes, copy.as_ref(), &office_head)) => (
             RefusalCode::TombstonesDamaged,
-            format!(
-                "The trust file (\"{}\") holds a re-genesis that adopts the office pallet as it stands, which a \
-                served warehouse's server installs, but this warehouse carries neither a served mark nor a \
-                tombstone list: they were lost.",
-                trust_path
-            ),
+            lost_witnesses_said(&trust_path),
             "",
-            crate::util::tombstone_utils::repair_command(),
+            TrustWaysOut::LostWitness.next_step(),
         ),
         // A trust file heal does not keep: the ways out heal and every reader of the trust file
         // name over the same state.
@@ -2332,16 +2339,22 @@ pub(crate) enum TrustWaysOut {
     Unverified { served: bool },
     /// Nothing that parses stands to verify anything: the anchor is lost.
     LostAnchor { served: bool },
+    /// A root never served by its witness files holds a server's re-genesis in a trust file and
+    /// an equal copy ([`lost_served_witnesses`]): its served mark and tombstone list were lost,
+    /// and their repair, which serves the anchor, is the way out.
+    LostWitness,
     /// Heal could not judge them: a file, the office chain or the served state could not be read,
     /// or a newer version wrote one of them. Heal says what stopped it, and no way out is named.
     Unjudged,
 }
 
 impl TrustWaysOut {
-    /// The next step a refusal names: heal, only where heal restores the trust file.
+    /// The next step a refusal names: heal where heal restores the trust file, and the tombstone
+    /// repair where the served witnesses were lost.
     pub(crate) fn next_step(self) -> String {
         match self {
             TrustWaysOut::Restores => "forklift heal".to_string(),
+            TrustWaysOut::LostWitness => crate::util::tombstone_utils::repair_command(),
             _ => String::new(),
         }
     }
@@ -2354,6 +2367,7 @@ impl TrustWaysOut {
             TrustWaysOut::Differ => DIFFER_WAYS_OUT,
             TrustWaysOut::Settled { served } | TrustWaysOut::Unverified { served } => unverified_office_ways_out(served),
             TrustWaysOut::LostAnchor { served } => lost_anchor_ways_out(served),
+            TrustWaysOut::LostWitness => LOST_WITNESS_WAYS_OUT,
             TrustWaysOut::Unjudged => UNJUDGED_WAYS_OUT,
         }
     }
@@ -2379,6 +2393,23 @@ const MOVE_COPY_ASIDE: &str = "Move the copy aside, then run \"forklift heal\", 
 
 /// The way out of two files that both serve and differ.
 const DIFFER_WAYS_OUT: &str = "Move aside whichever of the two you do not trust, then run \"forklift heal\".";
+
+/// The way out of a served root whose served mark and tombstone list were lost
+/// ([`TrustWaysOut::LostWitness`]): their repair marks the root served again, and a served root's
+/// anchor serves by its re-genesis.
+const LOST_WITNESS_WAYS_OUT: &str = "Repair the served mark and tombstone list with \"forklift-server tombstone \
+    repair\", which writes them again, then run \"forklift heal\" again.";
+
+/// What is said of a trust file at `trust_path`, and an equal copy, holding a server's re-genesis
+/// on a root that carries neither served witness ([`TrustWaysOut::LostWitness`]).
+fn lost_witnesses_said(trust_path: &str) -> String {
+    format!(
+        "The trust file (\"{}\") and its copy hold a re-genesis that adopts the office pallet as it stands, which \
+        a served warehouse's server installs, but this warehouse carries neither a served mark nor a tombstone \
+        list: they were lost.",
+        trust_path
+    )
+}
 
 /// The way out of a trust file and copy heal could not judge: it says why when it runs.
 const UNJUDGED_WAYS_OUT: &str = "Heal says what kept it from judging the trust file and its copy: settle \
@@ -2449,7 +2480,7 @@ struct TrustPlan {
 /// `files`, and the ways out that judgement leaves; it writes nothing itself. Notes go into
 /// `notes`.
 fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
-    use TrustWaysOut::{Differ, LostAnchor, MoveAside, Restores, Settled, Unjudged, Unverified};
+    use TrustWaysOut::{Differ, LostAnchor, LostWitness, MoveAside, Restores, Settled, Unjudged, Unverified};
 
     let TrustFiles { trust, copy, office_head, served } = files;
     let served = *served;
@@ -2504,6 +2535,11 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
         // writes nothing does not read as one that found nothing; the readers after heal refuse it.
         return match usable(trust, &trust_anchor) {
             Ok(true) => plan(Settled { served }, Ok(None)),
+            // The first serve judges the same state by the same predicate.
+            Ok(false) if !served && matches!((trust, office_head), (Some(Ok(bytes)), Some(head)) if lost_served_witnesses(bytes, copy.as_ref(), head)) => {
+                notes.push(format!("{} {}", lost_witnesses_said(&trust_path.to_string_lossy()), LostWitness.ways_out()));
+                plan(LostWitness, Ok(None))
+            }
             Ok(false) => {
                 notes.push(format!(
                     "The trust file (\"{}\") and its copy hold the same anchor, but it does not verify the office \
@@ -2620,7 +2656,9 @@ pub(crate) fn heal_trust_verdict() -> TrustWaysOut {
 /// The refusal of an office chain that does not verify against the trust file's anchor, `refused`
 /// saying why, by what heal would leave to do ([`heal_trust_verdict`]): [`RefusalCode::TrustDamaged`]
 /// naming `forklift heal` when heal writes the trust file back from a copy that does verify it,
-/// `closing` saying what the refused command left as it was. When heal could not judge the files,
+/// `closing` saying what the refused command left as it was; [`RefusalCode::TombstonesDamaged`]
+/// naming the tombstone repair, the first serve's code and step, when the served witnesses were
+/// lost beside a server's re-genesis ([`TrustWaysOut::LostWitness`]). When heal could not judge the files,
 /// `unrestorable` alone: what stopped heal is said when heal runs, and no way out is named over a
 /// state not judged. Otherwise `unrestorable` with the ways out heal's judgement leaves.
 pub(crate) fn unverified_trust_refusal(refused: &str, closing: &str, unrestorable: &str) -> String {
@@ -2634,6 +2672,14 @@ pub(crate) fn unverified_trust_refusal(refused: &str, closing: &str, unrestorabl
                 refused.trim_end(), closing
             ),
             "forklift heal",
+        ).into(),
+        TrustWaysOut::LostWitness => CoreError::refusal(
+            RefusalCode::TombstonesDamaged,
+            format!(
+                "{} {} {}",
+                lost_witnesses_said(&forklift_root().join(FILE_NAME_TRUST).to_string_lossy()), refused.trim_end(), closing
+            ),
+            TrustWaysOut::LostWitness.next_step(),
         ).into(),
         TrustWaysOut::Unjudged => unrestorable.to_string(),
         ways_out => format!("{} {}", unrestorable.trim_end(), ways_out.ways_out()),
