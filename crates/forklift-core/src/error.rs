@@ -284,7 +284,8 @@ refusal_codes! {
     /// in the working tree, content held here, or the trust guarantee. It showed what it would
     /// destroy and changed nothing; the details carry that preview, and running it again with
     /// `--confirm` destroys it. `lower` refuses whenever a resolution names `theirs`, before it
-    /// knows whether that drops anything.
+    /// knows whether that drops anything. `office accept-regenesis` refuses with it under
+    /// `--confirm`, when the office head it would drop is not the one `--drop-office` names.
     ConfirmationRequired => "confirmation_required",
 
     /// The warehouse is in an older format than the one this build reads. A build reads exactly one

@@ -495,6 +495,21 @@ exactly what you verified. With nothing left to accept, `--confirm` succeeds onl
 for the genesis already held — any other value is refused, never reported as
 accepted.
 
+Accepting replaces this warehouse's office with the remote's new one, whose
+anchor adopts the remote's old office history. An office change made here and
+never lifted (an enrollment, an admission) is not in that history, and after the
+reset it can no longer be lifted, so accepting would drop it. The acceptance
+then refuses with `confirmation_required`, naming that office head, and changes
+nothing. Once you are sure the change is not needed (it can be made again under
+the new office), accept with the head named:
+
+```sh
+forklift office accept-regenesis --confirm <genesis> --drop-office <head>
+```
+
+`--drop-office` goes ahead only when it names exactly the head that would be
+lost: another head, or any head when nothing would be lost, is refused.
+
 An acceptance writes the trust file before it moves the office. One that stopped
 between the two leaves the new anchor beside the old office, and running
 `office accept-regenesis` again refuses rather than saying there is nothing to

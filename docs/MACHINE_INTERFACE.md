@@ -85,7 +85,14 @@ control and may leave stdout empty. A consumer that finds no document classifies
 exit status alone. Forklift has no prompt that handles a cancellation itself, so it never
 exits 130 on its own: Ctrl-C anywhere, the passphrase prompt included, is a death by signal.
 
-**Schema 61** (current): the `undo_unfinished` error code exists (exit 72). `stack` and `park`
+**Schema 62** (current): `office accept-regenesis --confirm` refuses with `confirmation_required`
+(exit 39) when the new anchor's adopted history does not reach this warehouse's office head (an
+office change made here and never lifted), with `details` `{genesis, office_head}`. Before, it
+replaced that head with no refusal. The new `--drop-office <head>` accepts and drops it, only when
+it names exactly that head; any other value, or any value when no head would be dropped, is
+refused.
+
+**Schema 61**: the `undo_unfinished` error code exists (exit 72). `stack` and `park`
 refuse with it while an undo of the stack that completed a consolidation or pick has stopped
 before putting the merge back: the bay stands where it stood before that stack, and no merge is in
 progress yet. So do `pallet create`, `deliver`, `lower` and `shift`, which would move the bay to
@@ -969,12 +976,14 @@ something would certainly be lost. `details` is the preview, shaped by the comma
 | `lower` | a `--keep` resolution takes `theirs` | `{theirs}`: each `@<pallet>:<path>` whose local changes it would drop |
 | `scope prune` | the prune would free content | the `scope prune` report, with `freed` 0 and `would_free` counting what it would free |
 | `office regenesis` | always | `{genesis, office_head, operator}`: the anchor it would replace and the operator the new root is for |
+| `office accept-regenesis --confirm` | the new anchor's adopted history does not reach this warehouse's office head, and `--drop-office` does not name that head | `{genesis, office_head}`: the genesis being accepted and the office head that would be dropped |
 
 `next_step` says to check the preview, then run the same command with `--confirm`. An agent should
 put the preview in front of the person it works for and add `--confirm` only on their say-so: the
-refusal exists so that a person sees what goes. `office accept-regenesis` is not on this list; its
-`--confirm` takes the genesis it accepts, and a remote whose anchor changed refuses with
-`trust_changed`.
+refusal exists so that a person sees what goes. `office accept-regenesis` differs: its `--confirm`
+takes the genesis it accepts, a remote whose anchor changed refuses with `trust_changed`, and the
+step past this refusal is `--drop-office <office_head>`, which proceeds only when it names exactly
+that head.
 
 ### An unfinished clone: `clone_incomplete`
 
