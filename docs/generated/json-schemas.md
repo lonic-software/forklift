@@ -4838,7 +4838,7 @@ A command not listed here either reports only the generic human-message shape `{
   "description": "What `office accept-regenesis --confirm` did.",
   "properties": {
     "accepted": {
-      "description": "Whether this run accepted the re-genesis (false: it was already accepted, nothing changed).",
+      "description": "Whether this run accepted the re-genesis (false: it was already accepted, by an earlier\nrun or a concurrent one, and this run changed nothing).",
       "type": "boolean"
     },
     "dropped_office_head": {
