@@ -946,12 +946,17 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
         return Ok(());
     };
 
+    let opening = if acceptance.written {
+        "Accepted the re-genesis."
+    } else {
+        "The re-genesis was already accepted: another run installed it first, and this one changed nothing."
+    };
     let mut message = format!(
-        "Accepted the re-genesis.\n\
+        "{}\n\
         Old genesis: {}\n\
         New genesis: {}\n\
         The prior history is retained as attested; \"forklift lower\" to continue.",
-        acceptance.replaced.genesis, acceptance.adopted.genesis
+        opening, acceptance.replaced.genesis, acceptance.adopted.genesis
     );
 
     match (&acceptance.dropped_office_head, &drop_office) {
@@ -965,7 +970,7 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
     }
 
     output::emit(&RegenesisAcceptance {
-        accepted: true, dropped_office_head: acceptance.dropped_office_head.clone(), message,
+        accepted: acceptance.written, dropped_office_head: acceptance.dropped_office_head.clone(), message,
     });
     output::warn_pallets_unvouched(&acceptance.unvouched);
 
@@ -976,7 +981,8 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
 #[cfg_attr(feature = "docgen", derive(schemars::JsonSchema))]
 #[derive(Serialize)]
 pub(crate) struct RegenesisAcceptance {
-    /// Whether this run accepted the re-genesis (false: it was already accepted, nothing changed).
+    /// Whether this run accepted the re-genesis (false: it was already accepted, by an earlier
+    /// run or a concurrent one, and this run changed nothing).
     accepted: bool,
 
     /// The office head this run dropped: an office change made here that the remote's office

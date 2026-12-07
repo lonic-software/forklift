@@ -3673,6 +3673,40 @@ fn make_server_anchor_adopt(area: &TestArea, adopts: &str) {
     std::fs::write(&path, rewritten.join("\n") + "\n").unwrap();
 }
 
+/// Rewrite the anchor held in the server's storage to adopt no office head.
+fn make_server_anchor_adopt_nothing(area: &TestArea) {
+    let path = area.path("server-root/.forklift/trust");
+    let held = std::fs::read_to_string(&path).unwrap();
+    let rewritten: Vec<&str> = held.lines().filter(|line| !line.starts_with("adopts")).collect();
+    assert!(rewritten.len() < held.lines().count(), "the anchor adopted a head: {}", held);
+    std::fs::write(&path, rewritten.join("\n") + "\n").unwrap();
+}
+
+/// FORK-645: an anchor adopting no office head can never be installed, so its acceptance is refused
+/// outright, never as a loss that `--drop-office` would consent to.
+// Revert: drop the `adopts` refusal from `accept_regenesis` (judging the loss against the new office
+// alone) → exit 39 with a `--drop-office` next step the install then refuses.
+#[test]
+fn accepting_a_regenesis_refuses_an_anchor_adopting_no_office_head_before_judging_a_loss() {
+    let area = TestArea::new("regenesis-accept-adopts-nothing");
+    let _server = regenesis_on_remote(&area, |server| {
+        assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
+        let worker = keygen_admit_args(&area, "worker@forklift");
+        assert_success(&area.forklift("b", &["office", "admit", &worker[0], &worker[1], &worker[2]]));
+    });
+    make_server_anchor_adopt_nothing(&area);
+    let office = std::fs::read(area.path("b/.forklift/meta/office")).unwrap();
+    let trust = std::fs::read(area.path("b/.forklift/trust")).unwrap();
+    let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"].as_str().unwrap().to_string();
+
+    let refused = area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]);
+    assert_eq!(refused.status.code(), Some(1), "{}{}", stdout(&refused), stderr(&refused));
+    assert!(stderr(&refused).contains("adopts no office head"), "{}", stderr(&refused));
+    assert!(!stderr(&refused).contains("--drop-office"), "no consent is asked for: {}", stderr(&refused));
+    assert_eq!(std::fs::read(area.path("b/.forklift/meta/office")).unwrap(), office, "the office stands");
+    assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), trust, "the held anchor stands");
+}
+
 /// The head a warehouse holds for a user pallet.
 fn user_head(area: &TestArea, warehouse: &str, pallet: &str) -> String {
     std::fs::read_to_string(area.path(&format!("{}/.forklift/pallets/{}", warehouse, pallet))).unwrap().trim().to_string()
