@@ -8910,8 +8910,8 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
 /// The office head it replaces is lost unless the new anchor's `adopts` or the remote's office
 /// reaches it (an office change made here and never lifted), and after the reset nothing lifts it
 /// ([`push_local_trust`] refuses the changed anchor). So such a head is replaced only when
-/// `drop_office` names exactly it, and `drop_office` naming anything else, a head when none would
-/// be lost included (already accepted too), refuses.
+/// `drop_office` names exactly it. `drop_office` is consent to lose that head and nothing else:
+/// when no head would be lost it goes unused, and the acceptance runs as without it.
 ///
 /// # Arguments
 /// * `client`      - The remote.
@@ -8919,8 +8919,7 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
 /// * `drop_office` - The local office head the caller agrees to lose, if any.
 ///
 /// # Returns
-/// * `Ok(Some((TrustAnchor, TrustAnchor, Vec<String>)))` - The replaced and the adopted anchor,
-///                                            and the pallets the adopted one does not vouch for.
+/// * `Ok(Some(RegenesisAccepted))`          - What the acceptance did.
 /// * `Ok(None)`                             - The remote's anchor is already the held one, the
 ///                                            office verifies against it, and `confirmed` names
 ///                                            it: already accepted.
@@ -8935,17 +8934,13 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
 pub async fn accept_regenesis(client: &RemoteClient,
                               confirmed: &str,
                               drop_office: Option<&str>)
-    -> Result<Option<(office_utils::TrustAnchor, office_utils::TrustAnchor, Vec<String>)>, String> {
+    -> Result<Option<RegenesisAccepted>, String> {
     let (local, local_bytes, remote_trust, info) = match pending_regenesis(client).await? {
         RegenesisState::Pending { local, local_bytes, remote, info } => (local, local_bytes, remote, info),
         // Nothing is pending. That is success only if the confirmed value is the one held;
         // otherwise the remote moved away from what was shown, and saying "nothing to accept"
         // would let a caller believe its value is now trusted.
-        RegenesisState::InSync { local } if local.genesis == confirmed => {
-            check_drop_office(None, drop_office, confirmed)?;
-
-            return Ok(None);
-        }
+        RegenesisState::InSync { local } if local.genesis == confirmed => return Ok(None),
         RegenesisState::InSync { local } => {
             return Err(trust_utils::confirm_not_pending(client.url(), &local.genesis, confirmed).into());
         }
@@ -8989,7 +8984,7 @@ pub async fn accept_regenesis(client: &RemoteClient,
     // The anchor and the office move together, only while both are as this acceptance read them
     // and the user pallets hold only the heads judged above. Another bay that accepted the same re-genesis meanwhile installed exactly this, and the
     // acceptance stands.
-    office_utils::install_trust(&office_utils::TrustInstall {
+    let installed = office_utils::install_trust(&office_utils::TrustInstall {
         anchor: &new_anchor,
         replaces: Some(&local_bytes),
         office: local_office_head.as_deref(),
@@ -8999,7 +8994,28 @@ pub async fn accept_regenesis(client: &RemoteClient,
         mode: office_utils::TrustReadMode::Checked,
     })?;
 
-    Ok(Some((local, new_anchor, judgement.unvouched)))
+    // Only this run's own install drops the head: one already in place was another bay's.
+    let dropped_office_head = match installed {
+        office_utils::TrustInstalled::Written => lost,
+        office_utils::TrustInstalled::AlreadyInPlace => None,
+    };
+
+    Ok(Some(RegenesisAccepted { replaced: local, adopted: new_anchor, unvouched: judgement.unvouched, dropped_office_head }))
+}
+
+/// What an acceptance of a re-genesis did.
+pub struct RegenesisAccepted {
+    /// The anchor replaced.
+    pub replaced: office_utils::TrustAnchor,
+
+    /// The anchor adopted.
+    pub adopted: office_utils::TrustAnchor,
+
+    /// The pallets the adopted anchor does not vouch for.
+    pub unvouched: Vec<String>,
+
+    /// The office head this run dropped (one the remote's office history does not reach), if any.
+    pub dropped_office_head: Option<String>,
 }
 
 /// The office head an acceptance would lose: the local one, unless the history the new anchor
@@ -9045,8 +9061,8 @@ fn office_head_lost_by(local: Option<&str>,
     Ok(Some(local.to_string()))
 }
 
-/// Refuse an acceptance unless `drop_office` names exactly the office head it would lose (`lost`),
-/// and nothing when none would be lost.
+/// Refuse an acceptance that would lose an office head (`lost`) unless `drop_office` names exactly
+/// it. `drop_office` is consent to lose that head only, so with nothing lost it goes unused.
 ///
 /// # Arguments
 /// * `lost`        - The office head the acceptance would lose ([`office_head_lost`]).
@@ -9054,18 +9070,13 @@ fn office_head_lost_by(local: Option<&str>,
 /// * `confirmed`   - The genesis being accepted, for the next step.
 fn check_drop_office(lost: Option<&str>, drop_office: Option<&str>, confirmed: &str) -> Result<(), String> {
     match (lost, drop_office) {
-        (None, None) => Ok(()),
+        (None, _) => Ok(()),
         (Some(lost), Some(named)) if lost == named => Ok(()),
-        (None, Some(named)) => Err(format!(
-            "--drop-office names the office head {}, but accepting loses no office head: the remote's office \
-            history keeps this warehouse's. Nothing was accepted; run it again without --drop-office.",
-            named
-        )),
         (Some(lost), named) => {
             let opening = match named {
                 None => format!(
-                    "Accepting this re-genesis would drop this warehouse's office head {}, which the new anchor's \
-                    adopted history does not reach: an office change made here and never lifted. After the reset \
+                    "Accepting this re-genesis would drop this warehouse's office head {}, which the remote's \
+                    office history does not reach: an office change made here and never lifted. After the reset \
                     it can no longer be lifted.",
                     lost
                 ),

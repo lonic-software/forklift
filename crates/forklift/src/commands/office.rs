@@ -933,33 +933,64 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
         ).into());
     };
 
-    let Some((old, new, unvouched)) =
-        remote_utils::accept_regenesis(&client, &confirmed, drop_office.as_deref()).await? else {
-        output::message("The remote's trust anchor matches this warehouse's; nothing to accept.");
+    // Said whenever the consent went unused, so that a stale belief about the office shows.
+    let not_dropped = "No office head was dropped by this run.";
+
+    let Some(acceptance) = remote_utils::accept_regenesis(&client, &confirmed, drop_office.as_deref()).await? else {
+        let mut message = "The remote's trust anchor matches this warehouse's; nothing to accept.".to_string();
+        if drop_office.is_some() {
+            message = format!("{}\n{}", message, not_dropped);
+        }
+        output::emit(&RegenesisAcceptance { accepted: false, dropped_office_head: None, message });
 
         return Ok(());
     };
 
-    let mut accepted = format!(
+    let mut message = format!(
         "Accepted the re-genesis.\n\
         Old genesis: {}\n\
         New genesis: {}\n\
         The prior history is retained as attested; \"forklift lower\" to continue.",
-        old.genesis, new.genesis
+        acceptance.replaced.genesis, acceptance.adopted.genesis
     );
 
-    if let Some(dropped) = &drop_office {
-        accepted = format!("{}\nDropped office head: {}", accepted, dropped);
+    match (&acceptance.dropped_office_head, &drop_office) {
+        (Some(dropped), _) => message = format!("{}\nDropped office head: {}", message, dropped),
+        (None, Some(_)) => message = format!("{}\n{}", message, not_dropped),
+        (None, None) => {}
     }
 
     if let Some(closure) = client.batch_lane_closure() {
-        accepted = format!("{}\n{}", accepted, output::batch_lane_line(closure));
+        message = format!("{}\n{}", message, output::batch_lane_line(closure));
     }
 
-    output::message(accepted);
-    output::warn_pallets_unvouched(&unvouched);
+    output::emit(&RegenesisAcceptance {
+        accepted: true, dropped_office_head: acceptance.dropped_office_head.clone(), message,
+    });
+    output::warn_pallets_unvouched(&acceptance.unvouched);
 
     Ok(())
+}
+
+/// What `office accept-regenesis --confirm` did.
+#[cfg_attr(feature = "docgen", derive(schemars::JsonSchema))]
+#[derive(Serialize)]
+pub(crate) struct RegenesisAcceptance {
+    /// Whether this run accepted the re-genesis (false: it was already accepted, nothing changed).
+    accepted: bool,
+
+    /// The office head this run dropped: an office change made here that the remote's office
+    /// history does not reach. Null when it dropped none, `--drop-office` given or not.
+    dropped_office_head: Option<String>,
+
+    /// The report, as a person reads it.
+    message: String,
+}
+
+impl CommandOutput for RegenesisAcceptance {
+    fn render_human(&self) {
+        println!("{}", self.message);
+    }
 }
 
 /// Generate a keypair for an operator, protecting it with a passphrase when asked
@@ -1212,5 +1243,6 @@ pub(crate) mod tests {
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
     vec![
         crate::docgen::OutputSchema::of::<OfficeListing>(),
+        crate::docgen::OutputSchema::of::<RegenesisAcceptance>(),
     ]
 }

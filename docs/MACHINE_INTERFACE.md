@@ -86,11 +86,13 @@ exit status alone. Forklift has no prompt that handles a cancellation itself, so
 exits 130 on its own: Ctrl-C anywhere, the passphrase prompt included, is a death by signal.
 
 **Schema 62** (current): `office accept-regenesis --confirm` refuses with `confirmation_required`
-(exit 39) when the new anchor's adopted history does not reach this warehouse's office head (an
-office change made here and never lifted), with `details` `{genesis, office_head}`. Before, it
-replaced that head with no refusal. The new `--drop-office <head>` accepts and drops it, only when
-it names exactly that head; any other value, or any value when no head would be dropped, is
-refused.
+(exit 39) when the remote's office history (the history the new anchor adopts, or the remote's
+office) does not reach this warehouse's office head (an office change made here and never
+lifted), with `details` `{genesis, office_head}`. Before, it replaced that head with no refusal.
+The new `--drop-office <head>` is consent to drop that head and no other: naming another refuses
+the same way, and with no head to drop it goes unused. Its result is now `data` with `accepted`
+(false when the re-genesis was already accepted), `dropped_office_head` (the head this run dropped,
+or null) and `message`, where it was `{message}`.
 
 **Schema 61**: the `undo_unfinished` error code exists (exit 72). `stack` and `park`
 refuse with it while an undo of the stack that completed a consolidation or pick has stopped
@@ -976,7 +978,7 @@ something would certainly be lost. `details` is the preview, shaped by the comma
 | `lower` | a `--keep` resolution takes `theirs` | `{theirs}`: each `@<pallet>:<path>` whose local changes it would drop |
 | `scope prune` | the prune would free content | the `scope prune` report, with `freed` 0 and `would_free` counting what it would free |
 | `office regenesis` | always | `{genesis, office_head, operator}`: the anchor it would replace and the operator the new root is for |
-| `office accept-regenesis --confirm` | the new anchor's adopted history does not reach this warehouse's office head, and `--drop-office` does not name that head | `{genesis, office_head}`: the genesis being accepted and the office head that would be dropped |
+| `office accept-regenesis --confirm` | the remote's office history does not reach this warehouse's office head, and `--drop-office` does not name that head | `{genesis, office_head}`: the genesis being accepted and the office head that would be dropped |
 
 `next_step` says to check the preview, then run the same command with its confirmation: `--confirm`,
 or for `office accept-regenesis`, `--drop-office` (below). An agent should put the preview in front
