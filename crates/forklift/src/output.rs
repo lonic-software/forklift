@@ -60,7 +60,7 @@ pub const TOOL: &str = "forklift";
 /// this field before relying on a field, to know whether the command it is about to run supports
 /// the capability it needs — the version bump *is* the capability-detection mechanism, so it is
 /// worth pinning rather than sniffing for a field's presence.
-pub const SCHEMA_VERSION: u32 = 61;
+pub const SCHEMA_VERSION: u32 = 62;
 
 /// How the process renders its output.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -540,7 +540,8 @@ error_codes! {
     OriginMoveIncomplete,
 
     /// A destructive command had something to destroy (for `lower`, a resolution named `theirs`)
-    /// and was run without `--confirm`; it showed what it would destroy and changed nothing.
+    /// and was run without `--confirm` (for `office accept-regenesis`, without `--drop-office`
+    /// naming the office head it would drop); it showed what it would destroy and changed nothing.
     ConfirmationRequired,
 
     /// The warehouse is in an older format than this build reads; `forklift upgrade` moves it on.
@@ -920,8 +921,9 @@ impl ErrorCode {
                  server's warehouse to the new one, server-side, lets the move run again",
             ErrorCode::ConfirmationRequired =>
                 "A destructive command had something to destroy (for lower, a resolution named \
-                 theirs) and was run without --confirm; it showed what it would destroy, changed nothing, and running it again with --confirm \
-                 destroys it",
+                 theirs) and was run without its confirmation: --confirm, or for office accept-regenesis, \
+                 --drop-office naming the office head it would drop. It showed what it would destroy, changed \
+                 nothing, and running it again with that confirmation destroys it",
             ErrorCode::WarehouseFormatOlder =>
                 "The warehouse is in an older format than this build reads; \"forklift upgrade\" moves it to this one",
             ErrorCode::WarehouseFormatNewer =>

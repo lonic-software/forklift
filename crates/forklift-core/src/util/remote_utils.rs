@@ -8907,13 +8907,20 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
 /// *now*, re-read here, so what is accepted is exactly what was shown — never whatever the remote
 /// returns by the time this runs.
 ///
+/// The office head it replaces is lost unless the new anchor's `adopts` or the remote's office
+/// reaches it (an office change made here and never lifted), and after the reset nothing lifts it
+/// ([`push_local_trust`] refuses the changed anchor). So such a head is replaced only when
+/// `drop_office` names exactly it. `drop_office` is consent to lose that head and nothing else:
+/// when no head would be lost it goes unused, and the acceptance runs as without it.
+///
 /// # Arguments
-/// * `client`    - The remote.
-/// * `confirmed` - The new genesis being accepted.
+/// * `client`      - The remote.
+/// * `confirmed`   - The new genesis being accepted.
+/// * `drop_office` - The local office head the caller agrees to lose, if any.
 ///
 /// # Returns
-/// * `Ok(Some((TrustAnchor, TrustAnchor, Vec<String>)))` - The replaced and the adopted anchor,
-///                                            and the pallets the adopted one does not vouch for.
+/// * `Ok(Some(RegenesisAccepted))`          - What the acceptance did (`written` false: another
+///                                            bay installed the same anchor first).
 /// * `Ok(None)`                             - The remote's anchor is already the held one, the
 ///                                            office verifies against it, and `confirmed` names
 ///                                            it: already accepted.
@@ -8921,11 +8928,15 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
 ///                                            but the office does not verify against the held one
 ///                                            ([`office_on_held_anchor`]), the custody chain does
 ///                                            not match or `confirmed` is not the remote's genesis
-///                                            now (both `trust_changed` refusals), or a transfer
+///                                            now (both `trust_changed` refusals), the new anchor
+///                                            adopts no office head, the office head
+///                                            that would be lost is not the one `drop_office`
+///                                            names (`confirmation_required`), or a transfer
 ///                                            failed.
 pub async fn accept_regenesis(client: &RemoteClient,
-                              confirmed: &str)
-    -> Result<Option<(office_utils::TrustAnchor, office_utils::TrustAnchor, Vec<String>)>, String> {
+                              confirmed: &str,
+                              drop_office: Option<&str>)
+    -> Result<Option<RegenesisAccepted>, String> {
     let (local, local_bytes, remote_trust, info) = match pending_regenesis(client).await? {
         RegenesisState::Pending { local, local_bytes, remote, info } => (local, local_bytes, remote, info),
         // Nothing is pending. That is success only if the confirmed value is the one held;
@@ -8948,6 +8959,15 @@ pub async fn accept_regenesis(client: &RemoteClient,
         return Err(trust_utils::confirm_mismatch(client.url(), &local.genesis, remote_trust, confirmed).into());
     }
 
+    // The install refuses such an anchor whatever is consented to, so it is refused before anyone
+    // is asked to agree to a loss.
+    let Some(adopts) = remote_trust.adopts.as_deref() else {
+        return Err(format!(
+            "The remote's re-genesis anchor adopts no office head. {} Nothing was accepted.",
+            office_utils::REGENESIS_ADOPTS_NOTHING
+        ));
+    };
+
     let remote_office_head = info.pallets.get(&office_utils::office_wire_key())
         .ok_or("The remote has a trust anchor but no office pallet; it is corrupt.".to_string())?;
 
@@ -8962,6 +8982,12 @@ pub async fn accept_regenesis(client: &RemoteClient,
     let new_anchor = remote_trust.to_anchor();
     let new_office_state = crate::util::audit_utils::verify_office_chain(&new_anchor, remote_office_head)?;
 
+    // Judged after the new chain verifies, so that no one is asked to agree to a loss for an
+    // acceptance refused anyway. The install below moves the office only while it still holds
+    // `local_office_head`, so the head judged here is the one replaced.
+    let lost = office_head_lost(local_office_head.as_deref(), adopts, remote_office_head)?;
+    check_drop_office(lost.as_deref(), drop_office, confirmed)?;
+
     // The local heads were vouched for by the anchor being replaced; the one replacing it judges
     // them afresh, as at first contact.
     let judgement = take_utils::record_unvouched_heads(client, &new_anchor, remote_office_head, &new_office_state, &[]).await?;
@@ -8969,7 +8995,7 @@ pub async fn accept_regenesis(client: &RemoteClient,
     // The anchor and the office move together, only while both are as this acceptance read them
     // and the user pallets hold only the heads judged above. Another bay that accepted the same re-genesis meanwhile installed exactly this, and the
     // acceptance stands.
-    office_utils::install_trust(&office_utils::TrustInstall {
+    let installed = office_utils::install_trust(&office_utils::TrustInstall {
         anchor: &new_anchor,
         replaces: Some(&local_bytes),
         office: local_office_head.as_deref(),
@@ -8979,7 +9005,111 @@ pub async fn accept_regenesis(client: &RemoteClient,
         mode: office_utils::TrustReadMode::Checked,
     })?;
 
-    Ok(Some((local, new_anchor, judgement.unvouched)))
+    // Only this run's own install accepts and drops the head: one already in place was another bay's.
+    let written = installed == office_utils::TrustInstalled::Written;
+    let dropped_office_head = if written { lost } else { None };
+
+    Ok(Some(RegenesisAccepted { replaced: local, adopted: new_anchor, unvouched: judgement.unvouched, written, dropped_office_head }))
+}
+
+/// What an acceptance of a re-genesis did.
+pub struct RegenesisAccepted {
+    /// The anchor replaced.
+    pub replaced: office_utils::TrustAnchor,
+
+    /// The anchor adopted.
+    pub adopted: office_utils::TrustAnchor,
+
+    /// The pallets the adopted anchor does not vouch for.
+    pub unvouched: Vec<String>,
+
+    /// Whether this run's install wrote the adopted anchor (false: another bay of this warehouse
+    /// installed exactly it meanwhile, and this run changed nothing).
+    pub written: bool,
+
+    /// The office head this run dropped (one the remote's office history does not reach), if any.
+    pub dropped_office_head: Option<String>,
+}
+
+/// The office head an acceptance would lose: the local one, unless the history the new anchor
+/// adopts or the remote's new office reaches it. The second covers a bay of this warehouse that
+/// accepted the same re-genesis meanwhile: the local head is then the remote's own. Both histories
+/// must be held (`fetch_adopted_history`, `fetch_meta_history`).
+///
+/// # Arguments
+/// * `local`      - The local office head (`None`: unborn, so nothing is lost).
+/// * `adopts`     - The office head the new anchor adopts.
+/// * `new_office` - The remote's office head.
+///
+/// # Returns
+/// * `Ok(Option<String>)` - The head that would be lost, if any.
+/// * `Err(String)`        - If either history could not be read.
+fn office_head_lost(local: Option<&str>, adopts: &str, new_office: &str) -> Result<Option<String>, String> {
+    office_head_lost_by(local, adopts, new_office, merge_utils::is_ancestor)
+}
+
+/// [`office_head_lost`] over `is_ancestor(ancestor, descendant)`, so a test can give it a history.
+fn office_head_lost_by(local: Option<&str>,
+                       adopts: &str,
+                       new_office: &str,
+                       is_ancestor: impl Fn(&str, &str) -> Result<bool, String>)
+    -> Result<Option<String>, String> {
+    let Some(local) = local else {
+        return Ok(None);
+    };
+
+    for kept_by in [adopts, new_office] {
+        let reached = is_ancestor(local, kept_by).map_err(|error| format!(
+            "Could not tell whether this warehouse's office head {} is kept by the remote's office history \
+            at {}: {} Nothing was accepted.",
+            local, kept_by, error
+        ))?;
+
+        if reached {
+            return Ok(None);
+        }
+    }
+
+    Ok(Some(local.to_string()))
+}
+
+/// Refuse an acceptance that would lose an office head (`lost`) unless `drop_office` names exactly
+/// it. `drop_office` is consent to lose that head only, so with nothing lost it goes unused.
+///
+/// # Arguments
+/// * `lost`        - The office head the acceptance would lose ([`office_head_lost`]).
+/// * `drop_office` - The head the caller agreed to lose.
+/// * `confirmed`   - The genesis being accepted, for the next step.
+fn check_drop_office(lost: Option<&str>, drop_office: Option<&str>, confirmed: &str) -> Result<(), String> {
+    match (lost, drop_office) {
+        (None, _) => Ok(()),
+        (Some(lost), Some(named)) if lost == named => Ok(()),
+        (Some(lost), named) => {
+            let opening = match named {
+                None => format!(
+                    "Accepting this re-genesis would drop this warehouse's office head {}, which the remote's \
+                    office history does not reach: an office change made here and never lifted. After the reset \
+                    it can no longer be lifted.",
+                    lost
+                ),
+                Some(named) => format!(
+                    "--drop-office names the office head {}, but the one accepting this re-genesis would drop is {}.",
+                    named, lost
+                ),
+            };
+
+            Err(CoreError::refusal_with_details(
+                RefusalCode::ConfirmationRequired,
+                format!("{} Nothing was accepted.", opening),
+                format!(
+                    "Check that the office changes at {} are not needed, then run \"forklift office \
+                    accept-regenesis --confirm {} --drop-office {}\" to drop them.",
+                    lost, confirmed, lost
+                ),
+                serde_json::json!({ "genesis": confirmed, "office_head": lost }),
+            ).into())
+        }
+    }
 }
 
 /// Push the local trust state (lift direction): establish the anchor on the remote when
@@ -9336,6 +9466,39 @@ mod tests {
         assert_eq!(code("@office"), None);
         assert_eq!(code("@kv"), Some((RefusalCode::Diverged, "forklift lower".to_string())));
         assert_eq!(code("main"), Some((RefusalCode::Diverged, "forklift lower; then forklift lift".to_string())));
+    }
+
+    // Revert: drop `new_office` from the heads that keep the local one → the bay that already
+    // accepted reports its own new head as lost; skip the local head when `adopts` is None → an
+    // anchor adopting nothing loses no head.
+    #[test]
+    fn an_office_head_is_lost_unless_the_adopted_history_or_the_new_office_reaches_it() {
+        // old <- mine (never lifted); old <- adopted; new is the reset's chain, on nothing.
+        let parents: std::collections::HashMap<&str, &[&str]> =
+            [("old", &[][..]), ("mine", &["old"][..]), ("adopted", &["old"][..]), ("new", &[][..])].into();
+        let is_ancestor = |ancestor: &str, descendant: &str| -> Result<bool, String> {
+            let mut queue = vec![descendant.to_string()];
+            while let Some(hash) = queue.pop() {
+                if hash == ancestor {
+                    return Ok(true);
+                }
+                let up = parents.get(hash.as_str()).ok_or_else(|| format!("no parcel {}", hash))?;
+                queue.extend(up.iter().map(|parent| parent.to_string()));
+            }
+            Ok(false)
+        };
+        let lost = |local: Option<&str>, adopts: &str, new_office: &str| {
+            office_head_lost_by(local, adopts, new_office, is_ancestor).unwrap()
+        };
+
+        assert_eq!(lost(Some("old"), "adopted", "new"), None, "the adopted history reaches it");
+        assert_eq!(lost(Some("adopted"), "adopted", "new"), None, "it is the adopted head");
+        assert_eq!(lost(Some("mine"), "adopted", "new"), Some("mine".to_string()), "never lifted");
+        assert_eq!(lost(Some("new"), "adopted", "new"), None, "another bay accepted meanwhile");
+        assert_eq!(lost(None, "adopted", "new"), None, "an unborn office loses nothing");
+
+        let unreadable = office_head_lost_by(Some("mine"), "gone", "new", is_ancestor).unwrap_err();
+        assert!(unreadable.contains("Could not tell whether this warehouse's office head mine is kept"), "{}", unreadable);
     }
     use std::path::PathBuf;
     use std::sync::Mutex;

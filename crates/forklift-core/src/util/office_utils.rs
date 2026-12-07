@@ -1547,6 +1547,10 @@ pub struct TrustInstall<'a> {
     pub mode: TrustReadMode,
 }
 
+/// Why [`install_trust`] refuses a re-genesis anchor that adopts no office head; an acceptance
+/// refuses such an anchor up front with the same reason.
+pub const REGENESIS_ADOPTS_NOTHING: &str = "A re-genesis anchor must pin the office head it adopts.";
+
 /// What a successful [`install_trust`] did: a caller announcing a trust change tells its own write
 /// from one that was already in place, which another bay or request made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1596,9 +1600,7 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
         }
 
         if install.anchor.adopts.is_none() {
-            return Err(RefUpdateError::Failed(
-                "A re-genesis anchor must pin the office head it adopts.".to_string()
-            ));
+            return Err(RefUpdateError::Failed(REGENESIS_ADOPTS_NOTHING.to_string()));
         }
     }
 

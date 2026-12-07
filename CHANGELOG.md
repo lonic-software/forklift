@@ -1004,6 +1004,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`office accept-regenesis` no longer drops an office change made here and never lifted.** An
+  office head of this warehouse that the remote's office history does not reach (an enrollment or
+  admission made here and never lifted) was replaced with no warning, and after the reset it can no
+  longer be lifted. Accepting now refuses with `confirmation_required` (exit 39), naming that head
+  and changing nothing. The new `--drop-office <head>` accepts and drops it; naming any other head
+  is refused, and with nothing to drop it goes unused. Under `--json` the result now reports
+  `accepted` and `dropped_office_head` beside `message` (`--json` schema 62).
 - **`office accept-regenesis` no longer says "nothing to accept" over an acceptance that stopped
   part way.** An acceptance writes the trust file before it moves the office. If it stopped
   between the two, the warehouse held the remote's new anchor beside the old office, and running

@@ -3539,11 +3539,21 @@ fn regenesis_is_gated_by_the_static_token_and_accepted_consciously() {
     assert_eq!(details["previous"], previous.as_str());
     assert!(!area.forklift("b", &["lower"]).status.success(), "a refused confirm accepted nothing");
 
-    assert_success(&area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]));
+    // B's office is the head the new anchor adopts, so nothing is lost: a --drop-office goes unused,
+    // the acceptance runs as without it, and the result says that no head was dropped.
+    let office_head = std::fs::read_to_string(area.path("b/.forklift/meta/office")).unwrap().trim().to_string();
+    let unused = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current, "--drop-office", &office_head]);
+    assert_success(&unused);
+    let value = json_of(&unused);
+    assert_eq!(value["data"]["accepted"], true, "{}", value);
+    assert!(value["data"]["dropped_office_head"].is_null(), "{}", value);
+    assert!(value["data"]["message"].as_str().unwrap().contains("No office head was dropped by this run."), "{}", value);
 
     // Nothing is pending now. Re-confirming the held value is success; confirming any other is
     // refused, so a caller never reads "nothing to accept" as its value being trusted.
-    assert_success(&area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]));
+    let again = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current]);
+    assert_success(&again);
+    assert_eq!(json_of(&again)["data"]["accepted"], false, "{}", stdout(&again));
     let stale = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &previous]);
     let details = trust_changed_details(&stale);
     assert_eq!(details["what_changed"], "unexpected");
@@ -3663,6 +3673,40 @@ fn make_server_anchor_adopt(area: &TestArea, adopts: &str) {
     std::fs::write(&path, rewritten.join("\n") + "\n").unwrap();
 }
 
+/// Rewrite the anchor held in the server's storage to adopt no office head.
+fn make_server_anchor_adopt_nothing(area: &TestArea) {
+    let path = area.path("server-root/.forklift/trust");
+    let held = std::fs::read_to_string(&path).unwrap();
+    let rewritten: Vec<&str> = held.lines().filter(|line| !line.starts_with("adopts")).collect();
+    assert!(rewritten.len() < held.lines().count(), "the anchor adopted a head: {}", held);
+    std::fs::write(&path, rewritten.join("\n") + "\n").unwrap();
+}
+
+/// FORK-645: an anchor adopting no office head can never be installed, so its acceptance is refused
+/// outright, never as a loss that `--drop-office` would consent to.
+// Revert: drop the `adopts` refusal from `accept_regenesis` (judging the loss against the new office
+// alone) → exit 39 with a `--drop-office` next step the install then refuses.
+#[test]
+fn accepting_a_regenesis_refuses_an_anchor_adopting_no_office_head_before_judging_a_loss() {
+    let area = TestArea::new("regenesis-accept-adopts-nothing");
+    let _server = regenesis_on_remote(&area, |server| {
+        assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
+        let worker = keygen_admit_args(&area, "worker@forklift");
+        assert_success(&area.forklift("b", &["office", "admit", &worker[0], &worker[1], &worker[2]]));
+    });
+    make_server_anchor_adopt_nothing(&area);
+    let office = std::fs::read(area.path("b/.forklift/meta/office")).unwrap();
+    let trust = std::fs::read(area.path("b/.forklift/trust")).unwrap();
+    let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"].as_str().unwrap().to_string();
+
+    let refused = area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]);
+    assert_eq!(refused.status.code(), Some(1), "{}{}", stdout(&refused), stderr(&refused));
+    assert!(stderr(&refused).contains("adopts no office head"), "{}", stderr(&refused));
+    assert!(!stderr(&refused).contains("--drop-office"), "no consent is asked for: {}", stderr(&refused));
+    assert_eq!(std::fs::read(area.path("b/.forklift/meta/office")).unwrap(), office, "the office stands");
+    assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), trust, "the held anchor stands");
+}
+
 /// The head a warehouse holds for a user pallet.
 fn user_head(area: &TestArea, warehouse: &str, pallet: &str) -> String {
     std::fs::read_to_string(area.path(&format!("{}/.forklift/pallets/{}", warehouse, pallet))).unwrap().trim().to_string()
@@ -3702,6 +3746,72 @@ fn accepting_a_regenesis_refuses_an_anchor_adopting_anything_but_office_history(
     assert!(!refused.status.success(), "{}{}", stdout(&refused), stderr(&refused));
     assert!(stderr(&refused).contains("Refusing the trust anchor"), "{}", stderr(&refused));
     assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), held, "the held anchor stands");
+}
+
+/// FORK-645: B moves its office before the reset and never lifts it, so the head the new anchor
+/// adopts does not reach B's. Accepting refuses, naming that head and changing nothing, and so does
+/// a --drop-office naming any other head. Naming it accepts and drops it.
+// Revert: report no head lost in `office_head_lost` → the plain acceptance moves the office.
+#[test]
+fn accepting_a_regenesis_refuses_to_drop_an_unlifted_office_head_unless_it_is_named() {
+    let area = TestArea::new("regenesis-accept-unlifted-office");
+    let _server = regenesis_on_remote(&area, |server| {
+        assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
+        let worker = keygen_admit_args(&area, "worker@forklift");
+        assert_success(&area.forklift("b", &["office", "admit", &worker[0], &worker[1], &worker[2]]));
+    });
+    let office = area.path("b/.forklift/meta/office");
+    let unlifted = std::fs::read_to_string(&office).unwrap().trim().to_string();
+    let trust = std::fs::read(area.path("b/.forklift/trust")).unwrap();
+    let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"].as_str().unwrap().to_string();
+    let other = "e".repeat(64);
+
+    for named in [None, Some(other.as_str())] {
+        let mut args = vec!["--json", "office", "accept-regenesis", "--confirm", current.as_str()];
+        args.extend(named.iter().flat_map(|head| ["--drop-office", *head]));
+        let refused = area.forklift("b", &args);
+        assert_eq!(refused.status.code(), Some(39), "{:?}: {}{}", named, stdout(&refused), stderr(&refused));
+        let value = json_of(&refused);
+        assert_eq!(value["error"]["code"], "confirmation_required", "{:?}: {}", named, value);
+        assert_eq!(value["error"]["details"]["office_head"], unlifted.as_str(), "{:?}: {}", named, value);
+        assert_eq!(value["error"]["details"]["genesis"], current.as_str(), "{:?}: {}", named, value);
+        assert_eq!(
+            value["error"]["next_step"].as_str().unwrap(),
+            format!(
+                "Check that the office changes at {} are not needed, then run \"forklift office accept-regenesis \
+                --confirm {} --drop-office {}\" to drop them.",
+                unlifted, current, unlifted
+            ),
+            "{:?}", named
+        );
+        assert_eq!(std::fs::read_to_string(&office).unwrap().trim(), unlifted, "{:?}: the office stands", named);
+        assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), trust, "{:?}: the anchor stands", named);
+    }
+
+    // Without --confirm, --drop-office accepts nothing, even naming the right head.
+    let unconfirmed = area.forklift("b", &["office", "accept-regenesis", "--drop-office", &unlifted]);
+    assert!(!unconfirmed.status.success(), "{}", stdout(&unconfirmed));
+    assert!(stderr(&unconfirmed).contains("--drop-office takes effect only with --confirm"), "{}", stderr(&unconfirmed));
+    assert_eq!(std::fs::read_to_string(&office).unwrap().trim(), unlifted, "unconfirmed: the office stands");
+    assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), trust, "unconfirmed: the anchor stands");
+
+    let accepted = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current, "--drop-office", &unlifted]);
+    assert_success(&accepted);
+    let value = json_of(&accepted);
+    assert_eq!(value["data"]["accepted"], true, "{}", value);
+    assert_eq!(value["data"]["dropped_office_head"], unlifted.as_str(), "{}", value);
+    assert!(value["data"]["message"].as_str().unwrap().contains(&format!("Dropped office head: {}", unlifted)), "{}", value);
+    assert_ne!(std::fs::read_to_string(&office).unwrap().trim(), unlifted, "the office moved to the remote's");
+
+    // A retry of the same command, its outcome unseen, is answered as already accepted: it neither
+    // refuses nor claims a drop of its own.
+    let retried = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current, "--drop-office", &unlifted]);
+    assert_success(&retried);
+    let value = json_of(&retried);
+    assert_eq!(value["data"]["accepted"], false, "{}", value);
+    assert!(value["data"]["dropped_office_head"].is_null(), "{}", value);
+    assert!(value["data"]["message"].as_str().unwrap().contains("No office head was dropped by this run."), "{}", value);
+    assert_success(&area.forklift("b", &["lower"]));
 }
 
 /// Clone B before a re-genesis on the remote, then leave it as an acceptance stopped between its

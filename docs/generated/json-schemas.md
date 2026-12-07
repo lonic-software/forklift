@@ -4830,6 +4830,39 @@ A command not listed here either reports only the generic human-message shape `{
 }
 ```
 
+### `RegenesisAcceptance`
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "What `office accept-regenesis --confirm` did.",
+  "properties": {
+    "accepted": {
+      "description": "Whether this run accepted the re-genesis (false: it was already accepted, by an earlier\nrun or a concurrent one, and this run changed nothing).",
+      "type": "boolean"
+    },
+    "dropped_office_head": {
+      "description": "The office head this run dropped: an office change made here that the remote's office\nhistory does not reach. Null when it dropped none, `--drop-office` given or not.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "message": {
+      "description": "The report, as a person reads it.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "accepted",
+    "dropped_office_head",
+    "message"
+  ],
+  "title": "RegenesisAcceptance",
+  "type": "object"
+}
+```
+
 ## `pallet`
 
 ### `Palletized`
