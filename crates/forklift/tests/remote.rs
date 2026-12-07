@@ -3704,6 +3704,78 @@ fn accepting_a_regenesis_refuses_an_anchor_adopting_anything_but_office_history(
     assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), held, "the held anchor stands");
 }
 
+/// Clone B before a re-genesis on the remote, then leave it as an acceptance stopped between its
+/// two writes leaves it: the remote's new anchor in the trust file (taken from a clone made after
+/// the reset), the office and the trust file's copy as they were. Returns the remote's genesis now
+/// and the anchor B held before.
+fn stop_an_acceptance_between_its_writes(area: &TestArea) -> (String, Vec<u8>) {
+    let server = regenesis_on_remote(area, |server| {
+        assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
+    });
+    let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"].as_str().unwrap().to_string();
+    let previous = std::fs::read(area.path("b/.forklift/trust")).unwrap();
+
+    assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
+    std::fs::write(area.path("b/.forklift/trust"), std::fs::read(area.path("c/.forklift/trust")).unwrap()).unwrap();
+    assert_ne!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), previous, "the trust file holds the new anchor");
+    assert_eq!(std::fs::read(area.path("b/.forklift/trust-copy")).unwrap(), previous, "the copy holds the previous anchor");
+
+    (current, previous)
+}
+
+/// FORK-546: an acceptance stopped before its office move holds the remote's anchor beside the
+/// replaced office. Describing or accepting again is refused, never answered "nothing to accept",
+/// and the next step the refusal names works from that state: heal puts the previous anchor back
+/// from its copy, and the acceptance then runs.
+// Revert: return `InSync` from `pending_regenesis` without verifying the office → both commands
+// answer "nothing to accept" and succeed.
+#[test]
+fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_again() {
+    let area = TestArea::new("regenesis-accept-interrupted");
+    let (current, previous) = stop_an_acceptance_between_its_writes(&area);
+    let interrupted = std::fs::read(area.path("b/.forklift/trust")).unwrap();
+
+    for args in [vec!["--json", "office", "accept-regenesis"], vec!["--json", "office", "accept-regenesis", "--confirm", &current]] {
+        let refused = area.forklift("b", &args);
+        assert!(!refused.status.success(), "{:?}: {}{}", args, stdout(&refused), stderr(&refused));
+        assert!(!stdout(&refused).contains("nothing to accept"), "{:?}: {}", args, stdout(&refused));
+        let value = json_of(&refused);
+        assert_eq!(value["error"]["code"], "trust_damaged", "{:?}: {}", args, value);
+        assert_eq!(value["error"]["next_step"], "forklift heal", "{:?}: {}", args, value);
+        assert!(value["error"]["message"].as_str().unwrap().contains(&format!(
+            "This warehouse holds the remote's trust anchor (genesis {}), but its office pallet does not stand on it", current
+        )), "{:?}: {}", args, value);
+        assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), interrupted, "{:?}: the refusal writes nothing", args);
+    }
+
+    assert_success(&area.forklift("b", &["heal"]));
+    assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), previous, "heal puts the previous anchor back from its copy");
+
+    assert_success(&area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]));
+    assert_success(&area.forklift("b", &["lower"]));
+}
+
+/// The same state with the trust file's copy lost too: heal has nothing to restore the trust file
+/// from, so the refusal names no heal and gives the ways out that hold in every such state.
+// Revert: drop the appended ways out from `office_off_held_anchor_refusal` → no "clone the remote
+// again".
+#[test]
+fn an_acceptance_stopped_before_its_office_move_with_no_copy_names_the_backup_and_the_clone() {
+    let area = TestArea::new("regenesis-accept-interrupted-no-copy");
+    let (current, _) = stop_an_acceptance_between_its_writes(&area);
+    forklift_core::util::file_utils::remove_file(area.path("b/.forklift/trust-copy")).unwrap();
+
+    let refused = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current]);
+    assert!(!refused.status.success(), "{}{}", stdout(&refused), stderr(&refused));
+    assert!(!stdout(&refused).contains("nothing to accept"), "{}", stdout(&refused));
+    let value = json_of(&refused);
+    assert_ne!(value["error"]["next_step"], "forklift heal", "{}", value);
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(message.contains("but its office pallet does not stand on it"), "{}", value);
+    assert!(message.contains("Restore the trust file, the office pallet's ref and their copies from a backup if you have one; \
+        otherwise clone the remote again."), "{}", value);
+}
+
 /// A warehouse that lost its anchor but holds an office is refused a new one, unchanged, and each
 /// way out the refusal names works from that state. Only lower reads past the office: another
 /// command judging the remote refuses the lost anchor rather than meeting the remote as a first
