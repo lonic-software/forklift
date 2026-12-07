@@ -84,7 +84,11 @@ it neither signs nor writes unsigned, and a new genesis would orphan every parce
 that office vouches for. `forklift heal` writes the trust file back from its copy
 when the copy still holds the anchor, and the refusal then names it as the next step. A
 trust file that parses but does not verify the office pallet while its copy does is
-refused the same way. Otherwise restore the file from a
+refused the same way. When the trust file holds an anchor that does not verify the office,
+and no copy verifies it either, nothing tells whether the anchor or the office changed, so the refusal names only what works for
+either: restore the warehouse from a backup, clone it again from a remote you trust, or
+start in another folder. A trust file that is missing or does not parse, with no usable
+copy, has lost its anchor: restore the file from a
 backup if you have one. Otherwise `forklift lower` takes the configured remote's
 anchor, with nothing local to compare it against, so use it only with a remote you
 trust; if that remote has reset its trust, clone it again instead. With neither, trust

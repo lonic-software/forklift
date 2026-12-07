@@ -1128,15 +1128,16 @@ pub fn verified_local_office() -> Result<VerifiedOffice, String> {
 
 /// The refusal of an office chain that did not verify against this warehouse's trust anchor. One
 /// the store cannot give, or one a newer Forklift may have written, says nothing of the anchor and
-/// stands as it is. Any other is the anchor's to answer for only when heal can restore a trust file
-/// that does verify ([`office_utils::unverified_trust_refusal`]), `closing` saying what the refused
-/// command left as it was.
+/// stands as it is. Any other is answered by what heal would do with the trust file
+/// ([`office_utils::unverified_trust_refusal`]): restore it, naming heal, `closing` saying what the
+/// refused command left as it was; restore nothing, naming the ways out that hold whichever of the
+/// anchor and the office changed; or not judge it, the chain's refusal standing alone.
 pub fn office_chain_refusal(refused: OfficeChainError, closing: &str) -> String {
     match refused {
         OfficeChainError::Unreadable(why, _) | OfficeChainError::SignatureDamaged(why) | OfficeChainError::Newer(why) => why,
         refused @ (OfficeChainError::Inauthentic(_) | OfficeChainError::Unauthorized { .. }) => {
             let refused = String::from(refused);
-            office_utils::unverified_trust_refusal(&refused, closing).unwrap_or(refused)
+            office_utils::unverified_trust_refusal(&refused, closing, &refused)
         }
     }
 }
@@ -5262,9 +5263,14 @@ pub(crate) mod tests {
             assert!(refused.contains("Nothing was changed."), "{}: {}", state.name, refused);
             assert_eq!(trust_files(), before, "{}: nothing is written", state.name);
             assert_eq!(folder.is_dir(), state.name == "trust is a folder", "{}", state.name);
-            // No lower moves a served root's trust.
+            // No lower moves a served root's trust, nor stands beside a trust file that does not
+            // verify the office: that is an anchor or an office changed, and lower would trade the
+            // anchor away. A trust file that is gone keeps lower, whatever its copy says.
             if refused.contains("nothing to restore the anchor from") {
-                assert_eq!(refused.contains("forklift lower"), !state.served, "{}: {}", state.name, refused);
+                let unverified = refused.contains("\") does not verify the office pallet, and its copy");
+                assert_eq!(refused.contains("forklift lower"), !state.served && !unverified, "{}: {}", state.name, refused);
+                assert_eq!(refused.contains("Nothing here tells whether the trust file or the office pallet changed."), unverified,
+                    "{}: {}", state.name, refused);
             }
             // What heal noted before refusing goes along.
             assert_eq!(refused.contains("Note: The office pallet is unborn beside a trust file"), state.name == "both parse, office unborn",

@@ -3867,24 +3867,68 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
 }
 
 /// The same state with the trust file's copy lost too: heal has nothing to restore the trust file
-/// from, and nothing tells the state from an office damaged or tampered with, so the refusal is the
-/// one every reader of the office gives, with no heal and no story of a stopped acceptance.
-// Revert: tell the stopped acceptance whatever heal would do (append `REGENESIS_STOPPED_PART_WAY`
-// to every chain refusal) → the message carries it.
+/// from, and nothing tells the state from an office damaged or tampered with, so every reader of the
+/// office refuses the same way, with no heal and no story of a stopped acceptance, naming the ways
+/// out that hold whichever of the anchor and the office changed, and not lower, which refuses here
+/// (FORK-646). Cloning again works, and so does a backup: the trust file as it stood before lets
+/// the acceptance run.
+// Revert: return the caller's refusal alone for `Nothing` in `unverified_trust_refusal` → no reader
+// names a backup. Or tell the stopped acceptance whatever heal would do (append
+// `REGENESIS_STOPPED_PART_WAY` to every chain refusal) → the message carries it.
 #[test]
-fn an_acceptance_stopped_before_its_office_move_with_no_copy_refuses_as_every_reader_does() {
-    let area = TestArea::new("regenesis-accept-interrupted-no-copy");
-    let (_server, current, _) = stop_an_acceptance_between_its_writes(&area);
+fn an_office_chain_refusal_with_no_copy_names_ways_out_that_work() {
+    let area = TestArea::new("regenesis-accept-interrupted-no-copy-ways-out");
+    let (server, current, previous) = stop_an_acceptance_between_its_writes(&area);
     forklift_core::util::file_utils::remove_file(area.path("b/.forklift/trust-copy")).unwrap();
+    let trust = area.path("b/.forklift/trust");
+    let office = area.path("b/.forklift/meta/office");
+    let interrupted = std::fs::read(&trust).unwrap();
+    let office_head = std::fs::read(&office).unwrap();
+    // Lower refuses this state: the remote's office is not this one's.
+    assert!(!area.forklift("b", &["lower"]).status.success());
+    area.write_file("b/signed.txt", "needs a signing key\n");
+    assert_success(&area.forklift("b", &["load", "."]));
 
-    let refused = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current]);
-    assert!(!refused.status.success(), "{}{}", stdout(&refused), stderr(&refused));
-    assert!(!stdout(&refused).contains("nothing to accept"), "{}", stdout(&refused));
-    let value = json_of(&refused);
-    assert_ne!(value["error"]["next_step"], "forklift heal", "{}", value);
-    let message = value["error"]["message"].as_str().unwrap();
-    assert!(message.contains(&format!("The office chain does not reach the genesis parcel {}", current)), "{}", value);
-    assert!(!message.contains("An acceptance of the remote's re-genesis"), "{}", value);
+    // The acceptance, audit, and stack's signing key (read from the verified office).
+    for args in [
+        vec!["--json", "office", "accept-regenesis", "--confirm", &current],
+        vec!["--json", "audit", "@office"],
+        vec!["--json", "stack", "-m", "signed"],
+    ] {
+        let refused = area.forklift("b", &args);
+        assert!(!refused.status.success(), "{:?}: {}{}", args, stdout(&refused), stderr(&refused));
+        assert!(!stdout(&refused).contains("nothing to accept"), "{:?}: {}", args, stdout(&refused));
+        let value = json_of(&refused);
+        assert_ne!(value["error"]["next_step"], "forklift heal", "{:?}: {}", args, value);
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&format!("The office chain does not reach the genesis parcel {}", current)), "{:?}: {}", args, value);
+        assert!(!message.contains("An acceptance of the remote's re-genesis"), "{:?}: {}", args, value);
+        assert!(message.contains(
+            "The warehouse may have been tampered with. Nothing here tells whether the trust file or the office \
+            pallet changed. Restore this warehouse from a backup if you have one, or clone it again (\"forklift \
+            clone\") from a remote you trust."
+        ), "{:?}: {}", args, value);
+        assert!(!message.contains("forklift lower"), "{:?}: {}", args, value);
+        assert_eq!(std::fs::read(&trust).unwrap(), interrupted, "{:?}: the refusal writes nothing", args);
+        assert_eq!(std::fs::read(&office).unwrap(), office_head, "{:?}: nor moves the office", args);
+    }
+
+    // Heal has nothing to restore from, and says the same.
+    let healed = area.forklift("b", &["heal"]);
+    let said = format!("{}{}", stdout(&healed), stderr(&healed));
+    assert!(said.contains("does not verify the office pallet, and its copy"), "{}", said);
+    assert!(said.contains("Nothing here tells whether the trust file or the office pallet changed."), "{}", said);
+    assert!(!said.contains("forklift lower"), "{}", said);
+    assert_eq!(std::fs::read(&trust).unwrap(), interrupted, "heal writes nothing");
+
+    // Cloning again works.
+    assert_success(&area.forklift(".", &["clone", &server.url, "d", "--token", "root"]));
+    assert_success(&area.forklift("d", &["audit", "@office"]));
+
+    // A backup of the trust file lets the acceptance run.
+    std::fs::write(&trust, &previous).unwrap();
+    assert_success(&area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]));
+    assert_success(&area.forklift("b", &["lower"]));
 }
 
 /// Beside an anchor equal to the remote's, an office that cannot be judged is refused as itself,
