@@ -705,18 +705,27 @@ pub(crate) fn read_trust_anchor_judged(mode: TrustReadMode) -> Result<Option<(Tr
     }
 
     let (next_step, ways_out) = trust_remedy();
+    let trust_path = forklift_root().join(FILE_NAME_TRUST);
+    let said = match (copy, names_unverified_office(ways_out)) {
+        (true, true) => format!(
+            "The warehouse's trust file (\"{}\") is missing, and its copy beside it holds an anchor that \
+            does not verify the office pallet.",
+            trust_path.to_string_lossy()
+        ),
+        (true, false) => format!(
+            "The warehouse's trust file (\"{}\") is missing, but its copy stands beside it: trust was \
+            established here and its anchor was lost.",
+            trust_path.to_string_lossy()
+        ),
+        (false, _) => format!(
+            "The warehouse's trust file (\"{}\") is missing, but the office pallet is born: trust was \
+            established here and its anchor was lost.",
+            trust_path.to_string_lossy()
+        ),
+    };
     Err(TrustReadError::Refused(CoreError::refusal(
         RefusalCode::TrustDamaged,
-        format!(
-            "The warehouse's trust file (\"{}\") is missing, but {}: trust was established here and \
-            its anchor was lost. Nothing was changed. {}",
-            forklift_root().join(FILE_NAME_TRUST).to_string_lossy(),
-            match copy {
-                true => "its copy stands beside it",
-                false => "the office pallet is born",
-            },
-            ways_out
-        ),
+        format!("{} Nothing was changed. {}", said, ways_out),
         next_step,
     ).into()))
 }
@@ -744,9 +753,14 @@ fn decode_trust_file_judged(bytes: &[u8]) -> Result<TrustAnchor, TrustReadError>
             TrustReadError::Refused(CoreError::refusal(
                 RefusalCode::TrustDamaged,
                 format!(
-                    "{}. So the warehouse's trust file (\"{}\") is damaged, and its anchor cannot be read. \
+                    "{}. So the warehouse's trust file (\"{}\") is damaged, and its anchor cannot be read.{} \
                     Nothing was changed. {}",
-                    why.trim_end().trim_end_matches('.'), forklift_root().join(FILE_NAME_TRUST).to_string_lossy(), ways_out
+                    why.trim_end().trim_end_matches('.'), forklift_root().join(FILE_NAME_TRUST).to_string_lossy(),
+                    match names_unverified_office(ways_out) {
+                        true => " Its copy holds an anchor that does not verify the office pallet.",
+                        false => "",
+                    },
+                    ways_out
                 ),
                 next_step,
             ).into())
@@ -782,16 +796,23 @@ fn read_trust_anchor_bytes_judged() -> Result<Option<Vec<u8>>, TrustReadError> {
     match read_trust_file(FILE_NAME_TRUST) {
         Ok(bytes) => Ok(bytes),
         // heal does not write over what stands there, so the next step is never heal's.
-        Err(TrustFileError::NotAFile(path)) => Err(TrustReadError::Refused(CoreError::refusal(
-            RefusalCode::TrustDamaged,
-            format!(
-                "The warehouse's trust file (\"{}\") is not a file or a link to one, so its anchor \
-                cannot be read. \
-                Nothing was changed. {}",
-                path, trust_remedy().1
-            ),
-            "",
-        ).into())),
+        Err(TrustFileError::NotAFile(path)) => {
+            let ways_out = trust_remedy().1;
+            Err(TrustReadError::Refused(CoreError::refusal(
+                RefusalCode::TrustDamaged,
+                format!(
+                    "The warehouse's trust file (\"{}\") is not a file or a link to one, so its anchor \
+                    cannot be read.{} Nothing was changed. {}",
+                    path,
+                    match names_unverified_office(ways_out) {
+                        true => " Its copy holds an anchor that does not verify the office pallet.",
+                        false => "",
+                    },
+                    ways_out
+                ),
+                "",
+            ).into()))
+        }
         Err(TrustFileError::Unreadable(why)) => Err(TrustReadError::Unread(why)),
     }
 }
@@ -2080,6 +2101,13 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
             "",
             heal,
         ),
+        // Heal does not write its copy over what is not a file: that is moved aside first.
+        (_, true) if trust.is_err() => (
+            RefusalCode::TrustDamaged,
+            format!("The trust file (\"{}\") is not a file or a link to one, but its copy (\"{}\") verifies the office pallet.", trust_path, copy_path),
+            MOVE_TRUST_ASIDE,
+            String::new(),
+        ),
         (_, true) => (
             RefusalCode::TrustDamaged,
             format!("The trust file (\"{}\") does not verify the office pallet, but its copy (\"{}\") does.", trust_path, copy_path),
@@ -2106,7 +2134,11 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
         (_, false) => (
             RefusalCode::TrustDamaged,
             format!("The trust file (\"{}\") does not verify the office pallet, and no copy beside it does.", trust_path),
-            LOST_ANCHOR_WAYS_OUT,
+            // The ways out heal and every reader of the trust file name over the same state.
+            match trust_remedy() {
+                (step, ways_out) if step.is_empty() => ways_out,
+                _ => LOST_ANCHOR_WAYS_OUT,
+            },
             String::new(),
         ),
     };
@@ -2302,8 +2334,8 @@ impl From<String> for TrustRefused {
 
 /// The way out of a copy heal would restore the trust file from, but for what stands at the trust
 /// file's path, which is not a file and which heal does not write over.
-const MOVE_TRUST_ASIDE: &str = "Move it aside, then run \"forklift heal\" again, which restores the trust file \
-    from its copy.";
+const MOVE_TRUST_ASIDE: &str = "Move it aside, then run \"forklift heal\", which restores the trust file from \
+    its copy.";
 
 /// Read the trust file, its copy, the office head and the served state, for
 /// [`plan_trust_repair`].
@@ -2571,6 +2603,12 @@ fn unverified_office_ways_out(served: bool) -> &'static str {
         true => SERVED_UNVERIFIED_OFFICE_WAYS_OUT,
         false => UNVERIFIED_OFFICE_WAYS_OUT,
     }
+}
+
+/// Whether `ways_out` are those of an anchor or office that changed ([`unverified_office_ways_out`]),
+/// so a refusal says which anchor does not verify before naming them.
+fn names_unverified_office(ways_out: &str) -> bool {
+    ways_out == UNVERIFIED_OFFICE_WAYS_OUT || ways_out == SERVED_UNVERIFIED_OFFICE_WAYS_OUT
 }
 
 /// The ways out of an office that does not verify against the anchor, on a client's root.

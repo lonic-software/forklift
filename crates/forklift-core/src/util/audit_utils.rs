@@ -4962,9 +4962,11 @@ pub(crate) mod tests {
                     unborn: false, code: Some(RefusalCode::TombstonesDamaged), says: "forklift-server tombstone repair --root",
                     not: None },
                 // Adopting the same head, a client's re-genesis stopped before its office move is
-                // never told its served witnesses were lost.
+                // never told its served witnesses were lost (the code is not the tombstones'). Its
+                // anchor parses and does not verify the office, so no lower is named, as heal names
+                // none.
                 UnsettledTrust { name: "client re-genesis, no copy", trust: Some(regenesis), copy: None, unborn: false,
-                    code: Some(RefusalCode::TrustDamaged), says: "forklift lower", not: Some("tombstone repair") },
+                    code: Some(RefusalCode::TrustDamaged), says: "Nothing here tells whether the anchor", not: Some("forklift lower") },
                 UnsettledTrust { name: "nothing verifies", trust: Some(garbled.clone()), copy: None, unborn: false,
                     code: Some(RefusalCode::TrustDamaged), says: "forklift lower", not: None },
                 UnsettledTrust { name: "newer copy", trust: Some(settled.clone()), copy: Some(newer.clone()), unborn: false,
@@ -5211,6 +5213,8 @@ pub(crate) mod tests {
     // newer version wrote, or over a folder → a file is written. Revert: judge only the trust file
     // for an anchor that does not verify → a copy that does not verify names lower. Revert: the
     // readers name the lost-anchor ways out whatever heal refuses with → they disagree with heal.
+    // Revert: the first serve names the lost-anchor ways out where no copy verifies, or heal over a
+    // trust path that is not a file → it disagrees with heal.
     #[test]
     fn heal_refuses_trust_it_cannot_restore_and_writes_nothing() {
         use crate::error::RefusalCode;
@@ -5273,9 +5277,22 @@ pub(crate) mod tests {
             // lost or of an anchor or office changed, and the same move aside of a trust file heal
             // does not write over. Heal's refusal is itself read with nothing changed.
             let read = local_meta_office();
+            let agreeing = ["forklift lower", "Nothing here tells whether", "Move it aside, then run \"forklift heal\""];
             if let Err(read) = &read {
-                for said in ["forklift lower", "Nothing here tells whether", "Move it aside, then run \"forklift heal\" again"] {
+                for said in agreeing {
                     assert_eq!(read.contains(said), refused.contains(said), "{}: {:?}\nheal: {}\nreader: {}", state.name, said, refused, read);
+                }
+            }
+            // So does a first serve's check, which judges the trust itself, where it refuses as
+            // damaged trust. A root served, or with an unborn office, is refused otherwise or not
+            // at all.
+            let first_serve = match state.served || state.unborn {
+                true => None,
+                false => Some(crate::util::tombstone_utils::mark_served(true).expect_err(state.name)),
+            };
+            if let Some(served) = first_serve.as_ref().filter(|served| crate::error::frames_code(served, RefusalCode::TrustDamaged)) {
+                for said in agreeing {
+                    assert_eq!(served.contains(said), refused.contains(said), "{}: {:?}\nheal: {}\nfirst serve: {}", state.name, said, refused, served);
                 }
             }
 
@@ -5301,6 +5318,9 @@ pub(crate) mod tests {
                 | "trust garbled, copy verifies nothing" | "trust is a folder, copy verifies nothing" | "trust missing, copy garbled"
                 | "trust is a folder" | "garbled twins" | "garbled twins, served" | "stranger adopting, served");
             assert!(!trust_unread || read.is_err(), "{}: {:?}", state.name, read.map(|_| ()));
+            let served_trust_damaged = first_serve.as_ref().is_some_and(|served| crate::error::frames_code(served, RefusalCode::TrustDamaged));
+            assert_eq!(served_trust_damaged, trust_unread && !state.served || state.name == "both verify",
+                "{}: {:?}", state.name, first_serve);
             // What heal noted before refusing goes along.
             assert_eq!(refused.contains("Note: The office pallet is unborn beside a trust file"), state.name == "both parse, office unborn",
                 "{}: {}", state.name, refused);
