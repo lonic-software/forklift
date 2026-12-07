@@ -3743,8 +3743,8 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
         assert_eq!(value["error"]["code"], "trust_damaged", "{:?}: {}", args, value);
         assert_eq!(value["error"]["next_step"], "forklift heal", "{:?}: {}", args, value);
         assert!(value["error"]["message"].as_str().unwrap().contains(
-            "An acceptance of the remote's re-genesis that stopped after writing the trust file leaves this state: heal \
-            puts the trust file back from its copy, then accept again."
+            "An acceptance of the remote's re-genesis that stopped after writing the trust file leaves this state; accept \
+            again once heal has run. The trust file can be restored from its copy."
         ), "{:?}: {}", args, value);
         assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), interrupted, "{:?}: the refusal writes nothing", args);
     }

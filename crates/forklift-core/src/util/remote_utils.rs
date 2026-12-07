@@ -8874,8 +8874,7 @@ const REGENESIS_NOT_ACCEPTED: &str = "Nothing was changed.";
 /// from a copy that verifies the office: the state an acceptance stopped after its trust file write
 /// leaves, the copy being written last ([`office_utils::install_trust`]).
 const REGENESIS_STOPPED_PART_WAY: &str = "Nothing was changed. An acceptance of the remote's re-genesis that \
-    stopped after writing the trust file leaves this state: heal puts the trust file back from its copy, then \
-    accept again.";
+    stopped after writing the trust file leaves this state; accept again once heal has run.";
 
 /// Whether this warehouse's office pallet verifies against `local`, the anchor just found equal to
 /// the remote's (whose handshake is `info`): the verdict is on the anchor compared, never one read
@@ -8915,12 +8914,15 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
 /// # Returns
 /// * `Ok(Some((TrustAnchor, TrustAnchor, Vec<String>)))` - The replaced and the adopted anchor,
 ///                                            and the pallets the adopted one does not vouch for.
-/// * `Ok(None)`                             - The remote's anchor is already the held one and
-///                                            `confirmed` names it: already accepted.
-/// * `Err(String)`                          - If either side holds no anchor, the custody chain
-///                                            does not match or `confirmed` is not the remote's
-///                                            genesis now (both `trust_changed` refusals), or a
-///                                            transfer failed.
+/// * `Ok(None)`                             - The remote's anchor is already the held one, the
+///                                            office verifies against it, and `confirmed` names
+///                                            it: already accepted.
+/// * `Err(String)`                          - If either side holds no anchor, the anchors match
+///                                            but the office does not verify against the held one
+///                                            ([`office_on_held_anchor`]), the custody chain does
+///                                            not match or `confirmed` is not the remote's genesis
+///                                            now (both `trust_changed` refusals), or a transfer
+///                                            failed.
 pub async fn accept_regenesis(client: &RemoteClient,
                               confirmed: &str)
     -> Result<Option<(office_utils::TrustAnchor, office_utils::TrustAnchor, Vec<String>)>, String> {
