@@ -2603,10 +2603,11 @@ fn read_trust_entry(name: &str) -> Result<Option<Result<Vec<u8>, String>>, Strin
 
 /// The refusal of a trust file and a copy neither of which heal can restore the anchor from,
 /// saying of each why (`trust_said`, `copy_said`), with the ways out of a `served` root or a
-/// client's: those of an office that does not verify where either holds an anchor that does not
-/// verify it, since the office may be what changed, else those of a lost anchor.
+/// client's: those of an office that does not verify where the trust file holds an anchor that
+/// does not verify it, since the office may be what changed, else those of a lost anchor, as every
+/// reader of a trust file that is gone or does not parse names them (`trust_remedy`).
 fn neither_usable_refusal(trust_path: &std::path::Path, trust_said: &str, copy_path: &std::path::Path, copy_said: &str, served: bool) -> String {
-    let ways_out = match trust_said == NOT_VERIFYING || copy_said == NOT_VERIFYING {
+    let ways_out = match trust_said == NOT_VERIFYING {
         true => unverified_office_ways_out(served),
         false => lost_anchor_ways_out(served),
     };
@@ -4237,7 +4238,8 @@ pub(crate) mod tests {
 
     /// An office refusal heal restores nothing for keeps the caller's words and names the ways out
     /// of the root it is on, a client's or a served one's, and never lower. One heal could not judge
-    /// is the caller's words alone.
+    /// is the caller's words alone. The client and served rows reach "nothing" through an unborn
+    /// office; the born office whose chain fails is the integration tests' (remote.rs, cli.rs).
     // Revert: pass `false` for served in `unverified_trust_refusal` → the served row names a clone.
     // Revert: read `Unjudged` as `Nothing` in `heal_trust_verdict` → the unjudged row names a backup.
     #[test]

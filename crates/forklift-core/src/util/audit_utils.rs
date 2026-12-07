@@ -5263,10 +5263,11 @@ pub(crate) mod tests {
             assert!(refused.contains("Nothing was changed."), "{}: {}", state.name, refused);
             assert_eq!(trust_files(), before, "{}: nothing is written", state.name);
             assert_eq!(folder.is_dir(), state.name == "trust is a folder", "{}", state.name);
-            // No lower moves a served root's trust, nor stands beside a file that does not verify the
-            // office: that is an anchor or an office changed, and lower would trade the anchor away.
+            // No lower moves a served root's trust, nor stands beside a trust file that does not
+            // verify the office: that is an anchor or an office changed, and lower would trade the
+            // anchor away. A trust file that is gone keeps lower, whatever its copy says.
             if refused.contains("nothing to restore the anchor from") {
-                let unverified = refused.contains("does not verify the office pallet");
+                let unverified = refused.contains("\") does not verify the office pallet, and its copy");
                 assert_eq!(refused.contains("forklift lower"), !state.served && !unverified, "{}: {}", state.name, refused);
                 assert_eq!(refused.contains("Nothing here tells whether the trust file or the office pallet changed."), unverified,
                     "{}: {}", state.name, refused);
