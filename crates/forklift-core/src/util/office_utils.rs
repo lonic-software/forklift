@@ -706,13 +706,17 @@ pub(crate) fn read_trust_anchor_judged(mode: TrustReadMode) -> Result<Option<(Tr
 
     let ways_out = heal_trust_verdict();
     let trust_path = forklift_root().join(FILE_NAME_TRUST);
-    let said = match (copy, matches!(ways_out, TrustWaysOut::Unverified { .. })) {
-        (true, true) => format!(
+    let said = match (copy, ways_out) {
+        (true, TrustWaysOut::Unverified { .. }) => format!(
             "The warehouse's trust file (\"{}\") is missing, and its copy beside it holds an anchor that \
             does not verify the office pallet.",
             trust_path.to_string_lossy()
         ),
-        (true, false) => format!(
+        (true, TrustWaysOut::Unjudged) => format!(
+            "The warehouse's trust file (\"{}\") is missing, and its copy beside it could not be judged.",
+            trust_path.to_string_lossy()
+        ),
+        (true, _) => format!(
             "The warehouse's trust file (\"{}\") is missing, but its copy stands beside it: trust was \
             established here and its anchor was lost.",
             trust_path.to_string_lossy()
@@ -2124,7 +2128,11 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
                     trust_path, copy_path
                 ),
                 (false, true) => format!("The trust file (\"{}\") does not verify the office pallet, but its copy (\"{}\") does.", trust_path, copy_path),
-                (_, false) => format!("The trust file (\"{}\") does not verify the office pallet, and no copy beside it does.", trust_path),
+                (true, false) => format!(
+                    "The trust file (\"{}\") is not a file or a link to one, and no copy beside it verifies the office pallet.",
+                    trust_path
+                ),
+                (false, false) => format!("The trust file (\"{}\") does not verify the office pallet, and no copy beside it does.", trust_path),
             };
             let ways_out = heal_trust_verdict();
             (RefusalCode::TrustDamaged, why, ways_out.ways_out(), ways_out.next_step())
@@ -2361,8 +2369,8 @@ impl TrustWaysOut {
 
 /// The way out of a copy heal would restore the trust file from, but for what stands at the trust
 /// file's path, which is not a file and which heal does not write over.
-const MOVE_TRUST_ASIDE: &str = "Move it aside, then run \"forklift heal\", which restores the trust file from \
-    its copy.";
+const MOVE_TRUST_ASIDE: &str = "Move what stands at the trust file's path aside, then run \"forklift heal\", \
+    which restores the trust file from its copy.";
 
 /// The way out of a trust file heal would write its copy from, but for what stands at the copy's
 /// path, which is not a file and which heal does not write over.
@@ -2373,8 +2381,8 @@ const MOVE_COPY_ASIDE: &str = "Move the copy aside, then run \"forklift heal\", 
 const DIFFER_WAYS_OUT: &str = "Move aside whichever of the two you do not trust, then run \"forklift heal\".";
 
 /// The way out of a trust file and copy heal could not judge: it says why when it runs.
-const UNJUDGED_WAYS_OUT: &str = "What kept heal from judging the trust file and its copy is said when \
-    \"forklift heal\" runs: settle that, then run it again.";
+const UNJUDGED_WAYS_OUT: &str = "Heal says what kept it from judging the trust file and its copy: settle \
+    that, then run \"forklift heal\" again.";
 
 /// What [`read_trust_files`] read.
 enum TrustRead {
@@ -4367,19 +4375,28 @@ pub(crate) mod tests {
         }
     }
 
-    /// The ways out of a trust refusal are written by one renderer, `TrustWaysOut::ways_out`: the
-    /// two builders it renders are called nowhere else in this file, and the lost-anchor wording
-    /// nowhere but its builder, so no site can name lower (or a clone, or a backup) apart from
-    /// heal's judgement. Both builders are private, so this file is the whole domain.
+    /// The ways out of a trust refusal over a lost anchor or one that does not verify are written by
+    /// one renderer, `TrustWaysOut::ways_out`: the two builders it calls, and the four texts they
+    /// choose between, are named nowhere else in this file. Builders and texts are private, so this
+    /// file is their whole domain. What it does not pin: a site that copies their wording, or one
+    /// that renders a `TrustWaysOut` it built itself; `TrustWaysOut` is named outside this file only
+    /// in audit_utils' tests, and its values are built only by `plan_trust_repair` and
+    /// `heal_trust_verdict`.
     // Revert: call `lost_anchor_ways_out(false)` in another refusal → the count is red.
     #[test]
     fn the_trust_ways_out_are_rendered_in_one_place() {
         let source = include_str!("office_utils.rs");
         let tests = source.find("\npub(crate) mod tests {").expect("the tests module");
         let code = &source[..tests];
+        // Whole identifiers only: neither preceded nor followed by an identifier's character.
+        let named = |name: &str| code.match_indices(name).filter(|(at, _)| {
+            let ident = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            !ident(code[..*at].chars().next_back()) && !ident(code[at + name.len()..].chars().next())
+        }).count();
         // Each: its definition and the one use.
-        for (builder, expected) in [("lost_anchor_ways_out(", 2), ("unverified_office_ways_out(", 2), (" LOST_ANCHOR_WAYS_OUT", 2)] {
-            assert_eq!(code.matches(builder).count(), expected, "{} outside the renderer", builder);
+        for name in ["lost_anchor_ways_out", "unverified_office_ways_out", "LOST_ANCHOR_WAYS_OUT", "SERVED_LOST_ANCHOR_WAYS_OUT",
+            "UNVERIFIED_OFFICE_WAYS_OUT", "SERVED_UNVERIFIED_OFFICE_WAYS_OUT"] {
+            assert_eq!(named(name), 2, "{} named outside the renderer", name);
         }
         let renderer = &code[code.find("pub(crate) fn ways_out(self)").expect("the renderer")..];
         let renderer = &renderer[..renderer.find("\n    }\n").expect("the renderer's end")];

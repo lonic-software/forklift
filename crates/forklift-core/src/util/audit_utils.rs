@@ -5277,7 +5277,7 @@ pub(crate) mod tests {
             // lost or of an anchor or office changed, and the same move aside of a trust file heal
             // does not write over. Heal's refusal is itself read with nothing changed.
             let read = local_meta_office();
-            let agreeing = ["forklift lower", "Nothing here tells whether", "Move it aside, then run \"forklift heal\""];
+            let agreeing = ["forklift lower", "Nothing here tells whether", "Move what stands at the trust file's path aside, then run \"forklift heal\""];
             if let Err(read) = &read {
                 for said in agreeing {
                     assert_eq!(read.contains(said), refused.contains(said), "{}: {:?}\nheal: {}\nreader: {}", state.name, said, refused, read);
@@ -5379,21 +5379,27 @@ pub(crate) mod tests {
         }
     }
 
-    /// Whether a refusal names lower, says nothing tells whether the anchor or the office changed,
-    /// and names moving the trust file aside for heal: the marks of each way out that differs.
-    fn ways_out_marks(said: &str) -> [bool; 3] {
-        ["forklift lower", "Nothing here tells whether", "Move it aside, then run \"forklift heal\""].map(|mark| said.contains(mark))
+    /// Whether a refusal names lower; says nothing tells whether the anchor or the office changed;
+    /// names moving the trust file aside for heal; names moving aside the one of two you do not
+    /// trust; and names a served root's restore of a lost anchor: the marks of each way out.
+    fn ways_out_marks(said: &str) -> [bool; 5] {
+        ["forklift lower", "Nothing here tells whether", "Move what stands at the trust file's path aside, then run \"forklift heal\"",
+            "you do not trust", "Restore the trust file or its copy from a backup"].map(|mark| said.contains(mark))
     }
 
     /// The marks a refusal rendering `ways_out` carries (written from the contract: lower only over
-    /// a client's lost anchor; the anchor-or-office ways out over an anchor heal keeps or one that
-    /// does not verify; the move aside only where heal would restore over what is not a file).
-    fn expected_marks(ways_out: crate::util::office_utils::TrustWaysOut) -> [bool; 3] {
+    /// a client's lost anchor, and a served root's own restore over its lost anchor; the
+    /// anchor-or-office ways out over an anchor heal keeps or one that does not verify; the move
+    /// aside only where heal would restore over what is not a file; the choice of one only where
+    /// both serve and differ).
+    fn expected_marks(ways_out: crate::util::office_utils::TrustWaysOut) -> [bool; 5] {
         use crate::util::office_utils::TrustWaysOut;
         [
             ways_out == TrustWaysOut::LostAnchor { served: false },
             matches!(ways_out, TrustWaysOut::Settled { .. } | TrustWaysOut::Unverified { .. }),
             ways_out == TrustWaysOut::MoveAside,
+            ways_out == TrustWaysOut::Differ,
+            ways_out == TrustWaysOut::LostAnchor { served: true },
         ]
     }
 
@@ -5569,7 +5575,8 @@ pub(crate) mod tests {
             assert_eq!(crate::util::office_utils::heal_trust_verdict(), TrustWaysOut::Unjudged, "{}", unjudged);
             let Err(read) = local_meta_office() else { panic!("{}: the read must refuse", unjudged) };
             assert!(!read.contains("forklift lower"), "{}: {}", unjudged, read);
-            assert!(read.contains("is said when \"forklift heal\" runs"), "{}: {}", unjudged, read);
+            assert!(read.contains("Heal says what kept it from judging"), "{}: {}", unjudged, read);
+            assert!(read.contains("its copy beside it could not be judged") && !read.contains("anchor was lost"), "{}: {}", unjudged, read);
             let chain = crate::util::office_utils::unverified_trust_refusal(unrestorable, "Closing.", unrestorable);
             assert_eq!(chain, unrestorable, "{}", unjudged);
             let healed = crate::util::office_utils::repair_trust();
