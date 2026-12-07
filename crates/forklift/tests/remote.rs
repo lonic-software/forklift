@@ -3867,32 +3867,14 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
 }
 
 /// The same state with the trust file's copy lost too: heal has nothing to restore the trust file
-/// from, and nothing tells the state from an office damaged or tampered with, so the refusal is the
-/// one every reader of the office gives, with no heal and no story of a stopped acceptance.
-// Revert: tell the stopped acceptance whatever heal would do (append `REGENESIS_STOPPED_PART_WAY`
-// to every chain refusal) → the message carries it.
-#[test]
-fn an_acceptance_stopped_before_its_office_move_with_no_copy_refuses_as_every_reader_does() {
-    let area = TestArea::new("regenesis-accept-interrupted-no-copy");
-    let (_server, current, _) = stop_an_acceptance_between_its_writes(&area);
-    forklift_core::util::file_utils::remove_file(area.path("b/.forklift/trust-copy")).unwrap();
-
-    let refused = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current]);
-    assert!(!refused.status.success(), "{}{}", stdout(&refused), stderr(&refused));
-    assert!(!stdout(&refused).contains("nothing to accept"), "{}", stdout(&refused));
-    let value = json_of(&refused);
-    assert_ne!(value["error"]["next_step"], "forklift heal", "{}", value);
-    let message = value["error"]["message"].as_str().unwrap();
-    assert!(message.contains(&format!("The office chain does not reach the genesis parcel {}", current)), "{}", value);
-    assert!(!message.contains("An acceptance of the remote's re-genesis"), "{}", value);
-}
-
-/// FORK-646: the same state, with no copy to restore from, names the ways out of a lost anchor at
-/// every reader of the office, and each one it names works from there. A backup of the trust file
+/// from, and nothing tells the state from an office damaged or tampered with, so every reader of the
+/// office refuses the same way, with no heal and no story of a stopped acceptance, naming the ways
+/// out of a lost anchor (FORK-646). Each one it names works from there. A backup of the trust file
 /// lets the acceptance run. Lower, with the trust file moved aside, takes no anchor, since this
 /// remote has reset its trust, and the refusal names cloning again for that case, which works.
 // Revert: fall back to the bare chain refusal in `office_chain_refusal` (`unwrap_or(refused)`) →
-// no reader names a backup.
+// no reader names a backup. Or tell the stopped acceptance whatever heal would do (append
+// `REGENESIS_STOPPED_PART_WAY` to every chain refusal) → the message carries it.
 #[test]
 fn an_office_chain_refusal_with_no_copy_names_ways_out_that_work() {
     let area = TestArea::new("regenesis-accept-interrupted-no-copy-ways-out");
@@ -3913,9 +3895,12 @@ fn an_office_chain_refusal_with_no_copy_names_ways_out_that_work() {
     ] {
         let refused = area.forklift("b", &args);
         assert!(!refused.status.success(), "{:?}: {}{}", args, stdout(&refused), stderr(&refused));
+        assert!(!stdout(&refused).contains("nothing to accept"), "{:?}: {}", args, stdout(&refused));
         let value = json_of(&refused);
+        assert_ne!(value["error"]["next_step"], "forklift heal", "{:?}: {}", args, value);
         let message = value["error"]["message"].as_str().unwrap();
         assert!(message.contains(&format!("The office chain does not reach the genesis parcel {}", current)), "{:?}: {}", args, value);
+        assert!(!message.contains("An acceptance of the remote's re-genesis"), "{:?}: {}", args, value);
         assert!(message.contains(
             "The warehouse may have been tampered with. Restore the trust file from a backup if you have one. Otherwise \
             move aside whichever of the trust file and its copy stands, then \"forklift lower\""
