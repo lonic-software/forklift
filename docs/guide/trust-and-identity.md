@@ -495,6 +495,14 @@ exactly what you verified. With nothing left to accept, `--confirm` succeeds onl
 for the genesis already held — any other value is refused, never reported as
 accepted.
 
+An acceptance writes the trust file before it moves the office. One that stopped
+between the two leaves the new anchor beside the old office, and running
+`office accept-regenesis` again refuses (`trust_damaged`) rather than saying
+there is nothing to accept. When the trust file's copy still holds the previous
+anchor, the next step is `forklift heal`, which puts that anchor back; then
+accept again. Without that copy, restore the trust files and the office ref from
+a backup, or clone the remote again.
+
 A remote whose anchor is malformed — a value that is not an object hash — is
 refused by every command (`what_changed: "malformed"`); servers refuse to store
 one in the first place.

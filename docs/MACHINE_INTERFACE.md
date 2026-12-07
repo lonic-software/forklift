@@ -801,7 +801,10 @@ Every refusal about a remote's trust anchor is one code, `trust_changed` (exit 2
 remote's genesis; any other value refuses with fresh `details`, so an agent re-reads `current`
 rather than retrying a stale one. With nothing pending, it succeeds only when `<value>` is the
 genesis already held; otherwise it refuses (`unexpected`), so "nothing to accept" never reads as
-the value being trusted. `clone --expect` and `lower --expect` are checked against the
+the value being trusted. Nothing is pending only once the office also verifies against the held
+anchor: an acceptance that stopped after its trust file write refuses instead, with or without
+`--confirm`, as `trust_damaged` with `next_step` `forklift heal` when heal can put the previous
+anchor back from its copy, and uncoded otherwise. `clone --expect` and `lower --expect` are checked against the
 first response, before anything is fetched or created.
 
 ### A misbehaving remote: `remote_protocol_violation`

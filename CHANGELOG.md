@@ -1004,6 +1004,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **`office accept-regenesis` no longer says "nothing to accept" over an acceptance that stopped
+  part way.** An acceptance writes the trust file before it moves the office. If it stopped
+  between the two, the warehouse held the remote's new anchor beside the old office, and running
+  `office accept-regenesis` again (with or without `--confirm`) said there was nothing to accept,
+  though nothing had been. It now refuses unless the office verifies against the anchor held. Where
+  the trust file's copy still holds the previous anchor, the next step is `forklift heal`, which puts
+  that anchor back so the acceptance can run again. Otherwise the message names a backup or a fresh
+  clone.
 - **`heal`'s way out for a folder at a checkout's pallet ref no longer risks the parcel it stands on.**
   When a folder stands at the ref of the pallet a checkout stands on, `heal` told you to shift the
   checkout to another pallet. Nothing else may hold the parcel the checkout stood on, so after that
