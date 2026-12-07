@@ -715,15 +715,16 @@ pub(crate) fn trust_preconditions_saying(refused: &str, head: &str, closing: &st
 
     let untrusted = |e: String| format!("{} {} {}", refused, e, closing);
 
-    // A trust file heal can restore is refused as that, not as an office that fails its anchor.
-    // Any other refusal, one the store cannot give or a newer Forklift may have written, says what
-    // was refused and what was left as it was.
+    // An office that fails its anchor is answered by what heal would do with the trust file. Any
+    // other refusal, one the store cannot give or a newer Forklift may have written, says what was
+    // refused and what was left as it was.
     let office_state = audit_utils::verify_office_chain(&anchor, &office_head).map_err(|e| {
         let anchored = matches!(e, audit_utils::OfficeChainError::Inauthentic(_) | audit_utils::OfficeChainError::Unauthorized { .. });
         let why = String::from(e);
-        anchored.then(|| office_utils::unverified_trust_refusal(&format!("{} {}", refused, why), closing))
-            .flatten()
-            .unwrap_or_else(|| untrusted(why))
+        match anchored {
+            true => office_utils::unverified_trust_refusal(&format!("{} {}", refused, why), closing, &untrusted(why.clone())),
+            false => untrusted(why),
+        }
     })?;
     audit_utils::verify_pallet_history(head, &anchor, &office_state, &[]).map_err(|e| untrusted(e.into()))?;
 

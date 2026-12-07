@@ -8194,23 +8194,57 @@ fn damaged_trust_refuses_with_its_code_and_names_heal_where_heal_mends() {
 
 /// An office chain that fails its anchor while the copy fails it too is not the trust file's to
 /// answer for: the refusal is the chain's own, never trust_damaged, since a tampered office and a
-/// damaged anchor fail the same check.
+/// damaged anchor fail the same check. Every reader, heal included, names the ways out that hold
+/// for either, never lower, which would trade the anchor for a remote's (FORK-646), and a backup of
+/// the trust file and its copy is one that works.
 // Revert: unverified_trust_refusal raises trust_damaged whether or not heal mends → red.
+// Revert: keep `untrusted(why)` for an anchored refusal in `trust_preconditions_saying` → the undo
+// row names no backup. Revert: heal's same-anchor note names `lost_anchor_ways_out` → it names lower.
 #[test]
 fn an_anchor_and_copy_that_both_fail_the_office_keep_the_chains_refusal() {
     let (foreign, _) = enrolled_warehouse("chain-refusal-foreign");
     let foreign_anchor = std::fs::read(foreign.root.join(".forklift/trust")).unwrap();
     let (warehouse, _) = enrolled_warehouse("chain-refusal");
+    assert_success(&warehouse.run(&["pallet", "create", "side"]));
+    warehouse.write_file("side.txt", "side\n");
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "on side"]));
+    assert_success(&warehouse.run(&["shift", "main"]));
+    assert_success(&warehouse.run(&["pallet", "delete", "side", "--force"]));
+    let own_anchor = std::fs::read(warehouse.root.join(".forklift/trust")).unwrap();
     for file in ["trust", "trust-copy"] {
         std::fs::write(warehouse.root.join(".forklift").join(file), &foreign_anchor).unwrap();
     }
     warehouse.write_file("code.txt", "v2\n");
     assert_success(&warehouse.run(&["load", "."]));
 
-    let refused = warehouse.run(&["--json", "stack", "-m", "over a foreign anchor"]);
+    for (row, args) in [("stack", vec!["--json", "stack", "-m", "over a foreign anchor"]), ("undo", vec!["--json", "undo"])] {
+        let refused = warehouse.run(&args);
+        assert!(!refused.status.success(), "{}: {}{}", row, stdout(&refused), stderr(&refused));
+        let value = json(&refused);
+        assert_ne!(value["error"]["code"], "trust_damaged", "{}: {}", row, value);
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(message.contains(
+            "Nothing here tells whether the trust file or the office pallet changed. Restore this warehouse from a \
+            backup if you have one, or clone it again (\"forklift clone\") from a remote you trust."
+        ), "{}: {}", row, value);
+        assert!(!message.contains("forklift lower"), "{}: {}", row, value);
+        if row == "undo" {
+            assert!(message.contains("deleted pallet \"side\"") && message.contains("Nothing was undone."), "{}: {}", row, value);
+        }
+    }
 
-    assert!(!refused.status.success(), "{}{}", stdout(&refused), stderr(&refused));
-    assert_ne!(json(&refused)["error"]["code"], "trust_damaged", "{}", stdout(&refused));
+    let healed = warehouse.run(&["heal"]);
+    let said = format!("{}{}", stdout(&healed), stderr(&healed));
+    assert!(said.contains("hold the same anchor, but it does not verify the office pallet"), "{}", said);
+    assert!(said.contains("Nothing here tells whether the trust file or the office pallet changed."), "{}", said);
+    assert!(!said.contains("forklift lower"), "{}", said);
+
+    // A backup of the two files is a way out that works.
+    for file in ["trust", "trust-copy"] {
+        std::fs::write(warehouse.root.join(".forklift").join(file), &own_anchor).unwrap();
+    }
+    assert_success(&warehouse.run(&["stack", "-m", "over its own anchor"]));
 }
 
 /// A coded refusal met on the office walk, restoring a deleted pallet, still says which pallet's

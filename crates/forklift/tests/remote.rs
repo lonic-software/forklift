@@ -3869,11 +3869,11 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
 /// The same state with the trust file's copy lost too: heal has nothing to restore the trust file
 /// from, and nothing tells the state from an office damaged or tampered with, so every reader of the
 /// office refuses the same way, with no heal and no story of a stopped acceptance, naming the ways
-/// out of a lost anchor (FORK-646). Each one it names works from there. A backup of the trust file
-/// lets the acceptance run. Lower, with the trust file moved aside, takes no anchor, since this
-/// remote has reset its trust, and the refusal names cloning again for that case, which works.
-// Revert: fall back to the bare chain refusal in `office_chain_refusal` (`unwrap_or(refused)`) →
-// no reader names a backup. Or tell the stopped acceptance whatever heal would do (append
+/// out that hold whichever of the anchor and the office changed, and not lower, which refuses here
+/// (FORK-646). Cloning again works, and so does a backup: the trust file as it stood before lets
+/// the acceptance run.
+// Revert: return the caller's refusal alone for `Nothing` in `unverified_trust_refusal` → no reader
+// names a backup. Or tell the stopped acceptance whatever heal would do (append
 // `REGENESIS_STOPPED_PART_WAY` to every chain refusal) → the message carries it.
 #[test]
 fn an_office_chain_refusal_with_no_copy_names_ways_out_that_work() {
@@ -3884,6 +3884,8 @@ fn an_office_chain_refusal_with_no_copy_names_ways_out_that_work() {
     let office = area.path("b/.forklift/meta/office");
     let interrupted = std::fs::read(&trust).unwrap();
     let office_head = std::fs::read(&office).unwrap();
+    // Lower refuses this state: the remote's office is not this one's.
+    assert!(!area.forklift("b", &["lower"]).status.success());
     area.write_file("b/signed.txt", "needs a signing key\n");
     assert_success(&area.forklift("b", &["load", "."]));
 
@@ -3902,18 +3904,22 @@ fn an_office_chain_refusal_with_no_copy_names_ways_out_that_work() {
         assert!(message.contains(&format!("The office chain does not reach the genesis parcel {}", current)), "{:?}: {}", args, value);
         assert!(!message.contains("An acceptance of the remote's re-genesis"), "{:?}: {}", args, value);
         assert!(message.contains(
-            "The warehouse may have been tampered with. Restore the trust file from a backup if you have one. Otherwise \
-            move aside whichever of the trust file and its copy stands, then \"forklift lower\""
+            "The warehouse may have been tampered with. Nothing here tells whether the trust file or the office \
+            pallet changed. Restore this warehouse from a backup if you have one, or clone it again (\"forklift \
+            clone\") from a remote you trust."
         ), "{:?}: {}", args, value);
-        assert!(message.contains("if that remote has reset its trust, clone it again instead."), "{:?}: {}", args, value);
+        assert!(!message.contains("forklift lower"), "{:?}: {}", args, value);
         assert_eq!(std::fs::read(&trust).unwrap(), interrupted, "{:?}: the refusal writes nothing", args);
+        assert_eq!(std::fs::read(&office).unwrap(), office_head, "{:?}: nor moves the office", args);
     }
 
-    // Moved aside, the trust file is not taken back by lower: this remote reset its trust.
-    forklift_core::util::file_utils::remove_file(&trust).unwrap();
-    assert!(!area.forklift("b", &["lower"]).status.success());
-    assert!(!trust.exists(), "lower writes no anchor over the replaced office");
-    assert_eq!(std::fs::read(&office).unwrap(), office_head, "nor moves the office");
+    // Heal has nothing to restore from, and says the same.
+    let healed = area.forklift("b", &["heal"]);
+    let said = format!("{}{}", stdout(&healed), stderr(&healed));
+    assert!(said.contains("does not verify the office pallet, and its copy"), "{}", said);
+    assert!(said.contains("Nothing here tells whether the trust file or the office pallet changed."), "{}", said);
+    assert!(!said.contains("forklift lower"), "{}", said);
+    assert_eq!(std::fs::read(&trust).unwrap(), interrupted, "heal writes nothing");
 
     // Cloning again works.
     assert_success(&area.forklift(".", &["clone", &server.url, "d", "--token", "root"]));

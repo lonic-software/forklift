@@ -1020,12 +1020,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   the trust file back from its copy so the acceptance can run again. Any other office that does not
   verify is refused as every command refuses it, with its own next step.
 - **An office that does not verify against the trust file, with no copy to restore from, now names
-  ways out.** `audit`, `stack`, `office accept-regenesis` and the other commands that read the
-  office refused with only the chain's error (for example "The warehouse may have been tampered
-  with."). Where the trust file's copy cannot restore an anchor that verifies, the refusal now adds
-  the ways out of a lost anchor: restore the trust file from a backup, take the anchor from a remote
-  you trust (or clone again if that remote reset its trust), or start in another folder. A served
-  warehouse is given the served ones.
+  ways out.** `audit`, `stack`, `undo` of a pallet deletion, `office accept-regenesis` and the other
+  commands that check the office against the trust file refused with only the chain's error (for
+  example "The warehouse may have been tampered with."). Where `heal` finds no copy that verifies
+  the office, the refusal now says that nothing tells whether the trust file or the office changed,
+  and names what works for either: restore the warehouse from a backup, clone it again from a remote
+  you trust, or start in another folder (on a served warehouse, a backup or another folder). `heal`
+  says the same, and no longer suggests `forklift lower` there, which over an intact anchor and a
+  changed office would replace a verified anchor with the remote's.
 - **`heal`'s way out for a folder at a checkout's pallet ref no longer risks the parcel it stands on.**
   When a folder stands at the ref of the pallet a checkout stands on, `heal` told you to shift the
   checkout to another pallet. Nothing else may hold the parcel the checkout stood on, so after that

@@ -1128,17 +1128,16 @@ pub fn verified_local_office() -> Result<VerifiedOffice, String> {
 
 /// The refusal of an office chain that did not verify against this warehouse's trust anchor. One
 /// the store cannot give, or one a newer Forklift may have written, says nothing of the anchor and
-/// stands as it is. Any other is the anchor's to answer for, naming heal, when heal can restore a
-/// trust file that does verify ([`office_utils::unverified_trust_refusal`]), `closing` saying what
-/// the refused command left as it was; otherwise it names the ways out of a lost anchor
-/// ([`office_utils::unrestorable_trust_refusal`]).
+/// stands as it is. Any other is answered by what heal would do with the trust file
+/// ([`office_utils::unverified_trust_refusal`]): restore it, naming heal, `closing` saying what the
+/// refused command left as it was; restore nothing, naming the ways out that hold whichever of the
+/// anchor and the office changed; or not judge it, the chain's refusal standing alone.
 pub fn office_chain_refusal(refused: OfficeChainError, closing: &str) -> String {
     match refused {
         OfficeChainError::Unreadable(why, _) | OfficeChainError::SignatureDamaged(why) | OfficeChainError::Newer(why) => why,
         refused @ (OfficeChainError::Inauthentic(_) | OfficeChainError::Unauthorized { .. }) => {
             let refused = String::from(refused);
-            office_utils::unverified_trust_refusal(&refused, closing)
-                .unwrap_or_else(|| office_utils::unrestorable_trust_refusal(&refused))
+            office_utils::unverified_trust_refusal(&refused, closing, &refused)
         }
     }
 }
