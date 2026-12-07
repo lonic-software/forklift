@@ -5024,7 +5024,7 @@ pub(crate) mod tests {
                 let step = crate::error::deframe(&refused).map(|(_, _, step)| step.to_string());
                 assert_eq!(step, Some(crate::util::tombstone_utils::repair_command()), "{}: {}", case.name, refused);
                 let noted = crate::util::office_utils::repair_trust().expect(case.name).notes.join("\n");
-                assert!(noted.contains("neither a served mark nor a tombstone list") && noted.contains("forklift-server tombstone repair"),
+                assert!(noted.contains("neither a served mark nor a tombstone list") && noted.contains(&crate::util::tombstone_utils::repair_command()),
                     "{}: {}", case.name, noted);
 
                 crate::util::tombstone_repair::repair_tombstones().expect(case.name);
@@ -5431,7 +5431,7 @@ pub(crate) mod tests {
     /// marks of each way out.
     fn ways_out_marks(said: &str) -> [bool; 6] {
         ["forklift lower", "Nothing here tells whether", "Move what stands at the trust file's path aside, then run \"forklift heal\"",
-            "you do not trust", "Restore the trust file or its copy from a backup", "forklift-server tombstone repair"].map(|mark| said.contains(mark))
+            "you do not trust", "Restore the trust file or its copy from a backup", "forklift-server tombstone repair --root "].map(|mark| said.contains(mark))
     }
 
     /// The marks a refusal rendering `ways_out` carries (written from the contract: lower only over
@@ -5558,7 +5558,9 @@ pub(crate) mod tests {
                     }
                     let chain = crate::util::office_utils::unverified_trust_refusal(unrestorable, "Closing.", unrestorable);
                     assert_eq!(ways_out_marks(&chain), marks, "{}: {:?}\nchain refusal: {}", row, ways_out, chain);
+                    // The caller's closing follows only the restore heal makes.
                     assert_eq!(chain.contains("forklift heal") && chain.contains("Closing."), ways_out == TrustWaysOut::Restores, "{}: {}", row, chain);
+                    assert_eq!(chain.contains("Closing."), ways_out == TrustWaysOut::Restores, "{}: {}", row, chain);
                     said.push(chain);
 
                     // The first serve, which judges a trust file heal keeps by its own arms.

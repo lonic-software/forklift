@@ -2477,7 +2477,8 @@ fn choice_owner(owner: Owner, blocking: &[String]) -> Owner {
 /// Whose a meta ref's refusal is when the trust anchor it is verified against could not be read:
 /// the trust state's when it reads and refuses (a lost anchor, a damaged trust file), whose
 /// refusal names its own ways out, so the step is a rerun when heal restores the trust file from
-/// its copy and otherwise taking one of them; a newer build's; or unread.
+/// its copy, the tombstone repair where the served witnesses beside a server's re-genesis were
+/// lost, and otherwise taking one of them; a newer build's; or unread.
 fn trust_read_owner(error: &crate::util::office_utils::TrustReadError) -> Owner {
     match error {
         crate::util::office_utils::TrustReadError::Refused(_) => Owner::Trust(match trust_remedy().0 {
@@ -2522,7 +2523,8 @@ fn verify_meta_against(name: &str, head: &str, anchor: Option<&crate::util::offi
 }
 
 /// What settles the trust state `gap` that refuses a meta ref: for an unborn office, what brings
-/// it back; otherwise a rerun, when heal restores the trust file from its copy; failing that, for
+/// it back; otherwise a rerun, when heal restores the trust file from its copy, or the tombstone
+/// repair, where the served witnesses beside a server's re-genesis were lost; failing that, for
 /// a lost anchor the ways out that hold on this root, and for a chain that does not verify,
 /// settling why, which nothing here can tell.
 fn trust_step(gap: crate::util::meta_tree::TrustGap) -> String {
@@ -2543,13 +2545,13 @@ fn trust_step(gap: crate::util::meta_tree::TrustGap) -> String {
 
 thread_local! {
     /// The trust state's remedy while a [`RemedyScope`] stands: `Some(None)` until first read.
-    static TRUST_REMEDY: std::cell::RefCell<Option<Option<(String, &'static str)>>> = const { std::cell::RefCell::new(None) };
+    static TRUST_REMEDY: std::cell::RefCell<Option<Option<(String, std::borrow::Cow<'static, str>)>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// [`office_utils::trust_remedy`](crate::util::office_utils::trust_remedy), which rereads both
 /// trust files and verifies their anchors against the office chain: read once while a
 /// [`RemedyScope`] stands, at the first refusal that needs it, and afresh outside one.
-fn trust_remedy() -> (String, &'static str) {
+fn trust_remedy() -> (String, std::borrow::Cow<'static, str>) {
     if let Some(remedy) = TRUST_REMEDY.with(|cell| cell.borrow().clone().flatten()) {
         return remedy;
     }
