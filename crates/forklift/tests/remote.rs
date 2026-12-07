@@ -3914,6 +3914,7 @@ fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
         let wrong = area.forklift("b", &["office", "accept-regenesis", "--confirm", &"0".repeat(64)]);
         assert!(!wrong.status.success(), "{}: {}{}", copy_left, stdout(&wrong), stderr(&wrong));
         assert_eq!(std::fs::read(&copy).ok(), left, "{}: a refused confirm leaves the copy", copy_left);
+        assert_eq!(copy.is_dir(), copy_left == "directory", "{}: a refused confirm leaves the copy's path", copy_left);
 
         let again = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current]);
         assert_success(&again);
@@ -3923,8 +3924,8 @@ fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
         assert!(message.contains("nothing to accept"), "{}: {}", copy_left, value);
         assert_eq!(std::fs::read(&trust).unwrap(), accepted, "{}: the trust file is untouched", copy_left);
 
-        let left_for_heal = "The trust file's copy does not plainly match the trust file, and this command neither \
-            judged nor wrote it; run \"forklift heal\" to see what stands.";
+        let left_for_heal = "The trust file's copy does not match the trust file in a way this command settles, and \
+            it was not written; run \"forklift heal\" to see what stands.";
         // A copy that cannot be written over is left, and the answer still succeeds.
         if copy_left == "directory" || copy_left == "newer" {
             assert!(message.contains(left_for_heal), "{}: {}", copy_left, value);

@@ -985,8 +985,8 @@ fn in_sync_answer(copy: office_utils::TrustCopyLevel, drop_office: bool, not_dro
             message
         ),
         office_utils::TrustCopyLevel::LeftForHeal => message = format!(
-            "{}\nThe trust file's copy does not plainly match the trust file, and this command neither judged nor \
-            wrote it; run \"forklift heal\" to see what stands.",
+            "{}\nThe trust file's copy does not match the trust file in a way this command settles, and it was not \
+            written; run \"forklift heal\" to see what stands.",
             message
         ),
     }
