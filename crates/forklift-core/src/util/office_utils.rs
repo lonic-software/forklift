@@ -704,25 +704,38 @@ pub(crate) fn read_trust_anchor_judged(mode: TrustReadMode) -> Result<Option<(Tr
         return decode_trust_file_judged(&bytes).map(|anchor| Some((anchor, bytes)));
     }
 
-    let (next_step, ways_out) = trust_remedy();
+    let ways_out = heal_trust_verdict();
+    let trust_path = forklift_root().join(FILE_NAME_TRUST);
+    let said = match (copy, ways_out) {
+        (true, TrustWaysOut::Unverified { .. }) => format!(
+            "The warehouse's trust file (\"{}\") is missing, and its copy beside it holds an anchor that \
+            does not verify the office pallet.",
+            trust_path.to_string_lossy()
+        ),
+        (true, TrustWaysOut::Unjudged) => format!(
+            "The warehouse's trust file (\"{}\") is missing, and its copy beside it could not be judged.",
+            trust_path.to_string_lossy()
+        ),
+        (true, _) => format!(
+            "The warehouse's trust file (\"{}\") is missing, but its copy stands beside it: trust was \
+            established here and its anchor was lost.",
+            trust_path.to_string_lossy()
+        ),
+        (false, _) => format!(
+            "The warehouse's trust file (\"{}\") is missing, but the office pallet is born: trust was \
+            established here and its anchor was lost.",
+            trust_path.to_string_lossy()
+        ),
+    };
     Err(TrustReadError::Refused(CoreError::refusal(
         RefusalCode::TrustDamaged,
-        format!(
-            "The warehouse's trust file (\"{}\") is missing, but {}: trust was established here and \
-            its anchor was lost. Nothing was changed. {}",
-            forklift_root().join(FILE_NAME_TRUST).to_string_lossy(),
-            match copy {
-                true => "its copy stands beside it",
-                false => "the office pallet is born",
-            },
-            ways_out
-        ),
-        next_step,
+        format!("{} Nothing was changed. {}", said, ways_out.ways_out()),
+        ways_out.next_step(),
     ).into()))
 }
 
-/// The ways out of a trust anchor no repair restores.
-pub const LOST_ANCHOR_WAYS_OUT: &str = "Restore the trust file from a backup if you have one. Otherwise \
+/// The ways out of a trust anchor no repair restores, on a client's root.
+const LOST_ANCHOR_WAYS_OUT: &str = "Restore the trust file from a backup if you have one. Otherwise \
     move aside whichever of the trust file and its copy stands, then \"forklift lower\" takes the anchor of \
     the configured remote, with nothing here to compare it against, so use it only with a remote you trust; \
     if that remote has reset its trust, clone it again instead. With neither, trust cannot be re-established \
@@ -740,15 +753,16 @@ fn decode_trust_file_judged(bytes: &[u8]) -> Result<TrustAnchor, TrustReadError>
     decoded.map_err(|error| match error {
         TrustDecodeError::Newer(message) => TrustReadError::Newer(message),
         TrustDecodeError::Damaged(why) => {
-            let (next_step, ways_out) = trust_remedy();
+            let ways_out = heal_trust_verdict();
             TrustReadError::Refused(CoreError::refusal(
                 RefusalCode::TrustDamaged,
                 format!(
-                    "{}. So the warehouse's trust file (\"{}\") is damaged, and its anchor cannot be read. \
+                    "{}. So the warehouse's trust file (\"{}\") is damaged, and its anchor cannot be read.{} \
                     Nothing was changed. {}",
-                    why.trim_end().trim_end_matches('.'), forklift_root().join(FILE_NAME_TRUST).to_string_lossy(), ways_out
+                    why.trim_end().trim_end_matches('.'), forklift_root().join(FILE_NAME_TRUST).to_string_lossy(),
+                    ways_out.copy_said(), ways_out.ways_out()
                 ),
-                next_step,
+                ways_out.next_step(),
             ).into())
         }
     })
@@ -782,16 +796,18 @@ fn read_trust_anchor_bytes_judged() -> Result<Option<Vec<u8>>, TrustReadError> {
     match read_trust_file(FILE_NAME_TRUST) {
         Ok(bytes) => Ok(bytes),
         // heal does not write over what stands there, so the next step is never heal's.
-        Err(TrustFileError::NotAFile(path)) => Err(TrustReadError::Refused(CoreError::refusal(
-            RefusalCode::TrustDamaged,
-            format!(
-                "The warehouse's trust file (\"{}\") is not a file or a link to one, so its anchor \
-                cannot be read. \
-                Nothing was changed. {}",
-                path, trust_remedy().1
-            ),
-            "",
-        ).into())),
+        Err(TrustFileError::NotAFile(path)) => {
+            let ways_out = heal_trust_verdict();
+            Err(TrustReadError::Refused(CoreError::refusal(
+                RefusalCode::TrustDamaged,
+                format!(
+                    "The warehouse's trust file (\"{}\") is not a file or a link to one, so its anchor \
+                    cannot be read.{} Nothing was changed. {}",
+                    path, ways_out.copy_said(), ways_out.ways_out()
+                ),
+                "",
+            ).into()))
+        }
         Err(TrustFileError::Unreadable(why)) => Err(TrustReadError::Unread(why)),
     }
 }
@@ -2061,7 +2077,6 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
     }
 
     let copy_usable = copy_judged == Some(TrustJudged::Usable);
-    let heal = "forklift heal".to_string();
 
     // Ways out no one command takes are told in the message, after it, as the coded trust read
     // tells them.
@@ -2071,20 +2086,21 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
         (TrustJudged::Usable, true) => (
             RefusalCode::TrustDamaged,
             format!("The trust file (\"{}\") and its copy (\"{}\") both verify the office pallet, but they differ.", trust_path, copy_path),
-            "Move aside whichever of the two you do not trust, then run \"forklift heal\".",
+            DIFFER_WAYS_OUT,
+            String::new(),
+        ),
+        // Heal does not write the copy over what is not a file: that is moved aside first.
+        (TrustJudged::Usable, false) if matches!(copy, Some(Err(_))) => (
+            RefusalCode::TrustDamaged,
+            format!("The trust file (\"{}\") verifies the office pallet, but its copy (\"{}\") is not a file or a link to one.", trust_path, copy_path),
+            MOVE_COPY_ASIDE,
             String::new(),
         ),
         (TrustJudged::Usable, false) => (
             RefusalCode::TrustDamaged,
             format!("The trust file (\"{}\") verifies the office pallet, but its copy (\"{}\") differs from it.", trust_path, copy_path),
             "",
-            heal,
-        ),
-        (_, true) => (
-            RefusalCode::TrustDamaged,
-            format!("The trust file (\"{}\") does not verify the office pallet, but its copy (\"{}\") does.", trust_path, copy_path),
-            "",
-            heal,
+            "forklift heal".to_string(),
         ),
         // A server's re-genesis adopts the office as it stands and leaves it there, so its anchor
         // verifies no office until the office moves on. Finished, it wrote its copy too: standing
@@ -2103,12 +2119,24 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
             "",
             crate::util::tombstone_utils::repair_command(),
         ),
-        (_, false) => (
-            RefusalCode::TrustDamaged,
-            format!("The trust file (\"{}\") does not verify the office pallet, and no copy beside it does.", trust_path),
-            LOST_ANCHOR_WAYS_OUT,
-            String::new(),
-        ),
+        // A trust file heal does not keep: the ways out heal and every reader of the trust file
+        // name over the same state.
+        (_, copy_usable) => {
+            let why = match (trust.is_err(), copy_usable) {
+                (true, true) => format!(
+                    "The trust file (\"{}\") is not a file or a link to one, but its copy (\"{}\") verifies the office pallet.",
+                    trust_path, copy_path
+                ),
+                (false, true) => format!("The trust file (\"{}\") does not verify the office pallet, but its copy (\"{}\") does.", trust_path, copy_path),
+                (true, false) => format!(
+                    "The trust file (\"{}\") is not a file or a link to one, and no copy beside it verifies the office pallet.",
+                    trust_path
+                ),
+                (false, false) => format!("The trust file (\"{}\") does not verify the office pallet, and no copy beside it does.", trust_path),
+            };
+            let ways_out = heal_trust_verdict();
+            (RefusalCode::TrustDamaged, why, ways_out.ways_out(), ways_out.next_step())
+        }
     };
 
     let message = match ways_out.is_empty() {
@@ -2224,10 +2252,15 @@ fn repair_trust_noting(repair: &mut TrustRepair) -> Result<(), String> {
         }
     };
 
-    let Some(files) = read_trust_files(&mut repair.notes)? else {
-        return Ok(());
+    let files = match read_trust_files()? {
+        TrustRead::Files(files) => files,
+        TrustRead::Neither => return Ok(()),
+        TrustRead::Unchecked(why) => {
+            repair.notes.push(unchecked_trust_note(why));
+            return Ok(());
+        }
     };
-    let Some(write) = plan_trust_repair(&files, &mut repair.notes)? else {
+    let Some(write) = plan_trust_repair(&files, &mut repair.notes).outcome? else {
         return Ok(());
     };
 
@@ -2255,15 +2288,11 @@ fn repair_trust_noting(repair: &mut TrustRepair) -> Result<(), String> {
 /// The note of a trust file and copy heal could not check, for `why`, and so did not write.
 fn unchecked_trust_note(why: String) -> String {
     format!(
-        "{}, and nothing was written to them: {} Once that is fixed, run \"forklift heal\" again.",
-        UNCHECKED_TRUST_NOTE_HEAD,
+        "The trust file and its copy were not checked, and nothing was written to them: {} Once that is fixed, \
+        run \"forklift heal\" again.",
         crate::error::rendered_frames(&why).trim_end().trim_end_matches('.').to_string() + "."
     )
 }
-
-/// How [`unchecked_trust_note`] begins, which is how [`heal_trust_verdict`] tells a judgement heal
-/// could not make.
-const UNCHECKED_TRUST_NOTE_HEAD: &str = "The trust file and its copy were not checked";
 
 /// The trust file and its copy as heal judges them, with what they are judged against.
 struct TrustFiles {
@@ -2277,21 +2306,104 @@ struct TrustFiles {
     served: bool,
 }
 
+/// What heal's judgement of the trust file and its copy leaves a person to do: the one
+/// classification every refusal of a trust file that is missing, damaged or does not verify the
+/// office pallet renders ([`TrustWaysOut::ways_out`]), heal's own, the coded trust read's, the
+/// first serve's and that of an office chain the anchor does not verify, so none of them names a
+/// way out heal's judgement of the same state contradicts. [`plan_trust_repair`] returns it on
+/// every path, and [`heal_trust_verdict`] reads it without the lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrustWaysOut {
+    /// Heal keeps the trust file: it verifies the office pallet (or serves it, on a `served` root),
+    /// or it parses beside a client's unborn office, which the office's own refusal speaks to.
+    /// A refusal over it anyway is of an office that does not verify against it, whose ways out
+    /// are an anchor or an office that changed.
+    Settled { served: bool },
+    /// Heal writes the trust file back from its copy.
+    Restores,
+    /// Heal would restore the trust file from its copy, but does not write over what stands at
+    /// the trust file's path, which is not a file.
+    MoveAside,
+    /// The two differ and both serve, so heal cannot tell which to keep.
+    Differ,
+    /// Neither serves, and one of them holds an anchor that parses and does not verify the born
+    /// office: the anchor or the office changed, and nothing tells which, so no lower is named,
+    /// which would trade that anchor for the remote's.
+    Unverified { served: bool },
+    /// Nothing that parses stands to verify anything: the anchor is lost.
+    LostAnchor { served: bool },
+    /// Heal could not judge them: a file, the office chain or the served state could not be read,
+    /// or a newer version wrote one of them. Heal says what stopped it, and no way out is named.
+    Unjudged,
+}
+
+impl TrustWaysOut {
+    /// The next step a refusal names: heal, only where heal restores the trust file.
+    pub(crate) fn next_step(self) -> String {
+        match self {
+            TrustWaysOut::Restores => "forklift heal".to_string(),
+            _ => String::new(),
+        }
+    }
+
+    /// The ways out a refusal of the trust file names, after what it says.
+    pub(crate) fn ways_out(self) -> &'static str {
+        match self {
+            TrustWaysOut::Restores => "The copy beside it holds an anchor heal can restore the trust file from.",
+            TrustWaysOut::MoveAside => MOVE_TRUST_ASIDE,
+            TrustWaysOut::Differ => DIFFER_WAYS_OUT,
+            TrustWaysOut::Settled { served } | TrustWaysOut::Unverified { served } => unverified_office_ways_out(served),
+            TrustWaysOut::LostAnchor { served } => lost_anchor_ways_out(served),
+            TrustWaysOut::Unjudged => UNJUDGED_WAYS_OUT,
+        }
+    }
+
+    /// What a refusal of a trust file that does not parse says of its copy, before the ways out.
+    fn copy_said(self) -> &'static str {
+        match self {
+            TrustWaysOut::Unverified { .. } => " Its copy holds an anchor that does not verify the office pallet.",
+            _ => "",
+        }
+    }
+}
+
+/// The way out of a copy heal would restore the trust file from, but for what stands at the trust
+/// file's path, which is not a file and which heal does not write over.
+const MOVE_TRUST_ASIDE: &str = "Move what stands at the trust file's path aside, then run \"forklift heal\", \
+    which restores the trust file from its copy.";
+
+/// The way out of a trust file heal would write its copy from, but for what stands at the copy's
+/// path, which is not a file and which heal does not write over.
+const MOVE_COPY_ASIDE: &str = "Move the copy aside, then run \"forklift heal\", which writes it again from the \
+    trust file.";
+
+/// The way out of two files that both serve and differ.
+const DIFFER_WAYS_OUT: &str = "Move aside whichever of the two you do not trust, then run \"forklift heal\".";
+
+/// The way out of a trust file and copy heal could not judge: it says why when it runs.
+const UNJUDGED_WAYS_OUT: &str = "Heal says what kept it from judging the trust file and its copy: settle \
+    that, then run \"forklift heal\" again.";
+
+/// What [`read_trust_files`] read.
+enum TrustRead {
+    /// Both files, or one, and what they are judged against.
+    Files(TrustFiles),
+    /// Neither file stands: never enrolled, or both lost, which the coded read refuses.
+    Neither,
+    /// Something could not be read, for this reason.
+    Unchecked(String),
+}
+
 /// Read the trust file, its copy, the office head and the served state, for
 /// [`plan_trust_repair`].
 ///
 /// # Returns
-/// * `Ok(Some(TrustFiles))` - What was read.
-/// * `Ok(None)`             - Neither file stands (never enrolled, or both lost, which the coded
-///                            read refuses), or something could not be read, which is noted.
-/// * `Err(String)`          - A newer version's refusal of a file it wrote.
-fn read_trust_files(notes: &mut Vec<String>) -> Result<Option<TrustFiles>, String> {
+/// * `Ok(TrustRead)` - What was read.
+/// * `Err(String)`   - A newer version's refusal of a file it wrote.
+fn read_trust_files() -> Result<TrustRead, String> {
     let (trust, copy) = match (read_trust_entry(FILE_NAME_TRUST), read_trust_entry(FILE_NAME_TRUST_COPY)) {
         (Ok(trust), Ok(copy)) => (trust, copy),
-        (Err(why), _) | (_, Err(why)) => {
-            notes.push(unchecked_trust_note(why));
-            return Ok(None);
-        }
+        (Err(why), _) | (_, Err(why)) => return Ok(TrustRead::Unchecked(why)),
     };
     let unchanged = "Nothing was changed.";
 
@@ -2308,59 +2420,61 @@ fn read_trust_files(notes: &mut Vec<String>) -> Result<Option<TrustFiles>, Strin
     }
 
     if trust.is_none() && copy.is_none() {
-        return Ok(None);
+        return Ok(TrustRead::Neither);
     }
 
     let office_head = match pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME) {
         Ok(head) => head,
-        Err(why) => {
-            notes.push(unchecked_trust_note(why));
-            return Ok(None);
-        }
+        Err(why) => return Ok(TrustRead::Unchecked(why)),
     };
     let served = match crate::util::tombstone_utils::served_state() {
         Ok(state) => state != crate::util::tombstone_utils::ServedState::Never,
-        Err(why) => {
-            notes.push(unchecked_trust_note(why));
-            return Ok(None);
-        }
+        Err(why) => return Ok(TrustRead::Unchecked(why)),
     };
 
-    Ok(Some(TrustFiles { trust, copy, office_head, served }))
+    Ok(TrustRead::Files(TrustFiles { trust, copy, office_head, served }))
+}
+
+/// [`plan_trust_repair`]'s judgement: the ways out it leaves, and what heal does.
+struct TrustPlan {
+    /// The ways out, which every refusal of the trust file renders.
+    ways_out: TrustWaysOut,
+    /// `Ok(Some(_))`: the file heal writes, and can, since what stands there may be written over.
+    /// `Ok(None)`: nothing to write (the files agree, nothing can be restored, or the office chain
+    /// could not be read, which is noted). `Err`: [`repair_trust`]'s refusals.
+    outcome: Result<Option<TrustFileWritten>, String>,
 }
 
 /// Which of the trust file and its copy heal writes from the other, as [`repair_trust`] judges
-/// `files`; it writes nothing itself. Notes go into `notes`.
-///
-/// # Returns
-/// * `Ok(Some(TrustFileWritten))` - The file heal writes, and can: what stands there may be
-///                                  written over.
-/// * `Ok(None)`                   - Nothing to write: the files agree, or nothing can be
-///                                  restored, or the office chain could not be read (noted).
-/// * `Err(String)`                - [`repair_trust`]'s refusals.
-fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> Result<Option<TrustFileWritten>, String> {
+/// `files`, and the ways out that judgement leaves; it writes nothing itself. Notes go into
+/// `notes`.
+fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
+    use TrustWaysOut::{Differ, LostAnchor, MoveAside, Restores, Settled, Unjudged, Unverified};
+
     let TrustFiles { trust, copy, office_head, served } = files;
     let served = *served;
     let trust_path = forklift_root().join(FILE_NAME_TRUST);
     let copy_path = forklift_root().join(FILE_NAME_TRUST_COPY);
     let unchanged = "Nothing was changed.";
     let client_unborn = !served && office_head.is_none();
+    let plan = |ways_out: TrustWaysOut, outcome: Result<Option<TrustFileWritten>, String>| TrustPlan { ways_out, outcome };
 
     let parsed = |file: &Option<Result<Vec<u8>, String>>| match file {
         Some(Ok(bytes)) => std::str::from_utf8(bytes).ok().and_then(|text| parse_trust_anchor_classified(text).ok()),
         _ => None,
     };
     let (trust_anchor, copy_anchor) = (parsed(trust), parsed(copy));
+    let parses = trust_anchor.is_some() || copy_anchor.is_some();
 
     // Only beside an anchor that parses, or one heal restores below, does the office note's next
     // step hold. With none, nothing here can restore the anchor.
-    match client_unborn && (trust_anchor.is_some() || copy_anchor.is_some()) {
+    match client_unborn && parses {
         true => notes.push(unborn_office_note()),
         false if client_unborn => notes.push(format!(
             "The trust file (\"{}\") {}, and its copy (\"{}\") {}, and the office pallet is unborn, so heal has \
             nothing to restore the anchor from. {}",
             trust_path.to_string_lossy(), entry_said(trust, &trust_anchor),
-            copy_path.to_string_lossy(), entry_said(copy, &copy_anchor), lost_anchor_ways_out(false)
+            copy_path.to_string_lossy(), entry_said(copy, &copy_anchor), LostAnchor { served: false }.ways_out()
         )),
         false => {}
     }
@@ -2375,23 +2489,34 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> Result<Opti
     };
 
     if matches!((trust, copy), (Some(Ok(trust)), Some(Ok(copy))) if trust == copy) {
-        if trust_anchor.is_none() && !client_unborn {
-            return Err(neither_usable_refusal(&trust_path, "does not read as an anchor", &copy_path, "is the same", served));
+        if trust_anchor.is_none() {
+            let ways_out = LostAnchor { served };
+            return match client_unborn {
+                // The note above says what stands.
+                true => plan(ways_out, Ok(None)),
+                false => plan(ways_out, Err(neither_usable_refusal(&trust_path, "does not read as an anchor", &copy_path, "is the same", ways_out))),
+            };
+        }
+        if client_unborn {
+            return plan(Settled { served }, Ok(None));
         }
         // Nothing to restore either from. An anchor that does not serve is said, so a run that
         // writes nothing does not read as one that found nothing; the readers after heal refuse it.
-        if !client_unborn {
-            match usable(trust, &trust_anchor) {
-                Ok(true) => {}
-                Ok(false) => notes.push(format!(
+        return match usable(trust, &trust_anchor) {
+            Ok(true) => plan(Settled { served }, Ok(None)),
+            Ok(false) => {
+                notes.push(format!(
                     "The trust file (\"{}\") and its copy hold the same anchor, but it does not verify the office \
                     pallet, so heal has nothing to restore it from. {}",
-                    trust_path.to_string_lossy(), unverified_office_ways_out(served)
-                )),
-                Err(why) => notes.push(unchecked_trust_note(why)),
+                    trust_path.to_string_lossy(), Unverified { served }.ways_out()
+                ));
+                plan(Unverified { served }, Ok(None))
             }
-        }
-        return Ok(None);
+            Err(why) => {
+                notes.push(unchecked_trust_note(why));
+                plan(Unjudged, Ok(None))
+            }
+        };
     }
 
     let differ = || -> String { CoreError::refusal(
@@ -2411,10 +2536,12 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> Result<Opti
 
     let write = match client_unborn {
         true => match (&trust_anchor, &copy_anchor) {
-            (Some(_), Some(_)) => return Err(differ()),
+            (Some(_), Some(_)) => return plan(Differ, Err(differ())),
             (None, Some(_)) => TrustFileWritten::Trust,
+            // A trust file that parses and nothing to restore it from: the office's refusal speaks.
+            (Some(_), None) => return plan(Settled { served }, Ok(None)),
             // Nothing that parses to restore the trust file from: the note says what stands.
-            _ => return Ok(None),
+            (None, None) => return plan(LostAnchor { served }, Ok(None)),
         },
         false => {
             let judged = usable(trust, &trust_anchor).and_then(|trust_usable| Ok((trust_usable, usable(copy, &copy_anchor)?)));
@@ -2422,7 +2549,7 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> Result<Opti
                 Ok(judged) => judged,
                 Err(why) => {
                     notes.push(unchecked_trust_note(why));
-                    return Ok(None);
+                    return plan(Unjudged, Ok(None));
                 }
             };
 
@@ -2436,15 +2563,20 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> Result<Opti
                     };
                     match successor {
                         true => TrustFileWritten::Copy,
-                        false => return Err(differ()),
+                        false => return plan(Differ, Err(differ())),
                     }
                 }
                 (false, true) => TrustFileWritten::Trust,
                 (true, false) => TrustFileWritten::Copy,
+                // Neither serves. One that parses then does not verify the born office.
                 (false, false) => {
-                    return Err(neither_usable_refusal(
-                        &trust_path, entry_said(trust, &trust_anchor), &copy_path, entry_said(copy, &copy_anchor), served,
-                    ));
+                    let ways_out = match parses {
+                        true => Unverified { served },
+                        false => LostAnchor { served },
+                    };
+                    return plan(ways_out, Err(neither_usable_refusal(
+                        &trust_path, entry_said(trust, &trust_anchor), &copy_path, entry_said(copy, &copy_anchor), ways_out,
+                    )));
                 }
             }
         }
@@ -2452,76 +2584,48 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> Result<Opti
 
     // What stands where heal writes must be one it may write over.
     match write {
-        TrustFileWritten::Trust => {
-            if let Some(Err(_)) = trust {
-                return Err(CoreError::refusal(
-                    RefusalCode::TrustDamaged,
-                    format!(
-                        "The trust file (\"{}\") is not a file or a link to one, so heal does not write its copy \
-                        (\"{}\") over it. {} Move it aside, then run \"forklift heal\" again.",
-                        trust_path.to_string_lossy(), copy_path.to_string_lossy(), unchanged
-                    ),
-                    String::new(),
-                ).into());
-            }
-        }
-        TrustFileWritten::Copy => refuse_unwritable_copy_in(match copy {
+        TrustFileWritten::Trust => match trust {
+            Some(Err(_)) => plan(MoveAside, Err(CoreError::refusal(
+                RefusalCode::TrustDamaged,
+                format!(
+                    "The trust file (\"{}\") is not a file or a link to one, so heal does not write its copy \
+                    (\"{}\") over it. {} {}",
+                    trust_path.to_string_lossy(), copy_path.to_string_lossy(), unchanged, MOVE_TRUST_ASIDE
+                ),
+                String::new(),
+            ).into())),
+            _ => plan(Restores, Ok(Some(write))),
+        },
+        // The trust file serves: what stops the copy's write is the copy's.
+        TrustFileWritten::Copy => plan(Settled { served }, refuse_unwritable_copy_in(match copy {
             None => Ok(None),
             Some(Ok(copy)) => Ok(Some(copy.clone())),
             Some(Err(path)) => Err(TrustFileError::NotAFile(path.clone())),
-        })?,
+        }).map(|()| Some(write))),
     }
-
-    Ok(Some(write))
 }
 
-/// Whether `forklift heal` writes the trust file back from its copy, as the two stand now: the
-/// next step a coded refusal of a lost or damaged trust file names exactly when it holds. The same
-/// judgement as [`repair_trust`]'s, read without the ref lock and writing nothing, so it only
-/// chooses the next step a refusal names.
-fn heal_restores_trust() -> bool {
-    matches!(heal_trust_verdict(), TrustHealVerdict::Restores)
-}
-
-/// What `forklift heal` would do with the trust file and its copy as they stand now, judged as
-/// [`heal_restores_trust`] judges it.
-#[derive(Debug, PartialEq, Eq)]
-enum TrustHealVerdict {
-    /// Heal writes the trust file back from its copy.
-    Restores,
-    /// Heal judged both files and restores nothing.
-    Nothing,
-    /// Heal could not judge them: a file, the office head or the served state could not be read,
-    /// or a newer version wrote one of them.
-    Unjudged,
-}
-
-fn heal_trust_verdict() -> TrustHealVerdict {
-    let mut notes = Vec::new();
-    let verdict = match read_trust_files(&mut notes) {
-        Ok(Some(files)) => match plan_trust_repair(&files, &mut notes) {
-            Ok(Some(TrustFileWritten::Trust)) => return TrustHealVerdict::Restores,
-            _ => TrustHealVerdict::Nothing,
-        },
-        Ok(None) => TrustHealVerdict::Nothing,
-        Err(_) => TrustHealVerdict::Unjudged,
-    };
-    match notes.iter().any(|note| note.starts_with(UNCHECKED_TRUST_NOTE_HEAD)) {
-        true => TrustHealVerdict::Unjudged,
-        false => verdict,
+/// What `forklift heal` would leave a person to do with the trust file and its copy as they stand
+/// now: [`plan_trust_repair`]'s judgement, read without the ref lock and writing nothing. With
+/// neither file standing, the anchor is lost, and the ways out are those of the root as far as its
+/// served state reads ([`served_or_unknown`]).
+pub(crate) fn heal_trust_verdict() -> TrustWaysOut {
+    match read_trust_files() {
+        Ok(TrustRead::Files(files)) => plan_trust_repair(&files, &mut Vec::new()).ways_out,
+        Ok(TrustRead::Neither) => TrustWaysOut::LostAnchor { served: served_or_unknown() },
+        Ok(TrustRead::Unchecked(_)) | Err(_) => TrustWaysOut::Unjudged,
     }
 }
 
 /// The refusal of an office chain that does not verify against the trust file's anchor, `refused`
-/// saying why, by what heal would do: [`RefusalCode::TrustDamaged`] naming `forklift heal` when heal
-/// writes the trust file back from a copy that does verify it, `closing` saying what the refused
-/// command left as it was. When heal judged both files and restores neither, `unrestorable` with the
-/// ways out of a trust file or office pallet that changed ([`unverified_office_ways_out`]), since
-/// nothing tells which of the two did. When heal could not judge them, `unrestorable` alone: what
-/// stopped heal is said when heal runs, and no way out is named over a state not judged.
+/// saying why, by what heal would leave to do ([`heal_trust_verdict`]): [`RefusalCode::TrustDamaged`]
+/// naming `forklift heal` when heal writes the trust file back from a copy that does verify it,
+/// `closing` saying what the refused command left as it was. When heal could not judge the files,
+/// `unrestorable` alone: what stopped heal is said when heal runs, and no way out is named over a
+/// state not judged. Otherwise `unrestorable` with the ways out heal's judgement leaves.
 pub(crate) fn unverified_trust_refusal(refused: &str, closing: &str, unrestorable: &str) -> String {
     match heal_trust_verdict() {
-        TrustHealVerdict::Restores => CoreError::refusal(
+        TrustWaysOut::Restores => CoreError::refusal(
             RefusalCode::TrustDamaged,
             format!(
                 "The warehouse's trust file (\"{}\") does not verify the office pallet, but its copy does: {} \
@@ -2531,13 +2635,13 @@ pub(crate) fn unverified_trust_refusal(refused: &str, closing: &str, unrestorabl
             ),
             "forklift heal",
         ).into(),
-        TrustHealVerdict::Nothing => format!("{} {}", unrestorable.trim_end(), unverified_office_ways_out(served_or_unknown())),
-        TrustHealVerdict::Unjudged => unrestorable.to_string(),
+        TrustWaysOut::Unjudged => unrestorable.to_string(),
+        ways_out => format!("{} {}", unrestorable.trim_end(), ways_out.ways_out()),
     }
 }
 
 /// The ways out of an anchor that does not verify the office pallet with no copy heal can restore
-/// from, on a `served` root or a client's: either the trust file or the office changed, and nothing
+/// from, on a `served` root or a client's: either the anchor or the office changed, and nothing
 /// tells which, so only what restores both holds. Lowering from a remote is never named: over an
 /// intact anchor and a forged office it would trade a verified anchor for the remote's.
 fn unverified_office_ways_out(served: bool) -> &'static str {
@@ -2548,26 +2652,23 @@ fn unverified_office_ways_out(served: bool) -> &'static str {
 }
 
 /// The ways out of an office that does not verify against the anchor, on a client's root.
-const UNVERIFIED_OFFICE_WAYS_OUT: &str = "Nothing here tells whether the trust file or the office pallet \
+const UNVERIFIED_OFFICE_WAYS_OUT: &str = "Nothing here tells whether the anchor or the office pallet \
     changed. Restore this warehouse from a backup if you have one, or clone it again (\"forklift clone\") \
     from a remote you trust. With neither, run \"forklift prepare\" in another folder, which starts \
     without this warehouse's history, and enroll there.";
 
 /// The ways out of an office that does not verify against the anchor, on a served root.
-const SERVED_UNVERIFIED_OFFICE_WAYS_OUT: &str = "Nothing here tells whether the trust file or the office \
+const SERVED_UNVERIFIED_OFFICE_WAYS_OUT: &str = "Nothing here tells whether the anchor or the office \
     pallet changed. Restore this warehouse from a backup if you have one. With none, trust cannot be \
     re-established here, since a served warehouse's trust changes only through its server: run \
     \"forklift prepare\" in another folder, which starts without this warehouse's history, enroll \
     there, and serve that.";
 
-/// The next step and the ways out a refusal of the trust file names: `forklift heal` when heal
-/// writes the trust file back from its copy ([`heal_restores_trust`]), and otherwise no step,
-/// with the ways out of a lost anchor that hold on this root, a served one's or a client's.
+/// The next step and the ways out a refusal of the trust file names, as heal would answer the
+/// same state ([`heal_trust_verdict`]).
 pub(crate) fn trust_remedy() -> (String, &'static str) {
-    if heal_restores_trust() {
-        return ("forklift heal".to_string(), "The copy beside it holds an anchor heal can restore the trust file from.");
-    }
-    (String::new(), lost_anchor_ways_out(served_or_unknown()))
+    let ways_out = heal_trust_verdict();
+    (ways_out.next_step(), ways_out.ways_out())
 }
 
 /// Whether this root is served, or its first serve began, or its served state cannot be read: a
@@ -2584,12 +2685,9 @@ fn entry_said(file: &Option<Result<Vec<u8>, String>>, anchor: &Option<TrustAncho
         (None, _) => "is missing",
         (Some(Err(_)), _) => "is not a file or a link to one",
         (Some(Ok(_)), None) => "does not read as an anchor",
-        (Some(Ok(_)), Some(_)) => NOT_VERIFYING,
+        (Some(Ok(_)), Some(_)) => "does not verify the office pallet",
     }
 }
-
-/// What [`entry_said`] says of a file holding an anchor that does not verify the office pallet.
-const NOT_VERIFYING: &str = "does not verify the office pallet";
 
 /// The trust file or its copy, `name`, as heal and the first serve judge it: `None` when nothing
 /// stands there, `Some(Err(path))` when what stands is not a file or a link to one.
@@ -2602,21 +2700,14 @@ fn read_trust_entry(name: &str) -> Result<Option<Result<Vec<u8>, String>>, Strin
 }
 
 /// The refusal of a trust file and a copy neither of which heal can restore the anchor from,
-/// saying of each why (`trust_said`, `copy_said`), with the ways out of a `served` root or a
-/// client's: those of an office that does not verify where the trust file holds an anchor that
-/// does not verify it, since the office may be what changed, else those of a lost anchor, as every
-/// reader of a trust file that is gone or does not parse names them (`trust_remedy`).
-fn neither_usable_refusal(trust_path: &std::path::Path, trust_said: &str, copy_path: &std::path::Path, copy_said: &str, served: bool) -> String {
-    let ways_out = match trust_said == NOT_VERIFYING {
-        true => unverified_office_ways_out(served),
-        false => lost_anchor_ways_out(served),
-    };
+/// saying of each why (`trust_said`, `copy_said`), with the ways out heal's judgement leaves.
+fn neither_usable_refusal(trust_path: &std::path::Path, trust_said: &str, copy_path: &std::path::Path, copy_said: &str, ways_out: TrustWaysOut) -> String {
     CoreError::refusal(
         RefusalCode::TrustDamaged,
         format!(
             "The trust file (\"{}\") {}, and its copy (\"{}\") {}, so heal has nothing to restore the anchor \
             from. Nothing was changed. {}",
-            trust_path.to_string_lossy(), trust_said, copy_path.to_string_lossy(), copy_said, ways_out
+            trust_path.to_string_lossy(), trust_said, copy_path.to_string_lossy(), copy_said, ways_out.ways_out()
         ),
         String::new(),
     ).into()
@@ -4238,10 +4329,12 @@ pub(crate) mod tests {
 
     /// An office refusal heal restores nothing for keeps the caller's words and names the ways out
     /// of the root it is on, a client's or a served one's, and never lower. One heal could not judge
-    /// is the caller's words alone. The client and served rows reach "nothing" through an unborn
-    /// office; the born office whose chain fails is the integration tests' (remote.rs, cli.rs).
-    // Revert: pass `false` for served in `unverified_trust_refusal` → the served row names a clone.
-    // Revert: read `Unjudged` as `Nothing` in `heal_trust_verdict` → the unjudged row names a backup.
+    /// is the caller's words alone. The client and served rows reach a trust file heal keeps
+    /// through an unborn office; the product of what can stand at the two paths is
+    /// audit_utils' `every_refusal_of_the_trust_names_what_heal_leaves`.
+    // Revert: classify the unborn office's kept trust file as `Settled { served: false }` on a
+    // served root → the served row names a clone. Revert: render `Unjudged` with ways out in
+    // `unverified_trust_refusal` → the unjudged row names more than the caller's words.
     #[test]
     fn an_unverified_trust_refusal_names_the_ways_out_of_what_heal_judged() {
         let chain = "The office chain does not reach the genesis parcel g.";
@@ -4266,7 +4359,7 @@ pub(crate) mod tests {
                 "client" => {
                     assert!(refused.starts_with(
                         "Refused: the office chain does not reach the genesis parcel g. Nothing was changed. Nothing here \
-                        tells whether the trust file or the office pallet changed. Restore this warehouse from a backup"
+                        tells whether the anchor or the office pallet changed. Restore this warehouse from a backup"
                     ), "{}: {}", row, refused);
                     assert!(refused.contains("or clone it again (\"forklift clone\") from a remote you trust."), "{}: {}", row, refused);
                 }
@@ -4280,6 +4373,35 @@ pub(crate) mod tests {
             drop(_scope);
             file_utils::remove_dir_all(&dir).ok();
         }
+    }
+
+    /// The ways out of a trust refusal over a lost anchor or one that does not verify are written by
+    /// one renderer, `TrustWaysOut::ways_out`: the two builders it calls, and the four texts they
+    /// choose between, are named nowhere else in this file. Builders and texts are private, so this
+    /// file is their whole domain. What it does not pin: a site that copies their wording, or one
+    /// that renders a `TrustWaysOut` it built itself; `TrustWaysOut` is named outside this file only
+    /// in audit_utils' tests, and its values are built only by `plan_trust_repair` and
+    /// `heal_trust_verdict`.
+    // Revert: call `lost_anchor_ways_out(false)` in another refusal → the count is red.
+    #[test]
+    fn the_trust_ways_out_are_rendered_in_one_place() {
+        // A Windows checkout may carry CRLF line endings.
+        let source = include_str!("office_utils.rs").replace("\r\n", "\n");
+        let tests = source.find("\npub(crate) mod tests {").expect("the tests module");
+        let code = &source[..tests];
+        // Whole identifiers only: neither preceded nor followed by an identifier's character.
+        let named = |name: &str| code.match_indices(name).filter(|(at, _)| {
+            let ident = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            !ident(code[..*at].chars().next_back()) && !ident(code[at + name.len()..].chars().next())
+        }).count();
+        // Each: its definition and the one use.
+        for name in ["lost_anchor_ways_out", "unverified_office_ways_out", "LOST_ANCHOR_WAYS_OUT", "SERVED_LOST_ANCHOR_WAYS_OUT",
+            "UNVERIFIED_OFFICE_WAYS_OUT", "SERVED_UNVERIFIED_OFFICE_WAYS_OUT"] {
+            assert_eq!(named(name), 2, "{} named outside the renderer", name);
+        }
+        let renderer = &code[code.find("pub(crate) fn ways_out(self)").expect("the renderer")..];
+        let renderer = &renderer[..renderer.find("\n    }\n").expect("the renderer's end")];
+        assert!(renderer.contains("lost_anchor_ways_out(served)") && renderer.contains("unverified_office_ways_out(served)"), "{}", renderer);
     }
 
     /// An unborn office beside the trust file is a lost ref on a client, named `ref_damaged`: lower

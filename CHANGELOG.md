@@ -1023,11 +1023,25 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   ways out.** `audit`, `stack`, `undo` of a pallet deletion, `office accept-regenesis` and the other
   commands that check the office against the trust file refused with only the chain's error (for
   example "The warehouse may have been tampered with."). Where `heal` finds no copy that verifies
-  the office, the refusal now says that nothing tells whether the trust file or the office changed,
+  the office, the refusal now says that nothing tells whether the anchor or the office changed,
   and names what works for either: restore the warehouse from a backup, clone it again from a remote
   you trust, or start in another folder (on a served warehouse, a backup or another folder). `heal`
   says the same, and no longer suggests `forklift lower` there, which over an intact anchor and a
   changed office would replace a verified anchor with the remote's.
+- **A lost or damaged trust file beside a copy that does not verify the office no longer suggests
+  `forklift lower`.** Where the trust file is missing, does not parse or is not a file, and its copy
+  holds an anchor that does not verify the office pallet, `heal` and every command that reads the
+  trust file told you to move the copy aside and take the remote's anchor. If the office was what
+  changed, that threw away the warehouse's own anchor. They now name what works whichever changed:
+  a backup, cloning again from a remote you trust, or another folder. And where something other than
+  a file stands at the trust file's path beside a copy that verifies, commands now say what `heal`
+  says: move it aside, then run `forklift heal`, which restores the trust file from its copy. Two
+  equal files holding an anchor that does not verify get the same ways out. Where `heal` could not
+  judge the two files (the office chain could not be read, or the copy was written by a newer
+  Forklift), commands no longer suggest `forklift lower`: they point at what `heal` says when it
+  runs. And a server's first serve of a warehouse whose trust file verifies, beside a copy that is
+  not a file, now says to move the copy aside before running `forklift heal`, which does not write
+  over it.
 - **`heal`'s way out for a folder at a checkout's pallet ref no longer risks the parcel it stands on.**
   When a folder stands at the ref of the pallet a checkout stands on, `heal` told you to shift the
   checkout to another pallet. Nothing else may hold the parcel the checkout stood on, so after that

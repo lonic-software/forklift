@@ -3904,7 +3904,7 @@ fn an_office_chain_refusal_with_no_copy_names_ways_out_that_work() {
         assert!(message.contains(&format!("The office chain does not reach the genesis parcel {}", current)), "{:?}: {}", args, value);
         assert!(!message.contains("An acceptance of the remote's re-genesis"), "{:?}: {}", args, value);
         assert!(message.contains(
-            "The warehouse may have been tampered with. Nothing here tells whether the trust file or the office \
+            "The warehouse may have been tampered with. Nothing here tells whether the anchor or the office \
             pallet changed. Restore this warehouse from a backup if you have one, or clone it again (\"forklift \
             clone\") from a remote you trust."
         ), "{:?}: {}", args, value);
@@ -3917,7 +3917,7 @@ fn an_office_chain_refusal_with_no_copy_names_ways_out_that_work() {
     let healed = area.forklift("b", &["heal"]);
     let said = format!("{}{}", stdout(&healed), stderr(&healed));
     assert!(said.contains("does not verify the office pallet, and its copy"), "{}", said);
-    assert!(said.contains("Nothing here tells whether the trust file or the office pallet changed."), "{}", said);
+    assert!(said.contains("Nothing here tells whether the anchor or the office pallet changed."), "{}", said);
     assert!(!said.contains("forklift lower"), "{}", said);
     assert_eq!(std::fs::read(&trust).unwrap(), interrupted, "heal writes nothing");
 

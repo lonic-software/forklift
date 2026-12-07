@@ -775,10 +775,17 @@ not parse, or something other than a file stands in its place. Nothing was chang
 can neither sign nor write unsigned until its anchor is back.
 
 When heal can mend it, the refusal's next step is `forklift heal`: the copy still verifies the office
-pallet, while the trust file is missing, does not parse, or parses but verifies nothing. When the next
-step is empty, heal cannot, and the message names the ways out below. A warehouse that is served, or
-whose first serve began, gets ways out without `forklift lower`, since its trust moves only through
-its server.
+pallet, while the trust file is missing, does not parse, or parses but verifies nothing. Where the copy
+verifies but something other than a file stands at the trust file's path, heal does not write over it:
+move it aside, then run `forklift heal`. When the next step is empty, heal cannot, and the message
+names the ways out below. A warehouse that is served, or whose first serve began, gets ways out
+without `forklift lower`, since its trust moves only through its server.
+
+Where the trust file or its copy holds an anchor that does not verify the office pallet, nothing here
+tells whether that anchor or the office changed, so the message names only a backup, cloning again
+from a remote you trust, or starting over in another folder. It never names `forklift lower` there:
+over an intact anchor and a tampered office, lowering would trade the warehouse's own anchor for the
+remote's. The list below applies where nothing that reads as an anchor verifies anything.
 
 - Run `forklift heal` first. Where the copy `.forklift/trust-copy` still holds the anchor, heal
   writes the trust file back from it (and a missing or stale copy from the trust file), and reports
@@ -801,7 +808,12 @@ its server.
 A server's first serve of a warehouse refuses as `trust_damaged` when its trust file stands but does
 not verify its office pallet, or the copy beside it differs from it. The refusal says what to do: in
 the warehouse, run `forklift heal` when one of the two files verifies the office; when both do but
-differ, move aside the one you do not trust first. When neither does, take the ways out above. It
+differ, move aside the one you do not trust first, and move aside what stands at the trust file's
+path, or at its copy's, first when it is not a file. When neither does, take the ways out above:
+those of an anchor or office that changed where either file holds an anchor, and otherwise those of
+a lost anchor. Where heal could not judge the two files at all (the office chain could not be read,
+or the copy was written by a newer Forklift), the refusal names no way out of its own: run
+`forklift heal`, which says what kept it, settle that, and run it again. It
 refuses as `trust_damaged` too when the trust file is missing beside a born office pallet or a
 standing copy, and as `ref_damaged` when the trust file stands beside an unborn office pallet with no
 copy that matches it, or not reading as an anchor: an enrollment or a first `lower` stopped part way. To run it again, move the
