@@ -894,6 +894,13 @@ pub fn regenesis(confirm: bool) -> Result<(), String> {
 /// * `confirm`     - The new genesis being accepted, or `None` to only describe the reset.
 /// * `drop_office` - The local office head to drop, which the new anchor does not adopt.
 pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<String>) -> Result<(), String> {
+    // Checked here rather than by the parser, so that every flag still parses on its own.
+    if confirm.is_none() && drop_office.is_some() {
+        return Err(
+            "--drop-office takes effect only with --confirm <genesis>. Nothing was accepted.".to_string()
+        );
+    }
+
     let client = RemoteClient::for_warehouse()?;
 
     let Some(confirmed) = confirm else {

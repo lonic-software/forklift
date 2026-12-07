@@ -3752,6 +3752,13 @@ fn accepting_a_regenesis_refuses_to_drop_an_unlifted_office_head_unless_it_is_na
         assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), trust, "{:?}: the anchor stands", named);
     }
 
+    // Without --confirm, --drop-office accepts nothing, even naming the right head.
+    let unconfirmed = area.forklift("b", &["office", "accept-regenesis", "--drop-office", &unlifted]);
+    assert!(!unconfirmed.status.success(), "{}", stdout(&unconfirmed));
+    assert!(stderr(&unconfirmed).contains("--drop-office takes effect only with --confirm"), "{}", stderr(&unconfirmed));
+    assert_eq!(std::fs::read_to_string(&office).unwrap().trim(), unlifted, "unconfirmed: the office stands");
+    assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), trust, "unconfirmed: the anchor stands");
+
     let accepted = area.forklift("b", &["office", "accept-regenesis", "--confirm", &current, "--drop-office", &unlifted]);
     assert_success(&accepted);
     assert!(stdout(&accepted).contains(&format!("Dropped office head: {}", unlifted)), "{}", stdout(&accepted));

@@ -2102,7 +2102,7 @@ pub enum OfficeAction {
         confirm: Option<String>,
 
         /// Drop this warehouse's office head, which the new anchor does not adopt (it must be the head the refusal named)
-        #[arg(long, value_name = "HEAD", requires = "confirm")]
+        #[arg(long, value_name = "HEAD")]
         drop_office: Option<String>,
     },
 
