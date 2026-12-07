@@ -1590,8 +1590,8 @@ pub enum TrustInstalled {
     /// This call wrote the anchor (and moved the office, if the install named one).
     Written,
 
-    /// The anchor and the office already carried the install; neither was written, only a copy
-    /// left behind.
+    /// The anchor and the office already carried the install; neither was written. Only a copy an
+    /// earlier install left behind is written.
     AlreadyInPlace,
 }
 
@@ -1614,7 +1614,8 @@ pub enum TrustInstalled {
 /// # Returns
 /// * `Ok(Written)`         - This call wrote the install; the anchor and the office both carry it.
 /// * `Ok(AlreadyInPlace)`  - The anchor and the office already carried the install; neither was
-///                           written (only a copy left behind) and no precondition was checked.
+///                           written (only a copy an earlier install left behind is) and no
+///                           precondition was checked.
 /// * `Err(RefUpdateError)` - `OfficeMoved`, `AnchorMoved` or `PalletsMoved` if what the caller read
 ///                           moved (nothing was written); `Failed` if the chain of custody does
 ///                           not match or a write failed (the warehouse is as before, unless the
@@ -1894,6 +1895,50 @@ pub fn mend_trust_copy(lock: &crate::util::lock_utils::RefLock, anchor_bytes: &[
             refuse_unwritable_copy_in(copy)?;
             write_trust_copy(lock, anchor_bytes)
         }
+    }
+}
+
+/// What [`level_trust_copy`] did with the trust file's copy.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TrustCopyLevel {
+    /// Nothing was written: the copy already matches, or the trust file no longer holds the bytes
+    /// the caller judged.
+    Unchanged,
+    /// The copy was written from the trust file.
+    Written,
+    /// Nothing was written: heal judges the trust file and its copy otherwise (it refuses them,
+    /// notes them, or writes the trust file instead), or they could not be read.
+    LeftForHeal,
+}
+
+/// Write the trust file's copy from the trust file exactly where `forklift heal` would
+/// ([`plan_trust_repair`]), and only while the trust file holds `anchor_bytes`, the bytes the
+/// caller judged. Under the ref lock, `lock`. Unlike [`mend_trust_copy`], which trusts its caller
+/// to have just installed `anchor_bytes`, this never writes over a copy heal would refuse to
+/// choose between, and never refuses for a copy it cannot write: it leaves both to heal.
+///
+/// # Returns
+/// * `Ok(TrustCopyLevel)` - What was done.
+/// * `Err(String)`        - The copy heal would write could not be written.
+pub fn level_trust_copy(lock: &crate::util::lock_utils::RefLock, anchor_bytes: &[u8]) -> Result<TrustCopyLevel, String> {
+    let files = match read_trust_files() {
+        Ok(TrustRead::Files(files)) => files,
+        Ok(TrustRead::Neither) | Ok(TrustRead::Unchecked(_)) | Err(_) => return Ok(TrustCopyLevel::LeftForHeal),
+    };
+
+    match &files.trust {
+        Some(Ok(trust)) if trust.as_slice() == anchor_bytes => {}
+        _ => return Ok(TrustCopyLevel::Unchanged),
+    }
+
+    let mut notes = Vec::new();
+    match plan_trust_repair(&files, &mut notes).outcome {
+        Ok(Some(TrustFileWritten::Copy)) => {
+            write_trust_copy(lock, anchor_bytes)?;
+            Ok(TrustCopyLevel::Written)
+        }
+        Ok(None) if notes.is_empty() => Ok(TrustCopyLevel::Unchanged),
+        _ => Ok(TrustCopyLevel::LeftForHeal),
     }
 }
 

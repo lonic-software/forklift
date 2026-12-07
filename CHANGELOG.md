@@ -1033,7 +1033,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   `.forklift/trust-copy` left the copy holding the previous anchor, or missing, and running it again
   said there was nothing to accept without writing the copy. Until `forklift heal` ran, losing the
   trust file then left the warehouse with no anchor to restore. Running it again now writes the
-  copy, and still says there is nothing to accept.
+  copy wherever `forklift heal` would, and says so beside "nothing to accept". Where heal would
+  not settle the two files that way, it writes nothing and names `forklift heal`.
 - **An office that does not verify against the trust file, with no copy to restore from, now names
   ways out.** `audit`, `stack`, `undo` of a pallet deletion, `office accept-regenesis` and the other
   commands that check the office against the trust file refused with only the chain's error (for
