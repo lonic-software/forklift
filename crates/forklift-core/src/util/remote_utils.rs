@@ -8940,7 +8940,7 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
 pub async fn accept_regenesis(client: &RemoteClient,
                               confirmed: &str,
                               drop_office: Option<&str>)
-    -> Result<RegenesisAcceptance, String> {
+    -> Result<RegenesisAnswer, String> {
     let (local, local_bytes, remote_trust, info) = match pending_regenesis(client).await? {
         RegenesisState::Pending { local, local_bytes, remote, info } => (local, local_bytes, remote, info),
         // Nothing is pending. That is success only if the confirmed value is the one held;
@@ -8952,7 +8952,7 @@ pub async fn accept_regenesis(client: &RemoteClient,
         // would refuse or cannot write is left to heal.
         RegenesisState::InSync { local, local_bytes } if local.genesis == confirmed => {
             let lock = crate::util::lock_utils::RefLock::acquire()?;
-            return Ok(RegenesisAcceptance::InSync(office_utils::level_trust_copy(&lock, &local_bytes)?));
+            return Ok(RegenesisAnswer::InSync(office_utils::level_trust_copy(&lock, &local_bytes)?));
         }
         RegenesisState::InSync { local, .. } => {
             return Err(trust_utils::confirm_not_pending(client.url(), &local.genesis, confirmed).into());
@@ -9020,13 +9020,13 @@ pub async fn accept_regenesis(client: &RemoteClient,
     let written = installed == office_utils::TrustInstalled::Written;
     let dropped_office_head = if written { lost } else { None };
 
-    Ok(RegenesisAcceptance::Accepted(RegenesisAccepted {
+    Ok(RegenesisAnswer::Accepted(RegenesisAccepted {
         replaced: local, adopted: new_anchor, unvouched: judgement.unvouched, written, dropped_office_head,
     }))
 }
 
 /// What [`accept_regenesis`] answered.
-pub enum RegenesisAcceptance {
+pub enum RegenesisAnswer {
     /// The re-genesis was accepted (or another bay installed it first).
     Accepted(RegenesisAccepted),
 

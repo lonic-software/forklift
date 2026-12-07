@@ -937,8 +937,8 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
     let not_dropped = "No office head was dropped by this run.";
 
     let acceptance = match remote_utils::accept_regenesis(&client, &confirmed, drop_office.as_deref()).await? {
-        remote_utils::RegenesisAcceptance::Accepted(acceptance) => acceptance,
-        remote_utils::RegenesisAcceptance::InSync(copy) => return in_sync_answer(copy, drop_office.is_some(), not_dropped),
+        remote_utils::RegenesisAnswer::Accepted(acceptance) => acceptance,
+        remote_utils::RegenesisAnswer::InSync(copy) => return in_sync_answer(copy, drop_office.is_some(), not_dropped),
     };
 
     let opening = if acceptance.written {
@@ -980,13 +980,13 @@ fn in_sync_answer(copy: office_utils::TrustCopyLevel, drop_office: bool, not_dro
     match copy {
         office_utils::TrustCopyLevel::Unchanged => {}
         office_utils::TrustCopyLevel::Written => message = format!(
-            "{}\nThe trust file's copy did not match the trust file, as an acceptance that stopped before writing it \
-            leaves it, and was written from the trust file.",
+            "{}\nThe trust file's copy did not match the trust file (an acceptance that stopped before writing it \
+            leaves it so) and was written from it.",
             message
         ),
         office_utils::TrustCopyLevel::LeftForHeal => message = format!(
-            "{}\nThe trust file's copy does not match the trust file, and this command does not settle which to keep; \
-            run \"forklift heal\" to see what stands.",
+            "{}\nThe trust file's copy does not plainly match the trust file, and this command neither judged nor \
+            wrote it; run \"forklift heal\" to see what stands.",
             message
         ),
     }

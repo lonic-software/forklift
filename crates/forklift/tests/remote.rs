@@ -3877,7 +3877,7 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
 // copy before the `confirmed` check → the wrong confirm writes it.
 #[test]
 fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
-    for copy_left in ["previous", "missing", "differ"] {
+    for copy_left in ["previous", "missing", "differ", "directory", "newer"] {
         let area = TestArea::new(&format!("regenesis-accept-copy-left-{}", copy_left));
         let _server = regenesis_on_remote(&area, |server| {
             assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
@@ -3901,7 +3901,12 @@ fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
         match copy_left {
             "previous" => std::fs::write(&copy, &previous).unwrap(),
             "missing" => forklift_core::util::file_utils::remove_file(&copy).unwrap(),
-            _ => std::fs::write(&copy, &differing).unwrap(),
+            "differ" => std::fs::write(&copy, &differing).unwrap(),
+            "directory" => {
+                forklift_core::util::file_utils::remove_file(&copy).unwrap();
+                std::fs::create_dir(&copy).unwrap();
+            }
+            _ => std::fs::write(&copy, "version = 999\n").unwrap(),
         }
         let left = std::fs::read(&copy).ok();
 
@@ -3918,12 +3923,21 @@ fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
         assert!(message.contains("nothing to accept"), "{}: {}", copy_left, value);
         assert_eq!(std::fs::read(&trust).unwrap(), accepted, "{}: the trust file is untouched", copy_left);
 
+        let left_for_heal = "The trust file's copy does not plainly match the trust file, and this command neither \
+            judged nor wrote it; run \"forklift heal\" to see what stands.";
+        // A copy that cannot be written over is left, and the answer still succeeds.
+        if copy_left == "directory" || copy_left == "newer" {
+            assert!(message.contains(left_for_heal), "{}: {}", copy_left, value);
+            match copy_left {
+                "directory" => assert!(copy.is_dir(), "directory: the copy's path is left"),
+                _ => assert_eq!(std::fs::read(&copy).unwrap(), b"version = 999\n".to_vec(), "newer: the copy is left"),
+            }
+            continue;
+        }
+
         if copy_left == "differ" {
             assert_eq!(std::fs::read(&copy).unwrap(), differing, "differ: a copy heal would not choose over is left");
-            assert!(message.contains(
-                "The trust file's copy does not match the trust file, and this command does not settle which to keep; \
-                run \"forklift heal\" to see what stands."
-            ), "{}", value);
+            assert!(message.contains(left_for_heal), "{}", value);
             let healed = area.forklift("b", &["heal"]);
             assert!(!healed.status.success(), "differ: heal refuses to choose: {}{}", stdout(&healed), stderr(&healed));
             assert!(stderr(&healed).contains("differ, and both verify the office pallet"), "{}", stderr(&healed));
@@ -3932,8 +3946,8 @@ fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
 
         assert_eq!(std::fs::read(&copy).ok(), Some(accepted.clone()), "{}: the copy is brought level with the trust file", copy_left);
         assert!(message.contains(
-            "The trust file's copy did not match the trust file, as an acceptance that stopped before writing it \
-            leaves it, and was written from the trust file."
+            "The trust file's copy did not match the trust file (an acceptance that stopped before writing it leaves \
+            it so) and was written from it."
         ), "{}: {}", copy_left, value);
 
         // The copy now stands in for a lost trust file.

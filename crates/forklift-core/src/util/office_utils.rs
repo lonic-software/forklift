@@ -1930,6 +1930,10 @@ pub fn level_trust_copy(lock: &crate::util::lock_utils::RefLock, anchor_bytes: &
         Some(Ok(trust)) if trust.as_slice() == anchor_bytes => {}
         _ => return Ok(TrustCopyLevel::Unchanged),
     }
+    // A copy that is the trust file needs nothing, whatever heal would note of the anchor both hold.
+    if matches!(&files.copy, Some(Ok(copy)) if copy.as_slice() == anchor_bytes) {
+        return Ok(TrustCopyLevel::Unchanged);
+    }
 
     let mut notes = Vec::new();
     match plan_trust_repair(&files, &mut notes).outcome {
