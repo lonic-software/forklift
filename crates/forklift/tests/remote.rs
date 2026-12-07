@@ -3552,6 +3552,12 @@ fn regenesis_is_gated_by_the_static_token_and_accepted_consciously() {
     // Nothing is pending now. Re-confirming the held value is success; confirming any other is
     // refused, so a caller never reads "nothing to accept" as its value being trusted.
     assert_success(&area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]));
+    // Nor is a --drop-office answered "nothing to accept": nothing is lost, so it is refused.
+    let accepted_office = std::fs::read_to_string(area.path("b/.forklift/meta/office")).unwrap();
+    let in_sync_drop = area.forklift("b", &["office", "accept-regenesis", "--confirm", &current, "--drop-office", &office_head]);
+    assert!(!in_sync_drop.status.success(), "{}", stdout(&in_sync_drop));
+    assert!(stderr(&in_sync_drop).contains("loses no office head"), "{}", stderr(&in_sync_drop));
+    assert_eq!(std::fs::read_to_string(area.path("b/.forklift/meta/office")).unwrap(), accepted_office);
     let stale = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &previous]);
     let details = trust_changed_details(&stale);
     assert_eq!(details["what_changed"], "unexpected");

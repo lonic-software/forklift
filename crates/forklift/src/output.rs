@@ -921,8 +921,9 @@ impl ErrorCode {
                  server's warehouse to the new one, server-side, lets the move run again",
             ErrorCode::ConfirmationRequired =>
                 "A destructive command had something to destroy (for lower, a resolution named \
-                 theirs) and was run without --confirm; it showed what it would destroy, changed nothing, and running it again with --confirm \
-                 destroys it. For office accept-regenesis, the confirmation is --drop-office naming the office head it would drop",
+                 theirs) and was run without its confirmation: --confirm, or for office accept-regenesis, \
+                 --drop-office naming the office head it would drop. It showed what it would destroy, changed \
+                 nothing, and running it again with that confirmation destroys it",
             ErrorCode::WarehouseFormatOlder =>
                 "The warehouse is in an older format than this build reads; \"forklift upgrade\" moves it to this one",
             ErrorCode::WarehouseFormatNewer =>
