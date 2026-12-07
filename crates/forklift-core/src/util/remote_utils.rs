@@ -8826,8 +8826,9 @@ pub enum RegenesisState {
         remote: TrustAnchorDto,
         info: WarehouseInfo,
     },
-    /// The remote's anchor is the held one.
-    InSync { local: office_utils::TrustAnchor },
+    /// The remote's anchor is the held one: the held anchor and the trust file's bytes it was read
+    /// from.
+    InSync { local: office_utils::TrustAnchor, local_bytes: Vec<u8> },
 }
 
 /// The re-genesis `office accept-regenesis` would act on. Shared by the describing and the
@@ -8861,7 +8862,7 @@ pub async fn pending_regenesis(client: &RemoteClient) -> Result<RegenesisState, 
         // sides, and nothing accepted. In sync is said only of an office the held anchor verifies.
         office_on_held_anchor(&local, &info)?;
 
-        return Ok(RegenesisState::InSync { local });
+        return Ok(RegenesisState::InSync { local, local_bytes });
     }
 
     Ok(RegenesisState::Pending { local, local_bytes, remote, info })
@@ -8923,7 +8924,8 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
 ///                                            bay installed the same anchor first).
 /// * `Ok(None)`                             - The remote's anchor is already the held one, the
 ///                                            office verifies against it, and `confirmed` names
-///                                            it: already accepted.
+///                                            it: already accepted. The trust file's copy is
+///                                            brought level with the trust file if it was not.
 /// * `Err(String)`                          - If either side holds no anchor, the anchors match
 ///                                            but the office does not verify against the held one
 ///                                            ([`office_on_held_anchor`]), the custody chain does
@@ -8942,8 +8944,16 @@ pub async fn accept_regenesis(client: &RemoteClient,
         // Nothing is pending. That is success only if the confirmed value is the one held;
         // otherwise the remote moved away from what was shown, and saying "nothing to accept"
         // would let a caller believe its value is now trusted.
-        RegenesisState::InSync { local } if local.genesis == confirmed => return Ok(None),
-        RegenesisState::InSync { local } => {
+        // An acceptance that stopped after its office write and before its copy write leaves this
+        // state with the copy behind, so it is brought level as an install's retry brings it
+        // (`install_trust`): under the ref lock, and only while the trust file still holds what was
+        // judged in sync.
+        RegenesisState::InSync { local, local_bytes } if local.genesis == confirmed => {
+            let lock = crate::util::lock_utils::RefLock::acquire()?;
+            office_utils::mend_trust_copy(&lock, &local_bytes)?;
+            return Ok(None);
+        }
+        RegenesisState::InSync { local, .. } => {
             return Err(trust_utils::confirm_not_pending(client.url(), &local.genesis, confirmed).into());
         }
     };
@@ -9024,7 +9034,8 @@ pub struct RegenesisAccepted {
     pub unvouched: Vec<String>,
 
     /// Whether this run's install wrote the adopted anchor (false: another bay of this warehouse
-    /// installed exactly it meanwhile, and this run changed nothing).
+    /// installed exactly it meanwhile, and this run moved neither the anchor nor the office; it
+    /// writes only the trust file's copy, when that was left behind).
     pub written: bool,
 
     /// The office head this run dropped (one the remote's office history does not reach), if any.

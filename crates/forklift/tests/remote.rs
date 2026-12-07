@@ -3866,6 +3866,48 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
     assert_success(&area.forklift("b", &["lower"]));
 }
 
+/// FORK-647: an acceptance stopped after its office move and before its copy write leaves the
+/// trust file and the office new and the copy old, or missing. Accepting the same genesis again
+/// answers in sync and writes the copy, as an install's retry does, so a trust file lost after it
+/// is restored from a copy that verifies the office.
+// Revert: answer the in-sync `--confirm` without `mend_trust_copy` → the copy stays the previous
+// anchor (or missing) → red.
+#[test]
+fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
+    for copy_left in ["previous", "missing"] {
+        let area = TestArea::new(&format!("regenesis-accept-copy-left-{}", copy_left));
+        let _server = regenesis_on_remote(&area, |server| {
+            assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
+        });
+        let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"].as_str().unwrap().to_string();
+        let previous = std::fs::read(area.path("b/.forklift/trust")).unwrap();
+        assert_success(&area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]));
+
+        let trust = area.path("b/.forklift/trust");
+        let copy = area.path("b/.forklift/trust-copy");
+        let accepted = std::fs::read(&trust).unwrap();
+        assert_ne!(accepted, previous, "{}: the acceptance wrote the new anchor", copy_left);
+        match copy_left {
+            "previous" => std::fs::write(&copy, &previous).unwrap(),
+            _ => forklift_core::util::file_utils::remove_file(&copy).unwrap(),
+        }
+
+        let again = area.forklift("b", &["--json", "office", "accept-regenesis", "--confirm", &current]);
+        assert_success(&again);
+        let value = json_of(&again);
+        assert_eq!(value["data"]["accepted"], false, "{}: {}", copy_left, value);
+        assert!(value["data"]["message"].as_str().unwrap().contains("nothing to accept"), "{}: {}", copy_left, value);
+        assert_eq!(std::fs::read(&trust).unwrap(), accepted, "{}: the trust file is untouched", copy_left);
+        assert_eq!(std::fs::read(&copy).ok(), Some(accepted.clone()), "{}: the copy is brought level with the trust file", copy_left);
+
+        // The copy now stands in for a lost trust file.
+        forklift_core::util::file_utils::remove_file(&trust).unwrap();
+        assert_success(&area.forklift("b", &["heal"]));
+        assert_eq!(std::fs::read(&trust).unwrap(), accepted, "{}: heal restores the accepted anchor from the copy", copy_left);
+        assert_success(&area.forklift("b", &["lower"]));
+    }
+}
+
 /// The same state with the trust file's copy lost too: heal has nothing to restore the trust file
 /// from, and nothing tells the state from an office damaged or tampered with, so every reader of the
 /// office refuses the same way, with no heal and no story of a stopped acceptance, naming the ways

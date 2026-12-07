@@ -1590,7 +1590,8 @@ pub enum TrustInstalled {
     /// This call wrote the anchor (and moved the office, if the install named one).
     Written,
 
-    /// The anchor and the office already carried the install; nothing was written.
+    /// The anchor and the office already carried the install; neither was written, only a copy
+    /// left behind.
     AlreadyInPlace,
 }
 
@@ -1606,13 +1607,14 @@ pub enum TrustInstalled {
 /// landed may not be durable), a new anchor beside the old office puts the old anchor back (still
 /// inside the hold), and anything else fails naming both.
 ///
-/// An install whose anchor and office are both already in place succeeds without writing: another
-/// bay or request installed the same trust (accepted the same re-genesis) first.
+/// An install whose anchor and office are both already in place succeeds without moving either:
+/// another bay or request installed the same trust (accepted the same re-genesis) first, or an
+/// install stopped before its copy write, whose copy this one writes ([`mend_trust_copy`]).
 ///
 /// # Returns
 /// * `Ok(Written)`         - This call wrote the install; the anchor and the office both carry it.
-/// * `Ok(AlreadyInPlace)`  - The anchor and the office already carried the install; nothing was
-///                           written and no precondition was checked.
+/// * `Ok(AlreadyInPlace)`  - The anchor and the office already carried the install; neither was
+///                           written (only a copy left behind) and no precondition was checked.
 /// * `Err(RefUpdateError)` - `OfficeMoved`, `AnchorMoved` or `PalletsMoved` if what the caller read
 ///                           moved (nothing was written); `Failed` if the chain of custody does
 ///                           not match or a write failed (the warehouse is as before, unless the

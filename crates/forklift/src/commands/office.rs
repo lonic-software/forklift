@@ -949,7 +949,7 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
     let opening = if acceptance.written {
         "Accepted the re-genesis."
     } else {
-        "The re-genesis was already accepted: another run installed it first, and this one changed nothing."
+        "The re-genesis was already accepted: another run installed it first, and this one moved neither the trust anchor nor the office."
     };
     let mut message = format!(
         "{}\n\
@@ -982,7 +982,8 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
 #[derive(Serialize)]
 pub(crate) struct RegenesisAcceptance {
     /// Whether this run accepted the re-genesis (false: it was already accepted, by an earlier
-    /// run or a concurrent one, and this run changed nothing).
+    /// run or a concurrent one, and this run moved neither the trust anchor nor the office; it
+    /// writes only the trust file's copy, when an earlier run left it behind).
     accepted: bool,
 
     /// The office head this run dropped: an office change made here that the remote's office
