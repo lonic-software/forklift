@@ -2091,12 +2091,19 @@ pub enum OfficeAction {
                       chain of custody); verify out-of-band that the reset is legitimate before \
                       confirming. Without --confirm, shows what would be accepted and refuses. \
                       --confirm takes the new genesis being accepted, and accepts only if that is \
-                      still the remote's genesis — so what is accepted is exactly what was shown."
+                      still the remote's genesis — so what is accepted is exactly what was shown. \
+                      An office change made here and never lifted is lost by accepting, since the \
+                      new anchor does not adopt it: the acceptance refuses, naming that office \
+                      head, until --drop-office names it."
     )]
     AcceptRegenesis {
         /// Accept the new anchor, whose genesis must be this value (without it, the reset is only described)
         #[arg(long, value_name = "GENESIS")]
         confirm: Option<String>,
+
+        /// Drop this warehouse's office head, which the new anchor does not adopt (it must be the head the refusal named)
+        #[arg(long, value_name = "HEAD", requires = "confirm")]
+        drop_office: Option<String>,
     },
 
     /// List the users and their keys (the default)

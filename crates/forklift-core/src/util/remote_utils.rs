@@ -8907,9 +8907,15 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
 /// *now*, re-read here, so what is accepted is exactly what was shown — never whatever the remote
 /// returns by the time this runs.
 ///
+/// The office head it replaces is lost unless the new anchor's `adopts` reaches it (an office
+/// change made here and never lifted), and after the reset nothing lifts it ([`push_local_trust`]
+/// refuses the changed anchor). So such a head is replaced only when `drop_office` names exactly
+/// it, and `drop_office` naming anything else, a head when none would be lost included, refuses.
+///
 /// # Arguments
-/// * `client`    - The remote.
-/// * `confirmed` - The new genesis being accepted.
+/// * `client`      - The remote.
+/// * `confirmed`   - The new genesis being accepted.
+/// * `drop_office` - The local office head the caller agrees to lose, if any.
 ///
 /// # Returns
 /// * `Ok(Some((TrustAnchor, TrustAnchor, Vec<String>)))` - The replaced and the adopted anchor,
@@ -8921,10 +8927,13 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
 ///                                            but the office does not verify against the held one
 ///                                            ([`office_on_held_anchor`]), the custody chain does
 ///                                            not match or `confirmed` is not the remote's genesis
-///                                            now (both `trust_changed` refusals), or a transfer
+///                                            now (both `trust_changed` refusals), the office head
+///                                            that would be lost is not the one `drop_office`
+///                                            names (`confirmation_required`), or a transfer
 ///                                            failed.
 pub async fn accept_regenesis(client: &RemoteClient,
-                              confirmed: &str)
+                              confirmed: &str,
+                              drop_office: Option<&str>)
     -> Result<Option<(office_utils::TrustAnchor, office_utils::TrustAnchor, Vec<String>)>, String> {
     let (local, local_bytes, remote_trust, info) = match pending_regenesis(client).await? {
         RegenesisState::Pending { local, local_bytes, remote, info } => (local, local_bytes, remote, info),
@@ -8958,6 +8967,11 @@ pub async fn accept_regenesis(client: &RemoteClient,
     fetch_meta_history(client, remote_office_head, &Progress::NONE).await?;
     fetch_adopted_history(client, remote_trust).await?;
 
+    // The install below moves the office only while it still holds `local_office_head`, so the
+    // head judged here is the one replaced.
+    let lost = office_head_lost(local_office_head.as_deref(), remote_trust.adopts.as_deref())?;
+    check_drop_office(lost.as_deref(), drop_office, confirmed)?;
+
     // Never adopt an anchor whose chain does not even verify against itself.
     let new_anchor = remote_trust.to_anchor();
     let new_office_state = crate::util::audit_utils::verify_office_chain(&new_anchor, remote_office_head)?;
@@ -8980,6 +8994,77 @@ pub async fn accept_regenesis(client: &RemoteClient,
     })?;
 
     Ok(Some((local, new_anchor, judgement.unvouched)))
+}
+
+/// The office head an acceptance would lose: the local one, when the new anchor's `adopts` is
+/// neither it nor descends from it. Its history must be held (`fetch_adopted_history`).
+///
+/// # Arguments
+/// * `local`  - The local office head (`None`: unborn, so nothing is lost).
+/// * `adopts` - The office head the new anchor adopts.
+///
+/// # Returns
+/// * `Ok(Option<String>)` - The head that would be lost, if any.
+/// * `Err(String)`        - If the anchor adopts nothing, which a re-genesis anchor always does,
+///                          or the adopted history could not be read.
+fn office_head_lost(local: Option<&str>, adopts: Option<&str>) -> Result<Option<String>, String> {
+    let Some(local) = local else {
+        return Ok(None);
+    };
+
+    let Some(adopts) = adopts else {
+        return Err(
+            "The remote's new trust anchor pins no adopted office head, which a re-genesis always does. \
+            Nothing was accepted.".to_string()
+        );
+    };
+
+    Ok((!merge_utils::is_ancestor(local, adopts)?).then(|| local.to_string()))
+}
+
+/// Refuse an acceptance unless `drop_office` names exactly the office head it would lose (`lost`),
+/// and nothing when none would be lost.
+///
+/// # Arguments
+/// * `lost`        - The office head the acceptance would lose ([`office_head_lost`]).
+/// * `drop_office` - The head the caller agreed to lose.
+/// * `confirmed`   - The genesis being accepted, for the next step.
+fn check_drop_office(lost: Option<&str>, drop_office: Option<&str>, confirmed: &str) -> Result<(), String> {
+    match (lost, drop_office) {
+        (None, None) => Ok(()),
+        (Some(lost), Some(named)) if lost == named => Ok(()),
+        (None, Some(named)) => Err(format!(
+            "--drop-office names the office head {}, but accepting this re-genesis loses no office head: the \
+            new anchor adopts this warehouse's office history. Nothing was accepted; run it again without \
+            --drop-office.",
+            named
+        )),
+        (Some(lost), named) => {
+            let opening = match named {
+                None => format!(
+                    "Accepting this re-genesis would drop this warehouse's office head {}, which the new anchor's \
+                    adopted history does not reach: an office change made here and never lifted. After the reset \
+                    it can no longer be lifted.",
+                    lost
+                ),
+                Some(named) => format!(
+                    "--drop-office names the office head {}, but the one accepting this re-genesis would drop is {}.",
+                    named, lost
+                ),
+            };
+
+            Err(CoreError::refusal_with_details(
+                RefusalCode::ConfirmationRequired,
+                format!("{} Nothing was accepted.", opening),
+                format!(
+                    "Check that the office changes at {} are not needed, then run \"forklift office \
+                    accept-regenesis --confirm {} --drop-office {}\" to drop them.",
+                    lost, confirmed, lost
+                ),
+                serde_json::json!({ "genesis": confirmed, "office_head": lost }),
+            ).into())
+        }
+    }
 }
 
 /// Push the local trust state (lift direction): establish the anchor on the remote when

@@ -887,11 +887,13 @@ pub fn regenesis(confirm: bool) -> Result<(), String> {
 ///
 /// Without `confirm`, describes the reset and refuses with `trust_changed`, whose details carry
 /// the new genesis. With it, accepts only if `confirm` is still the remote's genesis — the
-/// acceptance is bound to the value that was shown, not to whatever the remote holds now.
+/// acceptance is bound to the value that was shown, not to whatever the remote holds now. An
+/// office head the new anchor does not adopt is dropped only when `drop_office` names it.
 ///
 /// # Arguments
-/// * `confirm` - The new genesis being accepted, or `None` to only describe the reset.
-pub async fn accept_regenesis(confirm: Option<String>) -> Result<(), String> {
+/// * `confirm`     - The new genesis being accepted, or `None` to only describe the reset.
+/// * `drop_office` - The local office head to drop, which the new anchor does not adopt.
+pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<String>) -> Result<(), String> {
     let client = RemoteClient::for_warehouse()?;
 
     let Some(confirmed) = confirm else {
@@ -924,7 +926,8 @@ pub async fn accept_regenesis(confirm: Option<String>) -> Result<(), String> {
         ).into());
     };
 
-    let Some((old, new, unvouched)) = remote_utils::accept_regenesis(&client, &confirmed).await? else {
+    let Some((old, new, unvouched)) =
+        remote_utils::accept_regenesis(&client, &confirmed, drop_office.as_deref()).await? else {
         output::message("The remote's trust anchor matches this warehouse's; nothing to accept.");
 
         return Ok(());
@@ -937,6 +940,10 @@ pub async fn accept_regenesis(confirm: Option<String>) -> Result<(), String> {
         The prior history is retained as attested; \"forklift lower\" to continue.",
         old.genesis, new.genesis
     );
+
+    if let Some(dropped) = &drop_office {
+        accepted = format!("{}\nDropped office head: {}", accepted, dropped);
+    }
 
     if let Some(closure) = client.batch_lane_closure() {
         accepted = format!("{}\n{}", accepted, output::batch_lane_line(closure));

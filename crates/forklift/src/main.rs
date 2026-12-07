@@ -585,8 +585,8 @@ async fn dispatch(cli: Cli, store_access: &mut Option<lock_utils::StoreAccessLoc
             Some(OfficeAction::Retire { key_id, compromised, offline }) =>
                 commands::office::retire(&key_id, compromised, offline).await,
             Some(OfficeAction::Regenesis { confirm }) => commands::office::regenesis(confirm),
-            Some(OfficeAction::AcceptRegenesis { confirm }) =>
-                commands::office::accept_regenesis(confirm).await,
+            Some(OfficeAction::AcceptRegenesis { confirm, drop_office }) =>
+                commands::office::accept_regenesis(confirm, drop_office).await,
             Some(OfficeAction::List) | None => commands::office::list().await,
         },
         Command::Pallet { action } => match action {
