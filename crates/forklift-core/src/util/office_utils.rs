@@ -4385,7 +4385,8 @@ pub(crate) mod tests {
     // Revert: call `lost_anchor_ways_out(false)` in another refusal → the count is red.
     #[test]
     fn the_trust_ways_out_are_rendered_in_one_place() {
-        let source = include_str!("office_utils.rs");
+        // A Windows checkout may carry CRLF line endings.
+        let source = include_str!("office_utils.rs").replace("\r\n", "\n");
         let tests = source.find("\npub(crate) mod tests {").expect("the tests module");
         let code = &source[..tests];
         // Whole identifiers only: neither preceded nor followed by an identifier's character.
