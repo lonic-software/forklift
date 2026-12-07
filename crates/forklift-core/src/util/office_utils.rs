@@ -4321,10 +4321,12 @@ pub(crate) mod tests {
 
     /// An office refusal heal restores nothing for keeps the caller's words and names the ways out
     /// of the root it is on, a client's or a served one's, and never lower. One heal could not judge
-    /// is the caller's words alone. The client and served rows reach "nothing" through an unborn
-    /// office; the born office whose chain fails is the integration tests' (remote.rs, cli.rs).
-    // Revert: pass `false` for served in `unverified_trust_refusal` → the served row names a clone.
-    // Revert: read `Unjudged` as `Nothing` in `heal_trust_verdict` → the unjudged row names a backup.
+    /// is the caller's words alone. The client and served rows reach a trust file heal keeps
+    /// through an unborn office; the product of what can stand at the two paths is
+    /// audit_utils' `every_refusal_of_the_trust_names_what_heal_leaves`.
+    // Revert: classify the unborn office's kept trust file as `Settled { served: false }` on a
+    // served root → the served row names a clone. Revert: render `Unjudged` with ways out in
+    // `unverified_trust_refusal` → the unjudged row names more than the caller's words.
     #[test]
     fn an_unverified_trust_refusal_names_the_ways_out_of_what_heal_judged() {
         let chain = "The office chain does not reach the genesis parcel g.";
@@ -4363,6 +4365,25 @@ pub(crate) mod tests {
             drop(_scope);
             file_utils::remove_dir_all(&dir).ok();
         }
+    }
+
+    /// The ways out of a trust refusal are written by one renderer, `TrustWaysOut::ways_out`: the
+    /// two builders it renders are called nowhere else in this file, and the lost-anchor wording
+    /// nowhere but its builder, so no site can name lower (or a clone, or a backup) apart from
+    /// heal's judgement. Both builders are private, so this file is the whole domain.
+    // Revert: call `lost_anchor_ways_out(false)` in another refusal → the count is red.
+    #[test]
+    fn the_trust_ways_out_are_rendered_in_one_place() {
+        let source = include_str!("office_utils.rs");
+        let tests = source.find("\npub(crate) mod tests {").expect("the tests module");
+        let code = &source[..tests];
+        // Each: its definition and the one use.
+        for (builder, expected) in [("lost_anchor_ways_out(", 2), ("unverified_office_ways_out(", 2), (" LOST_ANCHOR_WAYS_OUT", 2)] {
+            assert_eq!(code.matches(builder).count(), expected, "{} outside the renderer", builder);
+        }
+        let renderer = &code[code.find("pub(crate) fn ways_out(self)").expect("the renderer")..];
+        let renderer = &renderer[..renderer.find("\n    }\n").expect("the renderer's end")];
+        assert!(renderer.contains("lost_anchor_ways_out(served)") && renderer.contains("unverified_office_ways_out(served)"), "{}", renderer);
     }
 
     /// An unborn office beside the trust file is a lost ref on a client, named `ref_damaged`: lower
