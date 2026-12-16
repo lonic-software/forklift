@@ -1,0 +1,3709 @@
+{
+  "format": 5,
+  "header": {
+    "seed": 1592590337,
+    "shape": "small",
+    "shape_detail": "400 text files in 3 levels of 4 directories, 2 binary files of 2097152 bytes, 40 commits on main changing 8 files each, 3 on perf-side",
+    "side_branch": "perf-side",
+    "reps": 5,
+    "tools": {
+      "forklift": "/home/runner/work/forklift/forklift/target/release/forklift (forklift 0.3.1)",
+      "forklift-server": "/home/runner/work/forklift/forklift/target/release/forklift-server (forklift-server 0.3.1)",
+      "git": "/usr/bin/git (git version 2.56.1)"
+    },
+    "platform": "linux",
+    "os": "Linux 7.0.0-1020-azure",
+    "filesystem": "ext2/ext3/ext4",
+    "configurations": {
+      "git": "gc.autoDetach=false maintenance.autoDetach=false",
+      "git-tuned": "core.fsync=all core.fsyncMethod=fsync transfer.fsckObjects=true fetch.fsckObjects=true receive.fsckObjects=true core.commitGraph=true gc.writeCommitGraph=true fetch.writeCommitGraph=true core.untrackedCache=true; core.fsmonitor=true (its daemon run by the harness); a commit-graph written untimed after the build"
+    },
+    "hardware": {
+      "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "logical_cores": 4,
+      "ram_bytes": 16758394880
+    },
+    "drop_caches": "/home/runner/work/forklift/forklift/bin/perf-drop-caches"
+  },
+  "rows": [
+    {
+      "operation": "status",
+      "cache": "warm",
+      "note": "Forklift's stocktake --summary against git's status, on the clean tree",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "stocktake",
+              "--summary"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 11960,
+                "min": 11438,
+                "max": 12354
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 24616960,
+                  "min": 24440832,
+                  "max": 24793088
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "status"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 15341,
+                "min": 15263,
+                "max": 15502
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9080832,
+                  "min": 9080832,
+                  "max": 9080832
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "status"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 1978,
+                "min": 1910,
+                "max": 3791
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9080832,
+                  "min": 9080832,
+                  "max": 9080832
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "status",
+      "cache": "cold",
+      "note": "Forklift's stocktake --summary against git's status, on the clean tree",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "stocktake",
+              "--summary"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 135554,
+                "min": 94404,
+                "max": 163354
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 22253568,
+                  "min": 21770240,
+                  "max": 22523904
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 31
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "status"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 36899,
+                "min": 35135,
+                "max": 128711
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9080832,
+                  "min": 9080832,
+                  "max": 9211904
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "status"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 22489,
+                "min": 22137,
+                "max": 23236
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9211904,
+                  "min": 9211904,
+                  "max": 9211904
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "log",
+      "cache": "warm",
+      "note": "Forklift's history against git's log, the whole history",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "history"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 4225,
+                "min": 4191,
+                "max": 4781
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 12705792,
+                  "min": 12656640,
+                  "max": 12742656
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "log"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 1594,
+                "min": 1454,
+                "max": 1797
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9211904,
+                  "min": 9211904,
+                  "max": 9211904
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "log"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 1774,
+                "min": 1642,
+                "max": 1945
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9211904,
+                  "min": 9211904,
+                  "max": 9211904
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "log",
+      "cache": "cold",
+      "note": "Forklift's history against git's log, the whole history",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "history"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 59057,
+                "min": 58229,
+                "max": 61653
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 12357632,
+                  "min": 12238848,
+                  "max": 12410880
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "log"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 22017,
+                "min": 18162,
+                "max": 23918
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9211904,
+                  "min": 9211904,
+                  "max": 9211904
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "log"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 23299,
+                "min": 22825,
+                "max": 24167
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9211904,
+                  "min": 9211904,
+                  "max": 9211904
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "blame",
+      "cache": "warm",
+      "note": "d0/d0/d0/f00000.txt, the file the history changes most, first-parent on both",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "blame",
+              "d0/d0/d0/f00000.txt"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 7471,
+                "min": 7224,
+                "max": 7824
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 12951552,
+                  "min": 12906496,
+                  "max": 12984320
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "blame",
+              "--first-parent",
+              "d0/d0/d0/f00000.txt"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 2356,
+                "min": 2307,
+                "max": 2747
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9211904,
+                  "min": 9211904,
+                  "max": 9211904
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "blame",
+              "--first-parent",
+              "d0/d0/d0/f00000.txt"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 3153,
+                "min": 3031,
+                "max": 3296
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9211904,
+                  "min": 9211904,
+                  "max": 9211904
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "blame",
+      "cache": "cold",
+      "note": "d0/d0/d0/f00000.txt, the file the history changes most, first-parent on both",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "blame",
+              "d0/d0/d0/f00000.txt"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 70087,
+                "min": 68108,
+                "max": 70925
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 12705792,
+                  "min": 12492800,
+                  "max": 12808192
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "blame",
+              "--first-parent",
+              "d0/d0/d0/f00000.txt"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 27582,
+                "min": 25944,
+                "max": 28466
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9211904,
+                  "min": 9211904,
+                  "max": 9211904
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "blame",
+              "--first-parent",
+              "d0/d0/d0/f00000.txt"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 30214,
+                "min": 29629,
+                "max": 32075
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9211904,
+                  "min": 9211904,
+                  "max": 9211904
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "verify",
+      "cache": "warm",
+      "note": "Forklift's audit --full against git's fsck --full --strict, every record of the whole history; the imported parcels carry no signatures, which the audit counts as legacy",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "audit",
+              "--full"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 16578,
+                "min": 16415,
+                "max": 16948
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 13189120,
+                  "min": 12894208,
+                  "max": 13414400
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "fsck",
+              "--full",
+              "--strict"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 50933,
+                "min": 50798,
+                "max": 51274
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 14106624,
+                  "min": 14016512,
+                  "max": 14139392
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 100
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "fsck",
+              "--full",
+              "--strict"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 52545,
+                "min": 52187,
+                "max": 52874
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 14610432,
+                  "min": 14602240,
+                  "max": 14729216
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 99
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "verify",
+      "cache": "cold",
+      "note": "Forklift's audit --full against git's fsck --full --strict, every record of the whole history; the imported parcels carry no signatures, which the audit counts as legacy",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "audit",
+              "--full"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 75694,
+                "min": 74929,
+                "max": 75843
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 13049856,
+                  "min": 12918784,
+                  "max": 13201408
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 33
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "fsck",
+              "--full",
+              "--strict"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 93777,
+                "min": 91516,
+                "max": 109806
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 13783040,
+                  "min": 13516800,
+                  "max": 14012416
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 64
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "fsck",
+              "--full",
+              "--strict"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 97076,
+                "min": 93541,
+                "max": 113638
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 14319616,
+                  "min": 14155776,
+                  "max": 14573568
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 62
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "commit",
+      "cache": "warm",
+      "note": "the same 20 tracked files edited and staged, untimed, on a fresh copy for each repetition; Forklift's subject is enrolled, so its stack is signed, and git's commit is not",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "stack",
+              "-m",
+              "perf: a timed commit"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 24431,
+                "min": 23138,
+                "max": 28508
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 17530880,
+                  "min": 17281024,
+                  "max": 17666048
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "commit",
+              "-q",
+              "-m",
+              "perf: a timed commit"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 6838,
+                "min": 6724,
+                "max": 12445
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9211904,
+                  "min": 9211904,
+                  "max": 9211904
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "commit",
+              "-q",
+              "-m",
+              "perf: a timed commit"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 11496,
+                "min": 11247,
+                "max": 17748
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9211904,
+                  "min": 9211904,
+                  "max": 9211904
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "commit",
+      "cache": "cold",
+      "note": "the same 20 tracked files edited and staged, untimed, on a fresh copy for each repetition; Forklift's subject is enrolled, so its stack is signed, and git's commit is not",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "stack",
+              "-m",
+              "perf: a timed commit"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 86524,
+                "min": 83267,
+                "max": 88565
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 16928768,
+                  "min": 16744448,
+                  "max": 17043456
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 30
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "commit",
+              "-q",
+              "-m",
+              "perf: a timed commit"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 50846,
+                "min": 49705,
+                "max": 52173
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9211904,
+                  "min": 9211904,
+                  "max": 9211904
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "commit",
+              "-q",
+              "-m",
+              "perf: a timed commit"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 48873,
+                "min": 45719,
+                "max": 52145
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9342976,
+                  "min": 9211904,
+                  "max": 9342976
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "switch",
+      "cache": "warm",
+      "note": "from the current branch to perf-side, on a fresh copy for each repetition",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "shift",
+              "perf-side"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 59439,
+                "min": 58085,
+                "max": 60858
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 17485824,
+                  "min": 17408000,
+                  "max": 17825792
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 54
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "switch",
+              "-q",
+              "perf-side"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 9383,
+                "min": 8613,
+                "max": 9598
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9342976,
+                  "min": 9342976,
+                  "max": 9342976
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "switch",
+              "-q",
+              "perf-side"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 10578,
+                "min": 9721,
+                "max": 10844
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9342976,
+                  "min": 9342976,
+                  "max": 9342976
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "switch",
+      "cache": "cold",
+      "note": "from the current branch to perf-side, on a fresh copy for each repetition",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "shift",
+              "perf-side"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 123195,
+                "min": 121790,
+                "max": 135895
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 17088512,
+                  "min": 16953344,
+                  "max": 17248256
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 35
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "switch",
+              "-q",
+              "perf-side"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 33066,
+                "min": 31442,
+                "max": 50069
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9342976,
+                  "min": 9342976,
+                  "max": 9342976
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "switch",
+              "-q",
+              "perf-side"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 33700,
+                "min": 31745,
+                "max": 34481
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9342976,
+                  "min": 9342976,
+                  "max": 9342976
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "merge",
+      "cache": "warm",
+      "note": "perf-side into the current branch, each with commits the other lacks, on a fresh copy for each repetition",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "consolidate",
+              "perf-side"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 49289,
+                "min": 48623,
+                "max": 50657
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 19746816,
+                  "min": 19480576,
+                  "max": 20463616
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 58
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "merge",
+              "-q",
+              "--no-edit",
+              "perf-side"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 11048,
+                "min": 10872,
+                "max": 11336
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9342976,
+                  "min": 9342976,
+                  "max": 9342976
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "merge",
+              "-q",
+              "--no-edit",
+              "perf-side"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 19872,
+                "min": 18655,
+                "max": 20023
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9342976,
+                  "min": 9342976,
+                  "max": 9342976
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "merge",
+      "cache": "cold",
+      "note": "perf-side into the current branch, each with commits the other lacks, on a fresh copy for each repetition",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "consolidate",
+              "perf-side"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 129040,
+                "min": 128219,
+                "max": 132065
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 19386368,
+                  "min": 19210240,
+                  "max": 19554304
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 34
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "merge",
+              "-q",
+              "--no-edit",
+              "perf-side"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 55581,
+                "min": 53731,
+                "max": 57960
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9342976,
+                  "min": 9342976,
+                  "max": 9342976
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "merge",
+              "-q",
+              "--no-edit",
+              "perf-side"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 63038,
+                "min": 62877,
+                "max": 88611
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9342976,
+                  "min": 9342976,
+                  "max": 9342976
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "pack",
+      "cache": "warm",
+      "note": "every object of the store repacked, on a fresh copy for each repetition: Forklift's store compact --all against git's gc; an import leaves Forklift's store packed already",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "store",
+              "compact",
+              "--all"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 55230,
+                "min": 53319,
+                "max": 55928
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 21635072,
+                  "min": 21487616,
+                  "max": 21676032
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 59
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "gc",
+              "-q"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 58548,
+                "min": 58285,
+                "max": 68466
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 12849152,
+                  "min": 12726272,
+                  "max": 12972032
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 73
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "gc",
+              "-q"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 69063,
+                "min": 61971,
+                "max": 69688
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 13357056,
+                  "min": 13332480,
+                  "max": 13479936
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 66
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "pack",
+      "cache": "cold",
+      "note": "every object of the store repacked, on a fresh copy for each repetition: Forklift's store compact --all against git's gc; an import leaves Forklift's store packed already",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "store",
+              "compact",
+              "--all"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 156539,
+                "min": 153524,
+                "max": 211786
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 21102592,
+                  "min": 20643840,
+                  "max": 21204992
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 27
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "gc",
+              "-q"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 117139,
+                "min": 111167,
+                "max": 123077
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 12861440,
+                  "min": 12783616,
+                  "max": 12886016
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 43
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "gc",
+              "-q"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 117828,
+                "min": 116635,
+                "max": 120452
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 13357056,
+                  "min": 13316096,
+                  "max": 13402112
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 44
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "clone",
+      "cache": "warm",
+      "note": "the whole history of main, cloned into a new folder from a fresh copy of the remote for each repetition; Forklift's over HTTP on loopback to a forklift-server, git's to a bare repository by path",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "clone",
+              "{url}",
+              "{work}"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 1609516,
+                "min": 1553480,
+                "max": 1656066
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 42409984,
+                  "min": 41906176,
+                  "max": 42676224
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 30
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "clone",
+              "-q",
+              "--no-local",
+              "{url}",
+              "{work}"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 109756,
+                "min": 109174,
+                "max": 119738
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 12562432,
+                  "min": 12525568,
+                  "max": 12591104
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 101
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "clone",
+              "-q",
+              "--no-local",
+              "{url}",
+              "{work}"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 111883,
+                "min": 101965,
+                "max": 131865
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 12640256,
+                  "min": 12615680,
+                  "max": 12771328
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 103
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "clone",
+      "cache": "cold",
+      "note": "the whole history of main, cloned into a new folder from a fresh copy of the remote for each repetition; Forklift's over HTTP on loopback to a forklift-server, git's to a bare repository by path",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "clone",
+              "{url}",
+              "{work}"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 2017366,
+                "min": 1985536,
+                "max": 2095189
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 43720704,
+                  "min": 41041920,
+                  "max": 48611328
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 25
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "clone",
+              "-q",
+              "--no-local",
+              "{url}",
+              "{work}"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 148526,
+                "min": 146727,
+                "max": 154911
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 12476416,
+                  "min": 12386304,
+                  "max": 12701696
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 80
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "clone",
+              "-q",
+              "--no-local",
+              "{url}",
+              "{work}"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 158792,
+                "min": 148276,
+                "max": 173957
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 12546048,
+                  "min": 12513280,
+                  "max": 12607488
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 80
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "push",
+      "cache": "warm",
+      "note": "the current branch with 3 commits more than the remote's, pushed from a fresh copy of the subject so advanced to a fresh copy of the remote for each repetition, which must leave the remote's branch at the pushed head; Forklift's over HTTP on loopback to a forklift-server, git's to a bare repository by path",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "lift"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 28295,
+                "min": 26715,
+                "max": 28707
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 17203200,
+                  "min": 17088512,
+                  "max": 17551360
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "push",
+              "-q",
+              "-u",
+              "origin",
+              "HEAD"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 20312,
+                "min": 20231,
+                "max": 20491
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9342976,
+                  "min": 9342976,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 98
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "push",
+              "-q",
+              "-u",
+              "origin",
+              "HEAD"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 21306,
+                "min": 21062,
+                "max": 21614
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 96
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "push",
+      "cache": "cold",
+      "note": "the current branch with 3 commits more than the remote's, pushed from a fresh copy of the subject so advanced to a fresh copy of the remote for each repetition, which must leave the remote's branch at the pushed head; Forklift's over HTTP on loopback to a forklift-server, git's to a bare repository by path",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "lift"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 110114,
+                "min": 108276,
+                "max": 111350
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 16527360,
+                  "min": 16396288,
+                  "max": 16912384
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 22
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "push",
+              "-q",
+              "-u",
+              "origin",
+              "HEAD"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 65235,
+                "min": 63521,
+                "max": 66458
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 41
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "push",
+              "-q",
+              "-u",
+              "origin",
+              "HEAD"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 66521,
+                "min": 66001,
+                "max": 69066
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 41
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "pull",
+      "cache": "warm",
+      "note": "the remote's branch, 3 commits past the current one, pulled as a fast-forward into a fresh copy of the subject from a fresh copy of the remote for each repetition, which must leave the subject's head at the remote's; Forklift's over HTTP on loopback to a forklift-server, git's to a bare repository by path",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "lower"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 58274,
+                "min": 57124,
+                "max": 59178
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 24657920,
+                  "min": 23597056,
+                  "max": 24907776
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 70
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "pull",
+              "-q",
+              "--ff-only"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 21601,
+                "min": 21308,
+                "max": 23115
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 99
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "pull",
+              "-q",
+              "--ff-only"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 26750,
+                "min": 26293,
+                "max": 27413
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 86
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "pull",
+      "cache": "cold",
+      "note": "the remote's branch, 3 commits past the current one, pulled as a fast-forward into a fresh copy of the subject from a fresh copy of the remote for each repetition, which must leave the subject's head at the remote's; Forklift's over HTTP on loopback to a forklift-server, git's to a bare repository by path",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "lower"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 152925,
+                "min": 147512,
+                "max": 224405
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 24473600,
+                  "min": 23240704,
+                  "max": 24780800
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 36
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "pull",
+              "-q",
+              "--ff-only"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 70051,
+                "min": 69447,
+                "max": 70691
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 43
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "pull",
+              "-q",
+              "--ff-only"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 74311,
+                "min": 71343,
+                "max": 76630
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 42
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "diff",
+      "cache": "warm",
+      "note": "20 tracked files edited, unstaged",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "diff"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 13893,
+                "min": 13283,
+                "max": 14723
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 22216704,
+                  "min": 22097920,
+                  "max": 22417408
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 158
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "diff"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 2125,
+                "min": 2093,
+                "max": 2459
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "diff"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 2300,
+                "min": 2116,
+                "max": 2423
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "diff",
+      "cache": "cold",
+      "note": "20 tracked files edited, unstaged",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "diff"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 128488,
+                "min": 126593,
+                "max": 134778
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 21557248,
+                  "min": 21446656,
+                  "max": 21819392
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 35
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "diff"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 37148,
+                "min": 35946,
+                "max": 39483
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "diff"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 24636,
+                "min": 23323,
+                "max": 26465
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "diff --staged",
+      "cache": "warm",
+      "note": "the same 20 files staged, untimed, by Forklift's load . and git's add -A",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "diff",
+              "--staged"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 6294,
+                "min": 6115,
+                "max": 6759
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 14893056,
+                  "min": 14684160,
+                  "max": 14925824
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "diff",
+              "--staged"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 2020,
+                "min": 1937,
+                "max": 2416
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "diff",
+              "--staged"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 2871,
+                "min": 2616,
+                "max": 2943
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "diff --staged",
+      "cache": "cold",
+      "note": "the same 20 files staged, untimed, by Forklift's load . and git's add -A",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "diff",
+              "--staged"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 64794,
+                "min": 60856,
+                "max": 65512
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 13668352,
+                  "min": 13508608,
+                  "max": 13877248
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git",
+            "command": [
+              "diff",
+              "--staged"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 34004,
+                "min": 33386,
+                "max": 34527
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          },
+          {
+            "subject": "git-tuned",
+            "command": [
+              "-c",
+              "core.fsync=all",
+              "-c",
+              "core.fsyncMethod=fsync",
+              "-c",
+              "transfer.fsckObjects=true",
+              "-c",
+              "fetch.fsckObjects=true",
+              "-c",
+              "receive.fsckObjects=true",
+              "-c",
+              "core.commitGraph=true",
+              "-c",
+              "gc.writeCommitGraph=true",
+              "-c",
+              "fetch.writeCommitGraph=true",
+              "-c",
+              "core.untrackedCache=true",
+              "diff",
+              "--staged"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 35829,
+                "min": 34890,
+                "max": 36010
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 9474048,
+                  "min": 9474048,
+                  "max": 9474048
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "fresh compact",
+      "cache": "warm",
+      "note": "Forklift's store compact over the loose objects of a warehouse of 300 signed parcels, each repetition on a fresh copy, since it leaves nothing loose",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "--json",
+              "store",
+              "compact"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 772330,
+                "min": 751919,
+                "max": 861818
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 23101440,
+                  "min": 22482944,
+                  "max": 23339008
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 40
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "repack",
+      "cache": "warm",
+      "note": "Forklift's store compact --all over the same store, packed by the fresh compact",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "store",
+              "compact",
+              "--all"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 63774,
+                "min": 62928,
+                "max": 64986
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 22396928,
+                  "min": 22286336,
+                  "max": 22663168
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 97
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "audit main",
+      "cache": "warm",
+      "note": "Forklift's audit of main, which checks every parcel's signature",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "audit",
+              "main"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 11425,
+                "min": 11411,
+                "max": 13124
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 13656064,
+                  "min": 13205504,
+                  "max": 13922304
+                }
+              },
+              "cores": {
+                "state": "measured",
+                "median_percent": 248
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "operation": "audit main, one core",
+      "cache": "warm",
+      "note": "the same audit pinned to one core with taskset -c 0",
+      "outcome": {
+        "state": "timed",
+        "cells": [
+          {
+            "subject": "forklift",
+            "command": [
+              "/usr/bin/taskset",
+              "-c",
+              "0",
+              "/home/runner/work/forklift/forklift/target/release/forklift",
+              "audit",
+              "main"
+            ],
+            "result": {
+              "state": "timed",
+              "wall": {
+                "median": 20301,
+                "min": 20061,
+                "max": 20735
+              },
+              "memory": {
+                "state": "measured",
+                "peak_bytes": {
+                  "median": 13447168,
+                  "min": 13316096,
+                  "max": 13533184
+                }
+              },
+              "cores": {
+                "state": "not_measured",
+                "reason": "too short to measure: under 20 ms of CPU time"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "verdict": {
+    "gate": "all",
+    "failures": [
+      {
+        "operation": "pack",
+        "cache": "cold",
+        "check": "untracked",
+        "detail": "clearly slower, Forklift's median 156.54 ms against tuned git's 117.83 ms and its fastest 153.52 ms against tuned git's slowest 120.45 ms, and perf-tickets.json names no ticket for it"
+      },
+      {
+        "operation": "push",
+        "cache": "warm",
+        "check": "untracked",
+        "detail": "clearly slower, Forklift's median 28.30 ms against tuned git's 21.31 ms and its fastest 26.71 ms against tuned git's slowest 21.61 ms, and perf-tickets.json names no ticket for it"
+      }
+    ],
+    "slower": [
+      {
+        "operation": "status",
+        "cache": "warm",
+        "forklift": {
+          "median": 11960,
+          "min": 11438,
+          "max": 12354
+        },
+        "git_tuned": {
+          "median": 1978,
+          "min": 1910,
+          "max": 3791
+        },
+        "ticket": "FORK-525"
+      },
+      {
+        "operation": "status",
+        "cache": "cold",
+        "forklift": {
+          "median": 135554,
+          "min": 94404,
+          "max": 163354
+        },
+        "git_tuned": {
+          "median": 22489,
+          "min": 22137,
+          "max": 23236
+        },
+        "ticket": "FORK-525"
+      },
+      {
+        "operation": "log",
+        "cache": "warm",
+        "forklift": {
+          "median": 4225,
+          "min": 4191,
+          "max": 4781
+        },
+        "git_tuned": {
+          "median": 1774,
+          "min": 1642,
+          "max": 1945
+        },
+        "ticket": "FORK-532"
+      },
+      {
+        "operation": "log",
+        "cache": "cold",
+        "forklift": {
+          "median": 59057,
+          "min": 58229,
+          "max": 61653
+        },
+        "git_tuned": {
+          "median": 23299,
+          "min": 22825,
+          "max": 24167
+        },
+        "ticket": "FORK-532"
+      },
+      {
+        "operation": "blame",
+        "cache": "warm",
+        "forklift": {
+          "median": 7471,
+          "min": 7224,
+          "max": 7824
+        },
+        "git_tuned": {
+          "median": 3153,
+          "min": 3031,
+          "max": 3296
+        },
+        "ticket": "FORK-530"
+      },
+      {
+        "operation": "blame",
+        "cache": "cold",
+        "forklift": {
+          "median": 70087,
+          "min": 68108,
+          "max": 70925
+        },
+        "git_tuned": {
+          "median": 30214,
+          "min": 29629,
+          "max": 32075
+        },
+        "ticket": "FORK-530"
+      },
+      {
+        "operation": "commit",
+        "cache": "warm",
+        "forklift": {
+          "median": 24431,
+          "min": 23138,
+          "max": 28508
+        },
+        "git_tuned": {
+          "median": 11496,
+          "min": 11247,
+          "max": 17748
+        },
+        "ticket": "FORK-533"
+      },
+      {
+        "operation": "commit",
+        "cache": "cold",
+        "forklift": {
+          "median": 86524,
+          "min": 83267,
+          "max": 88565
+        },
+        "git_tuned": {
+          "median": 48873,
+          "min": 45719,
+          "max": 52145
+        },
+        "ticket": "FORK-533"
+      },
+      {
+        "operation": "switch",
+        "cache": "warm",
+        "forklift": {
+          "median": 59439,
+          "min": 58085,
+          "max": 60858
+        },
+        "git_tuned": {
+          "median": 10578,
+          "min": 9721,
+          "max": 10844
+        },
+        "ticket": "FORK-527"
+      },
+      {
+        "operation": "switch",
+        "cache": "cold",
+        "forklift": {
+          "median": 123195,
+          "min": 121790,
+          "max": 135895
+        },
+        "git_tuned": {
+          "median": 33700,
+          "min": 31745,
+          "max": 34481
+        },
+        "ticket": "FORK-527"
+      },
+      {
+        "operation": "merge",
+        "cache": "warm",
+        "forklift": {
+          "median": 49289,
+          "min": 48623,
+          "max": 50657
+        },
+        "git_tuned": {
+          "median": 19872,
+          "min": 18655,
+          "max": 20023
+        },
+        "ticket": "FORK-528"
+      },
+      {
+        "operation": "merge",
+        "cache": "cold",
+        "forklift": {
+          "median": 129040,
+          "min": 128219,
+          "max": 132065
+        },
+        "git_tuned": {
+          "median": 63038,
+          "min": 62877,
+          "max": 88611
+        },
+        "ticket": "FORK-528"
+      },
+      {
+        "operation": "pack",
+        "cache": "cold",
+        "forklift": {
+          "median": 156539,
+          "min": 153524,
+          "max": 211786
+        },
+        "git_tuned": {
+          "median": 117828,
+          "min": 116635,
+          "max": 120452
+        },
+        "ticket": null
+      },
+      {
+        "operation": "clone",
+        "cache": "warm",
+        "forklift": {
+          "median": 1609516,
+          "min": 1553480,
+          "max": 1656066
+        },
+        "git_tuned": {
+          "median": 111883,
+          "min": 101965,
+          "max": 131865
+        },
+        "ticket": "FORK-526"
+      },
+      {
+        "operation": "clone",
+        "cache": "cold",
+        "forklift": {
+          "median": 2017366,
+          "min": 1985536,
+          "max": 2095189
+        },
+        "git_tuned": {
+          "median": 158792,
+          "min": 148276,
+          "max": 173957
+        },
+        "ticket": "FORK-526"
+      },
+      {
+        "operation": "push",
+        "cache": "warm",
+        "forklift": {
+          "median": 28295,
+          "min": 26715,
+          "max": 28707
+        },
+        "git_tuned": {
+          "median": 21306,
+          "min": 21062,
+          "max": 21614
+        },
+        "ticket": null
+      },
+      {
+        "operation": "push",
+        "cache": "cold",
+        "forklift": {
+          "median": 110114,
+          "min": 108276,
+          "max": 111350
+        },
+        "git_tuned": {
+          "median": 66521,
+          "min": 66001,
+          "max": 69066
+        },
+        "ticket": "FORK-529"
+      },
+      {
+        "operation": "pull",
+        "cache": "warm",
+        "forklift": {
+          "median": 58274,
+          "min": 57124,
+          "max": 59178
+        },
+        "git_tuned": {
+          "median": 26750,
+          "min": 26293,
+          "max": 27413
+        },
+        "ticket": "FORK-529"
+      },
+      {
+        "operation": "pull",
+        "cache": "cold",
+        "forklift": {
+          "median": 152925,
+          "min": 147512,
+          "max": 224405
+        },
+        "git_tuned": {
+          "median": 74311,
+          "min": 71343,
+          "max": 76630
+        },
+        "ticket": "FORK-529"
+      },
+      {
+        "operation": "diff",
+        "cache": "warm",
+        "forklift": {
+          "median": 13893,
+          "min": 13283,
+          "max": 14723
+        },
+        "git_tuned": {
+          "median": 2300,
+          "min": 2116,
+          "max": 2423
+        },
+        "ticket": "FORK-525"
+      },
+      {
+        "operation": "diff",
+        "cache": "cold",
+        "forklift": {
+          "median": 128488,
+          "min": 126593,
+          "max": 134778
+        },
+        "git_tuned": {
+          "median": 24636,
+          "min": 23323,
+          "max": 26465
+        },
+        "ticket": "FORK-525"
+      },
+      {
+        "operation": "diff --staged",
+        "cache": "warm",
+        "forklift": {
+          "median": 6294,
+          "min": 6115,
+          "max": 6759
+        },
+        "git_tuned": {
+          "median": 2871,
+          "min": 2616,
+          "max": 2943
+        },
+        "ticket": "FORK-534"
+      },
+      {
+        "operation": "diff --staged",
+        "cache": "cold",
+        "forklift": {
+          "median": 64794,
+          "min": 60856,
+          "max": 65512
+        },
+        "git_tuned": {
+          "median": 35829,
+          "min": 34890,
+          "max": 36010
+        },
+        "ticket": "FORK-534"
+      }
+    ],
+    "closable": []
+  },
+  "against": {
+    "path": "/home/runner/work/_temp/earlier-small.json",
+    "outcome": {
+      "state": "compared",
+      "tools": {
+        "forklift": "/home/runner/work/forklift/forklift/target/release/forklift (forklift 0.3.1)",
+        "forklift-server": "/home/runner/work/forklift/forklift/target/release/forklift-server (forklift-server 0.3.1)",
+        "git": "/usr/bin/git (git version 2.56.1)"
+      },
+      "hardware": {
+        "cpu": "AMD EPYC 9V74 80-Core Processor",
+        "logical_cores": 4,
+        "ram_bytes": 16759427072
+      },
+      "rows": [
+        {
+          "operation": "status",
+          "cache": "warm",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 382,
+            "percent": 605
+          }
+        },
+        {
+          "operation": "status",
+          "cache": "cold",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 1732,
+            "percent": 603
+          }
+        },
+        {
+          "operation": "log",
+          "cache": "warm",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 250,
+            "percent": 238
+          }
+        },
+        {
+          "operation": "log",
+          "cache": "cold",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 302,
+            "percent": 253
+          }
+        },
+        {
+          "operation": "blame",
+          "cache": "warm",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 228,
+            "percent": 237
+          }
+        },
+        {
+          "operation": "blame",
+          "cache": "cold",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 288,
+            "percent": 232
+          }
+        },
+        {
+          "operation": "verify",
+          "cache": "warm",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 31,
+            "percent": 32
+          }
+        },
+        {
+          "operation": "verify",
+          "cache": "cold",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 69,
+            "percent": 78
+          }
+        },
+        {
+          "operation": "commit",
+          "cache": "warm",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 188,
+            "percent": 213
+          }
+        },
+        {
+          "operation": "commit",
+          "cache": "cold",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 160,
+            "percent": 177
+          }
+        },
+        {
+          "operation": "switch",
+          "cache": "warm",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 614,
+            "percent": 562
+          }
+        },
+        {
+          "operation": "switch",
+          "cache": "cold",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 428,
+            "percent": 366
+          }
+        },
+        {
+          "operation": "merge",
+          "cache": "warm",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 243,
+            "percent": 248
+          }
+        },
+        {
+          "operation": "merge",
+          "cache": "cold",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 210,
+            "percent": 205
+          }
+        },
+        {
+          "operation": "pack",
+          "cache": "warm",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 76,
+            "percent": 80
+          }
+        },
+        {
+          "operation": "pack",
+          "cache": "cold",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 113,
+            "percent": 133
+          }
+        },
+        {
+          "operation": "clone",
+          "cache": "warm",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 1197,
+            "percent": 1439
+          }
+        },
+        {
+          "operation": "clone",
+          "cache": "cold",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 1159,
+            "percent": 1270
+          }
+        },
+        {
+          "operation": "push",
+          "cache": "warm",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 106,
+            "percent": 133
+          }
+        },
+        {
+          "operation": "push",
+          "cache": "cold",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 143,
+            "percent": 166
+          }
+        },
+        {
+          "operation": "pull",
+          "cache": "warm",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 210,
+            "percent": 218
+          }
+        },
+        {
+          "operation": "pull",
+          "cache": "cold",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 216,
+            "percent": 206
+          }
+        },
+        {
+          "operation": "diff",
+          "cache": "warm",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 537,
+            "percent": 604
+          }
+        },
+        {
+          "operation": "diff",
+          "cache": "cold",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 531,
+            "percent": 522
+          }
+        },
+        {
+          "operation": "diff --staged",
+          "cache": "warm",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 212,
+            "percent": 219
+          }
+        },
+        {
+          "operation": "diff --staged",
+          "cache": "cold",
+          "change": {
+            "state": "compared",
+            "earlier_percent": 182,
+            "percent": 181
+          }
+        },
+        {
+          "operation": "fresh compact",
+          "cache": "warm",
+          "change": {
+            "state": "not_compared",
+            "reason": "Forklift and tuned git were not both timed in either run"
+          }
+        },
+        {
+          "operation": "repack",
+          "cache": "warm",
+          "change": {
+            "state": "not_compared",
+            "reason": "Forklift and tuned git were not both timed in either run"
+          }
+        },
+        {
+          "operation": "audit main",
+          "cache": "warm",
+          "change": {
+            "state": "not_compared",
+            "reason": "Forklift and tuned git were not both timed in either run"
+          }
+        },
+        {
+          "operation": "audit main, one core",
+          "cache": "warm",
+          "change": {
+            "state": "not_compared",
+            "reason": "Forklift and tuned git were not both timed in either run"
+          }
+        }
+      ]
+    }
+  }
+}
