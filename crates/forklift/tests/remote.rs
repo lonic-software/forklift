@@ -5136,6 +5136,19 @@ fn a_malformed_regenesis_anchor_moves_nothing_on_the_remote() {
     assert_eq!(served_trust(&area), before);
 }
 
+/// How `a` stands to each pallet its remote holds, meta pallets included, as the recovery guide has
+/// the reader look before a reset. Every pallet of the remote is compared.
+fn relations_to_the_remote(area: &TestArea) -> std::collections::BTreeMap<String, String> {
+    let listed = area.forklift("a", &["--json", "pallet", "list", "--remote", "--all"]);
+    assert_success(&listed);
+    let data = &json_of(&listed)["data"];
+    assert!(data["unnamed"].as_array().is_none_or(|unnamed| unnamed.is_empty()), "{}", data);
+
+    ["pallets", "meta"].iter().flat_map(|kind| data[kind].as_array().unwrap())
+        .map(|entry| (entry["name"].as_str().unwrap().to_string(), entry["relation"].as_str().unwrap().to_string()))
+        .collect()
+}
+
 /// A reset that does not vouch for what a clone lifted meanwhile, a user pallet or a meta one, is
 /// refused by the lift itself, with the remote as it was: a remote may not look. The way out the
 /// recovery guide gives, a reset made in a new clone, works.
@@ -5161,6 +5174,8 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
                 assert_success(&area.forklift("b", &["stack", "-m", "second"]));
             }
             assert_success(&area.forklift("b", &["lift"]));
+            let relation = if pallet == "main" { "differs" } else { "absent" };
+            assert_eq!(relations_to_the_remote(&area)[pallet], relation, "{}", row);
 
             forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
             assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
@@ -5185,36 +5200,45 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
     }
 }
 
-/// Two pallets and a keyed value signed while the keys were held are lifted without them, and the
-/// reset made then is taken.
+/// A warehouse without keys lifts what it signed while it held them, lowers what another clone
+/// lifted, and is then level with the remote by the listing the recovery guide names. The reset made
+/// there is taken.
 #[test]
-fn a_regenesis_made_after_lifting_signed_work_without_keys_is_taken() {
-    let area = TestArea::new("regenesis-ahead-first");
-    let _server = enrolled_over_a_remote(&area, "in sync");
-    for pallet in ["main", "side"] {
-        if pallet == "side" {
-            assert_success(&area.forklift("a", &["pallet", "create", "side"]));
+fn a_regenesis_made_level_with_the_remote_is_taken() {
+    let area = TestArea::new("regenesis-level");
+    let server = enrolled_over_a_remote(&area, "in sync");
+    assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
+    let stack_on = |dir: &str, pallet: &str| {
+        if pallet != "main" {
+            assert_success(&area.forklift(dir, &["pallet", "create", pallet]));
         }
-        area.write_file("a/code.txt", pallet);
-        assert_success(&area.forklift("a", &["load", "."]));
-        assert_success(&area.forklift("a", &["stack", "-m", "ahead"]));
-    }
-    assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "green"]));
+        area.write_file(&format!("{}/code.txt", dir), pallet);
+        assert_success(&area.forklift(dir, &["load", "."]));
+        assert_success(&area.forklift(dir, &["stack", "-m", "more"]));
+    };
+    stack_on("b", "theirs");
+    assert_success(&area.forklift("b", &["manifest", "set", "main", "ci", "green"]));
+    assert_success(&area.forklift("b", &["lift"]));
+    stack_on("a", "main");
+    assert_success(&area.forklift("a", &["manifest", "note", "main", "-m", "kept"]));
+    stack_on("a", "side");
+    let before = served_trust(&area);
     forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
 
-    let before = served_trust(&area);
     assert_success(&area.forklift("a", &["lift"]));
     assert_success(&area.forklift("a", &["shift", "main"]));
     assert_success(&area.forklift("a", &["lift"]));
+    assert_success(&area.forklift("a", &["lower", "theirs"]));
+    let relations = relations_to_the_remote(&area);
+    for pallet in ["main", "side", "theirs", "@kv", "@manifest", "@office"] {
+        assert!(relations.contains_key(pallet), "{}: {:?}", pallet, relations);
+    }
+    assert!(relations.values().all(|relation| relation == "same"), "{:?}", relations);
+
     assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
     assert_success(&area.forklift("a", &["lift"]));
-
-    for pallet in ["main", "side"] {
-        assert_eq!(pallet_head(&area, "server-root", pallet), pallet_head(&area, "a", pallet), "{}", pallet);
-    }
-    let kv = |dir: &str| area.read_file(&format!("{}/.forklift/meta/kv", dir));
-    assert_eq!(kv("server-root"), kv("a"));
     assert_ne!(served_trust(&area), before);
+    assert!(relations_to_the_remote(&area).values().all(|relation| relation == "same"));
 }
 
 /// A parcel stacked here and not lifted leaves the remote's head in the history the reset vouches

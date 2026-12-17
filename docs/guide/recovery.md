@@ -852,10 +852,16 @@ you who stacked it.
 - If another admin holds one, have them [re-key you](trust-and-identity.md#3-adding-people).
 
 If every key is gone and no admin is left, reset trust. The reset vouches for the pallets as they
-stand in the warehouse that makes it, so make it only in one that is level with the remote: every
-pallet `forklift pallet list --remote` shows is at the same head here, and no parcel, tag or keyed
-value here is still to be lifted. Where you cannot get there without a key, make the reset in a new
-clone, [as below](#a-reset-the-lift-refuses).
+stand in the warehouse that makes it, so first bring this one level with the remote:
+
+1. Run `forklift lift` on each pallet with work to publish. Every lift also publishes tags, keyed
+   values, notes and approvals, so run it once even if no pallet has any.
+2. Run `forklift pallet list --remote --all`. Every line has to read `same as here`. Where a line
+   names a command, run it and look again; one that reads `ahead here` goes with the next lift.
+
+Neither `lift` nor `lower` asks for a key unless it has something to sign, such as a merge. If one
+does, or a line stays under `Not compared`, make the reset in a new clone instead,
+[as below](#a-reset-the-lift-refuses).
 
 ```sh
 forklift office regenesis             # shows what it would reset
@@ -878,8 +884,9 @@ does not hold" a pallet, the reset was made in a warehouse that was not level wi
    If it refuses because you have a usable key, no reset is needed.
 3. `forklift lift` from that clone, with the server operator's static token if you made the reset.
 
-Work in that clone from then on. The old warehouse no longer syncs with the remote (`trust_changed`,
-with no override), and the clone does not have what was never lifted from it.
+Work in that clone from then on. It does not have what was never lifted from the old warehouse. If
+you had made a reset there too, the old warehouse no longer syncs with the remote (`trust_changed`,
+with no override). Otherwise it can accept the new genesis, like every other clone.
 
 ### `history_unverified` (exit 34)
 
