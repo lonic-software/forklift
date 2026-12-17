@@ -5170,7 +5170,7 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
 
             assert!(!refused.status.success(), "{}", row);
             assert!(said.contains(&format!("The remote's pallet \"{}\" is at", pallet)), "{}: {}", row, said);
-            assert!(said.contains("this warehouse cannot finish the reset") && !said.contains("Next step"), "{}: {}", row, said);
+            assert!(said.contains("only when made in a warehouse whose pallets hold that head") && !said.contains("Next step"), "{}: {}", row, said);
             assert_eq!(served_trust(&area), before, "{}", row);
 
             assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
@@ -5185,10 +5185,10 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
     }
 }
 
-/// What the recovery guide says to do before a reset is enough, and needs no key: lift each pallet
-/// that is ahead from the pallet itself, and the keyed values go along.
+/// Two pallets and a keyed value signed while the keys were held are lifted without them, and the
+/// reset made then is taken.
 #[test]
-fn a_warehouse_without_keys_lifts_what_is_ahead_before_its_regenesis() {
+fn a_regenesis_made_after_lifting_signed_work_without_keys_is_taken() {
     let area = TestArea::new("regenesis-ahead-first");
     let _server = enrolled_over_a_remote(&area, "in sync");
     for pallet in ["main", "side"] {
@@ -5212,7 +5212,8 @@ fn a_warehouse_without_keys_lifts_what_is_ahead_before_its_regenesis() {
     for pallet in ["main", "side"] {
         assert_eq!(pallet_head(&area, "server-root", pallet), pallet_head(&area, "a", pallet), "{}", pallet);
     }
-    assert!(area.path("server-root/.forklift/meta/kv").exists());
+    let kv = |dir: &str| area.read_file(&format!("{}/.forklift/meta/kv", dir));
+    assert_eq!(kv("server-root"), kv("a"));
     assert_ne!(served_trust(&area), before);
 }
 

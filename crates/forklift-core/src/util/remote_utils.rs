@@ -9296,8 +9296,8 @@ pub async fn push_local_trust(client: &RemoteClient,
 /// so the lift looks before it sends one. A head this warehouse lacks is not reached; a store that
 /// cannot be read is an error, never an answer. The office is left out, since the reset adopts it.
 ///
-/// Nothing here can bring the head in any more. The way out is a new clone and depends on what the
-/// remote holds, so the refusal states the fact and the recovery guide has the procedure.
+/// The refusal states the fact and no next step: the way out is a new clone, and what that takes
+/// depends on the remote and on what was never lifted. The recovery guide has the procedure.
 fn check_reset_vouches(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo) -> Result<(), String> {
     let office_key = office_utils::office_wire_key();
 
@@ -9313,8 +9313,8 @@ fn check_reset_vouches(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo)
         if !reached {
             return Err(format!(
                 "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its \
-                re-genesis vouches for: the reset would leave it outside trust. While the remote stands so, \
-                this warehouse cannot finish the reset. Nothing was lifted.",
+                re-genesis vouches for: the reset would leave it outside trust. A reset vouches for it only \
+                when made in a warehouse whose pallets hold that head, or history after it. Nothing was lifted.",
                 name, head
             ));
         }
