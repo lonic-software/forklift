@@ -73,14 +73,15 @@ This generates your identity-root key, writes the genesis office parcel
 (self-signed), and establishes the trust anchor. **From now on every parcel in
 this warehouse must be signed** — this cannot be undone.
 
-Every change of the anchor writes the trust file, then the office pallet, then a
-copy of the trust file beside it (`.forklift/trust-copy`), so the copy never holds an anchor
-whose change did not reach the office. Where a change stopped before its copy was written,
-`forklift heal` writes the copy, and so do `forklift office accept-regenesis` run again and a
-server that starts serving the warehouse, wherever `heal` would. A copy `heal` would not write over (one that also verifies the office, one
-a newer Forklift wrote, or something that is not a file) is left as it is by all three, for `heal` to
-say what stands. The next change of the anchor writes its own copy over one that also verifies the
-office, and refuses over the other two before it writes anything.
+Every change of the anchor writes the trust file, then the office pallet, then a copy of the
+trust file beside it (`.forklift/trust-copy`), so the copy never holds an anchor whose change
+did not reach the office. Where a change stopped before its copy was written, `forklift heal`
+writes the copy, and so do `forklift office accept-regenesis` run again and a server that starts
+serving the warehouse, wherever `heal` would. A copy `heal` would not write over (one that also
+verifies the office, one a newer Forklift wrote, or something that is not a file) is left as it
+is by all three, for `heal` to say what stands. The next change of the anchor writes its own
+copy over one that also verifies the office, and refuses over the other two before it writes
+anything.
 
 A warehouse that holds an office but has lost its trust file, or whose trust file
 does not parse, is refused as `trust_damaged` by every command that reads its trust:
