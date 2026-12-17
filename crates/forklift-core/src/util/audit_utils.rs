@@ -4871,8 +4871,11 @@ pub(crate) mod tests {
         })
     }
 
+    /// A seam in the trust writes: what it holds is run once, where the seam stands.
+    type TrustSeam = std::thread::LocalKey<std::cell::Cell<Option<Box<dyn FnOnce()>>>>;
+
     /// Run `install`, stopping it at `seam`.
-    fn stop_at(seam: &'static std::thread::LocalKey<std::cell::Cell<Option<Box<dyn FnOnce()>>>>,
+    fn stop_at(seam: &'static TrustSeam,
                install: &dyn Fn() -> Result<crate::util::office_utils::TrustInstalled, RefUpdateError>) {
         seam.with(|seam| seam.set(Some(Box::new(|| panic!("stopped at the seam")))));
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(install));
