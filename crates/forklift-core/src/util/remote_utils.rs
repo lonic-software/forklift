@@ -8920,8 +8920,9 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
 /// * `drop_office` - The local office head the caller agrees to lose, if any.
 ///
 /// # Returns
-/// * `Ok(Accepted(RegenesisAccepted))`      - What the acceptance did (`written` false: another
-///                                            bay installed the same anchor first).
+/// * `Ok(Accepted(RegenesisAccepted))`      - What the acceptance did (`installed` is
+///                                            `AlreadyInPlace` when another bay installed the
+///                                            same anchor first).
 /// * `Ok(InSync(TrustCopyLevel))`           - The remote's anchor is already the held one, the
 ///                                            office verifies against it, and `confirmed` names
 ///                                            it: already accepted. The trust file's copy is
@@ -9017,11 +9018,13 @@ pub async fn accept_regenesis(client: &RemoteClient,
     })?;
 
     // Only this run's own install accepts and drops the head: one already in place was another bay's.
-    let written = installed == office_utils::TrustInstalled::Written;
-    let dropped_office_head = if written { lost } else { None };
+    let dropped_office_head = match &installed {
+        office_utils::TrustInstalled::Written => lost,
+        office_utils::TrustInstalled::AlreadyInPlace(_) => None,
+    };
 
     Ok(RegenesisAnswer::Accepted(RegenesisAccepted {
-        replaced: local, adopted: new_anchor, unvouched: judgement.unvouched, written, dropped_office_head,
+        replaced: local, adopted: new_anchor, unvouched: judgement.unvouched, installed, dropped_office_head,
     }))
 }
 
@@ -9046,10 +9049,10 @@ pub struct RegenesisAccepted {
     /// The pallets the adopted anchor does not vouch for.
     pub unvouched: Vec<String>,
 
-    /// Whether this run's install wrote the adopted anchor (false: another bay of this warehouse
-    /// installed exactly it meanwhile, and this run moved neither the anchor nor the office; it
-    /// writes only the trust file's copy, when that was left behind).
-    pub written: bool,
+    /// Whether this run's install wrote the adopted anchor, or another bay of this warehouse
+    /// installed exactly it meanwhile: this run then moved neither the anchor nor the office, and
+    /// the level says what it did with the trust file's copy.
+    pub installed: office_utils::TrustInstalled,
 
     /// The office head this run dropped (one the remote's office history does not reach), if any.
     pub dropped_office_head: Option<String>,
@@ -9565,7 +9568,7 @@ mod tests {
             pallet_utils::update_meta_pallet_head(OFFICE_PALLET_NAME, None, &local_head, &pallet_utils::RefPreconditions::NONE).unwrap();
             let old_bytes = office_utils::read_trust_anchor_bytes().unwrap().unwrap();
             // The copy a finished install leaves beside its anchor.
-            office_utils::mend_trust_copy(&crate::util::lock_utils::RefLock::acquire().unwrap(), &old_bytes).unwrap();
+            file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &old_bytes).unwrap();
             assert_eq!(trust_copy(), Some(old_bytes.clone()));
 
             Regenesis { root, _scope: scope, old_bytes, new, local_head, remote_head: "b".repeat(64) }
@@ -9577,7 +9580,7 @@ mod tests {
         }
 
         /// Accept the re-genesis as decided against the old anchor and the local office head.
-        fn install(&self) -> Result<(), pallet_utils::RefUpdateError> {
+        fn install(&self) -> Result<office_utils::TrustInstalled, pallet_utils::RefUpdateError> {
             office_utils::install_trust(&office_utils::TrustInstall {
                 anchor: &self.new,
                 replaces: Some(&self.old_bytes),
@@ -9586,7 +9589,7 @@ mod tests {
                 served: None,
                 pallets: pallet_utils::PalletsPrecondition::NotConsumed,
                 mode: office_utils::TrustReadMode::Checked,
-            }).map(|_| ())
+            })
         }
 
         /// Assert neither the anchor, its copy nor the office moved from where the fixture put them.
@@ -9666,7 +9669,9 @@ mod tests {
         let fixture = Regenesis::new("already-installed");
         fixture.install().unwrap();
 
-        fixture.install().expect("the acceptance stands: the anchor and the office carry the re-genesis");
+        let again = fixture.install().expect("the acceptance stands: the anchor and the office carry the re-genesis");
+
+        assert_eq!(again, office_utils::TrustInstalled::AlreadyInPlace(office_utils::TrustCopyLevel::Unchanged));
 
         assert_eq!(office_utils::read_trust_anchor().unwrap(), Some(fixture.new.clone()));
         assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), Some(fixture.remote_head.clone()));
@@ -9723,31 +9728,6 @@ mod tests {
         assert_eq!(trust_copy(), Some(new_bytes), "the finished install leaves its anchor's copy");
     }
 
-    // Revert: drop `mend_trust_copy` from the retry's already-in-place answer → the copy stays the
-    // previous anchor. Revert: judge the served root before the already-in-place answer → the
-    // retry in the root served since is refused.
-    #[test]
-    fn a_trust_install_stopped_before_its_copy_write_mends_the_copy_on_retry() {
-        // A root served between the stop and the retry still takes it: the retry moves nothing.
-        for witnesses in [Witnesses::None, Witnesses::Served] {
-            let fixture = Regenesis::new(&format!("copy-mend-{:?}", witnesses));
-            office_utils::tests::BEFORE_TRUST_COPY_WRITE.with(|seam| seam.set(Some(Box::new(|| panic!("stopped before the copy write")))));
-
-            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fixture.install()));
-
-            assert!(stopped.is_err(), "the install must stop at the seam");
-            let new_bytes = office_utils::encode_trust_anchor(&fixture.new).into_bytes();
-            assert_eq!(office_utils::read_trust_anchor_bytes().unwrap(), Some(new_bytes.clone()));
-            assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), Some(fixture.remote_head.clone()));
-            assert_eq!(trust_copy(), Some(fixture.old_bytes.clone()), "the stopped install never wrote its copy");
-            mark_root(witnesses);
-
-            fixture.install().unwrap_or_else(|e| panic!("{:?}: the retry finds the anchor and the office in place: {:?}", witnesses, e));
-
-            assert_eq!(trust_copy(), Some(new_bytes), "{:?}: the retry brings the copy level with the trust file", witnesses);
-        }
-    }
-
     /// What stands at the copy's path that an install never writes over.
     #[derive(Debug, Clone, Copy)]
     enum UnwritableCopy {
@@ -9756,9 +9736,9 @@ mod tests {
     }
 
     /// An install refuses before its first write when its last would be refused: a copy a newer
-    /// Forklift wrote, or one that is not a file. A retry's mend refuses over it too.
+    /// Forklift wrote, or one that is not a file.
     // Revert: drop `refuse_unwritable_copy` from `install_trust` → the trust file and the office
-    // move before the copy write fails. Revert: drop it from the mend → the newer copy is replaced.
+    // move before the copy write fails.
     #[test]
     fn a_trust_install_refuses_a_copy_it_would_not_write_over_before_it_writes() {
         for unwritable in [UnwritableCopy::Newer, UnwritableCopy::Directory] {
@@ -9782,13 +9762,6 @@ mod tests {
                 "{:?}: the previous anchor must stand", unwritable);
             assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), Some(fixture.local_head.clone()),
                 "{:?}: the office must stand", unwritable);
-
-            // The trust file already holds the anchor: only the mend would write.
-            if let UnwritableCopy::Newer = unwritable {
-                let lock = crate::util::lock_utils::RefLock::acquire().unwrap();
-                office_utils::mend_trust_copy(&lock, &fixture.old_bytes).expect_err("the mend must refuse a newer copy");
-                assert_eq!(trust_copy(), Some(newer), "the newer copy is never written over");
-            }
         }
     }
 
@@ -9821,7 +9794,7 @@ mod tests {
                     } else {
                         assert_eq!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), Some(fixture.remote_head.clone()));
                     }
-                    installed
+                    installed.map(|_| ())
                 }
                 OfficeMovingInstall::Enroll | OfficeMovingInstall::FirstContact => {
                     let _scratch = crate::util::tombstone_utils::tests::Scratch::new(&format!("remote-utils-{}", name));

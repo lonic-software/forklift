@@ -370,8 +370,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   `office regenesis`, `office enroll` and a `lower` that would move the office pallet now refuse,
   leaving the trust file and the office pallet as they were; run them in a clone of the warehouse
   instead. Every trust change now writes a
-  copy of the trust file (`.forklift/trust-copy`) last, and a change run again after it stopped
-  writes the missing copy. A server's first serve refuses a warehouse whose trust file does not
+  copy of the trust file (`.forklift/trust-copy`) last, and `forklift heal` writes the copy a change
+  that stopped left missing. A server's first serve refuses a warehouse whose trust file does not
   verify its office pallet, whose copy differs from it, or whose trust file is missing beside a born
   office pallet or a standing copy, as `trust_damaged`, and one whose trust file stands beside an
   unborn office pallet with no matching copy, or not reading as an anchor (an enrollment or first `lower` that stopped part way)
@@ -1035,6 +1035,18 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   trust file then left the warehouse with no anchor to restore. Running it again now writes the
   copy wherever `forklift heal` would, and says so beside "nothing to accept". Where heal would
   not settle the two files that way, it writes nothing and names `forklift heal`.
+- **A trust change run again no longer writes over a copy of the trust file that `forklift heal`
+  would not choose over.** Where the change was already in place, running it again (another
+  checkout's `office accept-regenesis`, or a server receiving the same anchor again) wrote
+  `.forklift/trust-copy` from the trust file even when the copy held a different anchor that also
+  verifies the office, the state heal refuses to settle. It now writes the copy only where heal
+  would. It also no longer fails over a copy a newer Forklift wrote or one that is not a file: the
+  change stands, the copy is left, and `office accept-regenesis` or the server's log names
+  `forklift heal`. A trust change also first brings level a copy an earlier one left behind, so one
+  that stops too no longer leaves `heal` without the anchor it needs, and it refuses, with nothing
+  written, when the copy does not match the trust file and cannot be checked because a served
+  warehouse's served mark or tombstone list is lost or damaged. `heal` now writes the copy a
+  server's stopped re-genesis left behind even while the office's history does not read.
 - **An office that does not verify against the trust file, with no copy to restore from, now names
   ways out.** `audit`, `stack`, `undo` of a pallet deletion, `office accept-regenesis` and the other
   commands that check the office against the trust file refused with only the chain's error (for

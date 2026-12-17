@@ -941,18 +941,7 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
         remote_utils::RegenesisAnswer::InSync(copy) => return in_sync_answer(copy, drop_office.is_some(), not_dropped),
     };
 
-    let opening = if acceptance.written {
-        "Accepted the re-genesis."
-    } else {
-        "The re-genesis was already accepted: another run installed it first, and this one moved neither the trust anchor nor the office."
-    };
-    let mut message = format!(
-        "{}\n\
-        Old genesis: {}\n\
-        New genesis: {}\n\
-        The prior history is retained as attested; \"forklift lower\" to continue.",
-        opening, acceptance.replaced.genesis, acceptance.adopted.genesis
-    );
+    let (accepted, mut message) = acceptance_said(acceptance.installed, &acceptance.replaced.genesis, &acceptance.adopted.genesis);
 
     match (&acceptance.dropped_office_head, &drop_office) {
         (Some(dropped), _) => message = format!("{}\nDropped office head: {}", message, dropped),
@@ -965,11 +954,37 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
     }
 
     output::emit(&RegenesisAcceptance {
-        accepted: acceptance.written, dropped_office_head: acceptance.dropped_office_head.clone(), message,
+        accepted, dropped_office_head: acceptance.dropped_office_head.clone(), message,
     });
     output::warn_pallets_unvouched(&acceptance.unvouched);
 
     Ok(())
+}
+
+/// Whether an acceptance's own install (`installed`) accepted the re-genesis from `old` to `new`,
+/// and what it says: when another run installed it first, also what was done with the trust file's
+/// copy.
+fn acceptance_said(installed: office_utils::TrustInstalled, old: &str, new: &str) -> (bool, String) {
+    let (accepted, opening, copy) = match installed {
+        office_utils::TrustInstalled::Written => (true, "Accepted the re-genesis.", None),
+        office_utils::TrustInstalled::AlreadyInPlace(copy) => (
+            false,
+            "The re-genesis was already accepted: another run installed it first, and this one moved neither the trust anchor nor the office.",
+            copy_line(copy),
+        ),
+    };
+    let mut message = format!(
+        "{}\n\
+        Old genesis: {}\n\
+        New genesis: {}\n\
+        The prior history is retained as attested; \"forklift lower\" to continue.",
+        opening, old, new
+    );
+    if let Some(copy) = copy {
+        message = format!("{}\n{}", message, copy);
+    }
+
+    (accepted, message)
 }
 
 /// What `office accept-regenesis --confirm` says when the confirmed re-genesis is already accepted:
@@ -977,18 +992,8 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
 /// `--drop-office` was given (`drop_office`), that it went unused (`not_dropped`).
 fn in_sync_answer(copy: office_utils::TrustCopyLevel, drop_office: bool, not_dropped: &str) -> Result<(), String> {
     let mut message = "The remote's trust anchor matches this warehouse's; nothing to accept.".to_string();
-    match copy {
-        office_utils::TrustCopyLevel::Unchanged => {}
-        office_utils::TrustCopyLevel::Written => message = format!(
-            "{}\nThe trust file's copy did not match the trust file (an acceptance that stopped before writing it \
-            leaves it so) and was written from it.",
-            message
-        ),
-        office_utils::TrustCopyLevel::LeftForHeal => message = format!(
-            "{}\nThe trust file's copy does not match the trust file in a way this command settles, and it was not \
-            written; run \"forklift heal\" to see what stands.",
-            message
-        ),
+    if let Some(copy) = copy_line(copy) {
+        message = format!("{}\n{}", message, copy);
     }
     if drop_office {
         message = format!("{}\n{}", message, not_dropped);
@@ -996,6 +1001,27 @@ fn in_sync_answer(copy: office_utils::TrustCopyLevel, drop_office: bool, not_dro
     output::emit(&RegenesisAcceptance { accepted: false, dropped_office_head: None, message });
 
     Ok(())
+}
+
+/// What an acceptance that found the re-genesis already in place says of the trust file's copy:
+/// nothing when it already matched.
+fn copy_line(copy: office_utils::TrustCopyLevel) -> Option<String> {
+    match copy {
+        office_utils::TrustCopyLevel::Unchanged => None,
+        office_utils::TrustCopyLevel::Written => Some(
+            "The trust file's copy did not match the trust file (an acceptance that stopped before writing it \
+            leaves it so) and was written from it.".to_string()
+        ),
+        office_utils::TrustCopyLevel::LeftForHeal => Some(
+            "The trust file's copy does not match the trust file in a way this command settles, and it was not \
+            written; run \"forklift heal\" to see what stands.".to_string()
+        ),
+        office_utils::TrustCopyLevel::Unread(why) => Some(format!(
+            "The trust file's copy was not checked or written: {}. Once that is fixed, run \"forklift heal\" to \
+            check it.",
+            forklift_core::error::rendered_frames(&why).trim_end().trim_end_matches('.')
+        )),
+    }
 }
 
 /// What `office accept-regenesis --confirm` did.
@@ -1138,6 +1164,33 @@ pub(crate) mod tests {
         /// Run after a trust write's boundary is read from the local pallet heads, before the
         /// write that records it.
         pub(crate) static AFTER_BOUNDARY_READ: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    }
+
+    /// An acceptance another run beat to the install says what it did with the trust file's copy; one
+    /// that installed it itself says nothing of the copy.
+    // Revert: drop the copy's line from `acceptance_said` → the written and left rows end early.
+    #[test]
+    fn an_acceptance_another_run_beat_says_what_it_did_with_the_copy() {
+        use office_utils::{TrustCopyLevel, TrustInstalled};
+        let next = "The prior history is retained as attested; \"forklift lower\" to continue.";
+
+        for (installed, accepted, opening, ending) in [
+            (TrustInstalled::Written, true, "Accepted the re-genesis.", next),
+            (TrustInstalled::AlreadyInPlace(TrustCopyLevel::Unchanged), false, "The re-genesis was already accepted", next),
+            (TrustInstalled::AlreadyInPlace(TrustCopyLevel::Written), false, "The re-genesis was already accepted",
+                "and was written from it."),
+            (TrustInstalled::AlreadyInPlace(TrustCopyLevel::LeftForHeal), false, "The re-genesis was already accepted",
+                "run \"forklift heal\" to see what stands."),
+            (TrustInstalled::AlreadyInPlace(TrustCopyLevel::Unread("Why it did not read.".to_string())), false,
+                "The re-genesis was already accepted",
+                "not checked or written: Why it did not read. Once that is fixed, run \"forklift heal\" to check it."),
+        ] {
+            let (said_accepted, message) = acceptance_said(installed.clone(), "old", "new");
+
+            assert_eq!(said_accepted, accepted, "{:?}", installed);
+            assert!(message.starts_with(opening) && message.ends_with(ending), "{:?}: {}", installed, message);
+            assert!(message.contains("Old genesis: old\nNew genesis: new\n"), "{:?}: {}", installed, message);
+        }
     }
 
     /// `FORKLIFT_KEYS_DIR` is process-wide: a test that signs holds this for its duration.

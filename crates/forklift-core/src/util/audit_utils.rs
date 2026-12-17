@@ -4813,7 +4813,7 @@ pub(crate) mod tests {
     fn a_first_serve_refuses_a_root_whose_regenesis_stopped_between_its_writes() {
         let fixture = PrivilegeFixture::new("first-serve-unsettled");
         let old_bytes = anchor_bytes();
-        crate::util::office_utils::mend_trust_copy(&crate::util::lock_utils::RefLock::acquire().unwrap(), &old_bytes).unwrap();
+        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &old_bytes).unwrap();
         let head = office_head().unwrap();
 
         // A local re-genesis that stopped after its trust write, before its office move.
@@ -4845,6 +4845,271 @@ pub(crate) mod tests {
         assert!(refused.contains("forklift heal"), "the way out is heal, from the copy: {}", refused);
         assert_eq!(served_witnesses_stand(), (false, false), "nothing is written: {}", refused);
         assert_eq!(crate::util::tombstone_utils::served_state().unwrap(), crate::util::tombstone_utils::ServedState::Never);
+    }
+
+    /// A re-genesis of `old` over the office as it stands, with a genesis parcel of its own.
+    fn signed_regenesis(fixture: &PrivilegeFixture, old: &TrustAnchor, enabled_at: i64) -> TrustAnchor {
+        let genesis = crate::util::office_utils::build_and_sign_office_parcel(
+            &crate::util::office_utils::read_office_state().unwrap(), &fixture.admin, format!("re-genesis {}", enabled_at),
+            &fixture.admin_key_id, Vec::new(),
+        ).unwrap();
+        TrustAnchor { genesis, enabled_at, boundary: Vec::new(), prior_genesis: Some(old.genesis.clone()), adopts: office_head() }
+    }
+
+    /// Install the re-genesis `anchor` over the anchor bytes `replaces` and the office `office`,
+    /// moving the office to `new_office`, or leaving it where it stands, as a server does (`None`).
+    fn install_regenesis(anchor: &TrustAnchor, replaces: &[u8], office: &str, new_office: Option<&str>)
+                         -> Result<crate::util::office_utils::TrustInstalled, RefUpdateError> {
+        crate::util::office_utils::install_trust(&crate::util::office_utils::TrustInstall {
+            anchor,
+            replaces: Some(replaces),
+            office: Some(office),
+            new_office,
+            served: None,
+            pallets: crate::util::pallet_utils::PalletsPrecondition::NotConsumed,
+            mode: crate::util::office_utils::TrustReadMode::Checked,
+        })
+    }
+
+    /// A seam in the trust writes: what it holds is run once, where the seam stands.
+    type TrustSeam = std::thread::LocalKey<std::cell::Cell<Option<Box<dyn FnOnce()>>>>;
+
+    /// Run `install`, stopping it at `seam`.
+    fn stop_at(seam: &'static TrustSeam,
+               install: &dyn Fn() -> Result<crate::util::office_utils::TrustInstalled, RefUpdateError>) {
+        seam.with(|seam| seam.set(Some(Box::new(|| panic!("stopped at the seam")))));
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(install));
+        assert!(stopped.is_err(), "the install must stop at the seam");
+    }
+
+    /// A client's trust change over a copy an earlier one left behind brings the copy level first, so
+    /// when it stops before its office move, heal still has the anchor the office verifies against.
+    // Revert: drop `level_trust_copy` before `write_trust_install` → heal has nothing to restore
+    // from.
+    #[test]
+    fn a_trust_change_over_a_copy_left_behind_levels_it_before_it_writes() {
+        use crate::util::office_utils::tests::{BEFORE_TRUST_COPY_WRITE, BETWEEN_TRUST_WRITES};
+        let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
+
+        let fixture = PrivilegeFixture::new("stale-copy-client");
+        let (office, old) = (office_head().unwrap(), anchor_bytes());
+        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &old).unwrap();
+        let first = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
+        stop_at(&BEFORE_TRUST_COPY_WRITE, &|| install_regenesis(&first, &old, &office, Some(&first.genesis)));
+        assert_eq!(trust_files(), (Some(encode(&first)), Some(old)));
+        let second = signed_regenesis(&fixture, &first, 1_700_000_003);
+        stop_at(&BETWEEN_TRUST_WRITES, &|| install_regenesis(&second, &encode(&first), &first.genesis, Some(&second.genesis)));
+
+        let repaired = crate::util::office_utils::repair_trust().expect("heal restores the anchor the office verifies against");
+
+        assert!(repaired.restored.is_some());
+        assert_eq!(trust_files(), (Some(encode(&first)), Some(encode(&first))));
+    }
+
+    /// An install refused by a precondition writes nothing, the copy an earlier one left behind
+    /// included, and one over a copy that already matches asks nothing more of it.
+    // Revert: level the copy before the preconditions → the refused install writes it. Revert: read
+    // the served state before comparing the two files → the install over an equal copy is refused.
+    #[test]
+    fn an_install_levels_the_copy_after_its_preconditions_and_only_when_it_differs() {
+        let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
+
+        let fixture = PrivilegeFixture::new("levels-after-preconditions");
+        let (office, old) = (office_head().unwrap(), anchor_bytes());
+        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &old).unwrap();
+        let first = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
+        stop_at(&crate::util::office_utils::tests::BEFORE_TRUST_COPY_WRITE,
+            &|| install_regenesis(&first, &old, &office, Some(&first.genesis)));
+        let second = signed_regenesis(&fixture, &first, 1_700_000_003);
+
+        // The office it was judged against is the one the first change moved on from.
+        let refused = install_regenesis(&second, &encode(&first), &office, Some(&second.genesis));
+
+        assert!(matches!(refused, Err(RefUpdateError::OfficeMoved { .. })), "{:?}", refused);
+        assert_eq!(trust_files(), (Some(encode(&first)), Some(old)), "a refused install leaves the copy");
+        drop(fixture);
+
+        let fixture = PrivilegeFixture::new("levels-only-a-difference");
+        serve_settled_root();
+        let (office, old) = (office_head().unwrap(), anchor_bytes());
+        let next = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
+        file_utils::remove_file(crate::util::tombstone_utils::tombstones_path()).unwrap();
+
+        let installed = install_regenesis(&next, &old, &office, None);
+
+        assert_eq!(installed.unwrap(), crate::util::office_utils::TrustInstalled::Written);
+        assert_eq!(trust_files(), (Some(encode(&next)), Some(encode(&next))));
+    }
+
+    /// An install whose office write landed and still reported a failure stands without its copy, and
+    /// the step its message names writes it.
+    // Revert: name running the change again → the message does not name heal.
+    #[test]
+    fn an_install_that_stands_without_its_copy_names_the_heal_that_writes_it() {
+        use crate::util::office_utils::tests::{OfficeWriteFault, OFFICE_WRITE_FAULT};
+        let fixture = PrivilegeFixture::new("stands-without-copy");
+        let (office, old) = (office_head().unwrap(), anchor_bytes());
+        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &old).unwrap();
+        let anchor = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
+        let new = crate::util::office_utils::encode_trust_anchor(&anchor).into_bytes();
+        OFFICE_WRITE_FAULT.with(|fault| fault.set(OfficeWriteFault::AfterLanding));
+
+        let reported = install_regenesis(&anchor, &old, &office, Some(&anchor.genesis)).expect_err("the failure is reported").to_string();
+
+        assert!(reported.contains("\"forklift heal\", run in the warehouse's folder, writes it"), "{}", reported);
+        assert_eq!(trust_files(), (Some(new.clone()), Some(old)));
+        assert!(crate::util::office_utils::repair_trust().unwrap().restored.is_some());
+        assert_eq!(trust_files(), (Some(new.clone()), Some(new)));
+    }
+
+    /// What cannot be read while a server's second re-genesis is installed.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Unread {
+        Nothing,
+        OfficeChain,
+        ServedState,
+    }
+
+    /// A server's two re-geneses in a row, both stopped before their copy write, never leave a copy
+    /// heal cannot tell from a fork, whether or not the office moved between them and whatever could
+    /// not be read during the second: the second run again writes the copy.
+    // Revert: drop `level_trust_copy` before `write_trust_install` → the rows whose office stands
+    // are two re-geneses behind. Judge the successor only after both chains → the "OfficeChain" row
+    // is. Let the install go on over `TrustCopyLevel::Unread` → the "ServedState" row is.
+    #[test]
+    fn two_server_regeneses_stopped_before_their_copy_leave_one_heal_settles() {
+        use crate::util::office_utils::tests::BEFORE_TRUST_COPY_WRITE;
+        use crate::util::office_utils::{heal_trust_verdict, TrustCopyLevel, TrustInstalled, TrustWaysOut};
+        use crate::util::taint_utils::DurablePath;
+        let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
+        let forget_chains = || lock_memo(VERIFIED_OFFICE_CHAINS.get_or_init(|| Mutex::new(OfficeChainMemo::new()))).clear();
+
+        for office_moves in [false, true] {
+            for unread in [Unread::Nothing, Unread::OfficeChain, Unread::ServedState] {
+                let what = format!("office moves {}, unread {:?}", office_moves, unread);
+                let fixture = PrivilegeFixture::new(&format!("two-regeneses-{}-{:?}", office_moves, unread));
+                serve_settled_root();
+                let (office, old) = (office_head().unwrap(), anchor_bytes());
+                let first = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
+                stop_at(&BEFORE_TRUST_COPY_WRITE, &|| install_regenesis(&first, &old, &office, None));
+                assert_eq!(trust_files(), (Some(encode(&first)), Some(old.clone())), "{}", what);
+
+                if office_moves {
+                    // The reset the anchor adopts, as the office's lift moves it.
+                    let name = crate::util::office_utils::OFFICE_PALLET_NAME;
+                    for path in [DurablePath::meta_ref(name), DurablePath::meta_copy(name)] {
+                        file_utils::write_file_atomically(&path, format!("{}\n", first.genesis).as_bytes()).unwrap();
+                    }
+                }
+                let office = office_head().unwrap();
+                let second = signed_regenesis(&fixture, &first, 1_700_000_003);
+                let install = || install_regenesis(&second, &encode(&first), &office, None);
+
+                let object = DurablePath::loose_object(&office).unwrap();
+                let tombstones = crate::util::tombstone_utils::tombstones_path();
+                let (parcel, listed) = (std::fs::read(object.as_path()).unwrap(), std::fs::read(&tombstones).unwrap());
+                match unread {
+                    Unread::Nothing => stop_at(&BEFORE_TRUST_COPY_WRITE, &install),
+                    Unread::OfficeChain => {
+                        file_utils::write_file_atomically(&object, b"not an object").unwrap();
+                        forget_chains();
+                        stop_at(&BEFORE_TRUST_COPY_WRITE, &install);
+                        file_utils::write_file_atomically(&object, &parcel).unwrap();
+                        forget_chains();
+                    }
+                    Unread::ServedState => {
+                        file_utils::remove_file(&tombstones).unwrap();
+                        let refused = install().expect_err("an install that cannot check the copy must refuse").to_string();
+                        assert!(refused.contains("could not be checked, so nothing was written"), "{}: {}", what, refused);
+                        assert_eq!(trust_files(), (Some(encode(&first)), Some(old.clone())), "{}: nothing is written", what);
+                        std::fs::write(&tombstones, &listed).unwrap();
+                        stop_at(&BEFORE_TRUST_COPY_WRITE, &install);
+                    }
+                }
+                assert_eq!(trust_files().0, Some(encode(&second)), "{}: the second anchor was written", what);
+                assert!(heal_trust_verdict() != TrustWaysOut::Differ, "{}: heal cannot tell the copy from a fork", what);
+
+                let again = install().unwrap();
+
+                assert_eq!(again, TrustInstalled::AlreadyInPlace(TrustCopyLevel::Written), "{}", what);
+                assert_eq!(trust_files(), (Some(encode(&second)), Some(encode(&second))), "{}", what);
+            }
+        }
+    }
+
+    /// What stands at the copy's path when an install is run again.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum CopyLeft {
+        Previous,
+        Missing,
+        /// The new anchor with another enabling time: it verifies the office too.
+        Differing,
+        Newer,
+        Directory,
+    }
+
+    /// An install that stopped before its copy write, run again, finds its anchor and office in
+    /// place and writes the copy exactly where heal would. A copy heal would not write over is left
+    /// and refuses nothing, and the answer says which. A root served since still takes the retry,
+    /// which moves nothing.
+    // Revert: answer already in place without `level_trust_copy` → the "Previous" and "Missing"
+    // copies stay. Write the copy unjudged there → the "Differing" copy is lost. Judge the served
+    // root before the already-in-place answer → the retries in a served root are refused.
+    #[test]
+    fn a_trust_install_run_again_levels_its_copy_only_where_heal_would() {
+        use crate::util::office_utils::{TrustCopyLevel, TrustInstalled};
+        use crate::util::taint_utils::DurablePath;
+
+        for (left, served, level) in [
+            (CopyLeft::Previous, false, TrustCopyLevel::Written),
+            (CopyLeft::Previous, true, TrustCopyLevel::Written),
+            (CopyLeft::Missing, false, TrustCopyLevel::Written),
+            (CopyLeft::Differing, false, TrustCopyLevel::LeftForHeal),
+            (CopyLeft::Differing, true, TrustCopyLevel::LeftForHeal),
+            (CopyLeft::Newer, false, TrustCopyLevel::LeftForHeal),
+            (CopyLeft::Directory, false, TrustCopyLevel::LeftForHeal),
+        ] {
+            let what = format!("{:?}, served {}", left, served);
+            let fixture = PrivilegeFixture::new(&format!("install-again-{:?}-{}", left, served));
+            let old_bytes = anchor_bytes();
+            file_utils::write_file_atomically(&DurablePath::trust_copy(), &old_bytes).unwrap();
+            let old_office = office_head().unwrap();
+            let anchor = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
+            let install = || install_regenesis(&anchor, &old_bytes, &old_office, Some(&anchor.genesis));
+            let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
+
+            stop_at(&crate::util::office_utils::tests::BEFORE_TRUST_COPY_WRITE, &install);
+            assert_eq!(office_head(), Some(anchor.genesis.clone()), "{}: the office moved", what);
+            assert_eq!(trust_files(), (Some(encode(&anchor)), Some(old_bytes.clone())), "{}: the stopped install never wrote its copy", what);
+
+            let copy = DurablePath::trust_copy();
+            match left {
+                CopyLeft::Previous => {}
+                CopyLeft::Differing => file_utils::write_file_atomically(&copy,
+                    &encode(&TrustAnchor { enabled_at: anchor.enabled_at + 1, ..anchor.clone() })).unwrap(),
+                CopyLeft::Newer => file_utils::write_file_atomically(&copy, b"version = 999\n").unwrap(),
+                CopyLeft::Missing | CopyLeft::Directory => file_utils::remove_file(copy.as_path()).unwrap(),
+            }
+            if left == CopyLeft::Directory {
+                std::fs::create_dir(copy.as_path()).unwrap();
+            }
+            if served {
+                // The witnesses alone: the first serve itself refuses a copy that differs.
+                let lock = crate::util::lock_utils::RefLock::acquire().unwrap();
+                crate::util::tombstone_utils::write_tombstones(&lock, &Default::default()).unwrap();
+                crate::util::tombstone_utils::write_mark(&lock).unwrap();
+            }
+            let before = trust_files();
+
+            let again = install().unwrap_or_else(|e| panic!("{}: the retry finds its install in place: {:?}", what, e));
+
+            assert_eq!(again, TrustInstalled::AlreadyInPlace(level.clone()), "{}", what);
+            match level {
+                TrustCopyLevel::Written => assert_eq!(trust_files(), (Some(encode(&anchor)), Some(encode(&anchor))), "{}", what),
+                _ => assert_eq!(trust_files(), before, "{}: nothing is written", what),
+            }
+            assert_eq!(copy.as_path().is_dir(), left == CopyLeft::Directory, "{}: the copy's path", what);
+        }
     }
 
     /// A trust change writes its copy last, so a trust file and an equal copy beside an unborn
@@ -5070,7 +5335,7 @@ pub(crate) mod tests {
 
     /// Serve the fixture's root for the first time, over its settled anchor and an equal copy.
     fn serve_settled_root() {
-        crate::util::office_utils::mend_trust_copy(&crate::util::lock_utils::RefLock::acquire().unwrap(), &anchor_bytes()).unwrap();
+        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &anchor_bytes()).unwrap();
         assert!(crate::util::tombstone_utils::mark_served(true).unwrap());
     }
 
@@ -5660,7 +5925,7 @@ pub(crate) mod tests {
     #[test]
     fn a_first_serve_marks_a_root_whose_trust_verifies_its_office() {
         let _fixture = PrivilegeFixture::new("first-serve-settled");
-        crate::util::office_utils::mend_trust_copy(&crate::util::lock_utils::RefLock::acquire().unwrap(), &anchor_bytes()).unwrap();
+        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &anchor_bytes()).unwrap();
 
         assert!(crate::util::tombstone_utils::mark_served(true).unwrap());
 
