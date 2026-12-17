@@ -854,6 +854,7 @@ mod tests {
         let adopted = store_parcel(&store_tree(&[]), vec![old.clone()]);
         office_utils::write_trust_anchor(&office_utils::TrustAnchor {
             genesis: "c".repeat(64), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: Some(adopted.clone()),
+            replaced: Vec::new(),
         }).unwrap();
         let hold = store_access();
 

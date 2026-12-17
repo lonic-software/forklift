@@ -9196,13 +9196,28 @@ pub async fn push_local_trust(client: &RemoteClient,
         return Err(office_utils::office_unborn_refusal_over("Nothing was lifted.", Some(lowerable)));
     };
 
-    let mut anchor = TrustAnchorDto::from(&local);
+    // The anchor the remote holds once this lift has sent one, if any. Where it passes over a reset,
+    // it adopts another office head than the local file's, so `adopts` is read from here throughout.
+    let mut anchor = match &info.trust {
+        Some(remote_trust) if remote_trust.genesis != local.genesis => {
+            // This warehouse re-genesised and the remote still holds an anchor from before: push the
+            // replacement. The server gates it — only its operator authority (the static token) may
+            // sanction a trust reset, and only one that adopts the remote's current office head.
+            let reset = local.as_reset_of(&remote_trust.genesis).ok_or_else(|| trust_utils::anchor_changed(
+                client.url(), &local.genesis, remote_trust, "Refusing to lift."
+            ))?;
+
+            TrustAnchorDto::from(&reset)
+        }
+        Some(remote_trust) => remote_trust.clone(),
+        None => TrustAnchorDto::from(&local),
+    };
 
     // Run before anything that leads to an anchor is sent, and not where none is: a remote that
     // reset its own trust is said to have, whatever this office's state. The anchor's shape is the
     // remote's first check too, with the same status as the mismatch answered by moving the office.
-    let sendable = || -> Result<(), String> {
-        TrustAnchorDto::from(&local).validate().map_err(|malformed| format!(
+    let sendable = |anchor: &TrustAnchorDto| -> Result<(), String> {
+        anchor.validate().map_err(|malformed| format!(
             "This warehouse's own trust file cannot be sent to the remote. {} Nothing was lifted.", malformed
         ))?;
         audit_utils::verify_office_chain(&local, &office_head)
@@ -9216,17 +9231,7 @@ pub async fn push_local_trust(client: &RemoteClient,
 
     if let Some(remote_trust) = &info.trust {
         if remote_trust.genesis != local.genesis {
-            // This warehouse re-genesised and the remote still holds the prior
-            // anchor: push the replacement. The server gates it — only its operator
-            // authority (the static token) may sanction a trust reset, and only one
-            // that adopts the remote's current office head.
-            if local.prior_genesis.as_deref() != Some(remote_trust.genesis.as_str()) {
-                return Err(trust_utils::anchor_changed(
-                    client.url(), &local.genesis, remote_trust, "Refusing to lift."
-                ).into());
-            }
-
-            sendable()?;
+            sendable(&anchor)?;
             anchor.boundary.extend(reached_unlisted(&local, info, true)?);
 
             // Offered before any office moves: a remote answers the mismatch last, so whatever else
@@ -9236,7 +9241,7 @@ pub async fn push_local_trust(client: &RemoteClient,
                 // the office, or the office moved here and was not lifted before the re-genesis.
                 // That history is lifted first, judged against the anchor the remote still holds,
                 // as it would have been then.
-                let behind = match (local.adopts.as_deref(), remote_office_head.as_deref()) {
+                let behind = match (anchor.adopts.as_deref(), remote_office_head.as_deref()) {
                     (Some(adopts), None) => Some(adopts),
                     (Some(adopts), Some(head)) if head != adopts && merge_utils::is_ancestor(head, adopts)? => Some(adopts),
                     _ => None,
@@ -9254,25 +9259,26 @@ pub async fn push_local_trust(client: &RemoteClient,
 
             // The remote took the anchor, so its office stood at `adopts`, wherever the handshake
             // or another lift of this re-genesis found it.
-            remote_office_head = local.adopts.clone();
+            remote_office_head = anchor.adopts.clone();
         }
     } else {
-        sendable()?;
+        sendable(&anchor)?;
         anchor.boundary.extend(reached_unlisted(&local, info, false)?);
 
         // A re-genesis anchor's `adopts` names history no ref reaches — the new office chain
         // starts fresh — so the office lift below never carries it. Upload it first: the remote
         // refuses an anchor whose adopted history it does not hold, and every warehouse that
         // later adopts this anchor fetches that history from it.
-        if let Some(adopts) = &local.adopts {
+        if let Some(adopts) = &anchor.adopts {
             adopted_parcels = upload_history(client, adopts, None, &[], info, &Progress::NONE).await?.new_parcels;
         }
         client.put_trust(&anchor).await?;
     }
 
     // Right after a re-genesis the office lift replaces the remote's chain instead of
-    // extending it — allowed exactly when the local anchor adopts the remote's head.
-    let adopted_reset = remote_office_head.is_some() && local.adopts == remote_office_head;
+    // extending it — allowed, as the servers judge it, exactly when the anchor the remote
+    // now holds adopts its head.
+    let adopted_reset = remote_office_head.is_some() && anchor.adopts == remote_office_head;
 
     let mut result = lift_pallet_inner(
         client,
@@ -9675,6 +9681,7 @@ mod tests {
             let local_head = "a".repeat(64);
             let old = office_utils::TrustAnchor {
                 genesis: "0".repeat(64), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: None,
+                replaced: Vec::new(),
             };
             let new = office_utils::TrustAnchor {
                 genesis: "1".repeat(64),
@@ -9682,6 +9689,7 @@ mod tests {
                 boundary: Vec::new(),
                 prior_genesis: Some(old.genesis.clone()),
                 adopts: Some(local_head.clone()),
+                replaced: Vec::new(),
             };
 
             office_utils::write_trust_anchor(&old).unwrap();
@@ -9864,7 +9872,7 @@ mod tests {
         for unwritable in [UnwritableCopy::Newer, UnwritableCopy::Directory] {
             let fixture = Regenesis::new(&format!("unwritable-copy-{:?}", unwritable));
             let copy_path = crate::util::taint_utils::DurablePath::trust_copy();
-            let newer = String::from_utf8(fixture.old_bytes.clone()).unwrap().replace("version = 1", "version = 2").into_bytes();
+            let newer = String::from_utf8(fixture.old_bytes.clone()).unwrap().replace("version = 2", "version = 3").into_bytes();
             assert_ne!(newer, fixture.old_bytes, "the fixture's anchor names its version");
             match unwritable {
                 UnwritableCopy::Newer => file_utils::write_file_atomically(&copy_path, &newer).unwrap(),
@@ -9924,6 +9932,7 @@ mod tests {
                     let genesis = "1".repeat(64);
                     let anchor = office_utils::TrustAnchor {
                         genesis: genesis.clone(), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: None,
+                        replaced: Vec::new(),
                     };
                     let first_contact = matches!(self, OfficeMovingInstall::FirstContact);
 

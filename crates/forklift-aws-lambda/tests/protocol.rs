@@ -7187,6 +7187,7 @@ fn a_withheld_blob_meta_or_adopted_history_names_is_kept_for_good() {
         boundary: Vec::new(),
         prior_genesis: Some("d".repeat(64)),
         adopts: Some(adopted),
+        replaced: Vec::new(),
     };
     assert_eq!(head.refs.put_trust_if_absent(&anchor, &fence, &request_token()).expect("trust"), TrustOutcome::Established);
 

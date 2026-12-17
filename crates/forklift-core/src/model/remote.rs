@@ -340,6 +340,7 @@ impl TrustAnchorDto {
             boundary: self.boundary.clone(),
             prior_genesis: self.prior_genesis.clone(),
             adopts: self.adopts.clone(),
+            replaced: Vec::new(),
         }
     }
 }

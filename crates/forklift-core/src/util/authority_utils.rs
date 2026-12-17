@@ -135,6 +135,7 @@ mod tests {
             boundary: Vec::new(),
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         })
     }
 

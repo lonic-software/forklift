@@ -687,6 +687,7 @@ mod tests {
         assert_eq!(signing.key_id(), None, "no anchor: the choice is unsigned");
         office_utils::write_trust_anchor(&office_utils::TrustAnchor {
             genesis: "0".repeat(64), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         let refused = signing.write_head("main", None, &pallet_utils::tests::stub_parcel("1"));

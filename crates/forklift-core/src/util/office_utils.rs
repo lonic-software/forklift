@@ -54,7 +54,7 @@ pub(crate) const FILE_NAME_TRUST_COPY: &str = "trust-copy";
 
 /// The version of the trust file's shape, its required `version` entry. TOML lets a reader pass
 /// over a key it does not know, so without it a later shape would be read as this one.
-const TRUST_VERSION: i64 = 1;
+const TRUST_VERSION: i64 = 2;
 
 /// What an operator may do. Recorded in the user's tracked office record, so
 /// privileges are signed, audited metadata like everything else in the office.
@@ -440,7 +440,8 @@ pub struct TrustAnchor {
     /// else must carry a signature. An exact, ancestry-based boundary — timestamps have
     /// second granularity and can be forged, so they never decide. A remote's anchor can list
     /// more heads than the one it was made from, each behind a head both list
-    /// (`remote_utils::push_local_trust`).
+    /// (`remote_utils::push_local_trust`). Where that lift passed over a reset, the remote's lists the
+    /// office head its `adopts` names in place of the one this file's does.
     pub boundary: Vec<String>,
 
     /// The genesis of the chain this anchor replaced (§8.7 re-genesis). `None` for an
@@ -452,6 +453,59 @@ pub struct TrustAnchor {
     /// freezes the prior history as *attested* — not gone, but the guarantee over it
     /// degrades from verified-by-chain to attested-by-this-anchor.
     pub adopts: Option<String>,
+
+    /// The anchors replaced before the one `prior_genesis` names, oldest first. This warehouse's own
+    /// record, never sent: a lift finds in it a remote that still holds one of them
+    /// (`remote_utils::push_local_trust`). Empty in an anchor taken from a remote.
+    pub replaced: Vec<ReplacedAnchor>,
+}
+
+/// An anchor that a re-genesis replaced, as [`TrustAnchor::replaced`] lists it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ReplacedAnchor {
+    /// Its genesis.
+    pub genesis: String,
+
+    /// The office head the re-genesis that replaced it adopted.
+    pub adopted: String,
+}
+
+impl TrustAnchor {
+    /// What the re-genesis that replaces this anchor lists as [`TrustAnchor::replaced`]: this
+    /// anchor's list, then the anchor it replaced itself.
+    pub fn replaced_before(&self) -> Vec<ReplacedAnchor> {
+        let direct = self.prior_genesis.clone().zip(self.adopts.clone())
+            .map(|(genesis, adopted)| ReplacedAnchor { genesis, adopted });
+
+        self.replaced.iter().cloned().chain(direct).collect()
+    }
+
+    /// This anchor as a remote that holds the anchor of `genesis` takes it: the direct re-genesis of
+    /// that one. Where other resets lie between the two, its prior is `genesis`, and the office head
+    /// it adopts, in its boundary too, is the one the first of those resets adopted.
+    ///
+    /// # Returns
+    /// * `Some(TrustAnchor)` - The anchor to send.
+    /// * `None`              - This warehouse has no record of replacing an anchor of `genesis`.
+    pub fn as_reset_of(&self, genesis: &str) -> Option<TrustAnchor> {
+        if self.prior_genesis.as_deref() == Some(genesis) {
+            return Some(self.clone());
+        }
+
+        let passed_over = self.replaced.iter().find(|replaced| replaced.genesis == genesis)?;
+        let mut boundary: Vec<String> = self.boundary.iter()
+            .filter(|head| Some(*head) != self.adopts.as_ref())
+            .cloned()
+            .collect();
+        boundary.push(passed_over.adopted.clone());
+
+        Some(TrustAnchor {
+            boundary,
+            prior_genesis: Some(passed_over.genesis.clone()),
+            adopts: Some(passed_over.adopted.clone()),
+            ..self.clone()
+        })
+    }
 }
 
 /// Ensure a tree is a normal content tree: meta pallet trees (the office and the meta-tree pallets) carry a
@@ -1092,6 +1146,7 @@ fn parse_trust_anchor(content: &str) -> Result<TrustAnchor, String> {
     // silently missing `adopts` root (FORK-81 follow-up; same lenience `pallets` had).
     let prior_genesis = read_optional_string(&doc, "prior_genesis", "trust file")?;
     let adopts = read_optional_string(&doc, "adopts", "trust file")?;
+    let replaced = read_replaced_anchors(&doc)?;
 
     Ok(TrustAnchor {
         genesis,
@@ -1099,7 +1154,31 @@ fn parse_trust_anchor(content: &str) -> Result<TrustAnchor, String> {
         boundary,
         prior_genesis,
         adopts,
+        replaced,
     })
+}
+
+/// Read the trust file's `replaced`: an array of `[genesis, adopted office head]` pairs, strictly, as
+/// its heads are gc roots. An absent key is an empty list, as [`encode_trust_anchor`] writes one.
+fn read_replaced_anchors(doc: &DocumentMut) -> Result<Vec<ReplacedAnchor>, String> {
+    let Some(item) = doc.get("replaced") else { return Ok(Vec::new()); };
+    let array = item.as_array()
+        .ok_or("The trust file's \"replaced\" entry is present but is not an array.")?;
+
+    array.iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let pair: Option<Vec<&str>> = entry.as_array()
+                .and_then(|pair| pair.iter().map(|value| value.as_str()).collect());
+
+            match pair.as_deref() {
+                Some([genesis, adopted]) => Ok(ReplacedAnchor { genesis: genesis.to_string(), adopted: adopted.to_string() }),
+                _ => Err(format!(
+                    "The trust file's \"replaced\" entry at index {} is not a pair of strings.", index
+                )),
+            }
+        })
+        .collect()
 }
 
 /// How [`collect_trust_pin_roots`] treats an unreadable office record (the parcel history that
@@ -1135,7 +1214,7 @@ pub enum TrustPinReadPolicy {
 /// like an ordinary ref this warehouse's own commands set) or a legitimate gap (a snapshot of a
 /// remote's or a revoker's *declared* heads, never pulled first — see each variant's own doc
 /// comment for which pin gets which and why). Carried per pin entry in
-/// [`TrustPinRootsOutcome::roots`] rather than one policy for the whole call, because the three
+/// [`TrustPinRootsOutcome::roots`] rather than one policy for the whole call, because the 
 /// pin sources do not share this property: `adopts` names history every warehouse holding the
 /// anchor holds (see [`PinAbsencePolicy::Loss`]), so folding it into the gap treatment
 /// `boundary`/`distrust_boundary` get would silently tolerate real loss.
@@ -1147,7 +1226,8 @@ pub enum PinAbsencePolicy {
     /// before writing the anchor (`remote_utils::fetch_adopted_history`, on clone and on
     /// `office accept-regenesis`), and a remote refuses a first anchor whose adopted history it
     /// does not hold. Its absence is therefore genuine local loss, reported exactly like any
-    /// ordinary ref.
+    /// ordinary ref. The same holds of every office head in the anchor's `replaced`: this warehouse
+    /// pinned each as `adopts` before the re-genesis that moved it there.
     Loss,
     /// This pin names a head *declared* by a remote or a revoker at the moment of enrollment or
     /// revocation, never pulled first (`office enroll`/`office revoke`, DESIGN.html §8.7/§8.11):
@@ -1170,9 +1250,9 @@ pub struct TrustPinRootsOutcome {
 }
 
 /// Every durable hash pin the trust anchor and the key registry hold: the re-genesis
-/// `adopts` pin, the enrollment `boundary` snapshot, and every key's revocation
-/// `distrust_boundary` (§8.11). All three are pallet-head hashes a signed record commits
-/// to by value, with no other pointer keeping them alive — a pallet ref that moves away
+/// `adopts` pin, the office heads of its `replaced` list, which a later lift may have to send, the
+/// enrollment `boundary` snapshot, and every key's revocation `distrust_boundary` (§8.11). All are
+/// pallet-head hashes a record commits to by value, with no other pointer keeping them alive — a pallet ref that moves away
 /// (or is deleted) leaves nothing else naming them, so a walk that only follows refs
 /// would collect the very history these pins attest.
 ///
@@ -1214,6 +1294,8 @@ pub fn collect_trust_pin_roots(policy: TrustPinReadPolicy) -> Result<TrustPinRoo
     if let Some(adopts) = anchor.adopts {
         roots.push((adopts, PinAbsencePolicy::Loss));
     }
+
+    roots.extend(anchor.replaced.into_iter().map(|replaced| (replaced.adopted, PinAbsencePolicy::Loss)));
 
     roots.extend(anchor.boundary.into_iter().map(|hash| (hash, PinAbsencePolicy::Gap)));
 
@@ -3076,6 +3158,16 @@ pub fn encode_trust_anchor(anchor: &TrustAnchor) -> String {
         doc["adopts"] = value(adopts.as_str());
     }
 
+    if !anchor.replaced.is_empty() {
+        let mut replaced = toml_edit::Array::new();
+
+        for earlier in &anchor.replaced {
+            replaced.push(toml_edit::Array::from_iter([earlier.genesis.as_str(), earlier.adopted.as_str()]));
+        }
+
+        doc["replaced"] = value(replaced);
+    }
+
     doc.to_string()
 }
 
@@ -4100,7 +4192,7 @@ pub(crate) mod tests {
 
         let path = forklift_root().join(FILE_NAME_TRUST);
         std::fs::write(&path,
-            "version = 1\n\
+            "version = 2\n\
              genesis = \"genesis-hash\"\n\
              enabled_at = 1\n\
              boundary = [\"a-real-hash\", 7]\n"
@@ -4309,7 +4401,7 @@ pub(crate) mod tests {
 
         let path = forklift_root().join(FILE_NAME_TRUST);
         std::fs::write(&path,
-            "version = 1\n\
+            "version = 2\n\
              genesis = \"genesis-hash\"\n\
              enabled_at = 1\n\
              boundary = []\n\
@@ -4391,7 +4483,7 @@ pub(crate) mod tests {
     }
 
     /// The trust file reads only at its own version: what the encoder writes reads back, and the
-    /// same file with no version or another one is refused before any other entry is read.
+    /// same file with no version, an earlier or a later one is refused before any other entry is read.
     #[test]
     fn the_trust_file_reads_only_at_its_own_version() {
         let anchor = TrustAnchor {
@@ -4400,18 +4492,56 @@ pub(crate) mod tests {
             boundary: vec!["a-head".to_string()],
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         };
         let encoded = encode_trust_anchor(&anchor);
-        assert!(encoded.starts_with("version = 1\n"), "{}", encoded);
-        assert_eq!(parse_trust_anchor(&encoded).unwrap().genesis, "genesis-hash");
+        assert!(encoded.starts_with("version = 2\n"), "{}", encoded);
+        assert!(!encoded.contains("replaced"), "an empty list is not written: {}", encoded);
+        assert!(parse_trust_anchor(&encoded).unwrap() == anchor);
 
-        let unversioned = encoded.replacen("version = 1\n", "", 1);
+        let unversioned = encoded.replacen("version = 2\n", "", 1);
         let error = parse_trust_anchor(&unversioned).expect_err("an unversioned trust file must be refused");
         assert!(error.contains("no version entry"), "{}", error);
 
-        let newer = encoded.replacen("version = 1\n", "version = 2\n", 1);
-        let error = parse_trust_anchor(&newer).expect_err("a trust file at another version must be refused");
-        assert!(error.contains("version 2"), "{}", error);
+        for other in [1, 3] {
+            let content = encoded.replacen("version = 2\n", &format!("version = {}\n", other), 1);
+            let error = parse_trust_anchor(&content).expect_err("a trust file at another version must be refused");
+            assert!(error.contains(&format!("version {}", other)), "{}", error);
+        }
+    }
+
+    /// The anchors replaced before the direct predecessor read back as written, and a list of another
+    /// shape is refused: its heads are gc roots. A re-genesis extends the list by the predecessor it
+    /// replaces, unless that one adopted nothing.
+    #[test]
+    fn the_trust_file_holds_the_anchors_replaced_earlier() {
+        let replaced = |genesis: &str, adopted: &str| ReplacedAnchor { genesis: genesis.to_string(), adopted: adopted.to_string() };
+        let anchor = TrustAnchor {
+            genesis: "d".to_string(),
+            enabled_at: 1,
+            boundary: Vec::new(),
+            prior_genesis: Some("c".to_string()),
+            adopts: Some("head-c".to_string()),
+            replaced: vec![replaced("a", "head-a"), replaced("b", "head-b")],
+        };
+        let encoded = encode_trust_anchor(&anchor);
+        let list = r#"replaced = [["a", "head-a"], ["b", "head-b"]]"#;
+        assert!(encoded.contains(list), "{}", encoded);
+        assert!(parse_trust_anchor(&encoded).unwrap() == anchor);
+
+        for (malformed, says) in [
+            ("replaced = 7", "\"replaced\" entry is present but is not an array"),
+            (r#"replaced = ["a", "head-a"]"#, "\"replaced\" entry at index 0"),
+            (r#"replaced = [["a", "head-a"], ["b"]]"#, "\"replaced\" entry at index 1"),
+            (r#"replaced = [["a", "head-a", "more"]]"#, "\"replaced\" entry at index 0"),
+            (r#"replaced = [["a", 7]]"#, "\"replaced\" entry at index 0"),
+        ] {
+            let error = parse_trust_anchor(&encoded.replacen(list, malformed, 1)).expect_err(malformed);
+            assert!(error.contains(says), "{}: {}", malformed, error);
+        }
+
+        assert!(anchor.replaced_before() == [replaced("a", "head-a"), replaced("b", "head-b"), replaced("c", "head-c")]);
+        assert!(TrustAnchor { adopts: None, ..anchor.clone() }.replaced_before() == anchor.replaced);
     }
 
     /// A warehouse root for the accessor tests: `office` gives @office a head, `copy` plants the
@@ -4439,7 +4569,7 @@ pub(crate) mod tests {
         dir
     }
 
-    const TRUST_FILE: &str = "version = 1\ngenesis = \"genesis-hash\"\nenabled_at = 1\nboundary = []\n";
+    const TRUST_FILE: &str = "version = 2\ngenesis = \"genesis-hash\"\nenabled_at = 1\nboundary = []\n";
 
     /// A missing trust file is "never enrolled" only with no witness that trust was established:
     /// a born office or a standing copy refuses it as lost, under both reads where they apply,
@@ -4633,9 +4763,9 @@ pub(crate) mod tests {
     #[test]
     fn a_garbled_trust_file_is_trust_damaged_and_a_newer_one_is_not() {
         for (name, content, damaged) in [
-            ("garbled", "version = 1\ngenesis = \"g", true),
+            ("garbled", "version = 2\ngenesis = \"g", true),
             ("unversioned", "genesis = \"g\"\nenabled_at = 1\nboundary = []\n", true),
-            ("newer", "version = 2\ngenesis = \"g\"\n", false),
+            ("newer", "version = 3\ngenesis = \"g\"\n", false),
             // Its content is replaced by a folder below, or by a link whose target is gone.
             ("folder", "", true),
             #[cfg(unix)]
@@ -4719,7 +4849,7 @@ pub(crate) mod tests {
 
         let path = forklift_root().join(FILE_NAME_TRUST);
         std::fs::write(&path,
-            "version = 1\n\
+            "version = 2\n\
              genesis = \"genesis-hash\"\n\
              enabled_at = \"soon\"\n\
              boundary = []\n"
@@ -5255,6 +5385,7 @@ pub(crate) mod tests {
         let (scope, dir) = enter_scratch_warehouse("malformed-remedy");
         write_trust_anchor(&TrustAnchor {
             genesis: "0".repeat(64), enabled_at: 0, boundary: Vec::new(), prior_genesis: None, adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
