@@ -1,6 +1,6 @@
 use chrono::Utc;
 use serde::Serialize;
-use forklift_core::error::{sanitize, CoreError, RefusalCode};
+use forklift_core::error::{self, sanitize, CoreError, RefusalCode};
 use forklift_core::model::operator::Operator;
 use forklift_core::util::office_utils::{IdentityClass, OfficeState, RevocationReason, Role, TrustAnchor, UserRecord};
 use forklift_core::util::office_utils::OFFICE_PALLET_NAME;
@@ -66,11 +66,11 @@ pub async fn enroll(offline: bool, passphrase: bool) -> Result<(), String> {
     if has_remote && !offline {
         let client = RemoteClient::for_warehouse()?;
 
-        let info = client.fetch_info().await.map_err(|e| format!(
-            "{}\nEnroll includes the remote's pallet heads in the trust boundary, so it \
-            must be reachable. Retry when it is, or pass --offline if the remote is \
-            gone for good.",
-            e
+        let info = client.fetch_info().await.map_err(|e| boundary_handshake_failed(
+            e,
+            "Enroll includes the remote's pallet heads in the trust boundary.",
+            " only if the remote is gone for good: unsigned history that only the remote has would \
+            fall outside the boundary, and lifting to it would be refused"
         ))?;
 
         if info.trust.is_some() {
@@ -561,6 +561,29 @@ pub async fn retire(key_id: &str, compromised: bool, offline: bool) -> Result<()
     Ok(())
 }
 
+/// Why a boundary that takes in the remote's heads could not be made: the handshake's own failure,
+/// with its code and next step, then what to do about the boundary. That part does not depend on
+/// the failure, since nothing in one tells reliably whether the remote still serves the warehouse:
+/// a wrong token reads like a gateway's refusal. When `--offline`, which leaves the remote's heads
+/// out, is right depends on the command: enrolling is a one-way door, while a revocation may be
+/// more urgent than the remote's return.
+///
+/// # Arguments
+/// * `why`          - The failure of the handshake.
+/// * `needed`       - Why the command asks the remote.
+/// * `offline_when` - When to pass `--offline` to this command, or what it costs, as the clause that
+///                    ends the sentence naming it.
+fn boundary_handshake_failed(why: String, needed: &str, offline_when: &str) -> String {
+    let advice = format!(
+        "{} Run this again once this failure is resolved, or pass --offline{}.", needed, offline_when
+    );
+
+    match CoreError::from(why) {
+        refusal @ CoreError::Refusal { .. } => error::append_to_message(refusal.into(), &advice),
+        CoreError::Other(message) => format!("{}\n{}", message, advice),
+    }
+}
+
 /// The distrust boundary of a revocation: every pallet head vouched for at this
 /// moment. When a remote is configured its heads join the boundary (like enroll's
 /// trust boundary): work the revoked key legitimately lifted must not fall outside.
@@ -582,12 +605,11 @@ async fn revocation_boundary(offline: bool) -> Result<Vec<String>, String> {
     if has_remote && !offline {
         let client = RemoteClient::for_warehouse()?;
 
-        let info = client.fetch_info().await.map_err(|e| format!(
-            "{}\nA revocation's distrust boundary must vouch for work already on the \
-            remote, so it must be reachable. Retry when it is, or pass --offline — \
-            knowing that parcels signed by the revoked key that only the remote has \
-            would fall outside the boundary and fail audit.",
-            e
+        let info = client.fetch_info().await.map_err(|e| boundary_handshake_failed(
+            e,
+            "A revocation's distrust boundary must vouch for work already on the remote.",
+            ", knowing that parcels signed by the revoked key that only the remote has would fall \
+            outside the boundary and fail audit"
         ))?;
 
         for head in info.pallets.values() {

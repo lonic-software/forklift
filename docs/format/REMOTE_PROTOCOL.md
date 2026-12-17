@@ -221,7 +221,7 @@ The one-round-trip handshake: protocol version, refs and trust.
 without one, so a client refuses a handshake that has `@office` and no `trust` (the anchor was
 stripped). Every hash — the `pallets` values and the anchor's — is an object hash in its one
 canonical spelling, 64 lowercase hex characters; a client refuses a handshake with any other
-spelling. `default_pallet` is what a
+spelling, and one whose anchor has a `prior_genesis` and no `adopts`. `default_pallet` is what a
 clone checks out when the user does not choose; it is the remote's current
 pallet. A pallet that exists but has nothing stacked (unborn) is simply absent from
 `pallets`.
@@ -598,7 +598,9 @@ names it as `prior_genesis` **and** `adopts` exactly the remote's current office
 (nothing of the old chain may be silently dropped) **and** the request authenticates
 with the static token — per-operator tokens derive their authority from the chain being
 replaced, so they cannot sanction its replacement (`403`). The replacement is logged
-loudly. The subsequent office ref update is the one sanctioned non-fast-forward: allowed
+loudly. An anchor with a `prior_genesis` and no `adopts` is malformed: `PUT /v1/trust` answers
+`422`, even while `@office` is unborn, and a client refuses a remote whose handshake
+declares one. The subsequent office ref update is the one sanctioned non-fast-forward: allowed
 exactly when the head being moved away from is the anchor's `adopts` pin. Clients that
 pinned the old anchor refuse to sync until their holder consciously re-accepts
 (`office accept-regenesis --confirm <genesis>`, which accepts only the genesis the remote

@@ -1888,7 +1888,7 @@ pub enum OfficeAction {
                       then on every parcel stacked in this warehouse must be signed. When a \
                       remote is configured, its pallet heads are included in the trust boundary \
                       (history the remote already has stays valid unsigned), so the remote must \
-                      be reachable — or pass --offline to skip it."
+                      be reachable — or pass --offline if it is gone for good."
     )]
     Enroll {
         /// Skip the configured remote (its heads will not be in the trust boundary)

@@ -12773,6 +12773,31 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
+    /// A first lift that stopped between its anchor and its office leaves an anchor over an unborn
+    /// office. A re-genesis that adopts nothing matches that office, but no client could ever accept
+    /// it.
+    // Revert: drop the `adopts` check from `TrustAnchorDto::validate` → the install's own
+    // refusal answers, as a 500.
+    #[tokio::test]
+    async fn a_re_genesis_adopting_no_office_head_is_refused_over_an_unborn_office() {
+        let (root, _scope) = trust_warehouse("put-trust-adopts-nothing");
+        let put = |anchor| put_trust(
+            State(Arc::new(single_mode_state(root.clone()))), Extension(Principal::Static), Path(PathParams::new()), Json(anchor),
+        );
+        let held = first_anchor(Vec::new());
+        assert_eq!(put(held.clone()).await.into_response().status(), StatusCode::CREATED);
+        let trust = std::fs::read(root.join(".forklift").join("trust")).unwrap();
+
+        let reset = TrustAnchorDto { genesis: "1".repeat(64), prior_genesis: Some(held.genesis.clone()), ..held };
+        let response = put(reset).await.into_response();
+
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = body_text(response).await;
+        assert!(body.contains("adopts no office head"), "{}", body);
+        assert_eq!(std::fs::read(root.join(".forklift").join("trust")).unwrap(), trust, "the held anchor stands");
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
     // Revert: the first anchor installs with `OfficePrecondition::NotConsumed` → the anchor lands
     // over an office it never saw.
     #[tokio::test]

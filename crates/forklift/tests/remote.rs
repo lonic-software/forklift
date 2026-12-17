@@ -3285,6 +3285,72 @@ fn enroll_needs_the_remote_or_the_offline_flag() {
     assert!(stderr(&refused).contains("--offline"), "{}", stderr(&refused));
 
     assert_success(&area.forklift("a", &["office", "enroll", "--offline"]));
+
+    // A revocation's boundary asks the same remote, and says the same.
+    let refused = area.forklift("a", &["office", "rotate"]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("--offline"), "{}", stderr(&refused));
+}
+
+/// Whatever a handshake fails with, a boundary command keeps that failure's own words and adds the
+/// same advice: enrolling waits for a remote that is not gone for good, a revocation need not.
+// Revert: drop the advice in `boundary_handshake_failed` → every case is red; give a revocation
+// enroll's condition → `rotate` is.
+#[test]
+fn a_boundary_command_advises_the_same_after_every_failed_handshake() {
+    let area = TestArea::new("boundary-answers");
+    let server = Server::start(&area, Some("root"));
+    let answering = |status: &str, body: &str| {
+        let answer = format!(
+            "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", status, body.len(), body
+        );
+        InterceptingProxy::start(&server.url, move |_| Some(answer.clone().into_bytes())).url
+    };
+    let other_protocol = r#"{"protocol":"999","default_pallet":"main","pallets":{},"trust":null,"chunking":false}"#;
+    let known_code = r#"{"error":"no","code":"trust_changed","next_step":"Ask its operator."}"#;
+    let unknown_code = r#"{"error":"no","code":"from_the_future","next_step":"Upgrade first."}"#;
+
+    prepare_warehouse(&area, "enrolled", "http://127.0.0.1:1");
+    area.write_file("enrolled/doc.txt", "v1\n");
+    assert_success(&area.forklift("enrolled", &["load", "."]));
+    assert_success(&area.forklift("enrolled", &["stack", "-m", "first"]));
+    assert_success(&area.forklift("enrolled", &["office", "enroll", "--offline"]));
+    prepare_warehouse(&area, "unenrolled", "http://127.0.0.1:1");
+
+    for (url, own_words) in [
+        ("http://127.0.0.1:1".to_string(), "http://127.0.0.1:1"),
+        // The server's own answer to a missing token.
+        (server.url.clone(), "A valid bearer token is required."),
+        (answering("404 Not Found", "no such site"), "(404)"),
+        (answering("502 Bad Gateway", "<html>"), "(502)"),
+        (answering("200 OK", "<html>"), "is not valid JSON"),
+        (answering("200 OK", other_protocol), "Update the older side."),
+        (answering("409 Conflict", known_code), "Ask its operator."),
+        (answering("409 Conflict", unknown_code), "Upgrade first."),
+    ] {
+        for (dir, command, advice) in [
+            (
+                "enrolled", "rotate",
+                "Run this again once this failure is resolved, or pass --offline, knowing that parcels signed \
+                by the revoked key that only the remote has would fall outside the boundary and fail audit.",
+            ),
+            (
+                "unenrolled", "enroll",
+                "Run this again once this failure is resolved, or pass --offline only if the remote is gone \
+                for good: unsigned history that only the remote has would fall outside the boundary, and \
+                lifting to it would be refused.",
+            ),
+        ] {
+            assert_success(&area.forklift(dir, &["config", "set", "remote.url", &url]));
+            let refused = area.forklift(dir, &["office", command]);
+            let said = stderr(&refused);
+            assert!(!refused.status.success(), "{} {}: {}", command, own_words, said);
+            assert!(said.contains(own_words), "{} {}: {}", command, own_words, said);
+            assert_eq!(said.matches(advice).count(), 1, "{} {}: {}", command, own_words, said);
+            assert_eq!(said.matches("--offline").count(), 1, "{} {}: {}", command, own_words, said);
+        }
+    }
+    assert!(!area.path("unenrolled/.forklift/trust").exists(), "nothing was enrolled");
 }
 
 #[test]
@@ -3682,27 +3748,53 @@ fn make_server_anchor_adopt_nothing(area: &TestArea) {
     std::fs::write(&path, rewritten.join("\n") + "\n").unwrap();
 }
 
-/// FORK-645: an anchor adopting no office head can never be installed, so its acceptance is refused
-/// outright, never as a loss that `--drop-office` would consent to.
-// Revert: drop the `adopts` refusal from `accept_regenesis` (judging the loss against the new office
-// alone) → exit 39 with a `--drop-office` next step the install then refuses.
+/// FORK-648: an anchor adopting no office head can never be installed, so every command against the
+/// remote that declares one refuses it as malformed: none offers `--confirm`, and an acceptance asks
+/// for no consent to a loss. The commands that put the remote's heads in a boundary keep the
+/// refusal's code and details too, under the advice they add to any failed handshake.
+// Revert: drop the `adopts` check from `TrustAnchorDto::validate` → the describing run and `lower`
+// name `accept-regenesis --confirm` as the next step; keep only a refusal's
+// message in `boundary_handshake_failed` → `rotate` and `enroll` report no `trust_changed`.
 #[test]
-fn accepting_a_regenesis_refuses_an_anchor_adopting_no_office_head_before_judging_a_loss() {
+fn a_regenesis_adopting_no_office_head_is_never_offered_for_acceptance() {
     let area = TestArea::new("regenesis-accept-adopts-nothing");
-    let _server = regenesis_on_remote(&area, |server| {
+    let server = regenesis_on_remote(&area, |server| {
         assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
         let worker = keygen_admit_args(&area, "worker@forklift");
         assert_success(&area.forklift("b", &["office", "admit", &worker[0], &worker[1], &worker[2]]));
     });
+    // The same re-genesis while it still adopts the old office is offered.
+    let offered = area.forklift("b", &["--json", "office", "accept-regenesis"]);
+    let current = trust_changed_details(&offered)["current"].as_str().unwrap().to_string();
+    assert!(stderr(&offered).contains("--confirm") || stdout(&offered).contains("--confirm"), "{}{}", stdout(&offered), stderr(&offered));
+
     make_server_anchor_adopt_nothing(&area);
     let office = std::fs::read(area.path("b/.forklift/meta/office")).unwrap();
     let trust = std::fs::read(area.path("b/.forklift/trust")).unwrap();
-    let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"].as_str().unwrap().to_string();
 
-    let refused = area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]);
-    assert_eq!(refused.status.code(), Some(1), "{}{}", stdout(&refused), stderr(&refused));
-    assert!(stderr(&refused).contains("adopts no office head"), "{}", stderr(&refused));
-    assert!(!stderr(&refused).contains("--drop-office"), "no consent is asked for: {}", stderr(&refused));
+    for args in [
+        &["--json", "office", "accept-regenesis"][..],
+        &["--json", "office", "accept-regenesis", "--confirm", &current],
+        &["--json", "lower"],
+    ] {
+        let refused = area.forklift("b", args);
+        assert_eq!(trust_changed_details(&refused)["what_changed"], "malformed", "{:?}", args);
+        let said = format!("{}{}", stdout(&refused), stderr(&refused));
+        assert!(said.contains("adopts no office head"), "{:?}: {}", args, said);
+        assert!(!said.contains("--confirm") && !said.contains("--drop-office"), "{:?}: {}", args, said);
+    }
+
+    prepare_warehouse(&area, "unenrolled", &server.url);
+    assert_success(&area.forklift("unenrolled", &["config", "set", "remote.token", "root"]));
+    for (dir, command) in [("a", "rotate"), ("unenrolled", "enroll")] {
+        let refused = area.forklift(dir, &["--json", "office", command]);
+        assert_eq!(trust_changed_details(&refused)["what_changed"], "malformed", "{}", command);
+        let said = format!("{}{}", stdout(&refused), stderr(&refused));
+        assert!(said.contains("Run this again once this failure is resolved"), "{}: {}", command, said);
+        assert!(!said.contains("--confirm"), "{}: {}", command, said);
+    }
+    assert!(!area.path("unenrolled/.forklift/trust").exists(), "nothing was enrolled");
+
     assert_eq!(std::fs::read(area.path("b/.forklift/meta/office")).unwrap(), office, "the office stands");
     assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), trust, "the held anchor stands");
 }

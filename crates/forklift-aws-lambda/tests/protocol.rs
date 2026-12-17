@@ -4100,6 +4100,31 @@ fn an_uncontended_re_genesis_still_commits() {
     assert_eq!(survivor.genesis, mine.genesis);
 }
 
+/// A first lift that stopped between its anchor and its office leaves an anchor over an unborn
+/// office. A re-genesis that adopts nothing matches that office, but no client could ever accept it.
+// Revert: drop the `adopts` check from `TrustAnchorDto::validate` → the reset lands.
+#[test]
+fn a_re_genesis_adopting_no_office_head_is_refused_over_an_unborn_office() {
+    let store = Arc::new(MemoryRefStore::new());
+    let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+    let held = TrustAnchorDto {
+        genesis: "a".repeat(64),
+        enabled_at: 1_780_000_000,
+        boundary: vec![],
+        prior_genesis: None,
+        adopts: None,
+    };
+    assert_eq!(head.put_trust(&Principal::Static, &held).expect("the first anchor"), TrustResult::Established);
+
+    let reset = TrustAnchorDto { adopts: None, ..re_genesis(&held, "", 'c') };
+    let err = head.put_trust(&Principal::Static, &reset).expect_err("a re-genesis adopting nothing");
+
+    assert_eq!(err.status, Status::Unprocessable);
+    assert!(err.message.contains("adopts no office head"), "{}", err.message);
+    let (survivor, _) = store.get_trust().expect("read trust").expect("present");
+    assert_eq!(survivor.genesis, held.genesis);
+}
+
 /// Falsifier 4 (over-tightened direction): a pallet the anchor write never names moving
 /// concurrently must not refuse it. This transaction conditions on exactly two inputs — the
 /// incumbent anchor and the office head — never on "nothing else in the warehouse moved".

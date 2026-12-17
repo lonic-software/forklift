@@ -400,13 +400,12 @@ impl DynamoRefStore {
     /// AWS refuses two actions on one item in the same transaction) and when the caller's
     /// precondition is `NotConsumed`, meaning it never read one.
     ///
-    /// For the office, the `None` arm is reached from two callers, each of which genuinely
-    /// consumed "the office is unborn". `replace_trust`: `put_trust` reads the office head
-    /// unconditionally to run its `adopts` check, so an anchor adopting nothing is one whose
-    /// validation depended on the office still being unborn. A pallet delete, through
+    /// For the office, the `None` arm is reached by a pallet delete, through
     /// `OfficePrecondition::Unborn`, on every warehouse whose office is unborn: in the
     /// trust-bootstrap window its authority check admits the caller because no office head exists
-    /// yet, so an office lift landing before the commit must refuse it. A ref update reaches it for
+    /// yet, so an office lift landing before the commit must refuse it. `replace_trust` would
+    /// reach it with a `None` office head, which `put_trust` never passes: it refuses a re-genesis
+    /// that adopts nothing. A ref update reaches it for
     /// `@redactions` alone, whenever its redaction check found no redaction recorded: one recorded
     /// before the commit must refuse it. The distinction lives in the callers' parameter types,
     /// not in this method, which only builds what it is told.

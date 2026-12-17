@@ -106,7 +106,9 @@ without that history.
   written to them after enrolling must be signed.
 - If a remote is configured, its pallet heads are folded into the trust boundary
   (history the remote already has stays valid unsigned), so the remote must be
-  reachable — or pass `--offline` if it's gone for good.
+  reachable — or pass `--offline` if it's gone for good. Otherwise it is
+  not a way around a refusal: follow what the refusal says, and run the command
+  again.
 - The boundary is what `enroll` vouches for, so it is checked again at the moment
   the anchor is written. If another bay of the warehouse moves a pallet past it,
   or writes an office of its own meanwhile, `enroll` is refused and writes
@@ -532,9 +534,10 @@ and before writing the copy is accepted already: running `office accept-regenesi
 `forklift heal` would. If the copy differs from the trust file in a way heal would
 not settle by writing it, nothing is written and the answer names `forklift heal`.
 
-A remote whose anchor is malformed — a value that is not an object hash — is
-refused by every command (`what_changed: "malformed"`); servers refuse to store
-one in the first place.
+A remote whose anchor is malformed — a value that is not an object hash, or a
+re-genesis that names no office head it adopts — is refused by every command
+that syncs with it (`what_changed: "malformed"`). One that only consults it, such as
+`export git`, may report the refusal and go on. Servers refuse to store one in the first place.
 
 ---
 
