@@ -601,10 +601,12 @@ replaced, so they cannot sanction its replacement (`403`). The replacement is lo
 loudly. An anchor with a `prior_genesis` and no `adopts` is malformed: `PUT /v1/trust` answers
 `422`, even while `@office` is unborn, and a client refuses a remote whose handshake
 declares one. A re-genesis that adopts any other head than `@office`'s is `422`, an unborn
-`@office` included; the `403` comes first. Where `@office` is behind the adopted head, or unborn
-because a first lift stopped after the anchor, a client lifts it to that head, judged against the
-anchor the remote holds, and sends the re-genesis again. It offers the anchor before it moves
-`@office`, so that a `403` leaves the remote as it was.
+`@office` included. That mismatch is answered **last**: every refusal that does not depend on
+where `@office` stands (the `403`, a pallet head outside the anchor's boundary, a damaged trust
+store) comes before it. Where `@office` is behind the adopted head, or unborn because a first lift
+stopped after the anchor, a client may therefore lift it to that head, judged against the anchor the
+remote holds, and send the re-genesis again: only a concurrent change or a fault refuses that one,
+and any other refusal left the remote as it was.
 The subsequent office ref update is the one sanctioned non-fast-forward: allowed
 exactly when the head being moved away from is the anchor's `adopts` pin. Clients that
 pinned the old anchor refuse to sync until their holder consciously re-accepts

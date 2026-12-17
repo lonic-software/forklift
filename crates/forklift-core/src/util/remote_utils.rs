@@ -4858,8 +4858,7 @@ impl RemoteClient {
     }
 
     /// [`Self::put_trust`], telling a `422` from every other failure. A remote answers one to a
-    /// re-genesis whose `adopts` is not its office head, and only once it has settled that the
-    /// caller may reset trust at all (a `403` otherwise).
+    /// re-genesis whose `adopts` is not its office head, and only when nothing else refuses it.
     ///
     /// # Returns
     /// * `Ok(None)`          - The remote holds the anchor.
@@ -9197,10 +9196,17 @@ pub async fn push_local_trust(client: &RemoteClient,
         return Err(office_utils::office_unborn_refusal_over("Nothing was lifted.", Some(lowerable)));
     };
 
-    if info.trust.as_ref().is_none_or(|trust| trust.genesis != local.genesis) {
+    let anchor = TrustAnchorDto::from(&local);
+
+    // Run before anything that leads to an anchor is sent, and not where none is: a remote that
+    // reset its own trust is said to have, whatever this office's state. The anchor's shape is the
+    // remote's first check too, with the same status as the mismatch answered by moving the office.
+    let sendable = || -> Result<(), String> {
+        anchor.validate()?;
         audit_utils::verify_office_chain(&local, &office_head)
-            .map_err(|refused| audit_utils::office_chain_refusal(refused, "Nothing was lifted."))?;
-    }
+            .map(|_| ())
+            .map_err(|refused| audit_utils::office_chain_refusal(refused, "Nothing was lifted."))
+    };
 
     let office_key = office_utils::office_wire_key();
     let mut remote_office_head = info.pallets.get(&office_key).cloned();
@@ -9218,10 +9224,10 @@ pub async fn push_local_trust(client: &RemoteClient,
                 ).into());
             }
 
-            let anchor = TrustAnchorDto::from(&local);
+            sendable()?;
 
-            // Offered before any office moves, so that a caller who may not reset trust is refused
-            // with the remote untouched.
+            // Offered before any office moves: a remote answers the mismatch last, so whatever else
+            // it would refuse the reset for leaves it untouched.
             if let Some(refusal) = client.offer_trust(&anchor).await? {
                 // The remote's office may be behind the adopted head: a first lift stopped before
                 // the office, or the office moved here and was not lifted before the re-genesis.
@@ -9238,12 +9244,17 @@ pub async fn push_local_trust(client: &RemoteClient,
                 ).await? {
                     adopted_parcels = stats.new_parcels;
                 }
-                remote_office_head = Some(adopts.to_string());
 
                 client.put_trust(&anchor).await?;
             }
+
+            // The remote took the anchor, so its office stood at `adopts`, wherever the handshake
+            // or another lift of this re-genesis found it.
+            remote_office_head = local.adopts.clone();
         }
     } else {
+        sendable()?;
+
         // A re-genesis anchor's `adopts` names history no ref reaches — the new office chain
         // starts fresh — so the office lift below never carries it. Upload it first: the remote
         // refuses an anchor whose adopted history it does not hold, and every warehouse that
@@ -9251,7 +9262,7 @@ pub async fn push_local_trust(client: &RemoteClient,
         if let Some(adopts) = &local.adopts {
             adopted_parcels = upload_history(client, adopts, None, &[], info, &Progress::NONE).await?.new_parcels;
         }
-        client.put_trust(&TrustAnchorDto::from(&local)).await?;
+        client.put_trust(&anchor).await?;
     }
 
     // Right after a re-genesis the office lift replaces the remote's chain instead of

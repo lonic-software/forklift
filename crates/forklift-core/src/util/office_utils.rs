@@ -1621,8 +1621,10 @@ pub enum TrustInstalled {
 /// lock: the only way an anchor is written. The one-way door: an anchor is replaced only by a
 /// re-genesis whose chain of custody matches (`replaces`), never removed.
 ///
-/// Under the hold, the office, the anchor and the boundary are checked against what the caller
-/// read, then the anchor is written, then the office moves. So no other bay ever sees the new
+/// Under the hold, the anchor, the boundary and, last, the office are checked against what the
+/// caller read, then the anchor is written, then the office moves. `OfficeMoved` so means that
+/// nothing but the office's position refused: a client a server answers so may lift the office to
+/// where the anchor needs it and send the anchor again (`remote_utils::push_local_trust`). So no other bay ever sees the new
 /// anchor beside the old office, and a refused precondition writes nothing. Before the anchor is
 /// written, a copy left behind the one it replaces is brought level where heal would write it
 /// ([`level_trust_copy`]). Its parcels are built and signed
@@ -1707,17 +1709,16 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
     // before its first.
     refuse_unwritable_copy()?;
 
-    // The office, then the anchor, then the pallets, as one precondition set would check them. An
-    // install that replaces nothing needs there to be still no anchor, read in its own mode: the
-    // checked read of `AnchorPrecondition::Absent` would refuse the adoption that is the way out of
-    // a lost one.
+    // The anchor, then the pallets, then the copy, and the office after everything that does not
+    // depend on it. An install that replaces nothing needs there to be still no anchor, read in
+    // its own mode: the checked read of `AnchorPrecondition::Absent` would refuse the adoption that
+    // is the way out of a lost one.
     pallet_utils::check_preconditions(&lock, &RefPreconditions {
-        office: OfficePrecondition::At(install.office.map(str::to_string)),
         anchor: match install.replaces {
             Some(replaced) => AnchorPrecondition::Bytes(replaced.to_vec()),
             None => AnchorPrecondition::NotConsumed,
         },
-        pallets: PalletsPrecondition::NotConsumed,
+        ..RefPreconditions::NONE
     })?;
 
     if install.replaces.is_none() && read_trust_anchor_in(install.mode)?.is_some() {
@@ -1726,6 +1727,15 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
 
     pallet_utils::check_preconditions(&lock, &RefPreconditions {
         pallets: install.pallets.clone(),
+        ..RefPreconditions::NONE
+    })?;
+
+    if let Some(TrustCopyLevel::Unread(why)) = install.replaces.and_then(judge_trust_copy) {
+        return Err(copy_unread(why));
+    }
+
+    pallet_utils::check_preconditions(&lock, &RefPreconditions {
+        office: OfficePrecondition::At(install.office.map(str::to_string)),
         ..RefPreconditions::NONE
     })?;
 
@@ -1743,9 +1753,7 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
             // Not a copy an install left, or the office moved since the anchor it holds, which
             // then does not verify it. Refusing would stop the change that is the way out.
             TrustCopyLevel::LeftForHeal => {}
-            TrustCopyLevel::Unread(why) => return Err(RefUpdateError::Failed(
-                crate::error::append_to_message(why, "The trust file's copy could not be checked, so nothing was written.")
-            )),
+            TrustCopyLevel::Unread(why) => return Err(copy_unread(why)),
         }
     }
 
@@ -1984,6 +1992,13 @@ pub fn judge_trust_copy(anchor_bytes: &[u8]) -> Option<TrustCopyLevel> {
         Ok(Some(TrustFileWritten::Copy)) => None,
         _ => Some(TrustCopyLevel::LeftForHeal),
     }
+}
+
+/// [`install_trust`]'s refusal of a trust file copy that could not be judged.
+fn copy_unread(why: String) -> RefUpdateError {
+    RefUpdateError::Failed(crate::error::append_to_message(
+        why, "The trust file's copy could not be checked, so nothing was written.",
+    ))
 }
 
 /// Refuse to write the trust file's copy over what stands at its path when that is not a file,

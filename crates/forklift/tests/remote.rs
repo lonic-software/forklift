@@ -4953,12 +4953,12 @@ fn a_regenesis_lifted_to_a_fresh_remote_carries_its_adopted_history() {
         healed.status.code(), stderr(&healed));
 }
 
-/// The state a lift finds after a re-genesis, on a server with the static token "root" and the
-/// operator token "w-token": warehouse `a` enrolled, the remote left as `remote` says, the office
+/// The state a lift finds after a re-genesis, on a server with the static token "root" and
+/// "admin-token", which maps to the operator who enrolls: warehouse `a` enrolled, the remote left as `remote` says, the office
 /// moved on where the remote holds one ("behind"), the keys lost, the re-genesis made. `remote` is
 /// "empty", "anchor alone" (a first lift stopped before the office), "behind" or "in sync".
 fn regenesis_over_a_remote(area: &TestArea, remote: &str) -> Server {
-    area.write_file("tokens.toml", &operators_file(&[("w-token", "worker@forklift")]));
+    area.write_file("tokens.toml", &operators_file(&[("admin-token", "tester@forklift")]));
     let server = Server::start_with_tokens(area, Some("root"), "tokens.toml");
 
     prepare_warehouse(area, "a", &server.url);
@@ -5002,7 +5002,7 @@ fn served_trust(area: &TestArea) -> (Option<String>, Option<String>) {
 
 /// A remote whose office is behind the head a re-genesis adopts (unborn, where a first lift stopped
 /// after its anchor) is brought to that head and then takes the reset. A token that may not reset
-/// trust is refused before the office moves. The empty remote is here for the count alone.
+/// trust is refused before the office moves, though it may move the office by itself. The empty remote is here for the count alone.
 // Revert: drop the lift of `adopts` from `push_local_trust` → refused, 422.
 // Revert: lift it without setting `remote_office_head` → refused, 409.
 // Revert: lift it before the anchor is offered → the operator token's refused lift moves the office.
@@ -5023,9 +5023,9 @@ fn a_regenesis_lifts_to_a_remote_whose_office_is_behind_the_head_it_adopts() {
 
         if remote != "empty" {
             let before = served_trust(&area);
-            assert_success(&area.forklift("a", &["config", "set", "remote.token", "w-token"]));
+            assert_success(&area.forklift("a", &["config", "set", "remote.token", "admin-token"]));
             let refused = area.forklift("a", &["lift"]);
-            assert!(stderr(&refused).contains("(403)"), "{}: {}{}", remote, stdout(&refused), stderr(&refused));
+            assert!(stderr(&refused).contains("must be sanctioned by the server"), "{}: {}{}", remote, stdout(&refused), stderr(&refused));
             assert_eq!(served_trust(&area), before, "{}: a refused reset leaves the remote as it was", remote);
             assert_success(&area.forklift("a", &["config", "set", "remote.token", "root"]));
         }
@@ -5049,7 +5049,7 @@ fn a_regenesis_lifts_to_a_remote_whose_office_is_behind_the_head_it_adopts() {
 
 /// A re-genesis that stopped after its trust file and before its office holds an anchor that does
 /// not verify the office beside it. No remote is given that pair: the lift is refused with the
-/// remote as it was, and heal, the step it names, makes the warehouse liftable.
+/// remote as it was. Heal, the step it names, undoes the half, and the re-genesis made again lifts.
 // Revert: drop the office check from `push_local_trust` → each remote takes the anchor.
 #[test]
 fn a_regenesis_stopped_before_its_office_is_never_lifted() {
@@ -5073,8 +5073,79 @@ fn a_regenesis_stopped_before_its_office_is_never_lifted() {
         assert_eq!(served_trust(&area), before, "{}: the remote is as it was", remote);
 
         assert_success(&area.forklift("a", &["heal"]));
+        assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
         assert_success(&area.forklift("a", &["lift"]));
+        let local = |name: &str| area.read_file(&format!("a/.forklift/{}", name)).trim().to_string();
+        assert!(local("trust").contains("prior_genesis"), "{}", local("trust"));
+        assert_eq!(
+            served_trust(&area).0.map(|anchor| anchor.trim().to_string()), Some(local("trust")),
+            "{}: the remote holds the reset", remote
+        );
+        assert_eq!(served_trust(&area).1, Some(local("meta/office")), "{}", remote);
     }
+}
+
+/// Another lift may bring the remote's office to the adopted head between this one's handshake and
+/// its offer. The anchor is then taken at once, and the new office replaces the adopted head, not
+/// the one the handshake showed.
+// Revert: leave `remote_office_head` as the handshake had it → the office is refused as diverged.
+#[test]
+fn a_regenesis_lift_goes_on_when_another_lift_caught_the_office_up_first() {
+    let area = TestArea::new("regenesis-caught-up");
+    let server = regenesis_over_a_remote(&area, "behind");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let client = forklift_core::util::remote_utils::RemoteClient::new(&server.url, Some("root".to_string())).unwrap();
+    let stale = runtime.block_on(client.fetch_info()).unwrap();
+    assert_success(&area.forklift("a", &["lift"]));
+    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+
+    {
+        let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
+        runtime.block_on(forklift_core::util::remote_utils::push_local_trust(&client, &stale)).map(|_| ()).expect("the lift goes on");
+    }
+
+    assert_eq!(served_trust(&area).1.as_deref(), Some(area.read_file("a/.forklift/meta/office").trim()));
+}
+
+/// A trust file whose boundary holds something that is no hash still verifies the office, but no
+/// remote takes it, and the refusal has the status of the mismatch a lift answers by moving the
+/// office. The lift refuses it itself, with the remote as it was.
+// Revert: drop `anchor.validate()` from `push_local_trust` → the remote's office moves.
+#[test]
+fn a_malformed_regenesis_anchor_moves_nothing_on_the_remote() {
+    let area = TestArea::new("regenesis-malformed");
+    let _server = regenesis_over_a_remote(&area, "behind");
+    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+    let trust = area.read_file("a/.forklift/trust");
+    let spoiled = trust.replacen("boundary = [", "boundary = [\"not-a-hash\", ", 1);
+    assert_ne!(spoiled, trust);
+    std::fs::write(area.path("a/.forklift/trust"), spoiled).unwrap();
+
+    let before = served_trust(&area);
+    let refused = area.forklift("a", &["lift"]);
+    assert!(stderr(&refused).contains("its boundary[0] is not an object hash"), "{}{}", stdout(&refused), stderr(&refused));
+    assert_eq!(served_trust(&area), before);
+}
+
+/// A remote that reset its trust is said to have, whatever state this clone's replaced office is
+/// in: nothing is about to be sent that the office would have to verify.
+// Revert: verify the local office before the `anchor_changed` refusal → `object_unreadable`.
+#[test]
+fn a_lift_names_the_remotes_reset_over_a_local_office_that_does_not_verify() {
+    let area = TestArea::new("regenesis-named-first");
+    let _server = regenesis_on_remote(&area, |server| {
+        assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
+    });
+    let (tables, _) = signature_files(&area, "c");
+    assert!(!tables.is_empty(), "a clone's signatures arrive in tables");
+    for table in tables {
+        forklift_core::util::file_utils::remove_file(&table).unwrap();
+    }
+    let office = area.read_file("c/.forklift/meta/office").trim().to_string();
+    assert!(!signature_held(&area, "c", &office), "the clone's office has lost its signature");
+
+    let refused = json_of(&area.forklift("c", &["--json", "lift"]));
+    assert_eq!(refused["error"]["code"], "trust_changed", "{}", refused);
 }
 
 /// FORK-262: a sparse clone never fetched what lies outside its scope, so heal's torn-taint
