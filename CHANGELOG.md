@@ -1035,6 +1035,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   trust file then left the warehouse with no anchor to restore. Running it again now writes the
   copy wherever `forklift heal` would, and says so beside "nothing to accept". Where heal would
   not settle the two files that way, it writes nothing and names `forklift heal`.
+- **A trust change run again no longer writes over a copy of the trust file that `forklift heal`
+  would not choose over.** Where the change was already in place, running it again (another
+  checkout's `office accept-regenesis`, or a server receiving the same anchor again) wrote
+  `.forklift/trust-copy` from the trust file even when the copy held a different anchor that also
+  verifies the office, the state heal refuses to settle. It now writes the copy only where heal
+  would. It also no longer fails over a copy a newer Forklift wrote or one that is not a file: the
+  change stands, the copy is left, and `office accept-regenesis` or the server's log names
+  `forklift heal`.
 - **An office that does not verify against the trust file, with no copy to restore from, now names
   ways out.** `audit`, `stack`, `undo` of a pallet deletion, `office accept-regenesis` and the other
   commands that check the office against the trust file refused with only the chain's error (for

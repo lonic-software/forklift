@@ -76,7 +76,9 @@ this warehouse must be signed** — this cannot be undone.
 Every change of the anchor writes the trust file, then the office pallet, then a
 copy of the trust file beside it (`.forklift/trust-copy`), so Forklift writes the
 copy only once the change has finished. A change that stopped before its copy was written
-writes the copy when it is run again.
+writes the copy when it is run again, wherever `forklift heal` would. A copy `heal` would not
+write over (one that also verifies the office, one a newer Forklift wrote, or something that
+is not a file) is left as it is, for `heal` to say what stands.
 
 A warehouse that holds an office but has lost its trust file, or whose trust file
 does not parse, is refused as `trust_damaged` by every command that reads its trust:

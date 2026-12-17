@@ -1590,9 +1590,9 @@ pub enum TrustInstalled {
     /// This call wrote the anchor (and moved the office, if the install named one).
     Written,
 
-    /// The anchor and the office already carried the install; neither was written. Only a copy an
-    /// earlier install left behind is written.
-    AlreadyInPlace,
+    /// The anchor and the office already carried the install; neither was written. Carries what
+    /// was done with the trust file's copy, which an earlier install may have left behind.
+    AlreadyInPlace(TrustCopyLevel),
 }
 
 /// Install a trust anchor and move the office to the head it governs, in one hold of the ref
@@ -1609,17 +1609,21 @@ pub enum TrustInstalled {
 ///
 /// An install whose anchor and office are both already in place succeeds without moving either:
 /// another bay or request installed the same trust (accepted the same re-genesis) first, or an
-/// install stopped before its copy write, whose copy this one writes ([`mend_trust_copy`]).
+/// install stopped before its copy write, whose copy this one writes where heal would
+/// ([`level_trust_copy`]). A copy heal would not write over refuses nothing here: it is left, and
+/// the answer says so.
 ///
 /// # Returns
-/// * `Ok(Written)`         - This call wrote the install; the anchor and the office both carry it.
-/// * `Ok(AlreadyInPlace)`  - The anchor and the office already carried the install; neither was
-///                           written (only a copy an earlier install left behind is) and no
-///                           precondition was checked.
-/// * `Err(RefUpdateError)` - `OfficeMoved`, `AnchorMoved` or `PalletsMoved` if what the caller read
-///                           moved (nothing was written); `Failed` if the chain of custody does
-///                           not match or a write failed (the warehouse is as before, unless the
-///                           message says otherwise).
+/// * `Ok(Written)`                        - This call wrote the install; the anchor and the office
+///                                          both carry it.
+/// * `Ok(AlreadyInPlace(TrustCopyLevel))` - The anchor and the office already carried the install;
+///                                          neither was written and no precondition was checked.
+///                                          The level says whether the copy was.
+/// * `Err(RefUpdateError)`                - `OfficeMoved`, `AnchorMoved` or `PalletsMoved` if what
+///                                          the caller read moved (nothing was written); `Failed`
+///                                          if the chain of custody does not match or a write
+///                                          failed (the warehouse is as before, unless the message
+///                                          says otherwise).
 pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdateError> {
     if let Some(replaced) = install.replaces {
         let replaced = std::str::from_utf8(replaced)
@@ -1664,8 +1668,7 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
     // stopped before its copy was written leaves the copy to this retry.
     if read_trust_anchor_bytes()?.as_deref() == Some(bytes.as_slice())
         && pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)?.as_deref() == office_target {
-        mend_trust_copy(&lock, &bytes)?;
-        return Ok(TrustInstalled::AlreadyInPlace);
+        return Ok(TrustInstalled::AlreadyInPlace(level_trust_copy(&lock, &bytes)?));
     }
 
     // A served root's clients take its trust from its office: an install here that moved the
@@ -1870,36 +1873,8 @@ fn write_trust_copy(_lock: &crate::util::lock_utils::RefLock, bytes: &[u8]) -> R
     file_utils::write_file_atomically(&DurablePath::trust_copy(), bytes)
 }
 
-/// Bring the trust file's copy level with the trust file, when the trust file holds exactly
-/// `anchor_bytes` and the copy does not: the retry of an install that stopped after its last
-/// trust or office write and before its copy write. Under the ref lock, `lock`, so the trust file
-/// read here is the one the copy is written beside. A trust file that holds anything else is left
-/// to whoever wrote it, and nothing is written.
-///
-/// # Returns
-/// * `Ok(())`      - The copy matches `anchor_bytes`, or the trust file does not hold them.
-/// * `Err(String)` - A file could not be read, or the copy could not be written.
-pub fn mend_trust_copy(lock: &crate::util::lock_utils::RefLock, anchor_bytes: &[u8]) -> Result<(), String> {
-    let unreadable = |why: TrustFileError| match why {
-        TrustFileError::NotAFile(path) => format!("\"{}\" is not a file or a link to one", path),
-        TrustFileError::Unreadable(why) => why,
-    };
-
-    if read_trust_file(FILE_NAME_TRUST).map_err(unreadable)?.as_deref() != Some(anchor_bytes) {
-        return Ok(());
-    }
-
-    match read_trust_file(FILE_NAME_TRUST_COPY) {
-        Ok(Some(copy)) if copy == anchor_bytes => Ok(()),
-        copy => {
-            refuse_unwritable_copy_in(copy)?;
-            write_trust_copy(lock, anchor_bytes)
-        }
-    }
-}
-
 /// What [`level_trust_copy`] did with the trust file's copy.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrustCopyLevel {
     /// Nothing was written: the copy already matches, or the trust file no longer holds the bytes
     /// the caller judged.
@@ -1913,9 +1888,10 @@ pub enum TrustCopyLevel {
 
 /// Write the trust file's copy from the trust file exactly where `forklift heal` would
 /// ([`plan_trust_repair`]), and only while the trust file holds `anchor_bytes`, the bytes the
-/// caller judged. Under the ref lock, `lock`. Unlike [`mend_trust_copy`], which trusts its caller
-/// to have just installed `anchor_bytes`, this never writes over a copy heal would refuse to
-/// choose between, and never refuses for a copy it cannot write: it leaves both to heal.
+/// caller judged. Under the ref lock, `lock`. An install that stopped after its last trust or
+/// office write and before its copy write leaves the copy to this. It never writes over a copy heal
+/// would refuse to choose between, and never refuses for a copy heal would not write over: it
+/// leaves both to heal.
 ///
 /// # Returns
 /// * `Ok(TrustCopyLevel)` - What was done.

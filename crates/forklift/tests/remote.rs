@@ -3873,7 +3873,7 @@ fn an_acceptance_stopped_before_its_office_move_is_refused_and_heal_lets_it_run_
 /// that differs but also verifies the office, which heal refuses to choose over, is left as it is
 /// and the answer names heal.
 // Revert: write nothing in `level_trust_copy` → the "previous" and "missing" rows keep the stale
-// copy. Write the copy unjudged (`mend_trust_copy`) → the "differ" row loses its copy. Level the
+// copy. Write the copy unjudged there → the "differ" row loses its copy. Level the
 // copy before the `confirmed` check → the wrong confirm writes it.
 #[test]
 fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {

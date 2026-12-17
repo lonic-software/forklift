@@ -471,7 +471,10 @@ revocation by more than about a day.
   copy (`.forklift/trust-copy`) stands, or whose trust file does not parse or is not a file, answers
   every request that reads its trust 503 with `trust_damaged` and no `Retry-After`. Where the copy
   still verifies the office pallet, the response's `next_step` is `forklift heal`, run in the root,
-  which writes the trust file back from it. Otherwise restore the file from a backup.
+  which writes the trust file back from it. Otherwise restore the file from a backup. When a client
+  sends the anchor the root already holds and the copy does not match the trust file in a way heal
+  would settle by writing the copy, the request still succeeds, the copy is left, and the log says to
+  run `forklift heal` in the root.
 - **Damaged signature:** a lift whose check meets a signature in the root's own office pallet that
   does not read answers 503 with `signature_damaged` and no `Retry-After`; the log names the parcel,
   the response does not. Restore the root's objects from a backup.

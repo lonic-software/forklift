@@ -30,10 +30,6 @@ const BYTE_READS: &[(&str, &str)] = &[
     // A failed put-back's message names what the trust file holds; the read decides wording only,
     // and a missing file is what the removal of a file the install created leaves.
     ("crates/forklift-core/src/util/office_utils.rs", "put_back_failed_message"),
-    // The copy's mend compares the trust file to the anchor its caller holds, and the copy to it;
-    // a missing trust file writes nothing.
-    ("crates/forklift-core/src/util/office_utils.rs", "mend_trust_copy"),
-    ("crates/forklift-core/src/util/office_utils.rs", "mend_trust_copy"),
     // The check before a copy write reads only the copy, never the trust file.
     ("crates/forklift-core/src/util/office_utils.rs", "refuse_unwritable_copy"),
     // The entry read only tells a file from what is not one; its callers below judge it.
@@ -45,7 +41,9 @@ const BYTE_READS: &[(&str, &str)] = &[
     // heal's repair reads both files (under the ref lock) and writes one from the other; a missing
     // trust file it restores only from a copy that stands, and with neither it writes nothing,
     // leaving the coded read to refuse a lost anchor. A refusal reads them the same way, without
-    // the lock and writing nothing, only to say whether heal would restore the trust file.
+    // the lock and writing nothing, only to say whether heal would restore the trust file. The
+    // copy's levelling reads them so too, and writes the copy only while the trust file holds the
+    // anchor its caller judged.
     ("crates/forklift-core/src/util/office_utils.rs", "read_trust_files"),
     // What stands at both paths, for heal's office rebuild to judge (a missing trust file offers
     // no anchor, and with neither standing nothing is rebuilt) and for the write's precondition

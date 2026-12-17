@@ -1875,7 +1875,10 @@ fn trust_install_outcome(installed: Result<office_utils::TrustInstalled, RefUpda
                          requested: &TrustAnchorDto) -> Result<bool, HandlerError> {
     match installed {
         Ok(office_utils::TrustInstalled::Written) => Ok(true),
-        Ok(office_utils::TrustInstalled::AlreadyInPlace) => Ok(false),
+        Ok(office_utils::TrustInstalled::AlreadyInPlace(copy)) => {
+            log_trust_copy(copy);
+            Ok(false)
+        }
         Err(error @ (RefUpdateError::OfficeMoved { .. } | RefUpdateError::AnchorMoved)) => {
             match office_utils::read_trust_anchor().map(|held| held.as_ref().map(TrustAnchorDto::from)) {
                 Ok(Some(held)) if held == *requested => Ok(false),
@@ -1886,6 +1889,18 @@ fn trust_install_outcome(installed: Result<office_utils::TrustInstalled, RefUpda
             }
         }
         Err(error) => Err(trust_install_refusal(error)),
+    }
+}
+
+/// Tell the operator, in the log, that a trust anchor already in place stands beside a copy only
+/// `forklift heal` settles. The request is still answered as in place: its anchor is, and its
+/// client can do nothing about the copy.
+fn log_trust_copy(copy: office_utils::TrustCopyLevel) {
+    if copy == office_utils::TrustCopyLevel::LeftForHeal {
+        tracing::warn!(
+            "The trust file's copy does not match the trust file, and it was not written; run \"forklift heal\" \
+            in the warehouse's folder to see what stands."
+        );
     }
 }
 
@@ -3868,10 +3883,10 @@ async fn put_trust(State(state): State<Arc<AppState>>,
             Some((existing, existing_bytes)) => {
                 if TrustAnchorDto::from(&existing) == anchor {
                     // A retry of an install that stopped before its copy write brings the copy
-                    // level; it does not go through install_trust, whose preconditions refuse once
-                    // the office has moved on.
+                    // level where heal would; it does not go through install_trust, whose
+                    // preconditions refuse once the office has moved on.
                     let lock = forklift_core::util::lock_utils::RefLock::acquire().map_err(internal)?;
-                    office_utils::mend_trust_copy(&lock, &existing_bytes).map_err(internal)?;
+                    log_trust_copy(office_utils::level_trust_copy(&lock, &existing_bytes).map_err(internal)?);
                     return Ok(None);
                 }
 
@@ -12677,30 +12692,43 @@ mod tests {
         (root, scope)
     }
 
-    // Revert: drop `mend_trust_copy` from `put_trust`'s equal-anchor answer → the copy stays
-    // missing.
+    /// A repeated `PUT /v1/trust` of the anchor held writes a copy an install stopped before
+    /// writing left missing, and leaves one heal would not write over, answering in place either way.
+    // Revert: drop `level_trust_copy` from `put_trust`'s equal-anchor answer → the "missing" copy
+    // stays missing. Write the copy unjudged there → the "differ" copy is lost.
     #[tokio::test]
-    async fn a_trust_put_retried_after_its_copy_was_not_written_mends_the_copy() {
-        let (root, _scope) = trust_warehouse("put-trust-copy-mend");
-        let forklift = root.join(".forklift");
+    async fn a_trust_put_retried_levels_its_copy_only_where_heal_would() {
+        let differing = office_utils::encode_trust_anchor(&TrustAnchorDto { enabled_at: 2, ..first_anchor(Vec::new()) }.to_anchor()).into_bytes();
 
-        let first = put_trust(State(Arc::new(single_mode_state(root.clone()))), Extension(Principal::Open), Path(PathParams::new()),
-            Json(first_anchor(Vec::new()))).await.into_response();
-        assert!(first.status().is_success(), "{}", first.status());
-        let anchor = std::fs::read(forklift.join("trust")).unwrap();
-        assert_eq!(std::fs::read(forklift.join("trust-copy")).unwrap(), anchor, "the install writes its copy");
+        // (what, the copy left, whether the retry writes it)
+        for (what, left, written) in [
+            ("missing", None, true),
+            ("differ", Some(differing), false),
+            ("newer", Some(b"version = 999\n".to_vec()), false),
+        ] {
+            let (root, _scope) = trust_warehouse(&format!("put-trust-copy-{}", what));
+            let forklift = root.join(".forklift");
+            // A server marks its root served before it answers anything.
+            assert!(forklift_core::util::tombstone_utils::mark_served(false).unwrap());
 
-        // The install stopped after its trust write, before its copy write.
-        forklift_core::util::file_utils::remove_file(&forklift.join("trust-copy")).unwrap();
+            let put = || put_trust(State(Arc::new(single_mode_state(root.clone()))), Extension(Principal::Open), Path(PathParams::new()),
+                Json(first_anchor(Vec::new())));
+            assert_eq!(put().await.into_response().status(), StatusCode::CREATED, "{}", what);
+            let (trust, copy) = (forklift.join("trust"), forklift.join("trust-copy"));
+            let anchor = std::fs::read(&trust).unwrap();
+            assert_eq!(std::fs::read(&copy).unwrap(), anchor, "{}: the install writes its copy", what);
 
-        let retried = put_trust(State(Arc::new(single_mode_state(root.clone()))), Extension(Principal::Open), Path(PathParams::new()),
-            Json(first_anchor(Vec::new()))).await.into_response();
+            match &left {
+                Some(left) => std::fs::write(&copy, left).unwrap(),
+                // The install stopped after its trust write, before its copy write.
+                None => forklift_core::util::file_utils::remove_file(&copy).unwrap(),
+            }
 
-        assert!(retried.status().is_success(), "{}", retried.status());
-        assert_eq!(std::fs::read(forklift.join("trust")).unwrap(), anchor, "the anchor is unchanged");
-        assert_eq!(std::fs::read(forklift.join("trust-copy")).ok(), Some(anchor),
-            "the retry brings the copy level with the trust file");
-        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+            assert_eq!(put().await.into_response().status(), StatusCode::OK, "{}", what);
+            assert_eq!(std::fs::read(&trust).unwrap(), anchor, "{}: the anchor is unchanged", what);
+            assert_eq!(std::fs::read(&copy).ok(), if written { Some(anchor) } else { left }, "{}: the copy", what);
+            let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+        }
     }
 
     // Revert: drop the office-shape check from `require_adopted_history` → the anchor is stored.
