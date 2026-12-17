@@ -531,12 +531,13 @@ item costs proportionally more, doubled again by the transactional multiplier ab
 trust item is the one likely to cross that line in practice: it carries the anchor's
 `boundary` — the head of every pallet that existed the moment trust was established or last
 re-genesised, and the head of each pallet the remote then held further back (`TrustAnchor::boundary`'s
-own doc), fixed at that size once the remote takes the anchor rather than growing with ordinary lifts. Each boundary hash costs roughly 70 bytes of JSON, so a warehouse
-with on the order of 16 pallets at enrollment already exceeds 1 KB there — pushing a trusted
-lift's cost above 8 WCU for that item alone, with no change to the item *count* this section
-derives from. On-demand billing absorbs this without a capacity-planning step; on provisioned
-capacity, size write throughput against how many pallets this warehouse had at its last
-enrollment or re-genesis, not just the fixed item count.
+own doc), fixed at that size once the remote takes the anchor rather than growing with ordinary
+lifts. Each boundary hash costs roughly 70 bytes of JSON, so an anchor listing on the order of 16
+heads already exceeds 1 KB there — pushing a trusted lift's cost above 8 WCU for that item alone,
+with no change to the item *count* this section derives from. On-demand billing absorbs this without
+a capacity-planning step; on provisioned capacity, size write throughput against how many heads the
+remote's anchor lists, not just the fixed item count. That is one for each pallet at the last
+enrollment or re-genesis, and a second for each pallet that had unlifted parcels then.
 
 **A contended transaction is re-issued by the head, up to four attempts, and every attempt
 bills.** A transaction DynamoDB refuses without any condition failing — `TransactionConflict`

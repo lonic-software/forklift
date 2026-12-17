@@ -5117,7 +5117,7 @@ fn a_regenesis_lift_goes_on_when_another_lift_caught_the_office_up_first() {
 /// A trust file whose boundary holds something that is no hash still verifies the office, but no
 /// remote takes it, and the refusal has the status of the mismatch a lift answers by moving the
 /// office. The lift refuses it itself, with the remote as it was.
-// Revert: drop `anchor.validate()` from `push_local_trust` → the remote's office moves.
+// Revert: drop the anchor's `validate()` from `sendable` in `push_local_trust` → the remote's office moves.
 #[test]
 fn a_malformed_regenesis_anchor_moves_nothing_on_the_remote() {
     let area = TestArea::new("regenesis-malformed");
@@ -5301,6 +5301,43 @@ fn an_anchor_made_over_unlifted_parcels_is_taken() {
         assert_success(&area.forklift("c", &["audit"]));
         assert_eq!(area.read_file("c/code.txt"), "v4\n", "{}", first);
     }
+}
+
+/// A clone holds one pallet of those its anchor's boundary lists. Its first anchor to a remote that is
+/// behind lists the remote's head all the same, whichever listed head it lacks.
+// Revert: walk from a listed head that is absent → the healthy clone is told its store is damaged.
+#[test]
+fn a_clone_that_lacks_a_boundary_head_gives_another_remote_its_first_anchor() {
+    let area = TestArea::new("first-anchor-from-a-clone");
+    let behind = TestArea::new("first-anchor-from-a-clone-behind");
+    let server = Server::start(&area, Some("root"));
+    let second = Server::start(&behind, Some("root"));
+    prepare_warehouse(&area, "a", &second.url);
+    assert_success(&area.forklift("a", &["config", "set", "remote.token", "root"]));
+    stack_text(&area, "a", "v1\n");
+    assert_success(&area.forklift("a", &["lift"]));
+    let old = pallet_head(&area, "a", "main");
+
+    assert_success(&area.forklift("a", &["config", "set", "remote.url", &server.url]));
+    stack_text(&area, "a", "v2\n");
+    assert_success(&area.forklift("a", &["lift"]));
+    assert_success(&area.forklift("a", &["pallet", "create", "feature"]));
+    stack_text(&area, "a", "f\n");
+    let absent = pallet_head(&area, "a", "feature");
+    assert_success(&area.forklift("a", &["lift"]));
+    assert_success(&area.forklift("a", &["office", "enroll"]));
+    assert_success(&area.forklift("a", &["lift"]));
+
+    assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
+    let boundary = area.read_file("c/.forklift/trust");
+    let main = pallet_head(&area, "c", "main");
+    assert!(boundary.find(&absent).unwrap() < boundary.find(&main).unwrap(), "{}", boundary);
+    assert!(!object_present(&area, "c", &absent), "the clone lacks the first listed head");
+
+    assert_success(&area.forklift("c", &["config", "set", "remote.url", &second.url]));
+    assert_success(&area.forklift("c", &["lift"]));
+    let served = served_trust(&behind).0.unwrap();
+    assert!(served.contains(&old) && served.contains(&main), "{}", served);
 }
 
 /// Write `text` to warehouse `dir`'s code.txt and stack it.

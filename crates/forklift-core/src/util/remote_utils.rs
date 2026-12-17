@@ -9308,8 +9308,10 @@ struct BoundaryReach {
 }
 
 /// How the pallet heads `info` shows stand to `anchor`'s boundary. A head this warehouse lacks is
-/// not reached; a store that cannot be read is an error, never an answer. The office is left out,
-/// since a reset adopts it.
+/// not reached, and a listed head it lacks reaches nothing: a clone fetches one pallet of those the
+/// boundary lists, so that is no damage. History missing behind a listed head it holds is, and a
+/// store that cannot be read is an error, never an answer. The office is left out, since a reset
+/// adopts it.
 ///
 /// A remote asked to take the anchor compares its heads with the boundary as listed, since it may
 /// not hold the history between the two: a parcel stacked here and not lifted leaves its head
@@ -9329,7 +9331,8 @@ fn reach_of(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo) -> Result<
 
         if file_utils::does_object_exist(head)? {
             for vouched in &anchor.boundary {
-                reached = reached || merge_utils::is_ancestor(head, vouched)?;
+                reached = reached
+                    || (file_utils::does_object_exist(vouched)? && merge_utils::is_ancestor(head, vouched)?);
             }
         }
 
