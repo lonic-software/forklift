@@ -851,7 +851,11 @@ you who stacked it.
 - If another of your own devices still holds a key, [link this machine](trust-and-identity.md#5-multiple-devices) from it.
 - If another admin holds one, have them [re-key you](trust-and-identity.md#3-adding-people).
 
-If every key is gone and no admin is left, reset trust:
+If every key is gone and no admin is left, reset trust. First `forklift lower <pallet>` every pallet
+the remote holds: the reset vouches for the pallets as they stand in this warehouse, and a remote
+pallet it does not vouch for refuses the lift. If one has diverged, make the reset in a new clone
+instead, with its other pallets lowered there. The clone does not have what this warehouse never
+lifted.
 
 ```sh
 forklift office regenesis             # shows what it would reset

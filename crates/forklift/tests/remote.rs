@@ -5130,32 +5130,37 @@ fn a_malformed_regenesis_anchor_moves_nothing_on_the_remote() {
 
     let before = served_trust(&area);
     let refused = area.forklift("a", &["lift"]);
-    assert!(stderr(&refused).contains("This warehouse's own trust file cannot be sent to the remote. The trust anchor is malformed: its boundary[0]"), "{}{}", stdout(&refused), stderr(&refused));
+    let said = stderr(&refused);
+    assert!(said.contains("This warehouse's own trust file cannot be sent to the remote."), "{}", said);
+    assert!(said.contains("its boundary[0] is not an object hash"), "{}", said);
     assert_eq!(served_trust(&area), before);
 }
 
-/// A reset that does not vouch for what a clone lifted meanwhile is refused by the lift itself, with
-/// the remote as it was: a remote may not look. One whose boundary only reaches the remote's head,
-/// past a parcel stacked here and not lifted, is the remote's to judge.
+/// A reset that does not vouch for what a clone lifted meanwhile, a user pallet or a meta one, is
+/// refused by the lift itself, with the remote as it was: a remote may not look. The way out it
+/// names works.
 // Revert: drop `check_reset_vouches` from `push_local_trust` → the server's 409 answers, not the lift.
-// Revert: match the boundary exactly → the "reached" row is refused by the lift.
+// Revert: leave the meta pallets out of it → the server's 409 answers the "@kv" row.
 #[test]
-fn a_regenesis_that_leaves_a_remote_parcel_outside_trust_is_never_offered() {
+fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
     for remote in ["behind", "in sync"] {
-        for (row, theirs) in [("not lowered", true), ("reached", false)] {
-            let area = TestArea::new(&format!("regenesis-outside-{}-{}", remote, theirs).replace(' ', "-"));
+        for pallet in ["main", "side", "@kv"] {
+            let row = format!("{}, {}", remote, pallet);
+            let area = TestArea::new(&format!("regenesis-outside-{}-{}", remote, pallet).replace([' ', '@'], "-"));
             let server = enrolled_over_a_remote(&area, remote);
-            let stacks_in = if theirs { "b" } else { "a" };
 
-            if theirs {
-                assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
+            assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
+            if pallet == "@kv" {
+                assert_success(&area.forklift("b", &["manifest", "set", "main", "ci", "green"]));
+            } else {
+                if pallet == "side" {
+                    assert_success(&area.forklift("b", &["pallet", "create", "side"]));
+                }
+                area.write_file("b/code.txt", "v2\n");
+                assert_success(&area.forklift("b", &["load", "."]));
+                assert_success(&area.forklift("b", &["stack", "-m", "second"]));
             }
-            area.write_file(&format!("{}/code.txt", stacks_in), "v2\n");
-            assert_success(&area.forklift(stacks_in, &["load", "."]));
-            assert_success(&area.forklift(stacks_in, &["stack", "-m", "second"]));
-            if theirs {
-                assert_success(&area.forklift("b", &["lift"]));
-            }
+            assert_success(&area.forklift("b", &["lift"]));
 
             forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
             assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
@@ -5163,11 +5168,56 @@ fn a_regenesis_that_leaves_a_remote_parcel_outside_trust_is_never_offered() {
             let refused = area.forklift("a", &["lift"]);
             let said = stderr(&refused);
 
-            assert!(!refused.status.success(), "{}, {}", remote, row);
-            assert_eq!(said.contains("which this warehouse's re-genesis does not vouch for"), theirs, "{}, {}: {}", remote, row, said);
-            assert_eq!(said.contains("boundary does not hold"), !theirs, "{}, {}: {}", remote, row, said);
-            assert_eq!(served_trust(&area), before, "{}, {}", remote, row);
+            assert!(!refused.status.success(), "{}", row);
+            assert!(said.contains(&format!("The remote's pallet \"{}\" is at", pallet)), "{}: {}", row, said);
+            assert!(said.contains("Next step: clone the remote again") && said.contains("does not come along"), "{}: {}", row, said);
+            assert_eq!(served_trust(&area), before, "{}", row);
+
+            assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
+            if pallet == "side" {
+                assert_success(&area.forklift("c", &["lower", "side"]));
+            }
+            for step in [&["office", "regenesis", "--confirm"][..], &["lift"], &["audit"]] {
+                assert_success(&area.forklift("c", step));
+            }
+            assert_ne!(served_trust(&area), before, "{}", row);
         }
+    }
+}
+
+/// A parcel stacked here and not lifted leaves the remote's head in the history the reset vouches
+/// for, so the remote is left to judge it. A store whose damage stops the question from being
+/// answered is named as that, not as a reset that fails to vouch.
+// Revert: match the boundary exactly → the lift refuses the sound store.
+// Revert: read an error as "not reached" → the damaged store is told the reset does not vouch.
+#[test]
+fn a_regenesis_that_reaches_the_remotes_head_is_offered() {
+    for damaged in [false, true] {
+        let area = TestArea::new(&format!("regenesis-reaches-{}", damaged));
+        let _server = enrolled_over_a_remote(&area, "in sync");
+        let mut stacked = Vec::new();
+        for text in ["v2\n", "v3\n"] {
+            area.write_file("a/code.txt", text);
+            assert_success(&area.forklift("a", &["load", "."]));
+            assert_success(&area.forklift("a", &["stack", "-m", "more"]));
+            stacked.push(pallet_head(&area, "a", "main"));
+        }
+        forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+        assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+        if damaged {
+            // The parcel between the remote's head and the boundary, with nothing cached about it.
+            lose_object_in(&area, "a", &stacked[0]);
+            forklift_core::util::file_utils::remove_dir_all(area.path("a/.forklift/graph")).unwrap();
+        }
+
+        let before = served_trust(&area);
+        let refused = area.forklift("a", &["lift"]);
+        let said = stderr(&refused);
+
+        assert!(!refused.status.success() && !said.contains("does not find in the history"), "{}", said);
+        assert!(said.contains(if damaged { &stacked[0][2..] } else { "boundary does not hold" }), "{}: {}", damaged, said);
+        assert_eq!(said.contains("The remote refused"), !damaged, "{}: {}", damaged, said);
+        assert_eq!(served_trust(&area), before);
     }
 }
 

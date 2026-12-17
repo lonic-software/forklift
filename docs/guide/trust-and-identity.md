@@ -473,6 +473,12 @@ deliberately **loud**: every clone refuses to sync until its holder consciously
 re-accepts, and a remote accepts the reset only from the server operator's static
 token.
 
+The new anchor vouches for the pallets as they stand in the warehouse that makes it, so
+`forklift lower <pallet>` every pallet the remote holds before the reset. A clone starts
+with only the one it checked out. The lift is refused if the remote holds a pallet head the
+reset does not vouch for, and it cannot be lowered any more then: make the reset in a new
+clone, with every pallet lowered.
+
 In a served warehouse, run the reset from a clone and lift it to the server, never
 in the served folder itself: there `office regenesis`, like `office enroll` and a
 `lower` that would move the office pallet, refuses with the trust file and the

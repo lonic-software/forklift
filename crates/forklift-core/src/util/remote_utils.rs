@@ -9236,10 +9236,11 @@ pub async fn push_local_trust(client: &RemoteClient,
                 // the office, or the office moved here and was not lifted before the re-genesis.
                 // That history is lifted first, judged against the anchor the remote still holds,
                 // as it would have been then.
-                let behind = local.adopts.as_deref().filter(|adopts| match remote_office_head.as_deref() {
-                    None => true,
-                    Some(head) => head != *adopts && merge_utils::is_ancestor(head, adopts).unwrap_or(false),
-                });
+                let behind = match (local.adopts.as_deref(), remote_office_head.as_deref()) {
+                    (Some(adopts), None) => Some(adopts),
+                    (Some(adopts), Some(head)) if head != adopts && merge_utils::is_ancestor(head, adopts)? => Some(adopts),
+                    _ => None,
+                };
                 let Some(adopts) = behind else { return Err(refusal) };
 
                 if let LiftResult::Lifted(stats) = lift_pallet_inner(
@@ -9292,23 +9293,44 @@ pub async fn push_local_trust(client: &RemoteClient,
 
 /// Refuse a re-genesis whose boundary does not reach a pallet head `info` shows: the reset would
 /// leave that history outside trust. A remote may take such an anchor, since not every one looks,
-/// so the lift looks before it sends one. A head this warehouse lacks, or whose place in the
-/// history cannot be read, is not reached. The office is left out, since the reset adopts it.
+/// so the lift looks before it sends one. A head this warehouse lacks is not reached; a store that
+/// cannot be read is an error, never an answer. The office is left out, since the reset adopts it.
+///
+/// Nothing here can bring the head in any more, so the way out is the remote's: a new clone makes
+/// the re-genesis instead. It needs the remote to hold an office, which a clone refuses to lack.
 fn check_reset_vouches(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo) -> Result<(), String> {
     let office_key = office_utils::office_wire_key();
-    let reached = |head: &str| anchor.boundary.iter().any(|vouched| vouched == head)
-        || (file_utils::does_object_exist(head).unwrap_or(false)
-            && anchor.boundary.iter().any(|vouched| merge_utils::is_ancestor(head, vouched).unwrap_or(false)));
 
-    match info.pallets.iter().find(|(name, head)| **name != office_key && !reached(head)) {
-        None => Ok(()),
-        Some((name, head)) => Err(format!(
-            "The remote's pallet \"{}\" is at {}, which this warehouse's re-genesis does not vouch for: \
-            the reset would leave that history outside trust. Nothing was lifted.",
-            name, head
-        )),
+    for (name, head) in info.pallets.iter().filter(|(name, _)| **name != office_key) {
+        let mut reached = anchor.boundary.contains(head);
+
+        if !reached && file_utils::does_object_exist(head)? {
+            for vouched in &anchor.boundary {
+                reached = reached || merge_utils::is_ancestor(head, vouched)?;
+            }
+        }
+
+        if !reached {
+            let refused = format!(
+                "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its \
+                re-genesis vouches for: the reset would leave it outside trust. Nothing was lifted.",
+                name, head
+            );
+
+            return Err(match info.pallets.contains_key(&office_key) {
+                true => crate::error::with_next_step(&refused, RESET_FROM_A_CLONE),
+                false => refused,
+            });
+        }
     }
+
+    Ok(())
 }
+
+/// The way out of a re-genesis that does not vouch for what the remote holds, and what it costs.
+const RESET_FROM_A_CLONE: &str = "clone the remote again, \"forklift lower <pallet>\" each of its other \
+    pallets there, then run \"forklift office regenesis --confirm\" and \"forklift lift\" in that clone. \
+    What this warehouse has not lifted, office changes included, does not come along";
 
 /// The outcome of lifting one meta pallet (its wire ref, e.g. `@manifest`).
 pub struct MetaPalletLift {
