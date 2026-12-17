@@ -1709,10 +1709,16 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
     // before its first.
     refuse_unwritable_copy()?;
 
-    // The anchor, then the pallets, then the copy, and the office after everything that does not
-    // depend on it. An install that replaces nothing needs there to be still no anchor, read in
-    // its own mode: the checked read of `AnchorPrecondition::Absent` would refuse the adoption that
-    // is the way out of a lost one.
+    let check_office = || pallet_utils::check_preconditions(&lock, &RefPreconditions {
+        office: OfficePrecondition::At(install.office.map(str::to_string)),
+        ..RefPreconditions::NONE
+    });
+
+    // A re-genesis checks the anchor, then the pallets, then the copy, and the office after
+    // everything that does not depend on it. An install that replaces nothing needs there to be
+    // still no anchor, read in its own mode: the checked read of `AnchorPrecondition::Absent` would
+    // refuse the adoption that is the way out of a lost one. It checks the office before that
+    // read, which takes an office born meanwhile with no trust file beside it for a lost one.
     pallet_utils::check_preconditions(&lock, &RefPreconditions {
         anchor: match install.replaces {
             Some(replaced) => AnchorPrecondition::Bytes(replaced.to_vec()),
@@ -1721,8 +1727,12 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
         ..RefPreconditions::NONE
     })?;
 
-    if install.replaces.is_none() && read_trust_anchor_in(install.mode)?.is_some() {
-        return Err(RefUpdateError::AnchorMoved);
+    if install.replaces.is_none() {
+        check_office()?;
+
+        if read_trust_anchor_in(install.mode)?.is_some() {
+            return Err(RefUpdateError::AnchorMoved);
+        }
     }
 
     pallet_utils::check_preconditions(&lock, &RefPreconditions {
@@ -1734,10 +1744,9 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
         return Err(copy_unread(why));
     }
 
-    pallet_utils::check_preconditions(&lock, &RefPreconditions {
-        office: OfficePrecondition::At(install.office.map(str::to_string)),
-        ..RefPreconditions::NONE
-    })?;
+    if install.replaces.is_some() {
+        check_office()?;
+    }
 
     // The check's refusal, or a walk that failed, counts only once the trust install is known to be
     // still wanted and the office and anchor not to have moved.
