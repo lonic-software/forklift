@@ -5170,6 +5170,10 @@ fn spike_657_sent_form_lifts() {
             c.adopts = Some(office_a.clone());
             c.boundary.retain(|head| *head != office_b);
             c.boundary.push(office_a.clone());
+            if stopped {
+                // A lift lists the remote's reached heads itself; the bare PUT below does not.
+                c.boundary.push(area.read_file("server-root/.forklift/pallets/main").trim().to_string());
+            }
             let text = forklift_core::util::office_utils::encode_trust_anchor(&c);
             area.write_file("a/.forklift/trust", &text);
             area.write_file("a/.forklift/trust-copy", &text);
