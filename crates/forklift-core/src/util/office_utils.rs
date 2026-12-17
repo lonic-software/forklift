@@ -1190,7 +1190,7 @@ fn read_replaced_anchors(doc: &DocumentMut) -> Result<Vec<ReplacedAnchor>, Strin
 /// (DESIGN.html §3.1.1) — so a caller that always failed closed on that would brick the very
 /// command a standing taint tells the operator to run.
 ///
-/// The trust *file* itself (`read_trust_anchor`, and therefore the `adopts`/`boundary` pins) is
+/// The trust *file* itself (`read_trust_anchor`, and therefore the `adopts`/`replaced`/`boundary` pins) is
 /// never covered by this policy: it is a plain local file, not an object-store parcel subject to
 /// the ref-before-parcel crash window, so an unreadable trust file stays an unconditional `Err`
 /// under both variants.
@@ -1200,8 +1200,8 @@ pub enum TrustPinReadPolicy {
     /// unreadable source cannot be proven not to pin some object, so skipping it to keep a sweep
     /// going would silently under-count roots.
     FailClosed,
-    /// Skip an unreadable office record — contributing only the trust anchor's own `adopts` and
-    /// `boundary` pins, never a revoked key's `distrust_boundary` (that requires reading the
+    /// Skip an unreadable office record — contributing only the trust anchor's own `adopts`,
+    /// `replaced` and `boundary` pins, never a revoked key's `distrust_boundary` (that requires reading the
     /// office record itself) — and report the omission via the returned outcome's `degraded`,
     /// instead of aborting. Sound only for a caller — `forklift heal`
     /// ([`recovery_utils::collect_walk_roots`](crate::util::recovery_utils::collect_walk_roots))
@@ -1214,9 +1214,9 @@ pub enum TrustPinReadPolicy {
 /// like an ordinary ref this warehouse's own commands set) or a legitimate gap (a snapshot of a
 /// remote's or a revoker's *declared* heads, never pulled first — see each variant's own doc
 /// comment for which pin gets which and why). Carried per pin entry in
-/// [`TrustPinRootsOutcome::roots`] rather than one policy for the whole call, because the 
-/// pin sources do not share this property: `adopts` names history every warehouse holding the
-/// anchor holds (see [`PinAbsencePolicy::Loss`]), so folding it into the gap treatment
+/// [`TrustPinRootsOutcome::roots`] rather than one policy for the whole call, because the
+/// pin sources do not share this property: `adopts` and `replaced` name history this warehouse held
+/// when it wrote the anchor (see [`PinAbsencePolicy::Loss`]), so folding them into the gap treatment
 /// `boundary`/`distrust_boundary` get would silently tolerate real loss.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PinAbsencePolicy {

@@ -215,7 +215,7 @@ A new name that no reader takes as data yet may ship ahead of its bump, since no
 what nothing reads. Its bump ships with its first such reader, and that bump's migration settles
 whatever the name holds by then. The user ref copies in `pallets-copy/` joined format 1 before any
 release carried it, so they came with no bump and no migration: format 1's fixtures were made again
-in place (see below).
+in place (see below). The trust file's version 2 joined it the same way; a version 1 file is refused.
 
 Records fall into three classes, and the class decides what a break can do:
 
