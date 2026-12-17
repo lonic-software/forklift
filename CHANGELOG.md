@@ -1010,6 +1010,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   remote's own heads in the trust anchor it sends, where the reset already vouches for them, so the
   reset is taken and the parcels follow. This also finishes a reset that is stuck that way already,
   and covers a first anchor made with `office enroll --offline`. Nothing more is trusted than before.
+  A first anchor that would leave a pallet on the remote outside trust is now refused by `lift` itself,
+  as a reset is, so a serverless remote no longer takes one from it.
 - **A re-genesis can be lifted to a remote whose office is behind it.** When a first lift had stopped
   between the trust anchor and the office, or an office change was never lifted, and the warehouse
   then re-genesised, `forklift lift` was refused, and told you to run the re-genesis again from a

@@ -136,9 +136,9 @@ checked the same way: the anchor and the office it governs are installed under o
 ref lock, and only while the office head is still the one the request was judged against and
 every pallet head here is one the anchor's boundary holds. Otherwise it is refused with `409`
 and writes nothing. The refusal names the pallet outside the boundary and its head. `forklift lift`
-lists in the anchor every head the server showed it that its own boundary reaches. So when the pallet
-moved in between, running the lift again can succeed. A head that boundary does not reach is refused
-every time.
+lists in the anchor every head the server showed it, or refuses before it sends one. So from a lift
+this `409` means that the pallet moved in between: run the lift again, and it either succeeds or
+says why it cannot.
 
 ## Authentication
 

@@ -537,7 +537,7 @@ heads already exceeds 1 KB there — pushing a trusted lift's cost above 8 WCU f
 with no change to the item *count* this section derives from. On-demand billing absorbs this without
 a capacity-planning step; on provisioned capacity, size write throughput against how many heads the
 remote's anchor lists, not just the fixed item count. That is one for each pallet at the last
-enrollment or re-genesis, and a second for each pallet that had unlifted parcels then.
+enrollment or re-genesis, and a second for each pallet whose head on the remote was another one.
 
 **A contended transaction is re-issued by the head, up to four attempts, and every attempt
 bills.** A transaction DynamoDB refuses without any condition failing — `TransactionConflict`
