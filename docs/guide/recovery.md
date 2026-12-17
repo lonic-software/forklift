@@ -851,7 +851,12 @@ you who stacked it.
 - If another of your own devices still holds a key, [link this machine](trust-and-identity.md#5-multiple-devices) from it.
 - If another admin holds one, have them [re-key you](trust-and-identity.md#3-adding-people).
 
-If every key is gone and no admin is left, reset trust:
+If every key is gone and no admin is left, reset trust. The reset vouches for the pallets as they
+stand in the warehouse that makes it. `lift` refuses one that does not vouch for a pallet the remote
+holds, and `forklift-server` also refuses one made over unlifted work on a pallet the remote has. The
+remote is then left as it was, but the warehouse that made the reset can no longer `lower` from it. A
+reset made in a new clone, with the remote's other pallets lowered there, vouches for them. A new
+clone has only what was lifted.
 
 ```sh
 forklift office regenesis             # shows what it would reset
@@ -862,13 +867,6 @@ forklift lift                         # needs the server operator's static token
 Everyone with a clone then gets `trust_changed` and must accept the new genesis, as above. Old history
 stays readable, but its guarantee drops from verified to attested. It is refused while you are an
 admin with a usable key. See [re-genesis](trust-and-identity.md#9-recovery-re-genesis).
-
-The reset vouches for the pallets, notes and keyed values included, as they stand in the warehouse
-that makes it. `lift` refuses one that does not vouch for a pallet the remote holds, and
-`forklift-server` also refuses one made over unlifted work on a pallet the remote has. The remote is
-then left as it was, but the warehouse that made the reset can no longer `lower` from it. A reset made
-in a new clone, with the remote's other pallets lowered there, vouches for them. A new clone has only
-what was lifted.
 
 ### `history_unverified` (exit 34)
 
