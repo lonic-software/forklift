@@ -1925,8 +1925,7 @@ pub enum TrustCopyLevel {
 pub fn level_trust_copy(lock: &crate::util::lock_utils::RefLock, anchor_bytes: &[u8]) -> Result<TrustCopyLevel, String> {
     // A copy that is the trust file needs nothing, whatever else does not read and whatever heal
     // would note of the anchor both hold.
-    let holds = |name: &str| matches!(read_trust_file(name), Ok(Some(bytes)) if bytes == anchor_bytes);
-    if holds(FILE_NAME_TRUST) && holds(FILE_NAME_TRUST_COPY) {
+    if trust_file_holds(FILE_NAME_TRUST, anchor_bytes) && trust_copy_holds(anchor_bytes) {
         return Ok(TrustCopyLevel::Unchanged);
     }
 
@@ -1949,6 +1948,18 @@ pub fn level_trust_copy(lock: &crate::util::lock_utils::RefLock, anchor_bytes: &
         }
         _ => Ok(TrustCopyLevel::LeftForHeal),
     }
+}
+
+/// Whether the trust file's copy holds exactly `anchor_bytes`, read without the ref lock: what
+/// tells a caller that [`level_trust_copy`] has nothing to do before it waits for that lock.
+pub fn trust_copy_holds(anchor_bytes: &[u8]) -> bool {
+    trust_file_holds(FILE_NAME_TRUST_COPY, anchor_bytes)
+}
+
+/// Whether the trust file or its copy, `name`, holds exactly `anchor_bytes`. One that is missing,
+/// is not a file or does not read holds nothing.
+fn trust_file_holds(name: &str, anchor_bytes: &[u8]) -> bool {
+    matches!(read_trust_file(name), Ok(Some(bytes)) if bytes == anchor_bytes)
 }
 
 /// Refuse to write the trust file's copy over what stands at its path when that is not a file,
