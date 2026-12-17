@@ -5092,6 +5092,53 @@ fn a_regenesis_stopped_before_its_office_is_never_lifted() {
     }
 }
 
+/// SPIKE FORK-657.
+#[test]
+fn spike_657_two_resets() {
+    for remote in ["in sync", "behind", "anchor alone"] {
+        let area = TestArea::new(&format!("spike-657-{}", remote.replace(' ', "-")));
+        let server = regenesis_over_a_remote(&area, remote);
+        let local = |name: &str| area.read_file(&format!("a/.forklift/{}", name)).trim().to_string();
+        let read = || {
+            let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
+            forklift_core::util::office_utils::read_trust_anchor().unwrap().unwrap()
+        };
+        if remote != "anchor alone" {
+            assert_success(&area.forklift(".", &["clone", &server.url, "old", "--token", "root"]));
+        }
+        let a = read();
+        let office_a = local("meta/office");
+        assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+        let office_b = local("meta/office");
+        forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+        assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+        let c = read();
+        assert_eq!(c.adopts.as_deref(), Some(office_b.as_str()));
+        assert!(c.boundary.contains(&office_b) && !c.boundary.contains(&office_a));
+
+        let refused = json_of(&area.forklift("a", &["--json", "lift"]));
+        eprintln!("{} REFUSED {}", remote, refused);
+        assert_eq!(refused["error"]["code"], "trust_changed");
+
+        // What the candidate would send.
+        let mut sent = forklift_core::model::remote::TrustAnchorDto::from(&c);
+        sent.prior_genesis = Some(a.genesis.clone());
+        sent.adopts = Some(office_a.clone());
+        sent.boundary.retain(|head| *head != office_b);
+        sent.boundary.push(office_a.clone());
+        let (status, response) = http_send_json_as(&server.url, "PUT", "/v1/trust", &serde_json::to_string(&sent).unwrap(), Some("root"));
+        eprintln!("{} PUT {} {}", remote, status, response);
+        if remote != "in sync" {
+            assert!(status.contains("422"), "{}", status);
+            continue;
+        }
+        assert!(status.contains("201"), "{}", status);
+        let stopped = json_of(&area.forklift("a", &["--json", "lift"]));
+        eprintln!("{} AFTER STOP {}", remote, stopped);
+        assert_eq!(stopped["ok"], false);
+    }
+}
+
 /// Another lift may bring the remote's office to the adopted head between this one's handshake and
 /// its offer. The anchor is then taken at once, and the new office replaces the adopted head, not
 /// the one the handshake showed.
