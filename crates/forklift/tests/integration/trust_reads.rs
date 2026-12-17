@@ -48,7 +48,7 @@ const BYTE_READS: &[(&str, &str)] = &[
     // The copy's levelling first compares both files to the bytes its caller judged. A missing file
     // or a non-file equals none, a match writes nothing, and anything else is left to
     // `read_trust_files` above.
-    ("crates/forklift-core/src/util/office_utils.rs", "level_trust_copy"),
+    ("crates/forklift-core/src/util/office_utils.rs", "judge_trust_copy"),
     // What stands at both paths, for heal's office rebuild to judge (a missing trust file offers
     // no anchor, and with neither standing nothing is rebuilt) and for the write's precondition
     // to compare under the lock; a missing file there meets only a decision that found none.

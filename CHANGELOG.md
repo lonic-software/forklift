@@ -1047,6 +1047,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   written, when the copy does not match the trust file and cannot be checked because a served
   warehouse's served mark or tombstone list is lost or damaged. `heal` now writes the copy a
   server's stopped re-genesis left behind even while the office's history does not read.
+- **A server now writes the trust file's copy its own stopped re-genesis left behind.** When a
+  server stopped after writing a re-genesis's trust file and before `.forklift/trust-copy`, running
+  `lift` again did not mend it, since the anchor was already in place, and nothing said so; losing
+  the trust file then left no anchor to restore. The server now writes the copy where `forklift heal`
+  would when it starts serving the warehouse. Where the copy does not match and heal would not write
+  it, or the warehouse's ref lock stays busy, the copy is left and the log names the warehouse and
+  `forklift heal`.
 - **A re-genesis that adopts no office head is refused by servers and never offered to clients.**
   Where a server held a trust anchor but no office yet (a first lift that stopped between the two),
   the AWS head took a trust reset that named no office head, which no checkout holding the previous

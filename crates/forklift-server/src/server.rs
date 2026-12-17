@@ -1893,8 +1893,8 @@ fn trust_install_outcome(installed: Result<office_utils::TrustInstalled, RefUpda
 }
 
 /// Tell the operator, in the log, that a trust anchor already in place stands beside a copy only
-/// `forklift heal` settles, or one that was not checked. The request is still answered as in place:
-/// its anchor is, and its client can do nothing about the copy.
+/// `forklift heal` settles, or one that was not checked. A request that finds it so is still
+/// answered as in place: its anchor is, and its client can do nothing about the copy.
 fn log_trust_copy(copy: office_utils::TrustCopyLevel) {
     let root = forklift_core::globals::warehouse_root();
 
@@ -4991,7 +4991,12 @@ const WITHHELD_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 /// withheld while a bundle download already ran: when its bundle is withdrawn, the downloads are
 /// cut, as the watch cuts them. A run that finds something withheld and no bundle published
 /// rebuilds it, since withholding withdrew it whether or not a copy is here to delete.
+///
+/// The trust file's copy is levelled beside all that ([`level_served_copy`]), in a task of its
+/// own, since it may have to wait for the ref lock and content waits for the first redaction apply.
 fn start_serving(state: &Arc<AppState>, handle: &Arc<WarehouseHandle>) {
+    tokio::spawn(level_served_copy(Arc::clone(state), Arc::clone(handle), TRUST_COPY_TRIES, TRUST_COPY_RETRY));
+
     let state = Arc::clone(state);
     let handle = Arc::clone(handle);
 
@@ -5022,6 +5027,101 @@ fn start_serving(state: &Arc<AppState>, handle: &Arc<WarehouseHandle>) {
 
         watch_withheld(state, weak, seen).await;
     });
+}
+
+/// How often [`level_served_copy`] tries the ref lock before it leaves the copy and says so. The
+/// lock is held for moments, so one busy at every try is most likely held by something stuck.
+const TRUST_COPY_TRIES: usize = 10;
+
+/// How long [`level_served_copy`] waits between its tries.
+const TRUST_COPY_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Bring the trust file's copy level for `warehouse`, a handle served just now, where `forklift
+/// heal` would, and tell the operator of a copy left as it is. A re-genesis that stopped before its
+/// copy write leaves the copy behind, and no client mends it: the anchor is in place, so none sends
+/// it again.
+///
+/// A ref lock another holder has is tried again rather than waited for, `tries` times in all and
+/// `wait` apart; then the copy is left, and the log says so. Between tries this holds no reference
+/// to the handle, as [`watch_withheld`] holds none, so it holds up no drain, let-go or shutdown.
+/// Time the handle spends draining counts as no try. It ends early once the handle is no longer
+/// served.
+async fn level_served_copy(
+    state: Arc<AppState>,
+    mut warehouse: Arc<WarehouseHandle>,
+    tries: usize,
+    wait: std::time::Duration
+) {
+    let weak = Arc::downgrade(&warehouse);
+    let root = warehouse.root.clone();
+
+    for tried in 1..=tries {
+        match blocking(warehouse, move || try_level_trust_copy(tried == 1)).await {
+            Ok(true) => return,
+            Ok(false) if tried == tries => break,
+            Ok(false) => {}
+            Err((_, error)) => {
+                tracing::error!(
+                    root = %root.display(), error = %forklift_core::error::rendered_frames(&error),
+                    "the trust file's copy could not be brought level with the trust file; once the cause is \
+                    fixed, run \"forklift heal\" in the warehouse's folder"
+                );
+                return;
+            }
+        }
+
+        warehouse = loop {
+            tokio::time::sleep(wait).await;
+
+            match still_served(&state, &weak, true) {
+                Served::Handle(warehouse) => break warehouse,
+                Served::Draining => {}
+                Served::Gone => return,
+            }
+        };
+    }
+
+    tracing::warn!(
+        root = %root.display(),
+        "the trust file's copy was not brought level with the trust file: the warehouse's ref lock was busy at \
+        every try; once it is free, run \"forklift heal\" in the warehouse's folder"
+    );
+}
+
+/// One try of [`level_served_copy`], in the warehouse's scope. The `first` judges the copy before it
+/// takes the ref lock: a level one needs no lock, and office history that verifies is remembered, so
+/// it is not walked again under the lock. History that does not verify is, once, as it is when a
+/// trust install or `forklift heal` judges the copy.
+///
+/// # Returns
+/// * `Ok(true)`          - Nothing is left to do: the copy matches, was written, or was left and
+///                         logged, or the root has no anchor that reads.
+/// * `Ok(false)`         - Another holder has the ref lock.
+/// * `Err(HandlerError)` - The ref lock could not be taken, or the copy could not be written.
+fn try_level_trust_copy(first: bool) -> Result<bool, HandlerError> {
+    let anchor_bytes = match office_utils::read_trust_anchor_with_bytes() {
+        Ok(Some((_, bytes))) => bytes,
+        Ok(None) => return Ok(true),
+        Err(reason) => {
+            tracing::warn!(
+                root = %forklift_core::globals::warehouse_root().display(),
+                reason = %forklift_core::error::rendered_frames(&reason),
+                "the warehouse's trust anchor could not be read; requests that need it are refused until it can"
+            );
+            return Ok(true);
+        }
+    };
+
+    if first && office_utils::judge_trust_copy(&anchor_bytes) == Some(office_utils::TrustCopyLevel::Unchanged) {
+        return Ok(true);
+    }
+
+    let Some(lock) = forklift_core::util::lock_utils::RefLock::try_acquire().map_err(internal)? else {
+        return Ok(false);
+    };
+    log_trust_copy(office_utils::level_trust_copy(&lock, &anchor_bytes).map_err(internal)?);
+
+    Ok(true)
 }
 
 /// The hashes `withheld` names.
@@ -12740,6 +12840,77 @@ mod tests {
         }
     }
 
+    /// A root served again writes the copy a re-genesis that stopped left behind, with no request
+    /// asking, and leaves one heal would not write over. While another holder has the ref lock, the
+    /// handle is left idle, so it can be drained or let go, and the copy is written once it is free;
+    /// a lock still held at the last try ends the tries, with the root named in the log.
+    // Revert: drop the levelling from `start_serving` → the "missing" copy stays missing. Write the
+    // copy unjudged there → the "differ" copy is lost. Wait for the lock → the "lock held" root does
+    // not settle. Give up on a held lock at once → its copy stays missing. Say nothing after the
+    // last try → no line names the root.
+    #[tokio::test]
+    async fn serving_a_root_levels_its_trust_copy_only_where_heal_would() {
+        let encode = |enabled_at| office_utils::encode_trust_anchor(
+            &TrustAnchorDto { enabled_at, ..first_anchor(Vec::new()) }.to_anchor()).into_bytes();
+        let anchor = encode(1);
+
+        // (what, the copy left, the copy once served)
+        for (what, left, levelled) in [
+            ("missing", None, anchor.clone()),
+            ("lock held", None, anchor.clone()),
+            ("differ", Some(encode(2)), encode(2)),
+            ("newer", Some(b"version = 999\n".to_vec()), b"version = 999\n".to_vec()),
+        ] {
+            let base = scratch_dir(&format!("serve-trust-copy-{}", what.replace(' ', "-")));
+            let state = Arc::new(capped_state(&base, 4, &["w1"]));
+            let forklift = base.join("w1").join(FOLDER_NAME_FORKLIFT_ROOT);
+            let copy = forklift.join("trust-copy");
+            let held = {
+                let _scope = StorageRootScope::enter(&base.join("w1"));
+                assert!(forklift_core::util::tombstone_utils::mark_served(false).unwrap());
+                std::fs::write(forklift.join("trust"), &anchor).unwrap();
+                if let Some(left) = &left {
+                    std::fs::write(&copy, left).unwrap();
+                }
+                (what == "lock held").then(|| forklift_core::util::lock_utils::RefLock::acquire().unwrap())
+            };
+
+            drop(resolve_warehouse(&state, &warehouse_params("w1")).unwrap());
+            settle(&state, "w1").await;
+
+            if held.is_some() {
+                // The log is taken on this thread alone, where the last try's line is written.
+                let log = base.join("log");
+                let logging = tracing::subscriber::set_default(tracing_subscriber::fmt().with_ansi(false)
+                    .with_writer(Arc::new(std::fs::File::create(&log).unwrap())).finish());
+                let handle = resolve_warehouse(&state, &warehouse_params("w1")).unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(30), level_served_copy(
+                    Arc::clone(&state), handle, 3, std::time::Duration::from_millis(1))).await
+                    .expect("the tries must end while the lock stays held");
+                drop(logging);
+                let logged = std::fs::read_to_string(&log).unwrap();
+                assert!(logged.lines().any(|line| line.contains("ref lock was busy at every try")
+                    && line.contains("w1") && line.contains("forklift heal")), "{}: the log: {}", what, logged);
+
+                assert!(!copy.exists(), "{}: nothing is written without the lock", what);
+                // Idle again once its first try found the lock held: what writes the copy is a later one.
+                let handle = resolve_warehouse(&state, &warehouse_params("w1")).unwrap();
+                let levelling = tokio::spawn(level_served_copy(
+                    Arc::clone(&state), handle, usize::MAX, std::time::Duration::from_millis(10)));
+                settle(&state, "w1").await;
+                drop(held);
+                tokio::time::timeout(std::time::Duration::from_secs(30), levelling).await
+                    .expect("the tries must end once the lock is free").unwrap();
+                settle(&state, "w1").await;
+            }
+
+            assert_eq!(std::fs::read(forklift.join("trust")).unwrap(), anchor, "{}: the anchor is unchanged", what);
+            assert_eq!(std::fs::read(&copy).ok(), Some(levelled), "{}: the copy", what);
+            drop(state);
+            let _ = forklift_core::util::file_utils::remove_dir_all(&base);
+        }
+    }
+
     // Revert: drop the office-shape check from `require_adopted_history` → the anchor is stored.
     #[tokio::test]
     async fn a_first_anchor_adopting_anything_but_office_history_is_refused_and_writes_nothing() {
@@ -14319,7 +14490,9 @@ mod tests {
         assert_eq!(named.by("scoped_storage_task"), set(&[
             "apply_redactions", "blocking", "delete_ref", "post_ref_update", "request_blocking",
         ]), "the functions taking a storage task's raw result");
-        assert_eq!(named.by("blocking"), set(&["delete_applied_content", "start_serving", "watch_withheld"]),
+        assert_eq!(named.by("blocking"), set(&[
+            "delete_applied_content", "level_served_copy", "start_serving", "watch_withheld",
+        ]),
             "the functions reporting a storage task's panic");
         assert!(named.by("blocking").is_disjoint(&handlers), "no route handler reports a storage panic");
 

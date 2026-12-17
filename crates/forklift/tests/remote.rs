@@ -3982,14 +3982,7 @@ fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
         let copy = area.path("b/.forklift/trust-copy");
         let accepted = std::fs::read(&trust).unwrap();
         assert_ne!(accepted, previous, "{}: the acceptance wrote the new anchor", copy_left);
-        // "differ": the accepted anchor with another enabling time, which still verifies the office.
-        let differing = String::from_utf8(accepted.clone()).unwrap().lines()
-            .map(|line| match line.starts_with("enabled_at = ") {
-                true => format!("enabled_at = {}", line["enabled_at = ".len()..].parse::<i64>().unwrap() + 1),
-                false => line.to_string(),
-            })
-            .map(|line| line + "\n")
-            .collect::<String>().into_bytes();
+        let differing = with_later_enabling(&accepted);
         match copy_left {
             "previous" => std::fs::write(&copy, &previous).unwrap(),
             "missing" => forklift_core::util::file_utils::remove_file(&copy).unwrap(),
@@ -4049,6 +4042,92 @@ fn accepting_again_after_a_stop_before_the_copy_write_writes_the_copy() {
         assert_eq!(std::fs::read(&trust).unwrap(), accepted, "{}: heal restores the accepted anchor from the copy", copy_left);
         assert_success(&area.forklift("b", &["lower"]));
     }
+}
+
+/// A server whose re-genesis stopped after its trust write and before its copy write brings the
+/// copy level when it next serves the root, with no client sending the anchor again: `lift` finds
+/// the anchor in place and sends none. A trust file lost after that is restored from the copy. A
+/// copy heal would refuse to choose over is left, and the server's log names the root and heal.
+// Revert: drop the levelling from `start_serving` → the "previous" and "missing" copies stay. Write
+// the copy unjudged → the "differ" copy is lost. Log nothing for `LeftForHeal` → no line names it.
+#[test]
+fn a_server_served_again_levels_the_copy_its_stopped_regenesis_left() {
+    for copy_left in ["previous", "missing", "differ"] {
+        let area = TestArea::new(&format!("regenesis-served-copy-{}", copy_left));
+        let (trust, copy) = (area.path("server-root/.forklift/trust"), area.path("server-root/.forklift/trust-copy"));
+        let mut previous = Vec::new();
+        let mut server = regenesis_on_remote(&area, |_| previous = std::fs::read(&trust).unwrap());
+        server.stop();
+
+        let anchor = std::fs::read(&trust).unwrap();
+        assert_ne!(anchor, previous, "{}: the re-genesis wrote the new anchor", copy_left);
+        assert_eq!(std::fs::read(&copy).unwrap(), anchor, "{}: a finished install writes its copy", copy_left);
+        let differing = with_later_enabling(&anchor);
+        match copy_left {
+            "previous" => std::fs::write(&copy, &previous).unwrap(),
+            "missing" => forklift_core::util::file_utils::remove_file(&copy).unwrap(),
+            _ => std::fs::write(&copy, &differing).unwrap(),
+        }
+
+        let left_for_heal = "the trust file's copy does not match the trust file, and it was not written";
+        let logged = serve_until(&area, |logged| match copy_left {
+            "differ" => logged.contains(left_for_heal),
+            _ => std::fs::read(&copy).is_ok_and(|bytes| bytes == anchor),
+        });
+        assert_eq!(std::fs::read(&trust).unwrap(), anchor, "{}: the trust file is untouched", copy_left);
+
+        if copy_left == "differ" {
+            assert_eq!(std::fs::read(&copy).unwrap(), differing, "differ: the copy is left");
+            let line = logged.lines().find(|line| line.contains(left_for_heal)).unwrap();
+            assert!(line.contains("server-root") && line.contains("forklift heal"), "{}", line);
+            continue;
+        }
+
+        assert!(!logged.contains("the trust file's copy"), "{}: a levelled copy is no warning: {}", copy_left, logged);
+        forklift_core::util::file_utils::remove_file(&trust).unwrap();
+
+        // A lost trust file is named as that, with its own way out, and not as a copy to check.
+        let unread = "the warehouse's trust anchor could not be read";
+        let logged = serve_until(&area, |logged| logged.contains(unread));
+        let line = logged.lines().find(|line| line.contains(unread)).unwrap();
+        assert!(line.contains("server-root") && line.contains("forklift heal"), "{}", line);
+        assert!(!logged.contains("copy was not checked"), "{}", logged);
+
+        assert_success(&area.forklift("server-root", &["heal"]));
+        assert_eq!(std::fs::read(&trust).unwrap(), anchor, "{}: heal restores the new anchor from the copy", copy_left);
+    }
+}
+
+/// Serve `server-root` until `done`, asked of the server's log so far, then stop it. Returns the
+/// log; a server that is not done within 30 seconds fails the test.
+fn serve_until(area: &TestArea, done: impl Fn(&str) -> bool) -> String {
+    let log = area.path("server.log");
+    let mut process = ServerProcess::new(server_command()
+        .args(["serve", "--root", area.path("server-root").to_str().unwrap(), "--addr", "127.0.0.1:0", "--open"])
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap());
+    let logged = || String::from_utf8_lossy(&std::fs::read(&log).unwrap()).into_owned();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+
+    while !done(&logged()) {
+        assert!(std::time::Instant::now() < deadline, "the server did not get there: {}", logged());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    process.stop();
+    logged()
+}
+
+/// The trust file `anchor` with another enabling time, which still verifies the office.
+fn with_later_enabling(anchor: &[u8]) -> Vec<u8> {
+    std::str::from_utf8(anchor).unwrap().lines()
+        .map(|line| match line.strip_prefix("enabled_at = ") {
+            Some(at) => format!("enabled_at = {}\n", at.parse::<i64>().unwrap() + 1),
+            None => format!("{}\n", line),
+        })
+        .collect::<String>().into_bytes()
 }
 
 /// The same state with the trust file's copy lost too: heal has nothing to restore the trust file
