@@ -1004,6 +1004,17 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A re-genesis can be lifted to a remote whose office is behind it.** When a first lift had stopped
+  between the trust anchor and the office, or an office change was never lifted, and the warehouse
+  then re-genesised, `forklift lift` was refused, and told you to run the re-genesis again from a
+  warehouse in sync with the remote, which this one could no longer become. `lift` now brings the
+  remote's office up to date and then replaces the anchor. Both servers answer that mismatch last,
+  so a reset refused for any other reason leaves the remote unchanged. `lift` itself refuses a reset
+  that would leave a pallet on the remote outside trust.
+- **`lift` no longer sends a trust anchor that does not verify the office beside it.** A re-genesis
+  that stopped between its two writes could be lifted, and left a remote nobody could clone. The
+  lift is now refused as `trust_damaged`: `forklift heal` undoes the half that was written, and the
+  re-genesis is then made again.
 - **`heal` agrees with the first serve over a server's re-genesis whose served mark and tombstone
   list were lost.** Where the trust file and its copy hold a re-genesis that adopts the office
   pallet as it stands, and the warehouse has neither its `served` mark nor its tombstone list,

@@ -1579,6 +1579,27 @@ pub struct TrustInstall<'a> {
     pub mode: TrustReadMode,
 }
 
+/// Why a server refuses a re-genesis anchor whose `adopts` does not name the office head it holds.
+/// Over an unborn office there is no head to be in sync with: the step named is the lift that
+/// brings the adopted history first (`remote_utils::push_local_trust`).
+pub fn adopts_mismatch(adopts: Option<&str>, office_head: Option<&str>) -> String {
+    let adopts = adopts.unwrap_or("(none)");
+
+    match office_head {
+        Some(office_head) => format!(
+            "The re-genesis anchor adopts office head {}, but this warehouse's office head is {}. The \
+            reset would drop history; re-run the re-genesis from a warehouse in sync with this one.",
+            adopts, office_head
+        ),
+        None => format!(
+            "The re-genesis anchor adopts office head {}, but this warehouse has no office pallet yet. \
+            The office history up to that head has to be lifted before the reset: \"forklift lift\", run \
+            where the re-genesis was made, sends both in that order.",
+            adopts
+        ),
+    }
+}
+
 /// Why a re-genesis anchor that adopts no office head is refused, by [`install_trust`] and wherever
 /// an anchor is read off the wire
 /// ([`TrustAnchorDto::validate`](crate::model::remote::TrustAnchorDto::validate)).
@@ -1600,15 +1621,17 @@ pub enum TrustInstalled {
 /// lock: the only way an anchor is written. The one-way door: an anchor is replaced only by a
 /// re-genesis whose chain of custody matches (`replaces`), never removed.
 ///
-/// Under the hold, the office, the anchor and the boundary are checked against what the caller
+/// Under the hold, the anchor, the boundary and the office are checked against what the caller
 /// read, then the anchor is written, then the office moves. So no other bay ever sees the new
-/// anchor beside the old office, and a refused precondition writes nothing. Before the anchor is
-/// written, a copy left behind the one it replaces is brought level where heal would write it
-/// ([`level_trust_copy`]). Its parcels are built and signed
-/// before, outside the hold. A write can land and still fail, so on any error both files are read
-/// back before anything is decided: both new stands but still reports the failure (a write that
-/// landed may not be durable), a new anchor beside the old office puts the old anchor back (still
-/// inside the hold), and anything else fails naming both.
+/// anchor beside the old office, and a refused precondition writes nothing. A re-genesis checks
+/// the office last, so its `OfficeMoved` means that nothing but the office's position refused: a
+/// client a server answers so may lift the office to where the anchor needs it and send the anchor
+/// again (`remote_utils::push_local_trust`). Before the anchor is written, a copy left behind the
+/// one it replaces is brought level where heal would write it ([`level_trust_copy`]). Its parcels
+/// are built and signed before, outside the hold. A write can land and still fail, so on any error
+/// both files are read back before anything is decided: both new stands but still reports the
+/// failure (a write that landed may not be durable), a new anchor beside the old office puts the old
+/// anchor back (still inside the hold), and anything else fails naming both.
 ///
 /// An install whose anchor and office are both already in place succeeds without moving either:
 /// another bay or request installed the same trust (accepted the same re-genesis) first, or an
@@ -1686,27 +1709,44 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
     // before its first.
     refuse_unwritable_copy()?;
 
-    // The office, then the anchor, then the pallets, as one precondition set would check them. An
-    // install that replaces nothing needs there to be still no anchor, read in its own mode: the
-    // checked read of `AnchorPrecondition::Absent` would refuse the adoption that is the way out of
-    // a lost one.
-    pallet_utils::check_preconditions(&lock, &RefPreconditions {
+    let check_office = || pallet_utils::check_preconditions(&lock, &RefPreconditions {
         office: OfficePrecondition::At(install.office.map(str::to_string)),
+        ..RefPreconditions::NONE
+    });
+
+    // A re-genesis checks the anchor, then the pallets, then the copy, and the office after
+    // everything that does not depend on it. An install that replaces nothing needs there to be
+    // still no anchor, read in its own mode: the checked read of `AnchorPrecondition::Absent` would
+    // refuse the adoption that is the way out of a lost one. It checks the office before that
+    // read, which takes an office born meanwhile with no trust file beside it for a lost one.
+    pallet_utils::check_preconditions(&lock, &RefPreconditions {
         anchor: match install.replaces {
             Some(replaced) => AnchorPrecondition::Bytes(replaced.to_vec()),
             None => AnchorPrecondition::NotConsumed,
         },
-        pallets: PalletsPrecondition::NotConsumed,
+        ..RefPreconditions::NONE
     })?;
 
-    if install.replaces.is_none() && read_trust_anchor_in(install.mode)?.is_some() {
-        return Err(RefUpdateError::AnchorMoved);
+    if install.replaces.is_none() {
+        check_office()?;
+
+        if read_trust_anchor_in(install.mode)?.is_some() {
+            return Err(RefUpdateError::AnchorMoved);
+        }
     }
 
     pallet_utils::check_preconditions(&lock, &RefPreconditions {
         pallets: install.pallets.clone(),
         ..RefPreconditions::NONE
     })?;
+
+    if let Some(TrustCopyLevel::Unread(why)) = install.replaces.and_then(judge_trust_copy) {
+        return Err(copy_unread(why));
+    }
+
+    if install.replaces.is_some() {
+        check_office()?;
+    }
 
     // The check's refusal, or a walk that failed, counts only once the trust install is known to be
     // still wanted and the office and anchor not to have moved.
@@ -1722,9 +1762,7 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
             // Not a copy an install left, or the office moved since the anchor it holds, which
             // then does not verify it. Refusing would stop the change that is the way out.
             TrustCopyLevel::LeftForHeal => {}
-            TrustCopyLevel::Unread(why) => return Err(RefUpdateError::Failed(
-                crate::error::append_to_message(why, "The trust file's copy could not be checked, so nothing was written.")
-            )),
+            TrustCopyLevel::Unread(why) => return Err(copy_unread(why)),
         }
     }
 
@@ -1963,6 +2001,13 @@ pub fn judge_trust_copy(anchor_bytes: &[u8]) -> Option<TrustCopyLevel> {
         Ok(Some(TrustFileWritten::Copy)) => None,
         _ => Some(TrustCopyLevel::LeftForHeal),
     }
+}
+
+/// [`install_trust`]'s refusal of a trust file copy that could not be judged.
+fn copy_unread(why: String) -> RefUpdateError {
+    RefUpdateError::Failed(crate::error::append_to_message(
+        why, "The trust file's copy could not be checked, so nothing was written.",
+    ))
 }
 
 /// Refuse to write the trust file's copy over what stands at its path when that is not a file,

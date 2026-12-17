@@ -473,6 +473,10 @@ deliberately **loud**: every clone refuses to sync until its holder consciously
 re-accepts, and a remote accepts the reset only from the server operator's static
 token.
 
+The new anchor vouches for the pallets as they stand in the warehouse that makes it, and
+a lift is refused where the remote holds one it does not vouch for
+([lost keys](recovery.md#lost-keys-re-genesis)).
+
 In a served warehouse, run the reset from a clone and lift it to the server, never
 in the served folder itself: there `office regenesis`, like `office enroll` and a
 `lower` that would move the office pallet, refuses with the trust file and the
@@ -489,7 +493,9 @@ office or the anchor moved while it ran.
 The attested history travels with the anchor. Accepting the reset, or cloning
 from the remote after it, fetches the old office chain. Lifting a re-genesis to a
 remote that has no anchor yet uploads that chain first. A server refuses an anchor
-whose attested history it does not hold.
+whose attested history it does not hold. If the remote's office is behind the history the
+anchor attests (the first lift stopped before the office, or an office change was never
+lifted), the lift brings it up to date first and then replaces the anchor.
 
 Every other clone's next sync is refused, naming the new genesis. On each, after
 verifying out-of-band that the reset is legitimate **and** that the genesis is

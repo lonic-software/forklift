@@ -1869,7 +1869,9 @@ fn trust_one_way_door() -> HandlerError {
 /// already in place, or refused because the office or the anchor moved while the anchor on disk is
 /// now the requested one, was an identical request's (or a bay's) doing: `Ok(false)`, the `200`
 /// with no event a request arriving after it gets. One refused while the anchor on disk is now one
-/// `requested` is no re-genesis of gets the answer such a later request gets, the one-way door.
+/// `requested` is no re-genesis of gets the answer such a later request gets, the one-way door. A
+/// re-genesis of the held anchor that found the office elsewhere than it adopts is the `422` a
+/// client may answer by lifting the office there.
 /// Any other refusal is the request's own answer, as is a refusal whose anchor cannot be read back.
 fn trust_install_outcome(installed: Result<office_utils::TrustInstalled, RefUpdateError>,
                          requested: &TrustAnchorDto) -> Result<bool, HandlerError> {
@@ -1885,6 +1887,12 @@ fn trust_install_outcome(installed: Result<office_utils::TrustInstalled, RefUpda
                 Ok(Some(held)) if requested.prior_genesis.as_deref() != Some(held.genesis.as_str()) => {
                     Err(trust_one_way_door())
                 }
+                Ok(Some(_)) => Err(match error {
+                    RefUpdateError::OfficeMoved { found } => unprocessable(
+                        office_utils::adopts_mismatch(requested.adopts.as_deref(), found.as_deref())
+                    ),
+                    error => trust_install_refusal(error),
+                }),
                 _ => Err(trust_install_refusal(error)),
             }
         }
@@ -3910,29 +3918,15 @@ async fn put_trust(State(state): State<Arc<AppState>>,
 
                 authority_utils::may_regenesis(&principal).map_err(forbidden)?;
 
-                let office_head = pallet_utils::get_meta_pallet_head(office_utils::OFFICE_PALLET_NAME)
-                    .map_err(internal)?;
-
-                if anchor.adopts.as_deref() != office_head.as_deref() {
-                    return Err(unprocessable(format!(
-                        "The re-genesis anchor adopts office head {}, but this \
-                        warehouse's office head is {}. The reset would drop history; \
-                        re-run the re-genesis from a warehouse in sync with this one.",
-                        anchor.adopts.as_deref().unwrap_or("(none)"),
-                        office_head.as_deref().unwrap_or("(unborn)")
-                    )));
-                }
-
                 ref_write_test_checkpoint(TRUST_WRITE_SEAM);
 
-                // The anchor and the office head the tests above read are the install's
-                // preconditions, and the boundary it records holds every pallet head: a bay of
-                // this warehouse moving either meanwhile refuses the install rather than planting
-                // an anchor over history it never adopted.
+                // That the office stands where the anchor adopts it is the install's to check, and
+                // its last check: a client told of that mismatch moves the office and sends the
+                // anchor again, so every other refusal has to come first.
                 let installed = office_utils::install_trust(&office_utils::TrustInstall {
                     anchor: &anchor.to_anchor(),
                     replaces: Some(&existing_bytes),
-                    office: office_head.as_deref(),
+                    office: anchor.adopts.as_deref(),
                     new_office: None,
                     served: None,
                     pallets: PalletsPrecondition::WithinBoundary {
@@ -12966,6 +12960,106 @@ mod tests {
         let body = body_text(response).await;
         assert!(body.contains("adopts no office head"), "{}", body);
         assert_eq!(std::fs::read(root.join(".forklift").join("trust")).unwrap(), trust, "the held anchor stands");
+        let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+    }
+
+    /// The `422` for an office that does not stand where a re-genesis adopts it is the last answer:
+    /// a client that gets it moves the office and sends the anchor again, so whatever else refuses
+    /// the anchor is answered first, over an unborn office and one that stands elsewhere alike.
+    // Revert: check the office first in `install_trust` → every obstacle row answers the mismatch.
+    // Revert: drop the copy's judgement before the office check → the "unjudged copy" rows do.
+    #[tokio::test]
+    async fn a_re_genesis_is_told_of_an_office_elsewhere_only_when_nothing_else_refuses_it() {
+        let adopted = "a".repeat(64);
+        let elsewhere = "e".repeat(64);
+
+        for office in [None, Some(&elsewhere)] {
+            for (obstacle, status, words) in [
+                ("none", StatusCode::UNPROCESSABLE_ENTITY, "The re-genesis anchor adopts office head"),
+                ("unvouched pallet", StatusCode::CONFLICT, "boundary does not hold"),
+                ("copy not a file", StatusCode::SERVICE_UNAVAILABLE, "\"code\":\"trust_damaged\""),
+                ("unjudged copy", StatusCode::SERVICE_UNAVAILABLE, "\"code\":\"tombstones_damaged\""),
+            ] {
+                let row = format!("{}, office {:?}", obstacle, office);
+                let (root, _scope) = trust_warehouse(&format!("put-trust-last-{}-{}", obstacle.replace(' ', "-"), office.is_some()));
+                let folder = root.join(".forklift");
+                let put = |anchor| put_trust(
+                    State(Arc::new(single_mode_state(root.clone()))), Extension(Principal::Static), Path(PathParams::new()), Json(anchor),
+                );
+                let held = first_anchor(Vec::new());
+                assert_eq!(put(held.clone()).await.into_response().status(), StatusCode::CREATED, "{}", row);
+
+                if let Some(office) = office {
+                    forklift_core::util::pallet_utils::update_meta_pallet_head(
+                        OFFICE_PALLET_NAME, None, office, &RefPreconditions::NONE,
+                    ).unwrap();
+                }
+
+                let copy = folder.join("trust-copy");
+                match obstacle {
+                    "unvouched pallet" => {
+                        let head = store_bare_parcel("main");
+                        forklift_core::util::pallet_utils::update_pallet_head("main", None, &head, &RefPreconditions::NONE).unwrap();
+                    }
+                    "copy not a file" => {
+                        forklift_core::util::file_utils::remove_file(&copy).unwrap();
+                        std::fs::create_dir(&copy).unwrap();
+                    }
+                    // What heal would do with a missing copy depends on whether the root was served.
+                    "unjudged copy" => {
+                        forklift_core::util::file_utils::remove_file(&copy).unwrap();
+                        std::fs::write(folder.join("served"), "not a record").unwrap();
+                    }
+                    _ => {}
+                }
+
+                let trust = std::fs::read(folder.join("trust")).unwrap();
+                let reset = TrustAnchorDto {
+                    genesis: "1".repeat(64), prior_genesis: Some(held.genesis.clone()), adopts: Some(adopted.clone()), ..held
+                };
+                let response = put(reset).await.into_response();
+                let answered = response.status();
+                let body = body_text(response).await;
+
+                assert_eq!(answered, status, "{}: {}", row, body);
+                assert!(body.contains(words), "{}: {}", row, body);
+                assert_eq!(std::fs::read(folder.join("trust")).unwrap(), trust, "{}: the held anchor stands", row);
+                let _ = forklift_core::util::file_utils::remove_dir_all(&root);
+            }
+        }
+    }
+
+    /// An office that moves while a re-genesis is being installed is the same mismatch as one that
+    /// stood elsewhere from the start, and gets the same answer.
+    // Revert: answer `OfficeMoved` through `trust_install_refusal` for a re-genesis too → 409.
+    #[tokio::test]
+    async fn a_re_genesis_whose_office_moved_meanwhile_is_told_of_the_mismatch() {
+        let (root, _scope) = trust_warehouse("put-trust-regenesis-office-moved");
+        let state = Arc::new(single_mode_state(root.clone()));
+        let put = |anchor| put_trust(State(Arc::clone(&state)), Extension(Principal::Static), Path(PathParams::new()), Json(anchor));
+        let held = first_anchor(Vec::new());
+        let adopted = "a".repeat(64);
+        assert_eq!(put(held.clone()).await.into_response().status(), StatusCode::CREATED);
+        forklift_core::util::pallet_utils::update_meta_pallet_head(
+            OFFICE_PALLET_NAME, None, &adopted, &RefPreconditions::NONE,
+        ).unwrap();
+
+        let stood = adopted.clone();
+        let _seam = arm_write_seam(&root, TRUST_WRITE_SEAM, move || {
+            forklift_core::util::pallet_utils::update_meta_pallet_head(
+                OFFICE_PALLET_NAME, Some(&stood), &"e".repeat(64), &RefPreconditions::NONE,
+            ).unwrap();
+        });
+        let reset = TrustAnchorDto {
+            genesis: "1".repeat(64), prior_genesis: Some(held.genesis.clone()), adopts: Some(adopted), ..held.clone()
+        };
+        let response = put(reset).await.into_response();
+
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = body_text(response).await;
+        assert!(body.contains(&"e".repeat(64)) && body.contains("would drop history"), "{}", body);
+        assert!(office_utils::read_trust_anchor().unwrap().is_some_and(|anchor| TrustAnchorDto::from(&anchor) == held),
+            "the held anchor stands");
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
