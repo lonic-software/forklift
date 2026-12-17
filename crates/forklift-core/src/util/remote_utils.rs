@@ -9196,13 +9196,13 @@ pub async fn push_local_trust(client: &RemoteClient,
         return Err(office_utils::office_unborn_refusal_over("Nothing was lifted.", Some(lowerable)));
     };
 
-    let anchor = TrustAnchorDto::from(&local);
+    let mut anchor = TrustAnchorDto::from(&local);
 
     // Run before anything that leads to an anchor is sent, and not where none is: a remote that
     // reset its own trust is said to have, whatever this office's state. The anchor's shape is the
     // remote's first check too, with the same status as the mismatch answered by moving the office.
     let sendable = || -> Result<(), String> {
-        anchor.validate().map_err(|malformed| format!(
+        TrustAnchorDto::from(&local).validate().map_err(|malformed| format!(
             "This warehouse's own trust file cannot be sent to the remote. {} Nothing was lifted.", malformed
         ))?;
         audit_utils::verify_office_chain(&local, &office_head)
@@ -9227,7 +9227,11 @@ pub async fn push_local_trust(client: &RemoteClient,
             }
 
             sendable()?;
-            check_reset_vouches(&local, info)?;
+            let reach = reach_of(&local, info)?;
+            if let Some((name, head)) = reach.unreached {
+                return Err(reset_does_not_vouch(&name, &head));
+            }
+            anchor.boundary.extend(reach.unlisted);
 
             // Offered before any office moves: a remote answers the mismatch last, so whatever else
             // it would refuse the reset for leaves it untouched.
@@ -9258,6 +9262,9 @@ pub async fn push_local_trust(client: &RemoteClient,
         }
     } else {
         sendable()?;
+
+        // A head the boundary does not reach is left to the remote to judge.
+        anchor.boundary.extend(reach_of(&local, info)?.unlisted);
 
         // A re-genesis anchor's `adopts` names history no ref reaches — the new office chain
         // starts fresh — so the office lift below never carries it. Upload it first: the remote
@@ -9291,36 +9298,64 @@ pub async fn push_local_trust(client: &RemoteClient,
     Ok(Some(result))
 }
 
-/// Refuse a re-genesis whose boundary does not reach a pallet head `info` shows: the reset would
-/// leave that history outside trust. A remote may take such an anchor, since not every one looks,
-/// so the lift looks before it sends one. A head this warehouse lacks is not reached; a store that
-/// cannot be read is an error, never an answer. The office is left out, since the reset adopts it.
+/// How the pallet heads a remote shows stand to an anchor's boundary (see [`reach_of`]).
+struct BoundaryReach {
+    /// The heads the boundary vouches for without listing them: history behind a listed head.
+    unlisted: Vec<String>,
+
+    /// The first pallet, in name order, whose head the boundary does not reach, and that head.
+    unreached: Option<(String, String)>,
+}
+
+/// How the pallet heads `info` shows stand to `anchor`'s boundary. A head this warehouse lacks is
+/// not reached; a store that cannot be read is an error, never an answer. The office is left out,
+/// since a reset adopts it.
 ///
-/// The refusal states the fact and no next step: the way out is a new clone, and what that takes
-/// depends on the remote and on what was never lifted.
-fn check_reset_vouches(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo) -> Result<(), String> {
+/// A remote asked to take the anchor compares its heads with the boundary as listed, since it may
+/// not hold the history between the two: a parcel stacked here and not lifted leaves its head
+/// behind the listed one. So the anchor a lift sends lists the `unlisted` heads too. That vouches
+/// for nothing more, as a boundary vouches for everything its heads reach, and the local trust file
+/// stays as it is.
+fn reach_of(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo) -> Result<BoundaryReach, String> {
     let office_key = office_utils::office_wire_key();
+    let mut reach = BoundaryReach { unlisted: Vec::new(), unreached: None };
 
     for (name, head) in info.pallets.iter().filter(|(name, _)| **name != office_key) {
-        let mut reached = anchor.boundary.contains(head);
+        if anchor.boundary.contains(head) || reach.unlisted.contains(head) {
+            continue;
+        }
 
-        if !reached && file_utils::does_object_exist(head)? {
+        let mut reached = false;
+
+        if file_utils::does_object_exist(head)? {
             for vouched in &anchor.boundary {
                 reached = reached || merge_utils::is_ancestor(head, vouched)?;
             }
         }
 
-        if !reached {
-            return Err(format!(
-                "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its \
-                re-genesis vouches for: the reset would leave it outside trust. A reset vouches for it only \
-                when made in a warehouse whose pallets hold that head, or history after it. Nothing was lifted.",
-                name, head
-            ));
+        if reached {
+            reach.unlisted.push(head.clone());
+        } else if reach.unreached.is_none() {
+            reach.unreached = Some((name.clone(), head.clone()));
         }
     }
 
-    Ok(())
+    Ok(reach)
+}
+
+/// The refusal of a re-genesis whose boundary does not reach the remote's pallet `name` at `head`:
+/// the reset would leave that history outside trust. A remote may take such an anchor, since not
+/// every one looks, so the lift looks before it sends one.
+///
+/// It states the fact and no next step: the way out is a new clone, and what that takes depends on
+/// the remote and on what was never lifted.
+fn reset_does_not_vouch(name: &str, head: &str) -> String {
+    format!(
+        "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its \
+        re-genesis vouches for: the reset would leave it outside trust. A reset vouches for it only \
+        when made in a warehouse whose pallets hold that head, or history after it. Nothing was lifted.",
+        name, head
+    )
 }
 
 /// The outcome of lifting one meta pallet (its wire ref, e.g. `@manifest`).

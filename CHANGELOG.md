@@ -1004,6 +1004,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A re-genesis made before every parcel was lifted can be lifted.** With one parcel stacked and not
+  lifted when the keys were lost, `forklift office regenesis` made a reset that `forklift-server`
+  refused on every try, and the warehouse could neither lift nor lower again. `lift` now names the
+  remote's own heads in the trust anchor it sends, where the reset already vouches for them, so the
+  reset is taken and the parcels follow. This also finishes a reset that is stuck that way already,
+  and covers a first anchor made with `office enroll --offline`. Nothing more is trusted than before.
 - **A re-genesis can be lifted to a remote whose office is behind it.** When a first lift had stopped
   between the trust anchor and the office, or an office change was never lifted, and the warehouse
   then re-genesised, `forklift lift` was refused, and told you to run the re-genesis again from a

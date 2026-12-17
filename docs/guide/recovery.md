@@ -853,10 +853,10 @@ you who stacked it.
 
 If every key is gone and no admin is left, reset trust. The reset vouches for the pallets as they
 stand in the warehouse that makes it. `lift` refuses one that does not vouch for a pallet the remote
-holds, and `forklift-server` also refuses one made over unlifted work on a pallet the remote has. The
-remote is then left as it was, but the warehouse that made the reset can no longer `lower` from it. A
-reset made in a new clone, with the remote's other pallets lowered there, vouches for them. A new
-clone has only what was lifted.
+holds. The remote is then left as it was, but the warehouse that made the reset can no longer `lower`
+from it. A reset made in a new clone, with the remote's other pallets lowered there, vouches for them.
+A new clone has only what was lifted. Parcels stacked on a pallet and not lifted before the reset do
+not stand in its way: they are lifted after it.
 
 ```sh
 forklift office regenesis             # shows what it would reset
