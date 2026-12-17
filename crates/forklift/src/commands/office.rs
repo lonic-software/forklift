@@ -69,7 +69,8 @@ pub async fn enroll(offline: bool, passphrase: bool) -> Result<(), String> {
         let info = client.fetch_info().await.map_err(|e| boundary_handshake_failed(
             e,
             "Enroll includes the remote's pallet heads in the trust boundary.",
-            ""
+            " only if the remote is gone for good: unsigned history that only the remote has would \
+            fall outside the boundary, and lifting to it would be refused"
         ))?;
 
         if info.trust.is_some() {
@@ -561,21 +562,20 @@ pub async fn retire(key_id: &str, compromised: bool, offline: bool) -> Result<()
 }
 
 /// Why a boundary that takes in the remote's heads could not be made: the handshake's own failure,
-/// with its code and next step, then what to do about the boundary. That part is one sentence for
-/// every failure, since nothing in one tells reliably whether the remote still serves the
-/// warehouse: a wrong token reads like a gateway's refusal. So it says what `--offline`, which
-/// leaves the remote's heads out, is for, and leaves the judgement to the user.
+/// with its code and next step, then what to do about the boundary. That part does not depend on
+/// the failure, since nothing in one tells reliably whether the remote still serves the warehouse:
+/// a wrong token reads like a gateway's refusal. When `--offline`, which leaves the remote's heads
+/// out, is right depends on the command: enrolling is a one-way door, while a revocation may be
+/// more urgent than the remote's return.
 ///
 /// # Arguments
 /// * `why`          - The failure of the handshake.
 /// * `needed`       - Why the command asks the remote.
-/// * `offline_cost` - What `--offline` costs this command, as a clause that ends the sentence
-///                    naming it, or nothing.
-fn boundary_handshake_failed(why: String, needed: &str, offline_cost: &str) -> String {
+/// * `offline_when` - When to pass `--offline` to this command, or what it costs, as the clause that
+///                    ends the sentence naming it.
+fn boundary_handshake_failed(why: String, needed: &str, offline_when: &str) -> String {
     let advice = format!(
-        "{} If the remote still serves this warehouse, run this again once this failure is resolved; \
-        pass --offline only if the remote is gone for good{}.",
-        needed, offline_cost
+        "{} Run this again once this failure is resolved, or pass --offline{}.", needed, offline_when
     );
 
     match CoreError::from(why) {

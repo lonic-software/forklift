@@ -3292,11 +3292,12 @@ fn enroll_needs_the_remote_or_the_offline_flag() {
     assert!(stderr(&refused).contains("--offline"), "{}", stderr(&refused));
 }
 
-/// Whatever a handshake fails with, a boundary command keeps that failure's own words and adds one
-/// sentence, which is true of a remote that is gone and of one that is not.
-// Revert: drop the advice in `boundary_handshake_failed` → every case is red.
+/// Whatever a handshake fails with, a boundary command keeps that failure's own words and adds the
+/// same advice: enrolling waits for a remote that is not gone for good, a revocation need not.
+// Revert: drop the advice in `boundary_handshake_failed` → every case is red; give a revocation
+// enroll's condition → `rotate` is.
 #[test]
-fn a_boundary_command_says_the_same_after_every_failed_handshake() {
+fn a_boundary_command_advises_the_same_after_every_failed_handshake() {
     let area = TestArea::new("boundary-answers");
     let server = Server::start(&area, Some("root"));
     let answering = |status: &str, body: &str| {
@@ -3330,14 +3331,14 @@ fn a_boundary_command_says_the_same_after_every_failed_handshake() {
         for (dir, command, advice) in [
             (
                 "enrolled", "rotate",
-                "If the remote still serves this warehouse, run this again once this failure is resolved; pass \
-                --offline only if the remote is gone for good, knowing that parcels signed by the revoked key \
-                that only the remote has would fall outside the boundary and fail audit.",
+                "Run this again once this failure is resolved, or pass --offline, knowing that parcels signed \
+                by the revoked key that only the remote has would fall outside the boundary and fail audit.",
             ),
             (
                 "unenrolled", "enroll",
-                "If the remote still serves this warehouse, run this again once this failure is resolved; pass \
-                --offline only if the remote is gone for good.",
+                "Run this again once this failure is resolved, or pass --offline only if the remote is gone \
+                for good: unsigned history that only the remote has would fall outside the boundary, and \
+                lifting to it would be refused.",
             ),
         ] {
             assert_success(&area.forklift(dir, &["config", "set", "remote.url", &url]));
@@ -3789,7 +3790,7 @@ fn a_regenesis_adopting_no_office_head_is_never_offered_for_acceptance() {
         let refused = area.forklift(dir, &["--json", "office", command]);
         assert_eq!(trust_changed_details(&refused)["what_changed"], "malformed", "{}", command);
         let said = format!("{}{}", stdout(&refused), stderr(&refused));
-        assert!(said.contains("only if the remote is gone for good"), "{}: {}", command, said);
+        assert!(said.contains("Run this again once this failure is resolved"), "{}: {}", command, said);
         assert!(!said.contains("--confirm"), "{}: {}", command, said);
     }
     assert!(!area.path("unenrolled/.forklift/trust").exists(), "nothing was enrolled");
