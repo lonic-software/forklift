@@ -1044,9 +1044,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   change stands, the copy is left, and `office accept-regenesis` or the server's log names
   `forklift heal`. A trust change also first brings level a copy an earlier one left behind, so one
   that stops too no longer leaves `heal` without the anchor it needs, and it refuses, with nothing
-  written, when the copy does not match the trust file and what it is checked against does not
-  read. `heal` now writes the copy a server's stopped re-genesis left behind even while the
-  office's history does not read.
+  written, when the copy does not match the trust file and the office's head, the served mark or the
+  tombstone list does not read. `heal` now writes the copy a server's stopped re-genesis left behind
+  even while the office's history does not read.
 - **An office that does not verify against the trust file, with no copy to restore from, now names
   ways out.** `audit`, `stack`, `undo` of a pallet deletion, `office accept-regenesis` and the other
   commands that check the office against the trust file refused with only the chain's error (for
