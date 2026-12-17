@@ -9202,7 +9202,9 @@ pub async fn push_local_trust(client: &RemoteClient,
     // reset its own trust is said to have, whatever this office's state. The anchor's shape is the
     // remote's first check too, with the same status as the mismatch answered by moving the office.
     let sendable = || -> Result<(), String> {
-        anchor.validate()?;
+        anchor.validate().map_err(|malformed| format!(
+            "This warehouse's own trust file cannot be sent to the remote. {} Nothing was lifted.", malformed
+        ))?;
         audit_utils::verify_office_chain(&local, &office_head)
             .map(|_| ())
             .map_err(|refused| audit_utils::office_chain_refusal(refused, "Nothing was lifted."))
@@ -9225,6 +9227,7 @@ pub async fn push_local_trust(client: &RemoteClient,
             }
 
             sendable()?;
+            check_reset_vouches(&local, info)?;
 
             // Offered before any office moves: a remote answers the mismatch last, so whatever else
             // it would refuse the reset for leaves it untouched.
@@ -9285,6 +9288,26 @@ pub async fn push_local_trust(client: &RemoteClient,
     }
 
     Ok(Some(result))
+}
+
+/// Refuse a re-genesis whose boundary does not reach a pallet head `info` shows: the reset would
+/// leave that history outside trust. A remote may take such an anchor, since not every one looks,
+/// so the lift looks before it sends one. A head this warehouse lacks, or whose place in the
+/// history cannot be read, is not reached. The office is left out, since the reset adopts it.
+fn check_reset_vouches(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo) -> Result<(), String> {
+    let office_key = office_utils::office_wire_key();
+    let reached = |head: &str| anchor.boundary.iter().any(|vouched| vouched == head)
+        || (file_utils::does_object_exist(head).unwrap_or(false)
+            && anchor.boundary.iter().any(|vouched| merge_utils::is_ancestor(head, vouched).unwrap_or(false)));
+
+    match info.pallets.iter().find(|(name, head)| **name != office_key && !reached(head)) {
+        None => Ok(()),
+        Some((name, head)) => Err(format!(
+            "The remote's pallet \"{}\" is at {}, which this warehouse's re-genesis does not vouch for: \
+            the reset would leave that history outside trust. Nothing was lifted.",
+            name, head
+        )),
+    }
 }
 
 /// The outcome of lifting one meta pallet (its wire ref, e.g. `@manifest`).

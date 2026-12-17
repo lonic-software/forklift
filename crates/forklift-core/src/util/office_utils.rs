@@ -1626,9 +1626,9 @@ pub enum TrustInstalled {
 /// anchor beside the old office, and a refused precondition writes nothing. A re-genesis checks
 /// the office last, so its `OfficeMoved` means that nothing but the office's position refused: a
 /// client a server answers so may lift the office to where the anchor needs it and send the anchor
-/// again (`remote_utils::push_local_trust`). Before the anchor is written, a copy left behind the one it replaces is brought level where heal would write it
-/// ([`level_trust_copy`]). Its parcels are built and signed
-/// before, outside the hold. A write can land and still fail, so on any error both files are read
+/// again (`remote_utils::push_local_trust`). Before the anchor is written, a copy left behind the
+/// one it replaces is brought level where heal would write it ([`level_trust_copy`]). Its parcels
+/// are built and signed before, outside the hold. A write can land and still fail, so on any error both files are read
 /// back before anything is decided: both new stands but still reports the failure (a write that
 /// landed may not be durable), a new anchor beside the old office puts the old anchor back (still
 /// inside the hold), and anything else fails naming both.

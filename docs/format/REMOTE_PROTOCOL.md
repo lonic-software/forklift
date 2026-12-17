@@ -603,7 +603,9 @@ loudly. An anchor with a `prior_genesis` and no `adopts` is malformed: `PUT /v1/
 declares one. A re-genesis that adopts any other head than `@office`'s is `422`, an unborn
 `@office` included. That mismatch is answered **last**: every refusal that does not depend on
 where `@office` stands (the `403`, a pallet head outside the anchor's boundary, a damaged trust
-store) comes before it. Where `@office` is behind the adopted head, or unborn because a first lift
+store) comes before it. Only `forklift-server` refuses a pallet head outside the boundary today; the
+serverless head does not look. So a client sends a re-genesis only when the anchor's boundary
+reaches every pallet head the handshake shows, `@office` aside, and refuses it itself otherwise. Where `@office` is behind the adopted head, or unborn because a first lift
 stopped after the anchor, a client may therefore lift it to that head, judged against the anchor the
 remote holds, and send the re-genesis again: only a concurrent change or a fault refuses that one,
 and any other refusal left the remote as it was.
