@@ -1047,6 +1047,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   written, when the copy does not match the trust file and cannot be checked because a served
   warehouse's served mark or tombstone list is lost or damaged. `heal` now writes the copy a
   server's stopped re-genesis left behind even while the office's history does not read.
+- **A re-genesis that adopts no office head is refused by servers and never offered to clients.**
+  Where a server held a trust anchor but no office yet (a first lift that stopped between the two),
+  the AWS head took a trust reset that named no office head, which no checkout holding the previous
+  anchor could ever accept, and `office accept-regenesis` still offered `--confirm` for it;
+  `forklift-server` refused it with a `500`. Both heads now answer `422`, and a client refuses a
+  remote that declares such an anchor as `trust_changed`, `malformed`.
 - **An office that does not verify against the trust file, with no copy to restore from, now names
   ways out.** `audit`, `stack`, `undo` of a pallet deletion, `office accept-regenesis` and the other
   commands that check the office against the trust file refused with only the chain's error (for

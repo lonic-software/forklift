@@ -861,8 +861,8 @@ pub trait RefStore {
     /// * `office_head` — the office head the `adopts` check consumed. Unlike
     ///   [`OfficePrecondition`], a plain `Option` is right here and `None` genuinely means
     ///   "consumed as unborn": `put_trust` reads the office head *unconditionally* on this
-    ///   path, so there is no "never consumed" state to confuse it with, and an anchor that
-    ///   adopts nothing is one whose validation depended on the office still being unborn.
+    ///   path, so there is no "never consumed" state to confuse it with. The head itself never
+    ///   passes `None`: a re-genesis that adopts nothing is refused before this is called.
     /// * `format` and `request_token` — as for
     ///   [`compare_and_set_head`](RefStore::compare_and_set_head).
     fn replace_trust(

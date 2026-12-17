@@ -532,9 +532,9 @@ and before writing the copy is accepted already: running `office accept-regenesi
 `forklift heal` would. If the copy differs from the trust file in a way heal would
 not settle by writing it, nothing is written and the answer names `forklift heal`.
 
-A remote whose anchor is malformed — a value that is not an object hash — is
-refused by every command (`what_changed: "malformed"`); servers refuse to store
-one in the first place.
+A remote whose anchor is malformed — a value that is not an object hash, or a
+re-genesis that names no office head it adopts — is refused by every command
+(`what_changed: "malformed"`); servers refuse to store one in the first place.
 
 ---
 

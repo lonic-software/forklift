@@ -3682,27 +3682,40 @@ fn make_server_anchor_adopt_nothing(area: &TestArea) {
     std::fs::write(&path, rewritten.join("\n") + "\n").unwrap();
 }
 
-/// FORK-645: an anchor adopting no office head can never be installed, so its acceptance is refused
-/// outright, never as a loss that `--drop-office` would consent to.
-// Revert: drop the `adopts` refusal from `accept_regenesis` (judging the loss against the new office
-// alone) → exit 39 with a `--drop-office` next step the install then refuses.
+/// FORK-648: an anchor adopting no office head can never be installed, so every command against the
+/// remote that declares one refuses it as malformed: none offers `--confirm`, and an acceptance asks
+/// for no consent to a loss.
+// Revert: drop the `adopts` check from `TrustAnchorDto::validate` → the describing run and `lower`
+// name `accept-regenesis --confirm` as the next step.
 #[test]
-fn accepting_a_regenesis_refuses_an_anchor_adopting_no_office_head_before_judging_a_loss() {
+fn a_regenesis_adopting_no_office_head_is_never_offered_for_acceptance() {
     let area = TestArea::new("regenesis-accept-adopts-nothing");
     let _server = regenesis_on_remote(&area, |server| {
         assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
         let worker = keygen_admit_args(&area, "worker@forklift");
         assert_success(&area.forklift("b", &["office", "admit", &worker[0], &worker[1], &worker[2]]));
     });
+    // The same re-genesis while it still adopts the old office is offered.
+    let offered = area.forklift("b", &["--json", "office", "accept-regenesis"]);
+    let current = trust_changed_details(&offered)["current"].as_str().unwrap().to_string();
+    assert!(stderr(&offered).contains("--confirm") || stdout(&offered).contains("--confirm"), "{}{}", stdout(&offered), stderr(&offered));
+
     make_server_anchor_adopt_nothing(&area);
     let office = std::fs::read(area.path("b/.forklift/meta/office")).unwrap();
     let trust = std::fs::read(area.path("b/.forklift/trust")).unwrap();
-    let current = trust_changed_details(&area.forklift("b", &["--json", "lower"]))["current"].as_str().unwrap().to_string();
 
-    let refused = area.forklift("b", &["office", "accept-regenesis", "--confirm", &current]);
-    assert_eq!(refused.status.code(), Some(1), "{}{}", stdout(&refused), stderr(&refused));
-    assert!(stderr(&refused).contains("adopts no office head"), "{}", stderr(&refused));
-    assert!(!stderr(&refused).contains("--drop-office"), "no consent is asked for: {}", stderr(&refused));
+    for args in [
+        &["--json", "office", "accept-regenesis"][..],
+        &["--json", "office", "accept-regenesis", "--confirm", &current],
+        &["--json", "lower"],
+    ] {
+        let refused = area.forklift("b", args);
+        assert_eq!(trust_changed_details(&refused)["what_changed"], "malformed", "{:?}", args);
+        let said = format!("{}{}", stdout(&refused), stderr(&refused));
+        assert!(said.contains("adopts no office head"), "{:?}: {}", args, said);
+        assert!(!said.contains("--confirm") && !said.contains("--drop-office"), "{:?}: {}", args, said);
+    }
+
     assert_eq!(std::fs::read(area.path("b/.forklift/meta/office")).unwrap(), office, "the office stands");
     assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), trust, "the held anchor stands");
 }

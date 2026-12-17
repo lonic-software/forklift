@@ -274,10 +274,13 @@ pub struct TrustAnchorDto {
 }
 
 impl TrustAnchorDto {
-    /// Refuse an anchor whose hashes are not canonical object hashes. Every one of them is shown
-    /// to a human to verify out of band, so a value that could carry terminal escapes or
-    /// look-alike characters is rejected where an anchor is read — the client's handshake, the
-    /// server's `PUT /v1/trust` — rather than sanitized at each place it is printed.
+    /// Refuse an anchor whose hashes are not canonical object hashes, or a re-genesis anchor that
+    /// adopts no office head. Every hash is shown to a human to verify out of band, so a value that
+    /// could carry terminal escapes or look-alike characters is rejected where an anchor is read —
+    /// the client's handshake, the server's `PUT /v1/trust` — rather than sanitized at each place it
+    /// is printed. A re-genesis that adopts nothing drops the old office without saying so, and
+    /// [`install_trust`](crate::util::office_utils::install_trust) never puts one in place of a held
+    /// anchor, so a server that stored one would strand every holder of the anchor it replaced.
     pub fn validate(&self) -> Result<(), String> {
         // The label is built only for the field that fails: a boundary holds one entry per pallet.
         let fields = std::iter::once(("genesis", None, &self.genesis))
@@ -302,6 +305,13 @@ impl TrustAnchorDto {
             return Err(format!(
                 "The trust anchor is malformed: its {} is not an object hash ({}).",
                 index.map_or(field.to_string(), |i| format!("{}[{}]", field, i)), problem
+            ));
+        }
+
+        if self.prior_genesis.is_some() && self.adopts.is_none() {
+            return Err(format!(
+                "The trust anchor is malformed: it names a prior genesis but adopts no office head. {}",
+                crate::util::office_utils::REGENESIS_ADOPTS_NOTHING
             ));
         }
 
@@ -703,7 +713,13 @@ mod tests {
             adopts: None,
         };
 
-        assert_eq!(anchor(&hash, vec![hash.clone()], Some(&hash)).validate(), Ok(()));
+        assert_eq!(anchor(&hash, vec![hash.clone()], None).validate(), Ok(()));
+
+        // A re-genesis pins the office head it adopts.
+        let regenesis = TrustAnchorDto { adopts: Some(hash.clone()), ..anchor(&hash, vec![], Some(&hash)) };
+        assert_eq!(regenesis.validate(), Ok(()));
+        let problem = anchor(&hash, vec![], Some(&hash)).validate().unwrap_err();
+        assert!(problem.contains("names a prior genesis but adopts no office head"), "{}", problem);
 
         // Terminal escapes, a bidi override that would make a hash read as another, a short
         // value, in each field a human is shown.

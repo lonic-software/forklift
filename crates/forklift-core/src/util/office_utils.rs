@@ -1579,8 +1579,9 @@ pub struct TrustInstall<'a> {
     pub mode: TrustReadMode,
 }
 
-/// Why [`install_trust`] refuses a re-genesis anchor that adopts no office head; an acceptance
-/// refuses such an anchor up front with the same reason.
+/// Why a re-genesis anchor that adopts no office head is refused, by [`install_trust`] and wherever
+/// an anchor is read off the wire
+/// ([`TrustAnchorDto::validate`](crate::model::remote::TrustAnchorDto::validate)).
 pub const REGENESIS_ADOPTS_NOTHING: &str = "A re-genesis anchor must pin the office head it adopts.";
 
 /// What a successful [`install_trust`] did: a caller announcing a trust change tells its own write

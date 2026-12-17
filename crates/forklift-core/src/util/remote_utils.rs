@@ -8933,8 +8933,7 @@ fn office_on_held_anchor(local: &office_utils::TrustAnchor, info: &WarehouseInfo
 ///                                            but the office does not verify against the held one
 ///                                            ([`office_on_held_anchor`]), the custody chain does
 ///                                            not match or `confirmed` is not the remote's genesis
-///                                            now (both `trust_changed` refusals), the new anchor
-///                                            adopts no office head, the office head
+///                                            now (both `trust_changed` refusals), the office head
 ///                                            that would be lost is not the one `drop_office`
 ///                                            names (`confirmation_required`), or a transfer
 ///                                            failed.
@@ -8971,14 +8970,8 @@ pub async fn accept_regenesis(client: &RemoteClient,
         return Err(trust_utils::confirm_mismatch(client.url(), &local.genesis, remote_trust, confirmed).into());
     }
 
-    // The install refuses such an anchor whatever is consented to, so it is refused before anyone
-    // is asked to agree to a loss.
-    let Some(adopts) = remote_trust.adopts.as_deref() else {
-        return Err(format!(
-            "The remote's re-genesis anchor adopts no office head. {} Nothing was accepted.",
-            office_utils::REGENESIS_ADOPTS_NOTHING
-        ));
-    };
+    // The handshake refuses a re-genesis that adopts nothing.
+    let adopts = remote_trust.adopts.as_deref().ok_or(office_utils::REGENESIS_ADOPTS_NOTHING)?;
 
     let remote_office_head = info.pallets.get(&office_utils::office_wire_key())
         .ok_or("The remote has a trust anchor but no office pallet; it is corrupt.".to_string())?;
