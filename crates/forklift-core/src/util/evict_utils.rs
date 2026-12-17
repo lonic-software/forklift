@@ -521,7 +521,7 @@ fn walk_local(parcels: &[String], held: &HashSet<String>) -> Result<usize, Strin
     Ok(present)
 }
 
-/// The parcels every meta pallet head and `adopts` reach, kept in full.
+/// The parcels every meta pallet head and the trust file's adopted office heads reach, kept in full.
 fn meta_parcels(sources: &recovery_utils::GcRootSources) -> Result<Vec<String>, String> {
     let mut heads = sources.meta_heads.clone();
     heads.extend(sources.adopted_heads());

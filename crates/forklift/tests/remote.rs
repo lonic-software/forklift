@@ -4926,31 +4926,39 @@ fn a_sparse_lower_repair_names_a_clone_repair() {
     assert_eq!(value["error"]["next_step"], clone.as_str(), "{}", value);
 }
 
-/// FORK-114, the lifting side: a warehouse that re-genesised before it ever lifted establishes
-/// its anchor on a fresh remote. The office lift carries only the new chain, so the adopted
-/// history must be uploaded with the anchor — or the remote holds a pin it cannot serve, and
+/// FORK-114, the lifting side: a warehouse that re-genesised before it ever lifted, once or twice,
+/// establishes its anchor on a fresh remote. The office lift carries only the new chain, so the
+/// adopted history must be uploaded with the anchor — or the remote holds a pin it cannot serve, and
 /// every clone of it fails.
 #[test]
 fn a_regenesis_lifted_to_a_fresh_remote_carries_its_adopted_history() {
-    let area = TestArea::new("regenesis-first-lift");
-    let server = Server::start(&area, Some("root"));
+    for resets in [1, 2] {
+        let area = TestArea::new(&format!("regenesis-first-lift-{}", resets));
+        let server = Server::start(&area, Some("root"));
 
-    prepare_warehouse(&area, "a", &server.url);
-    assert_success(&area.forklift("a", &["config", "set", "remote.token", "root"]));
-    area.write_file("a/code.txt", "v1\n");
-    assert_success(&area.forklift("a", &["load", "."]));
-    assert_success(&area.forklift("a", &["stack", "-m", "base"]));
-    assert_success(&area.forklift("a", &["office", "enroll"]));
-    forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
-    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
-    assert_success(&area.forklift("a", &["lift"]));
+        prepare_warehouse(&area, "a", &server.url);
+        assert_success(&area.forklift("a", &["config", "set", "remote.token", "root"]));
+        area.write_file("a/code.txt", "v1\n");
+        assert_success(&area.forklift("a", &["load", "."]));
+        assert_success(&area.forklift("a", &["stack", "-m", "base"]));
+        assert_success(&area.forklift("a", &["office", "enroll"]));
+        let mut adopted = String::new();
+        for _ in 0..resets {
+            adopted = area.read_file("a/.forklift/meta/office").trim().to_string();
+            forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+            assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+        }
+        assert_success(&area.forklift("a", &["lift"]));
+        let anchor = served_trust(&area).0.unwrap();
+        assert!(anchor.contains(&format!("adopts = \"{}\"", adopted)), "{} resets: {}", resets, anchor);
 
-    assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
-    plant_torn_taint(&area, "c");
-    let healed = area.forklift("c", &["heal"]);
-    assert!(healed.status.success(),
-        "heal must clear on a clone of a remote first lifted after a re-genesis: {:?}\n{}",
-        healed.status.code(), stderr(&healed));
+        assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
+        plant_torn_taint(&area, "c");
+        let healed = area.forklift("c", &["heal"]);
+        assert!(healed.status.success(),
+            "heal must clear on a clone of a remote first lifted after {} re-geneses: {:?}\n{}",
+            resets, healed.status.code(), stderr(&healed));
+    }
 }
 
 /// What a re-genesis starts from: [`enrolled_over_a_remote`], then the keys lost. The caller makes
@@ -5099,6 +5107,7 @@ fn a_regenesis_stopped_before_its_office_is_never_lifted() {
 /// lift stopped between the anchor and the office goes on when run again.
 // Revert: look up the direct predecessor alone in `as_reset_of` → refused, trust_changed.
 // Revert: take the last entry of `replaced` there → the rows of three resets are refused.
+// Revert: take the first entry of `replaced` there → the "after a reset" row is refused.
 // Revert: keep `self.boundary` as it is there → the served boundary names a skipped office.
 // Revert: decide `adopted_reset` from the local anchor → the stopped row is refused as diverged.
 // Revert: drop `replaced` from `collect_trust_pin_roots` → gc collects the head "behind" needs.
@@ -5107,10 +5116,17 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
     for (remote, resets, stopped) in [
         ("in sync", 2, false), ("behind", 2, false), ("anchor alone", 2, false),
         ("in sync", 3, false), ("behind", 3, false), ("in sync", 2, true),
+        // The remote took the first reset of three, so the entry that fits is not the oldest.
+        ("after a reset", 2, false),
     ] {
         let row = format!("{}, {} resets, stopped {}", remote, resets, stopped);
         let area = TestArea::new(&format!("resets-passed-{}-{}-{}", remote.replace(' ', "-"), resets, stopped));
-        let server = regenesis_over_a_remote(&area, remote);
+        let server = regenesis_over_a_remote(&area, if remote == "after a reset" { "in sync" } else { remote });
+        if remote == "after a reset" {
+            assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+            assert_success(&area.forklift("a", &["lift"]));
+            forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+        }
         let office = || area.read_file("a/.forklift/meta/office").trim().to_string();
         let anchor_of = |root: &str| {
             let _scope = forklift_core::globals::StorageRootScope::enter(&area.path(root));

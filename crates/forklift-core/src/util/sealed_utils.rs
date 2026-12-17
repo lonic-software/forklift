@@ -1092,8 +1092,8 @@ pub struct Walked {
     /// also names as a tree: boundaries the walk could not see beneath. Not a subset of `absent`.
     pub absent_trees: HashSet<String>,
     /// The absent parcels a loss edge reached: a root this warehouse's own refs set (a user or meta
-    /// pallet head, a bay's parcel, a tombstone's head, the trust anchor's `adopts` pin, or a parcel
-    /// the caller named), or a parent of a present parcel. Judged over every edge that reaches one,
+    /// pallet head, a bay's parcel, a tombstone's head, the trust anchor's `adopts` and
+    /// `replaced` pins, or a parcel the caller named), or a parent of a present parcel. Judged over every edge that reaches one,
     /// whatever order the walk met them in. An absent parcel only an unmerged haul's head, a mirror
     /// root or an enrollment or revocation pin reaches is not among them: that may be history this
     /// warehouse never held, and nothing here can tell it from history held and lost.
@@ -1189,7 +1189,7 @@ pub fn walk(parcels: &[String], tolerated: &Tolerated, unrecorded: Unrecorded) -
         parcels: own, copy_heads, meta_heads, tombstone_heads,
         // Declared heads this warehouse may never have fetched, or the remote holds: a gap.
         haul_heads: _, mirror_roots: _,
-        // The adopted pin is loss (above); the other pins name declared heads, whose absence is a gap.
+        // The adopted pins are loss (above); the other pins name declared heads, whose absence is a gap.
         pin_parcels: _,
         shard_leaves, degraded: _, unread_refs: _,
     } = sources;

@@ -154,7 +154,7 @@ pub enum CopyHolder {
     /// The named meta pallet's history (the name without its `@`).
     MetaHistory(String),
 
-    /// The history the trust anchor adopts.
+    /// An office history from before a re-genesis, which the trust file pins (`adopts`, `replaced`).
     AdoptedHistory,
 
     /// A checkout's base.
@@ -189,7 +189,7 @@ impl CopyHolder {
         match self {
             CopyHolder::Pallet(name) => format!("pallet \"{}\"", name),
             CopyHolder::MetaHistory(name) => format!("the history of @{}", name),
-            CopyHolder::AdoptedHistory => "the history the trust anchor adopts".to_string(),
+            CopyHolder::AdoptedHistory => "an office history from before a trust reset".to_string(),
             CopyHolder::Base(checkout) => format!("the base of {}", checkout.describe()),
             CopyHolder::Parked(name) => format!("the parked work \"{}\"", name),
             CopyHolder::Consolidation(checkout) => format!("the consolidation in progress in {}", checkout.describe()),
@@ -244,7 +244,8 @@ pub fn deletion_census(targets: &HashSet<String>,
         }
     }
 
-    // The trust anchor's `adopts` pin is meta history no meta pallet head need still reach.
+    // The trust anchor's `adopts` and `replaced` pins are meta history no meta pallet head need still
+    // reach.
     for (pin, policy) in office_utils::collect_trust_pin_roots(office_utils::TrustPinReadPolicy::FailClosed)?.roots {
         if policy == office_utils::PinAbsencePolicy::Loss {
             meta_heads.push((pin, CopyHolder::AdoptedHistory));
