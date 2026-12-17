@@ -5139,6 +5139,67 @@ fn spike_657_two_resets() {
     }
 }
 
+/// SPIKE FORK-657: a local anchor in the form the candidate sends, lifted by today's lift.
+#[test]
+fn spike_657_sent_form_lifts() {
+    for remote in ["in sync", "behind", "anchor alone"] {
+        for stopped in [false, true] {
+            if stopped && remote != "in sync" { continue; }
+            let area = TestArea::new(&format!("spike-657b-{}-{}", remote.replace(' ', "-"), stopped));
+            let server = regenesis_over_a_remote(&area, remote);
+            let local = |name: &str| area.read_file(&format!("a/.forklift/{}", name)).trim().to_string();
+            let read = || {
+                let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
+                forklift_core::util::office_utils::read_trust_anchor().unwrap().unwrap()
+            };
+            if remote != "anchor alone" {
+                assert_success(&area.forklift(".", &["clone", &server.url, "old", "--token", "root"]));
+            }
+            let a = read();
+            let office_a = local("meta/office");
+            assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+            let office_b = local("meta/office");
+            // A parcel only the skipped reset's key signs.
+            area.write_file("a/code.txt", "signed by b\n");
+            assert_success(&area.forklift("a", &["load", "."]));
+            assert_success(&area.forklift("a", &["stack", "-m", "signed by b"]));
+            forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+            assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+            let mut c = read();
+            c.prior_genesis = Some(a.genesis.clone());
+            c.adopts = Some(office_a.clone());
+            c.boundary.retain(|head| *head != office_b);
+            c.boundary.push(office_a.clone());
+            let text = forklift_core::util::office_utils::encode_trust_anchor(&c);
+            area.write_file("a/.forklift/trust", &text);
+            area.write_file("a/.forklift/trust-copy", &text);
+
+            if stopped {
+                let (status, response) = put_local_anchor(&area, &server);
+                assert!(status.contains("201"), "{} {}", status, response);
+            }
+            assert_success(&area.forklift("a", &["lift"]));
+            let (held, office) = served_trust(&area);
+            assert_eq!(office.as_deref(), Some(local("meta/office").as_str()));
+            assert!(held.unwrap().contains(&c.genesis));
+            let again = area.forklift("a", &["lift"]);
+            assert_success(&again);
+
+            assert_success(&area.forklift(".", &["clone", &server.url, "fresh", "--token", "root"]));
+            let audit = area.forklift("fresh", &["audit"]);
+            assert_success(&audit);
+            eprintln!("{} stopped={} FRESH AUDIT {}", remote, stopped, stdout(&audit));
+            if remote != "anchor alone" {
+                assert_success(&area.forklift("old", &["office", "accept-regenesis", "--confirm", &c.genesis]));
+                assert_success(&area.forklift("old", &["lower"]));
+                let audit = area.forklift("old", &["audit"]);
+                assert_success(&audit);
+                eprintln!("{} stopped={} OLD AUDIT {}", remote, stopped, stdout(&audit));
+            }
+        }
+    }
+}
+
 /// Another lift may bring the remote's office to the adopted head between this one's handshake and
 /// its offer. The anchor is then taken at once, and the new office replaces the adopted head, not
 /// the one the handshake showed.
