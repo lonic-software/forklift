@@ -1946,7 +1946,6 @@ pub fn level_trust_copy(lock: &crate::util::lock_utils::RefLock, anchor_bytes: &
             write_trust_copy(lock, anchor_bytes)?;
             Ok(TrustCopyLevel::Written)
         }
-        Ok(None) if notes.is_empty() => Ok(TrustCopyLevel::Unchanged),
         _ => Ok(TrustCopyLevel::LeftForHeal),
     }
 }
