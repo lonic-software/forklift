@@ -856,7 +856,7 @@ stand in the warehouse that makes it. `lift` refuses one that does not vouch for
 holds. The remote is then left as it was, but the warehouse that made the reset can no longer `lower`
 from it. A reset made in a new clone, with the remote's other pallets lowered there, vouches for them.
 A new clone has only what was lifted. Parcels stacked on a pallet and not lifted before the reset do
-not stand in its way: they are lifted after it.
+not stand in its way: they are lifted after it, with one `lift` from each such pallet.
 
 ```sh
 forklift office regenesis             # shows what it would reset

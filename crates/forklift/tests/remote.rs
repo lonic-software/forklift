@@ -5152,7 +5152,7 @@ fn relations_to_the_remote(area: &TestArea, dir: &str) -> std::collections::BTre
 /// A reset that does not vouch for what a clone lifted meanwhile, a user pallet or a meta one, is
 /// refused by the lift itself, with the remote as it was: a remote may not look. The way out the
 /// recovery guide gives, a reset made in a new clone, works.
-// Revert: send the anchor over a head not reached → the server's 409 answers, not the lift.
+// Revert: send the reset over a head not reached → the server's 409 answers, not the lift.
 // Revert: leave the meta pallets out of it → the server's 409 answers the "@kv" row.
 #[test]
 fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
@@ -5347,38 +5347,46 @@ fn stack_text(area: &TestArea, dir: &str, text: &str) {
     assert_success(&area.forklift(dir, &["stack", "-m", text.trim()]));
 }
 
-/// Where this store lacks a parcel the anchor vouches for, whether one in the middle or a listed head,
-/// the lift cannot tell whether the anchor vouches for the remote's head, and says that. Where a parcel
-/// is there and cannot be read, the lift says so. Neither is called an anchor that does not vouch, and
-/// no anchor is sent.
-// Revert: call a head past a missing parcel not reached → the missing rows are told the anchor does not
-// vouch. Revert: take an error of the walk for no answer → the unreadable rows are too.
+/// Where this store lacks a parcel the boundary reaches, whether one in the middle or a listed head, a
+/// re-genesis is not sent: the lift cannot tell whether it vouches for the remote's head, and says that,
+/// or that the parcel cannot be read where it is there. A first anchor is sent as ever, without the
+/// remote's head, and the remote refuses it. Where the remote's own head is the one lost, the parcel
+/// after it names it, so either anchor lists it.
+// Revert: say nothing of what may hide a head → the missing and unreadable rows are told the re-genesis
+// does not vouch. Revert: ask for a head's presence before striking it → the last row is not listed.
 #[test]
-fn an_anchor_over_a_damaged_store_is_never_offered() {
-    for (first, damage) in [false, true].into_iter()
-        .flat_map(|first| ["middle missing", "head missing", "middle unreadable"].map(|damage| (first, damage)))
-    {
+fn a_damaged_store_sends_no_re_genesis_it_cannot_judge() {
+    for (first, damage) in [false, true].into_iter().flat_map(|first| {
+        ["middle missing", "listed head missing", "middle unreadable", "remote's head missing"].map(|damage| (first, damage))
+    }) {
         let row = format!("first {}, {}", first, damage);
-        let area = TestArea::new(&format!("anchor-reach-{}-{}", first, damage.replace(' ', "-")));
-        let (_server, [_, between, unlifted]) = anchored_over_unlifted_parcels(&area, first);
-        let damaged = if damage == "head missing" { &unlifted } else { &between };
+        let area = TestArea::new(&format!("anchor-reach-{}-{}", first, damage.replace([' ', '\''], "-")));
+        let (_server, [lifted, between, unlifted]) = anchored_over_unlifted_parcels(&area, first);
+        let damaged = match damage {
+            "listed head missing" => &unlifted,
+            "remote's head missing" => &lifted,
+            _ => &between,
+        };
         lose_object_in(&area, "a", damaged);
         if damage == "middle unreadable" {
             std::fs::write(object_store_path(&area, "a", damaged), b"not a parcel").unwrap();
         }
-        // Nothing is cached about the parcel.
-        let graph = area.path("a/.forklift/graph");
-        if graph.exists() {
-            forklift_core::util::file_utils::remove_dir_all(graph).unwrap();
-        }
 
         let before = served_trust(&area);
-        let refused = area.forklift("a", &["lift"]);
-        let said = stderr(&refused);
-        assert!(!refused.status.success() && said.contains(&damaged[2..]), "{}: {}", row, said);
-        assert_eq!(said.contains("cannot tell whether its trust anchor vouches"), damage != "middle unreadable", "{}: {}", row, said);
-        assert!(!said.contains("does not find in the history") && !said.contains("The remote refused"), "{}: {}", row, said);
+        let output = area.forklift("a", &["lift"]);
+        let said = stderr(&output);
+
+        if damage == "remote's head missing" {
+            let served = served_trust(&area).0.unwrap();
+            assert!(served.contains(&lifted) && served.contains(&unlifted), "{}: {} {}", row, served, said);
+            continue;
+        }
+        assert!(!output.status.success(), "{}", row);
         assert_eq!(served_trust(&area), before, "{}", row);
+        assert!(!said.contains("does not find in the history"), "{}: {}", row, said);
+        assert_eq!(said.contains("boundary does not hold"), first, "{}: {}", row, said);
+        assert_eq!(said.contains("cannot tell whether its re-genesis vouches"), !first && damage != "middle unreadable", "{}: {}", row, said);
+        assert!(first || said.contains(&damaged[2..]), "{}: {}", row, said);
     }
 }
 
@@ -13188,7 +13196,7 @@ fn another_operators_pre_trust_change_drops_to_an_empty_signed_root() {
 }
 
 #[test]
-fn a_first_anchor_is_not_sent_once_the_remotes_metadata_moved_past_its_boundary() {
+fn a_server_refuses_an_anchor_once_its_metadata_moved_past_the_boundary() {
     let area = TestArea::new("unsigned-meta-boundary");
     let server = Server::start(&area, None);
 
@@ -13206,12 +13214,10 @@ fn a_first_anchor_is_not_sent_once_the_remotes_metadata_moved_past_its_boundary(
     assert_success(&area.forklift("a", &["lift"]));
     let tags = remote_pallet_head(&server, "@tags");
 
-    // The anchor would leave that tag standing unvouched, so the lift does not send it.
+    // The anchor would leave that tag standing unvouched, so the server does not take it.
     let refused = area.forklift("c", &["lift"]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
-    let said = stderr(&refused);
-    assert!(said.contains("@tags") && said.contains("the anchor would leave it outside trust"), "{}", said);
-    assert!(!said.contains("A reset vouches"), "this anchor is no reset: {}", said);
+    assert!(stderr(&refused).contains("@tags"), "{}", stderr(&refused));
     assert_eq!(remote_pallet_head(&server, "@tags"), tags);
     assert!(!area.path("server-root/.forklift/trust").exists(), "the server must hold no anchor");
 }

@@ -4,7 +4,7 @@
 //! verification before committing a ref update, so a remote can never be pushed into a
 //! state a local audit would reject.
 
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::cell::RefCell;
 use std::sync::{Mutex, OnceLock};
 use crate::enums::object_type::ObjectType;
@@ -1611,6 +1611,57 @@ pub(crate) fn collect_reachable_noting_gaps(
     }
 
     Ok((reachable, gaps))
+}
+
+/// What kept [`strike_reached`] from telling whether the history holds a parcel.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Obstacle {
+    /// A parcel of the history that is not here.
+    Absent(String),
+
+    /// Why a parcel of the history, or whether it is here, could not be read.
+    Unreadable(String),
+}
+
+/// Strike from `wanted` every parcel the history behind `heads` holds, the heads included, and stop
+/// once none is left. A parcel counts as held where it is named, by the heads or by a parcel that was
+/// read, so whether it is here itself is not asked. Neither an absent parcel nor a fault stops the
+/// walk: either can only hide a parcel still wanted, and says nothing against one that was struck.
+///
+/// # Arguments
+/// * `heads`      - The starting parcel hashes.
+/// * `wanted`     - The parcels to look for. Those left were not found.
+/// * `is_present` - Whether a parcel is here to read.
+/// * `parents_of` - The parents of a parcel that is here.
+///
+/// # Returns
+/// * What may hide those left, a fault before an absent parcel; `None` where the history does not hold
+///   them. It says nothing where none is left.
+pub(crate) fn strike_reached(
+    heads: &[String],
+    wanted: &mut BTreeSet<String>,
+    is_present: impl Fn(&str) -> Result<bool, String>,
+    parents_of: impl Fn(&str) -> Result<Vec<String>, String>,
+) -> Option<Obstacle> {
+    let mut queue: VecDeque<String> = heads.iter().cloned().collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let (mut absent, mut unreadable) = (None, None);
+
+    while !wanted.is_empty() {
+        let Some(hash) = queue.pop_front() else { break };
+        if !seen.insert(hash.clone()) {
+            continue;
+        }
+        wanted.remove(&hash);
+
+        match is_present(&hash).and_then(|here| if here { parents_of(&hash).map(Some) } else { Ok(None) }) {
+            Ok(Some(parents)) => queue.extend(parents),
+            Ok(None) => absent = absent.or(Some(Obstacle::Absent(hash))),
+            Err(fault) => unreadable = unreadable.or(Some(Obstacle::Unreadable(fault))),
+        }
+    }
+
+    unreadable.or(absent)
 }
 
 /// Per-revoked-key memo of a distrust boundary's vouched parcel set: the reachability walk
@@ -3596,6 +3647,63 @@ pub(crate) mod tests {
     };
     use crate::util::sign_utils::to_hex;
     use crate::util::pallet_utils::RefUpdateError;
+
+    /// Every state of every parcel of a small history: "l" is the head, "m" and "n" its parents, "r"
+    /// the parent of both, "o" the parent of "r". "r" is held exactly where "l" and one of the two can
+    /// be read, whatever its own state, and "x" never is. What may hide "x" is the same for either
+    /// order of the parents.
+    #[test]
+    fn strike_reached_answers_by_the_store_alone_in_every_state() {
+        const STATES: [&str; 4] = ["readable", "absent", "presence fault", "read fault"];
+        let parcels = ["l", "m", "n", "r", "o"];
+        let mut held_rows = 0;
+
+        for code in 0..STATES.len().pow(5) {
+            let state = |hash: &str| {
+                let place = parcels.iter().position(|parcel| *parcel == hash).unwrap();
+                STATES[code / STATES.len().pow(place as u32) % STATES.len()]
+            };
+            let readable = |hash: &str| state(hash) == "readable";
+            let held = readable("l") && (readable("m") || readable("n"));
+            held_rows += held as usize;
+
+            let mut met = vec!["l"];
+            if readable("l") { met.extend(["m", "n"]); }
+            if held { met.push("r"); }
+            if held && readable("r") { met.push("o"); }
+            let faulty = met.iter().any(|hash| state(hash).ends_with("fault"));
+            let absent = met.iter().any(|hash| state(hash) == "absent");
+
+            for parents in [["m", "n"], ["n", "m"]] {
+                let walk = |wanted: &[&str]| {
+                    let mut left: BTreeSet<String> = wanted.iter().map(|hash| hash.to_string()).collect();
+                    let obstacle = strike_reached(
+                        &["l".to_string()], &mut left,
+                        |hash| if state(hash) == "presence fault" { Err(format!("fault at {}", hash)) } else { Ok(state(hash) != "absent") },
+                        |hash| match (state(hash), hash) {
+                            ("readable", "l") => Ok(parents.map(String::from).to_vec()),
+                            ("readable", "m" | "n") => Ok(vec!["r".to_string()]),
+                            ("readable", "r") => Ok(vec!["o".to_string()]),
+                            ("readable", _) => Ok(Vec::new()),
+                            _ => Err(format!("fault at {}", hash)),
+                        },
+                    );
+                    (left.into_iter().collect::<Vec<_>>(), obstacle)
+                };
+                let row = parcels.map(state);
+
+                assert_eq!(walk(&["r"]).0.is_empty(), held, "{:?}", row);
+                let (left, obstacle) = walk(&["r", "x"]);
+                assert_eq!(left, if held { vec!["x"] } else { vec!["r", "x"] }, "{:?}", row);
+                match obstacle {
+                    Some(Obstacle::Unreadable(said)) => assert!(faulty && said.starts_with("fault at "), "{:?}", row),
+                    Some(Obstacle::Absent(hash)) => assert!(!faulty && state(&hash) == "absent", "{:?}", row),
+                    None => assert!(!faulty && !absent, "{:?}", row),
+                }
+            }
+        }
+        assert_eq!(held_rows, 7 * 16, "one in four heads, seven in sixteen parents, every state of the rest");
+    }
 
     /// The office's current head: the base each test's office parcel stacks on.
     fn office_head() -> Option<String> {

@@ -9227,7 +9227,7 @@ pub async fn push_local_trust(client: &RemoteClient,
             }
 
             sendable()?;
-            anchor.boundary.extend(reached_unlisted(&local, info)?);
+            anchor.boundary.extend(reached_unlisted(&local, info, true)?);
 
             // Offered before any office moves: a remote answers the mismatch last, so whatever else
             // it would refuse the reset for leaves it untouched.
@@ -9258,7 +9258,7 @@ pub async fn push_local_trust(client: &RemoteClient,
         }
     } else {
         sendable()?;
-        anchor.boundary.extend(reached_unlisted(&local, info)?);
+        anchor.boundary.extend(reached_unlisted(&local, info, false)?);
 
         // A re-genesis anchor's `adopts` names history no ref reaches — the new office chain
         // starts fresh — so the office lift below never carries it. Upload it first: the remote
@@ -9300,54 +9300,50 @@ pub async fn push_local_trust(client: &RemoteClient,
 /// vouches for nothing more, as a boundary vouches for everything its heads reach, and the local trust
 /// file stays as it is.
 ///
-/// Every other head refuses the lift, before an anchor is sent that would leave it outside trust, as
-/// not every remote looks. The walk is the one `audit` tells pre-trust history with: a head it reaches
-/// is reached in every store, but past a parcel this store lacks it cannot tell. Such a parcel is no
-/// sign of damage, since a boundary may list heads this warehouse never fetched, so the refusal names
-/// it and claims neither damage nor an anchor that does not vouch. A store that cannot be read is an
-/// error, never an answer.
-fn reached_unlisted(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo) -> Result<BTreeSet<String>, String> {
+/// Any other head refuses a `reset`, which replaces the remote's anchor: it would leave that head
+/// outside trust, and a remote may take it, since not every one looks. A first anchor is sent all the
+/// same, and the remote judges it. An absent parcel is no sign of damage, since a boundary may list
+/// heads this warehouse never fetched, so where one may hide the head the refusal names it and claims
+/// neither damage nor a reset that does not vouch.
+fn reached_unlisted(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo, reset: bool) -> Result<BTreeSet<String>, String> {
     let office_key = office_utils::office_wire_key();
     let unlisted: Vec<(&String, &String)> = info.pallets.iter()
         .filter(|(name, head)| **name != office_key && !anchor.boundary.contains(head))
         .collect();
 
-    if unlisted.is_empty() {
-        return Ok(BTreeSet::new());
+    let mut reached: BTreeSet<String> = unlisted.iter().map(|(_, head)| (*head).clone()).collect();
+    let mut left = reached.clone();
+    let obstacle = audit_utils::strike_reached(
+        &anchor.boundary, &mut left, file_utils::does_object_exist,
+        |hash| Ok(object_utils::load_parcel(hash)?.parents),
+    );
+    reached.retain(|head| !left.contains(head));
+
+    match unlisted.iter().find(|(_, head)| left.contains(*head)) {
+        Some((name, head)) if reset => Err(reset_refusal(name, head, obstacle)),
+        _ => Ok(reached),
     }
-
-    let (reached, missing) = audit_utils::collect_reachable_present_noting_gaps(&anchor.boundary)?;
-
-    if let Some((name, head)) = unlisted.iter().find(|(_, head)| !reached.contains(*head)) {
-        return Err(match missing.first() {
-            Some(missing) => format!(
-                "This warehouse cannot tell whether its trust anchor vouches for the remote's pallet \"{}\", \
-                at {}: it does not hold all of the history the anchor vouches for, parcel {} for one. \
-                Nothing was lifted.",
-                name, head, missing
-            ),
-            None => anchor_does_not_vouch(name, head, anchor.prior_genesis.is_some()),
-        });
-    }
-
-    Ok(unlisted.into_iter().map(|(_, head)| head.clone()).collect())
 }
 
-/// The refusal of an anchor whose boundary does not reach the remote's pallet `name` at `head`. It
-/// states the fact and no next step: what the way out takes depends on the remote and on what was
-/// never lifted.
-fn anchor_does_not_vouch(name: &str, head: &str, reset: bool) -> String {
-    format!(
-        "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its \
-        trust anchor vouches for: the anchor would leave it outside trust.{} Nothing was lifted.",
-        name, head,
-        if reset {
-            " A reset vouches for it only when made in a warehouse whose pallets hold that head, or \
-            history after it."
-        } else {
-            ""
-        }
-    )
+/// The refusal of a re-genesis whose boundary was not found to reach the remote's pallet `name` at
+/// `head`, where `obstacle` may hide it. It states the fact and no next step: what the way out takes
+/// depends on the remote and on what was never lifted.
+fn reset_refusal(name: &str, head: &str, obstacle: Option<audit_utils::Obstacle>) -> String {
+    match obstacle {
+        Some(audit_utils::Obstacle::Unreadable(fault)) => fault,
+        Some(audit_utils::Obstacle::Absent(absent)) => format!(
+            "This warehouse cannot tell whether its re-genesis vouches for the remote's pallet \"{}\", at \
+            {}: it does not hold all of the history the re-genesis vouches for, parcel {} for one. \
+            Nothing was lifted.",
+            name, head, absent
+        ),
+        None => format!(
+            "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its \
+            re-genesis vouches for: the reset would leave it outside trust. A reset vouches for it only \
+            when made in a warehouse whose pallets hold that head, or history after it. Nothing was lifted.",
+            name, head
+        ),
+    }
 }
 
 /// The outcome of lifting one meta pallet (its wire ref, e.g. `@manifest`).
