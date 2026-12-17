@@ -1042,7 +1042,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   verifies the office, the state heal refuses to settle. It now writes the copy only where heal
   would. It also no longer fails over a copy a newer Forklift wrote or one that is not a file: the
   change stands, the copy is left, and `office accept-regenesis` or the server's log names
-  `forklift heal`.
+  `forklift heal`. A trust change also first brings level a copy an earlier one left behind, so one
+  that stops too no longer leaves `heal` without the anchor it needs.
 - **An office that does not verify against the trust file, with no copy to restore from, now names
   ways out.** `audit`, `stack`, `undo` of a pallet deletion, `office accept-regenesis` and the other
   commands that check the office against the trust file refused with only the chain's error (for

@@ -4847,6 +4847,86 @@ pub(crate) mod tests {
         assert_eq!(crate::util::tombstone_utils::served_state().unwrap(), crate::util::tombstone_utils::ServedState::Never);
     }
 
+    /// A re-genesis of `old` over the office as it stands, with a genesis parcel of its own.
+    fn signed_regenesis(fixture: &PrivilegeFixture, old: &TrustAnchor, enabled_at: i64) -> TrustAnchor {
+        let genesis = crate::util::office_utils::build_and_sign_office_parcel(
+            &crate::util::office_utils::read_office_state().unwrap(), &fixture.admin, format!("re-genesis {}", enabled_at),
+            &fixture.admin_key_id, Vec::new(),
+        ).unwrap();
+        TrustAnchor { genesis, enabled_at, boundary: Vec::new(), prior_genesis: Some(old.genesis.clone()), adopts: office_head() }
+    }
+
+    /// Install the re-genesis `anchor` over the anchor bytes `replaces` and the office `office`,
+    /// moving the office to `new_office`, or leaving it where it stands, as a server does (`None`).
+    fn install_regenesis(anchor: &TrustAnchor, replaces: &[u8], office: &str, new_office: Option<&str>)
+                         -> Result<crate::util::office_utils::TrustInstalled, RefUpdateError> {
+        crate::util::office_utils::install_trust(&crate::util::office_utils::TrustInstall {
+            anchor,
+            replaces: Some(replaces),
+            office: Some(office),
+            new_office,
+            served: None,
+            pallets: crate::util::pallet_utils::PalletsPrecondition::NotConsumed,
+            mode: crate::util::office_utils::TrustReadMode::Checked,
+        })
+    }
+
+    /// Run `install`, stopping it at `seam`.
+    fn stop_at(seam: &'static std::thread::LocalKey<std::cell::Cell<Option<Box<dyn FnOnce()>>>>,
+               install: &dyn Fn() -> Result<crate::util::office_utils::TrustInstalled, RefUpdateError>) {
+        seam.with(|seam| seam.set(Some(Box::new(|| panic!("stopped at the seam")))));
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(install));
+        assert!(stopped.is_err(), "the install must stop at the seam");
+    }
+
+    /// A trust change over a copy an earlier one left behind brings the copy level first, so when it
+    /// stops too, heal still has the anchor it needs.
+    // Revert: drop `level_trust_copy` before `write_trust_install` → the served retry leaves the
+    // copy two re-geneses behind, and the client's heal has nothing to restore from.
+    #[test]
+    fn a_trust_change_over_a_copy_left_behind_levels_it_before_it_writes() {
+        use crate::util::office_utils::tests::{BEFORE_TRUST_COPY_WRITE, BETWEEN_TRUST_WRITES};
+        use crate::util::office_utils::{TrustCopyLevel, TrustInstalled};
+        let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
+
+        // A server's: two re-geneses before the office moves, both stopped before their copy.
+        {
+            let fixture = PrivilegeFixture::new("stale-copy-served");
+            serve_settled_root();
+            let office = office_head().unwrap();
+            let old = anchor_bytes();
+            let first = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
+            let second = signed_regenesis(&fixture, &first, 1_700_000_003);
+
+            stop_at(&BEFORE_TRUST_COPY_WRITE, &|| install_regenesis(&first, &old, &office, None));
+            assert_eq!(trust_files(), (Some(encode(&first)), Some(old.clone())));
+            stop_at(&BEFORE_TRUST_COPY_WRITE, &|| install_regenesis(&second, &encode(&first), &office, None));
+            assert_eq!(trust_files(), (Some(encode(&second)), Some(encode(&first))), "the copy is one change behind, never two");
+
+            let again = install_regenesis(&second, &encode(&first), &office, None).unwrap();
+
+            assert_eq!(again, TrustInstalled::AlreadyInPlace(TrustCopyLevel::Written));
+            assert_eq!(trust_files(), (Some(encode(&second)), Some(encode(&second))));
+        }
+
+        // A client's: the first stopped before its copy, the second before its office move.
+        {
+            let fixture = PrivilegeFixture::new("stale-copy-client");
+            let (office, old) = (office_head().unwrap(), anchor_bytes());
+            file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &old).unwrap();
+            let first = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
+            stop_at(&BEFORE_TRUST_COPY_WRITE, &|| install_regenesis(&first, &old, &office, Some(&first.genesis)));
+            assert_eq!(trust_files(), (Some(encode(&first)), Some(old)));
+            let second = signed_regenesis(&fixture, &first, 1_700_000_003);
+            stop_at(&BETWEEN_TRUST_WRITES, &|| install_regenesis(&second, &encode(&first), &first.genesis, Some(&second.genesis)));
+
+            let repaired = crate::util::office_utils::repair_trust().expect("heal restores the anchor the office verifies against");
+
+            assert!(repaired.restored.is_some());
+            assert_eq!(trust_files(), (Some(encode(&first)), Some(encode(&first))));
+        }
+    }
+
     /// What stands at the copy's path when an install is run again.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum CopyLeft {
@@ -4884,29 +4964,12 @@ pub(crate) mod tests {
             let old_bytes = anchor_bytes();
             file_utils::write_file_atomically(&DurablePath::trust_copy(), &old_bytes).unwrap();
             let old_office = office_head().unwrap();
-            let genesis = crate::util::office_utils::build_and_sign_office_parcel(
-                &crate::util::office_utils::read_office_state().unwrap(), &fixture.admin, "re-genesis".to_string(),
-                &fixture.admin_key_id, Vec::new(),
-            ).unwrap();
-            let anchor = TrustAnchor {
-                genesis: genesis.clone(), enabled_at: 1_700_000_002, boundary: Vec::new(),
-                prior_genesis: Some(fixture.anchor.genesis.clone()), adopts: Some(old_office.clone()),
-            };
-            let install = || crate::util::office_utils::install_trust(&crate::util::office_utils::TrustInstall {
-                anchor: &anchor,
-                replaces: Some(&old_bytes),
-                office: Some(&old_office),
-                new_office: Some(&genesis),
-                served: None,
-                pallets: crate::util::pallet_utils::PalletsPrecondition::NotConsumed,
-                mode: crate::util::office_utils::TrustReadMode::Checked,
-            });
+            let anchor = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
+            let install = || install_regenesis(&anchor, &old_bytes, &old_office, Some(&anchor.genesis));
             let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
 
-            crate::util::office_utils::tests::BEFORE_TRUST_COPY_WRITE.with(|seam| seam.set(Some(Box::new(|| panic!("stopped before the copy write")))));
-            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&install));
-            assert!(stopped.is_err(), "{}: the install must stop at the seam", what);
-            assert_eq!(office_head(), Some(genesis.clone()), "{}: the office moved", what);
+            stop_at(&crate::util::office_utils::tests::BEFORE_TRUST_COPY_WRITE, &install);
+            assert_eq!(office_head(), Some(anchor.genesis.clone()), "{}: the office moved", what);
             assert_eq!(trust_files(), (Some(encode(&anchor)), Some(old_bytes.clone())), "{}: the stopped install never wrote its copy", what);
 
             let copy = DurablePath::trust_copy();

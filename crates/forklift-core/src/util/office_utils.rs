@@ -1601,7 +1601,9 @@ pub enum TrustInstalled {
 ///
 /// Under the hold, the office, the anchor and the boundary are checked against what the caller
 /// read, then the anchor is written, then the office moves. So no other bay ever sees the new
-/// anchor beside the old office, and a refusal writes nothing. Its parcels are built and signed
+/// anchor beside the old office, and a refused precondition writes nothing. Before the anchor is
+/// written, a copy left behind the one it replaces is brought level where heal would write it
+/// ([`level_trust_copy`]). Its parcels are built and signed
 /// before, outside the hold. A write can land and still fail, so on any error both files are read
 /// back before anything is decided: both new stands but still reports the failure (a write that
 /// landed may not be durable), a new anchor beside the old office puts the old anchor back (still
@@ -1707,6 +1709,13 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
     // The check's refusal, or a walk that failed, counts only once the trust install is known to be
     // still wanted and the office and anchor not to have moved.
     let redaction = redaction.as_ref().map(crate::util::redaction_utils::HeadWriteCheck::outcome).transpose()?;
+
+    // An earlier change that stopped before its copy write left the copy behind the anchor this one
+    // replaces. Levelled first, the copy is never more than one change behind the trust file, which
+    // is as far as heal can tell the two apart.
+    if let Some(replaced) = install.replaces {
+        level_trust_copy(&lock, replaced)?;
+    }
 
     let error = match write_trust_install(&lock, install, &bytes, redaction) {
         Ok(()) => return Ok(TrustInstalled::Written),
