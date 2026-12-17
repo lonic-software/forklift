@@ -1592,9 +1592,9 @@ pub fn adopts_mismatch(adopts: Option<&str>, office_head: Option<&str>) -> Strin
             adopts, office_head
         ),
         None => format!(
-            "The re-genesis anchor adopts office head {}, but this warehouse has no office pallet yet, \
-            only the trust anchor. The office history up to that head has to be lifted before the \
-            reset: \"forklift lift\", run where the re-genesis was made, lifts both in that order.",
+            "The re-genesis anchor adopts office head {}, but this warehouse has no office pallet yet. \
+            The office history up to that head has to be lifted before the reset: \"forklift lift\", run \
+            where the re-genesis was made, sends both in that order.",
             adopts
         ),
     }
