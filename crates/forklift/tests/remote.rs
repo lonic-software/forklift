@@ -3285,6 +3285,11 @@ fn enroll_needs_the_remote_or_the_offline_flag() {
     assert!(stderr(&refused).contains("--offline"), "{}", stderr(&refused));
 
     assert_success(&area.forklift("a", &["office", "enroll", "--offline"]));
+
+    // A revocation's boundary asks the same remote, and says the same.
+    let refused = area.forklift("a", &["office", "rotate"]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("--offline"), "{}", stderr(&refused));
 }
 
 #[test]
@@ -3684,13 +3689,15 @@ fn make_server_anchor_adopt_nothing(area: &TestArea) {
 
 /// FORK-648: an anchor adopting no office head can never be installed, so every command against the
 /// remote that declares one refuses it as malformed: none offers `--confirm`, and an acceptance asks
-/// for no consent to a loss.
+/// for no consent to a loss. The commands that put the remote's heads in a boundary do not offer to
+/// go around it with `--offline` either, since it answered.
 // Revert: drop the `adopts` check from `TrustAnchorDto::validate` → the describing run and `lower`
-// name `accept-regenesis --confirm` as the next step.
+// name `accept-regenesis --confirm` as the next step; give an answered handshake the unreachable
+// remote's advice in `boundary_handshake_failed` → `rotate` and `enroll` name `--offline`.
 #[test]
 fn a_regenesis_adopting_no_office_head_is_never_offered_for_acceptance() {
     let area = TestArea::new("regenesis-accept-adopts-nothing");
-    let _server = regenesis_on_remote(&area, |server| {
+    let server = regenesis_on_remote(&area, |server| {
         assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
         let worker = keygen_admit_args(&area, "worker@forklift");
         assert_success(&area.forklift("b", &["office", "admit", &worker[0], &worker[1], &worker[2]]));
@@ -3715,6 +3722,16 @@ fn a_regenesis_adopting_no_office_head_is_never_offered_for_acceptance() {
         assert!(said.contains("adopts no office head"), "{:?}: {}", args, said);
         assert!(!said.contains("--confirm") && !said.contains("--drop-office"), "{:?}: {}", args, said);
     }
+
+    prepare_warehouse(&area, "unenrolled", &server.url);
+    assert_success(&area.forklift("unenrolled", &["config", "set", "remote.token", "root"]));
+    for (dir, command) in [("a", "rotate"), ("unenrolled", "enroll")] {
+        let refused = area.forklift(dir, &["--json", "office", command]);
+        assert_eq!(trust_changed_details(&refused)["what_changed"], "malformed", "{}", command);
+        let said = format!("{}{}", stdout(&refused), stderr(&refused));
+        assert!(said.contains("boundary") && !said.contains("--offline"), "{}: {}", command, said);
+    }
+    assert!(!area.path("unenrolled/.forklift/trust").exists(), "nothing was enrolled");
 
     assert_eq!(std::fs::read(area.path("b/.forklift/meta/office")).unwrap(), office, "the office stands");
     assert_eq!(std::fs::read(area.path("b/.forklift/trust")).unwrap(), trust, "the held anchor stands");

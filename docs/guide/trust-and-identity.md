@@ -106,7 +106,8 @@ without that history.
   written to them after enrolling must be signed.
 - If a remote is configured, its pallet heads are folded into the trust boundary
   (history the remote already has stays valid unsigned), so the remote must be
-  reachable — or pass `--offline` if it's gone for good.
+  reachable — or pass `--offline` if it's gone for good. A remote that answers with a
+  refusal is neither: follow what the refusal says.
 - The boundary is what `enroll` vouches for, so it is checked again at the moment
   the anchor is written. If another bay of the warehouse moves a pallet past it,
   or writes an office of its own meanwhile, `enroll` is refused and writes
