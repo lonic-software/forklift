@@ -728,6 +728,11 @@ mod tests {
         assert!(anchor(&escape, vec![], None).validate().is_err());
         assert!(anchor(&hash, vec![bidi.clone()], None).validate().is_err());
         assert!(anchor(&hash, vec![], Some("abc")).validate().is_err());
+        for adopts in [escape.as_str(), ""] {
+            let regenesis = TrustAnchorDto { adopts: Some(adopts.to_string()), ..anchor(&hash, vec![], Some(&hash)) };
+            let problem = regenesis.validate().unwrap_err();
+            assert!(problem.contains("adopts") && !problem.contains('\u{1b}'), "{}", problem);
+        }
 
         // Uppercase is a hash in another spelling, which every byte-for-byte comparison misses.
         assert!(anchor(&hash.to_uppercase(), vec![], None).validate().is_err());

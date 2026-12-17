@@ -105,7 +105,7 @@ fn anchor() -> TrustAnchorDto {
         enabled_at: 1_780_000_001,
         boundary: vec![],
         prior_genesis: Some("a".repeat(64)),
-        adopts: None,
+        adopts: Some("d".repeat(64)),
     }
 }
 
@@ -166,7 +166,7 @@ async fn the_anchor_write_sends_one_request_per_call() {
     let (refs, counts) = stub_store(Stub::InternalServerError).await;
 
     let outcome = tokio::task::spawn_blocking(move || {
-        refs.replace_trust(&anchor().to_anchor(), "{}", None, &forklift_aws_lambda::FormatFence::At("1".to_string()), &request_token())
+        refs.replace_trust(&anchor().to_anchor(), "{}", Some(&"d".repeat(64)), &forklift_aws_lambda::FormatFence::At("1".to_string()), &request_token())
     })
     .await
     .unwrap();

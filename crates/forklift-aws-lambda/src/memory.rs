@@ -933,9 +933,8 @@ impl RefStore for MemoryRefStore {
         }
 
         // Unlike `compare_and_set_head`'s, this office precondition has no "not consumed"
-        // state: `put_trust` reads the office head unconditionally, so `None` here genuinely
-        // means the validation consumed an unborn office and the write must condition on it
-        // still being unborn.
+        // state: `None` conditions the write on the office being unborn. `put_trust` never passes
+        // it, since a re-genesis that adopts nothing is refused before this is called.
         let current_office = state.live_head(&office_key);
 
         if current_office.as_deref() != office_head {

@@ -74,7 +74,7 @@ pub async fn reseal_held(lost: &BTreeSet<String>, _store_access: &StoreAccessLoc
     let client = RemoteClient::for_warehouse().map_err(|e| refused(e.into()))?;
     let info = client.fetch_info_answered().await.map_err(|e| match e {
         HandshakeError::NoResponse(why) => ResealError::NoResponse(why),
-        HandshakeError::Answered(why) => ResealError::Refused(why),
+        HandshakeError::Unrecognized(why) | HandshakeError::Served(why) => ResealError::Refused(why),
     })?;
     remote_utils::check_remote_trust(&client, &info, None, office_utils::TrustReadMode::Checked).map_err(refused)?;
 

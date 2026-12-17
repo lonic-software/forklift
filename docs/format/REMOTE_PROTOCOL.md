@@ -221,7 +221,7 @@ The one-round-trip handshake: protocol version, refs and trust.
 without one, so a client refuses a handshake that has `@office` and no `trust` (the anchor was
 stripped). Every hash — the `pallets` values and the anchor's — is an object hash in its one
 canonical spelling, 64 lowercase hex characters; a client refuses a handshake with any other
-spelling. `default_pallet` is what a
+spelling, and one whose anchor has a `prior_genesis` and no `adopts`. `default_pallet` is what a
 clone checks out when the user does not choose; it is the remote's current
 pallet. A pallet that exists but has nothing stacked (unborn) is simply absent from
 `pallets`.

@@ -1726,7 +1726,7 @@ async fn dynamo_ref_store_records_and_fences_the_warehouse_format() {
 /// FORK-95 slice 4, PR #117 round 2 finding 5: the office `ConditionCheck`'s **unborn** arm,
 /// against real DynamoDB.
 ///
-/// `office_condition_check`'s `None` arm builds `attribute_not_exists(#h)`. A pallet delete reaches
+/// `head_condition_check`'s `None` arm builds `attribute_not_exists(#h)`. A pallet delete reaches
 /// it through `OfficePrecondition::Unborn`, which the tombstone contract drives; this drives it
 /// through the store's own `replace_trust`, with an anchor adopting nothing that the head would
 /// refuse (`TrustAnchorDto::validate`). Every other integration case in this file runs

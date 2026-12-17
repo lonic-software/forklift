@@ -69,7 +69,7 @@ pub async fn enroll(offline: bool, passphrase: bool) -> Result<(), String> {
         let info = client.fetch_info_answered().await.map_err(|e| boundary_handshake_failed(
             e,
             "Enroll includes the remote's pallet heads in the trust boundary.",
-            "Retry when the remote is reachable, or pass --offline if it is gone for good."
+            ""
         ))?;
 
         if info.trust.is_some() {
@@ -560,18 +560,27 @@ pub async fn retire(key_id: &str, compromised: bool, offline: bool) -> Result<()
     Ok(())
 }
 
-/// Why a boundary that takes in the remote's heads could not be made. Only a remote that sent no
-/// response is worth retrying or leaving out with `--offline`: one that answered has refused for a
-/// reason with its own way out, and going around it would leave heads it holds out of the boundary.
+/// Why a boundary that takes in the remote's heads could not be made. `--offline` leaves those
+/// heads out, so it is offered only for a remote that may be gone, and never for one that answered
+/// for the warehouse: that one holds heads, and its failure says itself what to do.
 ///
 /// # Arguments
-/// * `error`   - What became of the handshake.
-/// * `needed`  - Why the command asks the remote.
-/// * `way_out` - What to do about a remote that sends no response.
-fn boundary_handshake_failed(error: HandshakeError, needed: &str, way_out: &str) -> String {
+/// * `error`        - What became of the handshake.
+/// * `needed`       - Why the command asks the remote.
+/// * `offline_cost` - What `--offline` costs this command, as a clause that ends the sentence
+///                    offering it, or nothing.
+fn boundary_handshake_failed(error: HandshakeError, needed: &str, offline_cost: &str) -> String {
     match error {
-        HandshakeError::NoResponse(why) => format!("{}\n{} {}", why, needed, way_out),
-        HandshakeError::Answered(why) => error::append_to_message(why, needed),
+        HandshakeError::NoResponse(why) => format!(
+            "{}\n{} Retry when the remote is reachable, or pass --offline if it is gone for good{}.",
+            why, needed, offline_cost
+        ),
+        HandshakeError::Unrecognized(why) => format!(
+            "{}\n{} If the remote still serves this warehouse, fix the failure above and run this \
+            again; pass --offline only if it is gone for good{}.",
+            why, needed, offline_cost
+        ),
+        HandshakeError::Served(why) => error::append_to_message(why, needed),
     }
 }
 
@@ -599,9 +608,8 @@ async fn revocation_boundary(offline: bool) -> Result<Vec<String>, String> {
         let info = client.fetch_info_answered().await.map_err(|e| boundary_handshake_failed(
             e,
             "A revocation's distrust boundary must vouch for work already on the remote.",
-            "Retry when the remote is reachable, or pass --offline — knowing that parcels \
-            signed by the revoked key that only the remote has would fall outside the \
-            boundary and fail audit."
+            ", knowing that parcels signed by the revoked key that only the remote has would fall \
+            outside the boundary and fail audit"
         ))?;
 
         for head in info.pallets.values() {

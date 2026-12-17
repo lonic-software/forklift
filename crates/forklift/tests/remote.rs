@@ -3292,6 +3292,60 @@ fn enroll_needs_the_remote_or_the_offline_flag() {
     assert!(stderr(&refused).contains("--offline"), "{}", stderr(&refused));
 }
 
+/// What a boundary command advises when the remote's address answers without a handshake. Nothing
+/// there shows a warehouse is served, so `--offline` is offered, for a remote that is gone, after
+/// the failure is to be fixed. A remote that speaks another protocol, or refuses with a code, does
+/// serve the warehouse, so going around it is not offered.
+// Revert: give `Unrecognized` the `Served` arm in `boundary_handshake_failed` → the first four
+// cases offer nothing; give `Served` the `Unrecognized` arm → the last two offer `--offline`.
+#[test]
+fn a_boundary_command_offers_offline_only_where_no_warehouse_answered() {
+    let area = TestArea::new("boundary-answers");
+    let server = Server::start(&area, Some("root"));
+    let answering = |status: &str, body: &str| {
+        let answer = format!(
+            "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", status, body.len(), body
+        );
+        InterceptingProxy::start(&server.url, move |_| Some(answer.clone().into_bytes())).url
+    };
+    let hash = "a".repeat(64);
+    let other_protocol = format!(
+        r#"{{"protocol":"999","default_pallet":"main","pallets":{{"main":"{}"}},"trust":null,"chunking":false}}"#, hash
+    );
+
+    prepare_warehouse(&area, "enrolled", "http://127.0.0.1:1");
+    area.write_file("enrolled/doc.txt", "v1\n");
+    assert_success(&area.forklift("enrolled", &["load", "."]));
+    assert_success(&area.forklift("enrolled", &["stack", "-m", "first"]));
+    assert_success(&area.forklift("enrolled", &["office", "enroll", "--offline"]));
+    prepare_warehouse(&area, "unenrolled", "http://127.0.0.1:1");
+
+    for (url, said_why, offered) in [
+        // The server's own answer to a missing token.
+        (server.url.clone(), "A valid bearer token is required.", true),
+        (answering("404 Not Found", "no such site"), "(404)", true),
+        (answering("502 Bad Gateway", "<html>"), "(502)", true),
+        (answering("200 OK", "<html>"), "is not valid JSON", true),
+        (answering("200 OK", &other_protocol), "Update the older side.", false),
+        (
+            answering("409 Conflict", r#"{"error":"no","code":"trust_changed","next_step":"Ask its operator."}"#),
+            "Ask its operator.", false,
+        ),
+    ] {
+        for (dir, command) in [("enrolled", "rotate"), ("unenrolled", "enroll")] {
+            assert_success(&area.forklift(dir, &["config", "set", "remote.url", &url]));
+            let refused = area.forklift(dir, &["office", command]);
+            let said = stderr(&refused);
+            assert!(!refused.status.success(), "{} {}: {}", command, said_why, said);
+            assert!(said.contains(said_why) && said.contains("boundary"), "{} {}: {}", command, said_why, said);
+            assert_eq!(said.contains("pass --offline only if it is gone for good"), offered, "{}: {}", command, said);
+            assert_eq!(said.contains("--offline"), offered, "{}: {}", command, said);
+            assert!(!said.contains("reachable"), "{}: the address answered: {}", command, said);
+        }
+    }
+    assert!(!area.path("unenrolled/.forklift/trust").exists(), "nothing was enrolled");
+}
+
 #[test]
 fn multi_warehouse_serving_isolates_warehouses() {
     let area = TestArea::new("multi");
@@ -3692,8 +3746,8 @@ fn make_server_anchor_adopt_nothing(area: &TestArea) {
 /// for no consent to a loss. The commands that put the remote's heads in a boundary do not offer to
 /// go around it with `--offline` either, since it answered.
 // Revert: drop the `adopts` check from `TrustAnchorDto::validate` → the describing run and `lower`
-// name `accept-regenesis --confirm` as the next step; give an answered handshake the unreachable
-// remote's advice in `boundary_handshake_failed` → `rotate` and `enroll` name `--offline`.
+// name `accept-regenesis --confirm` as the next step; offer `--offline` for a served
+// remote in `boundary_handshake_failed` → `rotate` and `enroll` name `--offline`.
 #[test]
 fn a_regenesis_adopting_no_office_head_is_never_offered_for_acceptance() {
     let area = TestArea::new("regenesis-accept-adopts-nothing");

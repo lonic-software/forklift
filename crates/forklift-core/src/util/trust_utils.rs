@@ -40,7 +40,7 @@ pub enum TrustChange {
     Unexpected,
 
     /// The remote declares an anchor that is not well-formed (a value that is not an object
-    /// hash). `current` is `null`: the value is not repeated. Nothing overrides it.
+    /// hash, or a re-genesis that adopts no office head). `current` is `null`: the value is not repeated. Nothing overrides it.
     Malformed,
 
     /// The remote declares no anchor although it holds an office, which an honest server never

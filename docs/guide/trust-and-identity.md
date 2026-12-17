@@ -106,8 +106,9 @@ without that history.
   written to them after enrolling must be signed.
 - If a remote is configured, its pallet heads are folded into the trust boundary
   (history the remote already has stays valid unsigned), so the remote must be
-  reachable — or pass `--offline` if it's gone for good. A remote that answers with a
-  refusal is neither: follow what the refusal says.
+  reachable — or pass `--offline` if it's gone for good. If the failure says the remote
+  does serve this warehouse (a refusal with its own next step, another protocol
+  version), `--offline` is not offered: follow what the failure says.
 - The boundary is what `enroll` vouches for, so it is checked again at the moment
   the anchor is written. If another bay of the warehouse moves a pallet past it,
   or writes an office of its own meanwhile, `enroll` is refused and writes
@@ -535,7 +536,8 @@ not settle by writing it, nothing is written and the answer names `forklift heal
 
 A remote whose anchor is malformed — a value that is not an object hash, or a
 re-genesis that names no office head it adopts — is refused by every command
-(`what_changed: "malformed"`); servers refuse to store one in the first place.
+that syncs with it (`what_changed: "malformed"`); `export git`, and `remote move` for
+the previous origin, report the refusal and go on. Servers refuse to store one in the first place.
 
 ---
 
