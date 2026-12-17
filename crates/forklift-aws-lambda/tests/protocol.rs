@@ -4656,6 +4656,7 @@ fn a_moved_office_head_refuses_the_anchor_write_on_the_first_attempt() {
     let err = head.put_trust(&Principal::Static, &mine).expect_err("the office moved");
 
     assert_eq!(err.status, Status::Unprocessable);
+    assert!(err.message.contains("re-run the re-genesis from a warehouse in sync with this one"), "{}", err.message);
     assert_eq!(head.refs.tokens().len(), 1);
 }
 
