@@ -438,7 +438,9 @@ pub struct TrustAnchor {
     /// The heads of every pallet at the moment trust was established. Parcels reachable
     /// from these are the pre-trust (legacy) history and may be unsigned; everything
     /// else must carry a signature. An exact, ancestry-based boundary — timestamps have
-    /// second granularity and can be forged, so they never decide.
+    /// second granularity and can be forged, so they never decide. A remote's anchor can list
+    /// more heads than the one it was made from, each behind a head both list
+    /// (`remote_utils::push_local_trust`).
     pub boundary: Vec<String>,
 
     /// The genesis of the chain this anchor replaced (§8.7 re-genesis). `None` for an

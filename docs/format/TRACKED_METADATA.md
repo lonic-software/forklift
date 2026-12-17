@@ -478,7 +478,8 @@ adopts = "<hash>"          # re-genesis only: the old office head, kept as attes
   stays usable over damaged older history.
 - `boundary` is the head of every pallet at the moment trust was established: `enroll` takes
   every local pallet's, user and meta alike, the office excepted, and the remote's; a
-  re-genesis takes every pallet's, the old office included. Parcels
+  re-genesis takes every pallet's, the old office included. The anchor a lift sends, and so every
+  clone's, also lists the remote's heads that these reach (`REMOTE_PROTOCOL.md`). Parcels
   reachable from these are the pre-trust (legacy) history and may be unsigned;
   everything else must be signed. The boundary is exact ancestry — timestamps have
   second granularity and can be forged, so they never decide a security question.

@@ -1839,8 +1839,8 @@ fn trust_install_refusal(error: RefUpdateError) -> HandlerError {
     match error {
         RefUpdateError::OfficeMoved { found } => office_moved(found.as_deref()),
         RefUpdateError::AnchorMoved => anchor_moved(),
-        // The boundary is the client's, fixed when it established trust: a retry sends the same
-        // one, so this names what is outside it and promises no way out.
+        // The boundary is the client's, and whether its history holds this head is not known here,
+        // so this names what is outside the listed heads and promises no way out.
         RefUpdateError::PalletsMoved { pallet, found } => (StatusCode::CONFLICT, format!(
             "Pallet \"{}\" here is at {}, which the trust anchor's boundary does not hold: \
             installing the anchor would leave that history outside trust. Nothing was written.",

@@ -135,8 +135,10 @@ with `403`, as a later request would be. `PUT /v1/trust` is
 checked the same way: the anchor and the office it governs are installed under one hold of the
 ref lock, and only while the office head is still the one the request was judged against and
 every pallet head here is one the anchor's boundary holds. Otherwise it is refused with `409`
-and writes nothing. A pallet outside the boundary is not a race a retry outlives: the boundary
-is fixed in the anchor, so the refusal names the pallet and its head.
+and writes nothing. The refusal over a pallet names it and its head. `forklift lift` lists in the
+anchor every pallet head the server showed it that it finds in the history its own boundary vouches
+for. So when the pallet moved in between, running the lift again can succeed. While the lift does not
+find the head there, the refusal comes back.
 
 ## Authentication
 
