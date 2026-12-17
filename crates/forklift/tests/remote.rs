@@ -4069,26 +4069,11 @@ fn a_server_served_again_levels_the_copy_its_stopped_regenesis_left() {
             _ => std::fs::write(&copy, &differing).unwrap(),
         }
 
-        let log = area.path("server.log");
-        let mut process = ServerProcess::new(server_command()
-            .args(["serve", "--root", area.path("server-root").to_str().unwrap(), "--addr", "127.0.0.1:0", "--open"])
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&log).unwrap())
-            .spawn()
-            .unwrap());
         let left_for_heal = "the trust file's copy does not match the trust file, and it was not written";
-        let done = || match copy_left {
-            "differ" => std::fs::read_to_string(&log).unwrap().contains(left_for_heal),
+        let logged = serve_until(&area, |logged| match copy_left {
+            "differ" => logged.contains(left_for_heal),
             _ => std::fs::read(&copy).is_ok_and(|bytes| bytes == anchor),
-        };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while !done() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        process.stop();
-
-        let logged = std::fs::read_to_string(&log).unwrap();
-        assert!(done(), "{}: the copy was neither levelled nor named: {}", copy_left, logged);
+        });
         assert_eq!(std::fs::read(&trust).unwrap(), anchor, "{}: the trust file is untouched", copy_left);
 
         if copy_left == "differ" {
@@ -4100,9 +4085,39 @@ fn a_server_served_again_levels_the_copy_its_stopped_regenesis_left() {
 
         assert!(!logged.contains("the trust file's copy"), "{}: a levelled copy is no warning: {}", copy_left, logged);
         forklift_core::util::file_utils::remove_file(&trust).unwrap();
+
+        // A lost trust file is named as that, with its own way out, and not as a copy to check.
+        let unread = "the warehouse's trust anchor could not be read";
+        let logged = serve_until(&area, |logged| logged.contains(unread));
+        let line = logged.lines().find(|line| line.contains(unread)).unwrap();
+        assert!(line.contains("server-root") && line.contains("forklift heal"), "{}", line);
+        assert!(!logged.contains("copy was not checked"), "{}", logged);
+
         assert_success(&area.forklift("server-root", &["heal"]));
         assert_eq!(std::fs::read(&trust).unwrap(), anchor, "{}: heal restores the new anchor from the copy", copy_left);
     }
+}
+
+/// Serve `server-root` until `done`, asked of the server's log so far, then stop it. Returns the
+/// log; a server that is not done within 30 seconds fails the test.
+fn serve_until(area: &TestArea, done: impl Fn(&str) -> bool) -> String {
+    let log = area.path("server.log");
+    let mut process = ServerProcess::new(server_command()
+        .args(["serve", "--root", area.path("server-root").to_str().unwrap(), "--addr", "127.0.0.1:0", "--open"])
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap());
+    let logged = || String::from_utf8_lossy(&std::fs::read(&log).unwrap()).into_owned();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+
+    while !done(&logged()) {
+        assert!(std::time::Instant::now() < deadline, "the server did not get there: {}", logged());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    process.stop();
+    logged()
 }
 
 /// The trust file `anchor` with another enabling time, which still verifies the office.

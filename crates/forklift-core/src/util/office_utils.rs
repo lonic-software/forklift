@@ -1923,43 +1923,46 @@ pub enum TrustCopyLevel {
 /// * `Ok(TrustCopyLevel)` - What was done, `Unread` when what the copy is judged by did not read.
 /// * `Err(String)`        - The copy heal would write could not be written.
 pub fn level_trust_copy(lock: &crate::util::lock_utils::RefLock, anchor_bytes: &[u8]) -> Result<TrustCopyLevel, String> {
+    match judge_trust_copy(anchor_bytes) {
+        Some(level) => Ok(level),
+        None => {
+            write_trust_copy(lock, anchor_bytes)?;
+            Ok(TrustCopyLevel::Written)
+        }
+    }
+}
+
+/// What [`level_trust_copy`] would do, writing nothing. Asked without the ref lock, it is only a
+/// look ahead: whether there is anything to take the lock for, with the office chains the decision
+/// walks verified, and so remembered, before it is taken.
+///
+/// # Returns
+/// * `None`        - The copy would be written.
+/// * `Some(level)` - Nothing would be, for this reason.
+pub fn judge_trust_copy(anchor_bytes: &[u8]) -> Option<TrustCopyLevel> {
     // A copy that is the trust file needs nothing, whatever else does not read and whatever heal
     // would note of the anchor both hold.
-    if trust_file_holds(FILE_NAME_TRUST, anchor_bytes) && trust_copy_holds(anchor_bytes) {
-        return Ok(TrustCopyLevel::Unchanged);
+    let holds = |name: &str| matches!(read_trust_file(name), Ok(Some(bytes)) if bytes == anchor_bytes);
+    if holds(FILE_NAME_TRUST) && holds(FILE_NAME_TRUST_COPY) {
+        return Some(TrustCopyLevel::Unchanged);
     }
 
     let files = match read_trust_files() {
         Ok(TrustRead::Files(files)) => files,
-        Ok(TrustRead::Unchecked(why)) => return Ok(TrustCopyLevel::Unread(why)),
-        Ok(TrustRead::Neither) | Err(_) => return Ok(TrustCopyLevel::LeftForHeal),
+        Ok(TrustRead::Unchecked(why)) => return Some(TrustCopyLevel::Unread(why)),
+        Ok(TrustRead::Neither) | Err(_) => return Some(TrustCopyLevel::LeftForHeal),
     };
 
     match &files.trust {
         Some(Ok(trust)) if trust.as_slice() == anchor_bytes => {}
-        _ => return Ok(TrustCopyLevel::Unchanged),
+        _ => return Some(TrustCopyLevel::Unchanged),
     }
 
     let mut notes = Vec::new();
     match plan_trust_repair(&files, &mut notes).outcome {
-        Ok(Some(TrustFileWritten::Copy)) => {
-            write_trust_copy(lock, anchor_bytes)?;
-            Ok(TrustCopyLevel::Written)
-        }
-        _ => Ok(TrustCopyLevel::LeftForHeal),
+        Ok(Some(TrustFileWritten::Copy)) => None,
+        _ => Some(TrustCopyLevel::LeftForHeal),
     }
-}
-
-/// Whether the trust file's copy holds exactly `anchor_bytes`, read without the ref lock: what
-/// tells a caller that [`level_trust_copy`] has nothing to do before it waits for that lock.
-pub fn trust_copy_holds(anchor_bytes: &[u8]) -> bool {
-    trust_file_holds(FILE_NAME_TRUST_COPY, anchor_bytes)
-}
-
-/// Whether the trust file or its copy, `name`, holds exactly `anchor_bytes`. One that is missing,
-/// is not a file or does not read holds nothing.
-fn trust_file_holds(name: &str, anchor_bytes: &[u8]) -> bool {
-    matches!(read_trust_file(name), Ok(Some(bytes)) if bytes == anchor_bytes)
 }
 
 /// Refuse to write the trust file's copy over what stands at its path when that is not a file,

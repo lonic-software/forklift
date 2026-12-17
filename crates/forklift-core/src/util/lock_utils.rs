@@ -775,6 +775,15 @@ impl RefLock {
         Ok(RefLock::held(file, path))
     }
 
+    /// Take the ref lock of the active warehouse without waiting, for a caller that must not block
+    /// on another holder.
+    ///
+    /// # Returns
+    /// As [`RefLock::try_acquire_in`].
+    pub fn try_acquire() -> Result<Option<RefLock>, String> {
+        RefLock::try_acquire_in(&forklift_root())
+    }
+
     /// Take the ref lock of the warehouse whose forklift root is `root` without waiting, for a
     /// caller that must not block on a bay (the server's first serve of a root) and for a test that
     /// checks the lock is held.
