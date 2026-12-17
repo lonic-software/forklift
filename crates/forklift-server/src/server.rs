@@ -4995,7 +4995,7 @@ const WITHHELD_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 /// The trust file's copy is levelled beside all that ([`level_served_copy`]), in a task of its
 /// own, since it may have to wait for the ref lock and content waits for the first redaction apply.
 fn start_serving(state: &Arc<AppState>, handle: &Arc<WarehouseHandle>) {
-    tokio::spawn(level_served_copy(Arc::clone(state), Arc::clone(handle)));
+    tokio::spawn(level_served_copy(Arc::clone(state), Arc::clone(handle), TRUST_COPY_TRIES, TRUST_COPY_RETRY));
 
     let state = Arc::clone(state);
     let handle = Arc::clone(handle);
@@ -5029,7 +5029,11 @@ fn start_serving(state: &Arc<AppState>, handle: &Arc<WarehouseHandle>) {
     });
 }
 
-/// How long [`level_served_copy`] waits before it tries a ref lock another holder had again.
+/// How often [`level_served_copy`] tries the ref lock before it leaves the copy and says so. The
+/// lock is held for moments, so one busy this many times over is held by something stuck.
+const TRUST_COPY_TRIES: usize = 10;
+
+/// How long [`level_served_copy`] waits between its tries.
 const TRUST_COPY_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Bring the trust file's copy level for `warehouse`, a handle served just now, where `forklift
@@ -5037,16 +5041,24 @@ const TRUST_COPY_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 /// copy write leaves the copy behind, and no client mends it: the anchor is in place, so none sends
 /// it again.
 ///
-/// A ref lock another process holds, for however long, is tried again rather than waited for.
-/// Between tries this holds no reference to the handle, as [`watch_withheld`] holds none, so it
-/// holds up no drain, let-go or shutdown; it ends once the handle is no longer served.
-async fn level_served_copy(state: Arc<AppState>, mut warehouse: Arc<WarehouseHandle>) {
+/// A ref lock another process holds is tried again rather than waited for, `tries` times in all and
+/// `wait` apart; then the copy is left, and the log says so. Between tries this holds no reference
+/// to the handle, as [`watch_withheld`] holds none, so it holds up no drain, let-go or shutdown.
+/// Time the handle spends draining counts as no try. It ends early once the handle is no longer
+/// served.
+async fn level_served_copy(
+    state: Arc<AppState>,
+    mut warehouse: Arc<WarehouseHandle>,
+    tries: usize,
+    wait: std::time::Duration
+) {
     let weak = Arc::downgrade(&warehouse);
     let root = warehouse.root.clone();
 
-    loop {
-        match blocking(warehouse, try_level_trust_copy).await {
+    for tried in 1..=tries {
+        match blocking(warehouse, move || try_level_trust_copy(tried == 1)).await {
             Ok(true) => return,
+            Ok(false) if tried == tries => break,
             Ok(false) => {}
             Err((_, error)) => {
                 tracing::error!(
@@ -5059,7 +5071,7 @@ async fn level_served_copy(state: Arc<AppState>, mut warehouse: Arc<WarehouseHan
         }
 
         warehouse = loop {
-            tokio::time::sleep(TRUST_COPY_RETRY).await;
+            tokio::time::sleep(wait).await;
 
             match still_served(&state, &weak, true) {
                 Served::Handle(warehouse) => break warehouse,
@@ -5068,17 +5080,25 @@ async fn level_served_copy(state: Arc<AppState>, mut warehouse: Arc<WarehouseHan
             }
         };
     }
+
+    tracing::warn!(
+        root = %root.display(),
+        "the trust file's copy was not checked or written: another process keeps the warehouse's ref lock; once \
+        that process is done, run \"forklift heal\" in the warehouse's folder"
+    );
 }
 
-/// One try of [`level_served_copy`], in the warehouse's scope. The office's history is verified
-/// before the ref lock is taken, so a ref write there does not wait for the walk.
+/// One try of [`level_served_copy`], in the warehouse's scope. The `first` judges the copy before it
+/// takes the ref lock: a level one needs no lock, and office history that verifies is remembered, so
+/// it is not walked again under the lock. History that does not verify is, once, as it is when a
+/// trust install or `forklift heal` judges the copy.
 ///
 /// # Returns
 /// * `Ok(true)`          - Nothing is left to do: the copy matches, was written, or was left and
 ///                         logged, or the root has no anchor that reads.
 /// * `Ok(false)`         - Another holder has the ref lock.
 /// * `Err(HandlerError)` - The ref lock could not be taken, or the copy could not be written.
-fn try_level_trust_copy() -> Result<bool, HandlerError> {
+fn try_level_trust_copy(first: bool) -> Result<bool, HandlerError> {
     let anchor_bytes = match office_utils::read_trust_anchor_with_bytes() {
         Ok(Some((_, bytes))) => bytes,
         Ok(None) => return Ok(true),
@@ -5092,7 +5112,7 @@ fn try_level_trust_copy() -> Result<bool, HandlerError> {
         }
     };
 
-    if office_utils::judge_trust_copy(&anchor_bytes) == Some(office_utils::TrustCopyLevel::Unchanged) {
+    if first && office_utils::judge_trust_copy(&anchor_bytes) == Some(office_utils::TrustCopyLevel::Unchanged) {
         return Ok(true);
     }
 
@@ -12822,10 +12842,12 @@ mod tests {
 
     /// A root served again writes the copy a re-genesis that stopped left behind, with no request
     /// asking, and leaves one heal would not write over. While another holder has the ref lock, the
-    /// handle is left idle, so it can be drained or let go, and the copy is written once it is free.
+    /// handle is left idle, so it can be drained or let go, and the copy is written once it is free;
+    /// a lock still held at the last try ends the tries, with the root named in the log.
     // Revert: drop the levelling from `start_serving` → the "missing" copy stays missing. Write the
     // copy unjudged there → the "differ" copy is lost. Wait for the lock → the "lock held" root does
-    // not settle. Give up on a held lock → its copy stays missing.
+    // not settle. Give up on a held lock at once → its copy stays missing. Say nothing after the
+    // last try → no line names the root.
     #[tokio::test]
     async fn serving_a_root_levels_its_trust_copy_only_where_heal_would() {
         let encode = |enabled_at| office_utils::encode_trust_anchor(
@@ -12857,6 +12879,19 @@ mod tests {
             settle(&state, "w1").await;
 
             if held.is_some() {
+                // The log is taken on this thread alone, where the last try's line is written.
+                let log = base.join("log");
+                let logging = tracing::subscriber::set_default(tracing_subscriber::fmt().with_ansi(false)
+                    .with_writer(Arc::new(std::fs::File::create(&log).unwrap())).finish());
+                let handle = resolve_warehouse(&state, &warehouse_params("w1")).unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(30), level_served_copy(
+                    Arc::clone(&state), handle, 3, std::time::Duration::from_millis(1))).await
+                    .expect("the tries must end while the lock stays held");
+                drop(logging);
+                let logged = std::fs::read_to_string(&log).unwrap();
+                assert!(logged.lines().any(|line| line.contains("another process keeps the warehouse's ref lock")
+                    && line.contains("w1") && line.contains("forklift heal")), "{}: the log: {}", what, logged);
+
                 assert!(!copy.exists(), "{}: nothing is written without the lock", what);
                 drop(held);
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);

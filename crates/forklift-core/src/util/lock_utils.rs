@@ -684,7 +684,9 @@ impl MoveLock {
 /// fsyncs included) — or, for a trust install, the anchor write and the office write of that one
 /// install — and nothing else, so the wait is short and is not announced; a holder stalled inside
 /// a write stalls every ref writer. A sealed-object record write holds it longest: it re-reads
-/// the whole record, and a compaction rewrites it, so that wait grows with the record.
+/// the whole record, and a compaction rewrites it, so that wait grows with the record. A trust
+/// install and a levelling of the trust file's copy judge the copy under it, which verifies the
+/// office's history where this process has not verified it yet.
 ///
 /// It also orders the fetched-heads ledger of a sparse warehouse
 /// ([`fetch_ledger`](crate::util::fetch_ledger)) against the ref writes and the fetch scope: a
@@ -699,7 +701,8 @@ impl MoveLock {
 ///
 /// It is not reentrant: a thread that holds it must not take it again (on Unix a second open
 /// file description conflicts with the first, and on Windows a lock is per handle). Only the
-/// ref compare-and-set (which writes and clears tombstones in its hold), the trust install, `heal`'s
+/// ref compare-and-set (which writes and clears tombstones in its hold), the trust install, the
+/// levelling of the trust file's copy, `heal`'s
 /// restage of a ref or the anchor, the scoped fetch's record and re-check, `scope fetch`'s commit, the
 /// held-heads write, a sealed-object record write, a withheld-record write, the first served mark,
 /// and a tombstone drop and a redaction deletion's chunk-list digest fill (each taken inside its

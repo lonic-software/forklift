@@ -1051,8 +1051,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   server stopped after writing a re-genesis's trust file and before `.forklift/trust-copy`, running
   `lift` again did not mend it, since the anchor was already in place, and nothing said so; losing
   the trust file then left no anchor to restore. The server now writes the copy where `forklift heal`
-  would when it starts serving the warehouse, and where heal would not, its log names the warehouse
-  and `forklift heal`.
+  would when it starts serving the warehouse. Where heal would not, or while another process keeps
+  the warehouse's ref lock, the copy is left and the log names the warehouse and `forklift heal`.
 - **A re-genesis that adopts no office head is refused by servers and never offered to clients.**
   Where a server held a trust anchor but no office yet (a first lift that stopped between the two),
   the AWS head took a trust reset that named no office head, which no checkout holding the previous
