@@ -4906,6 +4906,41 @@ pub(crate) mod tests {
         assert_eq!(trust_files(), (Some(encode(&first)), Some(encode(&first))));
     }
 
+    /// An install refused by a precondition writes nothing, the copy an earlier one left behind
+    /// included, and one over a copy that already matches asks nothing more of it.
+    // Revert: level the copy before the preconditions → the refused install writes it. Revert: read
+    // the served state before comparing the two files → the install over an equal copy is refused.
+    #[test]
+    fn an_install_levels_the_copy_after_its_preconditions_and_only_when_it_differs() {
+        let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
+
+        let fixture = PrivilegeFixture::new("levels-after-preconditions");
+        let (office, old) = (office_head().unwrap(), anchor_bytes());
+        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &old).unwrap();
+        let first = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
+        stop_at(&crate::util::office_utils::tests::BEFORE_TRUST_COPY_WRITE,
+            &|| install_regenesis(&first, &old, &office, Some(&first.genesis)));
+        let second = signed_regenesis(&fixture, &first, 1_700_000_003);
+
+        // The office it was judged against is the one the first change moved on from.
+        let refused = install_regenesis(&second, &encode(&first), &office, Some(&second.genesis));
+
+        assert!(matches!(refused, Err(RefUpdateError::OfficeMoved { .. })), "{:?}", refused);
+        assert_eq!(trust_files(), (Some(encode(&first)), Some(old)), "a refused install leaves the copy");
+        drop(fixture);
+
+        let fixture = PrivilegeFixture::new("levels-only-a-difference");
+        serve_settled_root();
+        let (office, old) = (office_head().unwrap(), anchor_bytes());
+        let next = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
+        file_utils::remove_file(crate::util::tombstone_utils::tombstones_path()).unwrap();
+
+        let installed = install_regenesis(&next, &old, &office, None);
+
+        assert_eq!(installed.unwrap(), crate::util::office_utils::TrustInstalled::Written);
+        assert_eq!(trust_files(), (Some(encode(&next)), Some(encode(&next))));
+    }
+
     /// An install whose office write landed and still reported a failure stands without its copy, and
     /// the step its message names writes it.
     // Revert: name running the change again → the message does not name heal.

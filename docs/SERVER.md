@@ -474,8 +474,9 @@ revocation by more than about a day.
   which writes the trust file back from it. Otherwise restore the file from a backup. When a client
   sends the anchor the root already holds and the copy does not match the trust file in a way heal
   would settle by writing the copy, the request still succeeds, the copy is left, and the log names
-  the root and says to run `forklift heal` in it. A re-genesis is refused, with nothing written, while
-  the copy cannot be checked because a trust file, the office's head or the served mark does not read.
+  the root and says to run `forklift heal` in it. A re-genesis over a copy
+  that does not match the trust file is refused, with nothing written, while the copy cannot be
+  checked because the office's head or the served mark does not read.
 - **Damaged signature:** a lift whose check meets a signature in the root's own office pallet that
   does not read answers 503 with `signature_damaged` and no `Retry-After`; the log names the parcel,
   the response does not. Restore the root's objects from a backup.

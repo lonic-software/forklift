@@ -1624,8 +1624,9 @@ pub enum TrustInstalled {
 /// * `Err(RefUpdateError)`                - `OfficeMoved`, `AnchorMoved` or `PalletsMoved` if what
 ///                                          the caller read moved (nothing was written); `Failed`
 ///                                          if the chain of custody does not match or a write
-///                                          failed (the warehouse is as before, unless the message
-///                                          says otherwise).
+///                                          failed (the anchor and the office are as before, unless
+///                                          the message says otherwise; a copy left behind may
+///                                          already be level with the anchor).
 pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdateError> {
     if let Some(replaced) = install.replaces {
         let replaced = std::str::from_utf8(replaced)
@@ -1712,7 +1713,8 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
 
     // An earlier change that stopped before its copy write left the copy behind the anchor this one
     // replaces. Levelled first, a copy an install left is either the anchor the trust file directly
-    // succeeds, or one that does not verify the office: the two states heal writes it in.
+    // succeeds, or one that does not verify the office: the two states heal writes it in. On a
+    // served root that holds while its served witnesses stand.
     if let Some(replaced) = install.replaces {
         match level_trust_copy(&lock, replaced)? {
             TrustCopyLevel::Unchanged | TrustCopyLevel::Written => {}
@@ -1866,7 +1868,8 @@ fn write_trust_office(lock: &crate::util::lock_utils::RefLock,
 
 /// Put the trust file back to `previous` (`None`: remove it), under [`install_trust`]'s hold. The
 /// copy is left as it is: an install fails back only before its copy write
-/// ([`write_trust_install`]), so the copy is still the one the install found. Putting a previous
+/// ([`write_trust_install`]), so the copy is the one the install found, or the anchor put back
+/// here, which the install levelled it with before it wrote. Putting a previous
 /// anchor back is a compensating write ([`file_utils::write_file_compensating`]): a taint the
 /// failed install left standing does not stop it, and a failed folder sync records one.
 fn restore_trust_file(previous: Option<&[u8]>) -> Result<(), String> {
@@ -1916,9 +1919,16 @@ pub enum TrustCopyLevel {
 /// leaves both to heal.
 ///
 /// # Returns
-/// * `Ok(TrustCopyLevel)` - What was done.
+/// * `Ok(TrustCopyLevel)` - What was done, `Unread` when what the copy is judged by did not read.
 /// * `Err(String)`        - The copy heal would write could not be written.
 pub fn level_trust_copy(lock: &crate::util::lock_utils::RefLock, anchor_bytes: &[u8]) -> Result<TrustCopyLevel, String> {
+    // A copy that is the trust file needs nothing, whatever else does not read and whatever heal
+    // would note of the anchor both hold.
+    let holds = |name: &str| matches!(read_trust_file(name), Ok(Some(bytes)) if bytes == anchor_bytes);
+    if holds(FILE_NAME_TRUST) && holds(FILE_NAME_TRUST_COPY) {
+        return Ok(TrustCopyLevel::Unchanged);
+    }
+
     let files = match read_trust_files() {
         Ok(TrustRead::Files(files)) => files,
         Ok(TrustRead::Unchecked(why)) => return Ok(TrustCopyLevel::Unread(why)),
@@ -1928,10 +1938,6 @@ pub fn level_trust_copy(lock: &crate::util::lock_utils::RefLock, anchor_bytes: &
     match &files.trust {
         Some(Ok(trust)) if trust.as_slice() == anchor_bytes => {}
         _ => return Ok(TrustCopyLevel::Unchanged),
-    }
-    // A copy that is the trust file needs nothing, whatever heal would note of the anchor both hold.
-    if matches!(&files.copy, Some(Ok(copy)) if copy.as_slice() == anchor_bytes) {
-        return Ok(TrustCopyLevel::Unchanged);
     }
 
     let mut notes = Vec::new();
