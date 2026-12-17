@@ -1005,17 +1005,22 @@ fn in_sync_answer(copy: office_utils::TrustCopyLevel, drop_office: bool, not_dro
 
 /// What an acceptance that found the re-genesis already in place says of the trust file's copy:
 /// nothing when it already matched.
-fn copy_line(copy: office_utils::TrustCopyLevel) -> Option<&'static str> {
+fn copy_line(copy: office_utils::TrustCopyLevel) -> Option<String> {
     match copy {
         office_utils::TrustCopyLevel::Unchanged => None,
         office_utils::TrustCopyLevel::Written => Some(
             "The trust file's copy did not match the trust file (an acceptance that stopped before writing it \
-            leaves it so) and was written from it."
+            leaves it so) and was written from it.".to_string()
         ),
         office_utils::TrustCopyLevel::LeftForHeal => Some(
             "The trust file's copy does not match the trust file in a way this command settles, and it was not \
-            written; run \"forklift heal\" to see what stands."
+            written; run \"forklift heal\" to see what stands.".to_string()
         ),
+        office_utils::TrustCopyLevel::Unread(why) => Some(format!(
+            "The trust file's copy was not checked or written: {}. Once that is fixed, run \"forklift heal\" to \
+            check it.",
+            forklift_core::error::rendered_frames(&why).trim_end().trim_end_matches('.')
+        )),
     }
 }
 
@@ -1176,8 +1181,11 @@ pub(crate) mod tests {
                 "and was written from it."),
             (TrustInstalled::AlreadyInPlace(TrustCopyLevel::LeftForHeal), false, "The re-genesis was already accepted",
                 "run \"forklift heal\" to see what stands."),
+            (TrustInstalled::AlreadyInPlace(TrustCopyLevel::Unread("Why it did not read.".to_string())), false,
+                "The re-genesis was already accepted",
+                "not checked or written: Why it did not read. Once that is fixed, run \"forklift heal\" to check it."),
         ] {
-            let (said_accepted, message) = acceptance_said(installed, "old", "new");
+            let (said_accepted, message) = acceptance_said(installed.clone(), "old", "new");
 
             assert_eq!(said_accepted, accepted, "{:?}", installed);
             assert!(message.starts_with(opening) && message.ends_with(ending), "{:?}: {}", installed, message);

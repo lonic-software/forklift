@@ -1585,7 +1585,7 @@ pub const REGENESIS_ADOPTS_NOTHING: &str = "A re-genesis anchor must pin the off
 
 /// What a successful [`install_trust`] did: a caller announcing a trust change tells its own write
 /// from one that was already in place, which another bay or request made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrustInstalled {
     /// This call wrote the anchor (and moved the office, if the install named one).
     Written,
@@ -1711,10 +1711,18 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
     let redaction = redaction.as_ref().map(crate::util::redaction_utils::HeadWriteCheck::outcome).transpose()?;
 
     // An earlier change that stopped before its copy write left the copy behind the anchor this one
-    // replaces. Levelled first, the copy is never more than one change behind the trust file, which
-    // is as far as heal can tell the two apart.
+    // replaces. Levelled first, a copy an install left is either the anchor the trust file directly
+    // succeeds, or one that does not verify the office: the two states heal writes it in.
     if let Some(replaced) = install.replaces {
-        level_trust_copy(&lock, replaced)?;
+        match level_trust_copy(&lock, replaced)? {
+            TrustCopyLevel::Unchanged | TrustCopyLevel::Written => {}
+            // Not a copy an install left, or the office moved since the anchor it holds, which
+            // then does not verify it. Refusing would stop the change that is the way out.
+            TrustCopyLevel::LeftForHeal => {}
+            TrustCopyLevel::Unread(why) => return Err(RefUpdateError::Failed(
+                crate::error::append_to_message(why, "The trust file's copy could not be checked, so nothing was written.")
+            )),
+        }
     }
 
     let error = match write_trust_install(&lock, install, &bytes, redaction) {
@@ -1745,8 +1753,8 @@ pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdate
     if anchor_is_new && office_now.as_deref() == office_target {
         return Err(RefUpdateError::Failed(format!(
             "{} The trust anchor and the office were both written and stand, so nothing was put \
-            back, but they may not be on disk durably yet, and the trust file's copy may not be written \
-            (running the change again writes it).",
+            back, but they may not be on disk durably yet, and the trust file's copy may not be written; \
+            \"forklift heal\", run in the warehouse's folder, writes it.",
             error
         )));
     }
@@ -1804,7 +1812,8 @@ fn put_back_failed_message(error: &RefUpdateError, why: &str, previous: Option<&
 
 /// The writes of [`install_trust`], under its hold: the anchor, then the office, then the copy.
 ///
-/// The copy comes last, so it is only ever the anchor of an install that finished, and a copy
+/// The copy comes last, so it is only ever the anchor of an install whose other writes landed (its
+/// own, or the next install's levelling, wrote it), and a copy
 /// standing without the trust file is loss, never an install in flight. Nothing after the copy
 /// write fails the install back, so [`restore_trust_file`] never has a copy to undo.
 fn write_trust_install(lock: &crate::util::lock_utils::RefLock,
@@ -1883,16 +1892,20 @@ fn write_trust_copy(_lock: &crate::util::lock_utils::RefLock, bytes: &[u8]) -> R
 }
 
 /// What [`level_trust_copy`] did with the trust file's copy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrustCopyLevel {
     /// Nothing was written: the copy already matches, or the trust file no longer holds the bytes
     /// the caller judged.
     Unchanged,
     /// The copy was written from the trust file.
     Written,
-    /// Nothing was written: heal judges the trust file and its copy otherwise (it refuses them,
-    /// notes them, or writes the trust file instead), or they could not be read.
+    /// Nothing was written to a copy that does not match: heal judges the two files otherwise (it
+    /// refuses them, notes them, or writes the trust file instead), or the office chain could not
+    /// be read to judge them.
     LeftForHeal,
+    /// Nothing was judged or written: one of the two files, the office head or the served state
+    /// could not be read, for this reason.
+    Unread(String),
 }
 
 /// Write the trust file's copy from the trust file exactly where `forklift heal` would
@@ -1908,7 +1921,8 @@ pub enum TrustCopyLevel {
 pub fn level_trust_copy(lock: &crate::util::lock_utils::RefLock, anchor_bytes: &[u8]) -> Result<TrustCopyLevel, String> {
     let files = match read_trust_files() {
         Ok(TrustRead::Files(files)) => files,
-        Ok(TrustRead::Neither) | Ok(TrustRead::Unchecked(_)) | Err(_) => return Ok(TrustCopyLevel::LeftForHeal),
+        Ok(TrustRead::Unchecked(why)) => return Ok(TrustCopyLevel::Unread(why)),
+        Ok(TrustRead::Neither) | Err(_) => return Ok(TrustCopyLevel::LeftForHeal),
     };
 
     match &files.trust {
@@ -2254,8 +2268,9 @@ pub struct TrustRepair {
 ///   parsing: the trust file is written from the copy, never the other way, since the copy is
 ///   written last and so is a finished install's;
 /// - the trust file usable and the copy not: the copy is written from the trust file;
-/// - on a served root, both usable and the trust file the re-genesis successor of the copy (a
-///   server's re-genesis stopped before its copy write): the copy is written from the trust file.
+/// - on a served root, the trust file the re-genesis successor of the copy (a server's re-genesis
+///   stopped before its copy write): the copy is written from the trust file, whether or not the
+///   office chain reads.
 ///
 /// Two files that differ otherwise, both usable (or, on a client with the office unborn, both
 /// parsing), are refused: nothing here tells which to keep. So are two neither of which is usable
@@ -2612,6 +2627,15 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
         String::new(),
     ).into() };
 
+    // Whether the trust file is a server's re-genesis of the anchor in the copy, over the office as
+    // it stands: an install that stopped before its copy write left them so.
+    let successor = match (&trust_anchor, &copy_anchor, office_head) {
+        (Some(trust), Some(copy), Some(head)) => served
+            && trust.prior_genesis.as_deref() == Some(copy.genesis.as_str())
+            && trust.adopts.as_deref() == Some(head.as_str()),
+        _ => false,
+    };
+
     let write = match client_unborn {
         true => match (&trust_anchor, &copy_anchor) {
             (Some(_), Some(_)) => return plan(Differ, Err(differ())),
@@ -2621,6 +2645,9 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
             // Nothing that parses to restore the trust file from: the note says what stands.
             (None, None) => return plan(LostAnchor { served }, Ok(None)),
         },
+        // The trust file serves by adopting the head, and the copy is the one its install left:
+        // whatever the office chain says of the copy, it is written, so the chain is not read.
+        false if successor => TrustFileWritten::Copy,
         false => {
             let judged = usable(trust, &trust_anchor).and_then(|trust_usable| Ok((trust_usable, usable(copy, &copy_anchor)?)));
             let (trust_usable, copy_usable) = match judged {
@@ -2632,18 +2659,7 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
             };
 
             match (trust_usable, copy_usable) {
-                (true, true) => {
-                    let successor = match (&trust_anchor, &copy_anchor, office_head) {
-                        (Some(trust), Some(copy), Some(head)) => served
-                            && trust.prior_genesis.as_deref() == Some(copy.genesis.as_str())
-                            && trust.adopts.as_deref() == Some(head.as_str()),
-                        _ => false,
-                    };
-                    match successor {
-                        true => TrustFileWritten::Copy,
-                        false => return plan(Differ, Err(differ())),
-                    }
-                }
+                (true, true) => return plan(Differ, Err(differ())),
                 (false, true) => TrustFileWritten::Trust,
                 (true, false) => TrustFileWritten::Copy,
                 // Neither serves. One that parses then does not verify the born office.

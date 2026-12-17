@@ -9018,7 +9018,7 @@ pub async fn accept_regenesis(client: &RemoteClient,
     })?;
 
     // Only this run's own install accepts and drops the head: one already in place was another bay's.
-    let dropped_office_head = match installed {
+    let dropped_office_head = match &installed {
         office_utils::TrustInstalled::Written => lost,
         office_utils::TrustInstalled::AlreadyInPlace(_) => None,
     };

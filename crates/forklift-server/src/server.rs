@@ -1893,14 +1893,23 @@ fn trust_install_outcome(installed: Result<office_utils::TrustInstalled, RefUpda
 }
 
 /// Tell the operator, in the log, that a trust anchor already in place stands beside a copy only
-/// `forklift heal` settles. The request is still answered as in place: its anchor is, and its
+/// `forklift heal` settles, or one that was not checked. The request is still answered as in place: its anchor is, and its
 /// client can do nothing about the copy.
 fn log_trust_copy(copy: office_utils::TrustCopyLevel) {
-    if copy == office_utils::TrustCopyLevel::LeftForHeal {
-        tracing::warn!(
-            "The trust file's copy does not match the trust file, and it was not written; run \"forklift heal\" \
-            in the warehouse's folder to see what stands."
-        );
+    let root = forklift_core::globals::forklift_root();
+
+    match copy {
+        office_utils::TrustCopyLevel::Unchanged | office_utils::TrustCopyLevel::Written => {}
+        office_utils::TrustCopyLevel::LeftForHeal => tracing::warn!(
+            root = %root.display(),
+            "the trust file's copy does not match the trust file, and it was not written; run \"forklift heal\" \
+            in the warehouse's folder to see what stands"
+        ),
+        office_utils::TrustCopyLevel::Unread(reason) => tracing::warn!(
+            root = %root.display(), reason = %forklift_core::error::rendered_frames(&reason),
+            "the trust file's copy was not checked or written; once the reason is fixed, run \"forklift heal\" in \
+            the warehouse's folder"
+        ),
     }
 }
 

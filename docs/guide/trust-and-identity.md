@@ -75,8 +75,9 @@ this warehouse must be signed** — this cannot be undone.
 
 Every change of the anchor writes the trust file, then the office pallet, then a
 copy of the trust file beside it (`.forklift/trust-copy`), so Forklift writes the
-copy only once the change has finished. A change that stopped before its copy was written
-writes the copy when it is run again, wherever `forklift heal` would. A copy `heal` would not
+copy only once the change has finished. Where a change stopped before its copy was written,
+`forklift heal` writes the copy, and so does the next change of the anchor, or
+`forklift office accept-regenesis` run again, wherever `heal` would. A copy `heal` would not
 write over (one that also verifies the office, one a newer Forklift wrote, or something that
 is not a file) is left as it is, for `heal` to say what stands.
 
