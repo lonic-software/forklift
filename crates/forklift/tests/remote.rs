@@ -5351,7 +5351,8 @@ fn stack_text(area: &TestArea, dir: &str, text: &str) {
 /// re-genesis is not sent: the lift cannot tell whether it vouches for the remote's head, and says that,
 /// or that the parcel cannot be read where it is there. A first anchor is sent as ever, without the
 /// remote's head, and the remote refuses it. Where the remote's own head is the one lost, the parcel
-/// after it names it, so either anchor lists it.
+/// after it names it, so either anchor lists it and the
+/// parcels follow.
 // Revert: say nothing of what may hide a head → the missing and unreadable rows are told the re-genesis
 // does not vouch. Revert: ask for a head's presence before striking it → the last row is not listed.
 #[test]
@@ -5379,6 +5380,8 @@ fn a_damaged_store_sends_no_re_genesis_it_cannot_judge() {
         if damage == "remote's head missing" {
             let served = served_trust(&area).0.unwrap();
             assert!(served.contains(&lifted) && served.contains(&unlifted), "{}: {} {}", row, served, said);
+            assert_success(&output);
+            assert_eq!(pallet_head(&area, "server-root", "main"), unlifted, "{}", row);
             continue;
         }
         assert!(!output.status.success(), "{}", row);

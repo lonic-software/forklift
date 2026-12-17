@@ -9326,22 +9326,23 @@ fn reached_unlisted(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo, re
 }
 
 /// The refusal of a re-genesis whose boundary was not found to reach the remote's pallet `name` at
-/// `head`, where `obstacle` may hide it. It states the fact and no next step: what the way out takes
-/// depends on the remote and on what was never lifted.
+/// `head`, where `obstacle` may hide it. It says what reset would vouch for the head and no next step:
+/// what the way out takes depends on the remote and on what was never lifted.
 fn reset_refusal(name: &str, head: &str, obstacle: Option<audit_utils::Obstacle>) -> String {
+    let vouching = "A reset vouches for it only when made in a warehouse whose pallets hold that head, or history after it.";
+
     match obstacle {
         Some(audit_utils::Obstacle::Unreadable(fault)) => fault,
         Some(audit_utils::Obstacle::Absent(absent)) => format!(
             "This warehouse cannot tell whether its re-genesis vouches for the remote's pallet \"{}\", at \
             {}: it does not hold all of the history the re-genesis vouches for, parcel {} for one. \
-            Nothing was lifted.",
-            name, head, absent
+            {} Nothing was lifted.",
+            name, head, absent, vouching
         ),
         None => format!(
             "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its \
-            re-genesis vouches for: the reset would leave it outside trust. A reset vouches for it only \
-            when made in a warehouse whose pallets hold that head, or history after it. Nothing was lifted.",
-            name, head
+            re-genesis vouches for: the reset would leave it outside trust. {} Nothing was lifted.",
+            name, head, vouching
         ),
     }
 }

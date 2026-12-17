@@ -609,8 +609,8 @@ reaches every pallet head the handshake shows, `@office` aside, and refuses the 
 otherwise. `forklift-server` compares each head with the boundary **as listed**, because it may not
 hold the parcels between a head of its own and a listed one. So in every anchor it sends, a first one
 included, a client also lists each of those heads that it finds in the history the boundary vouches
-for. That vouches for nothing more. The client's own anchor may stay shorter: two anchors with one `genesis`
-may list different heads, and the identical-anchor rules below compare what was sent. Where
+for. That vouches for nothing more. The client's own anchor may stay shorter: two anchors with one
+`genesis` may list different heads, and the identical-anchor rules below compare what was sent. Where
 `@office` is behind the adopted head, or unborn because a first lift stopped after the anchor, a
 client may lift it to that head, judged against the anchor the remote holds, and send the re-genesis
 again: only a concurrent change or a fault refuses that one, and any other refusal left the remote as
