@@ -606,10 +606,15 @@ where `@office` stands (the `403`, a pallet head outside the anchor's boundary, 
 store) comes before it. Only `forklift-server` refuses a pallet head outside the boundary today;
 the serverless head does not look. So a client replaces an anchor only when the new one's boundary
 reaches every pallet head the handshake shows, `@office` aside, and refuses the reset itself
-otherwise. Where `@office` is behind the adopted head, or unborn because a first lift stopped after
-the anchor, a client may lift it to that head, judged against the anchor the remote holds, and send
-the re-genesis again: only a concurrent change or a fault refuses that one, and any other refusal
-left the remote as it was.
+otherwise. `forklift-server` compares each head with the boundary **as listed**, because it may not
+hold the parcels between a head of its own and a listed one. So in every anchor it sends, a first one
+included, a client also lists each of those heads that the boundary reaches without listing it. That
+vouches for nothing more. The client's own anchor may stay shorter: two anchors with one `genesis`
+may list different heads, and the identical-anchor rules below compare what was sent. Where
+`@office` is behind the adopted head, or unborn because a first lift stopped after the anchor, a
+client may lift it to that head, judged against the anchor the remote holds, and send the re-genesis
+again: only a concurrent change or a fault refuses that one, and any other refusal left the remote as
+it was.
 The subsequent office ref update is the one sanctioned non-fast-forward: allowed
 exactly when the head being moved away from is the anchor's `adopts` pin. Clients that
 pinned the old anchor refuse to sync until their holder consciously re-accepts

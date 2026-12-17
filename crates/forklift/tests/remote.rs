@@ -5243,6 +5243,36 @@ fn a_regenesis_made_level_with_the_remote_is_taken() {
     assert!(relations_to_the_remote(&area, "a").values().all(|relation| relation == "same"));
 }
 
+/// Warehouse `a` with "v1" lifted, "v2" and "v3" stacked and not lifted, and a trust anchor made over
+/// them that the remote does not have: a first one made without asking the remote, or a re-genesis.
+/// Returns `main`'s heads, oldest first.
+fn anchored_over_unlifted_parcels(area: &TestArea, first: bool) -> (Server, [String; 3]) {
+    let server;
+    if first {
+        server = Server::start(area, Some("root"));
+        prepare_warehouse(area, "a", &server.url);
+        assert_success(&area.forklift("a", &["config", "set", "remote.token", "root"]));
+        stack_text(area, "a", "v1\n");
+        assert_success(&area.forklift("a", &["lift"]));
+    } else {
+        server = enrolled_over_a_remote(area, "in sync");
+    }
+    let lifted = pallet_head(area, "a", "main");
+    stack_text(area, "a", "v2\n");
+    let between = pallet_head(area, "a", "main");
+    stack_text(area, "a", "v3\n");
+    let unlifted = pallet_head(area, "a", "main");
+
+    if first {
+        assert_success(&area.forklift("a", &["office", "enroll", "--offline"]));
+    } else {
+        forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+        assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+    }
+
+    (server, [lifted, between, unlifted])
+}
+
 /// Parcels stacked here and not lifted leave the remote's head behind the one the anchor's boundary
 /// lists, so the anchor a lift sends lists the remote's head too, and the trust file here stays as
 /// it was. That holds for a re-genesis and for a first anchor made without asking the remote. The
@@ -5252,28 +5282,7 @@ fn a_regenesis_made_level_with_the_remote_is_taken() {
 fn an_anchor_made_over_unlifted_parcels_is_taken() {
     for first in [false, true] {
         let area = TestArea::new(&format!("anchor-over-unlifted-{}", first));
-        let server;
-        if first {
-            server = Server::start(&area, Some("root"));
-            prepare_warehouse(&area, "a", &server.url);
-            assert_success(&area.forklift("a", &["config", "set", "remote.token", "root"]));
-            stack_text(&area, "a", "v1\n");
-            assert_success(&area.forklift("a", &["lift"]));
-        } else {
-            server = enrolled_over_a_remote(&area, "in sync");
-        }
-        let lifted = pallet_head(&area, "a", "main");
-        for text in ["v2\n", "v3\n"] {
-            stack_text(&area, "a", text);
-        }
-        let unlifted = pallet_head(&area, "a", "main");
-
-        if first {
-            assert_success(&area.forklift("a", &["office", "enroll", "--offline"]));
-        } else {
-            forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
-            assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
-        }
+        let (server, [lifted, _, unlifted]) = anchored_over_unlifted_parcels(&area, first);
 
         let local = area.read_file("a/.forklift/trust");
         assert!(local.contains(&unlifted) && !local.contains(&lifted), "{}: {}", first, local);
@@ -5301,28 +5310,29 @@ fn stack_text(area: &TestArea, dir: &str, text: &str) {
     assert_success(&area.forklift(dir, &["stack", "-m", text.trim()]));
 }
 
-/// A store whose damage keeps the lift from telling whether the reset vouches for the remote's head
-/// is named as that, not as a reset that fails to vouch, and no anchor is sent.
-// Revert: read an error as "not reached" → the damaged store is told the reset does not vouch.
+/// A store whose damage keeps the lift from telling whether the anchor vouches for the remote's head
+/// is named as that, not as an anchor that fails to vouch, and no anchor is sent.
+// Revert: read an error as "not reached" → a re-genesis is told it does not vouch, and the remote
+// refuses the first anchor.
 #[test]
-fn a_regenesis_over_a_damaged_store_is_never_offered() {
-    let area = TestArea::new("regenesis-reach-damaged");
-    let _server = enrolled_over_a_remote(&area, "in sync");
-    stack_text(&area, "a", "v2\n");
-    let between = pallet_head(&area, "a", "main");
-    stack_text(&area, "a", "v3\n");
-    forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
-    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
-    // The parcel between the remote's head and the boundary, with nothing cached about it.
-    lose_object_in(&area, "a", &between);
-    forklift_core::util::file_utils::remove_dir_all(area.path("a/.forklift/graph")).unwrap();
+fn an_anchor_over_a_damaged_store_is_never_offered() {
+    for first in [false, true] {
+        let area = TestArea::new(&format!("anchor-reach-damaged-{}", first));
+        let (_server, [_, between, _]) = anchored_over_unlifted_parcels(&area, first);
+        // The parcel between the remote's head and the boundary, with nothing cached about it.
+        lose_object_in(&area, "a", &between);
+        let graph = area.path("a/.forklift/graph");
+        if graph.exists() {
+            forklift_core::util::file_utils::remove_dir_all(graph).unwrap();
+        }
 
-    let before = served_trust(&area);
-    let refused = area.forklift("a", &["lift"]);
-    let said = stderr(&refused);
-    assert!(!refused.status.success() && said.contains(&between[2..]), "{}", said);
-    assert!(!said.contains("does not find in the history") && !said.contains("The remote refused"), "{}", said);
-    assert_eq!(served_trust(&area), before);
+        let before = served_trust(&area);
+        let refused = area.forklift("a", &["lift"]);
+        let said = stderr(&refused);
+        assert!(!refused.status.success() && said.contains(&between[2..]), "{}: {}", first, said);
+        assert!(!said.contains("does not find in the history") && !said.contains("The remote refused"), "{}: {}", first, said);
+        assert_eq!(served_trust(&area), before, "{}", first);
+    }
 }
 
 /// A remote that reset its trust is said to have, whatever state this clone's replaced office is
