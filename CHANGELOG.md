@@ -1053,13 +1053,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   anchor could ever accept, and `office accept-regenesis` still offered `--confirm` for it;
   `forklift-server` refused it with a `500`. Both heads now answer `422`, and a client refuses a
   remote that declares such an anchor as `trust_changed`, `malformed`.
-- **`office enroll` and the commands that revoke a key no longer suggest `--offline` over a remote
-  that does serve the warehouse.** Any failed handshake was followed by "retry when it is reachable,
-  or pass `--offline`", which would have left the remote's pallet heads out of the boundary, and for
-  `enroll` could have established a trust the remote never takes. A coded refusal or another protocol
-  version now keeps its own next step. An answer that is no handshake (a wrong token, a missing
-  warehouse, a gateway's error) says to fix that first, and to pass `--offline` only if the remote
-  is gone for good.
+- **`office enroll` and the commands that revoke a key no longer say a remote that answered must be
+  reachable.** Any failed handshake, a refusal included, was followed by "retry when it is, or pass
+  `--offline`", though `--offline` leaves the remote's pallet heads out of the boundary. A failed
+  handshake now keeps its own message and next step, followed by one sentence: run the command again
+  once the failure is resolved if the remote still serves the warehouse, and pass `--offline` only if
+  the remote is gone for good.
 - **An office that does not verify against the trust file, with no copy to restore from, now names
   ways out.** `audit`, `stack`, `undo` of a pallet deletion, `office accept-regenesis` and the other
   commands that check the office against the trust file refused with only the chain's error (for

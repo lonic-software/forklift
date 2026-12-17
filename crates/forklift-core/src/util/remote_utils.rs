@@ -2447,38 +2447,27 @@ use clients::{Clients, Posture, RequestDestination, SendBody, SendOutcome, Unbou
 /// reported beside it.
 type HandshakeWithheld = BTreeMap<String, (String, Option<String>)>;
 
-/// Why [`RemoteClient::fetch_info_answered`] got no handshake, by what the failure shows about the
-/// remote. There is deliberately no conversion from a `String`: only the place a failure happens
-/// knows which of these it is, so each place there names one.
+/// Why [`RemoteClient::fetch_info_answered`] got no handshake.
 #[derive(Debug)]
 pub enum HandshakeError {
     /// No response came back at all: the connection was refused, reset or timed out, the name did
     /// not resolve, or the headers never arrived.
     NoResponse(String),
-    /// No handshake, and nothing that shows a warehouse is served there: a status that carries no
-    /// refusal code this build knows (a wrong token, a missing warehouse, a gateway's error page),
-    /// a refused redirect, or a body that could not be read as a handshake.
-    Unrecognized(String),
-    /// A Forklift remote answered for the warehouse, with a coded refusal or a handshake this build
-    /// will not use (its protocol version, its trust anchor, a head that is no hash).
-    Served(String),
+    /// Anything else: a refusing status, a protocol version or a trust anchor this build cannot
+    /// use, a protocol violation, or an answer that could not be read.
+    Answered(String),
 }
 
-impl HandshakeError {
-    /// The kind of a refusing status, from `why` as [`classify_remote_error`] composed it: that
-    /// frames a refusal exactly when it knew the code.
-    fn of_refused_status(why: String) -> Self {
-        match CoreError::from(why.clone()) {
-            CoreError::Refusal { .. } => HandshakeError::Served(why),
-            CoreError::Other(_) => HandshakeError::Unrecognized(why),
-        }
+impl From<String> for HandshakeError {
+    fn from(why: String) -> Self {
+        HandshakeError::Answered(why)
     }
 }
 
 impl From<HandshakeError> for String {
     fn from(error: HandshakeError) -> Self {
         match error {
-            HandshakeError::NoResponse(why) | HandshakeError::Unrecognized(why) | HandshakeError::Served(why) => why,
+            HandshakeError::NoResponse(why) | HandshakeError::Answered(why) => why,
         }
     }
 }
@@ -3466,13 +3455,13 @@ impl RemoteClient {
         self.fetch_info_answered().await.map_err(String::from)
     }
 
-    /// [`Self::fetch_info`], telling its failures apart by what they show about the remote
-    /// ([`HandshakeError`]), for a caller whose remedy differs between them.
+    /// [`Self::fetch_info`], telling a remote that sent no response at all from every other
+    /// failure ([`HandshakeError`]), for a caller whose remedy differs between the two.
     pub async fn fetch_info_answered(&self) -> Result<WarehouseInfo, HandshakeError> {
         let posture = Posture::BoundedReads;
         let outcome = self.send_waiting_out(
             posture, reqwest::Method::GET, "/v1/warehouse", SendBody::Empty, "the handshake"
-        ).await.map_err(HandshakeError::of_refused_status)?;
+        ).await?;
         let unanswered = match &outcome {
             // A request that could not be built never left, and a redirect the policy refused was
             // an answer; every other transport failure is one no response came back from, however
@@ -3483,28 +3472,27 @@ impl RemoteClient {
         };
         let response = self.response_from_send(
             &format!("reaching the remote {}", self.base), posture, outcome
-        ).map_err(|why| if unanswered { HandshakeError::NoResponse(why) } else { HandshakeError::Unrecognized(why) })?;
+        ).map_err(|why| if unanswered { HandshakeError::NoResponse(why) } else { HandshakeError::Answered(why) })?;
 
         if !response.status().is_success() {
-            return Err(HandshakeError::of_refused_status(self.error_of(response, "the handshake").await));
+            return Err(self.error_of(response, "the handshake").await.into());
         }
 
         let info: WarehouseInfo = self.read_json(
             response, HANDSHAKE_BODY_CAP, &format!("reaching the remote {}", self.base), posture,
             "handshake",
-        ).await.map_err(HandshakeError::Unrecognized)?;
+        ).await?;
 
         if info.protocol != PROTOCOL_VERSION {
-            return Err(HandshakeError::Served(format!(
+            return Err(format!(
                 "The remote speaks protocol version \"{}\", this build speaks \"{}\". \
                 Update the older side.",
                 info.protocol, PROTOCOL_VERSION
-            )));
+            ).into());
         }
 
         if let Some(trust) = &info.trust {
-            trust.validate()
-                .map_err(|problem| HandshakeError::Served(trust_utils::malformed(self.url(), &problem).into()))?;
+            trust.validate().map_err(|problem| String::from(trust_utils::malformed(self.url(), &problem)))?;
         }
 
         // A head is written into a local ref as given, and only fetched (and so verified) when
@@ -3514,7 +3502,7 @@ impl RemoteClient {
         // as held and sent back as a ref's head, so it is held to the same spelling.
         let tombstone_heads = info.tombstones.iter().flat_map(|tombstones| tombstones.values());
         if info.pallets.values().chain(tombstone_heads).any(|head| !object_utils::is_object_hash(head)) {
-            return Err(HandshakeError::Served(CoreError::refusal(
+            return Err(HandshakeError::Answered(CoreError::refusal(
                 RefusalCode::RemoteProtocolViolation,
                 format!(
                     "The remote {} reports a pallet head that is not an object hash (64 lowercase \
@@ -17373,50 +17361,6 @@ mod tests {
 
         let info = runtime.block_on(client.fetch_info()).unwrap_or_else(|e| panic!("{}", e));
         assert_eq!(info.pallets.len(), 5000);
-    }
-
-    /// What each failed handshake shows about the remote, at every place one fails once an answer
-    /// began: only a refusal code this build knows, or a handshake it read, shows a warehouse is
-    /// served there.
-    // Revert: name any of these places the other kind in `fetch_info_answered` → its case is red.
-    #[test]
-    fn a_failed_handshake_says_whether_a_warehouse_is_served() {
-        let hash = "a".repeat(64);
-        let handshake = |protocol: &str, head: &str, trust: serde_json::Value| serde_json::json!({
-            "protocol": protocol, "default_pallet": "main", "pallets": { "main": head },
-            "trust": trust, "chunking": false,
-        }).to_string();
-        let coded = serde_json::json!({ "error": "no", "code": "trust_changed", "next_step": "ask" }).to_string();
-        let unknown_code = serde_json::json!({ "error": "no", "code": "from_the_future" }).to_string();
-        let regenesis = serde_json::json!({
-            "genesis": hash, "enabled_at": 0, "boundary": [], "prior_genesis": hash, "adopts": null,
-        });
-        let none = serde_json::Value::Null;
-
-        for (case, status, body, declared, served) in [
-            ("a known code", "409 Conflict", coded, None, true),
-            ("another protocol", "200 OK", handshake("999", &hash, none.clone()), None, true),
-            ("a malformed anchor", "200 OK", handshake(PROTOCOL_VERSION, &hash, regenesis), None, true),
-            ("a head that is no hash", "200 OK", handshake(PROTOCOL_VERSION, "main", none.clone()), None, true),
-            ("a code not known here", "409 Conflict", unknown_code, None, false),
-            ("a missing warehouse", "404 Not Found", "gone".to_string(), None, false),
-            ("a gateway's error", "502 Bad Gateway", "<html>".to_string(), None, false),
-            ("a page", "200 OK", "<html>".to_string(), None, false),
-            ("a body cut off", "200 OK", "{".to_string(), Some(100), false),
-            ("a body over the cap", "200 OK", String::new(), Some(HANDSHAKE_BODY_CAP + 1), false),
-        ] {
-            let length = declared.unwrap_or(body.len() as u64);
-            let url = serve_one_answer(format!("HTTP/1.1 {}\r\nContent-Length: {}", status, length), body);
-            let client = RemoteClient::new(&url, None).unwrap();
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-
-            match runtime.block_on(client.fetch_info_answered()) {
-                Err(HandshakeError::Served(why)) => assert!(served, "{}: {}", case, why),
-                Err(HandshakeError::Unrecognized(why)) => assert!(!served, "{}: {}", case, why),
-                Err(HandshakeError::NoResponse(why)) => panic!("{}: an answer came back: {}", case, why),
-                Ok(_) => panic!("{}: no handshake is in that answer", case),
-            }
-        }
     }
 
     /// The other side of the handshake cap: an answer declaring more than it is refused before a

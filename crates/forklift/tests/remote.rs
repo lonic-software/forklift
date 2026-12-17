@@ -3292,14 +3292,11 @@ fn enroll_needs_the_remote_or_the_offline_flag() {
     assert!(stderr(&refused).contains("--offline"), "{}", stderr(&refused));
 }
 
-/// What a boundary command advises when the remote's address answers without a handshake. Nothing
-/// there shows a warehouse is served, so `--offline` is offered, for a remote that is gone, after
-/// the failure is to be fixed. A remote that speaks another protocol, or refuses with a code, does
-/// serve the warehouse, so going around it is not offered.
-// Revert: give `Unrecognized` the `Served` arm in `boundary_handshake_failed` → the first four
-// cases offer nothing; give `Served` the `Unrecognized` arm → the last two offer `--offline`.
+/// Whatever a handshake fails with, a boundary command keeps that failure's own words and adds one
+/// sentence, which is true of a remote that is gone and of one that is not.
+// Revert: drop the advice in `boundary_handshake_failed` → every case is red.
 #[test]
-fn a_boundary_command_offers_offline_only_where_no_warehouse_answered() {
+fn a_boundary_command_says_the_same_after_every_failed_handshake() {
     let area = TestArea::new("boundary-answers");
     let server = Server::start(&area, Some("root"));
     let answering = |status: &str, body: &str| {
@@ -3308,10 +3305,9 @@ fn a_boundary_command_offers_offline_only_where_no_warehouse_answered() {
         );
         InterceptingProxy::start(&server.url, move |_| Some(answer.clone().into_bytes())).url
     };
-    let hash = "a".repeat(64);
-    let other_protocol = format!(
-        r#"{{"protocol":"999","default_pallet":"main","pallets":{{"main":"{}"}},"trust":null,"chunking":false}}"#, hash
-    );
+    let other_protocol = r#"{"protocol":"999","default_pallet":"main","pallets":{},"trust":null,"chunking":false}"#;
+    let known_code = r#"{"error":"no","code":"trust_changed","next_step":"Ask its operator."}"#;
+    let unknown_code = r#"{"error":"no","code":"from_the_future","next_step":"Upgrade first."}"#;
 
     prepare_warehouse(&area, "enrolled", "http://127.0.0.1:1");
     area.write_file("enrolled/doc.txt", "v1\n");
@@ -3320,27 +3316,37 @@ fn a_boundary_command_offers_offline_only_where_no_warehouse_answered() {
     assert_success(&area.forklift("enrolled", &["office", "enroll", "--offline"]));
     prepare_warehouse(&area, "unenrolled", "http://127.0.0.1:1");
 
-    for (url, said_why, offered) in [
+    for (url, own_words) in [
+        ("http://127.0.0.1:1".to_string(), "http://127.0.0.1:1"),
         // The server's own answer to a missing token.
-        (server.url.clone(), "A valid bearer token is required.", true),
-        (answering("404 Not Found", "no such site"), "(404)", true),
-        (answering("502 Bad Gateway", "<html>"), "(502)", true),
-        (answering("200 OK", "<html>"), "is not valid JSON", true),
-        (answering("200 OK", &other_protocol), "Update the older side.", false),
-        (
-            answering("409 Conflict", r#"{"error":"no","code":"trust_changed","next_step":"Ask its operator."}"#),
-            "Ask its operator.", false,
-        ),
+        (server.url.clone(), "A valid bearer token is required."),
+        (answering("404 Not Found", "no such site"), "(404)"),
+        (answering("502 Bad Gateway", "<html>"), "(502)"),
+        (answering("200 OK", "<html>"), "is not valid JSON"),
+        (answering("200 OK", other_protocol), "Update the older side."),
+        (answering("409 Conflict", known_code), "Ask its operator."),
+        (answering("409 Conflict", unknown_code), "Upgrade first."),
     ] {
-        for (dir, command) in [("enrolled", "rotate"), ("unenrolled", "enroll")] {
+        for (dir, command, advice) in [
+            (
+                "enrolled", "rotate",
+                "If the remote still serves this warehouse, run this again once this failure is resolved; pass \
+                --offline only if the remote is gone for good, knowing that parcels signed by the revoked key \
+                that only the remote has would fall outside the boundary and fail audit.",
+            ),
+            (
+                "unenrolled", "enroll",
+                "If the remote still serves this warehouse, run this again once this failure is resolved; pass \
+                --offline only if the remote is gone for good.",
+            ),
+        ] {
             assert_success(&area.forklift(dir, &["config", "set", "remote.url", &url]));
             let refused = area.forklift(dir, &["office", command]);
             let said = stderr(&refused);
-            assert!(!refused.status.success(), "{} {}: {}", command, said_why, said);
-            assert!(said.contains(said_why) && said.contains("boundary"), "{} {}: {}", command, said_why, said);
-            assert_eq!(said.contains("pass --offline only if it is gone for good"), offered, "{}: {}", command, said);
-            assert_eq!(said.contains("--offline"), offered, "{}: {}", command, said);
-            assert!(!said.contains("reachable"), "{}: the address answered: {}", command, said);
+            assert!(!refused.status.success(), "{} {}: {}", command, own_words, said);
+            assert!(said.contains(own_words), "{} {}: {}", command, own_words, said);
+            assert_eq!(said.matches(advice).count(), 1, "{} {}: {}", command, own_words, said);
+            assert_eq!(said.matches("--offline").count(), 1, "{} {}: {}", command, own_words, said);
         }
     }
     assert!(!area.path("unenrolled/.forklift/trust").exists(), "nothing was enrolled");
@@ -3743,11 +3749,11 @@ fn make_server_anchor_adopt_nothing(area: &TestArea) {
 
 /// FORK-648: an anchor adopting no office head can never be installed, so every command against the
 /// remote that declares one refuses it as malformed: none offers `--confirm`, and an acceptance asks
-/// for no consent to a loss. The commands that put the remote's heads in a boundary do not offer to
-/// go around it with `--offline` either, since it answered.
+/// for no consent to a loss. The commands that put the remote's heads in a boundary keep the
+/// refusal's code and details too, under the advice they add to any failed handshake.
 // Revert: drop the `adopts` check from `TrustAnchorDto::validate` → the describing run and `lower`
-// name `accept-regenesis --confirm` as the next step; offer `--offline` for a served
-// remote in `boundary_handshake_failed` → `rotate` and `enroll` name `--offline`.
+// name `accept-regenesis --confirm` as the next step; keep only a refusal's
+// message in `boundary_handshake_failed` → `rotate` and `enroll` report no `trust_changed`.
 #[test]
 fn a_regenesis_adopting_no_office_head_is_never_offered_for_acceptance() {
     let area = TestArea::new("regenesis-accept-adopts-nothing");
@@ -3783,7 +3789,8 @@ fn a_regenesis_adopting_no_office_head_is_never_offered_for_acceptance() {
         let refused = area.forklift(dir, &["--json", "office", command]);
         assert_eq!(trust_changed_details(&refused)["what_changed"], "malformed", "{}", command);
         let said = format!("{}{}", stdout(&refused), stderr(&refused));
-        assert!(said.contains("boundary") && !said.contains("--offline"), "{}: {}", command, said);
+        assert!(said.contains("only if the remote is gone for good"), "{}: {}", command, said);
+        assert!(!said.contains("--confirm"), "{}: {}", command, said);
     }
     assert!(!area.path("unenrolled/.forklift/trust").exists(), "nothing was enrolled");
 

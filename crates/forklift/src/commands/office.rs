@@ -5,7 +5,7 @@ use forklift_core::model::operator::Operator;
 use forklift_core::util::office_utils::{IdentityClass, OfficeState, RevocationReason, Role, TrustAnchor, UserRecord};
 use forklift_core::util::office_utils::OFFICE_PALLET_NAME;
 use forklift_core::util::pallet_utils::{AnchorPrecondition, BoundaryScope, PalletsPrecondition, RefPreconditions};
-use forklift_core::util::remote_utils::{self, HandshakeError, RemoteClient};
+use forklift_core::util::remote_utils::{self, RemoteClient};
 use forklift_core::util::{config_utils, office_utils, pallet_utils, sign_utils, trust_utils};
 use crate::output::{self, CommandOutput};
 
@@ -66,7 +66,7 @@ pub async fn enroll(offline: bool, passphrase: bool) -> Result<(), String> {
     if has_remote && !offline {
         let client = RemoteClient::for_warehouse()?;
 
-        let info = client.fetch_info_answered().await.map_err(|e| boundary_handshake_failed(
+        let info = client.fetch_info().await.map_err(|e| boundary_handshake_failed(
             e,
             "Enroll includes the remote's pallet heads in the trust boundary.",
             ""
@@ -560,27 +560,27 @@ pub async fn retire(key_id: &str, compromised: bool, offline: bool) -> Result<()
     Ok(())
 }
 
-/// Why a boundary that takes in the remote's heads could not be made. `--offline` leaves those
-/// heads out, so it is offered only for a remote that may be gone, and never for one that answered
-/// for the warehouse: that one holds heads, and its failure says itself what to do.
+/// Why a boundary that takes in the remote's heads could not be made: the handshake's own failure,
+/// with its code and next step, then what to do about the boundary. That part is one sentence for
+/// every failure, since nothing in one tells reliably whether the remote still serves the
+/// warehouse: a wrong token reads like a gateway's refusal. So it says what `--offline`, which
+/// leaves the remote's heads out, is for, and leaves the judgement to the user.
 ///
 /// # Arguments
-/// * `error`        - What became of the handshake.
+/// * `why`          - The failure of the handshake.
 /// * `needed`       - Why the command asks the remote.
 /// * `offline_cost` - What `--offline` costs this command, as a clause that ends the sentence
-///                    offering it, or nothing.
-fn boundary_handshake_failed(error: HandshakeError, needed: &str, offline_cost: &str) -> String {
-    match error {
-        HandshakeError::NoResponse(why) => format!(
-            "{}\n{} Retry when the remote is reachable, or pass --offline if it is gone for good{}.",
-            why, needed, offline_cost
-        ),
-        HandshakeError::Unrecognized(why) => format!(
-            "{}\n{} If the remote still serves this warehouse, fix the failure above and run this \
-            again; pass --offline only if it is gone for good{}.",
-            why, needed, offline_cost
-        ),
-        HandshakeError::Served(why) => error::append_to_message(why, needed),
+///                    naming it, or nothing.
+fn boundary_handshake_failed(why: String, needed: &str, offline_cost: &str) -> String {
+    let advice = format!(
+        "{} If the remote still serves this warehouse, run this again once this failure is resolved; \
+        pass --offline only if the remote is gone for good{}.",
+        needed, offline_cost
+    );
+
+    match CoreError::from(why) {
+        refusal @ CoreError::Refusal { .. } => error::append_to_message(refusal.into(), &advice),
+        CoreError::Other(message) => format!("{}\n{}", message, advice),
     }
 }
 
@@ -605,7 +605,7 @@ async fn revocation_boundary(offline: bool) -> Result<Vec<String>, String> {
     if has_remote && !offline {
         let client = RemoteClient::for_warehouse()?;
 
-        let info = client.fetch_info_answered().await.map_err(|e| boundary_handshake_failed(
+        let info = client.fetch_info().await.map_err(|e| boundary_handshake_failed(
             e,
             "A revocation's distrust boundary must vouch for work already on the remote.",
             ", knowing that parcels signed by the revoked key that only the remote has would fall \

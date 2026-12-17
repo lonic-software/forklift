@@ -59,7 +59,7 @@ pub async fn handshake() -> Result<Option<Answered>, RemoteError> {
     let client = RemoteClient::for_warehouse().map_err(|e| refused(e.into()))?;
     let info = client.fetch_info_answered().await.map_err(|e| match e {
         HandshakeError::NoResponse(why) => RemoteError::NoResponse(why),
-        HandshakeError::Unrecognized(why) | HandshakeError::Served(why) => RemoteError::Refused(why),
+        HandshakeError::Answered(why) => RemoteError::Refused(why),
     })?;
     remote_utils::check_remote_trust(&client, &info, None, crate::util::office_utils::TrustReadMode::Checked).map_err(refused)?;
 
