@@ -5129,7 +5129,7 @@ fn a_malformed_regenesis_anchor_moves_nothing_on_the_remote() {
 
 /// A remote that reset its trust is said to have, whatever state this clone's replaced office is
 /// in: nothing is about to be sent that the office would have to verify.
-// Revert: verify the local office before the `anchor_changed` refusal → `object_unreadable`.
+// Revert: verify the local office before the `anchor_changed` refusal → `signature_missing`.
 #[test]
 fn a_lift_names_the_remotes_reset_over_a_local_office_that_does_not_verify() {
     let area = TestArea::new("regenesis-named-first");
