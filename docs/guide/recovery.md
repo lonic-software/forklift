@@ -851,17 +851,7 @@ you who stacked it.
 - If another of your own devices still holds a key, [link this machine](trust-and-identity.md#5-multiple-devices) from it.
 - If another admin holds one, have them [re-key you](trust-and-identity.md#3-adding-people).
 
-If every key is gone and no admin is left, reset trust. The reset vouches for the pallets as they
-stand in the warehouse that makes it. If the warehouse has a remote, make the reset in a new clone,
-which starts from what the remote holds:
-
-1. In the old warehouse, `forklift lift` what you still can, from each pallet with work to publish.
-   If a lift is refused, that work is only there: keep the old warehouse, and copy the files over by
-   hand.
-2. `forklift clone` the remote. In the clone, run `forklift pallet list --remote`, and
-   `forklift lower <pallet>` for each pallet it shows as `not here`. Leave the deleted ones deleted.
-   If it has a `Not compared` section, stop: use a version of Forklift that can read those names.
-3. Make the reset in the clone, and lift it:
+If every key is gone and no admin is left, reset trust:
 
 ```sh
 forklift office regenesis             # shows what it would reset
@@ -869,20 +859,16 @@ forklift office regenesis --confirm
 forklift lift                         # needs the server operator's static token
 ```
 
-If `regenesis` refuses because you have a usable key, no reset is needed. Without a remote, run the
-first two commands in the warehouse itself.
-
 Everyone with a clone then gets `trust_changed` and must accept the new genesis, as above. Old history
 stays readable, but its guarantee drops from verified to attested. It is refused while you are an
 admin with a usable key. See [re-genesis](trust-and-identity.md#9-recovery-re-genesis).
 
-#### A reset the lift refuses
-
-If the lift says that "the reset would leave it outside trust", or that "the trust anchor's boundary
-does not hold" a pallet, the remote holds something the reset does not vouch for: the warehouse that
-made it lacked that, or someone lifted since. `lower` no longer works there to correct it, so make
-the reset in a new clone by the steps above. A warehouse whose own reset was not the one taken no
-longer syncs with the remote (`trust_changed`, with no override).
+The reset vouches for the pallets, notes and keyed values included, as they stand in the warehouse
+that makes it. `lift` refuses one that does not vouch for a pallet the remote holds, and
+`forklift-server` also refuses one made over unlifted work on a pallet the remote has. The remote is
+then left as it was, but the warehouse that made the reset can no longer `lower` from it. A reset made
+in a new clone, with the remote's other pallets lowered there, vouches for them. A new clone has only
+what was lifted.
 
 ### `history_unverified` (exit 34)
 

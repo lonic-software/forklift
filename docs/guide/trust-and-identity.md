@@ -474,9 +474,8 @@ re-accepts, and a remote accepts the reset only from the server operator's stati
 token.
 
 The new anchor vouches for the pallets as they stand in the warehouse that makes it, and
-a lift is refused where the remote holds one it does not vouch for. So where there is a
-remote, make the reset in a new clone of it: [Lost keys](recovery.md#lost-keys-re-genesis)
-has the steps.
+a lift is refused where the remote holds one it does not vouch for
+([lost keys](recovery.md#lost-keys-re-genesis)).
 
 In a served warehouse, run the reset from a clone and lift it to the server, never
 in the served folder itself: there `office regenesis`, like `office enroll` and a

@@ -9297,7 +9297,7 @@ pub async fn push_local_trust(client: &RemoteClient,
 /// cannot be read is an error, never an answer. The office is left out, since the reset adopts it.
 ///
 /// The refusal states the fact and no next step: the way out is a new clone, and what that takes
-/// depends on the remote and on what was never lifted. The recovery guide has the procedure.
+/// depends on the remote and on what was never lifted.
 fn check_reset_vouches(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo) -> Result<(), String> {
     let office_key = office_utils::office_wire_key();
 
