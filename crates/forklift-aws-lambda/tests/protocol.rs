@@ -4125,6 +4125,43 @@ fn a_re_genesis_adopting_no_office_head_is_refused_over_an_unborn_office() {
     assert_eq!(survivor.genesis, held.genesis);
 }
 
+/// The way out of that state, in the order a lift after the re-genesis takes it: the office
+/// history the new anchor adopts, under the anchor held, then the reset, then the new office.
+// Revert: `adopts_mismatch` answers an unborn office as it answers a moved one → the refusal
+// names no lift.
+#[test]
+fn a_re_genesis_lands_over_an_unborn_office_once_the_office_it_adopts_is_lifted() {
+    let area = Area::new("stopped-first-lift");
+    prepare(&area, "wh");
+    area.forklift("wh", &["office", "enroll"]);
+    let office_wire = format!("@{}", OFFICE_PALLET_NAME);
+    let before = harvest(&area.path("wh"));
+    let old_office = before.head_of(&office_wire).expect("office head");
+
+    forklift_core::util::file_utils::remove_dir_all(area.path("keys")).expect("lose the keys");
+    area.forklift("wh", &["office", "regenesis", "--confirm"]);
+    let after = harvest(&area.path("wh"));
+    let reset = after.trust.clone().expect("trust");
+    assert_eq!(reset.adopts.as_ref(), Some(&old_office));
+
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    head.put_trust(&Principal::Static, before.trust.as_ref().expect("trust")).expect("the stopped first lift");
+    upload_all(&head, &after);
+
+    let err = head.put_trust(&Principal::Static, &reset).expect_err("a reset over an unborn office");
+    assert_eq!(err.status, Status::Unprocessable);
+    assert!(err.message.contains("has no office pallet yet") && err.message.contains("forklift lift"), "{}", err.message);
+
+    let lift = |old_head: Option<&String>, new_head: &String| head.ref_update(&Principal::Static, &office_wire,
+        &RefUpdateRequest { old_head: old_head.cloned(), new_head: new_head.clone(), tombstone: None });
+    let new_office = after.head_of(&office_wire).expect("office head");
+
+    lift(None, &old_office).expect("the adopted office, under the anchor held");
+    assert_eq!(head.put_trust(&Principal::Static, &reset).expect("the reset"), TrustResult::Established);
+    lift(Some(&old_office), &new_office).expect("the new office");
+    assert_eq!(head.handshake().expect("handshake").pallets.get(&office_wire), Some(&new_office));
+}
+
 /// Falsifier 4 (over-tightened direction): a pallet the anchor write never names moving
 /// concurrently must not refuse it. This transaction conditions on exactly two inputs — the
 /// incumbent anchor and the office head — never on "nothing else in the warehouse moved".

@@ -3914,12 +3914,8 @@ async fn put_trust(State(state): State<Arc<AppState>>,
                     .map_err(internal)?;
 
                 if anchor.adopts.as_deref() != office_head.as_deref() {
-                    return Err(unprocessable(format!(
-                        "The re-genesis anchor adopts office head {}, but this \
-                        warehouse's office head is {}. The reset would drop history; \
-                        re-run the re-genesis from a warehouse in sync with this one.",
-                        anchor.adopts.as_deref().unwrap_or("(none)"),
-                        office_head.as_deref().unwrap_or("(unborn)")
+                    return Err(unprocessable(office_utils::adopts_mismatch(
+                        anchor.adopts.as_deref(), office_head.as_deref(),
                     )));
                 }
 

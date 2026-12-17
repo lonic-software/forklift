@@ -9134,7 +9134,8 @@ fn check_drop_office(lost: Option<&str>, drop_office: Option<&str>, confirmed: &
 
 /// Push the local trust state (lift direction): establish the anchor on the remote when
 /// it has none, and lift the office pallet so the key registry is on the remote before
-/// the working pallet's signed parcels arrive.
+/// the working pallet's signed parcels arrive. The office lift's outcome counts the parcels of a
+/// stopped first lift this one finished.
 ///
 /// # Arguments
 /// * `client` - The remote.
@@ -9174,6 +9175,10 @@ pub async fn push_local_trust(client: &RemoteClient,
         return Err(office_utils::office_unborn_refusal_over("Nothing was lifted.", Some(lowerable)));
     };
 
+    let office_key = office_utils::office_wire_key();
+    let mut remote_office_head = info.pallets.get(&office_key).cloned();
+    let mut finished = None;
+
     if let Some(remote_trust) = &info.trust {
         if remote_trust.genesis != local.genesis {
             // This warehouse re-genesised and the remote still holds the prior
@@ -9181,6 +9186,16 @@ pub async fn push_local_trust(client: &RemoteClient,
             // authority (the static token) may sanction a trust reset, and only one
             // that adopts the remote's current office head.
             if local.prior_genesis.as_deref() == Some(remote_trust.genesis.as_str()) {
+                // A first lift that stopped between its anchor and its office left the remote
+                // with no office head to adopt. Finish that lift first: the remote judges the
+                // history against the anchor it already holds, as it would have then.
+                if let (None, Some(adopts)) = (&remote_office_head, &local.adopts) {
+                    finished = Some(lift_pallet_inner(
+                        client, &office_key, adopts, None, None, false, info, &Progress::NONE,
+                    ).await?);
+                    remote_office_head = Some(adopts.clone());
+                }
+
                 client.put_trust(&TrustAnchorDto::from(&local)).await?;
             } else {
                 return Err(trust_utils::anchor_changed(
@@ -9199,23 +9214,24 @@ pub async fn push_local_trust(client: &RemoteClient,
         client.put_trust(&TrustAnchorDto::from(&local)).await?;
     }
 
-
     // Right after a re-genesis the office lift replaces the remote's chain instead of
     // extending it — allowed exactly when the local anchor adopts the remote's head.
-    let office_key = office_utils::office_wire_key();
-    let remote_office_head = info.pallets.get(&office_key).map(|hash| hash.as_str());
-    let adopted_reset = local.adopts.as_deref() == remote_office_head && remote_office_head.is_some();
+    let adopted_reset = remote_office_head.is_some() && local.adopts == remote_office_head;
 
-    let result = lift_pallet_inner(
+    let mut result = lift_pallet_inner(
         client,
         &office_key,
         &office_head,
-        remote_office_head,
+        remote_office_head.as_deref(),
         None,
         adopted_reset,
         info,
         &Progress::NONE,
     ).await?;
+
+    if let (LiftResult::Lifted(stats), Some(LiftResult::Lifted(earlier))) = (&mut result, &finished) {
+        stats.new_parcels += earlier.new_parcels;
+    }
 
     Ok(Some(result))
 }

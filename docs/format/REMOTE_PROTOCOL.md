@@ -600,7 +600,10 @@ with the static token — per-operator tokens derive their authority from the ch
 replaced, so they cannot sanction its replacement (`403`). The replacement is logged
 loudly. An anchor with a `prior_genesis` and no `adopts` is malformed: `PUT /v1/trust` answers
 `422`, even while `@office` is unborn, and a client refuses a remote whose handshake
-declares one. The subsequent office ref update is the one sanctioned non-fast-forward: allowed
+declares one. Over an unborn `@office`, where a first lift stopped after the anchor, any
+re-genesis is `422` too, as there is no head to adopt: a client first lifts `@office` at the head
+its anchor adopts, judged against the anchor the remote holds, and then sends the re-genesis.
+The subsequent office ref update is the one sanctioned non-fast-forward: allowed
 exactly when the head being moved away from is the anchor's `adopts` pin. Clients that
 pinned the old anchor refuse to sync until their holder consciously re-accepts
 (`office accept-regenesis --confirm <genesis>`, which accepts only the genesis the remote

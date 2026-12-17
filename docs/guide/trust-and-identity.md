@@ -489,7 +489,9 @@ office or the anchor moved while it ran.
 The attested history travels with the anchor. Accepting the reset, or cloning
 from the remote after it, fetches the old office chain. Lifting a re-genesis to a
 remote that has no anchor yet uploads that chain first. A server refuses an anchor
-whose attested history it does not hold.
+whose attested history it does not hold. If the first lift to a remote stopped after the
+anchor and before the office, the lift after a re-genesis finishes it, so the remote
+holds the old office chain, and then replaces the anchor.
 
 Every other clone's next sync is refused, naming the new genesis. On each, after
 verifying out-of-band that the reset is legitimate **and** that the genesis is

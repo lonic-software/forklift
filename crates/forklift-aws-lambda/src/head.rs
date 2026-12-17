@@ -873,17 +873,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// The re-genesis refusal for an anchor whose `adopts` does not name the warehouse's office
     /// head — `422`, since the reset would silently drop history.
     ///
-    /// One helper for both the read-side test and the write's own `OfficeMoved` refusal. They are
-    /// the same refusal about the same mismatch, and two hand-written copies of a message this
-    /// specific would drift.
+    /// One helper for both the read-side test and the write's own `OfficeMoved` refusal: they are
+    /// the same refusal about the same mismatch, in the words `forklift-server` uses.
     fn adopts_mismatch(&self, adopts: Option<&str>, office_head: Option<&str>) -> HeadError {
-        HeadError::unprocessable(format!(
-            "The re-genesis anchor adopts office head {}, but this warehouse's office \
-            head is {}. The reset would drop history; re-run the re-genesis from a \
-            warehouse in sync with this one.",
-            adopts.unwrap_or("(none)"),
-            office_head.unwrap_or("(unborn)")
-        ))
+        HeadError::unprocessable(office_utils::adopts_mismatch(adopts, office_head))
     }
 
     /// `POST /v1/pallets/{name}` — the CAS ref update, the commit point of a lift and the

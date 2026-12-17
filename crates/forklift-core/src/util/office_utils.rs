@@ -1579,6 +1579,27 @@ pub struct TrustInstall<'a> {
     pub mode: TrustReadMode,
 }
 
+/// Why a server refuses a re-genesis anchor whose `adopts` does not name the office head it holds.
+/// Over an unborn office there is no head to be in sync with: the step named is the lift that
+/// brings the adopted history first (`remote_utils::push_local_trust`).
+pub fn adopts_mismatch(adopts: Option<&str>, office_head: Option<&str>) -> String {
+    let adopts = adopts.unwrap_or("(none)");
+
+    match office_head {
+        Some(office_head) => format!(
+            "The re-genesis anchor adopts office head {}, but this warehouse's office head is {}. The \
+            reset would drop history; re-run the re-genesis from a warehouse in sync with this one.",
+            adopts, office_head
+        ),
+        None => format!(
+            "The re-genesis anchor adopts office head {}, but this warehouse has no office pallet yet, \
+            only the trust anchor. The office history up to that head has to be lifted before the \
+            reset: \"forklift lift\", run where the re-genesis was made, lifts both in that order.",
+            adopts
+        ),
+    }
+}
+
 /// Why a re-genesis anchor that adopts no office head is refused, by [`install_trust`] and wherever
 /// an anchor is read off the wire
 /// ([`TrustAnchorDto::validate`](crate::model::remote::TrustAnchorDto::validate)).

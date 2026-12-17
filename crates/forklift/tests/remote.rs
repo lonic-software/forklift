@@ -4953,6 +4953,59 @@ fn a_regenesis_lifted_to_a_fresh_remote_carries_its_adopted_history() {
         healed.status.code(), stderr(&healed));
 }
 
+/// A first lift that stopped between the trust anchor and the office leaves a remote no re-genesis
+/// can adopt an office head from. The lift after the re-genesis finishes that first lift, then
+/// replaces the anchor, so the remote never drops the old office chain.
+// Revert: drop the lift of `adopts` from `push_local_trust` → the lift is refused, 422.
+// Revert: lift it without setting `remote_office_head` → the new chain is offered as a creation.
+#[test]
+fn a_regenesis_lifts_to_a_remote_whose_first_lift_stopped_before_its_office() {
+    let area = TestArea::new("regenesis-stopped-first-lift");
+    let server = Server::start(&area, Some("root"));
+
+    prepare_warehouse(&area, "a", &server.url);
+    assert_success(&area.forklift("a", &["config", "set", "remote.token", "root"]));
+    area.write_file("a/code.txt", "v1\n");
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "base"]));
+    assert_success(&area.forklift("a", &["office", "enroll"]));
+    let old_office = area.read_file("a/.forklift/meta/office").trim().to_string();
+
+    // The stopped first lift: the anchor alone reached the remote.
+    let put_anchor = || {
+        let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
+        let anchor = forklift_core::util::office_utils::read_trust_anchor().unwrap().unwrap();
+        let body = serde_json::to_string(&forklift_core::model::remote::TrustAnchorDto::from(&anchor)).unwrap();
+        http_send_json_as(&server.url, "PUT", "/v1/trust", &body, Some("root"))
+    };
+    let (status, response) = put_anchor();
+    assert!(status.contains("201"), "{} {}", status, response);
+
+    forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+    let new_office = area.read_file("a/.forklift/meta/office").trim().to_string();
+
+    // The anchor alone is still refused, and the refusal names the lift performed below.
+    let (status, response) = put_anchor();
+    assert!(status.contains("422"), "{} {}", status, response);
+    assert!(response.contains("has no office pallet yet") && response.contains("forklift lift"), "{}", response);
+
+    let lifted = json_of(&area.forklift("a", &["--json", "lift"]));
+    assert_eq!(lifted["ok"], true, "{}", lifted);
+    assert_eq!(lifted["data"]["office_new_parcels"], 2, "the old office parcel and the new one: {}", lifted);
+
+    let remote_office = area.read_file("server-root/.forklift/meta/office");
+    assert_eq!(remote_office.trim(), new_office);
+    assert!(area.read_file("server-root/.forklift/trust").contains(&format!("adopts = \"{}\"", old_office)));
+
+    let again = json_of(&area.forklift("a", &["--json", "lift"]));
+    assert_eq!(again["ok"], true, "{}", again);
+    assert!(again["data"]["office_new_parcels"].is_null(), "{}", again);
+
+    assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
+    assert_success(&area.forklift("c", &["audit"]));
+}
+
 /// FORK-262: a sparse clone never fetched what lies outside its scope, so heal's torn-taint
 /// rescan must not record those sealed objects as vanished. Signing is on, so the walk also
 /// starts from the trust pins and the meta pallets.
