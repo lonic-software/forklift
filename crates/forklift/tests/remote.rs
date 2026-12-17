@@ -5137,8 +5137,8 @@ fn a_malformed_regenesis_anchor_moves_nothing_on_the_remote() {
 }
 
 /// A reset that does not vouch for what a clone lifted meanwhile, a user pallet or a meta one, is
-/// refused by the lift itself, with the remote as it was: a remote may not look. The way out it
-/// names works.
+/// refused by the lift itself, with the remote as it was: a remote may not look. The way out the
+/// recovery guide gives, a reset made in a new clone, works.
 // Revert: drop `check_reset_vouches` from `push_local_trust` → the server's 409 answers, not the lift.
 // Revert: leave the meta pallets out of it → the server's 409 answers the "@kv" row.
 #[test]
@@ -5170,7 +5170,7 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
 
             assert!(!refused.status.success(), "{}", row);
             assert!(said.contains(&format!("The remote's pallet \"{}\" is at", pallet)), "{}: {}", row, said);
-            assert!(said.contains("Next step: clone the remote again") && said.contains("does not come along"), "{}: {}", row, said);
+            assert!(said.contains("this warehouse cannot finish the reset") && !said.contains("Next step"), "{}: {}", row, said);
             assert_eq!(served_trust(&area), before, "{}", row);
 
             assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
@@ -5183,6 +5183,37 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
             assert_ne!(served_trust(&area), before, "{}", row);
         }
     }
+}
+
+/// What the recovery guide says to do before a reset is enough, and needs no key: lift each pallet
+/// that is ahead from the pallet itself, and the keyed values go along.
+#[test]
+fn a_warehouse_without_keys_lifts_what_is_ahead_before_its_regenesis() {
+    let area = TestArea::new("regenesis-ahead-first");
+    let _server = enrolled_over_a_remote(&area, "in sync");
+    for pallet in ["main", "side"] {
+        if pallet == "side" {
+            assert_success(&area.forklift("a", &["pallet", "create", "side"]));
+        }
+        area.write_file("a/code.txt", pallet);
+        assert_success(&area.forklift("a", &["load", "."]));
+        assert_success(&area.forklift("a", &["stack", "-m", "ahead"]));
+    }
+    assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "green"]));
+    forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+
+    let before = served_trust(&area);
+    assert_success(&area.forklift("a", &["lift"]));
+    assert_success(&area.forklift("a", &["shift", "main"]));
+    assert_success(&area.forklift("a", &["lift"]));
+    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+    assert_success(&area.forklift("a", &["lift"]));
+
+    for pallet in ["main", "side"] {
+        assert_eq!(pallet_head(&area, "server-root", pallet), pallet_head(&area, "a", pallet), "{}", pallet);
+    }
+    assert!(area.path("server-root/.forklift/meta/kv").exists());
+    assert_ne!(served_trust(&area), before);
 }
 
 /// A parcel stacked here and not lifted leaves the remote's head in the history the reset vouches

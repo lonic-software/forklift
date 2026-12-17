@@ -9296,8 +9296,8 @@ pub async fn push_local_trust(client: &RemoteClient,
 /// so the lift looks before it sends one. A head this warehouse lacks is not reached; a store that
 /// cannot be read is an error, never an answer. The office is left out, since the reset adopts it.
 ///
-/// Nothing here can bring the head in any more, so the way out is the remote's: a new clone makes
-/// the re-genesis instead. It needs the remote to hold an office, which a clone refuses to lack.
+/// Nothing here can bring the head in any more. The way out is a new clone and depends on what the
+/// remote holds, so the refusal states the fact and the recovery guide has the procedure.
 fn check_reset_vouches(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo) -> Result<(), String> {
     let office_key = office_utils::office_wire_key();
 
@@ -9311,26 +9311,17 @@ fn check_reset_vouches(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo)
         }
 
         if !reached {
-            let refused = format!(
+            return Err(format!(
                 "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its \
-                re-genesis vouches for: the reset would leave it outside trust. Nothing was lifted.",
+                re-genesis vouches for: the reset would leave it outside trust. While the remote stands so, \
+                this warehouse cannot finish the reset. Nothing was lifted.",
                 name, head
-            );
-
-            return Err(match info.pallets.contains_key(&office_key) {
-                true => crate::error::with_next_step(&refused, RESET_FROM_A_CLONE),
-                false => refused,
-            });
+            ));
         }
     }
 
     Ok(())
 }
-
-/// The way out of a re-genesis that does not vouch for what the remote holds, and what it costs.
-const RESET_FROM_A_CLONE: &str = "clone the remote again, \"forklift lower <pallet>\" each of its other \
-    pallets there, then run \"forklift office regenesis --confirm\" and \"forklift lift\" in that clone. \
-    What this warehouse has not lifted, office changes included, does not come along";
 
 /// The outcome of lifting one meta pallet (its wire ref, e.g. `@manifest`).
 pub struct MetaPalletLift {

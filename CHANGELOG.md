@@ -1010,7 +1010,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   warehouse in sync with the remote, which this one could no longer become. `lift` now brings the
   remote's office up to date and then replaces the anchor. Both servers answer that mismatch last,
   so a reset refused for any other reason leaves the remote unchanged. `lift` itself refuses a reset
-  that would leave a pallet on the remote outside trust, and names the way out.
+  that would leave a pallet on the remote outside trust.
 - **`lift` no longer sends a trust anchor that does not verify the office beside it.** A re-genesis
   that stopped between its two writes could be lifted, and left a remote nobody could clone. The
   lift is now refused as `trust_damaged`: `forklift heal` undoes the half that was written, and the
