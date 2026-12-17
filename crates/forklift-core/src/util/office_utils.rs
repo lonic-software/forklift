@@ -1621,12 +1621,12 @@ pub enum TrustInstalled {
 /// lock: the only way an anchor is written. The one-way door: an anchor is replaced only by a
 /// re-genesis whose chain of custody matches (`replaces`), never removed.
 ///
-/// Under the hold, the anchor, the boundary and, last, the office are checked against what the
-/// caller read, then the anchor is written, then the office moves. `OfficeMoved` so means that
-/// nothing but the office's position refused: a client a server answers so may lift the office to
-/// where the anchor needs it and send the anchor again (`remote_utils::push_local_trust`). So no other bay ever sees the new
-/// anchor beside the old office, and a refused precondition writes nothing. Before the anchor is
-/// written, a copy left behind the one it replaces is brought level where heal would write it
+/// Under the hold, the anchor, the boundary and the office are checked against what the caller
+/// read, then the anchor is written, then the office moves. So no other bay ever sees the new
+/// anchor beside the old office, and a refused precondition writes nothing. A re-genesis checks
+/// the office last, so its `OfficeMoved` means that nothing but the office's position refused: a
+/// client a server answers so may lift the office to where the anchor needs it and send the anchor
+/// again (`remote_utils::push_local_trust`). Before the anchor is written, a copy left behind the one it replaces is brought level where heal would write it
 /// ([`level_trust_copy`]). Its parcels are built and signed
 /// before, outside the hold. A write can land and still fail, so on any error both files are read
 /// back before anything is decided: both new stands but still reports the failure (a write that
