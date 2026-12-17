@@ -497,6 +497,19 @@ whose attested history it does not hold. If the remote's office is behind the hi
 anchor attests (the first lift stopped before the office, or an office change was never
 lifted), the lift brings it up to date first and then replaces the anchor.
 
+You can reset trust again before the last reset was lifted, for example when the new key is lost too.
+The next `lift` then replaces the remote's older anchor with the latest one directly. Make that lift
+from the warehouse that made the resets, which has the record of them: from another one it may be
+refused with `trust_changed`. Such a remote receives the latest reset only:
+
+- The resets in between, and the office changes made under them, stay in the warehouse that made
+  them. Clones of the remote accept the latest reset as they would any other.
+- A warehouse that already took one of the resets in between, from another remote, cannot accept the
+  latest one from this remote.
+- The description of the new office's genesis parcel names the office head it replaced in the
+  warehouse that made it. The remote's anchor names an earlier one, which is the attested history
+  you find there.
+
 Every other clone's next sync is refused, naming the new genesis. On each, after
 verifying out-of-band that the reset is legitimate **and** that the genesis is
 the one the refusal named:
