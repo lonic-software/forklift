@@ -852,22 +852,25 @@ you who stacked it.
 - If another admin holds one, have them [re-key you](trust-and-identity.md#3-adding-people).
 
 If every key is gone and no admin is left, reset trust. The reset vouches for the pallets as they
-stand in the warehouse that makes it, so first bring this one level with the remote:
+stand in the warehouse that makes it. If the warehouse has a remote, make the reset in a new clone,
+which starts from what the remote holds:
 
-1. Run `forklift lift` on each pallet with work to publish. Every lift also publishes tags, keyed
-   values, notes and approvals, so run it once even if no pallet has any.
-2. Run `forklift pallet list --remote --all`. Every line has to read `same as here`. Where a line
-   names a command, run it and look again; one that reads `ahead here` goes with the next lift.
-
-Neither `lift` nor `lower` asks for a key unless it has something to sign, such as a merge. If one
-does, or a line stays under `Not compared`, make the reset in a new clone instead,
-[as below](#a-reset-the-lift-refuses).
+1. In the old warehouse, `forklift lift` what you still can, from each pallet with work to publish.
+   If a lift is refused, that work is only there: keep the old warehouse, and copy the files over by
+   hand.
+2. `forklift clone` the remote. In the clone, run `forklift pallet list --remote`, and
+   `forklift lower <pallet>` for each pallet it shows as `not here`. Leave the deleted ones deleted.
+   If it has a `Not compared` section, stop: use a version of Forklift that can read those names.
+3. Make the reset in the clone, and lift it:
 
 ```sh
 forklift office regenesis             # shows what it would reset
 forklift office regenesis --confirm
 forklift lift                         # needs the server operator's static token
 ```
+
+If `regenesis` refuses because you have a usable key, no reset is needed. Without a remote, run the
+first two commands in the warehouse itself.
 
 Everyone with a clone then gets `trust_changed` and must accept the new genesis, as above. Old history
 stays readable, but its guarantee drops from verified to attested. It is refused while you are an
@@ -876,17 +879,10 @@ admin with a usable key. See [re-genesis](trust-and-identity.md#9-recovery-re-ge
 #### A reset the lift refuses
 
 If the lift says that "the reset would leave it outside trust", or that "the trust anchor's boundary
-does not hold" a pallet, the reset was made in a warehouse that was not level with the remote, and
-`lower` no longer works there to correct it. Make the reset in a new clone:
-
-1. `forklift clone` the remote again, and `forklift lower <pallet>` each of its other pallets there.
-2. If you still cannot sign in that clone, run `forklift office regenesis --confirm` there.
-   If it refuses because you have a usable key, no reset is needed.
-3. `forklift lift` from that clone, with the server operator's static token if you made the reset.
-
-Work in that clone from then on. It does not have what was never lifted from the old warehouse. If
-you had made a reset there too, the old warehouse no longer syncs with the remote (`trust_changed`,
-with no override). Otherwise it can accept the new genesis, like every other clone.
+does not hold" a pallet, the remote holds something the reset does not vouch for: the warehouse that
+made it lacked that, or someone lifted since. `lower` no longer works there to correct it, so make
+the reset in a new clone by the steps above. A warehouse whose own reset was not the one taken no
+longer syncs with the remote (`trust_changed`, with no override).
 
 ### `history_unverified` (exit 34)
 

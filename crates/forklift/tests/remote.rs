@@ -5136,10 +5136,10 @@ fn a_malformed_regenesis_anchor_moves_nothing_on_the_remote() {
     assert_eq!(served_trust(&area), before);
 }
 
-/// How `a` stands to each pallet its remote holds, meta pallets included, as the recovery guide has
-/// the reader look before a reset. Every pallet of the remote is compared.
-fn relations_to_the_remote(area: &TestArea) -> std::collections::BTreeMap<String, String> {
-    let listed = area.forklift("a", &["--json", "pallet", "list", "--remote", "--all"]);
+/// How the warehouse at `dir` stands to each pallet its remote holds, meta pallets included, by
+/// `pallet list --remote --all`. Every pallet of the remote is compared.
+fn relations_to_the_remote(area: &TestArea, dir: &str) -> std::collections::BTreeMap<String, String> {
+    let listed = area.forklift(dir, &["--json", "pallet", "list", "--remote", "--all"]);
     assert_success(&listed);
     let data = &json_of(&listed)["data"];
     assert!(data["unnamed"].as_array().is_none_or(|unnamed| unnamed.is_empty()), "{}", data);
@@ -5175,7 +5175,7 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
             }
             assert_success(&area.forklift("b", &["lift"]));
             let relation = if pallet == "main" { "differs" } else { "absent" };
-            assert_eq!(relations_to_the_remote(&area)[pallet], relation, "{}", row);
+            assert_eq!(relations_to_the_remote(&area, "a")[pallet], relation, "{}", row);
 
             forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
             assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
@@ -5192,6 +5192,8 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
             if pallet == "side" {
                 assert_success(&area.forklift("c", &["lower", "side"]));
             }
+            let relations = relations_to_the_remote(&area, "c");
+            assert!(relations.contains_key(pallet) && relations.values().all(|relation| relation == "same"), "{}: {:?}", row, relations);
             for step in [&["office", "regenesis", "--confirm"][..], &["lift"], &["audit"]] {
                 assert_success(&area.forklift("c", step));
             }
@@ -5201,8 +5203,8 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
 }
 
 /// A warehouse without keys lifts what it signed while it held them, lowers what another clone
-/// lifted, and is then level with the remote by the listing the recovery guide names. The reset made
-/// there is taken.
+/// lifted, and is then level with the remote by `pallet list --remote --all`. The reset made there is
+/// taken.
 #[test]
 fn a_regenesis_made_level_with_the_remote_is_taken() {
     let area = TestArea::new("regenesis-level");
@@ -5229,7 +5231,7 @@ fn a_regenesis_made_level_with_the_remote_is_taken() {
     assert_success(&area.forklift("a", &["shift", "main"]));
     assert_success(&area.forklift("a", &["lift"]));
     assert_success(&area.forklift("a", &["lower", "theirs"]));
-    let relations = relations_to_the_remote(&area);
+    let relations = relations_to_the_remote(&area, "a");
     for pallet in ["main", "side", "theirs", "@kv", "@manifest", "@office"] {
         assert!(relations.contains_key(pallet), "{}: {:?}", pallet, relations);
     }
@@ -5238,7 +5240,7 @@ fn a_regenesis_made_level_with_the_remote_is_taken() {
     assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
     assert_success(&area.forklift("a", &["lift"]));
     assert_ne!(served_trust(&area), before);
-    assert!(relations_to_the_remote(&area).values().all(|relation| relation == "same"));
+    assert!(relations_to_the_remote(&area, "a").values().all(|relation| relation == "same"));
 }
 
 /// A parcel stacked here and not lifted leaves the remote's head in the history the reset vouches
