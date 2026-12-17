@@ -477,11 +477,11 @@ revocation by more than about a day.
   first request, and again at its next one after the server let it go), and when a client sends
   the anchor the root already holds. Where the copy does not match the trust file and heal would
   not write it, or it cannot be checked, the root is still served and the request still succeeds,
-  the copy is left, and the log names the root and says to run `forklift heal` in it. The log says
-  the same when another process still holds the root's ref lock about ten seconds after the server
-  started serving it. A re-genesis
-  over a copy that does not match the trust file is refused, with nothing written, while the copy
-  cannot be checked because the served mark or the tombstone list is lost or damaged.
+  the copy is left, and the log names the root and says to run `forklift heal` in it. So it
+  does when the copy does not match, or cannot be checked, and the root's ref lock was busy at every
+  try in about the first ten seconds of serving the root. A re-genesis over a copy that does not
+  match the trust file is refused, with nothing written, while the copy cannot be checked because
+  the served mark or the tombstone list is lost or damaged.
 - **Damaged signature:** a lift whose check meets a signature in the root's own office pallet that
   does not read answers 503 with `signature_damaged` and no `Retry-After`; the log names the parcel,
   the response does not. Restore the root's objects from a backup.

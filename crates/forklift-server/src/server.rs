@@ -5030,7 +5030,7 @@ fn start_serving(state: &Arc<AppState>, handle: &Arc<WarehouseHandle>) {
 }
 
 /// How often [`level_served_copy`] tries the ref lock before it leaves the copy and says so. The
-/// lock is held for moments, so one busy this many times over is held by something stuck.
+/// lock is held for moments, so one busy at every try is most likely held by something stuck.
 const TRUST_COPY_TRIES: usize = 10;
 
 /// How long [`level_served_copy`] waits between its tries.
@@ -5041,7 +5041,7 @@ const TRUST_COPY_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
 /// copy write leaves the copy behind, and no client mends it: the anchor is in place, so none sends
 /// it again.
 ///
-/// A ref lock another process holds is tried again rather than waited for, `tries` times in all and
+/// A ref lock another holder has is tried again rather than waited for, `tries` times in all and
 /// `wait` apart; then the copy is left, and the log says so. Between tries this holds no reference
 /// to the handle, as [`watch_withheld`] holds none, so it holds up no drain, let-go or shutdown.
 /// Time the handle spends draining counts as no try. It ends early once the handle is no longer
@@ -5083,8 +5083,8 @@ async fn level_served_copy(
 
     tracing::warn!(
         root = %root.display(),
-        "the trust file's copy was not checked or written: another process keeps the warehouse's ref lock; once \
-        that process is done, run \"forklift heal\" in the warehouse's folder"
+        "the trust file's copy was not brought level with the trust file: the warehouse's ref lock was busy at \
+        every try; once it is free, run \"forklift heal\" in the warehouse's folder"
     );
 }
 
@@ -12889,15 +12889,18 @@ mod tests {
                     .expect("the tries must end while the lock stays held");
                 drop(logging);
                 let logged = std::fs::read_to_string(&log).unwrap();
-                assert!(logged.lines().any(|line| line.contains("another process keeps the warehouse's ref lock")
+                assert!(logged.lines().any(|line| line.contains("ref lock was busy at every try")
                     && line.contains("w1") && line.contains("forklift heal")), "{}: the log: {}", what, logged);
 
                 assert!(!copy.exists(), "{}: nothing is written without the lock", what);
+                // Idle again once its first try found the lock held: what writes the copy is a later one.
+                let handle = resolve_warehouse(&state, &warehouse_params("w1")).unwrap();
+                let levelling = tokio::spawn(level_served_copy(
+                    Arc::clone(&state), handle, usize::MAX, std::time::Duration::from_millis(10)));
+                settle(&state, "w1").await;
                 drop(held);
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-                while !copy.exists() && tokio::time::Instant::now() < deadline {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
+                tokio::time::timeout(std::time::Duration::from_secs(30), levelling).await
+                    .expect("the tries must end once the lock is free").unwrap();
                 settle(&state, "w1").await;
             }
 
