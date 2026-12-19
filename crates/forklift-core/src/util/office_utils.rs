@@ -814,7 +814,7 @@ fn decode_trust_file_judged(bytes: &[u8]) -> Result<TrustAnchor, TrustReadError>
     decoded.map_err(|error| {
         let (why, said) = match error {
             TrustDecodeError::Newer(message) => return TrustReadError::Newer(message),
-            TrustDecodeError::Damaged(why) => (why, "is damaged, and its anchor cannot be read"),
+            TrustDecodeError::Damaged(why) => (why, "does not read as an anchor"),
             TrustDecodeError::Older(why) => (why, "was written by an older version of Forklift, which this version does not read"),
         };
         let ways_out = heal_trust_verdict();
@@ -4900,7 +4900,7 @@ pub(crate) mod tests {
                 assert_eq!(error.contains("was written by an older version of Forklift, which this version does not read"),
                     name == "older", "{}: {}", name, error);
                 if matches!(name, "garbled" | "unversioned" | "older") {
-                    assert_eq!(error.contains("is damaged, and its anchor cannot be read"), name != "older", "{}: {}", name, error);
+                    assert_eq!(error.contains("does not read as an anchor"), name != "older", "{}: {}", name, error);
                 }
             }
 
