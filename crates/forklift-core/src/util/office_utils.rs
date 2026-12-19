@@ -2140,35 +2140,47 @@ fn refuse_unwritable_copy_in(copy: Result<Option<Vec<u8>>, TrustFileError>) -> R
     }
 }
 
-/// Whether a newer version of Forklift wrote the trust file, or, with `copy`, its copy: the
-/// refusal that says so, naming the file by its path, or `None` when no file asked about stands as
-/// one that version wrote. A server asks before it serves a root, since every read of the anchor
-/// refuses such a trust file, uncoded; and about the copy before a first serve, which
-/// [`refuse_unsettled_trust`] refuses over a copy a newer version wrote.
+/// Whether a newer version of Forklift wrote the trust file, or, at a `first_serve`, its copy: the
+/// refusal that says so, naming the file by its path, or `None`. A server asks before it serves a
+/// root, since every read of the anchor refuses such a trust file, uncoded. The copy is asked about
+/// as [`refuse_unsettled_trust`] judges it at a first serve: only beside something standing at the
+/// trust file's path, since a missing trust file is the coded read's to judge.
 ///
 /// # Returns
 /// * `Ok(Some(String))` - The refusal, for the trust file when both were written by a newer
 ///                        version.
-/// * `Ok(None)`         - No file asked about is one a newer version wrote, or none stands.
+/// * `Ok(None)`         - Neither file asked about is one a newer version wrote, or neither
+///                        stands.
 /// * `Err(String)`      - A file asked about could not be read.
-pub fn trust_written_by_newer(copy: bool) -> Result<Option<String>, String> {
-    let names: &[&str] = if copy { &[FILE_NAME_TRUST, FILE_NAME_TRUST_COPY] } else { &[FILE_NAME_TRUST] };
-    for &name in names {
-        let Some(Ok(bytes)) = read_trust_entry(name)? else {
-            continue;
-        };
-        let Some(refusal) = newer_refusal_in(&bytes) else {
-            continue;
-        };
-        let path = forklift_root().join(name);
-
-        return Ok(Some(match name {
-            FILE_NAME_TRUST => format!("{} It stands at \"{}\".", refusal, path.to_string_lossy()),
-            _ => newer_copy_refusal(&refusal, &path),
-        }));
+pub fn trust_written_by_newer(first_serve: bool) -> Result<Option<String>, String> {
+    let Some(trust) = read_trust_entry(FILE_NAME_TRUST)? else {
+        return Ok(None);
+    };
+    if let Some(refusal) = trust.as_ref().ok().and_then(|bytes| newer_refusal_in(bytes)) {
+        let path = forklift_root().join(FILE_NAME_TRUST);
+        return Ok(Some(format!("{} It stands at \"{}\".", refusal, path.to_string_lossy())));
     }
 
-    Ok(None)
+    match first_serve {
+        true => copy_written_by_newer(),
+        false => Ok(None),
+    }
+}
+
+/// Whether a newer version of Forklift wrote the trust file's copy: the refusal that says so,
+/// naming the copy by its path, or `None`. [`install_trust`] refuses to write over such a copy,
+/// uncoded, so a server asks before an install.
+///
+/// # Returns
+/// * `Ok(Some(String))` - The refusal.
+/// * `Ok(None)`         - The copy is not one a newer version wrote, or no file stands there.
+/// * `Err(String)`      - It could not be read.
+pub fn copy_written_by_newer() -> Result<Option<String>, String> {
+    let Some(Ok(bytes)) = read_trust_entry(FILE_NAME_TRUST_COPY)? else {
+        return Ok(None);
+    };
+
+    Ok(newer_refusal_in(&bytes).map(|refusal| newer_copy_refusal(&refusal, &forklift_root().join(FILE_NAME_TRUST_COPY))))
 }
 
 /// The refusal of trust-file `bytes` a newer version of Forklift wrote, which only that version

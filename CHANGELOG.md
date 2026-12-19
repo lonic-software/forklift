@@ -1004,11 +1004,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
-- **`forklift-server` refuses to serve a warehouse whose trust file a newer Forklift wrote,** as it
-  refuses one in another format: `serve --root` refuses it, and a `--warehouses` server answers `503`
-  for it and logs the file. So it does at a warehouse's first serve over such a copy of the trust
-  file. Before, a request was answered `500` with the reader's message, which at the first serve
-  named the file's path on the server.
+- **`forklift-server` refuses to serve a warehouse whose trust file a newer Forklift wrote,** or
+  whose copy of that file a newer Forklift wrote when the warehouse was never served: `serve --root`
+  refuses to start and names the file, and a `--warehouses` server answers `503`, telling the
+  operator to upgrade the server, and logs the file. A re-genesis over such a copy is answered the
+  same way. Before, each was answered `500` with a message that could name the file's path on the
+  server.
 - **A remote that does not hold a trust reset held here is no longer called another warehouse.**
   `lower`, `office accept-regenesis` and the other commands that compare the remote's trust anchor
   with this warehouse's refused the remote with `trust_changed` as another warehouse, tampering or a

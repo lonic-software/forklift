@@ -290,18 +290,6 @@ impl WarehouseHandle {
 
             let _scope = StorageRootScope::enter(&root);
 
-            // A trust file a newer Forklift wrote is the format's refusal too: every read of the
-            // anchor would refuse it, uncoded, so a request would answer a 500 carrying the
-            // reader's message. So is its copy where the first serve refuses one, in a root never
-            // served, whose refusal names this host's path. A root served before keeps serving
-            // beside such a copy, which only heal reads. A file or a served state that cannot be
-            // read is left to the reads that judge it.
-            let first = forklift_core::util::tombstone_utils::served_state()
-                .is_ok_and(|state| state == forklift_core::util::tombstone_utils::ServedState::Never);
-            if let Ok(Some(reason)) = office_utils::trust_written_by_newer(first) {
-                return Err(ServingRefusal::OtherFormat(reason));
-            }
-
             // Before the locks, so a sparse root under a running scope prune is told it is partial,
             // not busy. By the mode alone, which says what the root holds whatever its fetch scope
             // file does: a partial root with a damaged one is still partial, not damaged. The
@@ -325,6 +313,19 @@ impl WarehouseHandle {
             let unavailable = unavailable::absent_count().map_err(ServingRefusal::Unreadable)?;
             if unavailable > 0 {
                 return Err(ServingRefusal::Unavailable(unavailable));
+            }
+
+            // A trust file a newer Forklift wrote: every read of the anchor would refuse it,
+            // uncoded, so a request would answer a 500 carrying the reader's message. So is its
+            // copy where a first serve would refuse one (`refuse_unsettled_trust`), with a message
+            // naming this host's path. A root served before serves beside such a copy; a trust
+            // install there is refused on its own ([`refuse_newer_trust_copy`]). After the
+            // refusals that hold whatever version wrote the trust file, before the locks. A file or
+            // a served state that cannot be read is left to the reads that judge it.
+            let first = forklift_core::util::tombstone_utils::served_state()
+                .is_ok_and(|state| state == forklift_core::util::tombstone_utils::ServedState::Never);
+            if let Ok(Some(reason)) = office_utils::trust_written_by_newer(first) {
+                return Err(ServingRefusal::NewerTrust(reason));
             }
 
             // Only a holder is busy (a 503 the client waits out). A lock file that cannot be opened
@@ -427,10 +428,13 @@ enum ServingRefusal {
     /// It holds a clone that has not finished: it is resumed or deleted first.
     Unfinished(String),
 
-    /// It is in a format this build does not read, a newer Forklift wrote its trust file (or, in a
-    /// root never served, the trust file's copy), or an upgrade of it has not finished or is
+    /// It is in a format this build does not read, or an upgrade of it has not finished or is
     /// running. One whose format could not be checked is [`ServingRefusal::Unreadable`]. The others this server holds are served all the same.
     OtherFormat(String),
+
+    /// A newer Forklift wrote its trust file, or, in a root never served, the trust file's copy,
+    /// which only a server of that version reads.
+    NewerTrust(String),
 
     /// Its warehouse marker, fetch scope, sealed-object record, origin record or unavailable record
     /// could not be read, its served mark could not be read or written, or the file of its serve
@@ -467,6 +471,7 @@ impl ServingRefusal {
             ServingRefusal::Busy(reason)
             | ServingRefusal::Unfinished(reason)
             | ServingRefusal::OtherFormat(reason)
+            | ServingRefusal::NewerTrust(reason)
             | ServingRefusal::Unreadable(reason) => reason,
             ServingRefusal::Changing => format!(
                 "{} is not served yet: a command is writing to it. Try again once it finishes.",
@@ -1872,6 +1877,27 @@ fn trust_install_refusal(error: RefUpdateError) -> HandlerError {
     }
 }
 
+/// What a client is told of a trust file, or its copy, that a newer Forklift wrote: never its path
+/// on this host.
+const NEWER_TRUST_SAID: &str = "a newer version of Forklift wrote its trust file or that file's copy.";
+
+/// Refuse a re-genesis over a trust file copy that a newer Forklift wrote, which the install would
+/// refuse with a message naming this host's path, as a 503 for the operator, the cause going to the
+/// log. A root never served with such a copy is not served at all ([`WarehouseHandle::serving`]),
+/// and a first anchor is not reached over a standing copy: the anchor's read refuses it as lost.
+fn refuse_newer_trust_copy() -> Result<(), HandlerError> {
+    match office_utils::copy_written_by_newer().map_err(internal)? {
+        Some(reason) => {
+            tracing::error!(%reason, "a trust install was refused: the trust file's copy");
+            Err((StatusCode::SERVICE_UNAVAILABLE, format!(
+                "The trust anchor cannot be installed here: {} The server's operator has to upgrade this server.",
+                NEWER_TRUST_SAID
+            )))
+        }
+        None => Ok(()),
+    }
+}
+
 /// The `409` for a trust anchor that would replace a different one without being its re-genesis.
 fn trust_one_way_door() -> HandlerError {
     (StatusCode::CONFLICT, "This warehouse already has a different trust anchor; trust is a one-way \
@@ -2933,6 +2959,17 @@ fn resolve_handle(state: &AppState,
                     ),
                 )
             }
+            // The same, for the trust file: upgrading the warehouse would not help.
+            ServingRefusal::NewerTrust(reason) => {
+                tracing::error!(warehouse = %id, %reason, "the warehouse is not served: its trust file");
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!(
+                        "Warehouse \"{}\" is unavailable: {} The server's operator has to upgrade this server.",
+                        id, NEWER_TRUST_SAID
+                    ),
+                )
+            }
             ServingRefusal::Unreadable(reason) => damage_refusal(reason),
             refusal @ (ServingRefusal::Partial | ServingRefusal::Sealed(_) | ServingRefusal::Origin
                 | ServingRefusal::Unavailable(_) | ServingRefusal::Unaccounted(_)) => (
@@ -3931,6 +3968,7 @@ async fn put_trust(State(state): State<Arc<AppState>>,
 
                 authority_utils::may_regenesis(&principal).map_err(forbidden)?;
 
+                refuse_newer_trust_copy()?;
                 ref_write_test_checkpoint(TRUST_WRITE_SEAM);
 
                 // That the office stands where the anchor adopts it is the install's to check, and
@@ -8988,15 +9026,20 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
 
-    /// A trust file a newer Forklift wrote, and its copy in a root never served, are answered as the
-    /// format's 503, never as a 500 carrying the reader's message and this host's path. The root is
-    /// not served and gets no served mark; once the file is gone it is served. A root served before
-    /// keeps serving beside a newer copy, which only heal reads.
+    /// A trust file a newer Forklift wrote, and its copy in a root never served beside a trust file,
+    /// are refused before the root is served: `serve --root` says why, naming the file, and a
+    /// `--warehouses` server answers a 503 that names no path on this host. The root is not served
+    /// and gets no served mark; once the file is gone it is served. A root served before, or whose
+    /// first serve stopped, serves beside a newer copy, and a newer copy over a missing trust file
+    /// is left to the lost anchor's coded refusal.
     ///
-    /// Revert: drop the trust gate from `serving` → the first three rows are served or answer 500
-    /// → red. Ask about the copy in every root → the last row is refused → red.
+    /// Revert: drop the trust gate from `serving` → the first three rows answer 500 or are served
+    /// → red. Ask about the copy in every root → the "served before" and "first serve stopped"
+    /// rows are refused → red. Ask about the copy with no trust file → the last row's refusal is
+    /// the newer copy's → red.
     #[test]
     fn a_trust_file_a_newer_version_wrote_is_answered_as_the_format_refusal() {
+        use forklift_core::util::tombstone_utils;
         let current = forklift_core::util::office_utils::encode_trust_anchor(&TrustAnchor {
             genesis: "0".repeat(64),
             enabled_at: 0,
@@ -9008,48 +9051,71 @@ mod tests {
         let newer = current.replacen("version = 2", "version = 3", 1);
         assert_ne!(newer, current, "the fixture's anchor names its version");
 
-        // (what, the trust file, its copy, served before, refused)
+        #[derive(PartialEq)]
+        enum Served { Never, Before, Stopped }
+        // (what, the trust file, its copy, served, the file a refusal names)
         for (what, trust, copy, served, refused) in [
-            ("newer trust file", Some(&newer), None, false, true),
-            ("newer trust file, served before", Some(&newer), None, true, true),
-            ("newer copy", None, Some(&newer), false, true),
-            ("newer copy beside a current trust file, served before", Some(&current), Some(&newer), true, false),
+            ("newer trust file", Some(&newer), None, Served::Never, Some("trust\"")),
+            ("newer trust file, served before", Some(&newer), Some(&current), Served::Before, Some("trust\"")),
+            ("newer copy", Some(&current), Some(&newer), Served::Never, Some("trust-copy\"")),
+            ("newer copy, served before", Some(&current), Some(&newer), Served::Before, None),
+            ("newer copy, first serve stopped", Some(&current), Some(&newer), Served::Stopped, None),
+            ("newer copy, no trust file", None, Some(&newer), Served::Never, None),
         ] {
             let base = scratch_dir(&format!("resolve-multi-newer-trust-{}", what.replace([' ', ','], "-")));
             let root = base.join("w");
             mark_warehouse(&root);
             let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
-            if served {
+            if served != Served::Never {
                 let _scope = StorageRootScope::enter(&root);
-                assert!(forklift_core::util::tombstone_utils::mark_served(false).unwrap(), "{}", what);
+                assert!(tombstone_utils::mark_served(false).unwrap(), "{}", what);
+                if served == Served::Stopped {
+                    forklift_core::util::file_utils::remove_file(forklift.join("served")).unwrap();
+                    assert!(tombstone_utils::served_state().unwrap() == tombstone_utils::ServedState::Unfinished, "{}", what);
+                }
             }
             for (name, bytes) in [("trust", trust), ("trust-copy", copy)] {
                 if let Some(bytes) = bytes {
                     std::fs::write(forklift.join(name), bytes).unwrap();
                 }
             }
-            let state = base_state(ServeMode::Multi { base: base.clone() });
 
+            // What `serve --root` says: the refusal names the file.
+            let single = WarehouseHandle::serving(root.clone(), false);
+            let state = base_state(ServeMode::Multi { base: base.clone() });
             let resolved = resolve_handle(&state, &warehouse_params("w"));
 
-            if !refused {
-                assert!(resolved.is_ok(), "{}: {:?}", what, resolved.err());
+            let Some(file) = refused else {
+                assert!(!matches!(single, Err(ServingRefusal::NewerTrust(_))), "{}", what);
+                drop(single);
+                match served {
+                    Served::Never => {
+                        // The lost anchor's coded refusal, not the newer copy's.
+                        let (status, body) = resolved.err().expect(what);
+                        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{}: {}", what, body);
+                        assert!(body.contains("trust file") && !body.contains("newer version"), "{}: {}", what, body);
+                    }
+                    _ => assert!(resolved.is_ok(), "{}: {:?}", what, resolved.err()),
+                }
                 let _ = forklift_core::util::file_utils::remove_dir_all(&base);
                 continue;
+            };
+            match single {
+                Err(ServingRefusal::NewerTrust(reason)) => {
+                    let path = format!("{}", forklift.join(file.trim_end_matches('"')).to_string_lossy());
+                    assert!(reason.contains(&format!("\"{}\"", path)), "{}: {}", what, reason);
+                }
+                _ => panic!("{}: the root is refused as one a newer version's trust file is in", what),
             }
             let (status, body) = resolved.err().expect(what);
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{}: {}", what, body);
-            assert!(body.contains("Warehouse \"w\" is unavailable: it is not in the format this server reads"), "{}: {}", what, body);
-            assert!(body.contains("The server's operator has to upgrade it or this server."), "{}: {}", what, body);
-            let absolute = std::path::absolute(&base).unwrap();
-            assert!(!body.contains(&*absolute.to_string_lossy()) && !body.contains(".forklift"), "{}: no server path: {}", what, body);
+            assert_eq!((status, body.as_str()), (StatusCode::SERVICE_UNAVAILABLE,
+                "Warehouse \"w\" is unavailable: a newer version of Forklift wrote its trust file or that \
+                file's copy. The server's operator has to upgrade this server."), "{}", what);
             assert!(!serve_lock_held(&base, "w"), "{}: the root is not served", what);
-            assert_eq!(forklift.join("served").exists(), served, "{}: no served mark is written", what);
+            assert_eq!(forklift.join("served").exists(), served == Served::Before, "{}: no served mark is written", what);
 
             // The refusal is the newer file's: with it gone, the root is served.
-            for name in ["trust", "trust-copy"] {
-                let _ = forklift_core::util::file_utils::remove_file(forklift.join(name));
-            }
+            let _ = forklift_core::util::file_utils::remove_file(forklift.join(if file == "trust\"" { "trust" } else { "trust-copy" }));
             assert!(resolve_handle(&state, &warehouse_params("w")).is_ok(), "{}", what);
 
             let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -13057,6 +13123,8 @@ mod tests {
     /// the anchor is answered first, over an unborn office and one that stands elsewhere alike.
     // Revert: check the office first in `install_trust` → every obstacle row answers the mismatch.
     // Revert: drop the copy's judgement before the office check → the "unjudged copy" rows do.
+    // Revert: drop `refuse_newer_trust_copy` from the re-genesis → the "newer copy" rows answer a 500
+    // naming the copy's path.
     #[tokio::test]
     async fn a_re_genesis_is_told_of_an_office_elsewhere_only_when_nothing_else_refuses_it() {
         let adopted = "a".repeat(64);
@@ -13068,6 +13136,8 @@ mod tests {
                 ("unvouched pallet", StatusCode::CONFLICT, "boundary does not hold"),
                 ("copy not a file", StatusCode::SERVICE_UNAVAILABLE, "\"code\":\"trust_damaged\""),
                 ("unjudged copy", StatusCode::SERVICE_UNAVAILABLE, "\"code\":\"tombstones_damaged\""),
+                ("newer copy", StatusCode::SERVICE_UNAVAILABLE, "The trust anchor cannot be installed here: a newer version \
+                    of Forklift wrote its trust file or that file's copy. The server's operator has to upgrade this server."),
             ] {
                 let row = format!("{}, office {:?}", obstacle, office);
                 let (root, _scope) = trust_warehouse(&format!("put-trust-last-{}-{}", obstacle.replace(' ', "-"), office.is_some()));
@@ -13094,6 +13164,7 @@ mod tests {
                         forklift_core::util::file_utils::remove_file(&copy).unwrap();
                         std::fs::create_dir(&copy).unwrap();
                     }
+                    "newer copy" => std::fs::write(&copy, "version = 999\n").unwrap(),
                     // What heal would do with a missing copy depends on whether the root was served.
                     "unjudged copy" => {
                         forklift_core::util::file_utils::remove_file(&copy).unwrap();
@@ -13112,6 +13183,7 @@ mod tests {
 
                 assert_eq!(answered, status, "{}: {}", row, body);
                 assert!(body.contains(words), "{}: {}", row, body);
+                assert!(!body.contains(&*root.to_string_lossy()), "{}: no server path: {}", row, body);
                 assert_eq!(std::fs::read(folder.join("trust")).unwrap(), trust, "{}: the held anchor stands", row);
                 let _ = forklift_core::util::file_utils::remove_dir_all(&root);
             }

@@ -80,11 +80,13 @@ only what clients lift into it again; nothing is carried over from the folder mo
 A build reads exactly one [warehouse format](format/WAREHOUSE_FORMAT.md). `serve --root`, `bundle`,
 `gc` and `prepare` refuse a warehouse in any other, and a `--warehouses` server answers `503` for
 that warehouse and goes on serving the others. A served warehouse holds `format.lock` shared for as
-long as it is served. A trust file that a newer version of Forklift wrote is refused the same way
-when the server starts serving the warehouse, and so is its copy (`.forklift/trust-copy`) in a
-warehouse never served before: `serve --root` refuses it, a `--warehouses` server answers `503` for
-it, and the log names the file. Only a server that reads that version serves it. A warehouse served
-before is still served beside such a copy, which only `forklift heal` reads.
+long as it is served. A trust file that a newer version of Forklift wrote is refused too
+when the server starts serving the warehouse, and so is its copy (`.forklift/trust-copy`) beside a
+trust file in a warehouse never served before: `serve --root` refuses to start and says which file,
+and a `--warehouses` server answers `503` for the warehouse and logs the file. Only a server of that
+version serves it; upgrading the warehouse does not help. A warehouse served before is still served
+beside such a copy, but a re-genesis of its trust anchor is answered `503` until the server is
+upgraded.
 
 `forklift-server upgrade --root <root>` upgrades a warehouse to the format this build reads, with
 the same steps as `forklift upgrade`, and resumes one that was interrupted. It needs the warehouse to
