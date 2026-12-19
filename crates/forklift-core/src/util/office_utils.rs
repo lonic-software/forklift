@@ -2230,7 +2230,7 @@ fn judge_trust_bytes(bytes: &Result<Vec<u8>, String>, office_head: &str) -> Resu
 /// ([`mark_served`](crate::util::tombstone_utils::mark_served)). Once served, the root sees only
 /// installs that leave the office where it stands ([`install_trust`]), so this is where a client
 /// install that stopped part way, or a trust file damaged meanwhile, is caught. Refused when a
-/// trust file stands beside a born office and its anchor does not verify the office, or a copy
+/// trust file stands beside a born office and holds no anchor that verifies the office, or a copy
 /// stands that differs from it; when a trust file is missing where trust was established; and
 /// when a trust file stands beside an unborn office with no copy that matches it.
 ///
@@ -2358,10 +2358,12 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
         // A trust file heal does not keep: the ways out heal and every reader of the trust file
         // name over the same state.
         (_, copy_usable) => {
-            // An older version's trust file is said to be one: it does not read, so it verifies nothing.
-            let trust_said = match trust.as_ref().is_ok_and(|bytes| older_trust_bytes(bytes)) {
-                true => "was written by an older version of Forklift, which this version does not read",
-                false => "does not verify the office pallet",
+            // What the trust file is, as heal says it: only an anchor that parses can fail to verify
+            // the office. A file a newer version wrote was refused above.
+            let trust_said = match (&trust_judged, trust.as_ref().is_ok_and(|bytes| older_trust_bytes(bytes))) {
+                (TrustJudged::Unverified(_), _) => "does not verify the office pallet",
+                (_, true) => "was written by an older version of Forklift, which this version does not read",
+                _ => "does not read as an anchor",
             };
             let why = match (trust.is_err(), copy_usable) {
                 (true, true) => format!(
