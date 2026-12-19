@@ -5183,9 +5183,10 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
                 let message = refused["error"]["message"].as_str().unwrap();
                 assert!(message.contains("BEHIND") && !message.contains("tampering"), "{}, {:?}: {}", row, command, message);
             }
+            // The description's header, on stdout; the refusal's message, which says the same, is on stderr.
             let described = area.forklift("a", &["office", "accept-regenesis"]);
-            let described = format!("{}{}", String::from_utf8_lossy(&described.stdout), String::from_utf8_lossy(&described.stderr));
-            assert!(described.contains("The remote's trust anchor is BEHIND this warehouse's:"), "{}: {}", row, described);
+            let header = String::from_utf8_lossy(&described.stdout).lines().next().unwrap_or("").to_string();
+            assert_eq!(header, "The remote's trust anchor is BEHIND this warehouse's:", "{}: {:?}", row, described);
         }
 
         let trust = area.read_file("a/.forklift/trust");
