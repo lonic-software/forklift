@@ -758,11 +758,11 @@ The remote's trust anchor is not the one this warehouse holds. This changes who 
 warehouse, so it stops everything, like an SSH host key change.
 
 If the message says the remote is behind this warehouse's, the remote still holds an anchor that a
-trust reset held here replaced: run the next step, `forklift lift`, to send it the reset. Nothing
-needs accepting.
+trust reset held here replaced. Nothing needs accepting. `forklift lift` is what sends a reset to the
+remote this warehouse lifts to, and a remote takes one only from its operator's static token.
 
-Otherwise, ask someone you know, by another channel, whether the reset was real and what the new genesis is.
-Only then accept exactly that value:
+Otherwise, ask someone you know, by another channel, whether the reset was real and what the new
+genesis is. Only then accept exactly that value:
 
 ```sh
 forklift office accept-regenesis                      # describes the change, accepts nothing

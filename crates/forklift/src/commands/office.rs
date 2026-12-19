@@ -936,8 +936,8 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
         };
         let remote_trust = &remote_trust;
         let names_prior = remote_trust.prior_genesis.as_deref() == Some(local.genesis.as_str());
-        // A remote at an anchor a reset held here replaced is behind, not changed: the refusal below
-        // names the lift.
+        // A remote at an anchor a reset held here replaced is behind, not changed, as the refusal below
+        // says too.
         let behind = !names_prior && local.as_reset_of(&remote_trust.genesis).is_some();
 
         crate::human!("The remote's trust anchor {}:", if behind { "is BEHIND this warehouse's" } else { "CHANGED" });

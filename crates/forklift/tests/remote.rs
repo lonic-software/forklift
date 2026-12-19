@@ -5105,7 +5105,8 @@ fn a_regenesis_stopped_before_its_office_is_never_lifted() {
 /// never had. So a clone at that anchor accepts it by the ordinary command. This warehouse's own trust
 /// file stays as it was. A gc before the lift keeps the office history the remote may still need, and a
 /// lift stopped between the anchor and the office goes on when run again. Before the lift, `lower` and
-/// `office accept-regenesis` refuse with the lift as the next step, and after it `lower` succeeds.
+/// `office accept-regenesis` say the remote is behind, naming the lift and no next step, and after it
+/// `lower` succeeds.
 // Revert: look up the direct predecessor alone in `as_reset_of` → refused, trust_changed.
 // Revert: take the last entry of `replaced` there → the rows of three resets are refused.
 // Revert: take the first entry of `replaced` there → the "after a reset" row is refused.
@@ -5172,16 +5173,17 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
         }
 
         // Before the lift, the commands that compare anchors say the remote is behind the reset here and
-        // name the lift, never another warehouse or tampering.
+        // what sends one, never another warehouse or tampering, and offer no next step.
         if clonable && !stopped {
             for command in [&["lower"][..], &["office", "accept-regenesis"], &["office", "accept-regenesis", "--confirm", &first.0]] {
                 let refused = json_of(&area.forklift("a", &[&["--json"][..], command].concat()));
                 assert_eq!(refused["error"]["code"], "trust_changed", "{}, {:?}: {}", row, command, refused);
                 assert_eq!(refused["error"]["details"]["what_changed"], "unrelated", "{}, {:?}: {}", row, command, refused);
                 assert_eq!(refused["error"]["details"]["current"], first.0.as_str(), "{}, {:?}: {}", row, command, refused);
-                assert_eq!(refused["error"]["next_step"], "forklift lift", "{}, {:?}: {}", row, command, refused);
+                assert!(refused["error"].get("next_step").is_none(), "{}, {:?}: {}", row, command, refused);
                 let message = refused["error"]["message"].as_str().unwrap();
                 assert!(message.contains("BEHIND") && !message.contains("tampering"), "{}, {:?}: {}", row, command, message);
+                assert!(message.contains("\"forklift lift\" is what sends a reset"), "{}, {:?}: {}", row, command, message);
             }
             // The description's header, on stdout; the refusal's message, which says the same, is on stderr.
             let described = area.forklift("a", &["office", "accept-regenesis"]);
@@ -5193,7 +5195,7 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
         let lifted = json_of(&area.forklift("a", &["--json", "lift"]));
         assert_eq!(lifted["ok"], true, "{}: {}", row, lifted);
         assert_eq!(area.read_file("a/.forklift/trust"), trust, "{}: the local anchor stays", row);
-        // The lift the refusals named settles them.
+        // A lift with the static token, as here, sends the reset, and lower then goes ahead.
         if clonable {
             assert_success(&area.forklift("a", &["lower"]));
         }

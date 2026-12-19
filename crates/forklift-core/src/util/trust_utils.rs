@@ -33,8 +33,8 @@ pub enum TrustChange {
 
     /// The remote's anchor neither is nor names the held one: another warehouse, tampering, or a
     /// second reset this warehouse never saw. Nothing overrides it. Where a trust reset held here
-    /// replaced the remote's anchor, the remote does not hold that reset, and the next step is the
-    /// lift that sends it.
+    /// replaced the remote's anchor, the remote does not hold that reset; the message says so, and
+    /// there is no next step.
     Unrelated,
 
     /// The remote's anchor is not the value pinned with `--expect`, or confirmed with
@@ -87,8 +87,10 @@ pub fn first_contact(subject: &str, genesis: &str) -> TrustDetails {
 
 /// The refusal for a remote whose anchor differs from the one this warehouse holds: a re-genesis
 /// when the remote's anchor names the held genesis as its prior, otherwise an unrelated anchor. An
-/// unrelated anchor that a trust reset held here replaced is a remote that does not hold that reset
-/// yet, and the refusal says so and names the lift that sends it.
+/// unrelated anchor that a trust reset held here replaced is a remote that does not hold that reset,
+/// and the refusal says so and what sends a reset and who a remote takes one from. It offers no next
+/// step: whether a lift settles it depends on the remote being the one this warehouse lifts to, the
+/// token it holds and where the remote's office stands, none of which this can see.
 ///
 /// # Arguments
 /// * `subject`  - The remote's URL.
@@ -121,10 +123,12 @@ pub fn anchor_changed(subject: &str, local: &office_utils::TrustAnchor, remote: 
             format!(
                 "The remote's trust anchor is BEHIND this warehouse's: its genesis {} is one that a \
                 trust reset held here replaced, and this warehouse holds {}. The remote does not \
-                hold that reset. {}",
+                hold that reset. \"forklift lift\" is what sends a reset to the remote this \
+                warehouse is configured for, and a remote takes one only from its operator's static \
+                token, or when it asks for no token. {}",
                 remote.genesis, local_genesis, refusing
             ),
-            BEHIND_NEXT_STEP,
+            "",
             details,
         )
     } else {
@@ -325,9 +329,6 @@ fn accept_next_step(genesis: &str) -> String {
     )
 }
 
-/// The next step of a refusal for a remote whose anchor a trust reset held here replaced.
-const BEHIND_NEXT_STEP: &str = "forklift lift";
-
 /// The next step of an unrelated-anchor refusal, which has no override.
 const UNRELATED_NEXT_STEP: &str =
     "Check that the remote is the warehouse you meant. No override accepts an unrelated anchor.";
@@ -401,11 +402,11 @@ mod tests {
     }
 
     /// A remote still at an anchor that a reset held here replaced, directly or several resets back,
-    /// is said to be behind, and the next step is the lift that sends the reset. The details stay
-    /// those of an unrelated anchor.
+    /// is said to be behind, with what sends a reset and who a remote takes one from, and no next
+    /// step. The details stay those of an unrelated anchor.
     // Revert: drop the `as_reset_of` branch in `anchor_changed` → both rows read as another warehouse.
     #[test]
-    fn an_anchor_a_reset_held_here_replaced_is_behind_and_names_the_lift() {
+    fn an_anchor_a_reset_held_here_replaced_is_said_to_be_behind() {
         for remote in ["before", "oldest"] {
             let local = held("held", Some("before"), &["oldest"]);
             let error = anchor_changed("http://remote", &local, &anchor(remote, None), "Refusing to sync.");
@@ -420,7 +421,9 @@ mod tests {
             }), "{}", remote);
             assert!(message.contains("BEHIND this warehouse's"), "{}: {}", remote, message);
             assert!(!message.contains("tampering"), "{}: {}", remote, message);
-            assert_eq!(next_step, "forklift lift", "{}", remote);
+            assert!(message.contains("\"forklift lift\" is what sends a reset to the remote this warehouse is configured for"), "{}: {}", remote, message);
+            assert!(message.contains("only from its operator's static token, or when it asks for no token"), "{}: {}", remote, message);
+            assert_eq!(next_step, "", "{}", remote);
         }
     }
 

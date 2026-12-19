@@ -175,8 +175,9 @@ on, and is not refused, so pin it with `--expect` to require an anchor. Under
 the new anchor names the held one as its prior (see §9), `unrelated` when it
 does not (another warehouse, tampering, or a reset you never saw — nothing
 overrides it). A remote still at an anchor that a reset held here replaced is
-`unrelated` too, but the refusal says the remote is behind and names `forklift
-lift`, which sends it the reset.
+`unrelated` too, but the refusal says the remote is behind: it does not hold
+that reset. `forklift lift` sends a reset to the remote this warehouse is
+configured for, and a remote takes one only from its operator's static token.
 
 ### What a sync takes is verified
 
