@@ -2140,18 +2140,20 @@ fn refuse_unwritable_copy_in(copy: Result<Option<Vec<u8>>, TrustFileError>) -> R
     }
 }
 
-/// Whether a newer version of Forklift wrote the trust file or its copy: the refusal that says so,
-/// naming the file by its path, or `None` when neither stands as a file that version wrote. A
-/// server asks before it serves a root, since every read of the anchor refuses such a file, and
-/// none of those refusals is coded.
+/// Whether a newer version of Forklift wrote the trust file, or, with `copy`, its copy: the
+/// refusal that says so, naming the file by its path, or `None` when no file asked about stands as
+/// one that version wrote. A server asks before it serves a root, since every read of the anchor
+/// refuses such a trust file, uncoded; and about the copy before a first serve, which
+/// [`refuse_unsettled_trust`] refuses over a copy a newer version wrote.
 ///
 /// # Returns
 /// * `Ok(Some(String))` - The refusal, for the trust file when both were written by a newer
 ///                        version.
-/// * `Ok(None)`         - Neither file is one a newer version wrote, or neither stands.
-/// * `Err(String)`      - Either could not be read.
-pub fn trust_written_by_newer() -> Result<Option<String>, String> {
-    for name in [FILE_NAME_TRUST, FILE_NAME_TRUST_COPY] {
+/// * `Ok(None)`         - No file asked about is one a newer version wrote, or none stands.
+/// * `Err(String)`      - A file asked about could not be read.
+pub fn trust_written_by_newer(copy: bool) -> Result<Option<String>, String> {
+    let names: &[&str] = if copy { &[FILE_NAME_TRUST, FILE_NAME_TRUST_COPY] } else { &[FILE_NAME_TRUST] };
+    for &name in names {
         let Some(Ok(bytes)) = read_trust_entry(name)? else {
             continue;
         };

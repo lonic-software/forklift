@@ -290,11 +290,15 @@ impl WarehouseHandle {
 
             let _scope = StorageRootScope::enter(&root);
 
-            // A trust file, or its copy, that a newer Forklift wrote is the format's refusal too:
-            // every read of the anchor would refuse it, uncoded, and a request would answer a 500
-            // carrying the reader's message and this host's path. A file that cannot be read is
-            // left to the reads that judge it.
-            if let Ok(Some(reason)) = office_utils::trust_written_by_newer() {
+            // A trust file a newer Forklift wrote is the format's refusal too: every read of the
+            // anchor would refuse it, uncoded, so a request would answer a 500 carrying the
+            // reader's message. So is its copy where the first serve refuses one, in a root never
+            // served, whose refusal names this host's path. A root served before keeps serving
+            // beside such a copy, which only heal reads. A file or a served state that cannot be
+            // read is left to the reads that judge it.
+            let first = forklift_core::util::tombstone_utils::served_state()
+                .is_ok_and(|state| state == forklift_core::util::tombstone_utils::ServedState::Never);
+            if let Ok(Some(reason)) = office_utils::trust_written_by_newer(first) {
                 return Err(ServingRefusal::OtherFormat(reason));
             }
 
@@ -423,8 +427,9 @@ enum ServingRefusal {
     /// It holds a clone that has not finished: it is resumed or deleted first.
     Unfinished(String),
 
-    /// It is in a format this build does not read, a newer Forklift wrote its trust file or the
-    /// trust file's copy, or an upgrade of it has not finished or is running. One whose format could not be checked is [`ServingRefusal::Unreadable`]. The others this server holds are served all the same.
+    /// It is in a format this build does not read, a newer Forklift wrote its trust file (or, in a
+    /// root never served, the trust file's copy), or an upgrade of it has not finished or is
+    /// running. One whose format could not be checked is [`ServingRefusal::Unreadable`]. The others this server holds are served all the same.
     OtherFormat(String),
 
     /// Its warehouse marker, fetch scope, sealed-object record, origin record or unavailable record
@@ -8983,12 +8988,13 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
 
-    /// A trust file, or its copy, that a newer Forklift wrote is answered as the format's 503,
-    /// whether or not the root was served before, and never as a 500 carrying the reader's message
-    /// and this host's path. The root is not served and gets no served mark; once the file is
-    /// gone it is served.
+    /// A trust file a newer Forklift wrote, and its copy in a root never served, are answered as the
+    /// format's 503, never as a 500 carrying the reader's message and this host's path. The root is
+    /// not served and gets no served mark; once the file is gone it is served. A root served before
+    /// keeps serving beside a newer copy, which only heal reads.
     ///
-    /// Revert: drop the trust gate from `serving` → the root is served → red.
+    /// Revert: drop the trust gate from `serving` → the first three rows are served or answer 500
+    /// → red. Ask about the copy in every root → the last row is refused → red.
     #[test]
     fn a_trust_file_a_newer_version_wrote_is_answered_as_the_format_refusal() {
         let current = forklift_core::util::office_utils::encode_trust_anchor(&TrustAnchor {
@@ -9002,11 +9008,12 @@ mod tests {
         let newer = current.replacen("version = 2", "version = 3", 1);
         assert_ne!(newer, current, "the fixture's anchor names its version");
 
-        for (what, trust, copy, served) in [
-            ("newer trust file", Some(&newer), None, false),
-            ("newer trust file, served before", Some(&newer), None, true),
-            ("newer copy", None, Some(&newer), false),
-            ("newer copy beside a current trust file, served before", Some(&current), Some(&newer), true),
+        // (what, the trust file, its copy, served before, refused)
+        for (what, trust, copy, served, refused) in [
+            ("newer trust file", Some(&newer), None, false, true),
+            ("newer trust file, served before", Some(&newer), None, true, true),
+            ("newer copy", None, Some(&newer), false, true),
+            ("newer copy beside a current trust file, served before", Some(&current), Some(&newer), true, false),
         ] {
             let base = scratch_dir(&format!("resolve-multi-newer-trust-{}", what.replace([' ', ','], "-")));
             let root = base.join("w");
@@ -9023,8 +9030,14 @@ mod tests {
             }
             let state = base_state(ServeMode::Multi { base: base.clone() });
 
-            let (status, body) = resolve_handle(&state, &warehouse_params("w")).err().expect(what);
+            let resolved = resolve_handle(&state, &warehouse_params("w"));
 
+            if !refused {
+                assert!(resolved.is_ok(), "{}: {:?}", what, resolved.err());
+                let _ = forklift_core::util::file_utils::remove_dir_all(&base);
+                continue;
+            }
+            let (status, body) = resolved.err().expect(what);
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{}: {}", what, body);
             assert!(body.contains("Warehouse \"w\" is unavailable: it is not in the format this server reads"), "{}: {}", what, body);
             assert!(body.contains("The server's operator has to upgrade it or this server."), "{}: {}", what, body);
