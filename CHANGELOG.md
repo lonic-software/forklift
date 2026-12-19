@@ -1017,8 +1017,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 - **A re-genesis whose lift stopped part way no longer blocks the next one.** When a `lift` of a
   re-genesis stopped after the remote took the new anchor and before it took the office, and the trust
   was reset again before the next `lift`, every later `lift` was refused. Now a `lift` from a
-  warehouse with the record of the resets (the one that made them) first finishes moving the remote's
-  office under the reset it holds, then sends the latest one.
+  warehouse with the record of the resets (the one that made them, or one that accepted them) first
+  finishes moving the remote's office under the reset it holds, then sends the latest one.
 - **A re-genesis made before every parcel was lifted can be lifted.** With one parcel stacked and not
   lifted when the keys were lost, `forklift office regenesis` made a reset that `forklift-server`
   refused on every try, and the warehouse could neither lift nor lower again. `lift` now names the
