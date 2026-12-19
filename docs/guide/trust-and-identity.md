@@ -84,7 +84,8 @@ copy over one that also verifies the office, and refuses over the other two befo
 anything.
 
 A warehouse that holds an office but has lost its trust file, or whose trust file
-does not parse, is refused as `trust_damaged` by every command that reads its trust:
+does not parse or names an older version, which this version does not read, is
+refused as `trust_damaged` by every command that reads its trust:
 it neither signs nor writes unsigned, and a new genesis would orphan every parcel
 that office vouches for. `forklift heal` writes the trust file back from its copy
 when the copy still holds the anchor, and the refusal then names it as the next step. A

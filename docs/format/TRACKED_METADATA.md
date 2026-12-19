@@ -117,7 +117,7 @@ Which parcels a pallet accepts depends on the warehouse's trust state:
    operator to whoever lifts the parcel, so these rules keep a parcel consistent with the name
    it declares; they do not establish that the name is true.
 2. **Anchor lost** — no trust anchor while an office exists, or a trust file that does not
-   parse. Every write and every content check refuses as `trust_damaged` until trust is
+   parse or that names an older version. Every write and every content check refuses as `trust_damaged` until trust is
    restored.
 3. **Trusted** — an anchor and an office. Every parcel stacked after trust was established must
    be signed, and its signature must verify, inside the distrust boundary if its key is revoked.

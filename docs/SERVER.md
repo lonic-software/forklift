@@ -470,10 +470,12 @@ revocation by more than about a day.
   `objects_lost`, naming what cannot be read; restore the root from a backup. An object missing
   from the store altogether, or held only in a corrupt loose file, answers the same way.
 - **Lost trust file:** a root whose trust file is missing while its office pallet is born or its
-  copy (`.forklift/trust-copy`) stands, or whose trust file does not parse or is not a file, answers
-  every request that reads its trust 503 with `trust_damaged` and no `Retry-After`. Where the copy
+  copy (`.forklift/trust-copy`) stands, or whose trust file does not parse, names an older version,
+  which this version does not read, or is not a file, answers every request that reads its trust 503
+  with `trust_damaged` and no `Retry-After`. Where the copy
   still verifies the office pallet, the response's `next_step` is `forklift heal`, run in the root,
-  which writes the trust file back from it. Otherwise restore the file from a backup. A re-genesis
+  which writes the trust file back from it. Otherwise restore the file from a backup this version
+  of Forklift wrote. A re-genesis
   that stopped before it wrote the copy leaves it missing or behind. The server writes it where
   `forklift heal` would each time it starts serving the root (with `--warehouses`, at the root's
   first request, and again at its next one after the server let it go), and when a client sends

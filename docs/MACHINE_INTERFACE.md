@@ -151,10 +151,12 @@ to be moved aside first.
 missing while the office pallet is born or the file's copy (`trust-copy`, beside it) stands, so trust
 was established and its anchor is gone; or it does not parse (not UTF-8, not TOML, no version entry,
 or an entry the anchor needs is missing or mistyped), or something other than a file stands in its
-place. A trust file a newer version wrote keeps its
-uncoded refusal. Nothing was changed, and there is no `next_step`: the message names the ways out
-(restore the file from a backup; or move aside whichever of the trust file and its copy stands, then
-`forklift lower` from a remote you trust; or prepare another folder). Every command that reads the
+place. A trust file whose version entry names an older version is refused the same way, and its
+message says an older version of Forklift wrote it rather than calling it damaged. A trust file a
+newer version wrote keeps its uncoded refusal. Nothing was changed, and there is no `next_step`: the
+message names the ways out (restore the file from a backup this version wrote; or move aside
+whichever of the trust file and its copy stands, then `forklift lower` from a remote you trust; or
+prepare another folder). Every command that reads the
 trust state refuses it: stack, deliver, git import, enroll, regenesis and every command that judges a
 remote's trust. `heal` refuses as `trust_damaged` where its repair needs the remote, and elsewhere
 reports a failed handshake and goes on with its other repairs. A remote's own lost trust file
