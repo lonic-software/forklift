@@ -5113,6 +5113,7 @@ fn a_regenesis_stopped_before_its_office_is_never_lifted() {
 // Revert: decide `adopted_reset` from the local anchor → the stopped row is refused as diverged.
 // Revert: drop `replaced` from `collect_trust_pin_roots` → gc collects the head "behind" needs.
 // Revert: drop the `as_reset_of` branch in `trust_utils::anchor_changed` → lower names tampering.
+// Revert: set `behind` to false in `office accept_regenesis` → the description says CHANGED.
 #[test]
 fn a_lift_passes_over_the_resets_a_remote_never_had() {
     for (remote, resets, stopped) in [
@@ -5182,6 +5183,9 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
                 let message = refused["error"]["message"].as_str().unwrap();
                 assert!(message.contains("BEHIND") && !message.contains("tampering"), "{}, {:?}: {}", row, command, message);
             }
+            let described = area.forklift("a", &["office", "accept-regenesis"]);
+            let described = format!("{}{}", String::from_utf8_lossy(&described.stdout), String::from_utf8_lossy(&described.stderr));
+            assert!(described.contains("The remote's trust anchor is BEHIND this warehouse's:"), "{}: {}", row, described);
         }
 
         let trust = area.read_file("a/.forklift/trust");
