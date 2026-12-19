@@ -9083,6 +9083,12 @@ mod tests {
                 Err(ServingRefusal::NewerTrust(reason)) => Some(reason),
                 _ => None,
             };
+            // A probe that served the root wrote its mark: the stopped first serve is put back.
+            if served == Served::Stopped {
+                let _ = forklift_core::util::file_utils::remove_file(forklift.join("served"));
+                let _scope = StorageRootScope::enter(&root);
+                assert!(tombstone_utils::served_state().unwrap() == tombstone_utils::ServedState::Unfinished, "{}", what);
+            }
             let state = base_state(ServeMode::Multi { base: base.clone() });
             let resolved = resolve_handle(&state, &warehouse_params("w"));
 
