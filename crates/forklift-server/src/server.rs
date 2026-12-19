@@ -316,9 +316,9 @@ impl WarehouseHandle {
             }
 
             // A trust file a newer Forklift wrote: every read of the anchor would refuse it,
-            // uncoded, so a request would answer a 500 carrying the reader's message. So is its
-            // copy where a first serve would refuse one (`refuse_unsettled_trust`), with a message
-            // naming this host's path. A root served before serves beside such a copy; a trust
+            // uncoded, so a request would answer a 500 that tells the client only that the server
+            // failed. So is its copy where a first serve would refuse one, uncoded
+            // (`refuse_unsettled_trust`). A root served before serves beside such a copy; a trust
             // install there is refused on its own ([`refuse_newer_trust_copy`]). After the
             // refusals that hold whatever version wrote the trust file, before the locks. A file or
             // a served state that cannot be read is left to the reads that judge it.
@@ -1882,8 +1882,8 @@ fn trust_install_refusal(error: RefUpdateError) -> HandlerError {
 const NEWER_TRUST_SAID: &str = "a newer version of Forklift wrote its trust file or that file's copy.";
 
 /// Refuse a re-genesis over a trust file copy that a newer Forklift wrote, which the install would
-/// refuse with a message naming this host's path, as a 503 for the operator, the cause going to the
-/// log. A root never served with such a copy is not served at all ([`WarehouseHandle::serving`]),
+/// refuse uncoded, answered as a fault of the server's own, as a 503 that names the operator's
+/// remedy, the cause going to the log. A root never served with such a copy is not served at all ([`WarehouseHandle::serving`]),
 /// and a first anchor is not reached over a standing copy: the anchor's read refuses it as lost.
 fn refuse_newer_trust_copy() -> Result<(), HandlerError> {
     match office_utils::copy_written_by_newer().map_err(internal)? {
@@ -9028,7 +9028,8 @@ mod tests {
 
     /// A trust file a newer Forklift wrote, and its copy in a root never served beside a trust file,
     /// are refused before the root is served: `serve --root` says why, naming the file, and a
-    /// `--warehouses` server answers a 503 that names no path on this host. The root is not served
+    /// `--warehouses` server answers a 503 that names the operator's remedy and no path on this
+    /// host. The root is not served
     /// and gets no served mark; once the file is gone it is served. A root served before, or whose
     /// first serve stopped, serves beside a newer copy, and a newer copy over a missing trust file
     /// is left to the lost anchor's coded refusal.
@@ -13124,8 +13125,7 @@ mod tests {
     /// the anchor is answered first, over an unborn office and one that stands elsewhere alike.
     // Revert: check the office first in `install_trust` → every obstacle row answers the mismatch.
     // Revert: drop the copy's judgement before the office check → the "unjudged copy" rows do.
-    // Revert: drop `refuse_newer_trust_copy` from the re-genesis → the "newer copy" rows answer a 500
-    // naming the copy's path.
+    // Revert: drop `refuse_newer_trust_copy` from the re-genesis → the "newer copy" rows answer a 500.
     #[tokio::test]
     async fn a_re_genesis_is_told_of_an_office_elsewhere_only_when_nothing_else_refuses_it() {
         let adopted = "a".repeat(64);
