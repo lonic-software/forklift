@@ -5198,6 +5198,55 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
     }
 }
 
+/// A warehouse that accepts another warehouse's reset keeps its record of the anchors before the one
+/// it held. So after resetting A to B here, lifting B to one remote and accepting that remote's reset
+/// of B to C, it still lifts to a remote at A, which takes C as the direct reset of A, and a clone at A
+/// accepts it by the ordinary command. A gc after the acceptance keeps A's office head.
+// Revert: install the remote's anchor as it arrived in `accept_regenesis` → the lift is trust_changed.
+#[test]
+fn an_accepted_reset_keeps_the_record_of_the_anchors_before_it() {
+    let area = TestArea::new("accepted-reset-keeps-replaced");
+    let server = regenesis_over_a_remote(&area, "in sync");
+    let second = Server::start_at(&area, "second-root", Some("root"));
+    assert_success(&area.forklift(".", &["clone", &server.url, "old", "--token", "root"]));
+    let anchor_of = |root: &str| {
+        let _scope = forklift_core::globals::StorageRootScope::enter(&area.path(root));
+        forklift_core::util::office_utils::read_trust_anchor().unwrap().unwrap()
+    };
+    let first = (anchor_of("a").genesis, area.read_file("a/.forklift/meta/office").trim().to_string());
+
+    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+    assert_success(&area.forklift("a", &["config", "set", "remote.url", &second.url]));
+    assert_success(&area.forklift("a", &["lift"]));
+
+    // Another admin, whose key is lost too, resets the second remote.
+    assert_success(&area.forklift(".", &["clone", &second.url, "x", "--token", "root"]));
+    forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+    assert_success(&area.forklift("x", &["office", "regenesis", "--confirm"]));
+    assert_success(&area.forklift("x", &["lift"]));
+    let last = anchor_of("x");
+
+    assert_success(&area.forklift("a", &["office", "accept-regenesis", "--confirm", &last.genesis]));
+    assert_eq!(anchor_of("a").genesis, last.genesis);
+    {
+        let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
+        forklift_core::util::gc_utils::collect_garbage(0).unwrap();
+        assert!(forklift_core::util::file_utils::does_object_exist(&first.1).unwrap(), "gc keeps the first office head");
+    }
+
+    assert_success(&area.forklift("a", &["config", "set", "remote.url", &server.url]));
+    let lifted = json_of(&area.forklift("a", &["--json", "lift"]));
+    assert_eq!(lifted["ok"], true, "{}", lifted);
+    let served = anchor_of("server-root");
+    assert_eq!(served.genesis, last.genesis);
+    assert_eq!(served.prior_genesis.as_ref(), Some(&first.0));
+    assert_eq!(served.adopts.as_ref(), Some(&first.1));
+
+    assert_success(&area.forklift("old", &["office", "accept-regenesis", "--confirm", &last.genesis]));
+    assert_success(&area.forklift("old", &["lower"]));
+    assert_success(&area.forklift("old", &["audit"]));
+}
+
 /// The list of replaced anchors is taken at its word only where it fits: a remote whose genesis it does
 /// not name is refused as another warehouse's, and an office head in it that is no hash is refused
 /// before anything is sent.

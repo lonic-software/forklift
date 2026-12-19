@@ -9001,8 +9001,10 @@ pub async fn accept_regenesis(client: &RemoteClient,
     fetch_meta_history(client, remote_office_head, &Progress::NONE).await?;
     fetch_adopted_history(client, remote_trust).await?;
 
-    // Never adopt an anchor whose chain does not even verify against itself.
-    let new_anchor = remote_trust.to_anchor();
+    // Never adopt an anchor whose chain does not even verify against itself. The list of anchors
+    // replaced earlier is a local record the remote never sends: it is carried from the held anchor,
+    // as a re-genesis made here carries it, so a lift still reaches a remote at one of them.
+    let new_anchor = office_utils::TrustAnchor { replaced: local.replaced_before(), ..remote_trust.to_anchor() };
     let new_office_state = crate::util::audit_utils::verify_office_chain(&new_anchor, remote_office_head)?;
 
     // Judged after the new chain verifies, so that no one is asked to agree to a loss for an
