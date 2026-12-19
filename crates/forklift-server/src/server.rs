@@ -290,6 +290,14 @@ impl WarehouseHandle {
 
             let _scope = StorageRootScope::enter(&root);
 
+            // A trust file, or its copy, that a newer Forklift wrote is the format's refusal too:
+            // every read of the anchor would refuse it, uncoded, and a request would answer a 500
+            // carrying the reader's message and this host's path. A file that cannot be read is
+            // left to the reads that judge it.
+            if let Ok(Some(reason)) = office_utils::trust_written_by_newer() {
+                return Err(ServingRefusal::OtherFormat(reason));
+            }
+
             // Before the locks, so a sparse root under a running scope prune is told it is partial,
             // not busy. By the mode alone, which says what the root holds whatever its fetch scope
             // file does: a partial root with a damaged one is still partial, not damaged. The
@@ -415,8 +423,8 @@ enum ServingRefusal {
     /// It holds a clone that has not finished: it is resumed or deleted first.
     Unfinished(String),
 
-    /// It is in a format this build does not read, or an upgrade of it has not finished or is
-    /// running. One whose format could not be checked is [`ServingRefusal::Unreadable`]. The others this server holds are served all the same.
+    /// It is in a format this build does not read, a newer Forklift wrote its trust file or the
+    /// trust file's copy, or an upgrade of it has not finished or is running. One whose format could not be checked is [`ServingRefusal::Unreadable`]. The others this server holds are served all the same.
     OtherFormat(String),
 
     /// Its warehouse marker, fetch scope, sealed-object record, origin record or unavailable record
@@ -8973,6 +8981,66 @@ mod tests {
         }
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
+    }
+
+    /// A trust file, or its copy, that a newer Forklift wrote is answered as the format's 503,
+    /// whether or not the root was served before, and never as a 500 carrying the reader's message
+    /// and this host's path. The root is not served and gets no served mark; once the file is
+    /// gone it is served.
+    ///
+    /// Revert: drop the trust gate from `serving` → the root is served → red.
+    #[test]
+    fn a_trust_file_a_newer_version_wrote_is_answered_as_the_format_refusal() {
+        let current = forklift_core::util::office_utils::encode_trust_anchor(&TrustAnchor {
+            genesis: "0".repeat(64),
+            enabled_at: 0,
+            boundary: Vec::new(),
+            prior_genesis: None,
+            adopts: None,
+            replaced: Vec::new(),
+        });
+        let newer = current.replacen("version = 2", "version = 3", 1);
+        assert_ne!(newer, current, "the fixture's anchor names its version");
+
+        for (what, trust, copy, served) in [
+            ("newer trust file", Some(&newer), None, false),
+            ("newer trust file, served before", Some(&newer), None, true),
+            ("newer copy", None, Some(&newer), false),
+            ("newer copy beside a current trust file, served before", Some(&current), Some(&newer), true),
+        ] {
+            let base = scratch_dir(&format!("resolve-multi-newer-trust-{}", what.replace([' ', ','], "-")));
+            let root = base.join("w");
+            mark_warehouse(&root);
+            let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
+            if served {
+                let _scope = StorageRootScope::enter(&root);
+                assert!(forklift_core::util::tombstone_utils::mark_served(false).unwrap(), "{}", what);
+            }
+            for (name, bytes) in [("trust", trust), ("trust-copy", copy)] {
+                if let Some(bytes) = bytes {
+                    std::fs::write(forklift.join(name), bytes).unwrap();
+                }
+            }
+            let state = base_state(ServeMode::Multi { base: base.clone() });
+
+            let (status, body) = resolve_handle(&state, &warehouse_params("w")).err().expect(what);
+
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{}: {}", what, body);
+            assert!(body.contains("Warehouse \"w\" is unavailable: it is not in the format this server reads"), "{}: {}", what, body);
+            assert!(body.contains("The server's operator has to upgrade it or this server."), "{}: {}", what, body);
+            let absolute = std::path::absolute(&base).unwrap();
+            assert!(!body.contains(&*absolute.to_string_lossy()) && !body.contains(".forklift"), "{}: no server path: {}", what, body);
+            assert!(!serve_lock_held(&base, "w"), "{}: the root is not served", what);
+            assert_eq!(forklift.join("served").exists(), served, "{}: no served mark is written", what);
+
+            // The refusal is the newer file's: with it gone, the root is served.
+            for name in ["trust", "trust-copy"] {
+                let _ = forklift_core::util::file_utils::remove_file(forklift.join(name));
+            }
+            assert!(resolve_handle(&state, &warehouse_params("w")).is_ok(), "{}", what);
+
+            let _ = forklift_core::util::file_utils::remove_dir_all(&base);
+        }
     }
 
     /// A tenant folder without a warehouse marker exists, so it is answered 409, never the 404
