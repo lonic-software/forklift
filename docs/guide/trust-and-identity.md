@@ -499,8 +499,10 @@ lifted), the lift brings it up to date first and then replaces the anchor.
 
 You can reset trust again before the last reset was lifted, for example when the new key is lost too.
 The next `lift` then replaces the remote's older anchor with the latest one directly. Make that lift
-from the warehouse that made the resets, which has the record of them: from another one it may be
-refused with `trust_changed`. Such a remote receives the latest reset only:
+from a warehouse that has the record of the resets: the one that made them, or one that accepted each
+of them in turn with `office accept-regenesis`. Accepting a later reset from another remote keeps the
+record, so such a warehouse can still lift to a remote at an older anchor. From a warehouse without
+the record the lift may be refused with `trust_changed`. Such a remote receives the latest reset only:
 
 - The resets in between, and the office changes made under them, stay in the warehouse that made
   them. Clones of the remote accept the latest reset as they would any other.

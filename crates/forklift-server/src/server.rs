@@ -3923,6 +3923,10 @@ async fn put_trust(State(state): State<Arc<AppState>>,
                 // That the office stands where the anchor adopts it is the install's to check, and
                 // its last check: a client told of that mismatch moves the office and sends the
                 // anchor again, so every other refusal has to come first.
+                // The anchor is installed as it arrived, so a list of replaced anchors the held one
+                // carried is dropped, and gc may then free the office histories it named; a clone
+                // fetches only the anchor's `adopts`. The AWS head, which stores the anchor in its
+                // wire form, cannot keep such a list at all.
                 let installed = office_utils::install_trust(&office_utils::TrustInstall {
                     anchor: &anchor.to_anchor(),
                     replaces: Some(&existing_bytes),

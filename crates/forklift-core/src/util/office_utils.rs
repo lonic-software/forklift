@@ -455,9 +455,11 @@ pub struct TrustAnchor {
     pub adopts: Option<String>,
 
     /// The anchors replaced before the one `prior_genesis` names, oldest first, as far as this
-    /// warehouse knows them: those its own re-geneses replaced, and the one a re-genesis taken from a
-    /// remote named as its prior. A local record, never sent: a lift finds in it a remote that still
-    /// holds one of them (`remote_utils::push_local_trust`). Empty in an anchor taken from a remote.
+    /// warehouse knows them: what the anchor it replaced listed, then that anchor's own prior, whether
+    /// `office regenesis` made the re-genesis or `office accept-regenesis` took it from a remote
+    /// ([`TrustAnchor::replaced_before`]). A local record, never sent: a lift finds in it a remote that
+    /// still holds one of them (`remote_utils::push_local_trust`). Empty in an anchor first taken from
+    /// a remote, where no anchor was held before, and in one a server installed from a client.
     pub replaced: Vec<ReplacedAnchor>,
 }
 
