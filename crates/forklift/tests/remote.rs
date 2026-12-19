@@ -4331,8 +4331,8 @@ fn enroll_refuses_an_office_with_no_anchor_and_its_ways_out_work() {
     assert!(message.contains("was written by an older version of Forklift") && !message.contains("is damaged"), "{}", message);
     assert!(message.contains("neither reads nor upgrades") && message.contains("move aside whichever"), "{}", message);
     assert_eq!(std::fs::read(&trust).unwrap(), older.as_bytes(), "the trust file is unchanged");
-    std::fs::rename(&trust, area.path("trust.older")).unwrap();
-    std::fs::rename(&copy, area.path("trust-copy.older")).unwrap();
+    forklift_core::util::file_utils::rename(&trust, area.path("trust.older")).unwrap();
+    forklift_core::util::file_utils::rename(&copy, area.path("trust-copy.older")).unwrap();
     assert_success(&area.forklift("a", &["lower"]));
     assert_eq!(std::fs::read(&trust).unwrap(), held, "lower restores the anchor");
     assert_eq!(std::fs::read(&copy).unwrap(), held, "and writes its copy");
