@@ -32,7 +32,9 @@ pub enum TrustChange {
     Regenesis,
 
     /// The remote's anchor neither is nor names the held one: another warehouse, tampering, or a
-    /// second reset this warehouse never saw. Nothing overrides it.
+    /// second reset this warehouse never saw. Nothing overrides it. Where a trust reset held here
+    /// replaced the remote's anchor, the remote does not hold that reset, and the next step is the
+    /// lift that sends it.
     Unrelated,
 
     /// The remote's anchor is not the value pinned with `--expect`, or confirmed with
@@ -84,14 +86,17 @@ pub fn first_contact(subject: &str, genesis: &str) -> TrustDetails {
 }
 
 /// The refusal for a remote whose anchor differs from the one this warehouse holds: a re-genesis
-/// when the remote's anchor names the held genesis as its prior, otherwise an unrelated anchor.
+/// when the remote's anchor names the held genesis as its prior, otherwise an unrelated anchor. An
+/// unrelated anchor that a trust reset held here replaced is a remote that does not hold that reset
+/// yet, and the refusal says so and names the lift that sends it.
 ///
 /// # Arguments
-/// * `subject`       - The remote's URL.
-/// * `local_genesis` - The genesis this warehouse holds.
-/// * `remote`        - The remote's anchor, already known to differ from `local_genesis`.
-/// * `refusing`      - The closing sentence naming what is refused (e.g. "Refusing to sync.").
-pub fn anchor_changed(subject: &str, local_genesis: &str, remote: &TrustAnchorDto, refusing: &str) -> CoreError {
+/// * `subject`  - The remote's URL.
+/// * `local`    - The anchor this warehouse holds.
+/// * `remote`   - The remote's anchor, already known to differ from `local`'s genesis.
+/// * `refusing` - The closing sentence naming what is refused (e.g. "Refusing to sync.").
+pub fn anchor_changed(subject: &str, local: &office_utils::TrustAnchor, remote: &TrustAnchorDto, refusing: &str) -> CoreError {
+    let local_genesis = local.genesis.as_str();
     let names_prior = remote.prior_genesis.as_deref() == Some(local_genesis);
     let what_changed = if names_prior { TrustChange::Regenesis } else { TrustChange::Unrelated };
     let details = TrustDetails {
@@ -109,6 +114,17 @@ pub fn anchor_changed(subject: &str, local_genesis: &str, remote: &TrustAnchorDt
                 remote.genesis, local_genesis, refusing
             ),
             accept_next_step(&remote.genesis),
+            details,
+        )
+    } else if local.as_reset_of(&remote.genesis).is_some() {
+        refusal(
+            format!(
+                "The remote's trust anchor is BEHIND this warehouse's: its genesis {} is one that a \
+                trust reset held here replaced, and this warehouse holds {}. The remote does not \
+                hold that reset. {}",
+                remote.genesis, local_genesis, refusing
+            ),
+            BEHIND_NEXT_STEP,
             details,
         )
     } else {
@@ -309,6 +325,9 @@ fn accept_next_step(genesis: &str) -> String {
     )
 }
 
+/// The next step of a refusal for a remote whose anchor a trust reset held here replaced.
+const BEHIND_NEXT_STEP: &str = "forklift lift";
+
 /// The next step of an unrelated-anchor refusal, which has no override.
 const UNRELATED_NEXT_STEP: &str =
     "Check that the remote is the warehouse you meant. No override accepts an unrelated anchor.";
@@ -327,6 +346,20 @@ mod tests {
         }
     }
 
+    /// An anchor held here, of `genesis`, made by a reset of `prior` that passed over `passed_over`.
+    fn held(genesis: &str, prior: Option<&str>, passed_over: &[&str]) -> office_utils::TrustAnchor {
+        office_utils::TrustAnchor {
+            genesis: genesis.to_string(),
+            enabled_at: 0,
+            boundary: Vec::new(),
+            prior_genesis: prior.map(str::to_string),
+            adopts: prior.map(|_| "adopted".to_string()),
+            replaced: passed_over.iter()
+                .map(|genesis| office_utils::ReplacedAnchor { genesis: genesis.to_string(), adopted: "older".to_string() })
+                .collect(),
+        }
+    }
+
     fn refusal_parts(error: CoreError) -> (RefusalCode, String, String, serde_json::Value) {
         match error {
             CoreError::Refusal { code, message, next_step, details } =>
@@ -339,7 +372,7 @@ mod tests {
     /// output for a sibling, so a renamed key or a changed enum spelling goes red.
     #[test]
     fn a_regenesis_names_the_remote_value_now_and_the_held_one() {
-        let error = anchor_changed("http://remote", "held", &anchor("fresh", Some("held")), "Refusing to sync.");
+        let error = anchor_changed("http://remote", &held("held", None, &[]), &anchor("fresh", Some("held")), "Refusing to sync.");
         let (code, message, next_step, details) = refusal_parts(error);
 
         assert_eq!(code, RefusalCode::TrustChanged);
@@ -356,12 +389,39 @@ mod tests {
 
     #[test]
     fn an_anchor_that_does_not_name_the_held_one_is_unrelated_and_offers_no_override() {
-        let error = anchor_changed("http://remote", "held", &anchor("other", Some("someone-else")), "Refusing to lift.");
-        let (_, _, next_step, details) = refusal_parts(error);
+        // A held anchor with a record of resets, none of them of the remote's genesis.
+        let local = held("held", Some("before"), &["oldest"]);
+        let error = anchor_changed("http://remote", &local, &anchor("other", Some("someone-else")), "Refusing to lift.");
+        let (_, message, next_step, details) = refusal_parts(error);
 
         assert_eq!(details["what_changed"], "unrelated");
         assert_eq!(details["current"], "other");
-        assert!(!next_step.contains("--confirm"), "{}", next_step);
+        assert!(message.contains("another warehouse, tampering"), "{}", message);
+        assert_eq!(next_step, "Check that the remote is the warehouse you meant. No override accepts an unrelated anchor.");
+    }
+
+    /// A remote still at an anchor that a reset held here replaced, directly or several resets back,
+    /// is said to be behind, and the next step is the lift that sends the reset. The details stay
+    /// those of an unrelated anchor.
+    // Revert: drop the `as_reset_of` branch in `anchor_changed` → both rows read as another warehouse.
+    #[test]
+    fn an_anchor_a_reset_held_here_replaced_is_behind_and_names_the_lift() {
+        for remote in ["before", "oldest"] {
+            let local = held("held", Some("before"), &["oldest"]);
+            let error = anchor_changed("http://remote", &local, &anchor(remote, None), "Refusing to sync.");
+            let (code, message, next_step, details) = refusal_parts(error);
+
+            assert_eq!(code, RefusalCode::TrustChanged, "{}", remote);
+            assert_eq!(details, serde_json::json!({
+                "subject": "http://remote",
+                "current": remote,
+                "previous": "held",
+                "what_changed": "unrelated",
+            }), "{}", remote);
+            assert!(message.contains("BEHIND this warehouse's"), "{}: {}", remote, message);
+            assert!(!message.contains("tampering"), "{}: {}", remote, message);
+            assert_eq!(next_step, "forklift lift", "{}", remote);
+        }
     }
 
     #[test]
@@ -392,7 +452,7 @@ mod tests {
 
     #[test]
     fn trust_details_survive_the_string_bridge() {
-        let original = anchor_changed("http://remote", "held", &anchor("fresh", Some("held")), "Refusing.");
+        let original = anchor_changed("http://remote", &held("held", None, &[]), &anchor("fresh", Some("held")), "Refusing.");
         let framed: String = original.clone().into();
         assert_eq!(CoreError::from(framed), original);
     }

@@ -936,8 +936,11 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
         };
         let remote_trust = &remote_trust;
         let names_prior = remote_trust.prior_genesis.as_deref() == Some(local.genesis.as_str());
+        // A remote at an anchor a reset held here replaced is behind, not changed: the refusal below
+        // names the lift.
+        let behind = !names_prior && local.as_reset_of(&remote_trust.genesis).is_some();
 
-        crate::human!("The remote's trust anchor CHANGED:");
+        crate::human!("The remote's trust anchor {}:", if behind { "is BEHIND this warehouse's" } else { "CHANGED" });
         crate::human!("  your pinned genesis: {}", local.genesis);
         crate::human!("  remote genesis:      {}", remote_trust.genesis);
         crate::human!("  names as its prior:  {}", remote_trust.prior_genesis.as_deref().unwrap_or("(none)"));
@@ -953,7 +956,7 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
         // The refusal's own next step says whether there is anything to confirm: a re-genesis
         // names the value, an unrelated anchor has no override.
         return Err(trust_utils::anchor_changed(
-            client.url(), &local.genesis, remote_trust, "Nothing was accepted."
+            client.url(), &local, remote_trust, "Nothing was accepted."
         ).into());
     };
 

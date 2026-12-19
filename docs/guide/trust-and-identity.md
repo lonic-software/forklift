@@ -174,7 +174,9 @@ on, and is not refused, so pin it with `--expect` to require an anchor. Under
 `previous` (the one this warehouse holds) and `what_changed`: `regenesis` when
 the new anchor names the held one as its prior (see §9), `unrelated` when it
 does not (another warehouse, tampering, or a reset you never saw — nothing
-overrides it).
+overrides it). A remote still at an anchor that a reset held here replaced is
+`unrelated` too, but the refusal says the remote is behind and names `forklift
+lift`, which sends it the reset.
 
 ### What a sync takes is verified
 

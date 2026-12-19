@@ -757,7 +757,11 @@ general way out.
 The remote's trust anchor is not the one this warehouse holds. This changes who controls the
 warehouse, so it stops everything, like an SSH host key change.
 
-Ask someone you know, by another channel, whether the reset was real and what the new genesis is.
+If the message says the remote is behind this warehouse's, the remote still holds an anchor that a
+trust reset held here replaced: run the next step, `forklift lift`, to send it the reset. Nothing
+needs accepting.
+
+Otherwise, ask someone you know, by another channel, whether the reset was real and what the new genesis is.
 Only then accept exactly that value:
 
 ```sh

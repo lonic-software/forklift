@@ -1004,6 +1004,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A remote that has not taken a trust reset yet is no longer called another warehouse.** After
+  `forklift office regenesis` and before `forklift lift`, `lower` and `office accept-regenesis`
+  refused the remote with `trust_changed` as another warehouse, tampering or a reset never seen, with
+  no way out. They now say the remote is behind this warehouse's anchor and name `forklift lift` as
+  the next step, also several resets on. Under `--json`, `what_changed` stays `unrelated`.
 - **A second re-genesis can be lifted when the first never was.** After two `forklift office
   regenesis` runs with no lift between them, `lift` was refused with `trust_changed`, as if the remote
   belonged to another warehouse, and nothing could be done about it. The trust file now remembers the

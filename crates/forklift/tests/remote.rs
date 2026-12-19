@@ -5104,18 +5104,20 @@ fn a_regenesis_stopped_before_its_office_is_never_lifted() {
 /// reset of its own: naming its genesis, adopting its office head, and naming nothing of the resets it
 /// never had. So a clone at that anchor accepts it by the ordinary command. This warehouse's own trust
 /// file stays as it was. A gc before the lift keeps the office history the remote may still need, and a
-/// lift stopped between the anchor and the office goes on when run again.
+/// lift stopped between the anchor and the office goes on when run again. Before the lift, `lower` and
+/// `office accept-regenesis` refuse with the lift as the next step, and after it `lower` succeeds.
 // Revert: look up the direct predecessor alone in `as_reset_of` → refused, trust_changed.
 // Revert: take the last entry of `replaced` there → the rows of three resets are refused.
 // Revert: take the first entry of `replaced` there → the "after a reset" row is refused.
 // Revert: keep `self.boundary` as it is there → the served boundary names a skipped office.
 // Revert: decide `adopted_reset` from the local anchor → the stopped row is refused as diverged.
 // Revert: drop `replaced` from `collect_trust_pin_roots` → gc collects the head "behind" needs.
+// Revert: drop the `as_reset_of` branch in `trust_utils::anchor_changed` → lower names tampering.
 #[test]
 fn a_lift_passes_over_the_resets_a_remote_never_had() {
     for (remote, resets, stopped) in [
         ("in sync", 2, false), ("behind", 2, false), ("anchor alone", 2, false),
-        ("in sync", 3, false), ("behind", 3, false), ("in sync", 2, true),
+        ("in sync", 3, false), ("behind", 3, false), ("in sync", 2, true), ("in sync", 1, false),
         // The remote took the first reset of three, so the entry that fits is not the oldest.
         ("after a reset", 2, false),
     ] {
@@ -5168,10 +5170,28 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
             assert!(status.contains("201"), "{}: {} {}", row, status, response);
         }
 
+        // Before the lift, the commands that compare anchors say the remote is behind the reset here and
+        // name the lift, never another warehouse or tampering.
+        if clonable && !stopped {
+            for command in [&["lower"][..], &["office", "accept-regenesis"], &["office", "accept-regenesis", "--confirm", &first.0]] {
+                let refused = json_of(&area.forklift("a", &[&["--json"][..], command].concat()));
+                assert_eq!(refused["error"]["code"], "trust_changed", "{}, {:?}: {}", row, command, refused);
+                assert_eq!(refused["error"]["details"]["what_changed"], "unrelated", "{}, {:?}: {}", row, command, refused);
+                assert_eq!(refused["error"]["details"]["current"], first.0.as_str(), "{}, {:?}: {}", row, command, refused);
+                assert_eq!(refused["error"]["next_step"], "forklift lift", "{}, {:?}: {}", row, command, refused);
+                let message = refused["error"]["message"].as_str().unwrap();
+                assert!(message.contains("BEHIND") && !message.contains("tampering"), "{}, {:?}: {}", row, command, message);
+            }
+        }
+
         let trust = area.read_file("a/.forklift/trust");
         let lifted = json_of(&area.forklift("a", &["--json", "lift"]));
         assert_eq!(lifted["ok"], true, "{}: {}", row, lifted);
         assert_eq!(area.read_file("a/.forklift/trust"), trust, "{}: the local anchor stays", row);
+        // The lift the refusals named settles them.
+        if clonable {
+            assert_success(&area.forklift("a", &["lower"]));
+        }
 
         let served = anchor_of("server-root");
         assert_eq!(served.genesis, last.genesis, "{}", row);
