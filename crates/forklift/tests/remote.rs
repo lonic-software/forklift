@@ -4317,6 +4317,27 @@ fn enroll_refuses_an_office_with_no_anchor_and_its_ways_out_work() {
     assert!(!trust.exists(), "no anchor is written");
     forklift_core::util::file_utils::remove_file(&copy).unwrap();
 
+    // A trust file and copy an older version wrote are refused as that version's, not as damage,
+    // and the ways out named hold from there: with both moved aside, lower takes the anchor back.
+    let older = String::from_utf8(held.clone()).unwrap().replace("version = 2", "version = 1");
+    assert_ne!(older.as_bytes(), held.as_slice(), "the anchor names its version");
+    std::fs::write(&trust, &older).unwrap();
+    std::fs::write(&copy, &older).unwrap();
+    let lowered = area.forklift("a", &["--json", "lower"]);
+    assert_eq!(lowered.status.code(), Some(69), "{}{}", stdout(&lowered), stderr(&lowered));
+    let value = json_of(&lowered);
+    assert_eq!(value["error"]["code"], "trust_damaged", "{}", value);
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(message.contains("was written by an older version of Forklift") && !message.contains("is damaged"), "{}", message);
+    assert!(message.contains("neither reads nor upgrades") && message.contains("move aside whichever"), "{}", message);
+    assert_eq!(std::fs::read(&trust).unwrap(), older.as_bytes(), "the trust file is unchanged");
+    forklift_core::util::file_utils::rename(&trust, area.path("trust.older")).unwrap();
+    forklift_core::util::file_utils::rename(&copy, area.path("trust-copy.older")).unwrap();
+    assert_success(&area.forklift("a", &["lower"]));
+    assert_eq!(std::fs::read(&trust).unwrap(), held, "lower restores the anchor");
+    assert_eq!(std::fs::read(&copy).unwrap(), held, "and writes its copy");
+    assert_success(&area.forklift("a", &["audit", "@office"]));
+
     // The last resort: another folder, on its own.
     std::fs::create_dir_all(area.path("elsewhere")).unwrap();
     assert_success(&area.forklift("elsewhere", &["prepare"]));

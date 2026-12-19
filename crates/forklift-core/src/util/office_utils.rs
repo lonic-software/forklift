@@ -677,8 +677,9 @@ pub fn ensure_not_metadata_root(root: &TreeItem) -> Result<(), String> {
 /// * `Ok(Some(TrustAnchor))` - The anchor.
 /// * `Ok(None)`              - If signing has not been established.
 /// * `Err(String)`           - A [`RefusalCode::TrustDamaged`] refusal if the trust file is lost,
-///                             is not a file, or does not parse; an uncoded error if it could not
-///                             be read, or a newer version of Forklift wrote it.
+///                             is not a file, does not parse, or names an older version; an
+///                             uncoded error if it could not be read, or a newer version of
+///                             Forklift wrote it.
 pub fn read_trust_anchor() -> Result<Option<TrustAnchor>, String> {
     Ok(read_trust_anchor_with_bytes()?.map(|(anchor, _)| anchor))
 }
@@ -718,8 +719,8 @@ pub fn read_trust_anchor_in(mode: TrustReadMode) -> Result<Option<(TrustAnchor, 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TrustReadError {
     /// The trust state reads, and refuses: trust was established here and its anchor is lost, or
-    /// what stands at the trust file's path is not a file or does not parse (an older version's
-    /// file among them). The refusal names its ways out.
+    /// what stands at the trust file's path is not a file, does not parse, or names an older
+    /// version, which this version does not read. The refusal names its ways out.
     Refused(String),
 
     /// The trust file reads whole but names a version this build does not know: a newer Forklift
@@ -802,28 +803,30 @@ const LOST_ANCHOR_WAYS_OUT: &str = "Restore the trust file from a backup if you 
     enroll there.";
 
 /// Decode the trust file's `bytes`, refusing a file that does not parse as damaged
-/// ([`TrustReadError::Refused`], coded); an older version's file is among them. A file a newer
-/// version wrote is not damage, and is refused uncoded ([`TrustReadError::Newer`]).
+/// ([`TrustReadError::Refused`], coded), and one whose version entry names an older version
+/// under the same code, said to be an older version's and not damaged. A file a newer version wrote is not damage, and is refused
+/// uncoded ([`TrustReadError::Newer`]).
 fn decode_trust_file_judged(bytes: &[u8]) -> Result<TrustAnchor, TrustReadError> {
     let decoded = std::str::from_utf8(bytes)
         .map_err(|e| TrustDecodeError::Damaged(format!("The trust file is not valid UTF-8: {}", e)))
         .and_then(parse_trust_anchor_classified);
 
-    decoded.map_err(|error| match error {
-        TrustDecodeError::Newer(message) => TrustReadError::Newer(message),
-        TrustDecodeError::Damaged(why) => {
-            let ways_out = heal_trust_verdict();
-            TrustReadError::Refused(CoreError::refusal(
-                RefusalCode::TrustDamaged,
-                format!(
-                    "{}. So the warehouse's trust file (\"{}\") is damaged, and its anchor cannot be read.{} \
-                    Nothing was changed. {}",
-                    why.trim_end().trim_end_matches('.'), forklift_root().join(FILE_NAME_TRUST).to_string_lossy(),
-                    ways_out.copy_said(), ways_out.ways_out()
-                ),
-                ways_out.next_step(),
-            ).into())
-        }
+    decoded.map_err(|error| {
+        let (why, said) = match error {
+            TrustDecodeError::Newer(message) => return TrustReadError::Newer(message),
+            TrustDecodeError::Damaged(why) => (why, "is damaged, and its anchor cannot be read"),
+            TrustDecodeError::Older(why) => (why, "was written by an older version of Forklift, which this version does not read"),
+        };
+        let ways_out = heal_trust_verdict();
+        TrustReadError::Refused(CoreError::refusal(
+            RefusalCode::TrustDamaged,
+            format!(
+                "{}. So the warehouse's trust file (\"{}\") {}.{} Nothing was changed. {}",
+                why.trim_end().trim_end_matches('.'), forklift_root().join(FILE_NAME_TRUST).to_string_lossy(),
+                said, ways_out.copy_said(), ways_out.ways_out()
+            ),
+            ways_out.next_step(),
+        ).into())
     })
 }
 
@@ -1098,10 +1101,15 @@ enum TrustDecodeError {
 
     /// It does not parse.
     Damaged(String),
+
+    /// An older version of Forklift wrote it, which this version does not read: nothing upgrades
+    /// it. It is refused under the code a damaged one is, and the refusal says an older version
+    /// wrote it.
+    Older(String),
 }
 
-/// [`parse_trust_anchor`], telling a file a newer version wrote from a damaged one. An older
-/// version's file is damage here, named as such: nothing upgrades it.
+/// [`parse_trust_anchor`], telling a file a newer version wrote, and one an older version wrote,
+/// from a damaged one. A file with no version entry names no version, so it is damage.
 fn parse_trust_anchor_classified(content: &str) -> Result<TrustAnchor, TrustDecodeError> {
     let doc: DocumentMut = content.parse()
         .map_err(|e| TrustDecodeError::Damaged(format!("The trust file is not valid TOML: {}", e)))?;
@@ -1113,10 +1121,8 @@ fn parse_trust_anchor_classified(content: &str) -> Result<TrustAnchor, TrustDeco
             )));
         }
         if (1..TRUST_VERSION).contains(&version) {
-            return Err(TrustDecodeError::Damaged(format!(
-                "The trust file has version {}: an older version of Forklift wrote it, and nothing upgrades it",
-                version
-            )));
+            // What wrote it is said by the reader that refuses it.
+            return Err(TrustDecodeError::Older(format!("The trust file has version {}", version)));
         }
     }
 
@@ -2202,7 +2208,7 @@ fn judge_trust_bytes(bytes: &Result<Vec<u8>, String>, office_head: &str) -> Resu
     let anchor = match std::str::from_utf8(bytes).map(parse_trust_anchor_classified) {
         Ok(Ok(anchor)) => anchor,
         Ok(Err(TrustDecodeError::Newer(refusal))) => return Ok(TrustJudged::Newer(refusal)),
-        Ok(Err(TrustDecodeError::Damaged(_))) | Err(_) => return Ok(TrustJudged::Unusable),
+        Ok(Err(TrustDecodeError::Damaged(_) | TrustDecodeError::Older(_))) | Err(_) => return Ok(TrustJudged::Unusable),
     };
 
     match crate::util::audit_utils::verify_office_chain_memoized(&anchor, office_head) {
@@ -2273,18 +2279,31 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
         if trust.as_ref().is_ok_and(|bytes| reads(bytes)) && copy.as_ref() == Some(&trust) {
             return Ok(());
         }
+        // An older version's file is said to be one, and its trust file not to be damaged.
+        let older = OlderFiles::of(trust.as_ref().is_ok_and(|bytes| older_trust_bytes(bytes)),
+            matches!(&copy, Some(Ok(bytes)) if older_trust_bytes(bytes)));
+        let (damaged, older_said) = match older {
+            Some(files) => (
+                match files {
+                    OlderFiles::Copy => " the trust file was damaged,",
+                    _ => "",
+                },
+                format!(" {} written by an older version of Forklift, which this version does not read.", files.said()),
+            ),
+            None => (" the trust file was damaged,", String::new()),
+        };
         // Without one, an enrollment or a first lower stopped between its writes.
         return Err(CoreError::refusal(
             RefusalCode::RefDamaged,
             format!(
                 "The trust file (\"{}\") stands beside an unborn office pallet, with no copy that matches it \
                 or not reading as an anchor: an enrollment or a first \"forklift lower\" stopped between its \
-                writes, the trust file was damaged, or the office pallet's ref was lost. {} To run the enrollment or the lower again, move the trust file aside, and its \
+                writes,{} or the office pallet's ref was lost.{} {} To run the enrollment or the lower again, move the trust file aside, and its \
                 copy (\"{}\") if one stands, then run it; where it was the office pallet's ref that was lost, \
                 that starts a new office, and nothing signed under the old one verifies again, so restore \
                 the ref from a backup instead if you have one. Where a remote holds this warehouse's \
                 office, \"forklift lower\" takes it instead, and verifies it against the trust file.",
-                trust_path, not_served, copy_path
+                trust_path, damaged, older_said, not_served, copy_path
             ),
             String::new(),
         ).into());
@@ -2339,17 +2358,22 @@ pub(crate) fn refuse_unsettled_trust(_lock: &crate::util::lock_utils::RefLock) -
         // A trust file heal does not keep: the ways out heal and every reader of the trust file
         // name over the same state.
         (_, copy_usable) => {
+            // An older version's trust file is said to be one: it does not read, so it verifies nothing.
+            let trust_said = match trust.as_ref().is_ok_and(|bytes| older_trust_bytes(bytes)) {
+                true => "was written by an older version of Forklift, which this version does not read",
+                false => "does not verify the office pallet",
+            };
             let why = match (trust.is_err(), copy_usable) {
                 (true, true) => format!(
                     "The trust file (\"{}\") is not a file or a link to one, but its copy (\"{}\") verifies the office pallet.",
                     trust_path, copy_path
                 ),
-                (false, true) => format!("The trust file (\"{}\") does not verify the office pallet, but its copy (\"{}\") does.", trust_path, copy_path),
+                (false, true) => format!("The trust file (\"{}\") {}, but its copy (\"{}\") verifies the office pallet.", trust_path, trust_said, copy_path),
                 (true, false) => format!(
                     "The trust file (\"{}\") is not a file or a link to one, and no copy beside it verifies the office pallet.",
                     trust_path
                 ),
-                (false, false) => format!("The trust file (\"{}\") does not verify the office pallet, and no copy beside it does.", trust_path),
+                (false, false) => format!("The trust file (\"{}\") {}, and no copy beside it verifies the office pallet.", trust_path, trust_said),
             };
             let ways_out = heal_trust_verdict();
             (RefusalCode::TrustDamaged, why, ways_out.ways_out(), ways_out.next_step())
@@ -2551,6 +2575,10 @@ pub(crate) enum TrustWaysOut {
     Unverified { served: bool },
     /// Nothing that parses stands to verify anything: the anchor is lost.
     LostAnchor { served: bool },
+    /// As [`TrustWaysOut::LostAnchor`], and the trust file or its copy, or both (`files`), stand
+    /// as ones an older version of Forklift wrote, which this version does not read: the
+    /// lost-anchor ways out, led by saying which.
+    Older { served: bool, files: OlderFiles },
     /// A root never served by its witness files holds a server's re-genesis in a trust file and
     /// an equal copy ([`lost_served_witnesses`]): its served mark and tombstone list were lost,
     /// and their repair, which serves the anchor, is the way out.
@@ -2578,7 +2606,13 @@ impl TrustWaysOut {
             TrustWaysOut::MoveAside => MOVE_TRUST_ASIDE.into(),
             TrustWaysOut::Differ => DIFFER_WAYS_OUT.into(),
             TrustWaysOut::Settled { served } | TrustWaysOut::Unverified { served } => unverified_office_ways_out(served).into(),
-            TrustWaysOut::LostAnchor { served } => lost_anchor_ways_out(served).into(),
+            TrustWaysOut::LostAnchor { served } | TrustWaysOut::Older { served, .. } => {
+                let lost = lost_anchor_ways_out(served);
+                match self {
+                    TrustWaysOut::Older { files, .. } => format!("{} {} {}", files.said(), OLDER_TRUST_WAYS_OUT, lost).into(),
+                    _ => lost.into(),
+                }
+            }
             TrustWaysOut::LostWitness => lost_witness_ways_out().into(),
             TrustWaysOut::Unjudged => UNJUDGED_WAYS_OUT.into(),
         }
@@ -2592,6 +2626,51 @@ impl TrustWaysOut {
         }
     }
 }
+
+/// Which of the trust file and its copy an older version of Forklift wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OlderFiles {
+    Trust,
+    Copy,
+    Both,
+}
+
+impl OlderFiles {
+    /// Which of the two an older version wrote, `trust` and `copy` saying whether it wrote each,
+    /// if it wrote either.
+    fn of(trust: bool, copy: bool) -> Option<OlderFiles> {
+        match (trust, copy) {
+            (true, true) => Some(OlderFiles::Both),
+            (true, false) => Some(OlderFiles::Trust),
+            (false, true) => Some(OlderFiles::Copy),
+            (false, false) => None,
+        }
+    }
+
+    /// The start of a sentence saying an older version wrote them.
+    fn said(self) -> &'static str {
+        match self {
+            OlderFiles::Trust => "The trust file was",
+            OlderFiles::Copy => "The trust file's copy was",
+            OlderFiles::Both => "The trust file and its copy were",
+        }
+    }
+}
+
+/// Whether `bytes`, standing as the trust file or its copy, are a file an older version of
+/// Forklift wrote: its version entry names an older version.
+fn older_trust_bytes(bytes: &[u8]) -> bool {
+    matches!(std::str::from_utf8(bytes).map(parse_trust_anchor_classified), Ok(Err(TrustDecodeError::Older(_))))
+}
+
+/// What leads the lost-anchor ways out where the trust file or its copy is one an older version
+/// wrote, after [`OlderFiles::said`]. It speaks of a backup of the trust file alone: the upgrade
+/// chain carries no step that migrates the trust file, so a whole warehouse put back from a backup
+/// and run through "forklift upgrade" keeps the trust file it had. Revise this once the chain
+/// carries such a step, since a whole-warehouse backup then helps.
+const OLDER_TRUST_WAYS_OUT: &str = "written by an older version of Forklift. This version neither reads nor \
+    upgrades such a file, and heal leaves it as it stands, so a backup of the trust file helps only if this \
+    version of Forklift reads it.";
 
 /// The way out of a copy heal would restore the trust file from, but for what stands at the trust
 /// file's path, which is not a file and which heal does not write over.
@@ -2696,7 +2775,7 @@ struct TrustPlan {
 /// `files`, and the ways out that judgement leaves; it writes nothing itself. Notes go into
 /// `notes`.
 fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
-    use TrustWaysOut::{Differ, LostAnchor, LostWitness, MoveAside, Restores, Settled, Unjudged, Unverified};
+    use TrustWaysOut::{Differ, LostAnchor, LostWitness, MoveAside, Older, Restores, Settled, Unjudged, Unverified};
 
     let TrustFiles { trust, copy, office_head, served } = files;
     let served = *served;
@@ -2712,6 +2791,13 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
     };
     let (trust_anchor, copy_anchor) = (parsed(trust), parsed(copy));
     let parses = trust_anchor.is_some() || copy_anchor.is_some();
+    let older = |file: &Option<Result<Vec<u8>, String>>| matches!(file, Some(Ok(bytes)) if older_trust_bytes(bytes));
+    let (trust_older, copy_older) = (older(trust), older(copy));
+    // Where nothing that parses stands: an older version's file is said to be one.
+    let lost = |served: bool| match OlderFiles::of(trust_older, copy_older) {
+        Some(files) => Older { served, files },
+        None => LostAnchor { served },
+    };
 
     // Only beside an anchor that parses, or one heal restores below, does the office note's next
     // step hold. With none, nothing here can restore the anchor.
@@ -2720,8 +2806,8 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
         false if client_unborn => notes.push(format!(
             "The trust file (\"{}\") {}, and its copy (\"{}\") {}, and the office pallet is unborn, so heal has \
             nothing to restore the anchor from. {}",
-            trust_path.to_string_lossy(), entry_said(trust, &trust_anchor),
-            copy_path.to_string_lossy(), entry_said(copy, &copy_anchor), LostAnchor { served: false }.ways_out()
+            trust_path.to_string_lossy(), entry_said(trust, &trust_anchor, trust_older),
+            copy_path.to_string_lossy(), entry_said(copy, &copy_anchor, copy_older), lost(false).ways_out()
         )),
         false => {}
     }
@@ -2737,11 +2823,13 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
 
     if matches!((trust, copy), (Some(Ok(trust)), Some(Ok(copy))) if trust == copy) {
         if trust_anchor.is_none() {
-            let ways_out = LostAnchor { served };
+            let ways_out = lost(served);
             return match client_unborn {
                 // The note above says what stands.
                 true => plan(ways_out, Ok(None)),
-                false => plan(ways_out, Err(neither_usable_refusal(&trust_path, "does not read as an anchor", &copy_path, "is the same", ways_out))),
+                false => plan(ways_out, Err(neither_usable_refusal(
+                    &trust_path, entry_said(trust, &trust_anchor, trust_older), &copy_path, "is the same", ways_out,
+                ))),
             };
         }
         if client_unborn {
@@ -2802,7 +2890,7 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
             // A trust file that parses and nothing to restore it from: the office's refusal speaks.
             (Some(_), None) => return plan(Settled { served }, Ok(None)),
             // Nothing that parses to restore the trust file from: the note says what stands.
-            (None, None) => return plan(LostAnchor { served }, Ok(None)),
+            (None, None) => return plan(lost(served), Ok(None)),
         },
         // The trust file serves by adopting the head, and the copy is the one its install left:
         // whatever the office chain says of the copy, it is written, so the chain is not read.
@@ -2825,10 +2913,11 @@ fn plan_trust_repair(files: &TrustFiles, notes: &mut Vec<String>) -> TrustPlan {
                 (false, false) => {
                     let ways_out = match parses {
                         true => Unverified { served },
-                        false => LostAnchor { served },
+                        false => lost(served),
                     };
                     return plan(ways_out, Err(neither_usable_refusal(
-                        &trust_path, entry_said(trust, &trust_anchor), &copy_path, entry_said(copy, &copy_anchor), ways_out,
+                        &trust_path, entry_said(trust, &trust_anchor, trust_older), &copy_path, entry_said(copy, &copy_anchor, copy_older),
+                        ways_out,
                     )));
                 }
             }
@@ -2940,12 +3029,13 @@ fn served_or_unknown() -> bool {
         .map_or(true, |state| state != crate::util::tombstone_utils::ServedState::Never)
 }
 
-/// What stands of the trust file or its copy, `file`, parsed as `anchor`, that no anchor can be
-/// restored from it.
-fn entry_said(file: &Option<Result<Vec<u8>, String>>, anchor: &Option<TrustAnchor>) -> &'static str {
+/// What stands of the trust file or its copy, `file`, parsed as `anchor` (`older`: one an older
+/// version wrote), that no anchor can be restored from it.
+fn entry_said(file: &Option<Result<Vec<u8>, String>>, anchor: &Option<TrustAnchor>, older: bool) -> &'static str {
     match (file, anchor) {
         (None, _) => "is missing",
         (Some(Err(_)), _) => "is not a file or a link to one",
+        (Some(Ok(_)), None) if older => "was written by an older version of Forklift",
         (Some(Ok(_)), None) => "does not read as an anchor",
         (Some(Ok(_)), Some(_)) => "does not verify the office pallet",
     }
@@ -4686,14 +4776,16 @@ pub(crate) mod tests {
     }
 
     /// The ways out of a trust refusal over a lost anchor or one that does not verify are written by
-    /// one renderer, `TrustWaysOut::ways_out`: the three builders it calls, and the four texts two
-    /// of them choose between, are named nowhere else in this file. Builders and texts are private,
+    /// one renderer, `TrustWaysOut::ways_out`: the three builders it calls, the four texts two of
+    /// them choose between, and the sentence that leads the lost-anchor ways out over a file an older
+    /// version wrote, are named nowhere else in this file. Builders and texts are private,
     /// so this file is their whole domain. What it does not pin: a site that copies their wording,
     /// or one that renders a `TrustWaysOut` it built itself; `TrustWaysOut` is named outside this
     /// file only in audit_utils' tests, and its values are built by `plan_trust_repair` and
     /// `heal_trust_verdict`, and `LostWitness` also by `refuse_unsettled_trust` and
     /// `unverified_trust_refusal`, for its code and step.
-    // Revert: call `lost_anchor_ways_out(false)` in another refusal → the count is red.
+    // Revert: call `lost_anchor_ways_out(false)` in another refusal → the count is red. Revert: name
+    // `OLDER_TRUST_WAYS_OUT` in another refusal → the count is red.
     #[test]
     fn the_trust_ways_out_are_rendered_in_one_place() {
         // A Windows checkout may carry CRLF line endings.
@@ -4707,13 +4799,13 @@ pub(crate) mod tests {
         }).count();
         // Each: its definition and the one use.
         for name in ["lost_anchor_ways_out", "unverified_office_ways_out", "lost_witness_ways_out", "LOST_ANCHOR_WAYS_OUT", "SERVED_LOST_ANCHOR_WAYS_OUT",
-            "UNVERIFIED_OFFICE_WAYS_OUT", "SERVED_UNVERIFIED_OFFICE_WAYS_OUT"] {
+            "UNVERIFIED_OFFICE_WAYS_OUT", "SERVED_UNVERIFIED_OFFICE_WAYS_OUT", "OLDER_TRUST_WAYS_OUT"] {
             assert_eq!(named(name), 2, "{} named outside the renderer", name);
         }
         let renderer = &code[code.find("pub(crate) fn ways_out(self)").expect("the renderer")..];
         let renderer = &renderer[..renderer.find("\n    }\n").expect("the renderer's end")];
         assert!(renderer.contains("lost_anchor_ways_out(served)") && renderer.contains("unverified_office_ways_out(served)")
-            && renderer.contains("lost_witness_ways_out()"), "{}", renderer);
+            && renderer.contains("lost_witness_ways_out()") && renderer.contains("OLDER_TRUST_WAYS_OUT"), "{}", renderer);
     }
 
     /// An unborn office beside the trust file is a lost ref on a client, named `ref_damaged`: lower
@@ -4768,10 +4860,12 @@ pub(crate) mod tests {
     }
 
     /// A trust file that does not parse, or a folder or a dangling link in its place, is damage,
-    /// whatever stands beside it, and so is one an older version wrote, named as such; one a newer
-    /// version wrote is not, and is refused uncoded.
+    /// whatever stands beside it. One an older version wrote is refused under the same code, said to
+    /// be that version's and not damaged; one a newer version wrote is not damage, and is refused
+    /// uncoded.
     // Revert: map `TrustDecodeError::Damaged` to the plain message → no code on the garbled file.
     // Revert: drop the older-version check → the older file's refusal does not name its version.
+    // Revert: frame `TrustDecodeError::Older` as `Damaged` is framed → the older row says "is damaged".
     #[test]
     fn a_garbled_trust_file_is_trust_damaged_and_a_newer_one_is_not() {
         for (name, content, damaged) in [
@@ -4800,7 +4894,12 @@ pub(crate) mod tests {
             for mode in [TrustReadMode::Checked, TrustReadMode::Adopt] {
                 let error = read_trust_anchor_in(mode).expect_err(name);
                 assert_eq!(crate::error::frames_code(&error, RefusalCode::TrustDamaged), damaged, "{}: {}", name, error);
-                assert_eq!(error.contains("an older version of Forklift wrote it"), name == "older", "{}: {}", name, error);
+                assert_eq!(error.contains("The trust file has version 1. So the warehouse's trust file"), name == "older", "{}: {}", name, error);
+                assert_eq!(error.contains("was written by an older version of Forklift, which this version does not read"),
+                    name == "older", "{}: {}", name, error);
+                if matches!(name, "garbled" | "unversioned" | "older") {
+                    assert_eq!(error.contains("is damaged, and its anchor cannot be read"), name != "older", "{}: {}", name, error);
+                }
             }
 
             drop(_scope);

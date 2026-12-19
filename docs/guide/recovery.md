@@ -784,7 +784,8 @@ this warehouse, and ask the operator to restore the trust file where the warehou
 
 Otherwise the damage is here. This warehouse's trust file (`.forklift/trust`) is gone while trust was
 established (the office pallet is born, or the file's copy `.forklift/trust-copy` stands), or it does
-not parse, or something other than a file stands in its place. Nothing was changed: the warehouse
+not parse, or its version entry names an older version of Forklift's, which this version does not
+read, or something other than a file stands in its place. Nothing was changed: the warehouse
 can neither sign nor write unsigned until its anchor is back.
 
 When heal can mend it, the refusal's next step is `forklift heal`: the copy still verifies the office
@@ -805,7 +806,9 @@ remote's. The list below applies where nothing that reads as an anchor verifies 
   it as restored. Where the two differ and both would serve, it refuses and changes nothing: move
   aside the one you do not trust, then run heal again. Where neither holds the anchor, it says so
   and changes nothing; go on below.
-- Restore `.forklift/trust` from a backup, if you have one.
+- Restore `.forklift/trust` from a backup, if you have one that this version of Forklift reads. This
+  version neither reads nor upgrades a trust file whose version entry names an older version, so a
+  backup holding one is refused the same way.
 - Otherwise move aside whichever of `trust` and `trust-copy` stands, then take the configured
   remote's anchor:
 

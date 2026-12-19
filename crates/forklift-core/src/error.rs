@@ -484,10 +484,11 @@ refusal_codes! {
 
     /// The warehouse's trust file is lost or damaged: it is missing while the office pallet is
     /// born or its copy stands, so trust was established and its anchor is gone, it does not
-    /// parse, or it does not verify the office pallet while its copy does. A trust file a newer
-    /// version wrote is not this. Nothing was changed. The next step is `heal` when heal restores
-    /// the trust file from its copy; otherwise it is empty, and the message names the ways out (a
-    /// backup, or, after moving the trust file and its copy aside, `forklift lower` from a remote
+    /// parse, its version entry names an older version, which this version does not read, or it
+    /// does not verify the office pallet while its copy does. A trust file a newer version wrote is not
+    /// this. Nothing was changed. The next step is `heal` when heal restores the trust file from
+    /// its copy; otherwise it is empty, and the message names the ways out (a backup this version
+    /// reads, or, after moving the trust file and its copy aside, `forklift lower` from a remote
     /// the operator trusts, or, on a served root, its operator's). A server answers it as a `503`
     /// naming its operator.
     TrustDamaged => "trust_damaged",
