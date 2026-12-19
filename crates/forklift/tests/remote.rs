@@ -5202,7 +5202,8 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
 /// it held. So after resetting A to B here, lifting B to one remote and accepting that remote's reset
 /// of B to C, it still lifts to a remote at A, which takes C as the direct reset of A, and a clone at A
 /// accepts it by the ordinary command. A gc after the acceptance keeps A's office head.
-// Revert: install the remote's anchor as it arrived in `accept_regenesis` → the lift is trust_changed.
+// Revert: install the remote's anchor as it arrived in `accept_regenesis` → gc collects the first office
+// head; with that assertion silenced, the lift is refused as trust_changed.
 #[test]
 fn an_accepted_reset_keeps_the_record_of_the_anchors_before_it() {
     let area = TestArea::new("accepted-reset-keeps-replaced");

@@ -478,11 +478,11 @@ replaced = [["<genesis>", "<office head>"], …]   # from the second re-genesis 
   anchor is taken, without checking signatures. Local re-genesis does not check it, so it
   stays usable over damaged older history.
 - `replaced` lists the anchors replaced before the one `prior_genesis` names, oldest first: each
-  one's genesis and the office head the re-genesis that replaced it adopted. `office regenesis` adds
-  the anchor that its predecessor had replaced, whether this warehouse made that predecessor or took
-  it from a remote. A lift uses the list to reach a remote that still holds one of them
-  (`REMOTE_PROTOCOL.md`). It is a local record: it never goes over the wire, and an anchor taken from
-  a remote has none. The office
+  one's genesis and the office head the re-genesis that replaced it adopted. A new anchor, whether
+  `office regenesis` made it or `office accept-regenesis` took it from a remote, keeps the list of the
+  anchor it replaced and adds that anchor's own `prior_genesis` and `adopts`. A lift uses the list to
+  reach a remote that still holds one of them (`REMOTE_PROTOCOL.md`). It is a local record: it never
+  goes over the wire, and an anchor taken from a remote where none was held before has none. The office
   heads in it are kept by garbage collection, as `adopts` is.
 - `boundary` is the head of every pallet at the moment trust was established: `enroll` takes
   every local pallet's, user and meta alike, the office excepted, and the remote's; a
