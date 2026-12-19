@@ -497,8 +497,8 @@ whose attested history it does not hold. If the remote's office is behind the hi
 anchor attests (the first lift stopped before the office, or an office change was never
 lifted), the lift brings it up to date first and then replaces the anchor. The same holds when a lift
 of an earlier reset stopped after the remote took that reset's anchor and before its office, and
-trust was reset again since: the lift first moves the remote's office to that reset's office, then
-sends the latest anchor.
+trust was reset again since: a lift from a warehouse with the record of the resets first moves the
+remote's office to the office head that the next reset here adopted, then sends the latest anchor.
 
 You can reset trust again before the last reset was lifted, for example when the new key is lost too.
 The next `lift` then replaces the remote's older anchor with the latest one directly. Make that lift

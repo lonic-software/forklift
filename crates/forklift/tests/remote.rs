@@ -5200,14 +5200,17 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
 
 /// A lift of a reset that stopped between its anchor and its office, followed by more resets here,
 /// leaves a remote holding that reset with its office still where the reset adopts it. The next lift
-/// finishes that reset's office move, then sends the last reset as the direct reset of the one the
-/// remote holds, so the remote ends at this warehouse's anchor and office, and a fresh clone audits.
+/// finishes that reset's office move, to the office head the next reset here adopted (later than the
+/// reset's first office where the office moved on under it), then sends the last reset as the direct
+/// reset of the one the remote holds, so the remote ends at this warehouse's anchor and office, and a
+/// fresh clone audits.
 // Revert: drop `unfinished_reset` from `behind` in `push_local_trust` → refused, 422.
 // Revert: pass `false` for it to the first office lift there → refused, the office lift diverged.
 #[test]
 fn a_lift_finishes_the_office_move_of_a_reset_it_stopped_before() {
-    for later in [1, 2] {
-        let area = TestArea::new(&format!("stopped-reset-then-{}", later));
+    for (later, moved_on) in [(1, false), (2, false), (1, true), (2, true)] {
+        let row = format!("{} later, moved on {}", later, moved_on);
+        let area = TestArea::new(&format!("stopped-reset-then-{}-{}", later, moved_on));
         let server = regenesis_over_a_remote(&area, "in sync");
         let office = || area.read_file("a/.forklift/meta/office").trim().to_string();
         let anchor_of = |root: &str| {
@@ -5218,10 +5221,15 @@ fn a_lift_finishes_the_office_move_of_a_reset_it_stopped_before() {
         // The first reset's lift sends its anchor and stops before the office.
         let first_office = office();
         assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
-        let stopped = (anchor_of("a").genesis, office());
         let (status, response) = put_local_anchor(&area, &server);
-        assert!(status.contains("201"), "{}: {} {}", later, status, response);
-        assert_eq!(served_trust(&area).1, Some(first_office.clone()), "{}: the office stays where the reset adopts it", later);
+        assert!(status.contains("201"), "{}: {} {}", row, status, response);
+        assert_eq!(served_trust(&area).1, Some(first_office.clone()), "{}: the office stays where the reset adopts it", row);
+        let reset_office = office();
+        if moved_on {
+            assert_success(&area.forklift("a", &["office", "rotate", "--offline"]));
+            assert_ne!(office(), reset_office, "{}: the office moved on under the reset", row);
+        }
+        let stopped = (anchor_of("a").genesis, office());
 
         for _ in 0..later {
             forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
@@ -5230,16 +5238,16 @@ fn a_lift_finishes_the_office_move_of_a_reset_it_stopped_before() {
         let last = anchor_of("a");
 
         let lifted = json_of(&area.forklift("a", &["--json", "lift"]));
-        assert_eq!(lifted["ok"], true, "{}: {}", later, lifted);
+        assert_eq!(lifted["ok"], true, "{}: {}", row, lifted);
 
         let served = anchor_of("server-root");
-        assert_eq!(served.genesis, last.genesis, "{}", later);
-        assert_eq!(served.prior_genesis.as_ref(), Some(&stopped.0), "{}", later);
-        assert_eq!(served.adopts.as_ref(), Some(&stopped.1), "{}", later);
-        assert_eq!(served_trust(&area).1, Some(office()), "{}", later);
+        assert_eq!(served.genesis, last.genesis, "{}", row);
+        assert_eq!(served.prior_genesis.as_ref(), Some(&stopped.0), "{}", row);
+        assert_eq!(served.adopts.as_ref(), Some(&stopped.1), "{}", row);
+        assert_eq!(served_trust(&area).1, Some(office()), "{}", row);
 
         let again = json_of(&area.forklift("a", &["--json", "lift"]));
-        assert_eq!(again["ok"], true, "{}: {}", later, again);
+        assert_eq!(again["ok"], true, "{}: {}", row, again);
         assert_success(&area.forklift(".", &["clone", &server.url, "fresh", "--token", "root"]));
         assert_success(&area.forklift("fresh", &["audit"]));
     }
