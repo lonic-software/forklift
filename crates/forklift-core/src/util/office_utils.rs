@@ -802,8 +802,8 @@ const LOST_ANCHOR_WAYS_OUT: &str = "Restore the trust file from a backup if you 
     enroll there.";
 
 /// Decode the trust file's `bytes`, refusing a file that does not parse as damaged
-/// ([`TrustReadError::Refused`], coded), and one an older version wrote under the same code, said
-/// to be that version's and not damaged. A file a newer version wrote is not damage, and is refused
+/// ([`TrustReadError::Refused`], coded), and one whose version entry names an older version
+/// under the same code, said to be an older version's and not damaged. A file a newer version wrote is not damage, and is refused
 /// uncoded ([`TrustReadError::Newer`]).
 fn decode_trust_file_judged(bytes: &[u8]) -> Result<TrustAnchor, TrustReadError> {
     let decoded = std::str::from_utf8(bytes)
@@ -2608,9 +2608,10 @@ impl TrustWaysOut {
 }
 
 /// What leads the lost-anchor ways out where the trust file or its copy is one an older version
-/// wrote. Only a backup of the trust file alone is meant: while the upgrade chain carries no step
-/// that migrates the trust file, a backup of the whole warehouse upgraded by "forklift upgrade" does
-/// not read either. Revise this once it does, since such a backup then helps.
+/// wrote. It speaks of a backup of the trust file alone: the upgrade chain carries no step that
+/// migrates the trust file, so a whole warehouse put back from a backup and run through "forklift
+/// upgrade" keeps the trust file it had. Revise this once the chain carries such a step, since a
+/// whole-warehouse backup then helps.
 const OLDER_TRUST_WAYS_OUT: &str = "This version of Forklift neither reads nor upgrades a trust file an older \
     version wrote, and heal leaves it as it stands, so a backup of the trust file helps only if this version \
     wrote it.";
