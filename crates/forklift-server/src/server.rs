@@ -9055,9 +9055,9 @@ mod tests {
         enum Served { Never, Before, Stopped }
         // (what, the trust file, its copy, served, the file a refusal names)
         for (what, trust, copy, served, refused) in [
-            ("newer trust file", Some(&newer), None, Served::Never, Some("trust\"")),
-            ("newer trust file, served before", Some(&newer), Some(&current), Served::Before, Some("trust\"")),
-            ("newer copy", Some(&current), Some(&newer), Served::Never, Some("trust-copy\"")),
+            ("newer trust file", Some(&newer), None, Served::Never, Some("trust")),
+            ("newer trust file, served before", Some(&newer), Some(&current), Served::Before, Some("trust")),
+            ("newer copy", Some(&current), Some(&newer), Served::Never, Some("trust-copy")),
             ("newer copy, served before", Some(&current), Some(&newer), Served::Before, None),
             ("newer copy, first serve stopped", Some(&current), Some(&newer), Served::Stopped, None),
             ("newer copy, no trust file", None, Some(&newer), Served::Never, None),
@@ -9080,14 +9080,16 @@ mod tests {
                 }
             }
 
-            // What `serve --root` says: the refusal names the file.
-            let single = WarehouseHandle::serving(root.clone(), false);
+            // What `serve --root` says, a served handle let go at once.
+            let single = match WarehouseHandle::serving(root.clone(), false) {
+                Err(ServingRefusal::NewerTrust(reason)) => Some(reason),
+                _ => None,
+            };
             let state = base_state(ServeMode::Multi { base: base.clone() });
             let resolved = resolve_handle(&state, &warehouse_params("w"));
 
             let Some(file) = refused else {
-                assert!(!matches!(single, Err(ServingRefusal::NewerTrust(_))), "{}", what);
-                drop(single);
+                assert_eq!(single, None, "{}", what);
                 match served {
                     Served::Never => {
                         // The lost anchor's coded refusal, not the newer copy's.
@@ -9100,13 +9102,10 @@ mod tests {
                 let _ = forklift_core::util::file_utils::remove_dir_all(&base);
                 continue;
             };
-            match single {
-                Err(ServingRefusal::NewerTrust(reason)) => {
-                    let path = format!("{}", forklift.join(file.trim_end_matches('"')).to_string_lossy());
-                    assert!(reason.contains(&format!("\"{}\"", path)), "{}: {}", what, reason);
-                }
-                _ => panic!("{}: the root is refused as one a newer version's trust file is in", what),
-            }
+            // The refusal names the file.
+            let reason = single.expect(what);
+            let path = forklift.join(file).to_string_lossy().into_owned();
+            assert!(reason.contains(&format!("\"{}\"", path)), "{}: {}", what, reason);
             let (status, body) = resolved.err().expect(what);
             assert_eq!((status, body.as_str()), (StatusCode::SERVICE_UNAVAILABLE,
                 "Warehouse \"w\" is unavailable: a newer version of Forklift wrote its trust file or that \
@@ -9114,8 +9113,10 @@ mod tests {
             assert!(!serve_lock_held(&base, "w"), "{}: the root is not served", what);
             assert_eq!(forklift.join("served").exists(), served == Served::Before, "{}: no served mark is written", what);
 
-            // The refusal is the newer file's: with it gone, the root is served.
-            let _ = forklift_core::util::file_utils::remove_file(forklift.join(if file == "trust\"" { "trust" } else { "trust-copy" }));
+            // The refusal is the newer file's: with no trust file and no copy, the root is served.
+            for name in ["trust", "trust-copy"] {
+                let _ = forklift_core::util::file_utils::remove_file(forklift.join(name));
+            }
             assert!(resolve_handle(&state, &warehouse_params("w")).is_ok(), "{}", what);
 
             let _ = forklift_core::util::file_utils::remove_dir_all(&base);
