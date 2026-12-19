@@ -154,7 +154,7 @@ or an entry the anchor needs is missing or mistyped), or something other than a 
 place. A trust file whose version entry names an older version is refused the same way, and its
 message says an older version of Forklift wrote it rather than calling it damaged. A trust file a
 newer version wrote keeps its uncoded refusal. Nothing was changed, and there is no `next_step`: the
-message names the ways out (restore the file from a backup this version wrote; or move aside
+message names the ways out (restore the file from a backup this version reads; or move aside
 whichever of the trust file and its copy stands, then `forklift lower` from a remote you trust; or
 prepare another folder). Every command that reads the
 trust state refuses it: stack, deliver, git import, enroll, regenesis and every command that judges a

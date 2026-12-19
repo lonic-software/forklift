@@ -806,9 +806,9 @@ remote's. The list below applies where nothing that reads as an anchor verifies 
   it as restored. Where the two differ and both would serve, it refuses and changes nothing: move
   aside the one you do not trust, then run heal again. Where neither holds the anchor, it says so
   and changes nothing; go on below.
-- Restore `.forklift/trust` from a backup, if you have one that this version of Forklift wrote. This
-  version neither reads nor upgrades a trust file an older version wrote, so a backup of the trust
-  file taken under an older version is refused the same way.
+- Restore `.forklift/trust` from a backup, if you have one that this version of Forklift reads. This
+  version neither reads nor upgrades a trust file whose version entry names an older version, so a
+  backup holding one is refused the same way.
 - Otherwise move aside whichever of `trust` and `trust-copy` stands, then take the configured
   remote's anchor:
 

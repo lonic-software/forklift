@@ -1022,11 +1022,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   Accepting a later reset from another remote keeps the record. **Breaking:** the trust file moves to
   version 2, so warehouses with trust established by an earlier build, those `forklift-server` serves
   included, are refused and must be made again. A warehouse the AWS head serves is not affected, but
-  its clones are refused: clone it again. A command that reads a trust file a build after 0.3.1 wrote
-  at version 1 refuses it as `trust_damaged` (exit 69) saying that an older version of Forklift wrote
-  it, not that it is damaged, and `heal` says so of it and of a copy like it, adding that a backup of
-  the trust file helps only if this version wrote it. A trust file from 0.3.1 or before names no
-  version, so it is still refused as damaged.
+  its clones are refused: clone it again. A refusal of a trust file a build after 0.3.1 wrote at
+  version 1, or of a copy like it, keeps its code (`trust_damaged`, exit 69, for the trust file's own)
+  but says which of the two an older version of Forklift wrote, not that it is damaged, adding that a
+  backup of the trust file helps only if this version reads it. A trust file from 0.3.1 or before
+  names no version, so it is still refused as damaged.
 - **A re-genesis whose lift stopped part way no longer blocks the next one.** When a `lift` of a
   re-genesis stopped after the remote took the new anchor and before it took the office, and the trust
   was reset again before the next `lift`, every later `lift` was refused. Now a `lift` from a
