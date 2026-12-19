@@ -483,14 +483,19 @@ refusal_codes! {
     MergeStateDamaged => "merge_state_damaged",
 
     /// The warehouse's trust file is lost or damaged: it is missing while the office pallet is
-    /// born or its copy stands, so trust was established and its anchor is gone, it does not
-    /// parse, its version entry names an older version, which this version does not read, or it
-    /// does not verify the office pallet while its copy does. A trust file a newer version wrote is not
-    /// this. Nothing was changed. The next step is `heal` when heal restores the trust file from
-    /// its copy; otherwise it is empty, and the message names the ways out (a backup this version
-    /// reads, or, after moving the trust file and its copy aside, `forklift lower` from a remote
-    /// the operator trusts, or, on a served root, its operator's). A server answers it as a `503`
-    /// naming its operator.
+    /// born or its copy stands, so trust was established and its anchor is gone, what stands at
+    /// its path is not a file or a link to one, it does not parse, its version entry names an
+    /// older version, which this version does not read, or it does not verify the office pallet
+    /// while its copy does. A server's first serve, beside a born office pallet, also refuses
+    /// with it a trust file that does not verify the office pallet while no copy does, and a copy
+    /// that differs from the trust file; a trust file and an equal copy that hold a server's
+    /// re-genesis over the office head as it stands are `tombstones_damaged` instead, and a trust
+    /// file the first serve refuses beside an unborn office pallet is `ref_damaged`. A trust file
+    /// a newer version wrote is not this. Nothing was changed. The next step is `heal` when heal
+    /// restores the trust file from its copy; otherwise it is empty, and the message names the
+    /// ways out (a backup this version reads, or, after moving the trust file and its copy aside,
+    /// `forklift lower` from a remote the operator trusts, or, on a served root, its operator's).
+    /// A server answers it as a `503` naming its operator.
     TrustDamaged => "trust_damaged",
 
     /// A parcel's stored signature, in its sidecar or a signature table, cannot be read, does not

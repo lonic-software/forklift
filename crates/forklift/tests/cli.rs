@@ -8138,7 +8138,7 @@ fn damaged_trust_refuses_with_its_code_and_names_heal_where_heal_mends() {
         ("trust lost beside its copy", Box::new(move |w| lose(w, "trust")),
             &["audit", "--full"], 69, "trust_damaged", "forklift heal", "heal can restore the trust file from"),
         ("trust garbled beside its copy", Box::new(|w| std::fs::write(w.root.join(".forklift/trust"), b"garbage\xff").unwrap()),
-            &["stack", "-m", "r"], 69, "trust_damaged", "forklift heal", "is damaged, and its anchor cannot be read"),
+            &["stack", "-m", "r"], 69, "trust_damaged", "forklift heal", "does not read as an anchor"),
         ("trust and copy lost", Box::new(move |w| { lose(w, "trust"); lose(w, "trust-copy"); }),
             &["stack", "-m", "r"], 69, "trust_damaged", "", "forklift lower"),
         ("trust another warehouse's, beside its copy", {

@@ -5931,7 +5931,8 @@ pub(crate) mod tests {
     // `LostAnchor`. Revert: say "does not read as an anchor" of an older file → heal's sentence after
     // its quoted path disagrees. Revert: name the trust file alone in `OlderFiles::said` → a refusal
     // over an older copy beside a garbled trust file names the wrong file. Revert: say "does not
-    // verify the office pallet" of an older trust file in the first serve → its row is red.
+    // verify the office pallet" of an older or a garbled trust file in the first serve → its rows
+    // are red.
     #[test]
     fn every_refusal_of_the_trust_names_what_heal_leaves() {
         use crate::error::RefusalCode;
@@ -6076,13 +6077,22 @@ pub(crate) mod tests {
                             assert!(said.contains(which), "{}: {}", row, said);
                         }
                     }
-                    // The first serve says a trust file an older version wrote is one, and not that
-                    // it does not verify the office.
-                    if let Some(refused) = first_serve_refused.as_ref().filter(|_| trust == TrustEntry::Older) {
+                    // The first serve says what the trust file is, right after its quoted path: only
+                    // an anchor that parses is said not to verify the office.
+                    if let Some(refused) = first_serve_refused.as_ref().filter(|_| ways_out != TrustWaysOut::LostWitness) {
                         let quoted = format!("(\"{}\")", crate::globals::forklift_root().join(crate::util::office_utils::FILE_NAME_TRUST).to_string_lossy());
-                        assert!(refused.contains(&format!("{} was written by an older version of Forklift, which this version does not read", quoted)),
+                        let is = match trust {
+                            TrustEntry::Older => Some("was written by an older version of Forklift, which this version does not read"),
+                            TrustEntry::Garbled => Some("does not read as an anchor"),
+                            TrustEntry::Folder => Some("is not a file or a link to one"),
+                            TrustEntry::Unverified | TrustEntry::Regenesis | TrustEntry::Stranger => Some("does not verify the office pallet"),
+                            TrustEntry::Missing | TrustEntry::Verifies => None,
+                        };
+                        if let Some(is) = is {
+                            assert!(refused.contains(&format!("{} {}", quoted, is)), "{}: {}", row, refused);
+                        }
+                        assert_eq!(refused.contains(&format!("{} does not verify the office pallet", quoted)), unverified_trust,
                             "{}: {}", row, refused);
-                        assert!(!refused.contains(&format!("{} does not verify the office pallet", quoted)), "{}: {}", row, refused);
                     }
 
                     // No lower beside an anchor that parses and does not verify a born office.

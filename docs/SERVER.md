@@ -490,8 +490,9 @@ revocation by more than about a day.
   does not read answers 503 with `signature_damaged` and no `Retry-After`; the log names the parcel,
   the response does not. Restore the root's objects from a backup.
 - **First serve and trust:** the first serve of a root refuses as `trust_damaged`, writing no served
-  mark, when its trust file stands beside a born office pallet but does not verify it, or its copy
-  differs from it: a client's trust change there stopped part way, or a file was damaged. It refuses
+  mark, when its trust file stands beside a born office pallet but holds no anchor that verifies
+  it, or its copy differs from it: a client's trust change there stopped part way, or a file was
+  damaged. It refuses
   as `trust_damaged` too when the trust file is missing beside a born office pallet or a standing
   copy, and as `ref_damaged` when the trust file stands beside an unborn office pallet with no copy
   that matches it, or not reading as an anchor. The log says what to do. A re-genesis a server installed, standing in a root that has lost both its
