@@ -761,8 +761,9 @@ If the message says the remote is behind this warehouse's, the remote holds an a
 reset held here replaced: it has not taken that reset yet, or it took it and was rolled back or
 tampered with since. There is nothing to accept. If this warehouse made the reset, `forklift lift`
 is what sends it to the remote this warehouse lifts to, and a remote takes one only from its
-operator's static token, or when it asks for no token. If this warehouse accepted the reset from
-that remote, the remote has gone back: ask its operator, by another channel, what happened.
+operator's static token, or when it asks for no token. If this warehouse took the reset from that
+remote, by accepting it or by cloning after it, the remote has gone back: ask its operator, by
+another channel, what happened.
 
 Otherwise, ask someone you know, by another channel, whether the reset was real and what the new
 genesis is. Only then accept exactly that value:

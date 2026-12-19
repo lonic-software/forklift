@@ -778,7 +778,8 @@ impl CommandOutput for OfficeListing {
 /// self-endorsed trust root for the configured operator, pins the old office head as
 /// attested history, and replaces the trust anchor. It does not create trust from
 /// nothing — the authority is whoever controls this warehouse's files (standalone) or
-/// the server operator (remote; the static token gates the reset there). LOUD by
+/// the server operator (remote; the static token gates the reset there, or nothing does on a
+/// head that asks for no token). LOUD by
 /// design: every other holder of the old anchor must consciously re-accept.
 pub fn regenesis(confirm: bool) -> Result<(), String> {
     let operator = config_utils::get_operator()?;

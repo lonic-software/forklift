@@ -148,7 +148,8 @@ follow redirects for object bodies. The server head serves bytes directly.
    can never be replaced silently. The one sanctioned replacement is a **re-genesis**
    (§8.7 of the design): a new anchor naming the current genesis as `prior_genesis` and
    pinning the current office head as `adopts`, accepted only from the server
-   operator's static token — a loud, total, visible reset, never a quiet edit.
+   operator's static token, or on a head that asks for no token — a loud, total,
+   visible reset, never a quiet edit.
 
 ## forklift-server's routes
 
@@ -596,8 +597,9 @@ apply the same check before taking any remote's anchor.
 **Re-genesis (trust reset).** An existing anchor is replaced only when the incoming one
 names it as `prior_genesis` **and** `adopts` exactly the remote's current office head
 (nothing of the old chain may be silently dropped) **and** the request authenticates
-with the static token — per-operator tokens derive their authority from the chain being
-replaced, so they cannot sanction its replacement (`403`). The replacement is logged
+with the static token, or the server asks for no token (`--open`) — per-operator
+tokens derive their authority from the chain being replaced, so they cannot sanction
+its replacement (`403`). The replacement is logged
 loudly. An anchor with a `prior_genesis` and no `adopts` is malformed: `PUT /v1/trust` answers
 `422`, even while `@office` is unborn, and a client refuses a remote whose handshake
 declares one. A re-genesis that adopts any other head than `@office`'s is `422`, an unborn

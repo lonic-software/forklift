@@ -9203,8 +9203,9 @@ pub async fn push_local_trust(client: &RemoteClient,
     let mut anchor = match &info.trust {
         Some(remote_trust) if remote_trust.genesis != local.genesis => {
             // This warehouse re-genesised and the remote still holds an anchor from before: push the
-            // replacement. The server gates it — only its operator authority (the static token) may
-            // sanction a trust reset, and only one that adopts the remote's current office head.
+            // replacement. The server gates it — only its operator authority (the static token, or
+            // no token on a head that asks for none) may sanction a trust reset, and only one that
+            // adopts the remote's current office head.
             let reset = local.as_reset_of(&remote_trust.genesis).ok_or_else(|| trust_utils::anchor_changed(
                 client.url(), &local, remote_trust, "Refusing to lift."
             ))?;
