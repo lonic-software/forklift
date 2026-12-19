@@ -5198,6 +5198,53 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
     }
 }
 
+/// A lift of a reset that stopped between its anchor and its office, followed by more resets here,
+/// leaves a remote holding that reset with its office still where the reset adopts it. The next lift
+/// finishes that reset's office move, then sends the last reset as the direct reset of the one the
+/// remote holds, so the remote ends at this warehouse's anchor and office, and a fresh clone audits.
+// Revert: drop `unfinished_reset` from `behind` in `push_local_trust` → refused, 422.
+// Revert: pass `false` for it to the first office lift there → refused, the office lift diverged.
+#[test]
+fn a_lift_finishes_the_office_move_of_a_reset_it_stopped_before() {
+    for later in [1, 2] {
+        let area = TestArea::new(&format!("stopped-reset-then-{}", later));
+        let server = regenesis_over_a_remote(&area, "in sync");
+        let office = || area.read_file("a/.forklift/meta/office").trim().to_string();
+        let anchor_of = |root: &str| {
+            let _scope = forklift_core::globals::StorageRootScope::enter(&area.path(root));
+            forklift_core::util::office_utils::read_trust_anchor().unwrap().unwrap()
+        };
+
+        // The first reset's lift sends its anchor and stops before the office.
+        let first_office = office();
+        assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+        let stopped = (anchor_of("a").genesis, office());
+        let (status, response) = put_local_anchor(&area, &server);
+        assert!(status.contains("201"), "{}: {} {}", later, status, response);
+        assert_eq!(served_trust(&area).1, Some(first_office.clone()), "{}: the office stays where the reset adopts it", later);
+
+        for _ in 0..later {
+            forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+            assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+        }
+        let last = anchor_of("a");
+
+        let lifted = json_of(&area.forklift("a", &["--json", "lift"]));
+        assert_eq!(lifted["ok"], true, "{}: {}", later, lifted);
+
+        let served = anchor_of("server-root");
+        assert_eq!(served.genesis, last.genesis, "{}", later);
+        assert_eq!(served.prior_genesis.as_ref(), Some(&stopped.0), "{}", later);
+        assert_eq!(served.adopts.as_ref(), Some(&stopped.1), "{}", later);
+        assert_eq!(served_trust(&area).1, Some(office()), "{}", later);
+
+        let again = json_of(&area.forklift("a", &["--json", "lift"]));
+        assert_eq!(again["ok"], true, "{}: {}", later, again);
+        assert_success(&area.forklift(".", &["clone", &server.url, "fresh", "--token", "root"]));
+        assert_success(&area.forklift("fresh", &["audit"]));
+    }
+}
+
 /// A warehouse that accepts another warehouse's reset keeps its record of the anchors before the one
 /// it held, the entries its held anchor listed included. So after resetting A to B and B to B2 here,
 /// lifting B2 to one remote and accepting that remote's reset of B2 to C, it lists A and B, and still

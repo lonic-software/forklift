@@ -1014,6 +1014,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   version 2, so warehouses with trust established by an earlier build, those `forklift-server` serves
   included, are refused and must be made again. A warehouse the AWS head serves is not affected, but
   its clones are refused: clone it again.
+- **A re-genesis whose lift stopped part way no longer blocks the next one.** When a `lift` of a
+  re-genesis stopped after the remote took the new anchor and before it took the office, and the trust
+  was reset again before the next `lift`, every later `lift` was refused. Now `lift` first finishes
+  moving the remote's office for the reset it holds, then sends the latest one.
 - **A re-genesis made before every parcel was lifted can be lifted.** With one parcel stacked and not
   lifted when the keys were lost, `forklift office regenesis` made a reset that `forklift-server`
   refused on every try, and the warehouse could neither lift nor lower again. `lift` now names the
