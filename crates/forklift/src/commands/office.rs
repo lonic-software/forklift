@@ -899,7 +899,7 @@ pub fn regenesis(confirm: bool) -> Result<(), String> {
         Adopted history:    {} (frozen, attested by the new anchor)\n\n\
         Every clone must consciously re-accept the new anchor with \
         \"forklift office accept-regenesis --confirm {}\". A remote accepts the reset only from the server \
-        operator's static token.",
+        operator's static token, or when it asks for no token.",
         genesis, key_id, old_anchor.genesis, old_office_head, genesis
     ));
 

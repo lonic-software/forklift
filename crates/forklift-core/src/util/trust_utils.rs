@@ -33,8 +33,8 @@ pub enum TrustChange {
 
     /// The remote's anchor neither is nor names the held one: another warehouse, tampering, or a
     /// second reset this warehouse never saw. Nothing overrides it. Where a trust reset held here
-    /// replaced the remote's anchor, the remote does not hold that reset; the message says so, and
-    /// there is no next step.
+    /// replaced the remote's anchor, the remote does not hold that reset, not yet or no longer; the
+    /// message says so, and there is no next step.
     Unrelated,
 
     /// The remote's anchor is not the value pinned with `--expect`, or confirmed with
@@ -88,7 +88,8 @@ pub fn first_contact(subject: &str, genesis: &str) -> TrustDetails {
 /// The refusal for a remote whose anchor differs from the one this warehouse holds: a re-genesis
 /// when the remote's anchor names the held genesis as its prior, otherwise an unrelated anchor. An
 /// unrelated anchor that a trust reset held here replaced is a remote that does not hold that reset,
-/// and the refusal says so and what sends a reset and who a remote takes one from. It offers no next
+/// either not yet or no longer (a reset accepted from that remote is held the same way), and the
+/// refusal says so and what sends a reset and who a remote takes one from. It offers no next
 /// step: whether a lift settles it depends on the remote being the one this warehouse lifts to, the
 /// token it holds and where the remote's office stands, none of which this can see.
 ///
@@ -123,7 +124,8 @@ pub fn anchor_changed(subject: &str, local: &office_utils::TrustAnchor, remote: 
             format!(
                 "The remote's trust anchor is BEHIND this warehouse's: its genesis {} is one that a \
                 trust reset held here replaced, and this warehouse holds {}. The remote does not \
-                hold that reset. \"forklift lift\" is what sends a reset to the remote this \
+                hold that reset: either it has not taken it yet, or it took it and was rolled back \
+                or tampered with since. \"forklift lift\" is what sends a reset to the remote this \
                 warehouse is configured for, and a remote takes one only from its operator's static \
                 token, or when it asks for no token. {}",
                 remote.genesis, local_genesis, refusing
@@ -420,7 +422,8 @@ mod tests {
                 "what_changed": "unrelated",
             }), "{}", remote);
             assert!(message.contains("BEHIND this warehouse's"), "{}: {}", remote, message);
-            assert!(!message.contains("tampering"), "{}: {}", remote, message);
+            assert!(!message.contains("another warehouse"), "{}: {}", remote, message);
+            assert!(message.contains("either it has not taken it yet, or it took it and was rolled back or tampered with since"), "{}: {}", remote, message);
             assert!(message.contains("\"forklift lift\" is what sends a reset to the remote this warehouse is configured for"), "{}: {}", remote, message);
             assert!(message.contains("only from its operator's static token, or when it asks for no token"), "{}: {}", remote, message);
             assert_eq!(next_step, "", "{}", remote);

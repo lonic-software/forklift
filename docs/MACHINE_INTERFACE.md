@@ -798,8 +798,8 @@ Every refusal about a remote's trust anchor is one code, `trust_changed` (exit 2
   `regenesis` (the new anchor names the held one as its prior; the one override is
   `office accept-regenesis --confirm <current>`), `unrelated` (it does not: another warehouse,
   tampering, or a reset never seen; nothing overrides it. Where a trust reset held here replaced
-  the remote's anchor, the remote does not hold that reset: the message says the remote is behind,
-  and there is no `next_step`), `unexpected` (the remote's anchor is
+  the remote's anchor, the remote does not hold that reset, not yet or no longer: the message says
+  the remote is behind, and there is no `next_step`), `unexpected` (the remote's anchor is
   not the `--expect` pin or the `--confirm` value), `malformed` (the remote declares an anchor
   whose values are not object hashes, or a re-genesis that adopts no office head; every command
   that syncs with that remote refuses, and nothing overrides it — not a transport failure, so not

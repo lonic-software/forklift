@@ -5113,7 +5113,7 @@ fn a_regenesis_stopped_before_its_office_is_never_lifted() {
 // Revert: keep `self.boundary` as it is there → the served boundary names a skipped office.
 // Revert: decide `adopted_reset` from the local anchor → the stopped row is refused as diverged.
 // Revert: drop `replaced` from `collect_trust_pin_roots` → gc collects the head "behind" needs.
-// Revert: drop the `as_reset_of` branch in `trust_utils::anchor_changed` → lower names tampering.
+// Revert: drop the `as_reset_of` branch in `trust_utils::anchor_changed` → lower names another warehouse.
 // Revert: set `behind` to false in `office accept_regenesis` → the description says CHANGED.
 #[test]
 fn a_lift_passes_over_the_resets_a_remote_never_had() {
@@ -5173,7 +5173,7 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
         }
 
         // Before the lift, the commands that compare anchors say the remote is behind the reset here and
-        // what sends one, never another warehouse or tampering, and offer no next step.
+        // what sends one, never another warehouse, and offer no next step.
         if clonable && !stopped {
             for command in [&["lower"][..], &["office", "accept-regenesis"], &["office", "accept-regenesis", "--confirm", &first.0]] {
                 let refused = json_of(&area.forklift("a", &[&["--json"][..], command].concat()));
@@ -5182,7 +5182,7 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
                 assert_eq!(refused["error"]["details"]["current"], first.0.as_str(), "{}, {:?}: {}", row, command, refused);
                 assert!(refused["error"].get("next_step").is_none(), "{}, {:?}: {}", row, command, refused);
                 let message = refused["error"]["message"].as_str().unwrap();
-                assert!(message.contains("BEHIND") && !message.contains("tampering"), "{}, {:?}: {}", row, command, message);
+                assert!(message.contains("BEHIND") && !message.contains("another warehouse"), "{}, {:?}: {}", row, command, message);
                 assert!(message.contains("\"forklift lift\" is what sends a reset"), "{}, {:?}: {}", row, command, message);
             }
             // The description's header, on stdout; the refusal's message, which says the same, is on stderr.
