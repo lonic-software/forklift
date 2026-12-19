@@ -716,8 +716,8 @@ pub fn read_trust_anchor_in(mode: TrustReadMode) -> Result<Option<(TrustAnchor, 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TrustReadError {
     /// The trust state reads, and refuses: trust was established here and its anchor is lost, or
-    /// what stands at the trust file's path is not a file, does not parse, or was written by an
-    /// older version of Forklift. The refusal names its ways out.
+    /// what stands at the trust file's path is not a file or does not parse (an older version's
+    /// file among them). The refusal names its ways out.
     Refused(String),
 
     /// The trust file reads whole but names a version this build does not know: a newer Forklift
@@ -800,8 +800,8 @@ const LOST_ANCHOR_WAYS_OUT: &str = "Restore the trust file from a backup if you 
     enroll there.";
 
 /// Decode the trust file's `bytes`, refusing a file that does not parse as damaged
-/// ([`TrustReadError::Refused`], coded). A file another version wrote is not damage, and is refused
-/// uncoded: a newer one's as [`TrustReadError::Newer`], an older one's as [`TrustReadError::Refused`].
+/// ([`TrustReadError::Refused`], coded); an older version's file is among them. A file a newer
+/// version wrote is not damage, and is refused uncoded ([`TrustReadError::Newer`]).
 fn decode_trust_file_judged(bytes: &[u8]) -> Result<TrustAnchor, TrustReadError> {
     let decoded = std::str::from_utf8(bytes)
         .map_err(|e| TrustDecodeError::Damaged(format!("The trust file is not valid UTF-8: {}", e)))
@@ -809,10 +809,6 @@ fn decode_trust_file_judged(bytes: &[u8]) -> Result<TrustAnchor, TrustReadError>
 
     decoded.map_err(|error| match error {
         TrustDecodeError::Newer(message) => TrustReadError::Newer(message),
-        TrustDecodeError::Older(message) => TrustReadError::Refused(format!(
-            "{} This version does not read it, and nothing upgrades it. Nothing was changed. Make the warehouse \
-            again with this version: clone it again, or prepare a new one.", message
-        )),
         TrustDecodeError::Damaged(why) => {
             let ways_out = heal_trust_verdict();
             TrustReadError::Refused(CoreError::refusal(
@@ -1098,14 +1094,12 @@ enum TrustDecodeError {
     /// A newer version of Forklift wrote it.
     Newer(String),
 
-    /// An older version of Forklift wrote it. Nothing upgrades it.
-    Older(String),
-
     /// It does not parse.
     Damaged(String),
 }
 
-/// [`parse_trust_anchor`], telling a file another version wrote from a damaged one.
+/// [`parse_trust_anchor`], telling a file a newer version wrote from a damaged one. An older
+/// version's file is damage here, named as such: nothing upgrades it.
 fn parse_trust_anchor_classified(content: &str) -> Result<TrustAnchor, TrustDecodeError> {
     let doc: DocumentMut = content.parse()
         .map_err(|e| TrustDecodeError::Damaged(format!("The trust file is not valid TOML: {}", e)))?;
@@ -1117,8 +1111,9 @@ fn parse_trust_anchor_classified(content: &str) -> Result<TrustAnchor, TrustDeco
             )));
         }
         if (1..TRUST_VERSION).contains(&version) {
-            return Err(TrustDecodeError::Older(format!(
-                "The trust file has version {}: an older version of Forklift wrote it.", version
+            return Err(TrustDecodeError::Damaged(format!(
+                "The trust file has version {}: an older version of Forklift wrote it, and nothing upgrades it",
+                version
             )));
         }
     }
@@ -2160,7 +2155,7 @@ enum TrustJudged {
     /// It parses, but its anchor does not verify the office head.
     Unverified(TrustAnchor),
 
-    /// It is not a file, does not parse, or an older version of Forklift wrote it.
+    /// It is not a file, or does not parse.
     Unusable,
 
     /// A newer version of Forklift wrote it, so it is never used or written over: the refusal
@@ -2205,7 +2200,7 @@ fn judge_trust_bytes(bytes: &Result<Vec<u8>, String>, office_head: &str) -> Resu
     let anchor = match std::str::from_utf8(bytes).map(parse_trust_anchor_classified) {
         Ok(Ok(anchor)) => anchor,
         Ok(Err(TrustDecodeError::Newer(refusal))) => return Ok(TrustJudged::Newer(refusal)),
-        Ok(Err(TrustDecodeError::Older(_) | TrustDecodeError::Damaged(_))) | Err(_) => return Ok(TrustJudged::Unusable),
+        Ok(Err(TrustDecodeError::Damaged(_))) | Err(_) => return Ok(TrustJudged::Unusable),
     };
 
     match crate::util::audit_utils::verify_office_chain_memoized(&anchor, office_head) {
@@ -4771,16 +4766,17 @@ pub(crate) mod tests {
     }
 
     /// A trust file that does not parse, or a folder or a dangling link in its place, is damage,
-    /// whatever stands beside it; one another version wrote is not, and is refused uncoded.
+    /// whatever stands beside it, and so is one an older version wrote, named as such; one a newer
+    /// version wrote is not, and is refused uncoded.
     // Revert: map `TrustDecodeError::Damaged` to the plain message → no code on the garbled file.
-    // Revert: class an older version as damaged → a code on the older file.
+    // Revert: drop the older-version check → the older file's refusal does not name its version.
     #[test]
-    fn a_garbled_trust_file_is_trust_damaged_and_another_versions_is_not() {
+    fn a_garbled_trust_file_is_trust_damaged_and_a_newer_one_is_not() {
         for (name, content, damaged) in [
             ("garbled", "version = 2\ngenesis = \"g", true),
             ("unversioned", "genesis = \"g\"\nenabled_at = 1\nboundary = []\n", true),
             ("newer", "version = 3\ngenesis = \"g\"\n", false),
-            ("older", "version = 1\ngenesis = \"g\"\n", false),
+            ("older", "version = 1\ngenesis = \"g\"\n", true),
             // Its content is replaced by a folder below, or by a link whose target is gone.
             ("folder", "", true),
             #[cfg(unix)]
