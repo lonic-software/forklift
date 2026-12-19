@@ -1009,8 +1009,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   belonged to another warehouse, and nothing could be done about it. The trust file now remembers the
   anchors it replaced earlier, so `lift` brings such a remote to the latest reset directly, and its
   clones accept that with the ordinary `office accept-regenesis`. Make the lift from the warehouse that
-  made the resets; it keeps that record when it later accepts another reset from a remote. **Breaking:** the trust file moves to version 2, so warehouses with trust
-  established by an earlier build, those `forklift-server` serves included, are refused and must be
+  made the resets; it keeps that record when it later accepts another reset from a remote.
+  **Breaking:** the trust file moves to version 2, so warehouses with trust established by an earlier build, those `forklift-server` serves included, are refused and must be
   made again. A warehouse the AWS head serves is not affected, but its clones are refused: clone it
   again.
 - **A re-genesis made before every parcel was lifted can be lifted.** With one parcel stacked and not

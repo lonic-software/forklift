@@ -3923,6 +3923,9 @@ async fn put_trust(State(state): State<Arc<AppState>>,
                 // That the office stands where the anchor adopts it is the install's to check, and
                 // its last check: a client told of that mismatch moves the office and sends the
                 // anchor again, so every other refusal has to come first.
+                // The anchor is installed as it arrived, with no list of replaced anchors: that list
+                // is the record of a warehouse that made or accepted the resets, and a server keeps
+                // none, as the AWS head, which stores the anchor in its wire form, cannot.
                 let installed = office_utils::install_trust(&office_utils::TrustInstall {
                     anchor: &anchor.to_anchor(),
                     replaces: Some(&existing_bytes),

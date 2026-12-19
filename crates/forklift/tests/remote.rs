@@ -5199,11 +5199,14 @@ fn a_lift_passes_over_the_resets_a_remote_never_had() {
 }
 
 /// A warehouse that accepts another warehouse's reset keeps its record of the anchors before the one
-/// it held. So after resetting A to B here, lifting B to one remote and accepting that remote's reset
-/// of B to C, it still lifts to a remote at A, which takes C as the direct reset of A, and a clone at A
-/// accepts it by the ordinary command. A gc after the acceptance keeps A's office head.
-// Revert: install the remote's anchor as it arrived in `accept_regenesis` → gc collects the first office
-// head; with that assertion silenced, the lift is refused as trust_changed.
+/// it held, the entries its held anchor listed included. So after resetting A to B and B to B2 here,
+/// lifting B2 to one remote and accepting that remote's reset of B2 to C, it lists A and B, and still
+/// lifts to a remote at A, which takes C as the direct reset of A; a clone at A accepts it by the
+/// ordinary command. A gc after the acceptance keeps A's office head.
+// Revert: install the remote's anchor as it arrived in `accept_regenesis` → the list is empty, and with
+// that assertion silenced, gc collects the first office head; with that silenced too, the lift is
+// refused as trust_changed.
+// Revert: carry only the held anchor's own prior there → the list lacks A.
 #[test]
 fn an_accepted_reset_keeps_the_record_of_the_anchors_before_it() {
     let area = TestArea::new("accepted-reset-keeps-replaced");
@@ -5217,6 +5220,9 @@ fn an_accepted_reset_keeps_the_record_of_the_anchors_before_it() {
     let first = (anchor_of("a").genesis, area.read_file("a/.forklift/meta/office").trim().to_string());
 
     assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+    let middle = (anchor_of("a").genesis, area.read_file("a/.forklift/meta/office").trim().to_string());
+    forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
     assert_success(&area.forklift("a", &["config", "set", "remote.url", &second.url]));
     assert_success(&area.forklift("a", &["lift"]));
 
@@ -5228,7 +5234,12 @@ fn an_accepted_reset_keeps_the_record_of_the_anchors_before_it() {
     let last = anchor_of("x");
 
     assert_success(&area.forklift("a", &["office", "accept-regenesis", "--confirm", &last.genesis]));
-    assert_eq!(anchor_of("a").genesis, last.genesis);
+    let accepted = anchor_of("a");
+    assert_eq!(accepted.genesis, last.genesis);
+    let listed: Vec<(String, String)> = accepted.replaced.iter()
+        .map(|replaced| (replaced.genesis.clone(), replaced.adopted.clone()))
+        .collect();
+    assert_eq!(listed, [first.clone(), middle], "the accepted anchor lists A, then B");
     {
         let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
         forklift_core::util::gc_utils::collect_garbage(0).unwrap();
