@@ -2029,7 +2029,8 @@ remote, its trust anchor is adopted (a one-way door, like enrolling) and announc
 warning naming its genesis. `--expect <genesis>` pins the anchor before anything is fetched, as
 for `clone`. A remote whose anchor changed from the one held is refused with `trust_changed`
 (exit 22) — after a legitimate re-genesis, accept it with
-`office accept-regenesis --confirm <genesis>`. A remote that holds an office but declares no
+`office accept-regenesis --confirm <genesis>`. A remote still at an anchor that a trust reset held
+here replaced is refused as behind, with `forklift lift` as the next step. A remote that holds an office but declares no
 anchor had it stripped, and is refused the same way, by `clone` and `lift` too. When the
 pallet has diverged from the remote, `lower` merges the remote's head in, as `consolidate` would,
 and stacks the merge (outcome `merged`); `lift` then publishes it. A merge that conflicts stops
