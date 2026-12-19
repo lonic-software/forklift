@@ -11069,6 +11069,7 @@ mod tests {
                 boundary: Vec::new(),
                 prior_genesis: None,
                 adopts: None,
+                replaced: Vec::new(),
             }).unwrap();
 
             OfficeFixture {
@@ -11214,6 +11215,7 @@ mod tests {
             boundary: Vec::new(),
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         assert!(office_user_of_now("anyone").unwrap().is_none());
@@ -11783,6 +11785,7 @@ mod tests {
             boundary: Vec::new(),
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         let state = Arc::new(single_mode_state(root.clone()));
@@ -12394,10 +12397,11 @@ mod tests {
                 boundary: Vec::new(),
                 prior_genesis: None,
                 adopts: None,
+                replaced: Vec::new(),
             });
 
             for (what, trust_bytes, copy_bytes, step) in [
-                ("garbled", Some(&b"version = 1\ngenesis = \""[..]), None, ""),
+                ("garbled", Some(&b"version = 2\ngenesis = \""[..]), None, ""),
                 ("missing beside its copy", None, Some(&b"a copy"[..]), ""),
                 ("missing beside a usable copy", None, Some(usable.as_bytes()), "forklift heal"),
             ] {

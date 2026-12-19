@@ -455,7 +455,7 @@ A command not listed here either reports only the generic human-message shape `{
         },
         {
           "const": "adopted_history",
-          "description": "The history the trust anchor adopts.",
+          "description": "An office history from before a trust reset, which the trust file pins.",
           "type": "string"
         },
         {
@@ -3883,7 +3883,7 @@ A command not listed here either reports only the generic human-message shape `{
         },
         {
           "const": "adopted_history",
-          "description": "The history the trust anchor adopts.",
+          "description": "An office history from before a trust reset, which the trust file pins.",
           "type": "string"
         },
         {
@@ -8131,7 +8131,7 @@ A command not listed here either reports only the generic human-message shape `{
         },
         {
           "const": "adopted_history",
-          "description": "The history the trust anchor adopts.",
+          "description": "An office history from before a trust reset, which the trust file pins.",
           "type": "string"
         },
         {
@@ -8422,7 +8422,7 @@ A command not listed here either reports only the generic human-message shape `{
         },
         {
           "const": "adopted_history",
-          "description": "The history the trust anchor adopts.",
+          "description": "An office history from before a trust reset, which the trust file pins.",
           "type": "string"
         },
         {

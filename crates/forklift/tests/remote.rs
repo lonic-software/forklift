@@ -4926,31 +4926,39 @@ fn a_sparse_lower_repair_names_a_clone_repair() {
     assert_eq!(value["error"]["next_step"], clone.as_str(), "{}", value);
 }
 
-/// FORK-114, the lifting side: a warehouse that re-genesised before it ever lifted establishes
-/// its anchor on a fresh remote. The office lift carries only the new chain, so the adopted
-/// history must be uploaded with the anchor — or the remote holds a pin it cannot serve, and
+/// FORK-114, the lifting side: a warehouse that re-genesised before it ever lifted, once or twice,
+/// establishes its anchor on a fresh remote. The office lift carries only the new chain, so the
+/// adopted history must be uploaded with the anchor — or the remote holds a pin it cannot serve, and
 /// every clone of it fails.
 #[test]
 fn a_regenesis_lifted_to_a_fresh_remote_carries_its_adopted_history() {
-    let area = TestArea::new("regenesis-first-lift");
-    let server = Server::start(&area, Some("root"));
+    for resets in [1, 2] {
+        let area = TestArea::new(&format!("regenesis-first-lift-{}", resets));
+        let server = Server::start(&area, Some("root"));
 
-    prepare_warehouse(&area, "a", &server.url);
-    assert_success(&area.forklift("a", &["config", "set", "remote.token", "root"]));
-    area.write_file("a/code.txt", "v1\n");
-    assert_success(&area.forklift("a", &["load", "."]));
-    assert_success(&area.forklift("a", &["stack", "-m", "base"]));
-    assert_success(&area.forklift("a", &["office", "enroll"]));
-    forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
-    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
-    assert_success(&area.forklift("a", &["lift"]));
+        prepare_warehouse(&area, "a", &server.url);
+        assert_success(&area.forklift("a", &["config", "set", "remote.token", "root"]));
+        area.write_file("a/code.txt", "v1\n");
+        assert_success(&area.forklift("a", &["load", "."]));
+        assert_success(&area.forklift("a", &["stack", "-m", "base"]));
+        assert_success(&area.forklift("a", &["office", "enroll"]));
+        let mut adopted = String::new();
+        for _ in 0..resets {
+            adopted = area.read_file("a/.forklift/meta/office").trim().to_string();
+            forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+            assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+        }
+        assert_success(&area.forklift("a", &["lift"]));
+        let anchor = served_trust(&area).0.unwrap();
+        assert!(anchor.contains(&format!("adopts = \"{}\"", adopted)), "{} resets: {}", resets, anchor);
 
-    assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
-    plant_torn_taint(&area, "c");
-    let healed = area.forklift("c", &["heal"]);
-    assert!(healed.status.success(),
-        "heal must clear on a clone of a remote first lifted after a re-genesis: {:?}\n{}",
-        healed.status.code(), stderr(&healed));
+        assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
+        plant_torn_taint(&area, "c");
+        let healed = area.forklift("c", &["heal"]);
+        assert!(healed.status.success(),
+            "heal must clear on a clone of a remote first lifted after {} re-geneses: {:?}\n{}",
+            resets, healed.status.code(), stderr(&healed));
+    }
 }
 
 /// What a re-genesis starts from: [`enrolled_over_a_remote`], then the keys lost. The caller makes
@@ -5089,6 +5097,147 @@ fn a_regenesis_stopped_before_its_office_is_never_lifted() {
             "{}: the remote holds the reset", remote
         );
         assert_eq!(served_trust(&area).1, Some(local("meta/office")), "{}", remote);
+    }
+}
+
+/// A remote still at an anchor that several resets replaced here takes the last of them as the direct
+/// reset of its own: naming its genesis, adopting its office head, and naming nothing of the resets it
+/// never had. So a clone at that anchor accepts it by the ordinary command. This warehouse's own trust
+/// file stays as it was. A gc before the lift keeps the office history the remote may still need, and a
+/// lift stopped between the anchor and the office goes on when run again.
+// Revert: look up the direct predecessor alone in `as_reset_of` → refused, trust_changed.
+// Revert: take the last entry of `replaced` there → the rows of three resets are refused.
+// Revert: take the first entry of `replaced` there → the "after a reset" row is refused.
+// Revert: keep `self.boundary` as it is there → the served boundary names a skipped office.
+// Revert: decide `adopted_reset` from the local anchor → the stopped row is refused as diverged.
+// Revert: drop `replaced` from `collect_trust_pin_roots` → gc collects the head "behind" needs.
+#[test]
+fn a_lift_passes_over_the_resets_a_remote_never_had() {
+    for (remote, resets, stopped) in [
+        ("in sync", 2, false), ("behind", 2, false), ("anchor alone", 2, false),
+        ("in sync", 3, false), ("behind", 3, false), ("in sync", 2, true),
+        // The remote took the first reset of three, so the entry that fits is not the oldest.
+        ("after a reset", 2, false),
+    ] {
+        let row = format!("{}, {} resets, stopped {}", remote, resets, stopped);
+        let area = TestArea::new(&format!("resets-passed-{}-{}-{}", remote.replace(' ', "-"), resets, stopped));
+        let server = regenesis_over_a_remote(&area, if remote == "after a reset" { "in sync" } else { remote });
+        if remote == "after a reset" {
+            assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+            assert_success(&area.forklift("a", &["lift"]));
+            forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+        }
+        let office = || area.read_file("a/.forklift/meta/office").trim().to_string();
+        let anchor_of = |root: &str| {
+            let _scope = forklift_core::globals::StorageRootScope::enter(&area.path(root));
+            forklift_core::util::office_utils::read_trust_anchor().unwrap().unwrap()
+        };
+        let clonable = remote != "anchor alone";
+        if clonable {
+            assert_success(&area.forklift(".", &["clone", &server.url, "old", "--token", "root"]));
+        }
+
+        let first = (anchor_of("a").genesis, office());
+        let mut skipped = Vec::new();
+        assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+        for reset in 1..resets {
+            skipped.push((anchor_of("a").genesis, office()));
+            // A parcel that only a skipped reset's key signs.
+            area.write_file("a/code.txt", &format!("after reset {}\n", reset));
+            assert_success(&area.forklift("a", &["load", "."]));
+            assert_success(&area.forklift("a", &["stack", "-m", "between resets"]));
+            forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+            assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+        }
+        let last = anchor_of("a");
+
+        {
+            let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
+            forklift_core::util::gc_utils::collect_garbage(0).unwrap();
+            assert!(forklift_core::util::file_utils::does_object_exist(&first.1).unwrap(), "{}: gc keeps the first office head", row);
+        }
+
+        if stopped {
+            let mut sent = forklift_core::model::remote::TrustAnchorDto::from(&last);
+            sent.prior_genesis = Some(first.0.clone());
+            sent.adopts = Some(first.1.clone());
+            sent.boundary.retain(|head| *head != skipped[0].1);
+            sent.boundary.push(first.1.clone());
+            sent.boundary.push(area.read_file("server-root/.forklift/pallets/main").trim().to_string());
+            let (status, response) = http_send_json_as(&server.url, "PUT", "/v1/trust", &serde_json::to_string(&sent).unwrap(), Some("root"));
+            assert!(status.contains("201"), "{}: {} {}", row, status, response);
+        }
+
+        let trust = area.read_file("a/.forklift/trust");
+        let lifted = json_of(&area.forklift("a", &["--json", "lift"]));
+        assert_eq!(lifted["ok"], true, "{}: {}", row, lifted);
+        assert_eq!(area.read_file("a/.forklift/trust"), trust, "{}: the local anchor stays", row);
+
+        let served = anchor_of("server-root");
+        assert_eq!(served.genesis, last.genesis, "{}", row);
+        assert_eq!(served.prior_genesis.as_ref(), Some(&first.0), "{}", row);
+        assert_eq!(served.adopts.as_ref(), Some(&first.1), "{}", row);
+        assert!(served.boundary.contains(&first.1), "{}: {:?}", row, served.boundary);
+        let served_text = served_trust(&area).0.unwrap();
+        for (genesis, head) in &skipped {
+            assert!(!served_text.contains(genesis) && !served_text.contains(head), "{}: {}", row, served_text);
+        }
+        assert_eq!(served_trust(&area).1, Some(office()), "{}", row);
+
+        let again = json_of(&area.forklift("a", &["--json", "lift"]));
+        assert_eq!(again["ok"], true, "{}: {}", row, again);
+        assert!(again["data"]["office_new_parcels"].is_null(), "{}: {}", row, again);
+
+        assert_success(&area.forklift(".", &["clone", &server.url, "fresh", "--token", "root"]));
+        assert_success(&area.forklift("fresh", &["audit"]));
+        if clonable {
+            assert_success(&area.forklift("old", &["office", "accept-regenesis", "--confirm", &last.genesis]));
+            assert_success(&area.forklift("old", &["lower"]));
+            assert_success(&area.forklift("old", &["audit"]));
+        }
+    }
+}
+
+/// The list of replaced anchors is taken at its word only where it fits: a remote whose genesis it does
+/// not name is refused as another warehouse's, and an office head in it that is no hash is refused
+/// before anything is sent.
+// Revert: take any entry in `as_reset_of`, whatever its genesis → "another genesis" is not trust_changed.
+// Revert: validate the local anchor in `sendable` → the remote, not this warehouse, refuses "no hash".
+#[test]
+fn a_replaced_anchor_that_does_not_fit_the_remote_is_refused_here() {
+    for spoiled in ["another genesis", "no hash"] {
+        let area = TestArea::new(&format!("replaced-{}", spoiled.replace(' ', "-")));
+        let _server = regenesis_over_a_remote(&area, "behind");
+        let office = area.read_file("a/.forklift/meta/office").trim().to_string();
+        let genesis = {
+            let _scope = forklift_core::globals::StorageRootScope::enter(&area.path("a"));
+            forklift_core::util::office_utils::read_trust_anchor().unwrap().unwrap().genesis
+        };
+        assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+        forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+        assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+
+        let pair = |genesis: &str, office: &str| format!("replaced = [[\"{}\", \"{}\"]]", genesis, office);
+        let wrong = match spoiled {
+            "another genesis" => pair(&"f".repeat(64), &office),
+            _ => pair(&genesis, "not-a-hash"),
+        };
+        for file in ["a/.forklift/trust", "a/.forklift/trust-copy"] {
+            let trust = area.read_file(file);
+            assert!(trust.contains(&pair(&genesis, &office)), "{}", trust);
+            area.write_file(file, &trust.replace(&pair(&genesis, &office), &wrong));
+        }
+
+        let before = served_trust(&area);
+        let refused = json_of(&area.forklift("a", &["--json", "lift"]));
+        assert_eq!(refused["ok"], false, "{}: {}", spoiled, refused);
+        if spoiled == "another genesis" {
+            assert_eq!(refused["error"]["code"], "trust_changed", "{}", refused);
+        } else {
+            let message = refused["error"]["message"].as_str().unwrap();
+            assert!(message.contains("This warehouse's own trust file cannot be sent to the remote."), "{}", message);
+        }
+        assert_eq!(served_trust(&area), before, "{}", spoiled);
     }
 }
 

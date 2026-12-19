@@ -521,7 +521,7 @@ fn walk_local(parcels: &[String], held: &HashSet<String>) -> Result<usize, Strin
     Ok(present)
 }
 
-/// The parcels every meta pallet head and `adopts` reach, kept in full.
+/// The parcels every meta pallet head and the trust file's adopted office heads reach, kept in full.
 fn meta_parcels(sources: &recovery_utils::GcRootSources) -> Result<Vec<String>, String> {
     let mut heads = sources.meta_heads.clone();
     heads.extend(sources.adopted_heads());
@@ -854,6 +854,7 @@ mod tests {
         let adopted = store_parcel(&store_tree(&[]), vec![old.clone()]);
         office_utils::write_trust_anchor(&office_utils::TrustAnchor {
             genesis: "c".repeat(64), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: Some(adopted.clone()),
+            replaced: Vec::new(),
         }).unwrap();
         let hold = store_access();
 

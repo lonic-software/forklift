@@ -61,9 +61,10 @@
 //! [`crate::util::office_utils::PinAbsencePolicy::Gap`] — a trust or distrust boundary, which may
 //! name a head this store was never going to hold — is, when absent, neither reported through the
 //! sink nor marked visited (FORK-81). Not marking it is deliberate: the same hash reached later as
-//! a genuine parent edge carries the reporting policy and must still resolve. `adopts` is the
-//! exception among the pins and keeps the ordinary reporting behaviour, because every warehouse
-//! holding the anchor holds that object by construction (see
+//! a genuine parent edge carries the reporting policy and must still resolve. `adopts`, with the
+//! office heads the trust file lists as `replaced`, is the exception among the pins and keeps the
+//! ordinary reporting behaviour, because every warehouse whose trust file names one holds that
+//! object by construction (see
 //! [`crate::util::office_utils::PinAbsencePolicy::Loss`]).
 //!
 //! **Tags are not roots of this walk at all** (FORK-83). A tag is never a gc root, so gc is
@@ -2940,7 +2941,7 @@ enum UserRefs {
 }
 
 /// The roots of meta history alone: every meta pallet head, its copy's head among them, and the
-/// trust anchor's `adopts` pin ([`GcRootSources::adopted_heads`]), read fail-closed. Only the meta
+/// trust anchor's `Loss` pins ([`GcRootSources::adopted_heads`]), read fail-closed. Only the meta
 /// namespace's refs and copies are read: no user ref or copy, nor any bay, haul, tombstone, mirror
 /// or shard record [`gc_root_sources`] reads, since none roots meta history.
 pub(crate) fn meta_root_heads() -> Result<Vec<String>, String> {
@@ -3099,8 +3100,8 @@ impl GcRootSources {
         heads
     }
 
-    /// The trust anchor's `adopts` pin, the one pin of meta history: it alone is held under
-    /// [`office_utils::PinAbsencePolicy::Loss`].
+    /// The office heads the trust anchor's re-geneses adopted, the only pins of meta history: they
+    /// alone are held under [`office_utils::PinAbsencePolicy::Loss`].
     pub fn adopted_heads(&self) -> Vec<String> {
         self.pin_parcels.iter()
             .filter(|(_, policy)| *policy == office_utils::PinAbsencePolicy::Loss)
@@ -3279,7 +3280,7 @@ pub(crate) fn gc_root_sources(
 /// **Invariant with [`gc_utils::collect_live_set`](crate::util::gc_utils::collect_live_set):**
 /// this walk's roots must stay a *superset* of gc's live-set roots (every pallet head, every
 /// head a haul not yet merged proposes, the parked parcels, every parcel a bay's in-progress consolidation or cherry-pick records,
-/// and every trust-pin root — the shared trust-anchor `adopts`, its `boundary` snapshot, and every key's revocation
+/// and every trust-pin root — the shared trust-anchor `adopts` and the heads of its `replaced`, its `boundary` snapshot, and every key's revocation
 /// `distrust_boundary`, FORK-81 — every bay's staged inventory shard leaves, FORK-156, and every
 /// parcel the git mirror's roots record names, FORK-143), with one exception: the heads the
 /// copies of user refs whose file is gone name, which gc keeps and this walk does not root (see
@@ -4306,7 +4307,7 @@ fn reborrow_sink<'a>(sink: &'a mut Option<&mut AbsenceSink<'_>>) -> Option<&'a m
 /// pulling their history first), so it is queued with [`AbsencePolicy::Gap`] instead — meaning an
 /// absence found *for that specific queue entry* is never fed to `sink` and never enters
 /// `referenced` (unless it is itself a hunted `targets` member — see below). A `Loss`-policy pin
-/// (`adopts`) is queued as `Report`, exactly like an ordinary root, and its own doc comment
+/// (`adopts`, or a head of `replaced`) is queued as `Report`, exactly like an ordinary root, and its own doc comment
 /// explains why. Tag subjects are never queued (FORK-83 — see [`WalkRoots::tag_subjects`]); once
 /// the drain has run, each is only classified for [`WalkClosureOutcome::never_held_tags`].
 ///
@@ -4338,7 +4339,7 @@ fn reborrow_sink<'a>(sink: &'a mut Option<&mut AbsenceSink<'_>>) -> Option<&'a m
 /// **User history is walked within `scope`, meta history in full (FORK-262, FORK-332).** A sparse
 /// warehouse never fetched what lies outside its fetch scope, so the enumerating walk records none
 /// of it as absent. The scope selects user-pallet content only, so a parcel a meta pallet head or
-/// the `adopts` pin reaches is walked in full, and everything else within the scope. That decides
+/// a `Loss` pin reaches is walked in full, and everything else within the scope. That decides
 /// by the root that reached the parcel, never by the tree: a crafted user head can hold any shape,
 /// and a meta head reached only through a bare `boundary` snapshot reads as user history. See
 /// [`WalkClass`] and [`ParcelVisits`].
@@ -4521,7 +4522,7 @@ pub(crate) enum TagGap {
 #[derive(Clone, Copy)]
 enum AbsencePolicy {
     /// This queue entry is a ref *this warehouse's own commands* set (an ordinary root), a
-    /// `Loss`-policy pin (`adopts`), or a parent parcel discovered by loading some other present
+    /// `Loss`-policy pin, or a parent parcel discovered by loading some other present
     /// parcel — an ancestry edge is always a genuine local reference, regardless of whether the
     /// parcel that names it arrived at `Report` or `Gap` policy itself (a present pin root's own
     /// ancestry is walked with the ordinary tolerance — see [`walk_closure_for`]'s own doc
@@ -4752,7 +4753,7 @@ fn walk_tree(
 
 /// Which history a parcel belongs to, from the root that reached it; its ancestors inherit it. The
 /// fetch scope selects user-pallet content only, so meta history is walked in full and user history
-/// within the scope. Meta history is what a meta pallet head or the `adopts` pin reaches, and every
+/// within the scope. Meta history is what a meta pallet head or a `Loss` pin reaches, and every
 /// other root is user history: tombstones, journal removals, hauls and mirror roots whatever they
 /// were named from, and the `boundary` and `distrust_boundary` pins, whose bare hash lists may
 /// come from a remote, so a label on one would be the remote's to choose. The one rule heal's
@@ -4765,7 +4766,7 @@ enum WalkClass {
 }
 
 impl WalkClass {
-    /// The class of a trust pin: only `adopts`, the one `Loss` pin, names meta history.
+    /// The class of a trust pin: only the `Loss` ones, adopted office heads, name meta history.
     fn of_pin(policy: office_utils::PinAbsencePolicy) -> Self {
         match policy {
             office_utils::PinAbsencePolicy::Loss => WalkClass::Meta,
@@ -7023,6 +7024,7 @@ mod tests {
             boundary: Vec::new(),
             prior_genesis: None,
             adopts: Some(target_hash.clone()),
+            replaced: Vec::new(),
         }).unwrap();
 
         let targets: BTreeSet<String> = [target_hash.clone()].into_iter().collect();
@@ -7058,6 +7060,7 @@ mod tests {
             boundary: vec![target_hash.clone()],
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         let targets: BTreeSet<String> = [target_hash.clone()].into_iter().collect();
@@ -7134,6 +7137,7 @@ mod tests {
             boundary: vec![p_hash],
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         let b_targets: BTreeSet<String> = [b_hash.clone()].into_iter().collect();
@@ -7257,6 +7261,7 @@ mod tests {
             boundary: Vec::new(),
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         plant_minimal_office_pallet_with_distrust_boundary(&target_hash);
@@ -7312,6 +7317,7 @@ mod tests {
             boundary: Vec::new(),
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         // Every object this plants (parcel, trees, key blob) is loose — never packed — matching
@@ -7383,6 +7389,7 @@ mod tests {
             boundary: Vec::new(),
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         // A genuine Gap-policy pin this store never held: the key's `distrust_boundary` names a
@@ -7451,6 +7458,7 @@ mod tests {
             boundary: Vec::new(),
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         let never_stored_office_head = "f".repeat(64);
@@ -7562,6 +7570,7 @@ mod tests {
             boundary: Vec::new(),
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         let walk = collect_walk_roots().expect(
@@ -9177,7 +9186,7 @@ mod tests {
         enum Expect { Rebuilt, Note(&'static str), Kept(&'static str) }
         use Expect::{Kept, Note, Rebuilt};
 
-        const ANCHOR: &str = "version = 1\ngenesis = \"genesis-hash\"\nenabled_at = 1\nboundary = []\n";
+        const ANCHOR: &str = "version = 2\ngenesis = \"genesis-hash\"\nenabled_at = 1\nboundary = []\n";
         let head = "c".repeat(64);
         const NEVER: &str = "the ref of meta pallet \"tags\" (\"meta/tags\") and its copy are both gone, so the pallet reads as never written, as it would with no taint. If a write to it just failed, run that write again. Any history it had is not reachable from here";
         // (pallet, recorded path, what stands at its partner, the record beside it, what heal does)
@@ -9822,6 +9831,7 @@ mod tests {
             boundary: vec![never_held.clone()],
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         // Torn: no terminator at all — the store-wide rescan runs regardless of the (untrusted)
@@ -10187,6 +10197,7 @@ mod tests {
             boundary: vec![p1_hash, p2_hash.clone()],
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         plant_torn_taint(&forklift, &[]);
@@ -10218,12 +10229,13 @@ mod tests {
     /// absence is genuine local loss, not a "maybe never fetched" declared snapshot.
     /// Contrast with `torn_taint_clears_when_the_only_reference_is_a_never_held_trust_pin` above
     /// (a `boundary` hash, correctly a gap) — this fixture is the same shape but for `adopts`, and
-    /// must refuse instead of clearing.
+    /// must refuse instead of clearing. So must an office head named only in
+    /// `replaced`, which this warehouse held as `adopts` before its next re-genesis.
     ///
     /// Mutation: change `PinAbsencePolicy::Loss` to `PinAbsencePolicy::Gap` for the `adopts` push
     /// in `office_utils::collect_trust_pin_roots` → the lost `adopts` target is silently tolerated
     /// → `run_heal()` returns `Ok` with `recorded: []` instead of refusing → both assertions below
-    /// go red (confirmed by hand).
+    /// go red (confirmed by hand). The same change to the `replaced` push turns the second row red.
     #[test]
     fn torn_taint_reports_a_lost_adopts_target_as_dangling_not_a_gap() {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
@@ -10235,56 +10247,62 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let root = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-lost-adopts-{}", std::process::id()));
-        let _ = crate::util::file_utils::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
-        let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
-        crate::util::pallet_utils::create_position_if_not_exists().unwrap();
-        let forklift = forklift_root();
+        for named_in in ["adopts", "replaced"] {
+            let root = std::env::temp_dir()
+                .join(format!("forklift-recovery-utils-lost-{}-{}", named_in, std::process::id()));
+            let _ = crate::util::file_utils::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+            let _scope = StorageRootScope::enter(&root);
+            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::pallet_utils::create_position_if_not_exists().unwrap();
+            let forklift = forklift_root();
 
-        let root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
-        tree_object.store().unwrap();
+            let root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
+            let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
+            tree_object.store().unwrap();
 
-        // The adopted office head: stored once (a real, content-addressed hash — this warehouse
-        // genuinely held it, matching `adopts`'s own re-genesis provenance), then lost.
-        let mut adopted_object = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: tree_object.hash, parents: Vec::new(), actions: Vec::new(), description: None,
-        });
-        adopted_object.store().unwrap();
-        let adopted_hash = adopted_object.hash.clone();
-        let (folder, file_name) = file_utils::get_path_for_object(&adopted_hash).unwrap();
-        let adopted_absolute = PathBuf::from(&folder).join(&file_name);
-        let adopted_relative = adopted_absolute.strip_prefix(&forklift).unwrap().to_path_buf();
-        crate::util::file_utils::remove_file(&adopted_absolute).unwrap();
+            // The adopted office head: stored once (a real, content-addressed hash — this warehouse
+            // genuinely held it, matching `adopts`'s own re-genesis provenance), then lost.
+            let mut adopted_object = LooseObjectBuilder::build_parcel(&Parcel {
+                tree_hash: tree_object.hash, parents: Vec::new(), actions: Vec::new(), description: None,
+            });
+            adopted_object.store().unwrap();
+            let adopted_hash = adopted_object.hash.clone();
+            let (folder, file_name) = file_utils::get_path_for_object(&adopted_hash).unwrap();
+            let adopted_absolute = PathBuf::from(&folder).join(&file_name);
+            let adopted_relative = adopted_absolute.strip_prefix(&forklift).unwrap().to_path_buf();
+            crate::util::file_utils::remove_file(&adopted_absolute).unwrap();
 
-        office_utils::write_trust_anchor(&TrustAnchor {
-            genesis: "0".repeat(64),
-            enabled_at: 0,
-            boundary: Vec::new(),
-            prior_genesis: None,
-            adopts: Some(adopted_hash.clone()),
-        }).unwrap();
+            office_utils::write_trust_anchor(&TrustAnchor {
+                genesis: "0".repeat(64),
+                enabled_at: 0,
+                boundary: Vec::new(),
+                prior_genesis: None,
+                adopts: (named_in == "adopts").then(|| adopted_hash.clone()),
+                replaced: (named_in == "replaced")
+                    .then(|| office_utils::ReplacedAnchor { genesis: "1".repeat(64), adopted: adopted_hash.clone() })
+                    .into_iter()
+                    .collect(),
+            }).unwrap();
 
-        plant_torn_taint(&forklift, &[]);
-        assert!(taint_utils::read_taints(&forklift).unwrap().torn, "sanity: the fixture is torn");
+            plant_torn_taint(&forklift, &[]);
+            assert!(taint_utils::read_taints(&forklift).unwrap().torn, "sanity: the fixture is torn");
 
-        let error = run_heal().expect_err(
-            "a lost `adopts` target must be reported dangling — this warehouse's own commands \
-             set it, so its absence is genuine local loss, not a legitimately-never-fetched \
-             boundary snapshot"
-        );
-        assert_durability_taint(&error, &[adopted_hash.as_str()]);
+            let error = run_heal().expect_err(
+                "a lost `adopts` target must be reported dangling — this warehouse's own commands \
+                 set it, so its absence is genuine local loss, not a legitimately-never-fetched \
+                 boundary snapshot"
+            );
+            assert_durability_taint(&error, &[adopted_hash.as_str()]);
 
-        let state = taint_utils::read_taints(&forklift).unwrap();
-        assert!(!state.torn, "the taint must no longer be torn — the rescan resolved its scope");
-        let expected: BTreeSet<PathBuf> = [adopted_relative].into_iter().collect();
-        assert_eq!(state.recorded, expected,
-            "the remainder must name exactly the lost adopts target's loose path");
+            let state = taint_utils::read_taints(&forklift).unwrap();
+            assert!(!state.torn, "the taint must no longer be torn — the rescan resolved its scope");
+            let expected: BTreeSet<PathBuf> = [adopted_relative].into_iter().collect();
+            assert_eq!(state.recorded, expected,
+                "{}: the remainder must name exactly the lost head's loose path", named_in);
 
-        crate::util::file_utils::remove_dir_all(&root).ok();
+            crate::util::file_utils::remove_dir_all(&root).ok();
+        }
     }
 
     /// (memo §8.5 test 8, I5) A torn taint whose surviving recorded prefix does **not** name blob

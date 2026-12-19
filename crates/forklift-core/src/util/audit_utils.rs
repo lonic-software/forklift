@@ -3783,7 +3783,7 @@ pub(crate) mod tests {
     fn office_chain_keys_keep_apart_roots_differing_only_in_a_byte_that_is_not_utf8() {
         use std::os::unix::ffi::OsStrExt;
 
-        let anchor = TrustAnchor { genesis: "0".repeat(64), enabled_at: 0, boundary: Vec::new(), prior_genesis: None, adopts: None };
+        let anchor = TrustAnchor { genesis: "0".repeat(64), enabled_at: 0, boundary: Vec::new(), prior_genesis: None, adopts: None, replaced: Vec::new() };
         let key_under = |name: &[u8]| {
             let _scope = crate::globals::StorageRootScope::enter(&std::env::temp_dir().join(std::ffi::OsStr::from_bytes(name)));
             office_chain_key(&anchor, "head")
@@ -4292,6 +4292,7 @@ pub(crate) mod tests {
             boundary: Vec::new(),
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         };
 
         let refusal = verify_pallet_history(&target, &anchor, &office_state, &[]).unwrap_err();
@@ -4368,6 +4369,7 @@ pub(crate) mod tests {
             boundary: Vec::new(),
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         };
 
         let refusal = verify_pallet_history(&target, &anchor, &office_state, &[]).unwrap_err();
@@ -4556,6 +4558,7 @@ pub(crate) mod tests {
                 boundary: Vec::new(),
                 prior_genesis: None,
                 adopts: None,
+                replaced: Vec::new(),
             };
 
             crate::util::office_utils::write_trust_anchor(&anchor).unwrap();
@@ -4769,6 +4772,7 @@ pub(crate) mod tests {
                 boundary: Vec::new(),
                 prior_genesis: Some(fixture.anchor.genesis.clone()),
                 adopts: Some(head.clone()),
+                replaced: Vec::new(),
             };
             let root = crate::globals::forklift_root();
             let copy_bytes = crate::util::office_utils::encode_trust_anchor(&copy);
@@ -4934,6 +4938,7 @@ pub(crate) mod tests {
                     boundary: Vec::new(),
                     prior_genesis: Some(fixture.anchor.genesis.clone()),
                     adopts: Some(head.clone()),
+                    replaced: Vec::new(),
                 },
                 replaces: Some(&old_bytes),
                 office: Some(&head),
@@ -4961,7 +4966,7 @@ pub(crate) mod tests {
             &crate::util::office_utils::read_office_state().unwrap(), &fixture.admin, format!("re-genesis {}", enabled_at),
             &fixture.admin_key_id, Vec::new(),
         ).unwrap();
-        TrustAnchor { genesis, enabled_at, boundary: Vec::new(), prior_genesis: Some(old.genesis.clone()), adopts: office_head() }
+        TrustAnchor { genesis, enabled_at, boundary: Vec::new(), prior_genesis: Some(old.genesis.clone()), adopts: office_head(), replaced: Vec::new() }
     }
 
     /// Install the re-genesis `anchor` over the anchor bytes `replaces` and the office `office`,
@@ -5320,12 +5325,14 @@ pub(crate) mod tests {
             let regenesis = encode(&TrustAnchor {
                 genesis: "f".repeat(64), enabled_at: 1_700_000_002, boundary: Vec::new(),
                 prior_genesis: Some(fixture.anchor.genesis.clone()), adopts: Some(head.clone()),
+                replaced: Vec::new(),
             });
             let resettled = encode(&TrustAnchor { enabled_at: fixture.anchor.enabled_at + 1, ..fixture.anchor.clone() });
             let stranger = encode(&TrustAnchor {
                 genesis: "d".repeat(64), enabled_at: 1_700_000_004, boundary: Vec::new(), prior_genesis: None, adopts: Some(head.clone()),
+                replaced: Vec::new(),
             });
-            let newer = String::from_utf8(settled.clone()).unwrap().replace("version = 1", "version = 2").into_bytes();
+            let newer = String::from_utf8(settled.clone()).unwrap().replace("version = 2", "version = 3").into_bytes();
             assert_ne!(newer, settled, "the fixture's anchor names its version");
 
             let case = [
@@ -5352,10 +5359,10 @@ pub(crate) mod tests {
                 UnsettledTrust { name: "nothing verifies", trust: Some(garbled.clone()), copy: None, unborn: false,
                     code: Some(RefusalCode::TrustDamaged), says: "forklift lower", not: None },
                 UnsettledTrust { name: "newer copy", trust: Some(settled.clone()), copy: Some(newer.clone()), unborn: false,
-                    code: None, says: "The trust file's copy has version 2, which this version of Forklift does not read",
+                    code: None, says: "The trust file's copy has version 3, which this version of Forklift does not read",
                     not: None },
                 UnsettledTrust { name: "newer trust, office unborn", trust: Some(newer.clone()), copy: None, unborn: true,
-                    code: None, says: "The trust file has version 2, which this version of Forklift does not read",
+                    code: None, says: "The trust file has version 3, which this version of Forklift does not read",
                     not: None },
                 UnsettledTrust { name: "trust missing", trust: None, copy: None, unborn: false,
                     code: Some(RefusalCode::TrustDamaged), says: "is missing, but the office pallet is born", not: None },
@@ -5474,24 +5481,28 @@ pub(crate) mod tests {
             let settled = anchor_bytes();
             let head = office_head().unwrap();
             let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
-            let newer = String::from_utf8(settled.clone()).unwrap().replace("version = 1", "version = 2").into_bytes();
+            let newer = String::from_utf8(settled.clone()).unwrap().replace("version = 2", "version = 3").into_bytes();
             assert_ne!(newer, settled, "the fixture's anchor names its version");
             TrustBytes {
                 resettled: encode(&TrustAnchor { enabled_at: fixture.anchor.enabled_at + 1, ..fixture.anchor.clone() }),
                 regenesis: encode(&TrustAnchor {
                     genesis: "f".repeat(64), enabled_at: 1_700_000_002, boundary: Vec::new(),
                     prior_genesis: Some(fixture.anchor.genesis.clone()), adopts: Some(head),
+                    replaced: Vec::new(),
                 }),
                 foreign: encode(&TrustAnchor {
                     genesis: "e".repeat(64), enabled_at: 1_700_000_003, boundary: Vec::new(), prior_genesis: None, adopts: None,
+                    replaced: Vec::new(),
                 }),
                 stranger: encode(&TrustAnchor {
                     genesis: "d".repeat(64), enabled_at: 1_700_000_004, boundary: Vec::new(), prior_genesis: None,
                     adopts: Some(office_head().unwrap()),
+                    replaced: Vec::new(),
                 }),
                 second: encode(&TrustAnchor {
                     genesis: "c".repeat(64), enabled_at: 1_700_000_004, boundary: Vec::new(), prior_genesis: Some("f".repeat(64)),
                     adopts: Some(office_head().unwrap()),
+                    replaced: Vec::new(),
                 }),
                 newer,
                 garbled: b"not a trust file".to_vec(),
@@ -5658,9 +5669,9 @@ pub(crate) mod tests {
                 (TrustState { name: "garbled twins", trust: Some(b.garbled.clone()), copy: Some(b.garbled.clone()), served: false, unborn: false },
                     Some(RefusalCode::TrustDamaged), "forklift lower"),
                 (TrustState { name: "newer trust", trust: Some(b.newer.clone()), copy: Some(b.settled.clone()), served: false, unborn: false },
-                    None, "The trust file has version 2"),
+                    None, "The trust file has version 3"),
                 (TrustState { name: "newer copy", trust: Some(b.settled.clone()), copy: Some(b.newer.clone()), served: false, unborn: false },
-                    None, "The trust file's copy has version 2"),
+                    None, "The trust file's copy has version 3"),
                 (TrustState { name: "trust is a folder", trust: None, copy: Some(b.settled.clone()), served: false, unborn: false },
                     Some(RefusalCode::TrustDamaged), "is not a file or a link to one"),
             ].into_iter().nth(case).unwrap();
@@ -6025,7 +6036,7 @@ pub(crate) mod tests {
                 Err(refused) => refused.clone(),
             };
             assert!(!heal_said.contains("forklift lower"), "{}: {}", unjudged, heal_said);
-            assert!(heal_said.contains("were not checked") || heal_said.contains("version 2"), "{}: {}", unjudged, heal_said);
+            assert!(heal_said.contains("were not checked") || heal_said.contains("version 3"), "{}: {}", unjudged, heal_said);
             drop(fixture);
         }
     }
@@ -6055,6 +6066,7 @@ pub(crate) mod tests {
                 boundary: Vec::new(),
                 prior_genesis: Some(fixture.anchor.genesis.clone()),
                 adopts: Some(old_office.clone()),
+                replaced: Vec::new(),
             },
             replaces: Some(&anchor_bytes()),
             office: Some(&old_office),
@@ -6086,6 +6098,7 @@ pub(crate) mod tests {
                 boundary: Vec::new(),
                 prior_genesis: Some(fixture.anchor.genesis.clone()),
                 adopts: head.clone(),
+                replaced: Vec::new(),
             },
             replaces: Some(&read),
             office: head.as_deref(),

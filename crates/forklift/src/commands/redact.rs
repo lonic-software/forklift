@@ -627,7 +627,7 @@ pub(crate) enum HolderKind {
     /// A meta pallet's history.
     MetaHistory,
 
-    /// The history the trust anchor adopts.
+    /// An office history from before a trust reset, which the trust file pins.
     AdoptedHistory,
 
     /// A checkout's base.

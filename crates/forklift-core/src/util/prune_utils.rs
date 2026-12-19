@@ -184,7 +184,7 @@ fn plan_from(
     // Taken apart in full, so a root field added later is judged here before this compiles.
     let recovery_utils::GcRootSources {
         parcels, copy_heads, haul_heads, tombstone_heads, mirror_roots, pin_parcels, shard_leaves,
-        // Meta history is rooted at the meta refs and the adopted pin (`reachable_parcels`); the
+        // Meta history is rooted at the meta refs and the adopted pins (`reachable_parcels`); the
         // notes are empty, since the sources are read fail-closed.
         meta_heads: _, degraded: _, unread_refs: _,
     } = sources;

@@ -1372,6 +1372,7 @@ pub(crate) mod tests {
             boundary: Vec::new(),
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         let never_stored_office_head = "f".repeat(64);
@@ -1474,6 +1475,7 @@ pub(crate) mod tests {
             boundary: Vec::new(),
             prior_genesis: None,
             adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
         pallet_utils::update_meta_pallet_head(
             crate::util::office_utils::OFFICE_PALLET_NAME,

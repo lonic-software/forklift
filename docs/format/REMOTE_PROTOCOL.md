@@ -615,6 +615,16 @@ for. That vouches for nothing more. The client's own anchor may stay shorter: tw
 client may lift it to that head, judged against the anchor the remote holds, and send the re-genesis
 again: only a concurrent change or a fault refuses that one, and any other refusal left the remote as
 it was.
+
+A warehouse may reset its trust again before it lifted the last reset, so the remote still holds an
+anchor from before both. The client then sends its current anchor as a direct re-genesis of the one
+the remote holds: `prior_genesis` names that anchor, and `adopts` names the office head the first
+reset after it adopted, which also takes the place of the client's own `adopts` in the boundary. To
+the remote, and to every clone that holds its anchor, this is an ordinary re-genesis, judged by the
+rules above. Nothing on the wire says that resets were passed over. Two anchors with one `genesis` may
+therefore differ in `prior_genesis` and `adopts` too, and whether an office ref update is the
+sanctioned non-fast-forward is judged by the anchor the remote holds.
+
 The subsequent office ref update is the one sanctioned non-fast-forward: allowed
 exactly when the head being moved away from is the anchor's `adopts` pin. Clients that
 pinned the old anchor refuse to sync until their holder consciously re-accepts

@@ -4838,7 +4838,7 @@ pub(crate) mod tests {
             file_utils::remove_file(get_pallet_ref_path(PalletNamespace::Meta, "redactions")).unwrap();
             std::fs::write(
                 forklift_root().join(crate::util::office_utils::FILE_NAME_TRUST),
-                "version = 1\ngenesis = \"genesis-hash\"\nenabled_at = 1\nboundary = []\n",
+                "version = 2\ngenesis = \"genesis-hash\"\nenabled_at = 1\nboundary = []\n",
             ).unwrap();
             assert_eq!(step("tags"), backup("@tags"));
             lost_beside_a_bad_copy("office");
@@ -6447,6 +6447,7 @@ pub(crate) mod tests {
     fn plant_anchor(genesis: char) -> Vec<u8> {
         crate::util::office_utils::write_trust_anchor(&crate::util::office_utils::TrustAnchor {
             genesis: hash(genesis), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: None,
+            replaced: Vec::new(),
         }).unwrap();
 
         crate::util::office_utils::read_trust_anchor_bytes().unwrap().unwrap()
@@ -6502,6 +6503,7 @@ pub(crate) mod tests {
         std::fs::write(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT).join("trust"),
             crate::util::office_utils::encode_trust_anchor(&crate::util::office_utils::TrustAnchor {
                 genesis: hash('9'), enabled_at: 2, boundary: Vec::new(), prior_genesis: Some(hash('0')), adopts: None,
+                replaced: Vec::new(),
             })).unwrap();
 
         let refused = update_pallet_head("main", Some(&hash('1')), &hash('2'), &anchor_is(AnchorPrecondition::Bytes(read)));
@@ -6568,6 +6570,7 @@ pub(crate) mod tests {
         let refused = crate::util::office_utils::install_trust(&crate::util::office_utils::TrustInstall {
             anchor: &crate::util::office_utils::TrustAnchor {
                 genesis: hash('5'), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: None,
+                replaced: Vec::new(),
             },
             replaces: None,
             office: None,

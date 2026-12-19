@@ -2739,8 +2739,8 @@ still good.
 
 Run `forklift heal` when a command keeps refusing with `durability_taint`. It repeats that
 same restage pass and, for whatever it still cannot resolve on its own, walks every pallet
-head, parked change, staged file, and trust pin (the anchor's boundary, and every
-revoked key's own distrust boundary) to work out whether the affected object is still
+head, parked change, staged file, and trust pin (the office histories from before a trust
+reset, the anchor's boundary, and every revoked key's own distrust boundary) to work out whether the affected object is still
 needed by anything. If a remote is configured, `heal` also tries fetching from it itself, right
 here, before giving up on anything — you never need to run `lower` by hand for this (and it
 would not help: `lower` is subject to the very same taint check, so it would just hit the same
