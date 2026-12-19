@@ -96,6 +96,10 @@ of the server's directory:
   wrote it, a stray scope, an origin). A partial warehouse is answered `409` whatever these records
   hold.
 
+A warehouse whose trust file a newer version of Forklift wrote, or, before it is first served, that
+file's copy, is not served by forklift-server: every request to it is answered `409` with no
+`code`, and waiting does not end it. Only a server of that version serves it.
+
 The serverless head reads none of these records, and its `503`s are described with the endpoints
 that send them.
 
@@ -643,7 +647,8 @@ now holds. That is the same idempotence a first contact has, where two clients p
 identical anchor also get `201` and `200` rather than a conflict. An office ref update that
 lands between the `adopts` check and the write gets `422`, the same status as an `adopts`
 mismatch present from the start: the remedy is identical, and the client cannot usefully tell
-the two apart.
+the two apart. forklift-server answers `409`, with no `code`, a re-genesis over a copy of the
+trust file that a newer version of Forklift wrote: only a server of that version replaces it.
 A remote may also answer `503` when the write loses to unrelated concurrent traffic rather than
 to either value actually moving. The AWS serverless head has already re-issued the write itself,
 within a small bounded budget, before it answers `503` (or stopped early, when a re-issue failed

@@ -1006,7 +1006,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 - **`forklift-server` refuses to serve a warehouse whose trust file a newer Forklift wrote,** or
   whose copy of that file a newer Forklift wrote when the warehouse was never served: `serve --root`
-  refuses to start and names the file, and a `--warehouses` server answers `503`, telling the
+  refuses to start and names the file, and a `--warehouses` server answers `409`, telling the
   operator to upgrade the server, and logs the file. A re-genesis over such a copy is answered the
   same way. Before, a request that reached such a file was answered `500`, which told the client
   only that the server failed.

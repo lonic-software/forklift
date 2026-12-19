@@ -1877,22 +1877,17 @@ fn trust_install_refusal(error: RefUpdateError) -> HandlerError {
     }
 }
 
-/// What a client is told of a trust file, or its copy, that a newer Forklift wrote: never its path
-/// on this host.
-const NEWER_TRUST_SAID: &str = "a newer version of Forklift wrote its trust file or that file's copy.";
-
 /// Refuse a re-genesis over a trust file copy that a newer Forklift wrote, which the install would
-/// refuse uncoded, answered as a fault of the server's own, as a 503 that names the operator's
-/// remedy, the cause going to the log. A root never served with such a copy is not served at all ([`WarehouseHandle::serving`]),
+/// refuse uncoded, answered as a fault of the server's own, as a 409 that names the operator's
+/// remedy (no wait ends it, so no `Retry-After`), the cause going to the log. A root never served with such a copy is not served at all ([`WarehouseHandle::serving`]),
 /// and a first anchor is not reached over a standing copy: the anchor's read refuses it as lost.
 fn refuse_newer_trust_copy() -> Result<(), HandlerError> {
     match office_utils::copy_written_by_newer().map_err(internal)? {
         Some(reason) => {
             tracing::error!(%reason, "a trust install was refused: the trust file's copy");
-            Err((StatusCode::SERVICE_UNAVAILABLE, format!(
-                "The trust anchor cannot be installed here: {} The server's operator has to upgrade this server.",
-                NEWER_TRUST_SAID
-            )))
+            Err((StatusCode::CONFLICT, "The trust anchor cannot be installed here: a newer version of Forklift \
+                wrote this warehouse's copy of its trust file. The server's operator has to upgrade this server."
+                .to_string()))
         }
         None => Ok(()),
     }
@@ -2959,14 +2954,16 @@ fn resolve_handle(state: &AppState,
                     ),
                 )
             }
-            // The same, for the trust file: upgrading the warehouse would not help.
+            // Its trust file: upgrading the warehouse would not help, and no wait ends it, so a
+            // 409, which carries no `Retry-After` (a 503 that is not damage would).
             ServingRefusal::NewerTrust(reason) => {
                 tracing::error!(warehouse = %id, %reason, "the warehouse is not served: its trust file");
                 (
-                    StatusCode::SERVICE_UNAVAILABLE,
+                    StatusCode::CONFLICT,
                     format!(
-                        "Warehouse \"{}\" is unavailable: {} The server's operator has to upgrade this server.",
-                        id, NEWER_TRUST_SAID
+                        "Warehouse \"{}\" is unavailable: a newer version of Forklift wrote its trust file or \
+                        that file's copy. The server's operator has to upgrade this server.",
+                        id
                     ),
                 )
             }
@@ -9028,18 +9025,18 @@ mod tests {
 
     /// A trust file a newer Forklift wrote, and its copy in a root never served beside a trust file,
     /// are refused before the root is served: `serve --root` says why, naming the file, and a
-    /// `--warehouses` server answers a 503 that names the operator's remedy and no path on this
-    /// host. The root is not served
+    /// `--warehouses` server answers a 409, with no `Retry-After`, that names the operator's remedy
+    /// and no path on this host. The root is not served
     /// and gets no served mark; once the file is gone it is served. A root served before, or whose
     /// first serve stopped, serves beside a newer copy, and a newer copy over a missing trust file
     /// is left to the lost anchor's coded refusal.
     ///
     /// Revert: drop the trust gate from `serving` → the first three rows answer 500 or are served
-    /// → red. Ask about the copy in every root → the "served before" and "first serve stopped"
+    /// → red. Answer it 503 → it carries `Retry-After` → red. Ask about the copy in every root → the "served before" and "first serve stopped"
     /// rows are refused → red. Ask about the copy with no trust file → the last row's refusal is
     /// the newer copy's → red.
     #[test]
-    fn a_trust_file_a_newer_version_wrote_is_answered_as_the_format_refusal() {
+    fn a_trust_file_a_newer_version_wrote_is_refused_until_the_server_is_upgraded() {
         use forklift_core::util::tombstone_utils;
         let current = forklift_core::util::office_utils::encode_trust_anchor(&TrustAnchor {
             genesis: "0".repeat(64),
@@ -9108,9 +9105,12 @@ mod tests {
             let path = forklift.join(file).to_string_lossy().into_owned();
             assert!(reason.contains(&format!("\"{}\"", path)), "{}: {}", what, reason);
             let (status, body) = resolved.err().expect(what);
-            assert_eq!((status, body.as_str()), (StatusCode::SERVICE_UNAVAILABLE,
+            assert_eq!((status, body.as_str()), (StatusCode::CONFLICT,
                 "Warehouse \"w\" is unavailable: a newer version of Forklift wrote its trust file or that \
                 file's copy. The server's operator has to upgrade this server."), "{}", what);
+            let answered = error_response((status, body));
+            assert_eq!(answered.status(), StatusCode::CONFLICT, "{}", what);
+            assert!(!answered.headers().contains_key(axum::http::header::RETRY_AFTER), "{}: no wait ends it", what);
             assert!(!serve_lock_held(&base, "w"), "{}: the root is not served", what);
             assert_eq!(forklift.join("served").exists(), served == Served::Before, "{}: no served mark is written", what);
 
@@ -13126,6 +13126,7 @@ mod tests {
     // Revert: check the office first in `install_trust` → every obstacle row answers the mismatch.
     // Revert: drop the copy's judgement before the office check → the "unjudged copy" rows do.
     // Revert: drop `refuse_newer_trust_copy` from the re-genesis → the "newer copy" rows answer a 500.
+    // Answer it 503 → it carries `Retry-After`.
     #[tokio::test]
     async fn a_re_genesis_is_told_of_an_office_elsewhere_only_when_nothing_else_refuses_it() {
         let adopted = "a".repeat(64);
@@ -13137,8 +13138,8 @@ mod tests {
                 ("unvouched pallet", StatusCode::CONFLICT, "boundary does not hold"),
                 ("copy not a file", StatusCode::SERVICE_UNAVAILABLE, "\"code\":\"trust_damaged\""),
                 ("unjudged copy", StatusCode::SERVICE_UNAVAILABLE, "\"code\":\"tombstones_damaged\""),
-                ("newer copy", StatusCode::SERVICE_UNAVAILABLE, "The trust anchor cannot be installed here: a newer version \
-                    of Forklift wrote its trust file or that file's copy. The server's operator has to upgrade this server."),
+                ("newer copy", StatusCode::CONFLICT, "The trust anchor cannot be installed here: a newer version of \
+                    Forklift wrote this warehouse's copy of its trust file. The server's operator has to upgrade this server."),
             ] {
                 let row = format!("{}, office {:?}", obstacle, office);
                 let (root, _scope) = trust_warehouse(&format!("put-trust-last-{}-{}", obstacle.replace(' ', "-"), office.is_some()));
@@ -13180,11 +13181,15 @@ mod tests {
                 };
                 let response = put(reset).await.into_response();
                 let answered = response.status();
+                let retry_after = response.headers().contains_key(axum::http::header::RETRY_AFTER);
                 let body = body_text(response).await;
 
                 assert_eq!(answered, status, "{}: {}", row, body);
                 assert!(body.contains(words), "{}: {}", row, body);
                 assert!(!body.contains(&*root.to_string_lossy()), "{}: no server path: {}", row, body);
+                if obstacle == "newer copy" {
+                    assert!(!retry_after, "{}: no wait ends it", row);
+                }
                 assert_eq!(std::fs::read(folder.join("trust")).unwrap(), trust, "{}: the held anchor stands", row);
                 let _ = forklift_core::util::file_utils::remove_dir_all(&root);
             }
