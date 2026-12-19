@@ -1008,11 +1008,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   regenesis` runs with no lift between them, `lift` was refused with `trust_changed`, as if the remote
   belonged to another warehouse, and nothing could be done about it. The trust file now remembers the
   anchors it replaced earlier, so `lift` brings such a remote to the latest reset directly, and its
-  clones accept that with the ordinary `office accept-regenesis`. Make the lift from the warehouse that
-  made the resets; it keeps that record when it later accepts another reset from a remote.
-  **Breaking:** the trust file moves to version 2, so warehouses with trust established by an earlier build, those `forklift-server` serves included, are refused and must be
-  made again. A warehouse the AWS head serves is not affected, but its clones are refused: clone it
-  again.
+  clones accept that with the ordinary `office accept-regenesis`. Make the lift from a warehouse that
+  has the record of the resets: the one that made them, or one that accepted each of them in turn.
+  Accepting a later reset from another remote keeps the record. **Breaking:** the trust file moves to
+  version 2, so warehouses with trust established by an earlier build, those `forklift-server` serves
+  included, are refused and must be made again. A warehouse the AWS head serves is not affected, but
+  its clones are refused: clone it again.
 - **A re-genesis made before every parcel was lifted can be lifted.** With one parcel stacked and not
   lifted when the keys were lost, `forklift office regenesis` made a reset that `forklift-server`
   refused on every try, and the warehouse could neither lift nor lower again. `lift` now names the

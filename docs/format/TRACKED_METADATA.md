@@ -482,7 +482,8 @@ replaced = [["<genesis>", "<office head>"], …]   # from the second re-genesis 
   `office regenesis` made it or `office accept-regenesis` took it from a remote, keeps the list of the
   anchor it replaced and adds that anchor's own `prior_genesis` and `adopts`. A lift uses the list to
   reach a remote that still holds one of them (`REMOTE_PROTOCOL.md`). It is a local record: it never
-  goes over the wire, and an anchor taken from a remote where none was held before has none. The office
+  goes over the wire. An anchor taken from a remote where none was held before has none, and so has
+  one a server installed from a client. The office
   heads in it are kept by garbage collection, as `adopts` is.
 - `boundary` is the head of every pallet at the moment trust was established: `enroll` takes
   every local pallet's, user and meta alike, the office excepted, and the remote's; a
