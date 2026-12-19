@@ -8524,7 +8524,7 @@ fn judge_remote_trust<'a>(url: &str,
     if let Some(local) = local {
         if local.genesis != remote_trust.genesis {
             // A re-genesis (§8.7) is a conspicuous trust reset: never adopted silently.
-            return Err(trust_utils::anchor_changed(url, &local.genesis, remote_trust, "Refusing to sync.").into());
+            return Err(trust_utils::anchor_changed(url, local, remote_trust, "Refusing to sync.").into());
         }
     }
 
@@ -8980,7 +8980,7 @@ pub async fn accept_regenesis(client: &RemoteClient,
 
     if remote_trust.prior_genesis.as_deref() != Some(local.genesis.as_str()) {
         return Err(trust_utils::anchor_changed(
-            client.url(), &local.genesis, remote_trust, "Refusing to accept it."
+            client.url(), &local, remote_trust, "Refusing to accept it."
         ).into());
     }
 
@@ -9203,10 +9203,11 @@ pub async fn push_local_trust(client: &RemoteClient,
     let mut anchor = match &info.trust {
         Some(remote_trust) if remote_trust.genesis != local.genesis => {
             // This warehouse re-genesised and the remote still holds an anchor from before: push the
-            // replacement. The server gates it — only its operator authority (the static token) may
-            // sanction a trust reset, and only one that adopts the remote's current office head.
+            // replacement. The server gates it — only its operator authority (the static token, or
+            // no token on a head that asks for none) may sanction a trust reset, and only one that
+            // adopts the remote's current office head.
             let reset = local.as_reset_of(&remote_trust.genesis).ok_or_else(|| trust_utils::anchor_changed(
-                client.url(), &local.genesis, remote_trust, "Refusing to lift."
+                client.url(), &local, remote_trust, "Refusing to lift."
             ))?;
 
             TrustAnchorDto::from(&reset)

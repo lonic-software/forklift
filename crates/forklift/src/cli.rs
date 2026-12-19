@@ -2073,8 +2073,8 @@ pub enum OfficeAction {
                       is pinned in the new anchor as attested history (kept, but its guarantee \
                       degrades from verified to attested). LOUD: every clone refuses to sync \
                       until its holder consciously re-accepts, and a remote accepts the reset \
-                      only from the server operator's static token. Without --confirm, prints \
-                      what would happen."
+                      only from the server operator's static token, or when it asks for no \
+                      token. Without --confirm, prints what would happen."
     )]
     Regenesis {
         /// Reset trust (without it, what the reset would do is shown and nothing changes)

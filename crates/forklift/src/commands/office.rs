@@ -778,7 +778,8 @@ impl CommandOutput for OfficeListing {
 /// self-endorsed trust root for the configured operator, pins the old office head as
 /// attested history, and replaces the trust anchor. It does not create trust from
 /// nothing — the authority is whoever controls this warehouse's files (standalone) or
-/// the server operator (remote; the static token gates the reset there). LOUD by
+/// the server operator (remote; the static token gates the reset there, or nothing does on a
+/// head that asks for no token). LOUD by
 /// design: every other holder of the old anchor must consciously re-accept.
 pub fn regenesis(confirm: bool) -> Result<(), String> {
     let operator = config_utils::get_operator()?;
@@ -899,7 +900,7 @@ pub fn regenesis(confirm: bool) -> Result<(), String> {
         Adopted history:    {} (frozen, attested by the new anchor)\n\n\
         Every clone must consciously re-accept the new anchor with \
         \"forklift office accept-regenesis --confirm {}\". A remote accepts the reset only from the server \
-        operator's static token.",
+        operator's static token, or when it asks for no token.",
         genesis, key_id, old_anchor.genesis, old_office_head, genesis
     ));
 
@@ -936,8 +937,11 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
         };
         let remote_trust = &remote_trust;
         let names_prior = remote_trust.prior_genesis.as_deref() == Some(local.genesis.as_str());
+        // A remote at an anchor a reset held here replaced is behind, not changed, as the refusal below
+        // says too.
+        let behind = !names_prior && local.as_reset_of(&remote_trust.genesis).is_some();
 
-        crate::human!("The remote's trust anchor CHANGED:");
+        crate::human!("The remote's trust anchor {}:", if behind { "is BEHIND this warehouse's" } else { "CHANGED" });
         crate::human!("  your pinned genesis: {}", local.genesis);
         crate::human!("  remote genesis:      {}", remote_trust.genesis);
         crate::human!("  names as its prior:  {}", remote_trust.prior_genesis.as_deref().unwrap_or("(none)"));
@@ -953,7 +957,7 @@ pub async fn accept_regenesis(confirm: Option<String>, drop_office: Option<Strin
         // The refusal's own next step says whether there is anything to confirm: a re-genesis
         // names the value, an unrelated anchor has no override.
         return Err(trust_utils::anchor_changed(
-            client.url(), &local.genesis, remote_trust, "Nothing was accepted."
+            client.url(), &local, remote_trust, "Nothing was accepted."
         ).into());
     };
 

@@ -757,8 +757,16 @@ general way out.
 The remote's trust anchor is not the one this warehouse holds. This changes who controls the
 warehouse, so it stops everything, like an SSH host key change.
 
-Ask someone you know, by another channel, whether the reset was real and what the new genesis is.
-Only then accept exactly that value:
+If the message says the remote is behind this warehouse's, the remote holds an anchor that a trust
+reset held here replaced: it has not taken that reset yet, or it took it and was rolled back or
+tampered with since. There is nothing to accept. If this warehouse made the reset, `forklift lift`
+is what sends it to the remote this warehouse lifts to, and a remote takes one only from its
+operator's static token, or when it asks for no token. If this warehouse took the reset from that
+remote, by accepting it or by cloning after it, the remote has gone back: ask its operator, by
+another channel, what happened.
+
+Otherwise, ask someone you know, by another channel, whether the reset was real and what the new
+genesis is. Only then accept exactly that value:
 
 ```sh
 forklift office accept-regenesis                      # describes the change, accepts nothing
@@ -861,7 +869,7 @@ not stand in its way: they are lifted after it, with one `lift` from each such p
 ```sh
 forklift office regenesis             # shows what it would reset
 forklift office regenesis --confirm
-forklift lift                         # needs the server operator's static token
+forklift lift                         # needs the server operator's static token, or an open server
 ```
 
 Everyone with a clone then gets `trust_changed` and must accept the new genesis, as above. Old history
