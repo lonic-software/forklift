@@ -9239,19 +9239,25 @@ pub async fn push_local_trust(client: &RemoteClient,
             // Offered before any office moves: a remote answers the mismatch last, so whatever else
             // it would refuse the reset for leaves it untouched.
             if let Some(refusal) = client.offer_trust(&anchor).await? {
-                // The remote's office may be behind the adopted head: a first lift stopped before
-                // the office, or the office moved here and was not lifted before the re-genesis.
-                // That history is lifted first, judged against the anchor the remote still holds,
-                // as it would have been then.
+                // The remote's office may not stand at the adopted head yet: a first lift stopped
+                // before the office, the office moved here and was not lifted before the re-genesis,
+                // or a lift of the reset the remote holds stopped between its anchor and its office,
+                // so the office still stands where that anchor adopts it. That history is lifted
+                // first, judged against the anchor the remote still holds, as it would have been then.
+                // In the last case it replaces the remote's office, which the servers allow exactly
+                // when the anchor they hold adopts the head moved away from: `adopts` is the office
+                // head that this warehouse's own reset of that anchor adopted.
+                let unfinished_reset = remote_office_head.is_some() && remote_trust.adopts == remote_office_head;
                 let behind = match (anchor.adopts.as_deref(), remote_office_head.as_deref()) {
                     (Some(adopts), None) => Some(adopts),
-                    (Some(adopts), Some(head)) if head != adopts && merge_utils::is_ancestor(head, adopts)? => Some(adopts),
+                    (Some(adopts), Some(head)) if head != adopts
+                        && (unfinished_reset || merge_utils::is_ancestor(head, adopts)?) => Some(adopts),
                     _ => None,
                 };
                 let Some(adopts) = behind else { return Err(refusal) };
 
                 if let LiftResult::Lifted(stats) = lift_pallet_inner(
-                    client, &office_key, adopts, remote_office_head.as_deref(), None, false, info, &Progress::NONE,
+                    client, &office_key, adopts, remote_office_head.as_deref(), None, unfinished_reset, info, &Progress::NONE,
                 ).await? {
                     adopted_parcels = stats.new_parcels;
                 }
