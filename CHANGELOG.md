@@ -1010,7 +1010,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   with `trust_changed` as another warehouse, tampering or a reset never seen, with no way out. They
   now say the remote is behind this warehouse's anchor, also several resets on, that `forklift lift`
   sends a reset to the configured remote, and that a remote takes one only from its operator's
-  static token or when it asks for no token. Under `--json`, `what_changed` stays `unrelated`, and there is no `next_step`.
+  static token or when it asks for no token. Under `--json`, `what_changed` stays `unrelated`, and
+  there is no `next_step`.
 - **A second re-genesis can be lifted when the first never was.** After two `forklift office
   regenesis` runs with no lift between them, `lift` was refused with `trust_changed`, as if the remote
   belonged to another warehouse, and nothing could be done about it. The trust file now remembers the
