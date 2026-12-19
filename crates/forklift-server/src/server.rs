@@ -1878,7 +1878,7 @@ fn trust_install_refusal(error: RefUpdateError) -> HandlerError {
 }
 
 /// Refuse a re-genesis over a trust file copy that a newer Forklift wrote, which the install would
-/// refuse uncoded, answered as a fault of the server's own, as a 409 that names the operator's
+/// refuse uncoded and a request would answer as a 500: answered as a 409 that names the operator's
 /// remedy (no wait ends it, so no `Retry-After`), the cause going to the log. A root never served with such a copy is not served at all ([`WarehouseHandle::serving`]),
 /// and a first anchor is not reached over a standing copy: the anchor's read refuses it as lost.
 fn refuse_newer_trust_copy() -> Result<(), HandlerError> {

@@ -97,8 +97,10 @@ of the server's directory:
   hold.
 
 A warehouse whose trust file a newer version of Forklift wrote, or, before it is first served, that
-file's copy, is not served by forklift-server: every request to it is answered `409` with no
-`code`, and waiting does not end it. Only a server of that version serves it.
+file's copy, is refused when forklift-server starts serving it: `serve --root` does not start, and a
+`--warehouses` server answers each request for it `409` with no `code`. Waiting does not end it;
+only a server of that version serves it. A file written while the warehouse is served is caught
+only when serving it starts again.
 
 The serverless head reads none of these records, and its `503`s are described with the endpoints
 that send them.
