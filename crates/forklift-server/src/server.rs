@@ -9171,7 +9171,8 @@ mod tests {
             ("older format", "format 0\nfull\n", false, StatusCode::CONFLICT, false, refused_for_good),
             ("newer format", "format 2\nfull\n", false, StatusCode::CONFLICT, false, refused_for_good),
             ("stopped upgrade", "format 1\nfull\nupgrading 2 0\n", false, StatusCode::CONFLICT, false, refused_for_good),
-            ("running upgrade", "format 1\nfull\n", true, StatusCode::SERVICE_UNAVAILABLE, true,
+            // The marker an upgrade writes while it runs: only its lock tells it from a stopped one.
+            ("running upgrade", "format 1\nfull\nupgrading 2 0\n", true, StatusCode::SERVICE_UNAVAILABLE, true,
                 "Warehouse \"w\" is temporarily unavailable: it is being upgraded. Try again once the upgrade finishes."),
         ] {
             let base = scratch_dir(&format!("resolve-multi-format-{}", what.replace(' ', "-")));
