@@ -70,6 +70,7 @@ use crate::store::{
 
 mod chunks;
 mod redaction;
+mod seal;
 mod withholding;
 
 pub use chunks::{fixture_items as chunk_fixture_items, items_read as chunk_items_read, refuses_promotion as chunk_promotion_refused, Withheld, ROUND_RETRY_AFTER_SECONDS};
@@ -1001,6 +1002,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // when a round's census starts after this read.
         let chunk_fence = self.chunk_fence_for_update()?;
 
+        // An install of a trust anchor seals the warehouse while it lists the pallet heads: no head
+        // may commit across that listing. Read before the closure audit too, so the commit fails
+        // when a seal is set after this read.
+        let trust_seal = self.trust_seal_for_update()?;
+
         // An office is the chain an anchor verifies; one lifted without an anchor is a state
         // clients read as a stripped anchor, so it is never created. Same as the server, and
         // decided before any audit work. The commit conditions on the anchor still being absent.
@@ -1340,6 +1346,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 redactions_for_commit,
                 anchor_bytes.as_deref(),
                 chunk_fence.as_deref(),
+                trust_seal.as_deref(),
             )?;
 
             match outcome {
@@ -1362,6 +1369,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 // A round's census started after the fence read above; the audit is not run again
                 // against a round that blocks every commit until its delete is done.
                 CasOutcome::ChunkFenceMoved => return Err(self.chunk_fence_moved()),
+                // A seal was set after the read above; the audit is not run again while it holds.
+                CasOutcome::TrustSealMoved => return Err(self.trust_seal_moved()),
                 CasOutcome::Transient(_) => return Err(self.transient_contention(uncertain)),
                 CasOutcome::FormatMoved => unreachable!("`fenced` answers a moved format itself"),
             }
@@ -1382,7 +1391,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
     /// A ref update's commit: one DynamoDB transaction conditioned on every movable input the
     /// audit consumed — the pallet's own head, the office head (when read), the `@redactions`
-    /// head (when read), and the trust anchor — so a concurrent office lift or re-genesis refuses
+    /// head (when read), the trust anchor, the trust seal and the chunk fence — so a concurrent office lift or re-genesis refuses
     /// this update exactly as a concurrent lift to this same pallet always has (FORK-95 design
     /// memo, "Two instantiations of one invariant" / claim C13). A refusal that shows no input
     /// moved is re-issued — the transaction alone, never the audit — under one request token and
@@ -1400,6 +1409,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         redactions: RedactionsPrecondition<'_>,
         anchor_bytes: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
     ) -> HeadResult<(CasOutcome, bool)> {
         let uncertain = Cell::new(false);
         let outcome = fenced(
@@ -1417,6 +1427,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                             redactions,
                             anchor_bytes,
                             chunk_fence,
+                            trust_seal,
                             fence,
                             token,
                         )
@@ -1552,6 +1563,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 }
                 CasOutcome::RedactionsMoved => {
                     return Err(HeadError::internal("A pallet delete was refused on a @redactions \
+                        precondition it never built."))
+                }
+                CasOutcome::TrustSealMoved => {
+                    return Err(HeadError::internal("A pallet delete was refused on a trust seal \
                         precondition it never built."))
                 }
                 CasOutcome::Transient(_) => {

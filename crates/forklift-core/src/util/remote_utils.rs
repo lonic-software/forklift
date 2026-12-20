@@ -215,7 +215,7 @@ const FETCH_THROTTLE_PATIENCE: std::time::Duration = std::time::Duration::from_s
 /// this outlasts a few of those. It is not sized to outlast the serverless head's redacted-chunk
 /// round, which refuses ref updates while its census and delete run; a request still refused past
 /// it fails loudly with the remote's answer.
-const UNAVAILABLE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
+pub const UNAVAILABLE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The wait before retrying a throttled attempt: the remote's `Retry-After` when it sent one,
 /// never shorter than the backoff, so a `Retry-After: 0` cannot become a tight loop.

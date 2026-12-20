@@ -59,12 +59,15 @@
 //! [`delete_head`](RefStore::delete_head), the same transaction with a different pallet action —
 //! is a real DynamoDB conditional
 //! write, never a read-then-write — and, as of FORK-95, never a single-item one either. It is
-//! a `TransactWriteItems` of up to four actions: the format fence above, an `Update` on the
+//! a `TransactWriteItems`: the format fence above, an `Update` on the
 //! target pallet's own item
 //! whose `ConditionExpression` encodes the caller's `expected` (exactly the prior single-item
 //! shape), a `ConditionCheck` on the office pallet's item at the office head the caller's
 //! audit consumed (or at its absence, for a delete whose authority check found the office
-//! unborn), and a `ConditionCheck` on the trust item at the anchor's stored serialization. The
+//! unborn), a `ConditionCheck` on the `@redactions` item at the head the redaction check read, and
+//! a `ConditionCheck` on the trust item at the anchor's stored serialization. A ref update adds
+//! `ConditionCheck`s on the trust seal and on the chunk fence at the bytes it read before its
+//! audit; a delete carries neither. [`ref_write_transaction`] builds it whole. The
 //! office check is skipped for two independent reasons: the target pallet *is* the office pallet
 //! (the `Update` above already pins that item; DynamoDB refuses two actions on one item), or the
 //! caller's audit never read an office head at all (an untrusted warehouse's audit never touches
@@ -150,6 +153,8 @@ pub(crate) const ENTITY_WITHHELD_PREFIX: &str = "withheld#";
 pub(crate) const ENTITY_CHUNK_FENCE: &str = "chunk-fence";
 /// The sort key of the single chunk ledger item.
 pub(crate) const ENTITY_CHUNK_LEDGER: &str = "chunk-ledger";
+/// The sort key of the single trust seal item.
+pub(crate) const ENTITY_TRUST_SEAL: &str = "trust-seal";
 
 /// The sort key of the item at `key`.
 pub(crate) fn item_entity(key: ItemKey<'_>) -> String {
@@ -158,6 +163,7 @@ pub(crate) fn item_entity(key: ItemKey<'_>) -> String {
         ItemKey::Withheld(hash) => format!("{}{}", ENTITY_WITHHELD_PREFIX, hash),
         ItemKey::ChunkFence => ENTITY_CHUNK_FENCE.to_string(),
         ItemKey::ChunkLedger => ENTITY_CHUNK_LEDGER.to_string(),
+        ItemKey::TrustSeal => ENTITY_TRUST_SEAL.to_string(),
     }
 }
 
@@ -234,12 +240,14 @@ impl DynamoRefStore {
         DynamoRefStore { client, table, warehouse, default_pallet, bridge }
     }
 
+    /// Where this store's actions land.
+    fn partition(&self) -> Partition<'_> {
+        Partition { table: &self.table, warehouse: &self.warehouse }
+    }
+
     /// The full primary key of an item in this warehouse's partition.
     fn key(&self, entity: &str) -> HashMap<String, AttributeValue> {
-        HashMap::from([
-            (ATTR_WAREHOUSE.to_string(), s(self.warehouse.clone())),
-            (ATTR_ENTITY.to_string(), s(entity)),
-        ])
+        self.partition().key(entity)
     }
 
     /// Every item of the warehouse's partition whose sort key begins with `prefix`, read with one
@@ -310,6 +318,26 @@ impl DynamoRefStore {
         Ok(output.item)
     }
 
+}
+
+/// Where an action of this warehouse lands: the table and the partition, and nothing that sends.
+/// The actions are built here, apart from the client, so a transaction can be built and read
+/// back without one (see [`ref_write_transaction`]).
+#[derive(Clone, Copy)]
+struct Partition<'a> {
+    table: &'a str,
+    warehouse: &'a str,
+}
+
+impl Partition<'_> {
+    /// The full primary key of an item in this warehouse's partition.
+    fn key(&self, entity: &str) -> HashMap<String, AttributeValue> {
+        HashMap::from([
+            (ATTR_WAREHOUSE.to_string(), s(self.warehouse)),
+            (ATTR_ENTITY.to_string(), s(entity)),
+        ])
+    }
+
     /// The format fence's action, the first of every transaction a request writes with: a
     /// `ConditionCheck` that the format item still holds the state the gate read, or a `Put`
     /// stamping a new warehouse's item, conditioned on there still being none.
@@ -318,7 +346,7 @@ impl DynamoRefStore {
             FormatFence::At(state) => {
                 let check = ConditionCheck::builder()
                     .set_key(Some(self.key(ENTITY_FORMAT)))
-                    .table_name(&self.table)
+                    .table_name(self.table)
                     .condition_expression("#s = :s")
                     .expression_attribute_names("#s", ATTR_STATE)
                     .expression_attribute_values(":s", s(state.clone()))
@@ -333,7 +361,7 @@ impl DynamoRefStore {
 
                 let put = Put::builder()
                     .set_item(Some(item))
-                    .table_name(&self.table)
+                    .table_name(self.table)
                     .condition_expression("attribute_not_exists(#e)")
                     .expression_attribute_names("#e", ATTR_ENTITY)
                     .build()
@@ -353,7 +381,7 @@ impl DynamoRefStore {
     fn pallet_update(&self, entity: &str, write: PalletWrite<'_>) -> TransactWriteItem {
         let builder = Update::builder()
             .set_key(Some(self.key(entity)))
-            .table_name(&self.table)
+            .table_name(self.table)
             .expression_attribute_names("#h", ATTR_HEAD)
             .return_values_on_condition_check_failure(ReturnValuesOnConditionCheckFailure::AllOld);
 
@@ -416,7 +444,7 @@ impl DynamoRefStore {
     ) -> TransactWriteItem {
         let mut builder = ConditionCheck::builder()
             .set_key(Some(self.key(entity)))
-            .table_name(&self.table)
+            .table_name(self.table)
             .return_values_on_condition_check_failure(ReturnValuesOnConditionCheckFailure::AllOld);
 
         builder = match head {
@@ -442,7 +470,7 @@ impl DynamoRefStore {
     fn state_condition_check(&self, entity: &str, state: Option<&str>) -> TransactWriteItem {
         let builder = ConditionCheck::builder()
             .set_key(Some(self.key(entity)))
-            .table_name(&self.table)
+            .table_name(self.table)
             .return_values_on_condition_check_failure(ReturnValuesOnConditionCheckFailure::AllOld);
 
         let builder = match state {
@@ -474,7 +502,7 @@ impl DynamoRefStore {
 
         let put = Put::builder()
             .set_item(Some(item))
-            .table_name(&self.table)
+            .table_name(self.table)
             .return_values_on_condition_check_failure(ReturnValuesOnConditionCheckFailure::AllOld)
             .condition_expression("#a = :a")
             .expression_attribute_names("#a", ATTR_ANCHOR)
@@ -494,7 +522,7 @@ impl DynamoRefStore {
     fn anchor_condition_check(&self, anchor: Option<&str>) -> TransactWriteItem {
         let mut builder = ConditionCheck::builder()
             .set_key(Some(self.key(ENTITY_TRUST)))
-            .table_name(&self.table)
+            .table_name(self.table)
             .return_values_on_condition_check_failure(ReturnValuesOnConditionCheckFailure::AllOld);
 
         builder = match anchor {
@@ -536,6 +564,8 @@ enum Precondition {
     Item,
     /// The chunk fence's stored state, as the ref update read it before its audit.
     ChunkFence,
+    /// The trust seal's stored state, as the ref update read it before its audit.
+    TrustSeal,
 }
 
 /// A `TransactWriteItems` under construction, together with the positional map of what each of
@@ -737,10 +767,100 @@ fn classify(layout: &[Precondition], reasons: &[CancellationReason]) -> Result<R
     ))
 }
 
+/// The transaction behind both pallet writers, built and not sent: the format fence, the action on
+/// the pallet's own item, then the `ConditionCheck`s of the office, `@redactions`, the anchor, the
+/// trust seal and the chunk fence, each where it applies. [`DynamoRefStore::commit`] sends exactly
+/// this, so what its refusals are attributed to is the layout built here.
+///
+/// `trust_seal` and `chunk_fence` are `None` when the writer conditions on no such item (a delete),
+/// and `Some(None)` when it read none.
+#[allow(clippy::too_many_arguments)]
+fn ref_write_transaction(
+    partition: Partition<'_>,
+    entity: &str,
+    write: PalletWrite<'_>,
+    office_head: OfficePrecondition<'_>,
+    redactions: RedactionsPrecondition<'_>,
+    anchor: Option<&str>,
+    chunk_fence: Option<Option<&str>>,
+    trust_seal: Option<Option<&str>>,
+    format: &FormatFence,
+) -> ConditionedTransaction {
+    let office_entity = pallet_entity(PalletNamespace::Meta, OFFICE_PALLET_NAME);
+    // The office `ConditionCheck` is built only when neither of two independent reasons to
+    // skip it holds. Structural: DynamoDB refuses a transaction where two actions target the
+    // same item ("you cannot both `ConditionCheck` and `Update` the same item" — AWS API
+    // Reference), and writing `@office` itself is that case — the office precondition IS the
+    // pallet precondition the `Update` action already encodes. Semantic:
+    // `OfficePrecondition::NotConsumed` means the caller never consumed an office head at all
+    // (an untrusted warehouse never reads one — see `RefStore::compare_and_set_head`'s docs),
+    // and conditioning on it anyway would refuse a commit over a state it never depended on.
+    // `Unborn` is consumed, and conditions on the office still having no head. The match
+    // names every variant, so a new one cannot silently fall into "not consumed".
+    let office_condition = if entity == office_entity {
+        None
+    } else {
+        match office_head {
+            OfficePrecondition::NotConsumed => None,
+            OfficePrecondition::Unborn => Some(None),
+            OfficePrecondition::At(head) => Some(Some(head)),
+        }
+    };
+
+    // The `@redactions` check is built by the same two rules: a write of `@redactions` itself
+    // already conditions on its own item, and a check that read no `@redactions` head leaves
+    // nothing to condition on.
+    let redactions_entity = pallet_entity(PalletNamespace::Meta, REDACTIONS_PALLET_NAME);
+    let redactions_condition = if entity == redactions_entity {
+        None
+    } else {
+        match redactions {
+            RedactionsPrecondition::NotConsumed => None,
+            RedactionsPrecondition::Unborn => Some(None),
+            RedactionsPrecondition::At(head) => Some(Some(head)),
+        }
+    };
+
+    // Each action is pushed with the precondition it conditions on, so the layout `classify`
+    // later reads is built here rather than restated there — see `ConditionedTransaction`.
+    let mut transaction = ConditionedTransaction::new();
+
+    transaction.push(partition.format_action(format), Precondition::Format);
+    transaction.push(partition.pallet_update(entity, write), Precondition::PalletHead);
+
+    if let Some(office_head) = office_condition {
+        transaction.push(
+            partition.head_condition_check(&office_entity, office_head),
+            Precondition::OfficeHead,
+        );
+    }
+
+    if let Some(redactions_head) = redactions_condition {
+        transaction.push(
+            partition.head_condition_check(&redactions_entity, redactions_head),
+            Precondition::RedactionsHead,
+        );
+    }
+
+    transaction.push(partition.anchor_condition_check(anchor), Precondition::Anchor);
+
+    // Right after the anchor's check, so a commit refused on both is attributed to the anchor:
+    // `classify` names the first refused position, and an update racing an install is answered
+    // as a moved anchor.
+    if let Some(seal) = trust_seal {
+        transaction.push(partition.state_condition_check(ENTITY_TRUST_SEAL, seal), Precondition::TrustSeal);
+    }
+
+    if let Some(fence) = chunk_fence {
+        transaction.push(partition.state_condition_check(ENTITY_CHUNK_FENCE, fence), Precondition::ChunkFence);
+    }
+
+    transaction
+}
+
 impl DynamoRefStore {
     /// The one transaction behind both pallet writers — [`RefStore::compare_and_set_head`] and
-    /// [`RefStore::delete_head`]: the format fence, the action on the pallet's own item, plus the
-    /// office and anchor `ConditionCheck`s.
+    /// [`RefStore::delete_head`]: the transaction [`ref_write_transaction`] builds, sent as built.
     #[allow(clippy::too_many_arguments)]
     async fn commit(
         &self,
@@ -750,71 +870,22 @@ impl DynamoRefStore {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<Option<&str>>,
+        trust_seal: Option<Option<&str>>,
         format: &FormatFence,
         label: &str,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        let office_entity = pallet_entity(PalletNamespace::Meta, OFFICE_PALLET_NAME);
-        // The office `ConditionCheck` is built only when neither of two independent reasons to
-        // skip it holds. Structural: DynamoDB refuses a transaction where two actions target the
-        // same item ("you cannot both `ConditionCheck` and `Update` the same item" — AWS API
-        // Reference), and writing `@office` itself is that case — the office precondition IS the
-        // pallet precondition the `Update` action already encodes. Semantic:
-        // `OfficePrecondition::NotConsumed` means the caller never consumed an office head at all
-        // (an untrusted warehouse never reads one — see `RefStore::compare_and_set_head`'s docs),
-        // and conditioning on it anyway would refuse a commit over a state it never depended on.
-        // `Unborn` is consumed, and conditions on the office still having no head. The match
-        // names every variant, so a new one cannot silently fall into "not consumed".
-        let office_condition = if entity == office_entity {
-            None
-        } else {
-            match office_head {
-                OfficePrecondition::NotConsumed => None,
-                OfficePrecondition::Unborn => Some(None),
-                OfficePrecondition::At(head) => Some(Some(head)),
-            }
-        };
-
-        // The `@redactions` check is built by the same two rules: a write of `@redactions` itself
-        // already conditions on its own item, and a check that read no `@redactions` head leaves
-        // nothing to condition on.
-        let redactions_entity = pallet_entity(PalletNamespace::Meta, REDACTIONS_PALLET_NAME);
-        let redactions_condition = if entity == redactions_entity {
-            None
-        } else {
-            match redactions {
-                RedactionsPrecondition::NotConsumed => None,
-                RedactionsPrecondition::Unborn => Some(None),
-                RedactionsPrecondition::At(head) => Some(Some(head)),
-            }
-        };
-
-        // Each action is pushed with the precondition it conditions on, so the layout `classify`
-        // later reads is built here rather than restated there — see `ConditionedTransaction`.
-        let mut transaction = ConditionedTransaction::new();
-
-        transaction.push(self.format_action(format), Precondition::Format);
-        transaction.push(self.pallet_update(entity, write), Precondition::PalletHead);
-
-        if let Some(office_head) = office_condition {
-            transaction.push(
-                self.head_condition_check(&office_entity, office_head),
-                Precondition::OfficeHead,
-            );
-        }
-
-        if let Some(redactions_head) = redactions_condition {
-            transaction.push(
-                self.head_condition_check(&redactions_entity, redactions_head),
-                Precondition::RedactionsHead,
-            );
-        }
-
-        transaction.push(self.anchor_condition_check(anchor), Precondition::Anchor);
-
-        if let Some(fence) = chunk_fence {
-            transaction.push(self.state_condition_check(ENTITY_CHUNK_FENCE, fence), Precondition::ChunkFence);
-        }
+        let transaction = ref_write_transaction(
+            self.partition(),
+            entity,
+            write,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+        );
 
         let refusal = transaction.send(&self.client, label, request_token).await?;
 
@@ -831,6 +902,7 @@ impl DynamoRefStore {
             Some(Refusal::Moved(Precondition::Anchor, _)) => CasOutcome::AnchorMoved,
             Some(Refusal::Moved(Precondition::Format, _)) => CasOutcome::FormatMoved,
             Some(Refusal::Moved(Precondition::ChunkFence, _)) => CasOutcome::ChunkFenceMoved,
+            Some(Refusal::Moved(Precondition::TrustSeal, _)) => CasOutcome::TrustSealMoved,
             // No action of a ref update writes a state item.
             Some(Refusal::Moved(Precondition::Item, _)) => {
                 return Err(format!("{} was refused on a state-item precondition it never built.", label))
@@ -887,6 +959,7 @@ impl RefStore for DynamoRefStore {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
@@ -900,6 +973,7 @@ impl RefStore for DynamoRefStore {
             redactions,
             anchor,
             Some(chunk_fence),
+            Some(trust_seal),
             format,
             "DynamoDB ref-update commit",
             request_token,
@@ -921,13 +995,16 @@ impl RefStore for DynamoRefStore {
         let write = PalletWrite::Delete { old };
 
         // A delete adds no content, so it checks nothing against the redactions, and names nothing
-        // a round of chunk deletion could delete: the census counts a tombstone as a live head.
+        // a round of chunk deletion could delete: the census counts a tombstone as a live head. Nor
+        // does it pass the trust seal: a tombstone only removes a head an anchor's boundary would
+        // have to cover, and bringing the pallet back is a ref update, which the seal holds off.
         self.bridge.block_on(self.commit(
             &entity,
             write,
             office_head,
             RedactionsPrecondition::NotConsumed,
             anchor,
+            None,
             None,
             format,
             "DynamoDB pallet delete",
@@ -1002,7 +1079,7 @@ impl RefStore for DynamoRefStore {
     fn put_items(&self, writes: &[ItemWrite<'_>], format: &FormatFence) -> Result<RedactionWrite, String> {
         let mut transaction = ConditionedTransaction::new();
 
-        transaction.push(self.format_action(format), Precondition::Format);
+        transaction.push(self.partition().format_action(format), Precondition::Format);
 
         for write in writes {
             let mut item = self.key(&item_entity(write.key));
@@ -1094,7 +1171,7 @@ impl RefStore for DynamoRefStore {
 
             let mut transaction = ConditionedTransaction::new();
 
-            transaction.push(self.format_action(format), Precondition::Format);
+            transaction.push(self.partition().format_action(format), Precondition::Format);
             transaction.push(TransactWriteItem::builder().put(put).build(), Precondition::Anchor);
 
             let refusal = transaction.send(&self.client, "DynamoDB trust plant", request_token).await?;
@@ -1147,10 +1224,10 @@ impl RefStore for DynamoRefStore {
             // distinct — so the office check is never dropped here.
             let mut transaction = ConditionedTransaction::new();
 
-            transaction.push(self.format_action(format), Precondition::Format);
-            transaction.push(self.trust_put(&json, expected_anchor), Precondition::Anchor);
+            transaction.push(self.partition().format_action(format), Precondition::Format);
+            transaction.push(self.partition().trust_put(&json, expected_anchor), Precondition::Anchor);
             transaction.push(
-                self.head_condition_check(&office_entity, office_head),
+                self.partition().head_condition_check(&office_entity, office_head),
                 Precondition::OfficeHead,
             );
 
@@ -1201,7 +1278,11 @@ impl RefStore for DynamoRefStore {
                         precondition it never built."
                         .to_string())
                 }
-                Some(Refusal::Moved(precondition @ (Precondition::Item | Precondition::ChunkFence), _)) => {
+                // The trust seal is not built here yet: the install that seals is its own change.
+                Some(Refusal::Moved(
+                    precondition @ (Precondition::Item | Precondition::ChunkFence | Precondition::TrustSeal),
+                    _,
+                )) => {
                     return Err(format!(
                         "DynamoDB anchor write was refused on a {:?} precondition it never built.",
                         precondition
@@ -1374,10 +1455,26 @@ mod tests {
         CancellationReason::builder().code(code).build()
     }
 
-    /// The ref-update commit's layout, as `compare_and_set_head` pushes it when every action is
-    /// built.
+    /// A ref-update commit of user pallet `main` over a trusted warehouse, built as
+    /// [`DynamoRefStore::commit`] builds it, conditioned on `trust_seal` and on no chunk fence.
+    fn ref_update_transaction(trust_seal: Option<Option<&str>>) -> ConditionedTransaction {
+        ref_write_transaction(
+            Partition { table: "table", warehouse: "warehouse" },
+            &pallet_entity(PalletNamespace::User, "main"),
+            PalletWrite::Set { expected: ExpectedHead::Unborn, new: "head" },
+            OfficePrecondition::At("office"),
+            RedactionsPrecondition::NotConsumed,
+            Some("anchor"),
+            None,
+            trust_seal,
+            &FormatFence::At("format".to_string()),
+        )
+    }
+
+    /// The layout of [`ref_update_transaction`] with no trust seal: the format, the pallet, the
+    /// office and the anchor.
     fn ref_update_layout() -> Vec<Precondition> {
-        vec![Precondition::PalletHead, Precondition::OfficeHead, Precondition::Anchor]
+        ref_update_transaction(None).layout
     }
 
     /// The anchor write's layout, as `replace_trust` pushes it.
@@ -1392,7 +1489,7 @@ mod tests {
     /// so nothing here is attributable to a moved value.
     #[test]
     fn a_transaction_conflict_with_no_moved_precondition_is_transient() {
-        let reasons = vec![reason("None"), reason("TransactionConflict"), reason("None")];
+        let reasons = vec![reason("None"), reason("None"), reason("TransactionConflict"), reason("None")];
 
         assert!(matches!(
             classify(&ref_update_layout(), &reasons).expect("a transient cause, not a fault"),
@@ -1405,7 +1502,7 @@ mod tests {
     #[test]
     fn throttle_cancellation_codes_are_transient() {
         for code in ["ThrottlingError", "ProvisionedThroughputExceeded"] {
-            let reasons = vec![reason("None"), reason(code), reason("TransactionConflict")];
+            let reasons = vec![reason("None"), reason("None"), reason(code), reason("TransactionConflict")];
 
             assert!(
                 matches!(
@@ -1422,7 +1519,7 @@ mod tests {
     #[test]
     fn a_transient_code_beside_a_permanent_one_is_a_fault_not_a_retry() {
         let reasons =
-            vec![reason("TransactionConflict"), reason("ValidationError"), reason("None")];
+            vec![reason("None"), reason("TransactionConflict"), reason("ValidationError"), reason("None")];
 
         assert!(classify(&ref_update_layout(), &reasons).is_err());
     }
@@ -1483,6 +1580,7 @@ mod tests {
     #[test]
     fn a_moved_precondition_is_attributed_even_alongside_a_transaction_conflict() {
         let reasons = vec![
+            reason("None"),
             reason("ConditionalCheckFailed"),
             reason("TransactionConflict"),
             reason("None"),
@@ -1491,6 +1589,31 @@ mod tests {
         assert!(matches!(
             classify(&ref_update_layout(), &reasons).expect("attributed to the pallet"),
             Refusal::Moved(Precondition::PalletHead, None)
+        ));
+    }
+
+    /// A commit refused on both the trust anchor and the trust seal is attributed to the anchor,
+    /// so an update racing an install is answered as a moved anchor. The layout is the one the
+    /// commit sends.
+    // Revert: push the seal's check before the anchor's in `ref_write_transaction` → the seal is
+    // named → red.
+    #[test]
+    fn a_commit_refused_on_the_anchor_and_the_seal_names_the_anchor() {
+        let transaction = ref_update_transaction(Some(Some("seal")));
+        let refused = |precondition: &Precondition| {
+            matches!(precondition, Precondition::Anchor | Precondition::TrustSeal)
+        };
+        let reasons: Vec<CancellationReason> = transaction
+            .layout
+            .iter()
+            .map(|precondition| reason(if refused(precondition) { "ConditionalCheckFailed" } else { "None" }))
+            .collect();
+
+        assert_eq!(transaction.items.len(), transaction.layout.len());
+        assert_eq!(transaction.layout.iter().filter(|precondition| refused(precondition)).count(), 2);
+        assert!(matches!(
+            classify(&transaction.layout, &reasons).expect("attributed"),
+            Refusal::Moved(Precondition::Anchor, None)
         ));
     }
 

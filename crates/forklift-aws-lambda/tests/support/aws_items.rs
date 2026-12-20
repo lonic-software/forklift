@@ -55,7 +55,7 @@ pub fn populate(refs: &impl RefStore) {
     let fence = || gate(refs).expect("the fixture warehouse is served");
     let set = |namespace, name, new: &str| {
         let outcome = refs.compare_and_set_head(
-            namespace, name, ExpectedHead::Unborn, new, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, &fence(), &request_token(),
+            namespace, name, ExpectedHead::Unborn, new, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &fence(), &request_token(),
         ).unwrap();
         assert!(matches!(outcome, CasOutcome::Committed), "{:?}", outcome);
     };

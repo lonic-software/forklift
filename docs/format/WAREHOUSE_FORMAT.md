@@ -198,6 +198,15 @@ census lives in S3 under `redaction-work/{warehouse}/chunks/`; the census still 
 verdict and is taken again if unreadable, while the finished one is written once and the deletion
 reads only it.
 
+`entity = "trust-seal"` holds the trust seal, a versioned JSON `state`: whether an install of a
+trust anchor holds every pallet head where it is (sealed, with when that lease ends) or not
+(lifted), and a token fresh on every write. Every ref update reads it before its audit and commits
+only while it still holds the bytes read. A sealed seal whose lease runs answers the update `503`
+with `Retry-After`; one past its lease is written over with a lifted one. A pallet delete does not
+read it. Every write of it is conditioned on the exact bytes its writer read, behind the same
+format check. A seal of a version the build does not read fails every ref update with a `500`. A
+warehouse with no such item reads it as lifted, so the item joined with no format bump.
+
 `forklift-aws-upgrade` upgrades a warehouse in place. It runs from an operator's machine, never from a
 Lambda, and takes warehouse ids or `--all`:
 

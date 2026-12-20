@@ -260,6 +260,11 @@ pub enum ItemKey<'a> {
     ChunkFence,
     /// The chunk ledger: each applied recipe whose chunks or object a round still owes.
     ChunkLedger,
+    /// The trust seal: whether a trust anchor's install holds every ref update off, and until
+    /// when. Every ref update conditions on it. Each write of it carries a fresh token and is
+    /// conditioned on the exact bytes it replaces, and none removes it, so no state of it repeats
+    /// an earlier one's bytes.
+    TrustSeal,
 }
 
 /// One write of [`RefStore::put_items`]: `state` replaces the item at `key`, on condition that
@@ -323,6 +328,10 @@ pub enum CasOutcome {
     /// The chunk fence no longer holds what the ref update read before its audit: a round of
     /// chunk deletion moved on, and what the audit found present may be deleted.
     ChunkFenceMoved,
+    /// The trust seal no longer holds what the ref update read before its audit: an install may
+    /// be listing the pallet heads. When the anchor moved too, the outcome is
+    /// [`AnchorMoved`](CasOutcome::AnchorMoved).
+    TrustSealMoved,
     /// The commit was refused for a reason that establishes nothing about whether any of its
     /// inputs actually moved — on DynamoDB, `TransactionConflict` (another transaction
     /// concurrently touching one of this commit's items, the shared office item principally).
@@ -727,6 +736,11 @@ pub trait RefStore {
     ///   commits nothing, as [`CasOutcome::ChunkFenceMoved`]. Every ref update reads it, so it has
     ///   no "not consumed" state.
     ///
+    /// * `trust_seal` — the trust seal's stored state as the ref update read it before its audit,
+    ///   `None` when there was no seal item: a seal that moved since commits nothing, as
+    ///   [`CasOutcome::TrustSealMoved`], checked after the anchor. Like the chunk fence, it has no
+    ///   "not consumed" state.
+    ///
     /// A mismatch on any of them commits nothing and reports *which* input moved via
     /// [`CasOutcome`] — the caller cannot tell a moved pallet head from a moved office head
     /// or a moved anchor without that distinction, and the client-facing refusal differs
@@ -747,6 +761,7 @@ pub trait RefStore {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String>;
