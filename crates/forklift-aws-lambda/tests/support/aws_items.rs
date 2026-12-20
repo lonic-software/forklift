@@ -46,10 +46,11 @@ pub fn hash(digit: char) -> String {
     digit.to_string().repeat(64)
 }
 
-/// Write a warehouse holding every kind of item: the format, a live pallet, a deleted one, the
-/// office pallet, the trust anchor, an applied redaction's item, which records a holder, and the
-/// chunk deletion's ledger and fence. The trust seal is left out: no build writes one yet, and
-/// freezing its shape waits for its first writer, which decides the AWS format bump. Each
+/// Write a warehouse holding every kind of item but the trust seal: the format, a live pallet, a
+/// deleted one, the office pallet, the trust anchor, an applied redaction's item, which records a
+/// holder, and the chunk deletion's ledger and fence. The seal is left out because no build writes
+/// a sealed one yet, so none can be broken into a lifted one either; freezing its shape waits for
+/// the install that seals, which decides the AWS format bump. Each
 /// goes through the store's own write paths, each with its own request token as a Lambda's are
 /// (DynamoDB refuses a token reused for a different transaction).
 pub fn populate(refs: &impl RefStore) {
