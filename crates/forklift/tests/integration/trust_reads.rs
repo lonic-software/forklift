@@ -38,6 +38,11 @@ const BYTE_READS: &[(&str, &str)] = &[
     // coded read, which refuses it where trust was established.
     ("crates/forklift-core/src/util/office_utils.rs", "refuse_unsettled_trust"),
     ("crates/forklift-core/src/util/office_utils.rs", "refuse_unsettled_trust"),
+    // The server's checks before it serves a root, and before a re-genesis, ask only whether a
+    // newer version wrote a file that stands and reads; anything else, a missing trust file
+    // included, they leave to the reads after them.
+    ("crates/forklift-core/src/util/office_utils.rs", "trust_written_by_newer"),
+    ("crates/forklift-core/src/util/office_utils.rs", "copy_written_by_newer"),
     // heal's repair reads both files (under the ref lock) and writes one from the other; a missing
     // trust file it restores only from a copy that stands, and with neither it writes nothing,
     // leaving the coded read to refuse a lost anchor. A refusal reads them the same way, without

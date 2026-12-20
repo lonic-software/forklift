@@ -315,6 +315,19 @@ impl WarehouseHandle {
                 return Err(ServingRefusal::Unavailable(unavailable));
             }
 
+            // A trust file a newer Forklift wrote: every read of the anchor would refuse it,
+            // uncoded, so a request would answer a 500 that tells the client only that the server
+            // failed. So is its copy where a first serve would refuse one, uncoded
+            // (`refuse_unsettled_trust`). A root served before serves beside such a copy; a trust
+            // install there is refused on its own ([`refuse_newer_trust_copy`]). After the
+            // refusals that hold whatever version wrote the trust file, before the locks. A file or
+            // a served state that cannot be read is left to the reads that judge it.
+            let first = forklift_core::util::tombstone_utils::served_state()
+                .is_ok_and(|state| state == forklift_core::util::tombstone_utils::ServedState::Never);
+            if let Ok(Some(reason)) = office_utils::trust_written_by_newer(first) {
+                return Err(ServingRefusal::NewerTrust(reason));
+            }
+
             // Only a holder is busy (a 503 the client waits out). A lock file that cannot be opened
             // or locked is the server's own fault, a 500, even when it might clear: like every other
             // read here, and a failed open is not kept, so the next request tries again.
@@ -419,6 +432,10 @@ enum ServingRefusal {
     /// running. One whose format could not be checked is [`ServingRefusal::Unreadable`]. The others this server holds are served all the same.
     OtherFormat(String),
 
+    /// A newer Forklift wrote its trust file, or, in a root never served, the trust file's copy,
+    /// which only a server of that version reads.
+    NewerTrust(String),
+
     /// Its warehouse marker, fetch scope, sealed-object record, origin record or unavailable record
     /// could not be read, its served mark could not be read or written, or the file of its serve
     /// lock, store-access lock or ref lock could not be opened or locked.
@@ -454,6 +471,7 @@ impl ServingRefusal {
             ServingRefusal::Busy(reason)
             | ServingRefusal::Unfinished(reason)
             | ServingRefusal::OtherFormat(reason)
+            | ServingRefusal::NewerTrust(reason)
             | ServingRefusal::Unreadable(reason) => reason,
             ServingRefusal::Changing => format!(
                 "{} is not served yet: a command is writing to it. Try again once it finishes.",
@@ -1859,6 +1877,23 @@ fn trust_install_refusal(error: RefUpdateError) -> HandlerError {
     }
 }
 
+/// Refuse a re-genesis over a trust file copy that a newer Forklift wrote, which the install would
+/// refuse uncoded and a request would answer as a 500: answered as a 409 that names the operator's
+/// remedy (no wait ends it, so no `Retry-After`), the cause going to the log. A root never served with such a copy is not served at all ([`WarehouseHandle::serving`]),
+/// and a first anchor is not reached over a standing copy: the anchor's read refuses it as lost.
+fn refuse_newer_trust_copy() -> Result<(), HandlerError> {
+    // A copy that does not read is left to the install, which refuses it with the read error.
+    match office_utils::copy_written_by_newer().ok().flatten() {
+        Some(reason) => {
+            tracing::error!(%reason, "a trust install was refused: the trust file's copy");
+            Err((StatusCode::CONFLICT, "The trust anchor cannot be installed here: a newer version of Forklift \
+                wrote this warehouse's copy of its trust file. The server's operator has to upgrade this server."
+                .to_string()))
+        }
+        None => Ok(()),
+    }
+}
+
 /// The `409` for a trust anchor that would replace a different one without being its re-genesis.
 fn trust_one_way_door() -> HandlerError {
     (StatusCode::CONFLICT, "This warehouse already has a different trust anchor; trust is a one-way \
@@ -2920,6 +2955,19 @@ fn resolve_handle(state: &AppState,
                     ),
                 )
             }
+            // Its trust file: upgrading the warehouse would not help, and no wait ends it, so a
+            // 409, which carries no `Retry-After` (a 503 that is not damage would).
+            ServingRefusal::NewerTrust(reason) => {
+                tracing::error!(warehouse = %id, %reason, "the warehouse is not served: its trust file");
+                (
+                    StatusCode::CONFLICT,
+                    format!(
+                        "Warehouse \"{}\" is unavailable: a newer version of Forklift wrote its trust file or \
+                        that file's copy. The server's operator has to upgrade this server.",
+                        id
+                    ),
+                )
+            }
             ServingRefusal::Unreadable(reason) => damage_refusal(reason),
             refusal @ (ServingRefusal::Partial | ServingRefusal::Sealed(_) | ServingRefusal::Origin
                 | ServingRefusal::Unavailable(_) | ServingRefusal::Unaccounted(_)) => (
@@ -3918,6 +3966,7 @@ async fn put_trust(State(state): State<Arc<AppState>>,
 
                 authority_utils::may_regenesis(&principal).map_err(forbidden)?;
 
+                refuse_newer_trust_copy()?;
                 ref_write_test_checkpoint(TRUST_WRITE_SEAM);
 
                 // That the office stands where the anchor adopts it is the install's to check, and
@@ -8975,6 +9024,113 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
 
+    /// A trust file a newer Forklift wrote, and its copy in a root never served beside a trust file,
+    /// are refused before the root is served: `serve --root` says why, naming the file, and a
+    /// `--warehouses` server answers a 409, with no `Retry-After`, that names the operator's remedy
+    /// and no path on this host. The root is not served
+    /// and gets no served mark; once the file is gone it is served. A root served before, or whose
+    /// first serve stopped, serves beside a newer copy, and a newer copy over a missing trust file
+    /// is left to the lost anchor's coded refusal.
+    ///
+    /// Revert: drop the trust gate from `serving` → the first three rows answer 500 or are served
+    /// → red. Answer it 503 → it carries `Retry-After` → red. Ask about the copy in every root → the "served before" and "first serve stopped"
+    /// rows are refused → red. Ask about the copy with no trust file → the last row's refusal is
+    /// the newer copy's → red.
+    #[test]
+    fn a_trust_file_a_newer_version_wrote_is_refused_until_the_server_is_upgraded() {
+        use forklift_core::util::tombstone_utils;
+        let current = forklift_core::util::office_utils::encode_trust_anchor(&TrustAnchor {
+            genesis: "0".repeat(64),
+            enabled_at: 0,
+            boundary: Vec::new(),
+            prior_genesis: None,
+            adopts: None,
+            replaced: Vec::new(),
+        });
+        let newer = current.replacen("version = 2", "version = 3", 1);
+        assert_ne!(newer, current, "the fixture's anchor names its version");
+
+        #[derive(PartialEq)]
+        enum Served { Never, Before, Stopped }
+        // (what, the trust file, its copy, served, the file a refusal names)
+        for (what, trust, copy, served, refused) in [
+            ("newer trust file", Some(&newer), None, Served::Never, Some("trust")),
+            ("newer trust file, served before", Some(&newer), Some(&current), Served::Before, Some("trust")),
+            ("newer copy", Some(&current), Some(&newer), Served::Never, Some("trust-copy")),
+            ("newer copy, served before", Some(&current), Some(&newer), Served::Before, None),
+            ("newer copy, first serve stopped", Some(&current), Some(&newer), Served::Stopped, None),
+            ("newer copy, no trust file", None, Some(&newer), Served::Never, None),
+        ] {
+            let base = scratch_dir(&format!("resolve-multi-newer-trust-{}", what.replace([' ', ','], "-")));
+            let root = base.join("w");
+            mark_warehouse(&root);
+            let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
+            if served != Served::Never {
+                let _scope = StorageRootScope::enter(&root);
+                assert!(tombstone_utils::mark_served(false).unwrap(), "{}", what);
+                if served == Served::Stopped {
+                    forklift_core::util::file_utils::remove_file(forklift.join("served")).unwrap();
+                    assert!(tombstone_utils::served_state().unwrap() == tombstone_utils::ServedState::Unfinished, "{}", what);
+                }
+            }
+            for (name, bytes) in [("trust", trust), ("trust-copy", copy)] {
+                if let Some(bytes) = bytes {
+                    std::fs::write(forklift.join(name), bytes).unwrap();
+                }
+            }
+
+            // What `serve --root` says, a served handle let go at once.
+            let single = match WarehouseHandle::serving(root.clone(), false) {
+                Err(ServingRefusal::NewerTrust(reason)) => Some(reason),
+                _ => None,
+            };
+            // A probe that served the root wrote its mark: the stopped first serve is put back.
+            if served == Served::Stopped {
+                let _ = forklift_core::util::file_utils::remove_file(forklift.join("served"));
+                let _scope = StorageRootScope::enter(&root);
+                assert!(tombstone_utils::served_state().unwrap() == tombstone_utils::ServedState::Unfinished, "{}", what);
+            }
+            let state = base_state(ServeMode::Multi { base: base.clone() });
+            let resolved = resolve_handle(&state, &warehouse_params("w"));
+
+            let Some(file) = refused else {
+                assert_eq!(single, None, "{}", what);
+                match served {
+                    Served::Never => {
+                        // The lost anchor's coded refusal, not the newer copy's.
+                        let (status, body) = resolved.err().expect(what);
+                        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{}: {}", what, body);
+                        assert!(body.contains("trust file") && !body.contains("newer version"), "{}: {}", what, body);
+                    }
+                    _ => assert!(resolved.is_ok(), "{}: {:?}", what, resolved.err()),
+                }
+                let _ = forklift_core::util::file_utils::remove_dir_all(&base);
+                continue;
+            };
+            // The refusal names the file.
+            let reason = single.expect(what);
+            let path = forklift.join(file).to_string_lossy().into_owned();
+            assert!(reason.contains(&format!("\"{}\"", path)), "{}: {}", what, reason);
+            let (status, body) = resolved.err().expect(what);
+            assert_eq!((status, body.as_str()), (StatusCode::CONFLICT,
+                "Warehouse \"w\" is unavailable: a newer version of Forklift wrote its trust file or that \
+                file's copy. The server's operator has to upgrade this server."), "{}", what);
+            let answered = error_response((status, body));
+            assert_eq!(answered.status(), StatusCode::CONFLICT, "{}", what);
+            assert!(!answered.headers().contains_key(axum::http::header::RETRY_AFTER), "{}: no wait ends it", what);
+            assert!(!serve_lock_held(&base, "w"), "{}: the root is not served", what);
+            assert_eq!(forklift.join("served").exists(), served == Served::Before, "{}: no served mark is written", what);
+
+            // The refusal is the newer file's: with no trust file and no copy, the root is served.
+            for name in ["trust", "trust-copy"] {
+                let _ = forklift_core::util::file_utils::remove_file(forklift.join(name));
+            }
+            assert!(resolve_handle(&state, &warehouse_params("w")).is_ok(), "{}", what);
+
+            let _ = forklift_core::util::file_utils::remove_dir_all(&base);
+        }
+    }
+
     /// A tenant folder without a warehouse marker exists, so it is answered 409, never the 404
     /// whose "create it first" the create would then refuse; nothing about it is served.
     ///
@@ -12976,6 +13132,8 @@ mod tests {
     /// the anchor is answered first, over an unborn office and one that stands elsewhere alike.
     // Revert: check the office first in `install_trust` → every obstacle row answers the mismatch.
     // Revert: drop the copy's judgement before the office check → the "unjudged copy" rows do.
+    // Revert: drop `refuse_newer_trust_copy` from the re-genesis → the "newer copy" rows answer a 500.
+    // Answer it 503 → it carries `Retry-After`.
     #[tokio::test]
     async fn a_re_genesis_is_told_of_an_office_elsewhere_only_when_nothing_else_refuses_it() {
         let adopted = "a".repeat(64);
@@ -12987,6 +13145,8 @@ mod tests {
                 ("unvouched pallet", StatusCode::CONFLICT, "boundary does not hold"),
                 ("copy not a file", StatusCode::SERVICE_UNAVAILABLE, "\"code\":\"trust_damaged\""),
                 ("unjudged copy", StatusCode::SERVICE_UNAVAILABLE, "\"code\":\"tombstones_damaged\""),
+                ("newer copy", StatusCode::CONFLICT, "The trust anchor cannot be installed here: a newer version of \
+                    Forklift wrote this warehouse's copy of its trust file. The server's operator has to upgrade this server."),
             ] {
                 let row = format!("{}, office {:?}", obstacle, office);
                 let (root, _scope) = trust_warehouse(&format!("put-trust-last-{}-{}", obstacle.replace(' ', "-"), office.is_some()));
@@ -13013,6 +13173,7 @@ mod tests {
                         forklift_core::util::file_utils::remove_file(&copy).unwrap();
                         std::fs::create_dir(&copy).unwrap();
                     }
+                    "newer copy" => std::fs::write(&copy, "version = 999\n").unwrap(),
                     // What heal would do with a missing copy depends on whether the root was served.
                     "unjudged copy" => {
                         forklift_core::util::file_utils::remove_file(&copy).unwrap();
@@ -13027,10 +13188,15 @@ mod tests {
                 };
                 let response = put(reset).await.into_response();
                 let answered = response.status();
+                let retry_after = response.headers().contains_key(axum::http::header::RETRY_AFTER);
                 let body = body_text(response).await;
 
                 assert_eq!(answered, status, "{}: {}", row, body);
                 assert!(body.contains(words), "{}: {}", row, body);
+                assert!(!body.contains(&*root.to_string_lossy()), "{}: no server path: {}", row, body);
+                if obstacle == "newer copy" {
+                    assert!(!retry_after, "{}: no wait ends it", row);
+                }
                 assert_eq!(std::fs::read(folder.join("trust")).unwrap(), trust, "{}: the held anchor stands", row);
                 let _ = forklift_core::util::file_utils::remove_dir_all(&root);
             }
