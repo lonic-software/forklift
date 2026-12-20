@@ -17,6 +17,7 @@
 //! | `<warehouse>` | `withheld#<hash>` | `state = <json>` | content its host withholds     |
 //! | `<warehouse>` | `chunk-fence`    | `state = <json>`   | the round of chunk deletion    |
 //! | `<warehouse>` | `chunk-ledger`   | `state = <json>`   | the recipes chunk rounds owe   |
+//! | `<warehouse>` | `trust-seal`     | `state = <json>`   | the trust seal                 |
 //!
 //! The format item's `state` is the format number (`1`), or `N>M owner step until` while an
 //! upgrade from `N` to `M` holds it, `until` being its run's lease (`crate::format`). Every ref and trust write carries a fence on it as

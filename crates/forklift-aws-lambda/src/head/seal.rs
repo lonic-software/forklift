@@ -159,7 +159,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     Read::Live | Read::Expired => Err(sealed()),
                 }
             }
-            // The break may or may not have landed; the client's retry reads the seal again.
+            // The break may or may not have landed; the client's retry reads the seal again. The
+            // `Retry-After` holds although this request may have written: its only write is the
+            // seal's lift, which the retry would make itself, and no pallet has moved.
             RedactionWrite::Transient(_) => Err(sealed()),
             RedactionWrite::FormatMoved => unreachable!("`fenced` answers a moved format itself"),
         }
