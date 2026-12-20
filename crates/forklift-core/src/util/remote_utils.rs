@@ -2511,8 +2511,9 @@ pub struct RemoteClient {
     /// Set by [`Self::leave_withheld_unrecorded`]: a walk through this client, or any clone of it,
     /// still leaves out what `withheld` names, but records none of it unavailable.
     withheld_unrecorded: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Whether the last handshake through this client, or any clone of it, found the remote serving
-    /// a trust anchor: `None` until one succeeds. Read by [`Self::serves_no_anchor`].
+    /// Whether the remote serves a trust anchor, as the last handshake through this client or any
+    /// clone of it found, or a trust anchor upload through one since then left it: `None` until one
+    /// succeeds. Read by [`Self::serves_no_anchor`].
     served_anchor: std::sync::Arc<std::sync::RwLock<Option<bool>>>,
     /// The digest intake's ledger across every lift through this client, or any clone of it
     /// ([`send_withheld_recipes`]): each withheld hash an intake settled, beside why its last
@@ -4896,6 +4897,8 @@ impl RemoteClient {
             return Err(self.error_of(response, "the trust anchor").await);
         }
 
+        // The remote holds an anchor now, whatever its last handshake through this client said.
+        *self.served_anchor.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(true);
         Ok(None)
     }
 
@@ -12800,6 +12803,35 @@ mod tests {
             error.to_lowercase().contains("location"),
             "the error should name the missing Location header: {}", error
         );
+    }
+
+    /// A trust anchor upload that lands leaves the client, and its clones, knowing the remote serves
+    /// one, so a take later in the same command is not told the remote holds none. Revert: leave
+    /// the flag to handshakes alone → the clone still reads no anchor served.
+    #[test]
+    fn a_landed_trust_upload_marks_the_remote_as_serving_an_anchor() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+
+        std::thread::spawn(move || {
+            use std::io::Write;
+
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = read_test_request(&mut stream);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = stream.flush();
+            }
+        });
+
+        let client = RemoteClient::new(&url, None).unwrap();
+        let clone = client.clone();
+        *client.served_anchor.write().unwrap() = Some(false);
+        assert!(clone.serves_no_anchor(), "the handshake's answer is shared");
+
+        let anchor = TrustAnchorDto { genesis: "a".repeat(64), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: None };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(client.put_trust(&anchor)).unwrap();
+        assert!(!clone.serves_no_anchor(), "a landed upload means the remote serves an anchor");
     }
 
     /// A handshake whose pallet head is not the canonical spelling of a hash is refused before

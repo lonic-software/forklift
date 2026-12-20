@@ -115,14 +115,19 @@ without that history.
   before that by a warehouse without your anchor is outside your boundary, and
   so is history a remote held that `--offline` left out, or that another
   remote holds. Then the remote serves no anchor and your anchor does not vouch
-  for its history: `lift` refuses to send the anchor and `lower` refuses the
-  history (`history_unverified`), and neither changes anything. If your anchor
-  never reached that remote, make its first anchor in a warehouse that holds its
-  history: clone the remote into a new folder, run `forklift office enroll` there
-  and lift from it. Your first warehouse then holds a different anchor from the
-  remote's, so it can no longer lift or lower there. A remote stripped of an
-  anchor it did hold looks the same, so if your anchor did reach it, it was
-  removed there: report it to whoever runs the remote.
+  for its history. Where this warehouse holds the history its anchor vouches
+  for, `lift` refuses before it sends the anchor and `lower` refuses the history
+  (`history_unverified`), both naming the way on below, and neither changes
+  anything. Where a parcel of that history is missing or unreadable here, `lift`
+  sends the anchor for the remote to judge and `lower` names `audit` instead.
+  The way on: if `remote.url` names the wrong remote, set it back. If you made
+  the anchor with `enroll` and it never reached that remote, make the remote's
+  first anchor in a warehouse that holds its history: clone the remote into a
+  new folder, run `forklift office enroll` there and lift from it. Your first
+  warehouse then holds a different anchor from the remote's, so it can no
+  longer lift or lower there. A remote stripped of an anchor it did hold looks
+  the same, so if your anchor did reach it, it was removed there: report it to
+  whoever runs the remote.
 - The boundary is what `enroll` vouches for, so it is checked again at the moment
   the anchor is written. If another bay of the warehouse moves a pallet past it,
   or writes an office of its own meanwhile, `enroll` is refused and writes
@@ -212,9 +217,9 @@ anything is recorded: no ref moves, no working file changes, and at first contac
 no anchor, office or meta pallet is installed (a clone reports it as
 `clone_incomplete` with `cause_code: "history_unverified"`, keeping what it
 fetched; a mirror reports it as that pallet's failure). The objects fetched stay
-in the store, unreferenced. Run `audit` where the history came from; from a remote
-that serves no anchor, the refusal names instead the new clone that makes one
-(see §2, *Establishing trust*).
+in the store, unreferenced. Run `audit` where the history came from. A take from a
+remote that serves no anchor, judged against the anchor held here with no boundary
+parcel missing, names instead the way on given under §2, *Establishing trust*.
 
 - The write that adopts a verified head lands only while the anchor and office
   it was judged against still stand, and an interrupted `lower` that `heal`
