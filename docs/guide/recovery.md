@@ -882,6 +882,14 @@ Everyone with a clone then gets `trust_changed` and must accept the new genesis,
 stays readable, but its guarantee drops from verified to attested. It is refused while you are an
 admin with a usable key. See [re-genesis](trust-and-identity.md#9-recovery-re-genesis).
 
+### `reset_unvouched_head` (exit 73)
+
+`lift` would send this warehouse's trust reset to a remote holding a pallet head the reset is not
+found to vouch for: another warehouse lifted it after this one last lowered, or this warehouse lacks
+part of the history the reset vouches for and cannot tell. Nothing was lifted, and the remote is as
+it was. `details` name the pallet, the head and the missing parcel, if any. Make the reset again in a
+new clone of the remote, as [lost keys](#lost-keys-re-genesis) describes, and work from that clone.
+
 ### `history_unverified` (exit 34)
 
 History about to be adopted does not verify against the trust anchor it was judged against, and

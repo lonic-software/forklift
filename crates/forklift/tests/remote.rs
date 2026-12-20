@@ -5463,10 +5463,14 @@ fn relations_to_the_remote(area: &TestArea, dir: &str) -> std::collections::BTre
 }
 
 /// A reset that does not vouch for what a clone lifted meanwhile, a user pallet or a meta one, is
-/// refused by the lift itself, with the remote as it was: a remote may not look. The way out the
-/// recovery guide gives, a reset made in a new clone, works.
+/// refused by the lift itself as `reset_unvouched_head`, naming the pallet and the head, with the
+/// remote as it was: a remote may not look. The way out its next step gives, a reset made in a new
+/// clone with the remote's other pallets lowered there, works, and this warehouse's own reset then
+/// differs from the remote's.
 // Revert: send the reset over a head not reached → the server's 409 answers, not the lift.
 // Revert: leave the meta pallets out of it → the server's 409 answers the "@kv" row.
+// Revert: name the remote's pallet without a code → the code assertion fails.
+// Revert: leave `lower` out of the way out → the new clone's reset is refused on the "side" row.
 #[test]
 fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
     for remote in ["behind", "in sync"] {
@@ -5498,7 +5502,16 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
 
             assert!(!refused.status.success(), "{}", row);
             assert!(said.contains(&format!("The remote's pallet \"{}\" is at", pallet)), "{}: {}", row, said);
-            assert!(said.contains("only when made in a warehouse whose pallets hold that head") && !said.contains("Next step"), "{}: {}", row, said);
+            let head = match pallet {
+                "@kv" => area.read_file("b/.forklift/meta/kv").trim().to_string(),
+                pallet => pallet_head(&area, "b", pallet),
+            };
+            let refused = area.forklift("a", &["--json", "lift"]);
+            assert_eq!(refused.status.code(), Some(73), "{}: {}", row, stdout(&refused));
+            let error = json_of(&refused)["error"].clone();
+            assert_eq!(error["code"], "reset_unvouched_head", "{}: {}", row, error);
+            assert_eq!(error["details"], serde_json::json!({ "pallet": pallet, "head": head, "missing_parcel": null }), "{}", row);
+            assert_eq!(error["next_step"], reset_in_a_new_clone_step(&server.url), "{}", row);
             assert_eq!(served_trust(&area), before, "{}", row);
 
             assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
@@ -5511,6 +5524,9 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
                 assert_success(&area.forklift("c", step));
             }
             assert_ne!(served_trust(&area), before, "{}", row);
+
+            let stranded = json_of(&area.forklift("a", &["--json", "lower"]));
+            assert_eq!(stranded["error"]["code"], "trust_changed", "{}: {}", row, stranded);
         }
     }
 }
@@ -5725,66 +5741,6 @@ fn a_damaged_store_sends_no_re_genesis_it_cannot_judge() {
             assert!(error["details"]["missing_parcel"].as_str().unwrap().contains(&damaged[2..]), "{}: {}", row, error);
             assert_eq!(error["next_step"], reset_in_a_new_clone_step(&server.url), "{}", row);
         }
-    }
-}
-
-/// A re-genesis that does not vouch for a head the remote holds, which another clone lifted after this
-/// warehouse last lowered, is refused as `reset_unvouched_head` with the pallet and the head, and the
-/// remote is left as it was. The way out it names works whichever pallet the head is on: a new clone
-/// of the remote, with the remote's other pallets lowered there, makes a reset the remote takes, and a
-/// clone of it audits where the head is on a user pallet. This warehouse's own reset then differs from the remote's.
-// Revert: name the remote's pallet without a code → the code assertion fails.
-// Revert: leave `lower` out of the next step → the new clone's lift is refused on the "feature" row.
-#[test]
-fn a_regenesis_that_misses_a_remote_head_is_refused_and_made_again_in_a_new_clone() {
-    for moved in ["main", "feature", "@tags"] {
-        let area = TestArea::new(&format!("reset-unvouched-{}", moved.replace('@', "")));
-        let server = enrolled_over_a_remote(&area, "in sync");
-        assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
-        match moved {
-            "main" => stack_text(&area, "b", "from b\n"),
-            "feature" => {
-                assert_success(&area.forklift("b", &["pallet", "create", "feature"]));
-                stack_text(&area, "b", "on feature\n");
-            }
-            _ => assert_success(&area.forklift("b", &["tag", "create", "v1.0", "main", "-m", "release"])),
-        }
-        assert_success(&area.forklift("b", &["lift"]));
-        let head = match moved {
-            "@tags" => area.read_file("b/.forklift/meta/tags").trim().to_string(),
-            pallet => pallet_head(&area, "b", pallet),
-        };
-
-        forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
-        assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
-        let before = served_trust(&area);
-        let refused = area.forklift("a", &["--json", "lift"]);
-        assert_eq!(refused.status.code(), Some(73), "{}: {}{}", moved, stdout(&refused), stderr(&refused));
-        let error = json_of(&refused)["error"].clone();
-        assert_eq!(error["code"], "reset_unvouched_head", "{}: {}", moved, error);
-        assert_eq!(error["details"], serde_json::json!({ "pallet": moved, "head": head, "missing_parcel": null }), "{}", moved);
-        assert_eq!(error["next_step"], reset_in_a_new_clone_step(&server.url), "{}", moved);
-        assert!(error["message"].as_str().unwrap().contains("outside trust"), "{}: {}", moved, error);
-        assert_eq!(served_trust(&area), before, "{}: the remote is as it was", moved);
-
-        // The way out, as the next step names it.
-        assert_success(&area.forklift(".", &["clone", &server.url, "n", "--token", "root"]));
-        if moved == "feature" {
-            assert_success(&area.forklift("n", &["lower", "feature"]));
-        }
-        assert_success(&area.forklift("n", &["office", "regenesis", "--confirm"]));
-        assert_success(&area.forklift("n", &["lift"]));
-        let local = area.read_file("n/.forklift/trust");
-        assert_eq!(served_trust(&area).0.map(|anchor| anchor.trim().to_string()), Some(local.trim().to_string()), "{}", moved);
-        // A reset over a signed @tags parcel leaves a clone refusing that parcel, as any reset does
-        // (FORK-403), so the clone is judged on the user pallets.
-        if moved != "@tags" {
-            assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
-            assert_success(&area.forklift("c", &["audit"]));
-        }
-
-        let stranded = json_of(&area.forklift("a", &["--json", "lower"]));
-        assert_eq!(stranded["error"]["code"], "trust_changed", "{}: {}", moved, stranded);
     }
 }
 
