@@ -2,11 +2,16 @@
 //! it serves a warehouse, the fence every write carries, and the operator's in-place upgrade.
 //!
 //! A warehouse records its format in one DynamoDB item, `entity = "format"`, whose `state` is the
-//! format number, or `N>M owner step` while an upgrade from `N` to `M` holds it. Every request reads
-//! it strongly consistent and is refused unless it is exactly [`AWS_FORMAT`] ([`gate`]). Every ref
-//! and trust write carries what the gate read as a [`FormatFence`] in its transaction, and a write
-//! whose fence no longer holds is refused and gated again ([`fenced`]): so once an upgrade has
-//! marked the item, no request prepared before the mark can write.
+//! format number, or `N>M owner step until` while an upgrade from `N` to `M` holds it, where `until`
+//! is the time, in seconds since the Unix epoch, until which the run that wrote the mark promises
+//! to be alive (its lease). Every request reads it strongly consistent and is refused unless it is
+//! exactly [`AWS_FORMAT`] ([`gate`]): with a `503` and `Retry-After` while a live lease holds on a
+//! step this deployment's own chain does, since that refusal ends by itself, and with a `409`
+//! otherwise. Every ref and trust write carries what the gate read as a [`FormatFence`] in its
+//! transaction, and a write whose fence no longer holds is refused and gated again ([`fenced`]): so
+//! once an upgrade has marked the item, no request prepared before the mark can write. A refusal
+//! there comes from inside a route, which may already have written, so it says so, and a live
+//! lease is a `503` without `Retry-After`.
 //!
 //! An item that is absent is a new warehouse when nothing at all is stored in its partition: its
 //! first write stamps the item at this format. When something is stored there, the warehouse was
@@ -15,7 +20,12 @@
 //! The upgrade ([`upgrade`]) runs from the operator binary, `forklift-aws-upgrade`, never from a
 //! Lambda. It moves one format at a time: it swaps the state for a mark carrying a fresh owner token
 //! and step 0, waits out every request that gated before the mark, runs that migration's steps,
-//! advancing the mark's step after each, and swaps the mark for the new format. Every write a step
+//! advancing the mark's step after each, and swaps the mark for the new format. The lease rides on
+//! those writes: marking or taking over sets it past the wait by [`MARK_LEASE`], and each advance
+//! renews it by [`MARK_LEASE`]. A run that returns an error, from a step or from a write of its
+//! mark, first makes the closing swaps of `stopped`, so requests are not left waiting on a mark
+//! nothing will move; a run that dies without returning, or whose closing swaps fail and leave the
+//! failed write's condition in place, leaves its lease to run out. Every write a step
 //! makes is fenced on the exact mark, so an operator that stalls and is taken over can no longer
 //! write. A mark on record is taken over only when the operator says the run that left it is dead
 //! (`--takeover`). Steps are confined to the warehouse's own DynamoDB partition: a step is given
@@ -29,13 +39,26 @@
 //! shared one key per object between every warehouse in the bucket, which no step could split.
 
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use crate::error::{HeadError, HeadResult};
-use crate::store::{FormatFence, FormatStore, RefStore};
+use crate::error::{HeadError, HeadResult, Status};
+use crate::store::{FormatFence, FormatStore, RefStore, SwapError};
 
 /// The format this build of the AWS head reads.
 pub const AWS_FORMAT: u32 = 3;
+
+/// How long, in seconds, a mark's lease runs past the write that sets it: longer than any step is
+/// expected to take, since a step longer than this reads as a run that stopped.
+pub const MARK_LEASE: u64 = 600;
+
+/// The `Retry-After`, in seconds, a request refused by a live upgrade carries.
+pub const UPGRADE_RETRY_AFTER_SECONDS: u32 = 30;
+
+/// The system clock in whole seconds since the Unix epoch: the time [`gate`] judges a lease by, and
+/// the clock `forklift-aws-upgrade` writes one with.
+pub fn epoch_now() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs())
+}
 
 /// What a warehouse's format item holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,8 +66,9 @@ pub enum FormatState {
     /// The warehouse is in this format.
     At(u32),
     /// An upgrade from `from` to `to` holds the warehouse: `owner`'s run, with `step` of that
-    /// migration's steps done.
-    Upgrading { from: u32, to: u32, owner: String, step: u32 },
+    /// migration's steps done, which promises to be alive until `until` (seconds since the Unix
+    /// epoch).
+    Upgrading { from: u32, to: u32, owner: String, step: u32, until: u64 },
 }
 
 impl FormatState {
@@ -58,12 +82,13 @@ impl FormatState {
                 let to = fields.next()?.parse().ok()?;
                 let owner = fields.next()?.to_string();
                 let step = fields.next()?.parse().ok()?;
+                let until = fields.next()?.parse().ok()?;
 
                 if fields.next().is_some() || owner.is_empty() {
                     return None;
                 }
 
-                FormatState::Upgrading { from: from.parse().ok()?, to, owner, step }
+                FormatState::Upgrading { from: from.parse().ok()?, to, owner, step, until }
             }
         };
 
@@ -75,7 +100,9 @@ impl fmt::Display for FormatState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FormatState::At(format) => write!(f, "{}", format),
-            FormatState::Upgrading { from, to, owner, step } => write!(f, "{}>{} {} {}", from, to, owner, step),
+            FormatState::Upgrading { from, to, owner, step, until } => {
+                write!(f, "{}>{} {} {} {}", from, to, owner, step, until)
+            }
         }
     }
 }
@@ -84,17 +111,65 @@ impl fmt::Display for FormatState {
 ///
 /// # Returns
 /// * `Ok(FormatFence)` - The warehouse is in [`AWS_FORMAT`], or is new and its first write stamps it.
-/// * `Err(HeadError)`  - A `503` naming why it is not served: an older or newer format, an upgrade
-///                       in progress, no format recorded over stored data, or a state this build
-///                       cannot read. A `500` when the store could not be read. An older format
-///                       is sent to the upgrade when [`CHAIN`] reaches it, and to making the
-///                       warehouse again when it does not.
+/// * `Err(HeadError)`  - A `503` with `Retry-After` while an upgrade [`CHAIN`] does holds the
+///                       warehouse under a live lease. A `409` naming why it is not served for
+///                       every other refusal: an older or newer format, an upgrade whose lease
+///                       has lapsed or that this build's chain does not do, no format recorded over
+///                       stored data, or a state this build cannot read. A `500` when the store
+///                       could not be read. An older format is sent to the upgrade when [`CHAIN`]
+///                       reaches it, and to making the warehouse again when it does not.
+///
+/// This is the form for the start of a request, before anything in it has run: each refusal says
+/// that nothing in the warehouse was changed. Inside a route, where the request may already have
+/// written, [`fenced`] says instead that the request stopped before its write.
 pub fn gate<R: RefStore + ?Sized>(refs: &R) -> HeadResult<FormatFence> {
-    gate_for(refs, &CHAIN)
+    gate_for(refs, &CHAIN, epoch_now())
 }
 
-/// [`gate`] for a build whose upgrade chain is `chain`.
-pub fn gate_for<R: RefStore + ?Sized>(refs: &R, chain: &AwsUpgradeChain<'_>) -> HeadResult<FormatFence> {
+/// [`gate`] for a build whose upgrade chain is `chain`, judging a mark's lease live while its
+/// `until` is later than `now` (seconds since the Unix epoch).
+pub fn gate_for<R: RefStore + ?Sized>(refs: &R, chain: &AwsUpgradeChain<'_>, now: u64) -> HeadResult<FormatFence> {
+    judge(refs, chain, now).map_err(at_start)
+}
+
+/// [`gate`]'s judgment with nothing said of what the caller changed, for a caller outside any
+/// request that knows better than either form what its own writes may have done, and says so with
+/// `form`: [`at_start`] where nothing of its own can have landed.
+pub fn judgment<R: RefStore + ?Sized>(refs: &R, form: impl Fn(HeadError) -> HeadError) -> HeadResult<FormatFence> {
+    judge(refs, &CHAIN, epoch_now()).map_err(form)
+}
+
+/// The request-start form of a refusal of [`judge`]'s: it says nothing in the warehouse was
+/// changed. A store read failure is left as it is.
+pub fn at_start(refusal: HeadError) -> HeadError {
+    if refusal.status == Status::Internal {
+        return refusal;
+    }
+
+    HeadError { message: format!("{} Nothing in it was changed.", refusal.message), ..refusal }
+}
+
+/// The in-route form of a refusal of [`judge`]'s, [`fenced`]'s: each says the request stopped
+/// before this write and that what it wrote before then stays, and none carries `Retry-After`,
+/// which would promise the request changed nothing, so a live lease is a `503` without it.
+fn in_route(refusal: HeadError) -> HeadError {
+    if refusal.status == Status::Internal {
+        return refusal;
+    }
+
+    HeadError {
+        message: format!(
+            "{} The request stopped before this write; what it wrote before then stays.",
+            refusal.message
+        ),
+        retry_after_seconds: None,
+        ..refusal
+    }
+}
+
+/// Whether this build, with `chain`, serves the warehouse behind `refs` at `now`. A refusal says
+/// why and what to do, and nothing of what the request changed, which only its caller knows.
+fn judge<R: RefStore + ?Sized>(refs: &R, chain: &AwsUpgradeChain<'_>, now: u64) -> HeadResult<FormatFence> {
     let reads = chain.reads;
     let state = match refs.read_format().map_err(HeadError::internal)? {
         Some(state) => state,
@@ -112,39 +187,59 @@ pub fn gate_for<R: RefStore + ?Sized>(refs: &R, chain: &AwsUpgradeChain<'_>) -> 
 
     match FormatState::parse(&state) {
         Some(FormatState::At(format)) if format == reads => Ok(FormatFence::At(state)),
-        Some(FormatState::At(format)) if format < chain.floor() => Err(HeadError::service_unavailable(format!(
+        Some(FormatState::At(format)) if format < chain.floor() => Err(HeadError::conflict(format!(
             "This warehouse is in format {}, older than format {}, the one this deployment reads, \
-            and {}. Make it again under a new id; nothing in it was changed.",
+            and {}. Make it again under a new id.",
             format, reads, chain.reach()
         ))),
-        Some(FormatState::At(format)) if format < reads => Err(HeadError::service_unavailable(format!(
+        Some(FormatState::At(format)) if format < reads => Err(HeadError::conflict(format!(
             "This warehouse is in format {}, older than format {}, the one this deployment reads. \
-            Its operator has to upgrade it; nothing in it was changed.",
+            Its operator has to upgrade it.",
             format, reads
         ))),
-        Some(FormatState::At(format)) => Err(HeadError::service_unavailable(format!(
+        Some(FormatState::At(format)) => Err(HeadError::conflict(format!(
             "This warehouse is in format {}, newer than format {}, the one this deployment reads. \
-            Update the deployment to a version that reads format {}; nothing in it was changed.",
+            Update the deployment to a version that reads format {}.",
             format, reads, format
         ))),
-        Some(FormatState::Upgrading { from, to, .. }) => Err(HeadError::service_unavailable(format!(
-            "This warehouse is being upgraded from format {} to format {}. Try again once the \
-            upgrade has finished; if it stopped part way, its operator runs it again.",
+        // A live lease on a step this chain does: the run is this deployment's own upgrade, as the
+        // deployment guide advises, and the refusal ends when it does.
+        Some(FormatState::Upgrading { from, to, until, .. }) if until > now && chain.does_step(from, to) => {
+            Err(HeadError::retry_after(
+                format!(
+                    "This warehouse is being upgraded from format {} to format {}. Try again once the \
+                    upgrade has finished.",
+                    from, to
+                ),
+                UPGRADE_RETRY_AFTER_SECONDS,
+            ))
+        }
+        Some(FormatState::Upgrading { from, to, until, .. }) if until > now => Err(HeadError::conflict(format!(
+            "This warehouse is being upgraded from format {} to format {} by a version this \
+            deployment does not match. Update the deployment to one that does that upgrade, or \
+            wait for its operator to finish it.",
             from, to
         ))),
-        None => Err(HeadError::service_unavailable(format!(
+        Some(FormatState::Upgrading { from, to, until, .. }) => Err(HeadError::conflict(format!(
+            "This warehouse is being upgraded from format {} to format {}, but the hold of the run \
+            doing it ran out at {} (seconds since the Unix epoch), so the run may have stopped. Once \
+            its operator is sure it has, they run the upgrade again with --takeover and this \
+            warehouse's id, with a version that does that upgrade.",
+            from, to, until
+        ))),
+        None => Err(HeadError::conflict(format!(
             "This warehouse's format record holds \"{}\", which this deployment cannot read. It \
-            refuses the warehouse rather than guess at its format; nothing in it was changed.",
+            refuses the warehouse rather than guess at its format.",
             state
         ))),
     }
 }
 
 fn unstamped() -> HeadError {
-    HeadError::service_unavailable(
+    HeadError::conflict(
         "This warehouse holds data but records no format: it was written by a deployment from \
         before warehouse formats were recorded, and this one cannot read it. Make the warehouse \
-        again under a new id and lift its pallets into it; nothing in it was changed."
+        again under a new id and lift its pallets into it."
             .to_string(),
     )
 }
@@ -156,14 +251,42 @@ fn unstamped() -> HeadError {
 /// serves; any other move is a mark or a format this build refuses, which the gate answers. A gate
 /// that returns the very fence that just failed answers `503` rather than loop, so this ends.
 ///
+/// It runs inside a route, which may already have written in this request, so its gate's refusals
+/// take the in-route form: they say the request stopped before this write, and a live lease is a
+/// `503` without `Retry-After`.
+///
 /// # Returns
 /// * `Ok(T)`          - The outcome of the last `write`, never one `moved` names.
 /// * `Err(HeadError)` - The gate's refusal, or `write`'s own error.
 pub fn fenced<R: RefStore + ?Sized, T>(
     refs: &R,
+    write: impl FnMut(&FormatFence) -> HeadResult<T>,
+    moved: impl Fn(&T) -> bool,
+) -> HeadResult<T> {
+    fenced_by(refs, |refs| judge(refs, &CHAIN, epoch_now()), in_route, write, moved)
+}
+
+/// [`fenced`] for a caller outside any request, whose gate's refusals take `form` (see
+/// [`judgment`]) rather than the in-route form.
+pub fn fenced_as<R: RefStore + ?Sized, T>(
+    refs: &R,
+    form: impl Fn(HeadError) -> HeadError,
+    write: impl FnMut(&FormatFence) -> HeadResult<T>,
+    moved: impl Fn(&T) -> bool,
+) -> HeadResult<T> {
+    fenced_by(refs, |refs| judge(refs, &CHAIN, epoch_now()), form, write, moved)
+}
+
+/// [`fenced`] over the judgment `judged` and the form `form`, so tests can give it a chain of
+/// their own.
+fn fenced_by<R: RefStore + ?Sized, T>(
+    refs: &R,
+    judged: impl Fn(&R) -> HeadResult<FormatFence>,
+    form: impl Fn(HeadError) -> HeadError,
     mut write: impl FnMut(&FormatFence) -> HeadResult<T>,
     moved: impl Fn(&T) -> bool,
 ) -> HeadResult<T> {
+    let gate = |refs: &R| judged(refs).map_err(&form);
     let mut fence = gate(refs)?;
 
     loop {
@@ -238,6 +361,12 @@ impl AwsUpgradeChain<'_> {
         let index = format.checked_sub(self.floor())?;
         self.migrations.get(index as usize)
     }
+
+    /// Whether this chain does the step a mark from `from` to `to` names: it has a migration from
+    /// `from`, and that migration moves to `to`. Each migration ends at or below `reads`.
+    fn does_step(&self, from: u32, to: u32) -> bool {
+        self.migration_from(from).is_some() && from.checked_add(1) == Some(to)
+    }
 }
 
 /// This build's chain. Empty: no format before format 2 is upgraded (the module docs say why).
@@ -255,6 +384,10 @@ pub struct UpgradeOptions {
     /// How long to wait after marking a warehouse before its first step: longer than any request
     /// that gated before the mark can still be running.
     pub wait: Duration,
+
+    /// The clock each mark's lease is written from, in whole seconds since the Unix epoch:
+    /// [`epoch_now`] in `forklift-aws-upgrade`.
+    pub now: Box<dyn Fn() -> u64>,
 }
 
 /// What an upgrade did to one warehouse.
@@ -313,7 +446,9 @@ impl AwsUpgradeReport {
 ///                            `chain.reads` or before the chain's floor; another run's mark is on
 ///                            record and `takeover` is off; another run took the mark from this
 ///                            one; a step failed, leaving the mark on record for a rerun with
-///                            `takeover`; or the store failed.
+///                            `takeover`; or the store failed. Before each error after this run
+///                            wrote, or tried to write, a mark of its own, it makes the closing
+///                            swaps `stopped` describes, and says whether one was taken.
 pub fn upgrade<S: RefStore + FormatStore>(
     store: &S,
     chain: &AwsUpgradeChain,
@@ -373,10 +508,20 @@ pub fn upgrade<S: RefStore + FormatStore>(
                         chain.reach()
                     )
                 })?;
-                let mark = FormatState::Upgrading { from: format, to: format + 1, owner: options.owner.clone(), step: 0 };
+                let mark = FormatState::Upgrading {
+                    from: format,
+                    to: format + 1,
+                    owner: options.owner.clone(),
+                    step: 0,
+                    until: past_the_wait(options),
+                };
 
-                if !store.swap_format(&text, &mark.to_string())? {
-                    continue;
+                match store.swap_format(&text, &mark.to_string()) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        return Err(stopped(store, warehouse, error, Closing::Taking { expected: &text, mark: &mark }, options))
+                    }
                 }
 
                 from.get_or_insert(format);
@@ -388,7 +533,7 @@ pub fn upgrade<S: RefStore + FormatStore>(
 
                 (mark, migration, 0)
             }
-            FormatState::Upgrading { from: marked_from, to, owner, step } => {
+            FormatState::Upgrading { from: marked_from, to, owner, step, .. } => {
                 if !options.takeover {
                     return Err(format!(
                         "Warehouse {} is being upgraded from format {} to format {} by run {}, at \
@@ -419,10 +564,20 @@ pub fn upgrade<S: RefStore + FormatStore>(
                     ));
                 }
 
-                let mark = FormatState::Upgrading { from: marked_from, to, owner: options.owner.clone(), step };
+                let mark = FormatState::Upgrading {
+                    from: marked_from,
+                    to,
+                    owner: options.owner.clone(),
+                    step,
+                    until: past_the_wait(options),
+                };
 
-                if !store.swap_format(&text, &mark.to_string())? {
-                    continue;
+                match store.swap_format(&text, &mark.to_string()) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        return Err(stopped(store, warehouse, error, Closing::Taking { expected: &text, mark: &mark }, options))
+                    }
                 }
 
                 from.get_or_insert(marked_from);
@@ -442,31 +597,155 @@ pub fn upgrade<S: RefStore + FormatStore>(
         for (index, run_step) in migration.steps.iter().enumerate().skip(step as usize) {
             let context = StepContext { warehouse, refs: store, fence: FormatFence::At(mark.to_string()) };
 
-            run_step(&context).map_err(|error| {
-                format!(
-                    "Warehouse {}: step {} of the upgrade to format {} failed: {}. The upgrade stays on \
-                    record; run it again with --takeover.",
+            if let Err(error) = run_step(&context) {
+                let failed = format!(
+                    "Warehouse {}: step {} of the upgrade to format {} failed: {}.",
                     warehouse,
                     index + 1,
                     to,
                     error
-                )
-            })?;
+                );
+
+                // The mark is this run's, so a lapse not taken means another run has moved it
+                // since, and that run is the one to finish the upgrade.
+                return Err(match lapse(store, &mark, options) {
+                    Ok(true) => format!(
+                        "{} This run let its hold lapse. The upgrade stays on record; run it again \
+                        with --takeover.",
+                        failed
+                    ),
+                    Ok(false) => format!("{} {}", failed, lost_the_mark(warehouse)),
+                    Err(lapse) => format!(
+                        "{} Letting this run's hold lapse failed too: {}. The upgrade stays on record; \
+                        run it again with --takeover.",
+                        failed, lapse
+                    ),
+                });
+            }
+
             steps_run += 1;
 
-            let next = FormatState::Upgrading { from: marked_from, to, owner: options.owner.clone(), step: index as u32 + 1 };
+            let next = FormatState::Upgrading {
+                from: marked_from,
+                to,
+                owner: options.owner.clone(),
+                step: index as u32 + 1,
+                until: (options.now)().saturating_add(MARK_LEASE),
+            };
 
-            if !store.swap_format(&mark.to_string(), &next.to_string())? {
-                return Err(lost_the_mark(warehouse));
+            match store.swap_format(&mark.to_string(), &next.to_string()) {
+                Ok(true) => {}
+                Ok(false) => return Err(lost_the_mark(warehouse)),
+                Err(error) => {
+                    return Err(stopped(store, warehouse, error, Closing::Holding { held: &mark, wrote: Some(&next) }, options))
+                }
             }
 
             mark = next;
         }
 
-        if !store.swap_format(&mark.to_string(), &FormatState::At(to).to_string())? {
-            return Err(lost_the_mark(warehouse));
+        match store.swap_format(&mark.to_string(), &FormatState::At(to).to_string()) {
+            Ok(true) => {}
+            Ok(false) => return Err(lost_the_mark(warehouse)),
+            Err(error) => return Err(stopped(store, warehouse, error, Closing::Holding { held: &mark, wrote: None }, options)),
         }
     }
+}
+
+/// The lease a run sets when it marks or takes over: past the wait it is about to sleep, by
+/// [`MARK_LEASE`].
+fn past_the_wait(options: &UpgradeOptions) -> u64 {
+    let wait = options.wait.as_secs() + u64::from(options.wait.subsec_nanos() > 0);
+    (options.now)().saturating_add(wait).saturating_add(MARK_LEASE)
+}
+
+/// `mark` held until now: the state every closing swap writes, so that even its own late landing
+/// leaves no lease of this run's live past the clocks' skew.
+fn lapsed(mark: &FormatState, options: &UpgradeOptions) -> FormatState {
+    match mark {
+        FormatState::Upgrading { from, to, owner, step, .. } => {
+            FormatState::Upgrading { from: *from, to: *to, owner: owner.clone(), step: *step, until: (options.now)() }
+        }
+        other => other.clone(),
+    }
+}
+
+/// End this run's own lease on `mark`: swap it for the same mark held until now. Whether the swap
+/// was taken: one not taken leaves whatever is on record, which is not this mark.
+fn lapse<S: FormatStore>(store: &S, mark: &FormatState, options: &UpgradeOptions) -> Result<bool, SwapError> {
+    store.swap_format(&mark.to_string(), &lapsed(mark, options).to_string())
+}
+
+/// What a swap that answered an error was doing, which decides the closing swaps after it.
+enum Closing<'a> {
+    /// The swap expected `held`, the mark this run holds, and wrote `wrote` over it: the next
+    /// step's mark at an advance, or no mark at the stamp.
+    Holding { held: &'a FormatState, wrote: Option<&'a FormatState> },
+    /// The swap wrote this run's `mark` over `expected`, a state that is not this run's: a format
+    /// when marking, or the mark another run left when taking over.
+    Taking { expected: &'a str, mark: &'a FormatState },
+}
+
+/// The error a run returns when a swap of its own answered `error`, after its closing swaps.
+///
+/// First, the failed write's condition is taken away: a swap from the state that write expected
+/// to this run's own mark held until now. Once that is taken, no attempt of the failed write can
+/// land, since its condition no longer holds. When the run held the expected mark, that swap is the
+/// lapse of its hold, made whatever the error; when the expected state was not this run's, it is
+/// made only when the store could not confirm the write's fate, since a busy or failed swap wrote
+/// nothing and the warehouse is left as it was. Then, when the first swap was not taken or answered
+/// an error, a mark the failed write wrote is lapsed. Lapsing that mark first would lose to an
+/// attempt that lands after the lapse looked. A mark another run left is ended only by the
+/// takeover itself, held until now.
+///
+/// This is the one place a failed swap's next step is written, since only the run knows what it
+/// wrote before: a closing swap taken leaves this run's lapsed mark on record, which only
+/// `--takeover` moves. With none taken, the state on record is the one the run started from, the
+/// failed swap's own, another run's mark, or, when a closing swap answered an error, this run's
+/// mark still live, and a run of the upgrade reads it and says what is left.
+fn stopped<S: FormatStore>(
+    store: &S,
+    warehouse: &str,
+    error: SwapError,
+    closing: Closing,
+    options: &UpgradeOptions,
+) -> String {
+    let (takeaway, written) = match closing {
+        Closing::Holding { held, wrote } => (Some((held.to_string(), held)), wrote.map(|mark| (mark.to_string(), mark))),
+        Closing::Taking { expected, mark } => match &error {
+            SwapError::Unconfirmed(_) => (Some((expected.to_string(), mark)), Some((mark.to_string(), mark))),
+            _ => (None, None),
+        },
+    };
+    let swaps: Vec<(String, &FormatState)> = takeaway.into_iter().chain(written).collect();
+    let mut failures = String::new();
+
+    for (expected, own) in swaps {
+        let left = lapsed(own, options);
+
+        match store.swap_format(&expected, &left.to_string()) {
+            Ok(true) => {
+                let cause = match &error {
+                    SwapError::Unconfirmed(cause) => cause.trim_end_matches('.').to_string(),
+                    known => known.to_string(),
+                };
+
+                return format!(
+                    "Warehouse {}: writing the format item failed: {}.{} This run let its hold lapse, leaving \"{}\" \
+                    on record, so the upgrade stays on record; run it again with --takeover.",
+                    warehouse, cause, failures, left
+                );
+            }
+            Ok(false) => {}
+            Err(failed) => failures.push_str(&format!(" Writing \"{}\" to let this run's hold lapse failed too: {}.", left, failed)),
+        }
+    }
+
+    format!(
+        "Warehouse {}: writing the format item failed: {}.{} Run the upgrade again: it reads the state on \
+        record and says what is left.",
+        warehouse, error, failures
+    )
 }
 
 fn lost_the_mark(warehouse: &str) -> String {
@@ -479,7 +758,7 @@ fn lost_the_mark(warehouse: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::MemoryRefStore;
+    use crate::memory::{MemoryRefStore, SwapFault};
     use crate::store::{CasOutcome, ExpectedHead, OfficePrecondition, RedactionsPrecondition, RefHead};
     use forklift_core::util::pallet_utils::PalletNamespace;
     use std::sync::Mutex;
@@ -487,8 +766,17 @@ mod tests {
     const HEAD_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const HEAD_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+    /// The time the fixed test clock reads: separates from every lease, wait and step the tests
+    /// write.
+    const T: u64 = 1_000_000;
+
     fn options(owner: &str, takeover: bool) -> UpgradeOptions {
-        UpgradeOptions { owner: owner.to_string(), takeover, wait: Duration::ZERO }
+        UpgradeOptions { owner: owner.to_string(), takeover, wait: Duration::ZERO, now: Box::new(|| T) }
+    }
+
+    /// A chain from format 1 to 3, two migrations of one step each, that does nothing.
+    fn two_migrations<'a>(steps: &'a [AwsUpgradeStep<'a>]) -> [AwsMigration<'a>; 2] {
+        [AwsMigration { steps }, AwsMigration { steps }]
     }
 
     fn lift(refs: &dyn RefStore, fence: &FormatFence, expected: ExpectedHead, new: &str) -> CasOutcome {
@@ -504,11 +792,20 @@ mod tests {
 
     #[test]
     fn a_state_parses_only_from_the_text_it_prints() {
-        for text in ["1", "2>3 abc 0", "1>2 owner 4"] {
+        for text in ["1", "2>3 abc 0 0", "1>2 owner 4 1780000000"] {
             assert_eq!(FormatState::parse(text).map(|state| state.to_string()).as_deref(), Some(text));
         }
 
-        for text in ["", "01", "1 ", "+1", "1>2", "1>2 owner", "1>2  0", "1>2 owner 0 x", "x"] {
+        assert_eq!(
+            FormatState::parse("1>2 owner 4 1780000000"),
+            Some(FormatState::Upgrading { from: 1, to: 2, owner: "owner".into(), step: 4, until: 1_780_000_000 })
+        );
+
+        // The four-field mark of builds before the lease is refused, never guessed live or lapsed.
+        for text in [
+            "", "01", "1 ", "+1", "1>2", "1>2 owner", "1>2 owner 0", "1>2  0 5", "1>2 owner 0 x", "1>2 owner 0 05",
+            "1>2 owner 0 -5", "1>2 owner 0 5 x", "x",
+        ] {
             assert_eq!(FormatState::parse(text), None, "{:?}", text);
         }
     }
@@ -561,26 +858,62 @@ mod tests {
         store.set_format(None);
 
         let refusal = gate(&store).unwrap_err();
-        assert_eq!(refusal.status.as_u16(), 503);
+        assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None));
         assert!(refusal.message.contains("records no format"), "{}", refusal.message);
         assert_eq!(store.read_format().unwrap(), None);
     }
 
+    /// Every refusal no wait is known to end is a `409` with no `Retry-After`. Revert: answer any of
+    /// them `503` → red.
     #[test]
     fn the_gate_refuses_every_state_but_this_format() {
         let (now, next) = (AWS_FORMAT, AWS_FORMAT + 1);
+        let live = epoch_now() + MARK_LEASE;
         for (state, says) in [
             ("1".to_string(), format!("older than format {}", now)),
             (format!("{}", now - 1), format!("older than format {}", now)),
             (format!("{}", next), format!("newer than format {}", now)),
-            (format!("{}>{} run 0", now, next), format!("being upgraded from format {} to format {}", now, next)),
+            (format!("{}>{} run 0 1", now, next), "may have stopped".to_string()),
+            (format!("{}>{} run 0 {}", now, next, live), format!("being upgraded from format {} to format {} by a version", now, next)),
+            (format!("{}>{} run 0", now, next), "cannot read".to_string()),
             ("one".to_string(), "cannot read".to_string()),
         ] {
             let refusal = gate(&store_at(Some(&state))).unwrap_err();
 
-            assert_eq!(refusal.status.as_u16(), 503, "{}", state);
+            assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None), "{}", state);
             assert!(refusal.message.contains(&says), "{}: {}", state, refusal.message);
         }
+    }
+
+    /// A `503` with `Retry-After` goes out only while a live lease holds on a step this chain does,
+    /// the first one included, whose target is older than the format the chain reads. A step the
+    /// chain does not do, or a lease that is not later than the gate's clock, is a `409`.
+    /// Revert: answer the live arm `409`, judge the lease with `>=`, drop the step test, or narrow
+    /// it to a target of the format the chain reads → red.
+    #[test]
+    fn the_gate_waits_only_on_a_live_lease_over_a_step_its_chain_does() {
+        let step = |_: &StepContext| -> Result<(), String> { Ok(()) };
+        let steps: [AwsUpgradeStep; 1] = [&step];
+        let migrations = two_migrations(&steps);
+        let chain = AwsUpgradeChain { reads: 3, migrations: &migrations };
+        let live = T + 1;
+
+        for (state, answer, says) in [
+            (format!("1>2 run 0 {}", live), (503, Some(30)), "Try again once the upgrade has finished"),
+            (format!("2>3 run 1 {}", live), (503, Some(30)), "Try again once the upgrade has finished"),
+            (format!("0>1 run 0 {}", live), (409, None), "by a version this deployment does not match"),
+            (format!("3>4 run 0 {}", live), (409, None), "by a version this deployment does not match"),
+            (format!("1>3 run 0 {}", live), (409, None), "by a version this deployment does not match"),
+            (format!("1>2 run 0 {}", T), (409, None), "may have stopped"),
+        ] {
+            let refusal = gate_for(&store_at(Some(&state)), &chain, T).unwrap_err();
+
+            assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), answer, "{}", state);
+            assert!(refusal.message.contains(says), "{}: {}", state, refusal.message);
+        }
+
+        let refusal = gate_for(&store_at(Some(&format!("1>2 run 0 {}", T))), &chain, T).unwrap_err();
+        assert!(refusal.message.contains(&format!("ran out at {}", T)) && refusal.message.contains("--takeover"), "{}", refusal.message);
     }
 
     /// Format 1 shared its object keys between warehouses, so this build's chain does not reach it.
@@ -589,7 +922,7 @@ mod tests {
     fn a_format_1_warehouse_is_sent_to_be_made_again_not_upgraded() {
         let refusal = gate(&store_at(Some("1"))).unwrap_err();
 
-        assert_eq!(refusal.status.as_u16(), 503);
+        assert_eq!(refusal.status.as_u16(), 409);
         assert!(refusal.message.contains("Make it again under a new id"), "{}", refusal.message);
         assert!(refusal.message.contains("no older format is upgraded"), "{}", refusal.message);
         assert!(!refusal.message.contains("operator has to upgrade"), "{}", refusal.message);
@@ -604,14 +937,15 @@ mod tests {
         let chain = AwsUpgradeChain { reads: 3, migrations: &migrations };
 
         for (state, says) in [("2", "operator has to upgrade"), ("1", "format 2 is the oldest one upgraded")] {
-            let refusal = gate_for(&store_at(Some(state)), &chain).unwrap_err();
+            let refusal = gate_for(&store_at(Some(state)), &chain, T).unwrap_err();
+            assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None), "{}", state);
             assert!(refusal.message.contains(says), "{}: {}", state, refusal.message);
         }
     }
 
     #[test]
     fn a_mark_refuses_a_write_prepared_before_it() {
-        let mark = format!("{}>{} run 0", AWS_FORMAT, AWS_FORMAT + 1);
+        let mark = format!("{}>{} run 0 {}", AWS_FORMAT, AWS_FORMAT + 1, epoch_now() + MARK_LEASE);
         let store = store_at(Some(&AWS_FORMAT.to_string()));
         let fence = gate(&store).unwrap();
 
@@ -672,7 +1006,7 @@ mod tests {
         assert_eq!(report, AwsUpgradeReport { warehouse: "w".into(), from: 1, to: 2, took_over: None, steps_run: 2 });
         assert_eq!(
             *seen.lock().unwrap(),
-            vec![FormatFence::At("1>2 me 0".into()), FormatFence::At("1>2 me 1".into())]
+            vec![FormatFence::At(format!("1>2 me 0 {}", T + MARK_LEASE)), FormatFence::At(format!("1>2 me 1 {}", T + MARK_LEASE))]
         );
         assert_eq!(store.read_format().unwrap().as_deref(), Some("2"));
         assert_eq!(store.get_head(PalletNamespace::User, "main").unwrap(), RefHead::Live(HEAD_A.into()));
@@ -699,7 +1033,7 @@ mod tests {
 
     #[test]
     fn a_mark_on_record_is_refused_without_takeover_and_resumed_with_it() {
-        let store = store_at(Some("1>2 dead 1"));
+        let store = store_at(Some("1>2 dead 1 5"));
         let ran = Mutex::new(Vec::new());
         let first = |_: &StepContext| -> Result<(), String> {
             ran.lock().unwrap().push(1);
@@ -715,7 +1049,7 @@ mod tests {
 
         let refusal = upgrade(&store, &chain, "w", &options("me", false)).unwrap_err();
         assert!(refusal.contains("--takeover"), "{}", refusal);
-        assert_eq!(store.read_format().unwrap().as_deref(), Some("1>2 dead 1"));
+        assert_eq!(store.read_format().unwrap().as_deref(), Some("1>2 dead 1 5"));
 
         // The run taken over may have died mid-wait, so the takeover waits before its first step.
         let wait = Duration::from_millis(200);
@@ -742,7 +1076,7 @@ mod tests {
         let store = store_at(Some("1"));
         let taken_over = |context: &StepContext| -> Result<(), String> {
             // While this run's step is running, an operator takes the upgrade over.
-            store.set_format(Some("1>2 other 0"));
+            store.set_format(Some("1>2 other 0 9"));
             match lift(context.refs, &context.fence, ExpectedHead::Unborn, HEAD_A) {
                 CasOutcome::FormatMoved => Err("fenced out".into()),
                 other => Err(format!("wrote through a stale mark: {:?}", other)),
@@ -756,14 +1090,14 @@ mod tests {
 
         assert!(error.contains("fenced out"), "{}", error);
         assert_eq!(store.get_head(PalletNamespace::User, "main").unwrap(), RefHead::Absent);
-        assert_eq!(store.read_format().unwrap().as_deref(), Some("1>2 other 0"));
+        assert_eq!(store.read_format().unwrap().as_deref(), Some("1>2 other 0 9"));
     }
 
     #[test]
     fn a_run_that_loses_its_mark_between_steps_stops() {
         let store = store_at(Some("1"));
         let step = |_: &StepContext| -> Result<(), String> {
-            store.set_format(Some("1>2 other 0"));
+            store.set_format(Some("1>2 other 0 9"));
             Ok(())
         };
         let steps: [AwsUpgradeStep; 1] = [&step];
@@ -773,7 +1107,7 @@ mod tests {
         let error = upgrade(&store, &chain, "w", &options("me", false)).unwrap_err();
 
         assert!(error.contains("another run took this upgrade over"), "{}", error);
-        assert_eq!(store.read_format().unwrap().as_deref(), Some("1>2 other 0"));
+        assert_eq!(store.read_format().unwrap().as_deref(), Some("1>2 other 0 9"));
     }
 
     #[test]
@@ -787,8 +1121,253 @@ mod tests {
         let error = upgrade(&store, &chain, "w", &options("me", false)).unwrap_err();
 
         assert!(error.contains("disk on fire") && error.contains("--takeover"), "{}", error);
-        assert_eq!(store.read_format().unwrap().as_deref(), Some("1>2 me 0"));
-        assert!(gate_for(&store, &chain).is_err());
+        assert!(error.contains("This run let its hold lapse."), "{}", error);
+        assert_eq!(store.read_format().unwrap(), Some(format!("1>2 me 0 {}", T)));
+        assert_eq!(store.format_swaps(), vec![format!("1>2 me 0 {}", T + MARK_LEASE), format!("1>2 me 0 {}", T)]);
+
+        // The run said it stopped, so the gate does not wait on it.
+        let refusal = gate_for(&store, &chain, T).unwrap_err();
+        assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None));
+        assert!(refusal.message.contains("may have stopped"), "{}", refusal.message);
+    }
+
+    /// The lease is set at each write the run already makes, from the run's own clock: past the
+    /// wait at the mark and the takeover, by [`MARK_LEASE`] at every step advance, the last one of
+    /// each migration included. Revert: drop the renewal at an advance, or the wait from the mark's
+    /// lease → red.
+    #[test]
+    fn every_write_of_a_run_renews_its_lease_from_its_own_clock() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+
+        let step = |_: &StepContext| -> Result<(), String> { Ok(()) };
+        let steps: [AwsUpgradeStep; 2] = [&step, &step];
+        let migrations = two_migrations(&steps);
+        let chain = AwsUpgradeChain { reads: 3, migrations: &migrations };
+
+        // Each read of the clock is 100 seconds later than the last; the wait rounds up to 1.
+        let clock = Arc::new(AtomicU64::new(T));
+        let ticks = Arc::clone(&clock);
+        let now = Box::new(move || ticks.fetch_add(100, Ordering::SeqCst));
+        let options = UpgradeOptions { wait: Duration::from_millis(1), now, ..options("me", false) };
+
+        let store = store_at(Some("1"));
+        upgrade(&store, &chain, "w", &options).unwrap();
+
+        let lease = |tick: u64| T + tick * 100 + MARK_LEASE;
+        assert_eq!(
+            store.format_swaps(),
+            vec![
+                format!("1>2 me 0 {}", lease(0) + 1),
+                format!("1>2 me 1 {}", lease(1)),
+                format!("1>2 me 2 {}", lease(2)),
+                "2".to_string(),
+                format!("2>3 me 0 {}", lease(3) + 1),
+                format!("2>3 me 1 {}", lease(4)),
+                format!("2>3 me 2 {}", lease(5)),
+                "3".to_string(),
+            ]
+        );
+
+        // A takeover's mark is leased past its wait too.
+        let store = store_at(Some("2>3 dead 1 5"));
+        clock.store(T, Ordering::SeqCst);
+        upgrade(&store, &chain, "w", &UpgradeOptions { takeover: true, ..options }).unwrap();
+        assert_eq!(store.format_swaps()[0], format!("2>3 me 1 {}", lease(0) + 1));
+    }
+
+    /// Inside a route the request may already have written, so `fenced`'s refusals say it stopped
+    /// before this write, and none promises by `Retry-After` that it changed nothing, which the
+    /// gate at a request's start does.
+    ///
+    /// Revert: drop `in_route`'s removal of `Retry-After` → red on both 503 rows; give `fenced_by`
+    /// the request-start form → red on every row.
+    #[test]
+    fn a_refusal_inside_a_route_says_the_request_stopped_there() {
+        let step = |_: &StepContext| -> Result<(), String> { Ok(()) };
+        let steps: [AwsUpgradeStep; 1] = [&step];
+        let migrations = two_migrations(&steps);
+        let chain = AwsUpgradeChain { reads: 3, migrations: &migrations };
+        let live = format!("2>3 run 0 {}", T + 1);
+        let unmatched = format!("3>4 run 0 {}", T + 1);
+        let stopped = "The request stopped before this write; what it wrote before then stays.";
+        let unchanged = "Nothing in it was changed.";
+        let moved = |outcome: &CasOutcome| *outcome == CasOutcome::FormatMoved;
+
+        // The first gate, before the route's write through it.
+        for (state, status, at_start_waits) in [(&live, 503, Some(30)), (&unmatched, 409, None)] {
+            let store = store_at(Some(state));
+            let refusal = fenced_by(
+                &store,
+                |refs: &MemoryRefStore| judge(refs, &chain, T),
+                in_route,
+                |_: &FormatFence| -> HeadResult<CasOutcome> { panic!("a refused gate runs no write") },
+                moved,
+            )
+            .unwrap_err();
+
+            assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (status, None), "{}", state);
+            assert!(refusal.message.contains(stopped) && !refusal.message.contains(unchanged), "{}", refusal.message);
+
+            let at_start = gate_for(&store, &chain, T).unwrap_err();
+            assert_eq!((at_start.status.as_u16(), at_start.retry_after_seconds), (status, at_start_waits), "{}", state);
+            assert!(at_start.message.contains(unchanged) && !at_start.message.contains(stopped), "{}", at_start.message);
+        }
+
+        // The second gate, after a write whose fence a mark moved.
+        let store = store_at(Some("3"));
+        let refusal = fenced_by(
+            &store,
+            |refs: &MemoryRefStore| judge(refs, &chain, T),
+            in_route,
+            |_: &FormatFence| {
+                store.set_format(Some(&live));
+                Ok(CasOutcome::FormatMoved)
+            },
+            moved,
+        )
+        .unwrap_err();
+
+        assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (503, None));
+        assert!(refusal.message.contains(stopped) && !refusal.message.contains(unchanged), "{}", refusal.message);
+    }
+
+    /// A run whose swap answers an error first takes away that write's condition, then lapses the
+    /// mark it wrote, so no attempt of the failed write that lands late leaves a live lease of this
+    /// run's; it never touches a mark another run left, and names a next step that, followed from
+    /// the state it left, finishes the upgrade.
+    ///
+    /// Revert: take the condition away on every error of a marking or takeover → red on the busy
+    /// and before rows; lapse the written mark first, or drop the takeaway after an unconfirmed
+    /// marking or takeover → red on the late rows; drop any closing swap → red on its row; tell a
+    /// run whose closing swap was taken to run the upgrade again without `--takeover` → red.
+    #[test]
+    fn a_run_whose_swap_fails_takes_away_its_condition_then_lapses() {
+        let step = |_: &StepContext| -> Result<(), String> { Ok(()) };
+        let steps: [AwsUpgradeStep; 1] = [&step];
+        let migrations = recording_chain(&steps);
+        let chain = AwsUpgradeChain { reads: 2, migrations: &migrations };
+        let live = T + MARK_LEASE;
+        let (before, after, busy, late) = (SwapFault::Before, SwapFault::After, SwapFault::Busy, SwapFault::Late(1));
+        let dead = "1>2 dead 1 5".to_string();
+
+        // The swaps of a run from "1": the mark, the advance past the one step, the stamp, each
+        // followed by the closing swaps a failure makes. A takeover of the dead run's mark resumes
+        // past that step, so it swaps its mark, then the stamp.
+        for (row, start, takeover, skip, faults, left, lapsed, hops) in [
+            ("mark, before", "1", false, 0, vec![before], "1".to_string(), false, 1),
+            ("mark, busy", "1", false, 0, vec![busy], "1".to_string(), false, 1),
+            ("mark, after", "1", false, 0, vec![after], format!("1>2 me 0 {}", T), true, 1),
+            ("mark, lands late", "1", false, 0, vec![late], format!("1>2 me 0 {}", T), true, 1),
+            ("mark, closing swaps fail", "1", false, 0, vec![after, before, before], format!("1>2 me 0 {}", live), false, 2),
+            ("takeover, before", dead.as_str(), true, 0, vec![before], dead.clone(), false, 2),
+            ("takeover, busy", dead.as_str(), true, 0, vec![busy], dead.clone(), false, 2),
+            ("takeover, after", dead.as_str(), true, 0, vec![after], format!("1>2 me 1 {}", T), true, 1),
+            ("takeover, lands late", dead.as_str(), true, 0, vec![late], format!("1>2 me 1 {}", T), true, 1),
+            ("advance, before", "1", false, 1, vec![before], format!("1>2 me 0 {}", T), true, 1),
+            ("advance, busy", "1", false, 1, vec![busy], format!("1>2 me 0 {}", T), true, 1),
+            ("advance, after", "1", false, 1, vec![after], format!("1>2 me 1 {}", T), true, 1),
+            ("advance, lands late", "1", false, 1, vec![late], format!("1>2 me 0 {}", T), true, 1),
+            ("advance, closing swaps fail", "1", false, 1, vec![before, before, before], format!("1>2 me 0 {}", live), false, 2),
+            // Still in progress, the advance meets the first closing swap as busy and lands once
+            // the second has looked: the failed write's condition stayed, so its lease is left live.
+            ("advance, lands after both", "1", false, 1, vec![SwapFault::Late(2), busy], format!("1>2 me 1 {}", live), false, 2),
+            ("stamp, before", "1", false, 2, vec![before], format!("1>2 me 1 {}", T), true, 1),
+            ("stamp, after", "1", false, 2, vec![after], "2".to_string(), false, 1),
+            ("stamp, lands late", "1", false, 2, vec![late], format!("1>2 me 1 {}", T), true, 1),
+        ] {
+            let store = store_at(Some(start));
+            store.fail_swaps(skip, &faults);
+
+            let error = upgrade(&store, &chain, "w", &options("me", takeover)).unwrap_err();
+            let on_record = store.read_format().unwrap().unwrap();
+            let closing_failed = error.contains("failed too");
+
+            assert_eq!(on_record, left, "{}: {}", row, error);
+            assert_eq!(error.contains("This run let its hold lapse, leaving"), lapsed, "{}: {}", row, error);
+            assert!(
+                ["error after it was made", "error before it was written", "failed before it was written", "as busy"]
+                    .iter()
+                    .any(|cause| error.contains(cause)),
+                "{}: {}",
+                row,
+                error
+            );
+            assert_eq!(closing_failed, faults.len() > 1, "{}: {}", row, error);
+
+            // No live lease of this run's is left unless a closing swap failed.
+            if !closing_failed {
+                assert!(!(on_record.contains(" me ") && on_record.ends_with(&live.to_string())), "{}: {}", row, on_record);
+            }
+
+            if lapsed {
+                assert!(!error.contains("may have landed"), "{}: {}", row, error);
+            }
+
+            // Follow what each message says until the upgrade finishes, in as many runs as the
+            // state left needs: one, or two where a plain run must first say whose mark holds the
+            // warehouse. A message that names --takeover is refused without it, and one that
+            // does not names a plain run.
+            let mut said = error;
+
+            for _ in 0..hops {
+                let takeover = said.contains("--takeover");
+                assert!(takeover || said.contains("Run the upgrade again"), "{}: {}", row, said);
+
+                if takeover {
+                    let before = store.read_format().unwrap();
+                    assert!(upgrade(&store, &chain, "w", &options("me", false)).is_err(), "{}", row);
+                    assert_eq!(store.read_format().unwrap(), before, "{}", row);
+                }
+
+                match upgrade(&store, &chain, "w", &options("me", takeover)) {
+                    Ok(report) => {
+                        said = String::new();
+                        assert_eq!(report.to, 2, "{}", row);
+                        break;
+                    }
+                    Err(next) => said = next,
+                }
+            }
+
+            assert!(said.is_empty(), "{}: following the messages did not finish the upgrade: {}", row, said);
+            assert_eq!(store.read_format().unwrap().as_deref(), Some("2"), "{}", row);
+        }
+    }
+
+    /// A failed step whose lapse fails still names both failures and leaves the mark live; one
+    /// whose mark another run moved says that run finishes the upgrade, not to take it over.
+    ///
+    /// Revert: advise `--takeover` when the failed step's lapse is not taken → red.
+    #[test]
+    fn a_failed_step_says_what_became_of_its_hold() {
+        let store = store_at(Some("1"));
+        let step = |_: &StepContext| -> Result<(), String> { Err("disk on fire".into()) };
+        let steps: [AwsUpgradeStep; 1] = [&step];
+        let migrations = recording_chain(&steps);
+        let chain = AwsUpgradeChain { reads: 2, migrations: &migrations };
+
+        // The mark is the first swap; the lapse is the second.
+        store.fail_swaps(1, &[SwapFault::Before]);
+        let error = upgrade(&store, &chain, "w", &options("me", false)).unwrap_err();
+
+        assert!(error.contains("disk on fire") && error.contains("Letting this run's hold lapse failed too"), "{}", error);
+        assert_eq!(store.read_format().unwrap(), Some(format!("1>2 me 0 {}", T + MARK_LEASE)));
+
+        let store = store_at(Some("1"));
+        let taken = |_: &StepContext| -> Result<(), String> {
+            store.set_format(Some("1>2 other 0 9"));
+            Err("fenced out".into())
+        };
+        let steps: [AwsUpgradeStep; 1] = [&taken];
+        let migrations = recording_chain(&steps);
+        let chain = AwsUpgradeChain { reads: 2, migrations: &migrations };
+
+        let error = upgrade(&store, &chain, "w", &options("me", false)).unwrap_err();
+
+        assert!(error.contains("fenced out") && error.contains("another run took this upgrade over"), "{}", error);
+        assert!(!error.contains("--takeover"), "{}", error);
+        assert_eq!(store.read_format().unwrap().as_deref(), Some("1>2 other 0 9"));
     }
 
     #[test]
@@ -800,7 +1379,7 @@ mod tests {
             (Some("0"), "no older format is upgraded"),
             (Some("2"), "newer than format 1"),
             (Some("x"), "cannot read"),
-            (Some("0>1 dead 0"), "which this version does not do"),
+            (Some("0>1 dead 0 0"), "which this version does not do"),
             (None, "nothing stored"),
         ] {
             let error = upgrade(&store_at(state), &chain, "w", &options("me", true)).unwrap_err();

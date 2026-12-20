@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use forklift_aws_lambda::format::{gate, upgrade, UpgradeOptions, AWS_FORMAT, CHAIN};
+use forklift_aws_lambda::format::{epoch_now, gate, upgrade, UpgradeOptions, AWS_FORMAT, CHAIN};
 use forklift_aws_lambda::memory::MemoryRefStore;
 use forklift_aws_lambda::store::{FormatFence, RefHead, RefStore};
 use forklift_core::model::remote::TrustAnchorDto;
@@ -89,7 +89,7 @@ fn this_build_serves_the_frozen_items() {
 /// Revert: let the gate serve format 1, or the upgrade stamp it → red.
 #[test]
 fn older_aws_fixtures_upgrade_and_are_served() {
-    let options = UpgradeOptions { owner: "fixture".to_string(), takeover: false, wait: Duration::ZERO };
+    let options = UpgradeOptions { owner: "fixture".to_string(), takeover: false, wait: Duration::ZERO, now: Box::new(epoch_now) };
 
     for (format, path) in fixture_formats() {
         assert!(format <= AWS_FORMAT, "a fixture of AWS format {} is newer than this build's {}", format, AWS_FORMAT);

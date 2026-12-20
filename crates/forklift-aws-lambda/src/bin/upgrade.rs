@@ -99,7 +99,12 @@ fn run(arguments: &Arguments, dynamodb: forklift_aws_lambda::aws::DynamoOps, bri
         return Ok(());
     }
 
-    let options = UpgradeOptions { owner: request_token(), takeover: arguments.takeover, wait: arguments.wait };
+    let options = UpgradeOptions {
+        owner: request_token(),
+        takeover: arguments.takeover,
+        wait: arguments.wait,
+        now: Box::new(format::epoch_now),
+    };
     let mut failed = 0;
 
     // A run that stops part way leaves its mark naming this token, and a later run's refusal names

@@ -31,7 +31,7 @@ use crate::aws::dynamo::{
 use crate::store::{
     CasOutcome, ExpectedHead, FormatFence, FormatStore, IntakeCopy, ObjectAccess, ObjectStore, OffloadedResponse,
     ItemKey, ItemWrite, OfficePrecondition, PromoteOutcome, PutOutcome, PutTarget, RedactionWrite, RedactionsPrecondition, RefHead, RefListing, RefStore,
-    SignatureOutcome, TransientCause, TrustOutcome, TrustWriteOutcome,
+    SignatureOutcome, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome,
 };
 
 /// An in-memory [`ObjectStore`]. Object bytes are the uncompressed wire form, keyed by hash.
@@ -406,6 +406,15 @@ struct RefState {
     /// The format item's state, or `None` while the warehouse has none — the item
     /// `DynamoRefStore` keeps beside the pallets and the anchor.
     format: Option<String>,
+    /// Every state a [`FormatStore::swap_format`] wrote, in order.
+    format_swaps: Vec<String>,
+    /// Failures to inject into later [`FormatStore::swap_format`] calls: how many calls to let
+    /// through first, and the faults the calls after them answer with, in turn.
+    swap_faults: (usize, std::collections::VecDeque<SwapFault>),
+    /// A swap a [`SwapFault::Late`] answered, as how many more [`FormatStore::swap_format`] calls
+    /// it waits for and its expected and new state: it lands at the end of the last of those
+    /// calls, if the item still holds its expected state then.
+    late_swap: Option<(usize, String, String)>,
     /// The stored state of each item [`RefStore::put_items`] writes (the redaction items and the
     /// chunk fence and ledger), keyed by the sort key `DynamoRefStore` gives it.
     items: HashMap<String, String>,
@@ -418,6 +427,24 @@ struct RefState {
     /// An item another writer puts, by sort key and state, just before the next
     /// [`RefStore::put_items`] call checks its conditions.
     racing_write: Option<(String, String)>,
+}
+
+/// Where an injected [`FormatStore::swap_format`] failure falls ([`MemoryRefStore::fail_swap`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwapFault {
+    /// The swap answers [`SwapError::Failed`] and writes nothing.
+    Before,
+    /// The swap writes, when its condition holds, then answers [`SwapError::Unconfirmed`].
+    After,
+    /// The swap answers [`SwapError::Busy`] and writes nothing.
+    Busy,
+    /// The swap answers [`SwapError::Unconfirmed`] and writes nothing yet: it lands just after the
+    /// given number of later swap calls (at least one) have looked at the item and made their own
+    /// writes, if the item still holds the late swap's expected state then. The stand-in for an
+    /// attempt DynamoDB applies after later requests on the item, such as one still in progress
+    /// while the next writes meet it as a conflict. One waits at a time: a `Late` that arrives
+    /// while another is still waiting panics.
+    Late(usize),
 }
 
 /// An in-memory [`RefStore`]. Pallet heads are keyed by their qualified wire reference
@@ -434,6 +461,9 @@ impl Default for MemoryRefStore {
                 pallets: HashMap::new(),
                 trust: None,
                 format: None,
+                format_swaps: Vec::new(),
+                swap_faults: (0, std::collections::VecDeque::new()),
+                late_swap: None,
                 items: HashMap::new(),
                 writes_landing_unknown: 0,
                 writes_refused: std::collections::VecDeque::new(),
@@ -455,6 +485,20 @@ impl MemoryRefStore {
     /// formats were recorded.
     pub fn set_format(&self, state: Option<&str>) {
         self.state.lock().unwrap().format = state.map(str::to_string);
+    }
+
+    /// Make the [`FormatStore::swap_format`] calls after the next `skip` answer an error, each
+    /// with its fault of `faults` in turn, which says what the swap writes and when (see
+    /// [`SwapFault`]): the stand-in for a store error, which on DynamoDB may come before, after or
+    /// without the write committing, or before an attempt that commits later.
+    pub fn fail_swaps(&self, skip: usize, faults: &[SwapFault]) {
+        self.state.lock().unwrap().swap_faults = (skip, faults.iter().copied().collect());
+    }
+
+    /// Every state [`FormatStore::swap_format`] wrote, oldest first: what an upgrade marked and
+    /// stamped, whichever later write replaced it.
+    pub fn format_swaps(&self) -> Vec<String> {
+        self.state.lock().unwrap().format_swaps.clone()
     }
 
     /// Make the next `count` [`RefStore::put_items`] calls that write land, then answer as writes
@@ -949,16 +993,62 @@ impl RefStore for MemoryRefStore {
 }
 
 impl FormatStore for MemoryRefStore {
-    fn swap_format(&self, expected: &str, new: &str) -> Result<bool, String> {
+    fn swap_format(&self, expected: &str, new: &str) -> Result<bool, SwapError> {
         let mut state = self.state.lock().unwrap();
 
-        if state.format.as_deref() != Some(expected) {
-            return Ok(false);
+        let fault = match &mut state.swap_faults {
+            (0, faults) => faults.pop_front(),
+            (skip, faults) => {
+                if !faults.is_empty() {
+                    *skip -= 1;
+                }
+                None
+            }
+        };
+
+        let answer = match fault {
+            Some(SwapFault::Before) => Err(SwapError::Failed("the format swap failed before it was written".to_string())),
+            Some(SwapFault::Busy) => Err(SwapError::Busy),
+            Some(SwapFault::Late(_)) => Err(SwapError::Unconfirmed(
+                "the format swap was answered with an error before it was written".to_string(),
+            )),
+            Some(SwapFault::After) | None => {
+                let taken = state.format.as_deref() == Some(expected);
+
+                if taken {
+                    state.format = Some(new.to_string());
+                    state.format_swaps.push(new.to_string());
+                }
+
+                match fault {
+                    Some(_) => Err(SwapError::Unconfirmed(
+                        "the format swap was answered with an error after it was made".to_string(),
+                    )),
+                    None => Ok(taken),
+                }
+            }
+        };
+
+        // A swap answered late from an earlier call lands after this call's own write, once it
+        // has waited for the calls it was given.
+        match state.late_swap.take() {
+            Some((1, late_expected, late_new)) => {
+                if state.format.as_deref() == Some(late_expected.as_str()) {
+                    state.format = Some(late_new.clone());
+                    state.format_swaps.push(late_new);
+                }
+            }
+            Some((calls, late_expected, late_new)) => state.late_swap = Some((calls - 1, late_expected, late_new)),
+            None => {}
         }
 
-        state.format = Some(new.to_string());
+        if let Some(SwapFault::Late(calls)) = fault {
+            // One late swap at a time: a second would replace the first, which then never lands.
+            assert!(state.late_swap.is_none(), "a late swap is already waiting to land; inject one at a time");
+            state.late_swap = Some((calls.max(1), expected.to_string(), new.to_string()));
+        }
 
-        Ok(true)
+        answer
     }
 }
 
@@ -1030,5 +1120,26 @@ mod tests {
 
         // An empty batch is trivially complete.
         assert!(store.objects_missing(&[]).expect("bulk probe").is_empty());
+    }
+
+    /// A late swap lands after exactly the calls it waits for, and a second one injected while
+    /// the first still waits is refused rather than silently replacing it.
+    #[test]
+    fn a_late_swap_lands_after_its_calls_and_waits_alone() {
+        let store = MemoryRefStore::new();
+        store.set_format(Some("1"));
+        store.fail_swaps(0, &[SwapFault::Late(2)]);
+
+        assert!(matches!(store.swap_format("1", "2"), Err(SwapError::Unconfirmed(_))));
+        assert_eq!(store.swap_format("x", "y"), Ok(false));
+        assert_eq!(store.read_format().unwrap().as_deref(), Some("1"));
+        assert_eq!(store.swap_format("x", "y"), Ok(false));
+        assert_eq!(store.read_format().unwrap().as_deref(), Some("2"));
+
+        store.set_format(Some("1"));
+        store.fail_swaps(0, &[SwapFault::Late(2), SwapFault::Late(1)]);
+        let _ = store.swap_format("1", "2");
+        let second = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.swap_format("1", "3")));
+        assert!(second.is_err(), "a second late swap while one waits must panic");
     }
 }

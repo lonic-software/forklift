@@ -265,6 +265,23 @@ pub fn add<R: RefStore + ?Sized>(refs: &R, hash: &str, statement: &str) -> Resul
     add_at(refs, hash, statement, epoch_seconds(SystemTime::now()), &pause)
 }
 
+/// How [`add_at`] words a refusal of the warehouse's format: that nothing in it was changed only
+/// while no write of the add's may have landed. A write of unknown fate may still commit after a
+/// later one is certainly refused, so once one was made the refusal says a write may have landed.
+fn refused(fate_unknown: bool) -> impl Fn(crate::HeadError) -> crate::HeadError {
+    move |error| match fate_unknown {
+        false => format::at_start(error),
+        true => crate::HeadError {
+            message: format!(
+                "{} A write of this command's may have landed before it was refused; `list` shows \
+                whether the statement is in place.",
+                error.message
+            ),
+            ..error
+        },
+    }
+}
+
 /// [`add`], withheld at `now`, calling `pause` with the attempt's index (from 0) before reading
 /// the item again after a write refused as transient.
 fn add_at<R: RefStore + ?Sized>(
@@ -295,7 +312,7 @@ fn add_at<R: RefStore + ?Sized>(
 
                 if held.statement == statement {
                     // Nothing is written, but the answer still says the warehouse is served.
-                    format::gate(refs).map_err(|error| error.message)?;
+                    format::judgment(refs, refused(fate_unknown)).map_err(|error| error.message)?;
                     return Ok(if fate_unknown { Added::Uncertain } else { Added::Unchanged });
                 }
 
@@ -314,7 +331,7 @@ fn add_at<R: RefStore + ?Sized>(
                 .map_err(crate::HeadError::internal),
         };
 
-        match format::fenced(refs, write, |outcome| *outcome == RedactionWrite::FormatMoved)
+        match format::fenced_as(refs, refused(fate_unknown), write, |outcome| *outcome == RedactionWrite::FormatMoved)
             .map_err(|error| error.message)?
         {
             RedactionWrite::Written => return Ok(added),
@@ -411,6 +428,44 @@ mod tests {
         assert_eq!(list(&refs).unwrap()[0].item, WithheldItem::new("court order 2", 7));
 
         assert_eq!(add_at(&refs, &hash, "court order 2", 9, &pause).unwrap(), Added::Unchanged);
+    }
+
+    // A refusal says nothing was changed only while no write of the add's may have landed, at
+    // both of the add's gates: over a statement in place, and before its own write.
+    // Revert: swap the two forms in `refused` → red on every row.
+    #[test]
+    fn a_refused_add_says_nothing_changed_only_when_nothing_of_it_can_have_landed() {
+        let mark = format!("{}>{} operator 0 99999999999", format::AWS_FORMAT, format::AWS_FORMAT + 1);
+        let unchanged = "Nothing in it was changed.";
+        let landed = "A write of this command's may have landed before it was refused";
+
+        // Its write lands with an unknown fate, and the warehouse is marked before it reads again.
+        let refs = served();
+        let hash = "f5".repeat(32);
+        refs.land_next_writes_unknown(1);
+        let refused = add_at(&refs, &hash, "court order", 7, &|_| refs.set_format(Some(&mark))).unwrap_err();
+        assert!(refused.contains(landed) && !refused.contains(unchanged), "{}", refused);
+        assert!(refused.contains("being upgraded"), "{}", refused);
+
+        // It finds its statement in place in a marked warehouse, with no write of its own.
+        let refs = served();
+        assert_eq!(add_at(&refs, &hash, "court order", 7, &|_| {}).unwrap(), Added::Added);
+        refs.set_format(Some(&mark));
+        let refused = add_at(&refs, &hash, "court order", 9, &|_| {}).unwrap_err();
+        assert!(refused.contains(unchanged) && !refused.contains(landed), "{}", refused);
+
+        // Its write is refused by the mark before any write of its own.
+        let refs = served();
+        refs.set_format(Some(&mark));
+        let refused = add_at(&refs, &hash, "court order", 7, &|_| {}).unwrap_err();
+        assert!(refused.contains(unchanged) && !refused.contains(landed), "{}", refused);
+
+        // Its second write is refused by the mark, after a first of unknown fate that did not land.
+        let refs = served();
+        refs.refuse_next_writes(&[TransientCause::FateUnknown]);
+        let refused = add_at(&refs, &hash, "court order", 7, &|_| refs.set_format(Some(&mark))).unwrap_err();
+        assert!(refused.contains(landed) && !refused.contains(unchanged), "{}", refused);
+        assert!(refs.items().iter().all(|(entity, _, _)| !entity.starts_with("withheld#")), "nothing landed");
     }
 
     // Revert: count every transient refusal as a write of unknown fate → the throttled add reads

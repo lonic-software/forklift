@@ -117,21 +117,54 @@ network filesystem is unverified, and read-only locking has only been run on mac
 
 The AWS head has its own format number and its own chain, since what it keeps is DynamoDB items rather
 than files. Each warehouse records its format in one item, `entity = "format"`, in its own partition.
-Its `state` is the format number, or `N>M owner step` while an upgrade from `N` to `M` holds it.
+Its `state` is the format number, or `N>M owner step until` while an upgrade from `N` to `M` holds
+it: `owner` is the run's token, `step` how many of that migration's steps it has done, and `until`
+its lease, a time in whole seconds since the Unix epoch until which the run promises to be alive.
+`forklift-aws-upgrade` sets the lease past its wait, by 600 seconds, when it marks or takes over a
+warehouse, and renews it by 600 seconds at each step it finishes. Before it stops with an error
+after it wrote, or tried to write, its mark, it first takes away the failed write's condition: over
+the state that write expected, it writes its own mark with the lease set to the current time. Once
+that is taken, no attempt of the failed write can land later. After a failed step, advance or stamp, that state is the
+mark the run holds. After a failed marking or takeover, it is the state the run found, so the run
+writes it only when the store could not confirm the failed write's fate: a write the store answered
+as busy or failed wrote nothing, and the warehouse is left as it was. When that first write is not
+taken or fails, the run then sets to the current time the lease of the mark the failed write wrote.
+An unconfirmed marking therefore leaves the warehouse marked with a lapsed lease even when the
+marking itself never landed. A run that dies without returning, or whose closing writes fail and
+leave the failed write's condition in place, leaves its lease to run out. A state is parsed
+strictly: one that does not print back to the same text, the four-field mark of earlier versions
+included, is one the deployment cannot read.
 
-Every request reads that item strongly consistent before anything else, and is refused with a `503`
-unless the state is exactly the format the deployment reads:
+Every request reads that item strongly consistent before anything else, and is refused unless the
+state is exactly the format the deployment reads. A refusal is a `503` with `Retry-After` only while
+the lease is live (later than the deployment's clock) on an upgrade step this deployment's own chain
+does, since that refusal ends by itself; every other refusal is a `409` with no `Retry-After`, which
+waiting is not known to end. A refusal at the start of a request says nothing in the warehouse was
+changed. A write inside a request gates again before it commits; a refusal there says the request
+stopped before that write and that what it wrote before then stays, and carries no `Retry-After`,
+so the live lease there is a `503` without it:
 
 | State | The request | Way out |
 |---|---|---|
 | The deployment's format | is served | Nothing to do. |
 | Absent, and nothing stored in the warehouse | is served; its first write records the format | Nothing to do. |
-| Absent, with data stored | is refused | Make the warehouse again under a new id. |
-| Older, and the chain reaches it | is refused | The operator runs `forklift-aws-upgrade`. |
-| Older than the chain reaches | is refused | Make the warehouse again under a new id. |
-| Newer | is refused | Update the deployment. |
-| An upgrade | is refused | Wait for the upgrade, or have the operator run it again. |
-| Anything else | is refused | Nothing to guess at: the state was not written by Forklift. |
+| Absent, with data stored | `409` | Make the warehouse again under a new id. |
+| Older, and the chain reaches it | `409` | The operator runs `forklift-aws-upgrade`. |
+| Older than the chain reaches | `409` | Make the warehouse again under a new id. |
+| Newer | `409` | Update the deployment. |
+| An upgrade this deployment's chain does, lease live | `503` with `Retry-After`; `503` without it inside a request | Wait for the upgrade. |
+| An upgrade this deployment's chain does not do, lease live | `409` | Update the deployment, or wait for the operator to finish the upgrade. |
+| An upgrade whose lease has lapsed | `409` | Once the operator is sure the run has stopped, they run the upgrade again with `--takeover`. |
+| Anything else | `409` | Nothing to guess at: the state was not written by this version of Forklift. |
+
+The lease only chooses between two refusals, so a wrong judgment of it never lets a request
+through. It assumes the operator's clock and the deployment's agree to well within the lease, and
+that no step outlasts it: a step that does, or an operator clock running behind, gets the lapsed
+`409` while the run is still going, and an operator clock running ahead keeps a dead run's mark,
+or one its run let lapse, answered as live for that much longer.
+
+A write that gates again and finds the state changed and then back to what it was, while the write
+was being made, is refused with a `503` and no `Retry-After`, whatever the state holds.
 
 Every ref and trust write is a transaction whose first action is that check: a `ConditionCheck` on the
 state the request read, which never rewrites it, or, for a new warehouse, a `Put` of the format item

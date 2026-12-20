@@ -18,8 +18,8 @@
 //! | `<warehouse>` | `chunk-fence`    | `state = <json>`   | the round of chunk deletion    |
 //! | `<warehouse>` | `chunk-ledger`   | `state = <json>`   | the recipes chunk rounds owe   |
 //!
-//! The format item's `state` is the format number (`1`), or `N>M owner step` while an upgrade
-//! from `N` to `M` holds it (`crate::format`). Every ref and trust write carries a fence on it as
+//! The format item's `state` is the format number (`1`), or `N>M owner step until` while an
+//! upgrade from `N` to `M` holds it, `until` being its run's lease (`crate::format`). Every ref and trust write carries a fence on it as
 //! the first action of its transaction: a `ConditionCheck` on the state the request's gate read,
 //! which never rewrites the item and so can never erase an upgrade's mark, or, in a new
 //! warehouse's empty partition, a `Put` stamping it conditioned on its absence ([`FormatFence`]).
@@ -120,7 +120,7 @@ use crate::reissue::request_token;
 use crate::store::{
     CasOutcome, ExpectedHead, FormatFence, FormatStore, ItemKey, ItemWrite, OfficePrecondition, RedactionWrite, RedactionsPrecondition,
     RefHead, RefListing,
-    RefStore, TransientCause, TrustOutcome, TrustWriteOutcome, TRANSACTION_ATTEMPT_TIMEOUT,
+    RefStore, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome, TRANSACTION_ATTEMPT_TIMEOUT,
 };
 
 /// The partition-key attribute: the warehouse id.
@@ -1228,8 +1228,10 @@ impl FormatStore for DynamoRefStore {
     /// issues every conditional write through `TransactWriteItems`. Every ref and trust write
     /// checks the same item, so a busy warehouse refuses the swap transiently; it is re-issued
     /// under the same token, which makes an attempt that landed answer success rather than a
-    /// moved state. Refused through every attempt, it is an error.
-    fn swap_format(&self, expected: &str, new: &str) -> Result<bool, String> {
+    /// moved state. Refused through every attempt, it is [`SwapError::Busy`]; once an attempt's
+    /// fate is unknown, or one is still running, it may land however the rest end, so a later
+    /// failure is [`SwapError::Unconfirmed`].
+    fn swap_format(&self, expected: &str, new: &str) -> Result<bool, SwapError> {
         let update = Update::builder()
             .set_key(Some(self.key(ENTITY_FORMAT)))
             .table_name(&self.table)
@@ -1243,16 +1245,7 @@ impl FormatStore for DynamoRefStore {
         let token = request_token();
 
         self.bridge.block_on(async {
-            // Once an attempt's fate is unknown, or one is still running, the swap may land
-            // however the rest end: what the operator is told next has to say so.
             let mut uncertain = false;
-            let may_have_landed = |message: String| {
-                format!(
-                    "{} The write may still have landed, leaving the format item holding \"{}\". \
-                    Run the upgrade again: it reads the state on record and says what is left.",
-                    message, new
-                )
-            };
 
             for wait in FORMAT_SWAP_WAITS {
                 tokio::time::sleep(wait).await;
@@ -1267,18 +1260,16 @@ impl FormatStore for DynamoRefStore {
                     Ok(Some(Refusal::Transient(TransientCause::InProgress | TransientCause::FateUnknown))) => {
                         uncertain = true
                     }
-                    Err(error) if uncertain => return Err(may_have_landed(error)),
-                    Err(error) => return Err(error),
+                    Err(error) if uncertain => return Err(SwapError::Unconfirmed(error)),
+                    Err(error) => return Err(SwapError::Failed(error)),
                 }
             }
 
             match uncertain {
-                true => Err(may_have_landed(
-                    "DynamoDB could not confirm the format item's write in any attempt.".to_string(),
+                true => Err(SwapError::Unconfirmed(
+                    "DynamoDB could not confirm the format item's write in any attempt".to_string(),
                 )),
-                false => Err("DynamoDB refused the format item's write through every attempt: the \
-                    warehouse stayed busy. Nothing was changed; run the upgrade again."
-                    .to_string()),
+                false => Err(SwapError::Busy),
             }
         })
     }

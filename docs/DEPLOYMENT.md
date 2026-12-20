@@ -294,7 +294,7 @@ whether another holds an object.
 
 A warehouse in AWS format 1 kept one `objects/{hash}` and `signatures/{hash}` key for every
 warehouse in the bucket. Nothing reads those keys, and the format gate refuses such a warehouse with
-a `503` that says to make it again under a new id (`docs/format/WAREHOUSE_FORMAT.md`). Its keys stay
+a `409` that says to make it again under a new id (`docs/format/WAREHOUSE_FORMAT.md`). Its keys stay
 in the bucket until the operator deletes them: they are the keys that are exactly `objects/{hash}`
 or `signatures/{hash}`, with no further `/`. Select them one by one by that whole shape, never with
 a prefix or recursive delete: a format 2 warehouse id may itself be 64 hex characters, and then
@@ -428,9 +428,12 @@ of the key schema and need no separate declaration when you create the table; Dy
 schemaless beyond the key.
 
 The format item records the warehouse's format (`docs/format/WAREHOUSE_FORMAT.md`, "The AWS head").
-Every request reads it strongly consistent before anything else and is refused with a `503` unless
-it holds exactly the format the deployment reads; a warehouse with nothing stored is new, and its
-first write records the format.
+Every request reads it strongly consistent before anything else and is refused unless it holds
+exactly the format the deployment reads: with a `503` and `Retry-After` while the lease of an upgrade
+this deployment's own chain does is live, and with a `409` otherwise. A write gates again before it
+commits, and a request refused there may already have written, so it gets no `Retry-After`; nor
+does a write that finds the format item changed and changed back meanwhile, which is a `503`. A warehouse with nothing stored
+is new, and its first write records the format.
 
 ### The CAS
 
@@ -991,10 +994,12 @@ deployer-supplied, out-of-repo mechanism.
   not surprised by it; there is no operator action this document can recommend beyond awareness.
 
 * **Upgrading a warehouse's format.** A deployment that reads a newer format refuses every
-  warehouse in an older one with a `503` until it is upgraded, so a format break is an outage
-  across the stack until every warehouse is upgraded. Deploy the new version, then run its
-  `forklift-aws-upgrade` (built with the crate, `cargo build -p forklift-aws-lambda --release
-  --bin forklift-aws-upgrade`) from a machine with the operator's credentials:
+  warehouse in an older one with a `409` until it is upgraded, so a format break is an outage
+  across the stack until every warehouse is upgraded. Deploy the new version first: running the
+  upgrader before updating the deployment usually gets clients a `409`, and a wait first where
+  this deployment's chain carries the step. Then run its `forklift-aws-upgrade` (built with the
+  crate, `cargo build -p forklift-aws-lambda --release --bin forklift-aws-upgrade`) from a
+  machine with the operator's credentials:
 
   ```sh
   forklift-aws-upgrade --table <table> --all
