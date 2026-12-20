@@ -282,8 +282,10 @@ impl WarehouseHandle {
             // format. Before anything in the warehouse is read as this build's format.
             let format_lease = warehouse_utils::hold_warehouse_format(&root, warehouse_utils::Head::Server)
                 .map_err(|e| match &e {
+                    forklift_core::error::CoreError::Refusal { code: RefusalCode::WarehouseUpgradeRunning, .. } =>
+                        ServingRefusal::Upgrading(String::from(e)),
                     forklift_core::error::CoreError::Refusal { code: RefusalCode::WarehouseFormatOlder | RefusalCode::WarehouseFormatNewer
-                         | RefusalCode::WarehouseUpgradeIncomplete | RefusalCode::WarehouseUpgradeRunning, .. } =>
+                         | RefusalCode::WarehouseUpgradeIncomplete, .. } =>
                         ServingRefusal::OtherFormat(String::from(e)),
                     _ => ServingRefusal::Unreadable(String::from(e)),
                 })?;
@@ -428,9 +430,14 @@ enum ServingRefusal {
     /// It holds a clone that has not finished: it is resumed or deleted first.
     Unfinished(String),
 
-    /// It is in a format this build does not read, or an upgrade of it has not finished or is
-    /// running. One whose format could not be checked is [`ServingRefusal::Unreadable`]. The others this server holds are served all the same.
+    /// It is in a format this build does not read, or an upgrade of it stopped before it finished
+    /// and none is running: only the operator ends either. One whose format could not be checked is
+    /// [`ServingRefusal::Unreadable`]. The others this server holds are served all the same.
     OtherFormat(String),
+
+    /// An upgrade holds its format lock right now. It can be served once the upgrade finishes, if
+    /// the upgrade leaves it in the format this server reads.
+    Upgrading(String),
 
     /// A newer Forklift wrote its trust file, or, in a root never served, the trust file's copy,
     /// which only a server of that version reads.
@@ -471,6 +478,7 @@ impl ServingRefusal {
             ServingRefusal::Busy(reason)
             | ServingRefusal::Unfinished(reason)
             | ServingRefusal::OtherFormat(reason)
+            | ServingRefusal::Upgrading(reason)
             | ServingRefusal::NewerTrust(reason)
             | ServingRefusal::Unreadable(reason) => reason,
             ServingRefusal::Changing => format!(
@@ -2944,13 +2952,30 @@ fn resolve_handle(state: &AppState,
             ),
             // Not the gate's own refusal: its next step names this server's directories and a
             // command only its operator can run. The cause goes to the log for the same reason.
+            // No wait ends it, so a 409, which carries no `Retry-After` (a 503 that is not damage
+            // would, and a client would wait it out).
             ServingRefusal::OtherFormat(reason) => {
                 tracing::error!(warehouse = %id, %reason, "the warehouse is not served: its format");
                 (
-                    StatusCode::SERVICE_UNAVAILABLE,
+                    StatusCode::CONFLICT,
                     format!(
                         "Warehouse \"{}\" is unavailable: it is not in the format this server reads, or \
-                        it is being upgraded. The server's operator has to upgrade it or this server.",
+                        an upgrade of it stopped before it finished. Only the server's operator can \
+                        fix it, and the server's log says how.",
+                        id
+                    ),
+                )
+            }
+            // The upgrade ends by itself, so the client is told to try again: a 503, which carries
+            // `Retry-After`. The message promises no serve after it: an upgrade to a format newer
+            // than this server reads ends in the 409 above.
+            ServingRefusal::Upgrading(reason) => {
+                tracing::warn!(warehouse = %id, %reason, "the warehouse is not served: it is being upgraded");
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!(
+                        "Warehouse \"{}\" is unavailable while it is being upgraded. Try again once \
+                        the upgrade finishes.",
                         id
                     ),
                 )
@@ -9131,6 +9156,56 @@ mod tests {
         }
     }
 
+    /// A warehouse this server cannot read the format of is refused before it is served, and only a
+    /// running upgrade, which ends by itself, is answered with a wait: a 503 with `Retry-After`. An
+    /// older or newer format, or an upgrade that stopped before it finished, is a 409 with no
+    /// `Retry-After`, which names the operator and no path on this host, since only the operator
+    /// ends it. Every other warehouse is still served, and once the format is this server's and no
+    /// upgrade runs, the warehouse is served too.
+    ///
+    /// Revert: answer the stopped formats 503 → they carry `Retry-After` → red. Map a running
+    /// upgrade with the other formats → it is a 409 with no wait → red. Resolve past the format
+    /// check → the other format is served as this build's → red.
+    #[test]
+    fn only_a_running_upgrade_answers_a_warehouse_in_another_format_with_a_wait() {
+        let refused_for_good = "Warehouse \"w\" is unavailable: it is not in the format this server reads, or an \
+            upgrade of it stopped before it finished. Only the server's operator can fix it, and the server's log says how.";
+        // (what, the marker's entries, an upgrade holds the format lock, the status, `Retry-After`, the body)
+        for (what, marker, upgrading, status, wait, body) in [
+            ("older format", "format 0\nfull\n", false, StatusCode::CONFLICT, false, refused_for_good),
+            ("newer format", "format 2\nfull\n", false, StatusCode::CONFLICT, false, refused_for_good),
+            ("stopped upgrade", "format 1\nfull\nupgrading 2 0\n", false, StatusCode::CONFLICT, false, refused_for_good),
+            // The marker an upgrade writes while it runs: only its lock tells it from a stopped one.
+            ("running upgrade", "format 1\nfull\nupgrading 2 0\n", true, StatusCode::SERVICE_UNAVAILABLE, true,
+                "Warehouse \"w\" is unavailable while it is being upgraded. Try again once the upgrade finishes."),
+        ] {
+            let base = scratch_dir(&format!("resolve-multi-format-{}", what.replace(' ', "-")));
+            let state = capped_state(&base, 8, &["w", "fine"]);
+            let forklift = base.join("w").join(FOLDER_NAME_FORKLIFT_ROOT);
+            let marker_path = forklift.join(warehouse_utils::FILE_NAME_WAREHOUSE_MARKER);
+            std::fs::write(&marker_path, warehouse_utils::framed_marker_bytes(marker)).unwrap();
+            let upgrade = upgrading.then(|| forklift_core::util::lock_utils::FormatLease::exclusive(&forklift).unwrap());
+
+            let (answered_status, answered_body) = resolve_handle(&state, &warehouse_params("w")).err().expect(what);
+            assert_eq!((answered_status, answered_body.as_str()), (status, body), "{}", what);
+            let answered = error_response((answered_status, answered_body));
+            assert_eq!(answered.status(), status, "{}", what);
+            assert_eq!(answered.headers().contains_key(axum::http::header::RETRY_AFTER), wait, "{}: Retry-After", what);
+            assert!(!serve_lock_held(&base, "w"), "{}: the root is not served", what);
+            // The others are served all the same.
+            resolve_handle(&state, &warehouse_params("fine")).unwrap();
+            assert_eq!(live_ids(&state), ["fine".to_string()].into(), "{}", what);
+
+            // The refusal is the format's: in this server's format with no upgrade running, it is served.
+            drop(upgrade);
+            std::fs::write(&marker_path, warehouse_utils::framed_marker_bytes("format 1\nfull\n")).unwrap();
+            assert!(resolve_handle(&state, &warehouse_params("w")).is_ok(), "{}", what);
+
+            drop(state);
+            let _ = forklift_core::util::file_utils::remove_dir_all(&base);
+        }
+    }
+
     /// A tenant folder without a warehouse marker exists, so it is answered 409, never the 404
     /// whose "create it first" the create would then refuse; nothing about it is served.
     ///
@@ -9293,33 +9368,10 @@ mod tests {
         matches!(sidecar.try_lock(), Err(std::fs::TryLockError::WouldBlock))
     }
 
-    /// One warehouse in another format is answered as unavailable, without this server's paths,
-    /// and every other warehouse is still served.
-    ///
-    /// Revert: resolve past the format check → the other format is served as this build's → red.
-    #[test]
-    fn a_warehouse_in_another_format_is_unavailable_and_the_others_are_served() {
-        let base = scratch_dir("other-format");
-        let state = capped_state(&base, 8, &["fine", "newer", "older", "halfway"]);
-        for (id, marker) in [("newer", "format 2\nfull\n"), ("older", "format 0\nfull\n"), ("halfway", "format 1\nfull\nupgrading 2 0\n")] {
-            std::fs::write(base.join(id).join(FOLDER_NAME_FORKLIFT_ROOT).join(warehouse_utils::FILE_NAME_WAREHOUSE_MARKER),
-                warehouse_utils::framed_marker_bytes(marker)).unwrap();
-            let error = resolve_handle(&state, &warehouse_params(id)).err().unwrap();
-            assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE, "{}: {}", id, error.1);
-            assert!(!error.1.contains(base.to_str().unwrap()), "{}: {}", id, error.1);
-        }
-
-        resolve_handle(&state, &warehouse_params("fine")).unwrap();
-        assert_eq!(live_ids(&state), ["fine".to_string()].into());
-
-        drop(state);
-        let _ = forklift_core::util::file_utils::remove_dir_all(&base);
-    }
-
     /// A warehouse whose format cannot be checked is a server fault, never answered as another
     /// format: a lost format lock the server cannot make again is a 500.
     ///
-    /// Revert: answer every failure of the format check as another format → 503 → red.
+    /// Revert: answer every failure of the format check as another format → 409 → red.
     #[test]
     #[cfg(unix)]
     fn a_format_that_cannot_be_checked_is_a_server_fault() {

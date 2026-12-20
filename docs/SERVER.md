@@ -78,8 +78,11 @@ holds or its format, is refused too: prepare a new root. The new warehouse start
 only what clients lift into it again; nothing is carried over from the folder moved aside.
 
 A build reads exactly one [warehouse format](format/WAREHOUSE_FORMAT.md). `serve --root`, `bundle`,
-`gc` and `prepare` refuse a warehouse in any other, and a `--warehouses` server answers `503` for
-that warehouse and goes on serving the others. A served warehouse holds `format.lock` shared for as
+`gc` and `prepare` refuse a warehouse in any other, and a `--warehouses` server answers `409` for
+that warehouse, and for one whose upgrade stopped before it finished, and goes on serving the
+others. No wait ends either, so the answer carries no `Retry-After`, and the cause and its way out go
+to the server's log. While an upgrade is running, the answer is a `503` with `Retry-After`, which the
+client treats as any such `503` ([remote protocol](format/REMOTE_PROTOCOL.md)). A served warehouse holds `format.lock` shared for as
 long as it is served. A trust file that a newer version of Forklift wrote is refused too
 when the server starts serving the warehouse, and so is its copy (`.forklift/trust-copy`) beside a
 trust file in a warehouse never served before: `serve --root` refuses to start and says which file,
@@ -91,8 +94,11 @@ until the server is upgraded.
 `forklift-server upgrade --root <root>` upgrades a warehouse to the format this build reads, with
 the same steps as `forklift upgrade`, and resumes one that was interrupted. It needs the warehouse to
 itself: stop every server serving it and let any `bundle` or `gc` finish first, or it refuses. On a
-`--warehouses` server, stop the server, upgrade each warehouse it answers `503` for, and start it
-again.
+`--warehouses` server, stop the server, run `forklift-server upgrade --root` on each warehouse
+root, and start it again. The server checks a warehouse's format only when a request asks for it,
+so its log may not name every warehouse that needs a step; the upgrade checks each root it is run on.
+It leaves a warehouse already in this build's format as it is, and refuses one it cannot upgrade,
+saying why.
 
 ## Serving many warehouses
 
