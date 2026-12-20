@@ -411,9 +411,10 @@ struct RefState {
     /// Failures to inject into later [`FormatStore::swap_format`] calls: how many calls to let
     /// through first, and the faults the calls after them answer with, in turn.
     swap_faults: (usize, std::collections::VecDeque<SwapFault>),
-    /// A swap a [`SwapFault::Late`] answered, as its expected and new state: it lands at the end
-    /// of the next [`FormatStore::swap_format`] call, if the item still holds its expected state.
-    late_swap: Option<(String, String)>,
+    /// A swap a [`SwapFault::Late`] answered, as how many more [`FormatStore::swap_format`] calls
+    /// it waits for and its expected and new state: it lands at the end of the last of those
+    /// calls, if the item still holds its expected state then.
+    late_swap: Option<(usize, String, String)>,
     /// The stored state of each item [`RefStore::put_items`] writes (the redaction items and the
     /// chunk fence and ledger), keyed by the sort key `DynamoRefStore` gives it.
     items: HashMap<String, String>,
@@ -438,10 +439,11 @@ pub enum SwapFault {
     /// The swap answers [`SwapError::Busy`] and writes nothing.
     Busy,
     /// The swap answers [`SwapError::Unconfirmed`] and writes nothing yet: it lands just after the
-    /// next swap call has looked at the item and made its own write, if the item still holds the
-    /// late swap's expected state then. The stand-in for an attempt DynamoDB applies after later
-    /// requests on the item.
-    Late,
+    /// given number of later swap calls (at least one) have looked at the item and made their own
+    /// writes, if the item still holds the late swap's expected state then. The stand-in for an
+    /// attempt DynamoDB applies after later requests on the item, such as one still in progress
+    /// while the next writes meet it as a conflict.
+    Late(usize),
 }
 
 /// An in-memory [`RefStore`]. Pallet heads are keyed by their qualified wire reference
@@ -1006,7 +1008,7 @@ impl FormatStore for MemoryRefStore {
         let answer = match fault {
             Some(SwapFault::Before) => Err(SwapError::Failed("the format swap failed before it was written".to_string())),
             Some(SwapFault::Busy) => Err(SwapError::Busy),
-            Some(SwapFault::Late) => Err(SwapError::Unconfirmed(
+            Some(SwapFault::Late(_)) => Err(SwapError::Unconfirmed(
                 "the format swap was answered with an error before it was written".to_string(),
             )),
             Some(SwapFault::After) | None => {
@@ -1026,16 +1028,21 @@ impl FormatStore for MemoryRefStore {
             }
         };
 
-        // A swap answered late from an earlier call lands now, after this call's own write.
-        if let Some((late_expected, late_new)) = state.late_swap.take() {
-            if state.format.as_deref() == Some(late_expected.as_str()) {
-                state.format = Some(late_new.clone());
-                state.format_swaps.push(late_new);
+        // A swap answered late from an earlier call lands after this call's own write, once it
+        // has waited for the calls it was given.
+        match state.late_swap.take() {
+            Some((1, late_expected, late_new)) => {
+                if state.format.as_deref() == Some(late_expected.as_str()) {
+                    state.format = Some(late_new.clone());
+                    state.format_swaps.push(late_new);
+                }
             }
+            Some((calls, late_expected, late_new)) => state.late_swap = Some((calls - 1, late_expected, late_new)),
+            None => {}
         }
 
-        if fault == Some(SwapFault::Late) {
-            state.late_swap = Some((expected.to_string(), new.to_string()));
+        if let Some(SwapFault::Late(calls)) = fault {
+            state.late_swap = Some((calls.max(1), expected.to_string(), new.to_string()));
         }
 
         answer

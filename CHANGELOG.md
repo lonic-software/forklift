@@ -1011,8 +1011,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   `forklift-aws-upgrade` renews at each step it finishes and, when it stops with an error,
   sets to the current time where its closing writes go through. A request is a `503` with `Retry-After` only while a live lease holds on an upgrade this
   deployment's own version does, and only when the request has written nothing yet: one whose
-  warehouse is marked part way through gets a `503` without `Retry-After`. Every other refusal is
-  a `409` with no `Retry-After`, and a
+  warehouse is marked part way through gets a `503` without `Retry-After`, as does a write whose
+  format item changed and changed back while it ran. Every other refusal is a `409` with no
+  `Retry-After`, and a
   lapsed lease's message says the run may have stopped and names `--takeover`. A mark in the
   earlier four-field form is refused as unreadable.
 - **A client no longer waits on a warehouse `forklift-server` cannot read the format of.** A

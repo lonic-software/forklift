@@ -1248,7 +1248,7 @@ mod tests {
         let migrations = recording_chain(&steps);
         let chain = AwsUpgradeChain { reads: 2, migrations: &migrations };
         let live = T + MARK_LEASE;
-        let (before, after, busy, late) = (SwapFault::Before, SwapFault::After, SwapFault::Busy, SwapFault::Late);
+        let (before, after, busy, late) = (SwapFault::Before, SwapFault::After, SwapFault::Busy, SwapFault::Late(1));
         let dead = "1>2 dead 1 5".to_string();
 
         // The swaps of a run from "1": the mark, the advance past the one step, the stamp, each
@@ -1269,6 +1269,9 @@ mod tests {
             ("advance, after", "1", false, 1, vec![after], format!("1>2 me 1 {}", T), true, 1),
             ("advance, lands late", "1", false, 1, vec![late], format!("1>2 me 0 {}", T), true, 1),
             ("advance, closing swaps fail", "1", false, 1, vec![before, before, before], format!("1>2 me 0 {}", live), false, 2),
+            // Still in progress, the advance meets the first closing swap as busy and lands once
+            // the second has looked: the failed write's condition stayed, so its lease is left live.
+            ("advance, lands after both", "1", false, 1, vec![SwapFault::Late(2), busy], format!("1>2 me 1 {}", live), false, 2),
             ("stamp, before", "1", false, 2, vec![before], format!("1>2 me 1 {}", T), true, 1),
             ("stamp, after", "1", false, 2, vec![after], "2".to_string(), false, 1),
             ("stamp, lands late", "1", false, 2, vec![late], format!("1>2 me 1 {}", T), true, 1),
