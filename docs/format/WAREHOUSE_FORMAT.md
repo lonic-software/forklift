@@ -121,10 +121,19 @@ Its `state` is the format number, or `N>M owner step until` while an upgrade fro
 it: `owner` is the run's token, `step` how many of that migration's steps it has done, and `until`
 its lease, a time in whole seconds since the Unix epoch until which the run promises to be alive.
 `forklift-aws-upgrade` sets the lease past its wait, by 600 seconds, when it marks or takes over a
-warehouse, renews it by 600 seconds at each step it finishes, and tries to set it to the current
-time before it stops with an error, from a step or from a write of its mark. A run that dies
-without returning, or whose write of the lapse fails too, leaves its lease to run out. A state is parsed strictly: one that does not print back to the same text, the
-four-field mark of earlier versions included, is one the deployment cannot read.
+warehouse, and renews it by 600 seconds at each step it finishes. Before it stops with an error
+after it wrote, or tried to write, its mark, it first takes away the failed write's condition: over
+the state that write expected, it writes its own mark with the lease set to the current time. Once
+that is taken, no attempt of the failed write can land later. After a failed step, advance or stamp, that state is the
+mark the run holds. After a failed marking or takeover, it is the state the run found, so the run
+writes it only when the store could not confirm the failed write's fate: a write the store answered
+as busy or failed wrote nothing, and the warehouse is left as it was. When that first write is not
+taken or fails, the run then sets to the current time the lease of the mark the failed write wrote.
+An unconfirmed marking therefore leaves the warehouse marked with a lapsed lease even when the
+marking itself never landed. A run that dies without returning, or whose closing writes fail and
+leave the failed write's condition in place, leaves its lease to run out. A state is parsed
+strictly: one that does not print back to the same text, the four-field mark of earlier versions
+included, is one the deployment cannot read.
 
 Every request reads that item strongly consistent before anything else, and is refused unless the
 state is exactly the format the deployment reads. A refusal is a `503` with `Retry-After` only while
