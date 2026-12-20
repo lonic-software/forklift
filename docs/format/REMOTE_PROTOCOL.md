@@ -99,7 +99,10 @@ of the server's directory:
 A warehouse in a [format](WAREHOUSE_FORMAT.md) forklift-server does not read, or one whose upgrade
 stopped before it finished, is answered `409` with no `code` for each request, and the message
 names no directory of the server's. Waiting does not end it; only the server's operator does. While
-an upgrade of it is running, each request is answered `503` with `Retry-After`.
+an upgrade of it is running, each request is answered `503` with `Retry-After`. The AWS head answers
+its own [format](WAREHOUSE_FORMAT.md#the-aws-head) refusals the same way, with the live lease of an
+upgrade its own chain does where forklift-server has a held lock: `503` with `Retry-After` while that
+lease holds, and `409` with no `code` otherwise.
 
 A warehouse whose trust file a newer version of Forklift wrote, or, before it is first served, that
 file's copy, is refused when forklift-server starts serving it: `serve --root` does not start, and a

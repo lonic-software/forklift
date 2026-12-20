@@ -1810,7 +1810,7 @@ impl RefStore for MarkedMidRequest {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.0.set_format(Some("2>3 operator 0"));
+        self.0.set_format(Some(MARKED_MID_REQUEST));
         self.0.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, format, request_token)
     }
     fn delete_head(
@@ -1870,13 +1870,20 @@ impl RefStore for MarkedMidRequest {
     }
 }
 
-/// A warehouse's first write stamps its format; a warehouse an upgrade holds, or one in a format
-/// this build does not read, or one holding data with no format at all, is a 503 on every route;
-/// and a ref update that gated before an upgrade marked the warehouse writes nothing.
+/// The live mark `MarkedMidRequest` writes: an upgrade this build's empty chain does not do, held
+/// until far past any test run.
+const MARKED_MID_REQUEST: &str = "2>3 operator 0 99999999999";
+
+/// A warehouse's first write stamps its format; a warehouse an upgrade holds, live or lapsed, or one
+/// in a format this build does not read, or one holding data with no format at all, is a 409 with no
+/// Retry-After on every route, since this build's chain does no upgrade; and a ref update that gated
+/// before an upgrade marked the warehouse writes nothing, and is answered the same way.
+///
+/// Revert: answer any of these refusals `503` → red.
 #[test]
 fn every_request_is_gated_on_the_warehouse_format() {
     let now = forklift_aws_lambda::format::AWS_FORMAT.to_string();
-    use forklift_aws_lambda::format::AWS_FORMAT;
+    use forklift_aws_lambda::format::{self, AWS_FORMAT};
     let area = Area::new("format-gate");
     prepare(&area, "wh");
     area.write_file("wh/app.txt", "v1\n");
@@ -1895,10 +1902,14 @@ fn every_request_is_gated_on_the_warehouse_format() {
     assert_eq!(status(&fixture.call(post_json("/v1/pallets/main", &lift))), 200);
     assert_eq!(fixture.refs.read_format().unwrap().as_deref(), Some(now.as_str()), "the first write stamps the format");
 
-    let (mark, next, older) = (format!("{}>{} operator 0", now, AWS_FORMAT + 1), (AWS_FORMAT + 1).to_string(),
-                               (AWS_FORMAT - 1).to_string());
+    let live = format!("{}>{} operator 0 {}", now, AWS_FORMAT + 1, format::epoch_now() + format::MARK_LEASE);
+    let lapsed = format!("{}>{} operator 0 1", now, AWS_FORMAT + 1);
+    let four_fields = format!("{}>{} operator 0", now, AWS_FORMAT + 1);
+    let (next, older) = ((AWS_FORMAT + 1).to_string(), (AWS_FORMAT - 1).to_string());
     for (state, says) in [
-        (Some(mark.as_str()), format!("being upgraded from format {} to format {}", now, AWS_FORMAT + 1)),
+        (Some(live.as_str()), format!("being upgraded from format {} to format {} by a version", now, AWS_FORMAT + 1)),
+        (Some(lapsed.as_str()), "may have stopped".to_string()),
+        (Some(four_fields.as_str()), "cannot read".to_string()),
         (Some(next.as_str()), format!("newer than format {}", now)),
         (Some(older.as_str()), "Make it again under a new id".to_string()),
         (Some("1"), "Make it again under a new id".to_string()),
@@ -1908,7 +1919,8 @@ fn every_request_is_gated_on_the_warehouse_format() {
 
         for request in [get("/v1/warehouse"), post_json("/v1/pallets/feature", &lift)] {
             let response = fixture.call(request);
-            assert_eq!(status(&response), 503, "{:?}", state);
+            assert_eq!(status(&response), 409, "{:?}", state);
+            assert!(response.headers().get("retry-after").is_none(), "{:?}", state);
             let body: serde_json::Value = body_json(&response);
             assert!(body["error"].as_str().unwrap().contains(&says), "{:?}: {}", state, body);
         }
@@ -1926,9 +1938,10 @@ fn every_request_is_gated_on_the_warehouse_format() {
         post_json("/v1/pallets/feature", &lift),
     );
 
-    assert_eq!(status(&response), 503);
+    assert_eq!(status(&response), 409);
+    assert!(response.headers().get("retry-after").is_none());
     let body: serde_json::Value = body_json(&response);
     assert!(body["error"].as_str().unwrap().contains("being upgraded"), "{}", body);
     assert_eq!(fixture.refs.get_head(PalletNamespace::User, "feature").unwrap(), RefHead::Absent);
-    assert_eq!(fixture.refs.read_format().unwrap().as_deref(), Some("2>3 operator 0"), "the mark stands");
+    assert_eq!(fixture.refs.read_format().unwrap().as_deref(), Some(MARKED_MID_REQUEST), "the mark stands");
 }

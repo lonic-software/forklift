@@ -1649,7 +1649,8 @@ async fn dynamo_ref_store_records_and_fences_the_warehouse_format() {
         let one = "1".repeat(64);
         let two = "2".repeat(64);
         let current = AWS_FORMAT.to_string();
-        let mark = format!("{}>{} operator 0", AWS_FORMAT, AWS_FORMAT + 1);
+        // A live lease on a step this build's empty chain does not do: refused with a 409.
+        let mark = format!("{}>{} operator 0 {}", AWS_FORMAT, AWS_FORMAT + 1, format::epoch_now() + format::MARK_LEASE);
         let lift = |fence: &FormatFence, expected: ExpectedHead, to: &str| {
             refs.compare_and_set_head(PalletNamespace::User, "main", expected, to, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, fence, &request_token())
                 .expect("cas")
@@ -1689,7 +1690,7 @@ async fn dynamo_ref_store_records_and_fences_the_warehouse_format() {
         assert_eq!(refs.put_trust_if_absent(&anchor, &at, &request_token()).expect("plant"), TrustOutcome::FormatMoved);
         assert!(refs.get_trust().expect("trust").is_none());
         let refusal = format::gate(&refs).expect_err("a marked warehouse is refused");
-        assert_eq!(refusal.status.as_u16(), 503);
+        assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None));
         assert!(refusal.message.contains("being upgraded"), "{}", refusal.message);
 
         // A write fenced on the exact mark, as an upgrade step's is, lands.
@@ -1697,7 +1698,7 @@ async fn dynamo_ref_store_records_and_fences_the_warehouse_format() {
 
         // This build's chain does not reach the format the mark names, so even a takeover leaves
         // the mark on record.
-        let options = UpgradeOptions { owner: request_token(), takeover: true, wait: Duration::ZERO };
+        let options = UpgradeOptions { owner: request_token(), takeover: true, wait: Duration::ZERO, now: Box::new(format::epoch_now) };
         let refusal = format::upgrade(&refs, &format::CHAIN, &warehouse, &options).expect_err("no chain to that format");
         assert!(refusal.contains("does not do"), "{}", refusal);
         assert_eq!(refs.read_format().expect("read"), Some(mark.clone()));
@@ -1710,7 +1711,7 @@ async fn dynamo_ref_store_records_and_fences_the_warehouse_format() {
 
         // A warehouse written with no format beside it is refused, never stamped over.
         let refusal = format::gate(&unstamped_refs).expect_err("unstamped data is refused");
-        assert_eq!(refusal.status.as_u16(), 503);
+        assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None));
         assert!(refusal.message.contains("records no format"), "{}", refusal.message);
         assert_eq!(unstamped_refs.read_format().expect("read"), None);
 

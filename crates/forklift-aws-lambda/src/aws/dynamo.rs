@@ -18,8 +18,8 @@
 //! | `<warehouse>` | `chunk-fence`    | `state = <json>`   | the round of chunk deletion    |
 //! | `<warehouse>` | `chunk-ledger`   | `state = <json>`   | the recipes chunk rounds owe   |
 //!
-//! The format item's `state` is the format number (`1`), or `N>M owner step` while an upgrade
-//! from `N` to `M` holds it (`crate::format`). Every ref and trust write carries a fence on it as
+//! The format item's `state` is the format number (`1`), or `N>M owner step until` while an
+//! upgrade from `N` to `M` holds it, `until` being its run's lease (`crate::format`). Every ref and trust write carries a fence on it as
 //! the first action of its transaction: a `ConditionCheck` on the state the request's gate read,
 //! which never rewrites the item and so can never erase an upgrade's mark, or, in a new
 //! warehouse's empty partition, a `Put` stamping it conditioned on its absence ([`FormatFence`]).

@@ -406,6 +406,8 @@ struct RefState {
     /// The format item's state, or `None` while the warehouse has none — the item
     /// `DynamoRefStore` keeps beside the pallets and the anchor.
     format: Option<String>,
+    /// Every state a [`FormatStore::swap_format`] wrote, in order.
+    format_swaps: Vec<String>,
     /// The stored state of each item [`RefStore::put_items`] writes (the redaction items and the
     /// chunk fence and ledger), keyed by the sort key `DynamoRefStore` gives it.
     items: HashMap<String, String>,
@@ -434,6 +436,7 @@ impl Default for MemoryRefStore {
                 pallets: HashMap::new(),
                 trust: None,
                 format: None,
+                format_swaps: Vec::new(),
                 items: HashMap::new(),
                 writes_landing_unknown: 0,
                 writes_refused: std::collections::VecDeque::new(),
@@ -455,6 +458,12 @@ impl MemoryRefStore {
     /// formats were recorded.
     pub fn set_format(&self, state: Option<&str>) {
         self.state.lock().unwrap().format = state.map(str::to_string);
+    }
+
+    /// Every state [`FormatStore::swap_format`] wrote, oldest first: what an upgrade marked and
+    /// stamped, whichever later write replaced it.
+    pub fn format_swaps(&self) -> Vec<String> {
+        self.state.lock().unwrap().format_swaps.clone()
     }
 
     /// Make the next `count` [`RefStore::put_items`] calls that write land, then answer as writes
@@ -957,6 +966,7 @@ impl FormatStore for MemoryRefStore {
         }
 
         state.format = Some(new.to_string());
+        state.format_swaps.push(new.to_string());
 
         Ok(true)
     }

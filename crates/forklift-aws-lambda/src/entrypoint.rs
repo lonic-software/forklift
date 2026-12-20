@@ -997,6 +997,20 @@ mod tests {
     use forklift_core::util::sign_utils;
     use forklift_core::util::scope_utils;
 
+    /// A refusal that ends by itself, such as a running upgrade's, is a `503` whose `Retry-After`
+    /// carries its seconds; one with none carries no header. Revert: drop the header → red.
+    #[test]
+    fn a_retry_after_refusal_carries_its_seconds_in_the_header() {
+        let response = error_response(HeadError::retry_after("being upgraded", 30));
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers().get(header::RETRY_AFTER).and_then(|value| value.to_str().ok()), Some("30"));
+
+        let response = error_response(HeadError::conflict("in another format"));
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(response.headers().get(header::RETRY_AFTER).is_none());
+    }
+
     /// FORK-449: an `object_unreadable` refusal, framed at the start or wrapped inside another
     /// message, at a status other than 500 too, is answered as a hidden 500 with no code, so a
     /// scratch pack's path never reaches a client. Mutation: drop the check from `error_body`
