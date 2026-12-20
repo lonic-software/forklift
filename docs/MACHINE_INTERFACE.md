@@ -85,7 +85,13 @@ control and may leave stdout empty. A consumer that finds no document classifies
 exit status alone. Forklift has no prompt that handles a cancellation itself, so it never
 exits 130 on its own: Ctrl-C anywhere, the passphrase prompt included, is a death by signal.
 
-**Schema 62** (current): `office accept-regenesis --confirm` refuses with `confirmation_required`
+**Schema 63** (current): the `reset_unvouched_head` error code exists (exit 73). `lift` refuses
+with it before sending a trust reset that is not found to vouch for a pallet head the remote holds:
+the head is not in the history the reset vouches for, or this warehouse lacks a parcel of it
+(`details` `{pallet, head, missing_parcel}`, where `missing_parcel` is null unless that is why). The
+`next_step` makes the reset in a new clone of the remote. Before, the refusal was uncoded.
+
+**Schema 62**: `office accept-regenesis --confirm` refuses with `confirmation_required`
 (exit 39) when the remote's office history (the history the new anchor adopts, or the remote's
 office) does not reach this warehouse's office head (an office change made here and never
 lifted), with `details` `{genesis, office_head}`. Before, it replaced that head with no refusal.

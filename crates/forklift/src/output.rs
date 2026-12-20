@@ -60,7 +60,7 @@ pub const TOOL: &str = "forklift";
 /// this field before relying on a field, to know whether the command it is about to run supports
 /// the capability it needs — the version bump *is* the capability-detection mechanism, so it is
 /// worth pinning rather than sniffing for a field's presence.
-pub const SCHEMA_VERSION: u32 = 62;
+pub const SCHEMA_VERSION: u32 = 63;
 
 /// How the process renders its output.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -649,6 +649,9 @@ error_codes! {
 
     /// An undo stopped before it put back the merge its operation completed; nothing was changed.
     UndoUnfinished,
+
+    /// A lift would send a trust reset not found to vouch for a pallet head the remote holds.
+    ResetUnvouchedHead,
 }
 
 impl ErrorCode {
@@ -728,6 +731,7 @@ impl ErrorCode {
             ErrorCode::SignatureDamaged => RefusalCode::SignatureDamaged.as_str(),
             ErrorCode::SignatureMissing => RefusalCode::SignatureMissing.as_str(),
             ErrorCode::UndoUnfinished => RefusalCode::UndoUnfinished.as_str(),
+            ErrorCode::ResetUnvouchedHead => RefusalCode::ResetUnvouchedHead.as_str(),
         }
     }
 
@@ -810,6 +814,7 @@ impl ErrorCode {
             ErrorCode::SignatureDamaged => 70,
             ErrorCode::SignatureMissing => 71,
             ErrorCode::UndoUnfinished => 72,
+            ErrorCode::ResetUnvouchedHead => 73,
         }
     }
 
@@ -989,7 +994,9 @@ impl ErrorCode {
             ErrorCode::SignatureMissing =>
                 "A parcel stacked after trust was established carries no signature. A lost signature and a stripped one look alike, so the warehouse may have been tampered with",
             ErrorCode::UndoUnfinished =>
-                "A stack, a park or a move to another pallet or head met an undo that stopped before it finished: the bay stands where it stood before the undone operation, but the consolidation or pick that operation completed is not in progress again yet. The bay was not moved; running undo again finishes it and puts the merge back in progress"
+                "A stack, a park or a move to another pallet or head met an undo that stopped before it finished: the bay stands where it stood before the undone operation, but the consolidation or pick that operation completed is not in progress again yet. The bay was not moved; running undo again finishes it and puts the merge back in progress",
+            ErrorCode::ResetUnvouchedHead =>
+                "A lift would send this warehouse's trust reset to a remote holding a pallet head the reset is not found to vouch for, which would leave that head outside trust. Nothing was lifted; a reset made in a new clone of the remote, with its pallets lowered there, vouches for it"
         }
     }
 
@@ -1071,6 +1078,7 @@ impl ErrorCode {
             RefusalCode::SignatureDamaged => ErrorCode::SignatureDamaged,
             RefusalCode::SignatureMissing => ErrorCode::SignatureMissing,
             RefusalCode::UndoUnfinished => ErrorCode::UndoUnfinished,
+            RefusalCode::ResetUnvouchedHead => ErrorCode::ResetUnvouchedHead,
         }
     }
 }
@@ -1736,6 +1744,7 @@ mod tests {
             (RefusalCode::SignatureDamaged, "signature_damaged", 70),
             (RefusalCode::SignatureMissing, "signature_missing", 71),
             (RefusalCode::UndoUnfinished, "undo_unfinished", 72),
+            (RefusalCode::ResetUnvouchedHead, "reset_unvouched_head", 73),
             (RefusalCode::WarehouseLocked, "warehouse_locked", 6),
             (RefusalCode::StoreLocked, "store_locked", 6),
             (RefusalCode::ServeLocked, "serve_locked", 6),

@@ -864,8 +864,11 @@ you who stacked it.
 
 If every key is gone and no admin is left, reset trust. The reset vouches for the pallets as they
 stand in the warehouse that makes it. Where the remote already has a trust anchor, `lift` refuses a
-reset that does not vouch for a pallet the remote holds, or that it cannot tell about. The remote is
-then left as it was, but the warehouse that made the reset can no longer `lower` from it. A reset made in a new clone, with the remote's other pallets lowered there, vouches for them.
+reset that does not vouch for a pallet the remote holds, or that it cannot tell about, with
+`reset_unvouched_head` (exit 73). The remote is then left as it was, but the warehouse that made the
+reset can no longer `lower` from it. Make the reset again in a new clone of the remote: clone it into
+a new folder, run `forklift lower <pallet>` there for each of its pallets the clone did not check
+out, then `forklift office regenesis --confirm` and `forklift lift` there, and work from that clone.
 A new clone has only what was lifted. Parcels stacked on a pallet and not lifted before the reset do
 not stand in its way: they are lifted after it, with one `lift` from each such pallet.
 

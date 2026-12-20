@@ -5688,7 +5688,7 @@ fn a_damaged_store_sends_no_re_genesis_it_cannot_judge() {
     }) {
         let row = format!("first {}, {}", first, damage);
         let area = TestArea::new(&format!("anchor-reach-{}-{}", first, damage.replace([' ', '\''], "-")));
-        let (_server, [lifted, between, unlifted]) = anchored_over_unlifted_parcels(&area, first);
+        let (server, [lifted, between, unlifted]) = anchored_over_unlifted_parcels(&area, first);
         let damaged = match damage {
             "listed head missing" => &unlifted,
             "remote's head missing" => &lifted,
@@ -5716,7 +5716,88 @@ fn a_damaged_store_sends_no_re_genesis_it_cannot_judge() {
         assert_eq!(said.contains("boundary does not hold"), first, "{}: {}", row, said);
         assert_eq!(said.contains("cannot tell whether its re-genesis vouches"), !first && damage != "middle unreadable", "{}: {}", row, said);
         assert!(first || said.contains(&damaged[2..]), "{}: {}", row, said);
+
+        if !first && damage != "middle unreadable" {
+            let error = json_of(&area.forklift("a", &["--json", "lift"]))["error"].clone();
+            assert_eq!(error["code"], "reset_unvouched_head", "{}: {}", row, error);
+            assert_eq!(error["details"]["pallet"], "main", "{}: {}", row, error);
+            assert_eq!(error["details"]["head"], lifted.as_str(), "{}: {}", row, error);
+            assert!(error["details"]["missing_parcel"].as_str().unwrap().contains(&damaged[2..]), "{}: {}", row, error);
+            assert_eq!(error["next_step"], reset_in_a_new_clone_step(&server.url), "{}", row);
+        }
     }
+}
+
+/// A re-genesis that does not vouch for a head the remote holds, which another clone lifted after this
+/// warehouse last lowered, is refused as `reset_unvouched_head` with the pallet and the head, and the
+/// remote is left as it was. The way out it names works whichever pallet the head is on: a new clone
+/// of the remote, with the remote's other pallets lowered there, makes a reset the remote takes, and a
+/// clone of it audits where the head is on a user pallet. This warehouse's own reset then differs from the remote's.
+// Revert: name the remote's pallet without a code → the code assertion fails.
+// Revert: leave `lower` out of the next step → the new clone's lift is refused on the "feature" row.
+#[test]
+fn a_regenesis_that_misses_a_remote_head_is_refused_and_made_again_in_a_new_clone() {
+    for moved in ["main", "feature", "@tags"] {
+        let area = TestArea::new(&format!("reset-unvouched-{}", moved.replace('@', "")));
+        let server = enrolled_over_a_remote(&area, "in sync");
+        assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
+        match moved {
+            "main" => stack_text(&area, "b", "from b\n"),
+            "feature" => {
+                assert_success(&area.forklift("b", &["pallet", "create", "feature"]));
+                stack_text(&area, "b", "on feature\n");
+            }
+            _ => assert_success(&area.forklift("b", &["tag", "create", "v1.0", "main", "-m", "release"])),
+        }
+        assert_success(&area.forklift("b", &["lift"]));
+        let head = match moved {
+            "@tags" => area.read_file("b/.forklift/meta/tags").trim().to_string(),
+            pallet => pallet_head(&area, "b", pallet),
+        };
+
+        forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+        assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+        let before = served_trust(&area);
+        let refused = area.forklift("a", &["--json", "lift"]);
+        assert_eq!(refused.status.code(), Some(73), "{}: {}{}", moved, stdout(&refused), stderr(&refused));
+        let error = json_of(&refused)["error"].clone();
+        assert_eq!(error["code"], "reset_unvouched_head", "{}: {}", moved, error);
+        assert_eq!(error["details"], serde_json::json!({ "pallet": moved, "head": head, "missing_parcel": null }), "{}", moved);
+        assert_eq!(error["next_step"], reset_in_a_new_clone_step(&server.url), "{}", moved);
+        assert!(error["message"].as_str().unwrap().contains("outside trust"), "{}: {}", moved, error);
+        assert_eq!(served_trust(&area), before, "{}: the remote is as it was", moved);
+
+        // The way out, as the next step names it.
+        assert_success(&area.forklift(".", &["clone", &server.url, "n", "--token", "root"]));
+        if moved == "feature" {
+            assert_success(&area.forklift("n", &["lower", "feature"]));
+        }
+        assert_success(&area.forklift("n", &["office", "regenesis", "--confirm"]));
+        assert_success(&area.forklift("n", &["lift"]));
+        let local = area.read_file("n/.forklift/trust");
+        assert_eq!(served_trust(&area).0.map(|anchor| anchor.trim().to_string()), Some(local.trim().to_string()), "{}", moved);
+        // A reset over a signed @tags parcel leaves a clone refusing that parcel, as any reset does
+        // (FORK-403), so the clone is judged on the user pallets.
+        if moved != "@tags" {
+            assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
+            assert_success(&area.forklift("c", &["audit"]));
+        }
+
+        let stranded = json_of(&area.forklift("a", &["--json", "lower"]));
+        assert_eq!(stranded["error"]["code"], "trust_changed", "{}: {}", moved, stranded);
+    }
+}
+
+/// The step `reset_unvouched_head` names for the remote at `url`.
+fn reset_in_a_new_clone_step(url: &str) -> String {
+    format!(
+        "Make the reset in a warehouse that holds the remote's pallets: clone the remote into a new folder \
+        (\"forklift clone {} <folder>\", with \"--token <token>\" where the remote asks for one), run \
+        \"forklift lower <pallet>\" there for each of the remote's pallets the clone did not check out, \
+        then \"forklift office regenesis --confirm\" and \"forklift lift\". A remote takes a reset only from \
+        its operator's static token, or when it asks for no token. Parcels stacked here and never lifted \
+        are not in the new clone.", url
+    )
 }
 
 /// A remote that reset its trust is said to have, whatever state this clone's replaced office is
@@ -15713,3 +15794,4 @@ fn a_first_anchor_the_remote_went_past_names_the_new_clone_that_vouches() {
         }
     }
 }
+

@@ -518,6 +518,14 @@ refusal_codes! {
     /// `forklift undo`, which finishes the stopped undo.
     UndoUnfinished => "undo_unfinished",
 
+    /// A lift would send this warehouse's trust reset to a remote holding a pallet head the reset
+    /// is not found to vouch for: the head is not in the history the reset vouches for, or this
+    /// warehouse lacks part of that history and cannot tell. The remote would be left with that head
+    /// outside trust, so nothing was lifted. The details carry `{pallet, head, missing_parcel}`
+    /// (`missing_parcel` is null unless a parcel this warehouse lacks is why it cannot tell), and the
+    /// next step makes the reset in a new clone of the remote, which holds the head.
+    ResetUnvouchedHead => "reset_unvouched_head",
+
     /// Another forklift process that is still running holds the bay's warehouse lock, which every
     /// mutating command takes for its whole run. Nothing waits on it, and nothing was changed; the
     /// next step is to let that process finish, then run the command again. The lock is a kernel

@@ -9351,7 +9351,7 @@ fn reached_unlisted(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo, re
     reached.retain(|head| !left.contains(head));
 
     match unlisted.iter().find(|(_, head)| left.contains(*head)) {
-        Some((name, head)) if reset => Err(reset_refusal(name, head, obstacle)),
+        Some((name, head)) if reset => Err(reset_refusal(name, head, obstacle, subject)),
         Some((name, head)) if obstacle.is_none() => Err(first_anchor_refusal(name, head, subject)),
         _ => Ok(reached),
     }
@@ -9369,25 +9369,43 @@ fn first_anchor_refusal(name: &str, head: &str, subject: &str) -> String {
 }
 
 /// The refusal of a re-genesis whose boundary was not found to reach the remote's pallet `name` at
-/// `head`, where `obstacle` may hide it. It says what reset would vouch for the head and no next step:
-/// what the way out takes depends on the remote and on what was never lifted.
-fn reset_refusal(name: &str, head: &str, obstacle: Option<audit_utils::Obstacle>) -> String {
-    let vouching = "A reset vouches for it only when made in a warehouse whose pallets hold that head, or history after it.";
-
-    match obstacle {
-        Some(audit_utils::Obstacle::Unreadable(fault)) => fault,
-        Some(audit_utils::Obstacle::Absent(absent)) => format!(
+/// `head`, where `obstacle` may hide it, sent to `subject`. A fault reading the history is that fault.
+/// Otherwise it is [`RefusalCode::ResetUnvouchedHead`], whose next step makes the reset in a new clone
+/// of the remote: that clone holds the head once its pallets are lowered, whether this warehouse's
+/// history misses it or only lacks a parcel to tell.
+fn reset_refusal(name: &str, head: &str, obstacle: Option<audit_utils::Obstacle>, subject: &str) -> String {
+    let (message, missing) = match obstacle {
+        Some(audit_utils::Obstacle::Unreadable(fault)) => return fault,
+        Some(audit_utils::Obstacle::Absent(absent)) => (format!(
             "This warehouse cannot tell whether its re-genesis vouches for the remote's pallet \"{}\", at \
             {}: it does not hold all of the history the re-genesis vouches for, parcel {} for one. \
-            {} Nothing was lifted.",
-            name, head, absent, vouching
-        ),
-        None => format!(
+            Nothing was lifted.",
+            name, head, absent
+        ), Some(absent)),
+        None => (format!(
             "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its \
-            re-genesis vouches for: the reset would leave it outside trust. {} Nothing was lifted.",
-            name, head, vouching
-        ),
-    }
+            re-genesis vouches for: the reset would leave it outside trust. Nothing was lifted.",
+            name, head
+        ), None),
+    };
+    let details = serde_json::json!({ "pallet": name, "head": head, "missing_parcel": missing });
+
+    CoreError::refusal_with_details(RefusalCode::ResetUnvouchedHead, message, reset_in_a_new_clone(subject), details).into()
+}
+
+/// The way out of [`RefusalCode::ResetUnvouchedHead`] for `subject`, the remote: a reset vouches for
+/// a head only when made in a warehouse whose pallets hold it, which a new clone of the remote does
+/// once each of its pallets is lowered there.
+fn reset_in_a_new_clone(subject: &str) -> String {
+    format!(
+        "Make the reset in a warehouse that holds the remote's pallets: clone the remote into a new folder \
+        (\"forklift clone {} <folder>\", with \"--token <token>\" where the remote asks for one), run \
+        \"forklift lower <pallet>\" there for each of the remote's pallets the clone did not check out, \
+        then \"forklift office regenesis --confirm\" and \"forklift lift\". A remote takes a reset only from \
+        its operator's static token, or when it asks for no token. Parcels stacked here and never lifted \
+        are not in the new clone.",
+        subject
+    )
 }
 
 /// The outcome of lifting one meta pallet (its wire ref, e.g. `@manifest`).
