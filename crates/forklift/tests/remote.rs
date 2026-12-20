@@ -5540,6 +5540,8 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
 /// `a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered`.
 // Revert: offer the new-clone step whatever the remote's office → the "at adopts" and "absent" rows fail.
 // Revert: judge only that the office is present → the "at adopts" row fails.
+// Revert: judge only the office against what the anchor adopts → the "absent" row fails.
+// Revert: never offer the step → the "past adopts" row fails.
 #[test]
 fn a_reset_refusal_names_a_new_clone_exactly_where_one_verifies() {
     for office in ["at adopts", "absent", "past adopts"] {
@@ -5580,7 +5582,7 @@ fn a_reset_refusal_names_a_new_clone_exactly_where_one_verifies() {
             server
         };
         let side = pallet_head(&area, "a", "side");
-        assert_success(&area.forklift("a", &["pallet", "delete", "side"]));
+        assert_success(&area.forklift("a", &["pallet", "delete", "side", "--force"]));
         forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
         assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
 
