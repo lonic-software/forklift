@@ -527,8 +527,8 @@ trust was reset again since: a lift from a warehouse with the record of the rese
 remote's office to the office head that the next reset here adopted, then sends the latest anchor.
 
 A reset vouches for the pallets as they stand where it is made. A lift refuses one that does not
-vouch for a pallet head the remote holds, or cannot tell whether it does, with `reset_unvouched_head`,
-and sends nothing; the reset is then made again in a new clone of the remote
+vouch for a pallet head the remote holds, or lacks a parcel to tell whether it does, with
+`reset_unvouched_head`, and sends nothing; the reset is then made again in a new clone of the remote
 ([lost keys](recovery.md#lost-keys-re-genesis)).
 
 You can reset trust again before the last reset was lifted, for example when the new key is lost too.

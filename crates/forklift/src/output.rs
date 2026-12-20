@@ -996,7 +996,7 @@ impl ErrorCode {
             ErrorCode::UndoUnfinished =>
                 "A stack, a park or a move to another pallet or head met an undo that stopped before it finished: the bay stands where it stood before the undone operation, but the consolidation or pick that operation completed is not in progress again yet. The bay was not moved; running undo again finishes it and puts the merge back in progress",
             ErrorCode::ResetUnvouchedHead =>
-                "A lift would send this warehouse's trust reset to a remote holding a pallet head the reset is not found to vouch for, which would leave that head outside trust. Nothing was lifted; a reset made in a new clone of the remote, with its pallets lowered there, vouches for it"
+                "A lift would send this warehouse's trust reset to a remote holding a pallet head the reset is not found to vouch for, which would leave that head outside trust. Nothing was lifted; where a new clone of the remote verifies, a reset made there, with its pallets lowered, vouches for it"
         }
     }
 

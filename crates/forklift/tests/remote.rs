@@ -5531,6 +5531,48 @@ fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
     }
 }
 
+/// Where a lift of an earlier reset stopped before the office, no new clone of the remote verifies, so a
+/// later reset that does not vouch for a remote head (here a pallet deleted in between) is refused as
+/// `reset_unvouched_head` with a next step that says so and names no clone; the clone it rules out is
+/// refused.
+// Revert: offer the new-clone step whatever the remote's office → the next step assertion fails.
+#[test]
+fn a_reset_refused_where_no_clone_verifies_names_no_clone() {
+    let area = TestArea::new("regenesis-no-clone-verifies");
+    let server = enrolled_over_a_remote(&area, "in sync");
+    assert_success(&area.forklift("a", &["pallet", "create", "side"]));
+    area.write_file("a/code.txt", "side\n");
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "side"]));
+    assert_success(&area.forklift("a", &["lift"]));
+    let side = pallet_head(&area, "a", "side");
+    assert_success(&area.forklift("a", &["switch", "main"]));
+
+    forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+    let (status, response) = put_local_anchor(&area, &server);
+    assert!(status.contains("201"), "{} {}", status, response);
+    assert_success(&area.forklift("a", &["pallet", "delete", "side"]));
+    forklift_core::util::file_utils::remove_dir_all(area.path("shared-keys")).unwrap();
+    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+
+    let before = served_trust(&area);
+    let refused = area.forklift("a", &["--json", "lift"]);
+    assert_eq!(refused.status.code(), Some(73), "{}", stdout(&refused));
+    let error = json_of(&refused)["error"].clone();
+    assert_eq!(error["code"], "reset_unvouched_head", "{}", error);
+    assert_eq!(error["details"], serde_json::json!({ "pallet": "side", "head": side, "missing_parcel": null }));
+    assert_eq!(
+        error["next_step"],
+        "A new clone of the remote cannot verify its office yet, so the reset cannot be made in one either. \
+        The remote is as it was."
+    );
+    assert_eq!(served_trust(&area), before);
+
+    let clone = area.forklift(".", &["clone", &server.url, "n", "--token", "root"]);
+    assert!(!clone.status.success() && stderr(&clone).contains("does not verify against the trust anchor"), "{}", stderr(&clone));
+}
+
 /// A warehouse without keys lifts what it signed while it held them, lowers what another clone
 /// lifted, and is then level with the remote by `pallet list --remote --all`. The reset made there is
 /// taken.
@@ -5748,11 +5790,10 @@ fn a_damaged_store_sends_no_re_genesis_it_cannot_judge() {
 fn reset_in_a_new_clone_step(url: &str) -> String {
     format!(
         "Make the reset in a warehouse that holds the remote's pallets: clone the remote into a new folder \
-        (\"forklift clone {} <folder>\", with \"--token <token>\" where the remote asks for one), run \
-        \"forklift lower <pallet>\" there for each of the remote's pallets the clone did not check out, \
-        then \"forklift office regenesis --confirm\" and \"forklift lift\". A remote takes a reset only from \
-        its operator's static token, or when it asks for no token. Parcels stacked here and never lifted \
-        are not in the new clone.", url
+        (\"forklift clone {} <folder>\", with \"--token <the operator's static token>\" where the remote asks \
+        for a token, since a remote takes a reset from no other), run \"forklift lower <pallet>\" there for each \
+        pallet \"forklift pallet list --remote --all\" shows as absent, then \"forklift office regenesis \
+        --confirm\" and \"forklift lift\". Parcels stacked here and never lifted are not in the new clone.", url
     )
 }
 
@@ -15750,4 +15791,3 @@ fn a_first_anchor_the_remote_went_past_names_the_new_clone_that_vouches() {
         }
     }
 }
-

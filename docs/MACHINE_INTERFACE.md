@@ -87,9 +87,11 @@ exits 130 on its own: Ctrl-C anywhere, the passphrase prompt included, is a deat
 
 **Schema 63** (current): the `reset_unvouched_head` error code exists (exit 73). `lift` refuses
 with it before sending a trust reset that is not found to vouch for a pallet head the remote holds:
-the head is not in the history the reset vouches for, or this warehouse lacks a parcel of it
-(`details` `{pallet, head, missing_parcel}`, where `missing_parcel` is null unless that is why). The
-`next_step` makes the reset in a new clone of the remote. Before, the refusal was uncoded.
+the head is not in the history the reset vouches for, or this warehouse lacks a parcel of that
+history and cannot tell (`details` `{pallet, head, missing_parcel}`, where `missing_parcel` is a
+parcel this warehouse lacks, which stops it from telling, else null). Where a new clone of the
+remote verifies, the `next_step` makes the reset there. A parcel this warehouse cannot read is
+reported as that fault, uncoded as before. Before, the refusal was uncoded.
 
 **Schema 62**: `office accept-regenesis --confirm` refuses with `confirmation_required`
 (exit 39) when the remote's office history (the history the new anchor adopts, or the remote's

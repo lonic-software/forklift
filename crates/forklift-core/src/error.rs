@@ -520,10 +520,11 @@ refusal_codes! {
 
     /// A lift would send this warehouse's trust reset to a remote holding a pallet head the reset
     /// is not found to vouch for: the head is not in the history the reset vouches for, or this
-    /// warehouse lacks part of that history and cannot tell. The remote would be left with that head
-    /// outside trust, so nothing was lifted. The details carry `{pallet, head, missing_parcel}`
-    /// (`missing_parcel` is null unless a parcel this warehouse lacks is why it cannot tell), and the
-    /// next step makes the reset in a new clone of the remote, which holds the head.
+    /// warehouse lacks a parcel of that history and cannot tell. The remote would be left with that
+    /// head outside trust, so nothing was lifted. The details carry `{pallet, head, missing_parcel}`
+    /// (`missing_parcel` is a parcel this warehouse lacks, which stops it from telling, else null).
+    /// Where a new clone of the remote verifies, the next step makes the reset there, which holds the
+    /// head once its pallets are lowered; elsewhere it says no clone verifies.
     ResetUnvouchedHead => "reset_unvouched_head",
 
     /// Another forklift process that is still running holds the bay's warehouse lock, which every
