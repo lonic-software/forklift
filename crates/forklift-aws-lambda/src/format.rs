@@ -42,7 +42,7 @@ use std::fmt;
 use std::time::{Duration, SystemTime};
 
 use crate::error::{HeadError, HeadResult, Status};
-use crate::store::{FormatFence, FormatStore, RefStore};
+use crate::store::{FormatFence, FormatStore, RefStore, SwapError};
 
 /// The format this build of the AWS head reads.
 pub const AWS_FORMAT: u32 = 3;
@@ -519,7 +519,7 @@ pub fn upgrade<S: RefStore + FormatStore>(
                 match store.swap_format(&text, &mark.to_string()) {
                     Ok(true) => {}
                     Ok(false) => continue,
-                    Err(error) => return Err(stopped(store, error, &[&mark], options)),
+                    Err(error) => return Err(stopped(store, warehouse, error, &[&mark], options)),
                 }
 
                 from.get_or_insert(format);
@@ -573,7 +573,7 @@ pub fn upgrade<S: RefStore + FormatStore>(
                 match store.swap_format(&text, &mark.to_string()) {
                     Ok(true) => {}
                     Ok(false) => continue,
-                    Err(error) => return Err(stopped(store, error, &[&mark], options)),
+                    Err(error) => return Err(stopped(store, warehouse, error, &[&mark], options)),
                 }
 
                 from.get_or_insert(marked_from);
@@ -614,8 +614,7 @@ pub fn upgrade<S: RefStore + FormatStore>(
                     Err(lapse) => format!(
                         "{} Letting this run's hold lapse failed too: {}. The upgrade stays on record; \
                         run it again with --takeover.",
-                        failed,
-                        lapse.trim_end_matches('.')
+                        failed, lapse
                     ),
                 });
             }
@@ -633,7 +632,7 @@ pub fn upgrade<S: RefStore + FormatStore>(
             match store.swap_format(&mark.to_string(), &next.to_string()) {
                 Ok(true) => {}
                 Ok(false) => return Err(lost_the_mark(warehouse)),
-                Err(error) => return Err(stopped(store, error, &[&next, &mark], options)),
+                Err(error) => return Err(stopped(store, warehouse, error, &[&next, &mark], options)),
             }
 
             mark = next;
@@ -642,7 +641,7 @@ pub fn upgrade<S: RefStore + FormatStore>(
         match store.swap_format(&mark.to_string(), &FormatState::At(to).to_string()) {
             Ok(true) => {}
             Ok(false) => return Err(lost_the_mark(warehouse)),
-            Err(error) => return Err(stopped(store, error, &[&mark], options)),
+            Err(error) => return Err(stopped(store, warehouse, error, &[&mark], options)),
         }
     }
 }
@@ -656,7 +655,7 @@ fn past_the_wait(options: &UpgradeOptions) -> u64 {
 
 /// End this run's own lease on `mark`: swap it for the same mark held until now. Whether the swap
 /// was taken: one not taken leaves whatever is on record, which is not this mark.
-fn lapse<S: FormatStore>(store: &S, mark: &FormatState, options: &UpgradeOptions) -> Result<bool, String> {
+fn lapse<S: FormatStore>(store: &S, mark: &FormatState, options: &UpgradeOptions) -> Result<bool, SwapError> {
     let FormatState::Upgrading { from, to, owner, step, .. } = mark else { return Ok(false) };
     let lapsed =
         FormatState::Upgrading { from: *from, to: *to, owner: owner.clone(), step: *step, until: (options.now)() };
@@ -668,20 +667,46 @@ fn lapse<S: FormatStore>(store: &S, mark: &FormatState, options: &UpgradeOptions
 /// The swap may still have landed, so `marks` are every mark of this run's that may be on record,
 /// the one the swap wrote first, and each is lapsed until one is taken. A mark another run left is
 /// never among them: lapsing it would end a hold this run does not own.
-fn stopped<S: FormatStore>(store: &S, error: String, marks: &[&FormatState], options: &UpgradeOptions) -> String {
-    let mut said = format!("{}.", error.trim_end_matches('.'));
+///
+/// This is the one place a failed swap's next step is written, since only the run knows what it
+/// wrote before: a lapse taken leaves this run's lapsed mark on record, which only `--takeover`
+/// moves, and a swap that the lapse found unlanded can no longer land, its condition gone. With
+/// no lapse taken, the state on record is the one the run started from, the swap's own, another
+/// run's mark, or this run's mark still live, and a run of the upgrade reads it and says what is
+/// left.
+fn stopped<S: FormatStore>(
+    store: &S,
+    warehouse: &str,
+    error: SwapError,
+    marks: &[&FormatState],
+    options: &UpgradeOptions,
+) -> String {
+    let mut lapses = String::new();
 
     for mark in marks {
         match lapse(store, mark, options) {
-            Ok(true) => return format!("{} This run let its hold on \"{}\" lapse.", said, mark),
-            Ok(false) => {}
-            Err(lapse) => {
-                said = format!("{} Letting this run's hold on \"{}\" lapse failed too: {}.", said, mark, lapse.trim_end_matches('.'))
+            Ok(true) => {
+                let cause = match &error {
+                    SwapError::Unconfirmed(cause) => cause.trim_end_matches('.').to_string(),
+                    known => known.to_string(),
+                };
+
+                return format!(
+                    "Warehouse {}: writing the format item failed: {}.{} This run let its hold on \"{}\" lapse, \
+                    so the upgrade stays on record; run it again with --takeover.",
+                    warehouse, cause, lapses, mark
+                );
             }
+            Ok(false) => {}
+            Err(lapse) => lapses.push_str(&format!(" Letting this run's hold on \"{}\" lapse failed too: {}.", mark, lapse)),
         }
     }
 
-    said
+    format!(
+        "Warehouse {}: writing the format item failed: {}.{} Run the upgrade again: it reads the state on \
+        record and says what is left.",
+        warehouse, error, lapses
+    )
 }
 
 fn lost_the_mark(warehouse: &str) -> String {
@@ -1169,10 +1194,12 @@ mod tests {
     }
 
     /// A run whose swap answers an error lets whichever of its own marks may be on record lapse,
-    /// and never touches a mark another run left.
+    /// never touches a mark another run left, and names a next step that, followed from the state
+    /// it left, finishes the upgrade.
     ///
     /// Revert: drop the lapse after the marking, takeover, advance or stamp swap → red on its row;
-    /// lapse the mark a takeover replaces → red on the row that fails before landing.
+    /// lapse the mark a takeover replaces → red on the row that fails before landing; tell a run
+    /// whose lapse was taken to run the upgrade again without `--takeover` → red.
     #[test]
     fn a_run_whose_swap_fails_lets_its_own_hold_lapse() {
         let step = |_: &StepContext| -> Result<(), String> { Ok(()) };
@@ -1180,26 +1207,67 @@ mod tests {
         let migrations = recording_chain(&steps);
         let chain = AwsUpgradeChain { reads: 2, migrations: &migrations };
         let live = T + MARK_LEASE;
+        let (before, after) = (SwapFault::Before, SwapFault::After);
 
-        // The swaps of a run from "1": the mark, the advance past the one step, the stamp. A
-        // takeover of "1>2 dead 1 5" resumes past that step, so it swaps its mark, then the stamp.
-        for (row, start, takeover, skip, fault, left, lapsed) in [
-            ("mark, landed", "1", false, 0, SwapFault::After, format!("1>2 me 0 {}", T), true),
-            ("takeover, landed", "1>2 dead 1 5", true, 0, SwapFault::After, format!("1>2 me 1 {}", T), true),
-            ("takeover, not landed", "1>2 dead 1 5", true, 0, SwapFault::Before, "1>2 dead 1 5".to_string(), false),
-            ("advance, landed", "1", false, 1, SwapFault::After, format!("1>2 me 1 {}", T), true),
-            ("advance, not landed", "1", false, 1, SwapFault::Before, format!("1>2 me 0 {}", T), true),
-            ("stamp, not landed", "1", false, 2, SwapFault::Before, format!("1>2 me 1 {}", T), true),
+        // The swaps of a run from "1": the mark, the advance past the one step, the stamp, each
+        // followed by the lapses a failure makes. A takeover of "1>2 dead 1 5" resumes past that
+        // step, so it swaps its mark, then the stamp.
+        for (row, start, takeover, skip, faults, left, lapsed, hops) in [
+            ("mark, not landed", "1", false, 0, vec![before], "1".to_string(), false, 1),
+            ("mark, landed", "1", false, 0, vec![after], format!("1>2 me 0 {}", T), true, 1),
+            ("mark, lapse fails", "1", false, 0, vec![after, before], format!("1>2 me 0 {}", live), false, 2),
+            ("takeover, landed", "1>2 dead 1 5", true, 0, vec![after], format!("1>2 me 1 {}", T), true, 1),
+            ("takeover, not landed", "1>2 dead 1 5", true, 0, vec![before], "1>2 dead 1 5".to_string(), false, 2),
+            ("advance, landed", "1", false, 1, vec![after], format!("1>2 me 1 {}", T), true, 1),
+            ("advance, not landed", "1", false, 1, vec![before], format!("1>2 me 0 {}", T), true, 1),
+            ("advance, lapses fail", "1", false, 1, vec![before, before, before], format!("1>2 me 0 {}", live), false, 2),
+            ("stamp, not landed", "1", false, 2, vec![before], format!("1>2 me 1 {}", T), true, 1),
+            ("stamp, landed", "1", false, 2, vec![after], "2".to_string(), false, 1),
         ] {
             let store = store_at(Some(start));
-            store.fail_swap(skip, fault);
+            store.fail_swaps(skip, &faults);
 
             let error = upgrade(&store, &chain, "w", &options("me", takeover)).unwrap_err();
+            let on_record = store.read_format().unwrap();
 
-            assert_eq!(store.read_format().unwrap(), Some(left), "{}: {}", row, error);
+            assert_eq!(on_record, Some(left), "{}: {}", row, error);
             assert_eq!(error.contains("This run let its hold on"), lapsed, "{}: {}", row, error);
-            assert!(error.contains("error after it was made.") || error.contains("before it was written."), "{}: {}", row, error);
-            assert!(!store.read_format().unwrap().unwrap().contains(&live.to_string()), "{}", row);
+            assert!(error.contains("error after it was made") || error.contains("before it was written"), "{}: {}", row, error);
+            assert_eq!(error.contains("failed too"), faults.len() > 1, "{}: {}", row, error);
+
+            if lapsed {
+                assert!(!on_record.unwrap().contains(&live.to_string()), "{}", row);
+                assert!(!error.contains("may have landed"), "{}: {}", row, error);
+            }
+
+            // Follow what each message says until the upgrade finishes, in as many runs as the
+            // state left needs: one, or two where a plain run must first say whose mark holds the
+            // warehouse. A message that names --takeover is refused without it, and one that
+            // does not names a plain run.
+            let mut said = error;
+
+            for _ in 0..hops {
+                let takeover = said.contains("--takeover");
+                assert!(takeover || said.contains("Run the upgrade again"), "{}: {}", row, said);
+
+                if takeover {
+                    let before = store.read_format().unwrap();
+                    assert!(upgrade(&store, &chain, "w", &options("me", false)).is_err(), "{}", row);
+                    assert_eq!(store.read_format().unwrap(), before, "{}", row);
+                }
+
+                match upgrade(&store, &chain, "w", &options("me", takeover)) {
+                    Ok(report) => {
+                        said = String::new();
+                        assert_eq!(report.to, 2, "{}", row);
+                        break;
+                    }
+                    Err(next) => said = next,
+                }
+            }
+
+            assert!(said.is_empty(), "{}: following the messages did not finish the upgrade: {}", row, said);
+            assert_eq!(store.read_format().unwrap().as_deref(), Some("2"), "{}", row);
         }
     }
 
@@ -1216,7 +1284,7 @@ mod tests {
         let chain = AwsUpgradeChain { reads: 2, migrations: &migrations };
 
         // The mark is the first swap; the lapse is the second.
-        store.fail_swap(1, SwapFault::Before);
+        store.fail_swaps(1, &[SwapFault::Before]);
         let error = upgrade(&store, &chain, "w", &options("me", false)).unwrap_err();
 
         assert!(error.contains("disk on fire") && error.contains("Letting this run's hold lapse failed too"), "{}", error);

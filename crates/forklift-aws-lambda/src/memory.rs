@@ -31,7 +31,7 @@ use crate::aws::dynamo::{
 use crate::store::{
     CasOutcome, ExpectedHead, FormatFence, FormatStore, IntakeCopy, ObjectAccess, ObjectStore, OffloadedResponse,
     ItemKey, ItemWrite, OfficePrecondition, PromoteOutcome, PutOutcome, PutTarget, RedactionWrite, RedactionsPrecondition, RefHead, RefListing, RefStore,
-    SignatureOutcome, TransientCause, TrustOutcome, TrustWriteOutcome,
+    SignatureOutcome, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome,
 };
 
 /// An in-memory [`ObjectStore`]. Object bytes are the uncompressed wire form, keyed by hash.
@@ -408,9 +408,9 @@ struct RefState {
     format: Option<String>,
     /// Every state a [`FormatStore::swap_format`] wrote, in order.
     format_swaps: Vec<String>,
-    /// A failure to inject into a later [`FormatStore::swap_format`] call: how many calls to let
-    /// through first, and the fault the next one answers with.
-    swap_fault: Option<(usize, SwapFault)>,
+    /// Failures to inject into later [`FormatStore::swap_format`] calls: how many calls to let
+    /// through first, and the faults the calls after them answer with, in turn.
+    swap_faults: (usize, std::collections::VecDeque<SwapFault>),
     /// The stored state of each item [`RefStore::put_items`] writes (the redaction items and the
     /// chunk fence and ledger), keyed by the sort key `DynamoRefStore` gives it.
     items: HashMap<String, String>,
@@ -428,9 +428,9 @@ struct RefState {
 /// Where an injected [`FormatStore::swap_format`] failure falls ([`MemoryRefStore::fail_swap`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwapFault {
-    /// The swap answers an error and writes nothing.
+    /// The swap answers [`SwapError::Failed`] and writes nothing.
     Before,
-    /// The swap writes, when its condition holds, then answers an error.
+    /// The swap writes, when its condition holds, then answers [`SwapError::Unconfirmed`].
     After,
 }
 
@@ -449,7 +449,7 @@ impl Default for MemoryRefStore {
                 trust: None,
                 format: None,
                 format_swaps: Vec::new(),
-                swap_fault: None,
+                swap_faults: (0, std::collections::VecDeque::new()),
                 items: HashMap::new(),
                 writes_landing_unknown: 0,
                 writes_refused: std::collections::VecDeque::new(),
@@ -473,11 +473,12 @@ impl MemoryRefStore {
         self.state.lock().unwrap().format = state.map(str::to_string);
     }
 
-    /// Make the [`FormatStore::swap_format`] call after the next `skip` answer an error, with
-    /// `fault` saying whether the swap is made first, landing if its condition holds: the
-    /// stand-in for a store error, which on DynamoDB may come after the write committed.
-    pub fn fail_swap(&self, skip: usize, fault: SwapFault) {
-        self.state.lock().unwrap().swap_fault = Some((skip, fault));
+    /// Make the [`FormatStore::swap_format`] calls after the next `skip` answer an error, each
+    /// with its fault of `faults` in turn, which says whether the swap is made first, landing if
+    /// its condition holds: the stand-in for a store error, which on DynamoDB may come after the
+    /// write committed.
+    pub fn fail_swaps(&self, skip: usize, faults: &[SwapFault]) {
+        self.state.lock().unwrap().swap_faults = (skip, faults.iter().copied().collect());
     }
 
     /// Every state [`FormatStore::swap_format`] wrote, oldest first: what an upgrade marked and
@@ -978,23 +979,21 @@ impl RefStore for MemoryRefStore {
 }
 
 impl FormatStore for MemoryRefStore {
-    fn swap_format(&self, expected: &str, new: &str) -> Result<bool, String> {
+    fn swap_format(&self, expected: &str, new: &str) -> Result<bool, SwapError> {
         let mut state = self.state.lock().unwrap();
 
-        let fault = match state.swap_fault {
-            Some((0, fault)) => {
-                state.swap_fault = None;
-                Some(fault)
-            }
-            Some((skip, fault)) => {
-                state.swap_fault = Some((skip - 1, fault));
+        let fault = match &mut state.swap_faults {
+            (0, faults) => faults.pop_front(),
+            (skip, faults) => {
+                if !faults.is_empty() {
+                    *skip -= 1;
+                }
                 None
             }
-            None => None,
         };
 
         if fault == Some(SwapFault::Before) {
-            return Err("the format swap failed before it was written".to_string());
+            return Err(SwapError::Failed("the format swap failed before it was written".to_string()));
         }
 
         let taken = state.format.as_deref() == Some(expected);
@@ -1005,7 +1004,7 @@ impl FormatStore for MemoryRefStore {
         }
 
         match fault {
-            Some(_) => Err("the format swap was answered with an error after it was made".to_string()),
+            Some(_) => Err(SwapError::Unconfirmed("the format swap was answered with an error after it was made".to_string())),
             None => Ok(taken),
         }
     }

@@ -880,5 +880,30 @@ pub trait RefStore {
 pub trait FormatStore {
     /// Replace the format item's state `expected` with `new`, as one conditional write: `Ok(false)`
     /// when the item no longer holds `expected`, and nothing was written.
-    fn swap_format(&self, expected: &str, new: &str) -> Result<bool, String>;
+    fn swap_format(&self, expected: &str, new: &str) -> Result<bool, SwapError>;
+}
+
+/// Why a [`FormatStore::swap_format`] answered no verdict. It carries the store's facts only:
+/// what the caller tells its operator to do next depends on what the caller had written before,
+/// which the store cannot see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwapError {
+    /// The store refused the write as busy through every attempt; no attempt wrote.
+    Busy,
+    /// No attempt's outcome is known, so the write may land, or may already have landed.
+    Unconfirmed(String),
+    /// The store failed with this error.
+    Failed(String),
+}
+
+impl std::fmt::Display for SwapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SwapError::Busy => write!(f, "the store refused the format item's write through every attempt as busy"),
+            SwapError::Unconfirmed(cause) => {
+                write!(f, "{}, so the format item's write may have landed", cause.trim_end_matches('.'))
+            }
+            SwapError::Failed(error) => write!(f, "{}", error.trim_end_matches('.')),
+        }
+    }
 }
