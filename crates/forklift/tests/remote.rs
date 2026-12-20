@@ -5470,7 +5470,7 @@ fn relations_to_the_remote(area: &TestArea, dir: &str) -> std::collections::BTre
 // Revert: send the reset over a head not reached → the server's 409 answers, not the lift.
 // Revert: leave the meta pallets out of it → the server's 409 answers the "@kv" row.
 // Revert: name the remote's pallet without a code → the code assertion fails.
-// Revert: leave `lower` out of the way out → the new clone's reset is refused on the "side" row.
+// Revert: leave `lower` out of the way out → the new clone is not level with the remote on the "side" row.
 #[test]
 fn a_regenesis_that_leaves_a_remote_pallet_outside_trust_is_never_offered() {
     for remote in ["behind", "in sync"] {
