@@ -95,10 +95,10 @@ until the server is upgraded.
 the same steps as `forklift upgrade`, and resumes one that was interrupted. It needs the warehouse to
 itself: stop every server serving it and let any `bundle` or `gc` finish first, or it refuses. On a
 `--warehouses` server, stop the server, run `forklift-server upgrade --root` on each warehouse
-root, and start it again. The server checks a warehouse's format only when a request first asks for
-it, so its log names only those; the upgrade checks every root it is run on. It leaves a warehouse
-already in this build's format as it is, upgrades one it can, and otherwise says what the warehouse
-needs: to be made again, or a newer server.
+root, and start it again. The server checks a warehouse's format only when a request asks for it,
+so its log may not name every warehouse that needs a step; the upgrade checks each root it is run on.
+It leaves a warehouse already in this build's format as it is, and refuses one it cannot upgrade,
+saying why.
 
 ## Serving many warehouses
 
