@@ -15594,22 +15594,28 @@ fn heal_keeps_its_report_when_the_reseal_may_not_dial() {
 /// another warehouse's. The remote serves no anchor. Lift refuses the anchor before sending it and
 /// lower refuses the history, each naming the new clone that makes an anchor vouching for it. That
 /// step is taken from each state: the anchor lifts from the clone, a later clone verifies it, and
-/// this warehouse, holding another anchor, can no longer lift or lower there.
+/// this warehouse, holding another anchor, can no longer lift or lower there. Where a parcel this
+/// store lost may hide the remote's head, neither is claimed: the anchor is sent for the remote to
+/// judge, and lower keeps its step.
 // Revert: send the first anchor as before → lift says the remote refused it, naming no clone.
 // Revert: name the audit for a take from a remote serving no anchor → lower's step is the audit.
+// Revert: refuse the anchor past a lost parcel too → the last row's lift names the clone.
+// Revert: name the clone for a take past a gap too → the last row's lower names the clone.
 #[test]
 fn a_first_anchor_the_remote_went_past_names_the_new_clone_that_vouches() {
-    for row in ["lifted after enroll", "enrolled offline", "another remote"] {
+    for row in ["lifted after enroll", "enrolled offline", "another remote", "another remote, a parcel lost here"] {
         let area = TestArea::new(&format!("first-anchor-passed-{}", row.replace(' ', "-")));
         let other = TestArea::new(&format!("first-anchor-passed-{}-other", row.replace(' ', "-")));
         let server = Server::start(&area, Some("root"));
         prepare_warehouse(&area, "a", &server.url);
         assert_success(&area.forklift("a", &["config", "set", "remote.token", "root"]));
+        stack_text(&area, "a", "v0\n");
+        let lost = pallet_head(&area, "a", "main");
         stack_text(&area, "a", "v1\n");
         assert_success(&area.forklift("a", &["lift"]));
 
         let (remote, url) = match row {
-            "another remote" => {
+            "another remote" | "another remote, a parcel lost here" => {
                 let second = Server::start(&other, Some("root"));
                 prepare_warehouse(&other, "b", &second.url);
                 assert_success(&other.forklift("b", &["config", "set", "remote.token", "root"]));
@@ -15644,6 +15650,19 @@ fn a_first_anchor_the_remote_went_past_names_the_new_clone_that_vouches() {
             there and lift from it. This warehouse's anchor then differs from the remote's, so it can no longer \
             lift or lower there.", url
         );
+
+        if row == "another remote, a parcel lost here" {
+            lose_object_in(&area, "a", &lost);
+
+            let said = stderr(&area.forklift("a", &["lift"]));
+            assert!(said.contains("The remote refused the trust anchor (409)") && !said.contains("forklift clone"), "{}: {}", row, said);
+            let lowered = area.forklift("a", &["--json", "lower"]);
+            let value: serde_json::Value = serde_json::from_str(&stdout(&lowered)).unwrap();
+            assert_eq!(value["error"]["code"], "history_unverified", "{}: {}", row, value);
+            assert!(value["error"]["message"].as_str().unwrap().contains(&lost), "{}: {}", row, value);
+            assert_eq!(value["error"]["next_step"], "Run \"forklift audit\" where this history came from, and take it only once that passes.", "{}: {}", row, value);
+            continue;
+        }
 
         let lifted = area.forklift("a", &["lift"]);
         let said = stderr(&lifted);
