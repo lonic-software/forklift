@@ -430,7 +430,8 @@ schemaless beyond the key.
 The format item records the warehouse's format (`docs/format/WAREHOUSE_FORMAT.md`, "The AWS head").
 Every request reads it strongly consistent before anything else and is refused unless it holds
 exactly the format the deployment reads: with a `503` and `Retry-After` while the lease of an upgrade
-this deployment's own chain does is live, and with a `409` otherwise. A warehouse with nothing stored
+this deployment's own chain does is live, and with a `409` otherwise. A write gates again before it
+commits, and a request refused there may already have written, so it gets no `Retry-After`. A warehouse with nothing stored
 is new, and its first write records the format.
 
 ### The CAS

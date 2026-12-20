@@ -1876,8 +1876,9 @@ const MARKED_MID_REQUEST: &str = "2>3 operator 0 99999999999";
 
 /// A warehouse's first write stamps its format; a warehouse an upgrade holds, live or lapsed, or one
 /// in a format this build does not read, or one holding data with no format at all, is a 409 with no
-/// Retry-After on every route, since this build's chain does no upgrade; and a ref update that gated
-/// before an upgrade marked the warehouse writes nothing, and is answered the same way.
+/// Retry-After on every route, since this build's chain does no upgrade, and says nothing in it was
+/// changed; and a ref update that gated before an upgrade marked the warehouse writes nothing, and
+/// is answered the same way, except that it says it stopped before its write.
 ///
 /// Revert: answer any of these refusals `503` → red.
 #[test]
@@ -1923,6 +1924,7 @@ fn every_request_is_gated_on_the_warehouse_format() {
             assert!(response.headers().get("retry-after").is_none(), "{:?}", state);
             let body: serde_json::Value = body_json(&response);
             assert!(body["error"].as_str().unwrap().contains(&says), "{:?}: {}", state, body);
+            assert!(body["error"].as_str().unwrap().ends_with("Nothing in it was changed."), "{:?}: {}", state, body);
         }
     }
 
@@ -1942,6 +1944,7 @@ fn every_request_is_gated_on_the_warehouse_format() {
     assert!(response.headers().get("retry-after").is_none());
     let body: serde_json::Value = body_json(&response);
     assert!(body["error"].as_str().unwrap().contains("being upgraded"), "{}", body);
+    assert!(body["error"].as_str().unwrap().ends_with("The request stopped before this write; what it wrote before then stays."), "{}", body);
     assert_eq!(fixture.refs.get_head(PalletNamespace::User, "feature").unwrap(), RefHead::Absent);
     assert_eq!(fixture.refs.read_format().unwrap().as_deref(), Some(MARKED_MID_REQUEST), "the mark stands");
 }

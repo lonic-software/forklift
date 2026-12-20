@@ -121,15 +121,19 @@ Its `state` is the format number, or `N>M owner step until` while an upgrade fro
 it: `owner` is the run's token, `step` how many of that migration's steps it has done, and `until`
 its lease, a time in whole seconds since the Unix epoch until which the run promises to be alive.
 `forklift-aws-upgrade` sets the lease past its wait, by 600 seconds, when it marks or takes over a
-warehouse, renews it by 600 seconds at each step it finishes, and sets it to the current time when a
-step fails. A state is parsed strictly: one that does not print back to the same text, the
+warehouse, renews it by 600 seconds at each step it finishes, and sets it to the current time
+before it stops with an error, from a step or from a write of its mark, so only a run that dies
+without returning leaves its lease to run out. A state is parsed strictly: one that does not print back to the same text, the
 four-field mark of earlier versions included, is one the deployment cannot read.
 
 Every request reads that item strongly consistent before anything else, and is refused unless the
 state is exactly the format the deployment reads. A refusal is a `503` with `Retry-After` only while
 the lease is live (later than the deployment's clock) on an upgrade step this deployment's own chain
 does, since that refusal ends by itself; every other refusal is a `409` with no `Retry-After`, which
-waiting is not known to end:
+waiting is not known to end. A refusal at the start of a request says nothing in the warehouse was
+changed. A write inside a request gates again before it commits; a refusal there says the request
+stopped before that write and that what it wrote before then stays, and carries no `Retry-After`,
+so the live lease there is a `503` without it:
 
 | State | The request | Way out |
 |---|---|---|
@@ -139,7 +143,7 @@ waiting is not known to end:
 | Older, and the chain reaches it | `409` | The operator runs `forklift-aws-upgrade`. |
 | Older than the chain reaches | `409` | Make the warehouse again under a new id. |
 | Newer | `409` | Update the deployment. |
-| An upgrade this deployment's chain does, lease live | `503` with `Retry-After` | Wait for the upgrade. |
+| An upgrade this deployment's chain does, lease live | `503` with `Retry-After`; `503` without it inside a request | Wait for the upgrade. |
 | An upgrade this deployment's chain does not do, lease live | `409` | Update the deployment, or wait for the operator to finish the upgrade. |
 | An upgrade whose lease has lapsed | `409` | Once the operator is sure the run has stopped, they run the upgrade again with `--takeover`. |
 | Anything else | `409` | Nothing to guess at: the state was not written by this version of Forklift. |

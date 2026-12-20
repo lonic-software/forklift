@@ -408,6 +408,9 @@ struct RefState {
     format: Option<String>,
     /// Every state a [`FormatStore::swap_format`] wrote, in order.
     format_swaps: Vec<String>,
+    /// A failure to inject into a later [`FormatStore::swap_format`] call: how many calls to let
+    /// through first, and the fault the next one answers with.
+    swap_fault: Option<(usize, SwapFault)>,
     /// The stored state of each item [`RefStore::put_items`] writes (the redaction items and the
     /// chunk fence and ledger), keyed by the sort key `DynamoRefStore` gives it.
     items: HashMap<String, String>,
@@ -420,6 +423,15 @@ struct RefState {
     /// An item another writer puts, by sort key and state, just before the next
     /// [`RefStore::put_items`] call checks its conditions.
     racing_write: Option<(String, String)>,
+}
+
+/// Where an injected [`FormatStore::swap_format`] failure falls ([`MemoryRefStore::fail_swap`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwapFault {
+    /// The swap answers an error and writes nothing.
+    Before,
+    /// The swap writes, when its condition holds, then answers an error.
+    After,
 }
 
 /// An in-memory [`RefStore`]. Pallet heads are keyed by their qualified wire reference
@@ -437,6 +449,7 @@ impl Default for MemoryRefStore {
                 trust: None,
                 format: None,
                 format_swaps: Vec::new(),
+                swap_fault: None,
                 items: HashMap::new(),
                 writes_landing_unknown: 0,
                 writes_refused: std::collections::VecDeque::new(),
@@ -458,6 +471,13 @@ impl MemoryRefStore {
     /// formats were recorded.
     pub fn set_format(&self, state: Option<&str>) {
         self.state.lock().unwrap().format = state.map(str::to_string);
+    }
+
+    /// Make the [`FormatStore::swap_format`] call after the next `skip` answer an error, with
+    /// `fault` saying whether the swap is made first, landing if its condition holds: the
+    /// stand-in for a store error, which on DynamoDB may come after the write committed.
+    pub fn fail_swap(&self, skip: usize, fault: SwapFault) {
+        self.state.lock().unwrap().swap_fault = Some((skip, fault));
     }
 
     /// Every state [`FormatStore::swap_format`] wrote, oldest first: what an upgrade marked and
@@ -961,14 +981,33 @@ impl FormatStore for MemoryRefStore {
     fn swap_format(&self, expected: &str, new: &str) -> Result<bool, String> {
         let mut state = self.state.lock().unwrap();
 
-        if state.format.as_deref() != Some(expected) {
-            return Ok(false);
+        let fault = match state.swap_fault {
+            Some((0, fault)) => {
+                state.swap_fault = None;
+                Some(fault)
+            }
+            Some((skip, fault)) => {
+                state.swap_fault = Some((skip - 1, fault));
+                None
+            }
+            None => None,
+        };
+
+        if fault == Some(SwapFault::Before) {
+            return Err("the format swap failed before it was written".to_string());
         }
 
-        state.format = Some(new.to_string());
-        state.format_swaps.push(new.to_string());
+        let taken = state.format.as_deref() == Some(expected);
 
-        Ok(true)
+        if taken {
+            state.format = Some(new.to_string());
+            state.format_swaps.push(new.to_string());
+        }
+
+        match fault {
+            Some(_) => Err("the format swap was answered with an error after it was made".to_string()),
+            None => Ok(taken),
+        }
     }
 }
 

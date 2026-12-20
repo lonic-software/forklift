@@ -1008,9 +1008,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   gate answered every refusal with a `503` and no `Retry-After`: a client failed at once on an
   upgrade that would finish by itself, and a lift commit kept retrying a warehouse in another
   format until its deadline. An upgrade's mark now carries a lease, `N>M owner step until`, which
-  `forklift-aws-upgrade` renews with each write it makes and lets lapse when a step fails. A
-  request is a `503` with `Retry-After` only while a live lease holds on an upgrade this
-  deployment's own version does; every other refusal is a `409` with no `Retry-After`, and a
+  `forklift-aws-upgrade` renews at each step it finishes and lets lapse when it stops with an
+  error. A request is a `503` with `Retry-After` only while a live lease holds on an upgrade this
+  deployment's own version does, and only when the request has written nothing yet: one whose
+  warehouse is marked part way through gets a `503` without `Retry-After`. Every other refusal is
+  a `409` with no `Retry-After`, and a
   lapsed lease's message says the run may have stopped and names `--takeover`. A mark in the
   earlier four-field form is refused as unreadable.
 - **A client no longer waits on a warehouse `forklift-server` cannot read the format of.** A
