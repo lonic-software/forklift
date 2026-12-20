@@ -2511,6 +2511,10 @@ pub struct RemoteClient {
     /// Set by [`Self::leave_withheld_unrecorded`]: a walk through this client, or any clone of it,
     /// still leaves out what `withheld` names, but records none of it unavailable.
     withheld_unrecorded: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the remote serves a trust anchor, as the last handshake through this client or any
+    /// clone of it found, or a trust anchor upload through one since then left it: `None` until one
+    /// succeeds. Read by [`Self::serves_no_anchor`].
+    served_anchor: std::sync::Arc<std::sync::RwLock<Option<bool>>>,
     /// The digest intake's ledger across every lift through this client, or any clone of it
     /// ([`send_withheld_recipes`]): each withheld hash an intake settled, beside why its last
     /// attempt failed, or `None` once the remote took it or the local store showed it holds no
@@ -2762,6 +2766,7 @@ impl RemoteClient {
             skipped_files: Default::default(),
             withheld: Default::default(),
             withheld_unrecorded: Default::default(),
+            served_anchor: Default::default(),
             intake: Default::default(),
         })
     }
@@ -3514,8 +3519,15 @@ impl RemoteClient {
         }
 
         self.leave_out_withheld(&info);
+        *self.served_anchor.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(info.trust.is_some());
 
         Ok(info)
+    }
+
+    /// Whether the last handshake through this client, or any clone of it, found the remote serving
+    /// no trust anchor. `false` before any handshake succeeded.
+    pub fn serves_no_anchor(&self) -> bool {
+        *self.served_anchor.read().unwrap_or_else(std::sync::PoisonError::into_inner) == Some(false)
     }
 
     /// Make every later fetch walk through this client, or any clone of it, leave out the files
@@ -4885,6 +4897,8 @@ impl RemoteClient {
             return Err(self.error_of(response, "the trust anchor").await);
         }
 
+        // The remote holds an anchor now, whatever its last handshake through this client said.
+        *self.served_anchor.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(true);
         Ok(None)
     }
 
@@ -9235,7 +9249,7 @@ pub async fn push_local_trust(client: &RemoteClient,
     if let Some(remote_trust) = &info.trust {
         if remote_trust.genesis != local.genesis {
             sendable(&anchor)?;
-            anchor.boundary.extend(reached_unlisted(&local, info, true)?);
+            anchor.boundary.extend(reached_unlisted(&local, info, true, client.url())?);
 
             // Offered before any office moves: a remote answers the mismatch last, so whatever else
             // it would refuse the reset for leaves it untouched.
@@ -9272,7 +9286,7 @@ pub async fn push_local_trust(client: &RemoteClient,
         }
     } else {
         sendable(&anchor)?;
-        anchor.boundary.extend(reached_unlisted(&local, info, false)?);
+        anchor.boundary.extend(reached_unlisted(&local, info, false, client.url())?);
 
         // A re-genesis anchor's `adopts` names history no ref reaches — the new office chain
         // starts fresh — so the office lift below never carries it. Upload it first: the remote
@@ -9315,12 +9329,14 @@ pub async fn push_local_trust(client: &RemoteClient,
 /// vouches for nothing more, as a boundary vouches for everything its heads reach, and the local trust
 /// file stays as it is.
 ///
-/// Any other head refuses a `reset`, which replaces the remote's anchor: it would leave that head
-/// outside trust, and a remote may take it, since not every one looks. A first anchor is sent all the
-/// same, and the remote judges it. An absent parcel is no sign of damage, since a boundary may list
-/// heads this warehouse never fetched, so where one may hide the head the refusal names it and claims
-/// neither damage nor a reset that does not vouch.
-fn reached_unlisted(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo, reset: bool) -> Result<BTreeSet<String>, String> {
+/// Any other head refuses the anchor: it would leave that head outside trust, and a remote may take
+/// it, since not every one looks. A `reset` replaces the remote's anchor. A first anchor goes to a
+/// remote that serves none, and its refusal names what makes one that vouches for the head
+/// ([`trust_utils::trust_in_a_new_clone`]). An absent parcel is no sign of damage, since a boundary may
+/// list heads this warehouse never fetched, so where an absent or unreadable parcel may hide the head,
+/// a reset's refusal names it and claims neither damage nor a reset that does not vouch, and a first
+/// anchor is sent all the same, for the remote to judge.
+fn reached_unlisted(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo, reset: bool, subject: &str) -> Result<BTreeSet<String>, String> {
     let office_key = office_utils::office_wire_key();
     let unlisted: Vec<(&String, &String)> = info.pallets.iter()
         .filter(|(name, head)| **name != office_key && !anchor.boundary.contains(head))
@@ -9336,8 +9352,20 @@ fn reached_unlisted(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo, re
 
     match unlisted.iter().find(|(_, head)| left.contains(*head)) {
         Some((name, head)) if reset => Err(reset_refusal(name, head, obstacle)),
+        Some((name, head)) if obstacle.is_none() => Err(first_anchor_refusal(name, head, subject)),
         _ => Ok(reached),
     }
+}
+
+/// The refusal of a first anchor whose boundary does not reach the remote's pallet `name` at `head`,
+/// in a history this store holds all of, sent to `subject`, a remote that serves no anchor.
+fn first_anchor_refusal(name: &str, head: &str, subject: &str) -> String {
+    format!(
+        "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its trust \
+        anchor vouches for, and the remote holds no trust anchor: installing this one there would leave \
+        that history outside trust. Nothing was lifted. {}",
+        name, head, trust_utils::trust_in_a_new_clone(subject)
+    )
 }
 
 /// The refusal of a re-genesis whose boundary was not found to reach the remote's pallet `name` at
@@ -12775,6 +12803,35 @@ mod tests {
             error.to_lowercase().contains("location"),
             "the error should name the missing Location header: {}", error
         );
+    }
+
+    /// A trust anchor upload that lands leaves the client, and its clones, knowing the remote serves
+    /// one, so a take later in the same command is not told the remote holds none. Revert: leave
+    /// the flag to handshakes alone → the clone still reads no anchor served.
+    #[test]
+    fn a_landed_trust_upload_marks_the_remote_as_serving_an_anchor() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+
+        std::thread::spawn(move || {
+            use std::io::Write;
+
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = read_test_request(&mut stream);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = stream.flush();
+            }
+        });
+
+        let client = RemoteClient::new(&url, None).unwrap();
+        let clone = client.clone();
+        *client.served_anchor.write().unwrap() = Some(false);
+        assert!(clone.serves_no_anchor(), "the handshake's answer is shared");
+
+        let anchor = TrustAnchorDto { genesis: "a".repeat(64), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: None };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(client.put_trust(&anchor)).unwrap();
+        assert!(!clone.serves_no_anchor(), "a landed upload means the remote serves an anchor");
     }
 
     /// A handshake whose pallet head is not the canonical spelling of a hash is refused before

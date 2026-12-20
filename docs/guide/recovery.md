@@ -885,6 +885,16 @@ History about to be adopted does not verify against the trust anchor it was judg
 nothing was taken. Run `forklift audit` where that history came from, and take it only once that
 passes.
 
+When the message ends "The remote holds no trust anchor of its own.", auditing there does not
+help, since nothing there judges the history against this warehouse's anchor. If `remote.url` names
+the wrong remote, set it back. If this warehouse made its anchor itself, with `forklift office enroll`
+or `forklift office regenesis`, and the anchor never reached that remote, make the remote's first anchor in a warehouse that holds its
+history: clone the remote into a new folder, run `forklift office enroll` there and lift from it.
+This warehouse then holds a different anchor from the remote's, so it can no longer lift or lower
+there. If the anchor did reach the remote, it was removed there: report it to whoever runs the
+remote. A `lift` that would send this warehouse's first anchor to such a remote refuses with the
+same way on.
+
 ## Partial clones and scoped bays
 
 ### `cache_miss` (exit 36)

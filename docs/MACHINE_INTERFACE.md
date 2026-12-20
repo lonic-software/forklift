@@ -867,8 +867,13 @@ does not verify against the trust anchor and office it is judged against: the on
 holds, or at first contact the ones the remote serves. Nothing was adopted: no ref moved, no
 working file changed, and no anchor, office or meta pallet was installed. The message names the
 pallet, the head and why; when a boundary parcel the verdict needed could not be fetched, it says
-so too. A `clone` reports it as `clone_incomplete` with `details.cause_code:
-"history_unverified"`; a `mirror` reports it as that pallet's `failed` entry.
+so too. `next_step` says to audit the history where it came from, except where the command fetched
+it from a remote in the same run, that remote's handshake served no anchor, the history was judged
+against the anchor this warehouse holds, and no boundary parcel was missing: then the message ends
+"The remote holds no trust anchor of its own." and `next_step` names the way on (a wrong
+`remote.url`, a new clone for an anchor made here that never reached the remote, or a removal to
+report). A `clone` reports it as `clone_incomplete` with
+`details.cause_code: "history_unverified"`; a `mirror` reports it as that pallet's `failed` entry.
 
 ### Catching up: `behind`, `remote_ahead`, `diverged`, `target_not_covered`
 
