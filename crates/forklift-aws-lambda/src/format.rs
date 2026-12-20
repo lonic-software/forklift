@@ -758,6 +758,7 @@ mod tests {
 
         for (state, says) in [("2", "operator has to upgrade"), ("1", "format 2 is the oldest one upgraded")] {
             let refusal = gate_for(&store_at(Some(state)), &chain, T).unwrap_err();
+            assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None), "{}", state);
             assert!(refusal.message.contains(says), "{}: {}", state, refusal.message);
         }
     }
