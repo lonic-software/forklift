@@ -85,16 +85,18 @@ pub fn first_contact(subject: &str, genesis: &str) -> TrustDetails {
     }
 }
 
-/// The way to take the history of `subject`, a remote that serves no trust anchor, under trust when
-/// this warehouse's own anchor does not vouch for it: make the first anchor in a new clone, which
-/// holds that history, and lift it from there. The one author of that step, for the lift that would
-/// send this warehouse's anchor and for a take judged against it.
+/// What makes a trust anchor vouching for the history of `subject`, a remote that serves none, when
+/// this warehouse's own anchor does not vouch for it. Whether that anchor ever reached the remote is
+/// not known here: a remote stripped of it looks the same as one that never took it, so the step is
+/// for an anchor that never did, and one that did is said to have been removed there. The one author
+/// of that step, for the lift that would send this warehouse's anchor and for a take judged against it.
 pub fn trust_in_a_new_clone(subject: &str) -> String {
     format!(
-        "To take the remote's history under trust, make the trust anchor in a warehouse that holds it: \
-        clone the remote into a new folder (\"forklift clone {} <folder>\"), run \"forklift office enroll\" \
-        there and lift from it. This warehouse's anchor then differs from the remote's, so it can no longer \
-        lift or lower there.",
+        "If this warehouse's trust anchor never reached the remote, make the remote's first anchor in a \
+        warehouse that holds its history: clone the remote into a new folder (\"forklift clone {} <folder>\"), \
+        run \"forklift office enroll\" there and lift from it. This warehouse's anchor then differs from the \
+        remote's, so it can no longer lift or lower there. If the anchor did reach the remote, it was removed \
+        there: report it to whoever runs the remote.",
         subject
     )
 }

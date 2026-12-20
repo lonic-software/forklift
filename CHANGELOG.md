@@ -1004,6 +1004,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A warehouse whose first trust anchor the remote's history went past is told how to go on.**
+  When another warehouse lifted after you ran `forklift office enroll` and before your first lift
+  (or `--offline` left out what the remote held, or the remote is another one), `lift` was refused
+  by the remote with no way out, and `lower` sent you to audit history that passes where it is.
+  `lift` now refuses to send that anchor before contacting the remote's trust, and both name the way
+  on: if your anchor never reached the remote, enroll in a new clone of it and lift from there; if it
+  did, it was removed there, so report it. This also holds for a remote that takes such an anchor
+  without checking.
 - **The AWS head tells a running upgrade from a refusal that waiting does not end.** Its format
   gate answered every refusal with a `503` and no `Retry-After`: a client failed at once on an
   upgrade that would finish by itself, and a lift commit kept retrying a warehouse in another

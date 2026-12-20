@@ -9327,12 +9327,12 @@ pub async fn push_local_trust(client: &RemoteClient,
 /// file stays as it is.
 ///
 /// Any other head refuses the anchor: it would leave that head outside trust, and a remote may take
-/// it, since not every one looks. A `reset` replaces the remote's anchor; a first anchor, refused for
-/// a head this history does not hold, is the one the remote, which serves none, would take, so the
-/// refusal names the new clone that would make one vouching for the head. An absent parcel is no sign
-/// of damage, since a boundary may list heads this warehouse never fetched, so where one may hide the
-/// head a reset's refusal names it and claims neither damage nor a reset that does not vouch, and a
-/// first anchor is sent all the same, for the remote to judge.
+/// it, since not every one looks. A `reset` replaces the remote's anchor. A first anchor goes to a
+/// remote that serves none, and its refusal names what makes one that vouches for the head
+/// ([`trust_utils::trust_in_a_new_clone`]). An absent parcel is no sign of damage, since a boundary may
+/// list heads this warehouse never fetched, so where an absent or unreadable parcel may hide the head,
+/// a reset's refusal names it and claims neither damage nor a reset that does not vouch, and a first
+/// anchor is sent all the same, for the remote to judge.
 fn reached_unlisted(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo, reset: bool, subject: &str) -> Result<BTreeSet<String>, String> {
     let office_key = office_utils::office_wire_key();
     let unlisted: Vec<(&String, &String)> = info.pallets.iter()
@@ -9359,7 +9359,7 @@ fn reached_unlisted(anchor: &office_utils::TrustAnchor, info: &WarehouseInfo, re
 fn first_anchor_refusal(name: &str, head: &str, subject: &str) -> String {
     format!(
         "The remote's pallet \"{}\" is at {}, which this warehouse does not find in the history its trust \
-        anchor vouches for, and the remote holds no trust anchor yet: installing this one there would leave \
+        anchor vouches for, and the remote holds no trust anchor: installing this one there would leave \
         that history outside trust. Nothing was lifted. {}",
         name, head, trust_utils::trust_in_a_new_clone(subject)
     )

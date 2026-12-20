@@ -885,6 +885,14 @@ History about to be adopted does not verify against the trust anchor it was judg
 nothing was taken. Run `forklift audit` where that history came from, and take it only once that
 passes.
 
+When the history came from a remote that serves no trust anchor, auditing it there passes, since
+nothing there judges it. If this warehouse's anchor never reached that remote, its first anchor is
+made in a warehouse that holds its history: clone the remote into a new folder, run
+`forklift office enroll` there and lift from it. This warehouse then holds a different anchor from the
+remote's, so it can no longer lift or lower there. If the anchor did reach the remote, it was removed
+there: report it to whoever runs the remote. `lift` refuses to send this warehouse's anchor to such
+a remote with the same words.
+
 ## Partial clones and scoped bays
 
 ### `cache_miss` (exit 36)
