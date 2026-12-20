@@ -96,6 +96,11 @@ of the server's directory:
   wrote it, a stray scope, an origin). A partial warehouse is answered `409` whatever these records
   hold.
 
+A warehouse in a [format](WAREHOUSE_FORMAT.md) forklift-server does not read, or one whose upgrade
+stopped before it finished, is answered `409` with no `code` for each request, and the message
+names no directory of the server's. Waiting does not end it; only the server's operator does. While
+an upgrade of it is running, each request is answered `503` with `Retry-After`.
+
 A warehouse whose trust file a newer version of Forklift wrote, or, before it is first served, that
 file's copy, is refused when forklift-server starts serving it: `serve --root` does not start, and a
 `--warehouses` server answers each request for it `409` with no `code`. Waiting does not end it;

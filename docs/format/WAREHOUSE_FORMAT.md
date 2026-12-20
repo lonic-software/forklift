@@ -52,7 +52,8 @@ pieces of its own format under another number.
 | Older than this build | `warehouse_format_older` | 40 | Run the upgrade; for a format older than any the build upgrades, make the warehouse again. |
 | Newer than this build | `warehouse_format_newer` | 41 | Update the binary. Upgrades are one-way. |
 
-A `--warehouses` server answers `503` for such a warehouse and serves the others. No warehouse can
+A `--warehouses` server answers `409`, with no `Retry-After`, for such a warehouse and serves the
+others. While an upgrade of a warehouse is running, it answers `503` with `Retry-After` for it. No warehouse can
 reach the first or third row without a hand-edited marker until a second format exists.
 
 ## The upgrade
