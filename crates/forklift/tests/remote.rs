@@ -5657,8 +5657,8 @@ fn a_clone_that_lacks_a_boundary_head_gives_another_remote_its_first_anchor() {
 /// anchor does not vouch for the remote's history.
 fn new_clone_step(url: &str) -> String {
     format!(
-        "If remote.url names the wrong remote, set it back. If this warehouse made its trust anchor with \
-        \"forklift office enroll\" and the anchor never reached this remote, make the remote's first anchor in \
+        "If remote.url names the wrong remote, set it back. If this warehouse made its trust anchor itself, \
+        with \"forklift office enroll\" or \"forklift office regenesis\", and the anchor never reached this remote, make the remote's first anchor in \
         a warehouse that holds its history: clone the remote into a new folder (\"forklift clone {} <folder>\", \
         with \"--token <token>\" where the remote asks for one), run \"forklift office enroll\" there and lift \
         from it. This warehouse's anchor then differs from the remote's, so it can no longer lift or lower \

@@ -871,7 +871,7 @@ so too. `next_step` says to audit the history where it came from, except where t
 it from a remote in the same run, that remote's handshake served no anchor, the history was judged
 against the anchor this warehouse holds, and no boundary parcel was missing: then the message ends
 "The remote holds no trust anchor of its own." and `next_step` names the way on (a wrong
-`remote.url`, a new clone for an enrolled anchor that never reached the remote, or a removal to
+`remote.url`, a new clone for an anchor made here that never reached the remote, or a removal to
 report). A `clone` reports it as `clone_incomplete` with
 `details.cause_code: "history_unverified"`; a `mirror` reports it as that pallet's `failed` entry.
 

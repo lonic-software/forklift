@@ -1010,7 +1010,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   by the remote with no way out, and `lower` sent you to audit history that passes where it is.
   Where this warehouse holds the history its anchor vouches for, `lift` now refuses before it sends
   that anchor, so a remote that would take it without checking never gets it, and both commands name
-  the way on: if you enrolled and your anchor never reached the remote, enroll in a new clone of it
+  the way on: if you made your anchor here and it never reached the remote, enroll in a new clone of it
   and lift from there; if it did, it was removed there, so report it.
 - **The AWS head tells a running upgrade from a refusal that waiting does not end.** Its format
   gate answered every refusal with a `503` and no `Retry-After`: a client failed at once on an

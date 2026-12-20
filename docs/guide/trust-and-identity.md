@@ -118,10 +118,11 @@ without that history.
   for its history. Where this warehouse holds the history its anchor vouches
   for, `lift` refuses before it sends the anchor and `lower` refuses the history
   (`history_unverified`), both naming the way on below, and neither changes
-  anything. Where a parcel of that history is missing or unreadable here, `lift`
-  sends the anchor for the remote to judge and `lower` names `audit` instead.
+  anything. Where a parcel of that history is missing here, `lift` sends the
+  anchor for the remote to judge, and `lower` first fetches the parcel from the
+  remote, naming `audit` instead only if the remote lacks it too.
   The way on: if `remote.url` names the wrong remote, set it back. If you made
-  the anchor with `enroll` and it never reached that remote, make the remote's
+  the anchor yourself (with `enroll`, or `regenesis`) and it never reached that remote, make the remote's
   first anchor in a warehouse that holds its history: clone the remote into a
   new folder, run `forklift office enroll` there and lift from it. Your first
   warehouse then holds a different anchor from the remote's, so it can no

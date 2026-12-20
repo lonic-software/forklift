@@ -88,14 +88,14 @@ pub fn first_contact(subject: &str, genesis: &str) -> TrustDetails {
 /// What makes a trust anchor vouching for the history of `subject`, a remote that serves none, when
 /// this warehouse's own anchor does not vouch for it. Whether that anchor ever reached the remote is
 /// not known here: a remote stripped of it looks the same as one that never took it. So the new clone
-/// is offered only for an anchor this warehouse made and that never reached the remote, which its
+/// is offered only for an anchor this warehouse made itself and that never reached the remote, which its
 /// user can tell; an anchor taken from a remote did reach one, and making a new one over a stripped
 /// remote's history would vouch for whatever was lifted there since. The one author
 /// of that step, for the lift that would send this warehouse's anchor and for a take judged against it.
 pub fn trust_in_a_new_clone(subject: &str) -> String {
     format!(
-        "If remote.url names the wrong remote, set it back. If this warehouse made its trust anchor with \
-        \"forklift office enroll\" and the anchor never reached this remote, make the remote's first anchor in \
+        "If remote.url names the wrong remote, set it back. If this warehouse made its trust anchor itself, \
+        with \"forklift office enroll\" or \"forklift office regenesis\", and the anchor never reached this remote, make the remote's first anchor in \
         a warehouse that holds its history: clone the remote into a new folder (\"forklift clone {} <folder>\", \
         with \"--token <token>\" where the remote asks for one), run \"forklift office enroll\" there and lift \
         from it. This warehouse's anchor then differs from the remote's, so it can no longer lift or lower \
