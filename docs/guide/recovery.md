@@ -876,7 +876,7 @@ where the remote asks for a token; run `forklift lower <pallet>` there for each 
 `forklift pallet list --remote --all` shows as absent; then `forklift office regenesis --confirm` and
 `forklift lift` there, and work from that clone. A new clone has only what was lifted, so parcels
 stacked in the old warehouse and never lifted are not in it. Where no new clone of the remote
-verifies its office yet, as after an earlier reset's lift stopped before moving it, the refusal says
+verifies its office, as after an earlier reset's lift stopped before moving it, the refusal says
 so instead.
 
 ```sh
