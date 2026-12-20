@@ -1882,7 +1882,8 @@ fn trust_install_refusal(error: RefUpdateError) -> HandlerError {
 /// remedy (no wait ends it, so no `Retry-After`), the cause going to the log. A root never served with such a copy is not served at all ([`WarehouseHandle::serving`]),
 /// and a first anchor is not reached over a standing copy: the anchor's read refuses it as lost.
 fn refuse_newer_trust_copy() -> Result<(), HandlerError> {
-    match office_utils::copy_written_by_newer().map_err(internal)? {
+    // A copy that does not read is left to the install, which logs it as unchecked.
+    match office_utils::copy_written_by_newer().ok().flatten() {
         Some(reason) => {
             tracing::error!(%reason, "a trust install was refused: the trust file's copy");
             Err((StatusCode::CONFLICT, "The trust anchor cannot be installed here: a newer version of Forklift \
