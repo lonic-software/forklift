@@ -15588,3 +15588,89 @@ fn heal_keeps_its_report_when_the_reseal_may_not_dial() {
     assert_eq!(refused["code"], "objects_lost", "{}", refused);
     assert!(heal_notes(&output).iter().any(|note| note.contains("No remote is configured")), "{}", refused);
 }
+
+/// A first trust anchor made here that the remote's history has gone past: another warehouse lifted
+/// after this one enrolled, this one enrolled offline under a remote that was ahead, or the remote is
+/// another warehouse's. The remote serves no anchor. Lift refuses the anchor before sending it and
+/// lower refuses the history, each naming the new clone that makes an anchor vouching for it. That
+/// step is taken from each state: the anchor lifts from the clone, a later clone verifies it, and
+/// this warehouse, holding another anchor, can no longer lift or lower there.
+// Revert: send the first anchor as before → lift says the remote refused it, naming no clone.
+// Revert: name the audit for a take from a remote serving no anchor → lower's step is the audit.
+#[test]
+fn a_first_anchor_the_remote_went_past_names_the_new_clone_that_vouches() {
+    for row in ["lifted after enroll", "enrolled offline", "another remote"] {
+        let area = TestArea::new(&format!("first-anchor-passed-{}", row.replace(' ', "-")));
+        let other = TestArea::new(&format!("first-anchor-passed-{}-other", row.replace(' ', "-")));
+        let server = Server::start(&area, Some("root"));
+        prepare_warehouse(&area, "a", &server.url);
+        assert_success(&area.forklift("a", &["config", "set", "remote.token", "root"]));
+        stack_text(&area, "a", "v1\n");
+        assert_success(&area.forklift("a", &["lift"]));
+
+        let (remote, url) = match row {
+            "another remote" => {
+                let second = Server::start(&other, Some("root"));
+                prepare_warehouse(&other, "b", &second.url);
+                assert_success(&other.forklift("b", &["config", "set", "remote.token", "root"]));
+                stack_text(&other, "b", "b1\n");
+                assert_success(&other.forklift("b", &["lift"]));
+                assert_success(&area.forklift("a", &["office", "enroll"]));
+                assert_success(&area.forklift("a", &["config", "set", "remote.url", &second.url]));
+                let url = second.url.clone();
+                (Some(second), url)
+            }
+            _ => {
+                assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
+                if row == "lifted after enroll" {
+                    assert_success(&area.forklift("a", &["office", "enroll"]));
+                }
+                stack_text(&area, "c", "c1\n");
+                assert_success(&area.forklift("c", &["lift"]));
+                if row == "enrolled offline" {
+                    assert_success(&area.forklift("a", &["office", "enroll", "--offline"]));
+                }
+                (None, server.url.clone())
+            }
+        };
+        let (at, served) = match &remote {
+            Some(_) => (&other, "b"),
+            None => (&area, "c"),
+        };
+        let remote_head = pallet_head(at, served, "main");
+        let step = format!(
+            "To take the remote's history under trust, make the trust anchor in a warehouse that holds it: \
+            clone the remote into a new folder (\"forklift clone {} <folder>\"), run \"forklift office enroll\" \
+            there and lift from it. This warehouse's anchor then differs from the remote's, so it can no longer \
+            lift or lower there.", url
+        );
+
+        let lifted = area.forklift("a", &["lift"]);
+        let said = stderr(&lifted);
+        assert_eq!(lifted.status.code(), Some(1), "{}: {}", row, said);
+        assert!(said.contains(&format!(
+            "The remote's pallet \"main\" is at {}, which this warehouse does not find in the history its trust \
+            anchor vouches for, and the remote holds no trust anchor yet", remote_head
+        )) && said.contains("Nothing was lifted.") && said.contains(&step), "{}: {}", row, said);
+        assert_eq!(served_trust(at), (None, None), "{}: nothing was sent", row);
+
+        let lowered = area.forklift("a", &["--json", "lower"]);
+        assert_eq!(lowered.status.code(), Some(34), "{}: {}", row, stdout(&lowered));
+        let value: serde_json::Value = serde_json::from_str(&stdout(&lowered)).unwrap();
+        assert_eq!(value["error"]["code"], "history_unverified", "{}: {}", row, value);
+        assert_eq!(value["error"]["next_step"], step.as_str(), "{}: {}", row, value);
+        assert!(value["error"]["message"].as_str().unwrap().ends_with("The remote holds no trust anchor of its own."), "{}: {}", row, value);
+
+        assert_success(&area.forklift(".", &["clone", &url, "n", "--token", "root"]));
+        assert_success(&area.forklift("n", &["office", "enroll"]));
+        assert_success(&area.forklift("n", &["lift"]));
+        assert!(served_trust(at).0.unwrap().contains(&remote_head), "{}", row);
+        assert_success(&area.forklift(".", &["clone", &url, "d", "--token", "root"]));
+        assert_success(&area.forklift("d", &["audit"]));
+        assert_eq!(pallet_head(&area, "d", "main"), remote_head, "{}", row);
+
+        for args in [&["lift"][..], &["lower"][..]] {
+            assert_eq!(area.forklift("a", args).status.code(), Some(22), "{}: {:?}", row, args);
+        }
+    }
+}

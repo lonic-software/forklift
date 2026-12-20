@@ -85,6 +85,20 @@ pub fn first_contact(subject: &str, genesis: &str) -> TrustDetails {
     }
 }
 
+/// The way to take the history of `subject`, a remote that serves no trust anchor, under trust when
+/// this warehouse's own anchor does not vouch for it: make the first anchor in a new clone, which
+/// holds that history, and lift it from there. The one author of that step, for the lift that would
+/// send this warehouse's anchor and for a take judged against it.
+pub fn trust_in_a_new_clone(subject: &str) -> String {
+    format!(
+        "To take the remote's history under trust, make the trust anchor in a warehouse that holds it: \
+        clone the remote into a new folder (\"forklift clone {} <folder>\"), run \"forklift office enroll\" \
+        there and lift from it. This warehouse's anchor then differs from the remote's, so it can no longer \
+        lift or lower there.",
+        subject
+    )
+}
+
 /// The refusal for a remote whose anchor differs from the one this warehouse holds: a re-genesis
 /// when the remote's anchor names the held genesis as its prior, otherwise an unrelated anchor. An
 /// unrelated anchor that a trust reset held here replaced is a remote that does not hold that reset,

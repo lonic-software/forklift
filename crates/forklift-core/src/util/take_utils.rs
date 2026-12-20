@@ -34,7 +34,7 @@ use crate::error::{CoreError, RefusalCode};
 use crate::globals;
 use crate::util::audit_utils::{self, BoundaryGap, VerifiedOffice};
 use crate::util::lock_utils::RefLock;
-use crate::util::{file_utils, merge_utils, meta_tree, object_utils, office_utils, record_utils};
+use crate::util::{file_utils, merge_utils, meta_tree, object_utils, office_utils, record_utils, trust_utils};
 use crate::util::office_utils::{OfficeState, TrustAnchor};
 use crate::util::pallet_utils::{self, AnchorPrecondition, OfficePrecondition, PalletsPrecondition, RefPreconditions};
 use crate::util::progress_utils::Progress;
@@ -173,8 +173,16 @@ pub async fn verify_take(client: Option<&RemoteClient>,
 
     match judge(client, anchor, office_head, office_state, &known, head, pallet, at).await? {
         Judgement::Vouched => Ok(trust.preconditions()),
-        Judgement::Refused { why, fetch_error } => {
-            Err(history_unverified(pallet, head, trust, client.is_some(), &why, fetch_error.as_deref()).into())
+        Judgement::Refused { why, fetch_error, gap } => {
+            // Judged against an anchor held here that the remote, serving none, was never sent: what
+            // makes one vouching for its history is a warehouse that holds it. Not past a gap, where
+            // the history may be vouched for after all.
+            let unanchored = match (trust, client) {
+                (TakeTrust::Held { .. }, Some(client)) if !gap && client.serves_no_anchor() => Some(client.url()),
+                _ => None,
+            };
+
+            Err(history_unverified(pallet, head, trust, client.is_some(), &why, fetch_error.as_deref(), unanchored).into())
         }
     }
 }
@@ -185,10 +193,11 @@ enum Judgement {
     Vouched,
 
     /// It does not: why, and — when the refusal is a boundary the remote was asked for — why
-    /// fetching it failed.
+    /// fetching it failed; `gap` when the verdict stopped at a boundary this store lacks.
     Refused {
         why: String,
         fetch_error: Option<String>,
+        gap: bool,
     },
 }
 
@@ -249,7 +258,7 @@ async fn judge(client: Option<&RemoteClient>,
                 None => None,
             };
 
-            return Ok(Judgement::Refused { why: refusal.message, fetch_error });
+            return Ok(Judgement::Refused { why: refusal.message, fetch_error, gap: refusal.gap.is_some() });
         };
 
         let mut heads: Vec<String> = match gap {
@@ -534,13 +543,15 @@ fn read_unvouched(genesis: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// The refusal of a take whose history did not verify.
+/// The refusal of a take whose history did not verify. `unanchored` is the remote's URL where the
+/// history came from a remote serving no trust anchor and was judged against the one held here.
 fn history_unverified(pallet: &str,
                       head: &str,
                       trust: &TakeTrust,
                       served: bool,
                       why: &str,
-                      fetch_error: Option<&str>) -> CoreError {
+                      fetch_error: Option<&str>,
+                      unanchored: Option<&str>) -> CoreError {
     let against = match trust {
         TakeTrust::FirstContact { .. } => "the trust anchor the remote serves",
         _ => "the trust anchor this warehouse holds",
@@ -563,9 +574,17 @@ fn history_unverified(pallet: &str,
         message = format!("{} {}", message, fetch_error);
     }
 
-    CoreError::refusal(
-        RefusalCode::HistoryUnverified,
-        message,
-        "Run \"forklift audit\" where this history came from, and take it only once that passes.",
-    )
+    // Auditing it where it came from passes there, which holds no anchor to judge it by.
+    match unanchored {
+        Some(subject) => CoreError::refusal(
+            RefusalCode::HistoryUnverified,
+            format!("{} The remote holds no trust anchor of its own.", message),
+            trust_utils::trust_in_a_new_clone(subject),
+        ),
+        None => CoreError::refusal(
+            RefusalCode::HistoryUnverified,
+            message,
+            "Run \"forklift audit\" where this history came from, and take it only once that passes.",
+        ),
+    }
 }
