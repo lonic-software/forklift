@@ -440,16 +440,17 @@ is new, and its first write records the format.
 `compare_and_set_head` is a real conditional write, not a read-then-write — the atomicity that
 lets this head scale horizontally, where `forklift-server`'s compare-and-set rests on a file lock
 on one machine's filesystem.
-As of FORK-95 it is a `TransactWriteItems` of up to four actions rather than a single-item
-`UpdateItem`: an `Update` on the target pallet's own item (`ConditionExpression` encoding the
+As of FORK-95 it is a `TransactWriteItems` rather than a single-item `UpdateItem`: an `Update` on the target pallet's own item (`ConditionExpression` encoding the
 item state the caller expects: no item for a creation, `head` at the old head for a move, or
 `deleted_head` at the tombstone for an acknowledged re-creation), a `ConditionCheck` on the office
 pallet's item at the office head a ref update's audit consumed (skipped when the target pallet
 *is* the office pallet — the `Update` above already pins that item, and DynamoDB refuses two
 actions on one item in the same transaction), a `ConditionCheck` on the `@redactions` pallet's
 item at the head the redaction check read (skipped, the same way, when the target is
-`@redactions`), and a `ConditionCheck` on the trust item at the anchor's stored serialization. DynamoDB either applies the whole transaction with every
-condition holding or applies nothing; on a condition failure
+`@redactions`), and a `ConditionCheck` on the trust item at the anchor's stored serialization. A
+ref update adds a `ConditionCheck` on the trust seal item and one on the chunk fence item, each at
+the bytes the update read before its audit, or on the item's absence when it read none. DynamoDB
+either applies the whole transaction with every condition holding or applies nothing; on a condition failure
 `ReturnValuesOnConditionCheckFailure=ALL_OLD` hands back the failed item, so the store reports
 which precondition moved without a second round trip. `put_trust_if_absent`, the one-way trust
 door, is a transaction too: a `Put` on the trust item conditioned on its absence.
@@ -463,8 +464,9 @@ before an upgrade marked the warehouse is refused once it has.
 A pallet delete (`delete_head`) is the same transaction. Its `Update` keeps the item and moves its
 `head` into `deleted_head` (`SET deleted_head = :old REMOVE head`), conditioned on `head` still
 being the old head. The office `ConditionCheck` is always built for it: at the office head the
-delete's authorization read, or, when the office is unborn, on the office item having no head. A
-tombstone is item state, so a creation conditioned on the item's absence refuses it.
+delete's authorization read, or, when the office is unborn, on the office item having no head. It
+carries no check of the trust seal or the chunk fence. A tombstone is item state, so a creation
+conditioned on the item's absence refuses it.
 
 `replace_trust` — the one sanctioned overwrite of the anchor, a re-genesis — is a transaction
 too, added in FORK-95 slice 4: a `Put` on the trust item conditioned
@@ -487,7 +489,7 @@ row maps the *operation* onto the IAM actions `ConditionCheckItem`/`DeleteItem`/
 types the transaction contains. Between them the transactions carry `Update`, `Put` and
 `ConditionCheck` actions, so the deployed role needs `dynamodb:UpdateItem` (the pallet head
 write), `dynamodb:PutItem` (the anchor writes and the format stamp) and
-`dynamodb:ConditionCheckItem` (the format, office, `@redactions` and anchor checks) — see the derivation table
+`dynamodb:ConditionCheckItem` (the format, office, `@redactions`, anchor, trust seal and chunk fence checks) — see the derivation table
 below. No single-item `PutItem` is issued any more: `PutItem` is granted for the `Put` actions
 these transactions carry.
 

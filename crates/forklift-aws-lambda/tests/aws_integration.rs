@@ -936,14 +936,14 @@ async fn dynamo_ref_store_upholds_the_cas_and_the_trust_door() {
         // `OfficePrecondition`'s docs), while the anchor `ConditionCheck` is always built and
         // resolves to its "absent" mode.
         assert_eq!(
-            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::At(&one), &two, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::At(&one), &two, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
                 .expect("cas against a genuinely missing item"),
             CasOutcome::Conflict { current: RefHead::Absent }
         );
 
         // Create, expecting no entry.
         assert_eq!(
-            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::Unborn, &one, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::Unborn, &one, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
                 .expect("create"),
             CasOutcome::Committed
         );
@@ -954,21 +954,21 @@ async fn dynamo_ref_store_upholds_the_cas_and_the_trust_door() {
 
         // A replay expecting no entry now conflicts, reporting the current head.
         assert_eq!(
-            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::Unborn, &two, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::Unborn, &two, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
                 .expect("replay"),
             CasOutcome::Conflict { current: RefHead::Live(one.clone()) }
         );
 
         // A fast-forward from the right expected commits.
         assert_eq!(
-            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::At(&one), &two, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::At(&one), &two, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
                 .expect("ff"),
             CasOutcome::Committed
         );
 
         // A stale expected conflicts, again reporting the actual head.
         assert_eq!(
-            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::At(&one), &one, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+            refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::At(&one), &one, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
                 .expect("stale"),
             CasOutcome::Conflict { current: RefHead::Live(two.clone()) }
         );
@@ -978,7 +978,7 @@ async fn dynamo_ref_store_upholds_the_cas_and_the_trust_door() {
         // `ConditionCheck` is built regardless of what `office_head` names (the FORK-95 design
         // memo: "no two actions may target the same item").
         assert_eq!(
-            refs.compare_and_set_head(PalletNamespace::Meta, "office", ExpectedHead::Unborn, &one, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+            refs.compare_and_set_head(PalletNamespace::Meta, "office", ExpectedHead::Unborn, &one, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
                 .expect("office"),
             CasOutcome::Committed
         );
@@ -1101,6 +1101,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 RedactionsPrecondition::NotConsumed,
                 None,
                 None,
+                None,
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1134,6 +1135,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a1),
                 None,
+                None,
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1163,6 +1165,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a1),
                 None,
+                None,
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1179,6 +1182,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 OfficePrecondition::At(&office_o1), // stale: the office moved to office_o2 just above
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a1),
+                None,
                 None,
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
@@ -1224,7 +1228,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 OfficePrecondition::At(&office_o2), // current: matches
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a1),
-                None,  &forklift_aws_lambda::format::gate(&refs).expect("format gate"),  // stale: the anchor was replaced just above
+                None,  None,  &forklift_aws_lambda::format::gate(&refs).expect("format gate"),  // stale: the anchor was replaced just above
                 &request_token(),
             )
             .expect("stale anchor precondition"),
@@ -1249,6 +1253,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a2),
                 None,
+                None,
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1265,6 +1270,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a2),
                 None,
+                None,
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1280,6 +1286,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 OfficePrecondition::At(&office_o2),
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a2),
+                None,
                 None,
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
@@ -1301,6 +1308,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 OfficePrecondition::At(&office_o2),
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a2),
+                None,
                 None,
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
@@ -1373,6 +1381,7 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
                 OfficePrecondition::NotConsumed,
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a1),
+                None,
                 None,
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
@@ -1463,6 +1472,7 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
                 OfficePrecondition::At(&office_o1),
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a2),
+                None,
                 None,
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
@@ -1573,7 +1583,7 @@ async fn dynamo_ref_store_writes_the_chunk_items_whole_and_fences_head_commits_o
         let write = |writes: &[ItemWrite<'_>]| refs.put_items(writes, &fence()).expect("write");
         let commit = |name: &str, chunk_fence: Option<&str>| refs.compare_and_set_head(
             PalletNamespace::User, name, ExpectedHead::Unborn, &"1".repeat(64), OfficePrecondition::NotConsumed,
-            RedactionsPrecondition::NotConsumed, None, chunk_fence, &fence(), &request_token(),
+            RedactionsPrecondition::NotConsumed, None, chunk_fence, None, &fence(), &request_token(),
         ).expect("commit");
 
         assert_eq!(commit("before", None), CasOutcome::Committed, "no fence, read as none");
@@ -1652,7 +1662,7 @@ async fn dynamo_ref_store_records_and_fences_the_warehouse_format() {
         // A live lease on a step this build's empty chain does not do: refused with a 409.
         let mark = format!("{}>{} operator 0 {}", AWS_FORMAT, AWS_FORMAT + 1, format::epoch_now() + format::MARK_LEASE);
         let lift = |fence: &FormatFence, expected: ExpectedHead, to: &str| {
-            refs.compare_and_set_head(PalletNamespace::User, "main", expected, to, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, fence, &request_token())
+            refs.compare_and_set_head(PalletNamespace::User, "main", expected, to, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, fence, &request_token())
                 .expect("cas")
         };
 
@@ -1807,6 +1817,7 @@ async fn dynamo_ref_store_conditions_an_anchor_write_on_an_unborn_office() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a2),
                 None,
+                None,
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1917,6 +1928,101 @@ async fn a_head_untrusted_lift_commits_over_s3_and_dynamodb() {
     })
     .await
     .expect("the blocking lift");
+}
+
+/// The trust seal over real DynamoDB: the seal item's byte-exact writes, a ref commit conditioned
+/// on it, and the ref-update handler reading it. The memory fake compares `Option`s, which says
+/// nothing about how DynamoDB evaluates the seal's `ConditionCheck` or a `Put` on its state.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trust_seal_holds_ref_updates_off_over_s3_and_dynamodb() {
+    let Some(endpoint) = endpoint() else {
+        eprintln!("skipping: FORKLIFT_AWS_TEST_ENDPOINT is unset");
+        return;
+    };
+
+    let config = test_config(&endpoint);
+    provision(&config).await;
+
+    let area = Area::new("trust-seal");
+    prepare(&area, "wh");
+    area.write_file("wh/readme.txt", "hello\n");
+    area.forklift("wh", &["load", "."]);
+    area.forklift("wh", &["stack", "-m", "first"]);
+    let harvest = harvest(&area.path("wh"));
+    let main_head = harvest.head_of("main").expect("main has a head");
+
+    let bridge = AsyncBridge::current().expect("a multi-thread runtime");
+    let (objects, refs) = build_stores(&config, bridge).await.expect("stores");
+    let head = Head::new(objects, refs);
+
+    tokio::task::spawn_blocking(move || {
+        for (hash, bytes) in &harvest.objects {
+            head.objects.put_verified(hash, bytes).expect("seed object");
+        }
+        for (hash, sidecar) in &harvest.signatures {
+            head.objects.put_signature(hash, sidecar).expect("seed signature");
+        }
+
+        let fence = || format::gate(&head.refs).expect("format gate");
+        let write = |state: &str, expected: Option<&str>| {
+            head.refs.put_items(&[ItemWrite { key: ItemKey::TrustSeal, state, expected }], &fence()).expect("write")
+        };
+        let seal = || head.refs.get_item(ItemKey::TrustSeal).expect("read").expect("a seal item");
+        let sealed = |token: &str, until: u64| {
+            format!(r#"{{"version":1,"state":"sealed","token":"{}","sealed_until":{}}}"#, token, until)
+        };
+        let update = |name: &str| {
+            let request = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
+            head.ref_update(&Principal::Static, name, &request)
+        };
+        let commit = |name: &str, trust_seal: Option<&str>| head.refs.compare_and_set_head(
+            PalletNamespace::User, name, ExpectedHead::Unborn, &main_head, OfficePrecondition::NotConsumed,
+            RedactionsPrecondition::NotConsumed, None, None, trust_seal, &fence(), &request_token(),
+        ).expect("commit");
+
+        // A seal of a version this build does not read refuses the update loudly.
+        let unknown = r#"{"version":2,"state":"lifted","token":"t"}"#;
+        assert_eq!(write(unknown, None), RedactionWrite::Written);
+        let err = update("main").expect_err("an unreadable seal");
+        assert_eq!(err.status, forklift_aws_lambda::Status::Internal, "{}", err.message);
+
+        // A live seal holds the update off, and moves nothing.
+        let live = sealed("installer", 99_999_999_999);
+        assert_eq!(write(&live, Some(unknown)), RedactionWrite::Written);
+        let err = update("main").expect_err("the seal holds it off");
+        assert_eq!((err.status, err.retry_after_seconds), (forklift_aws_lambda::Status::ServiceUnavailable, Some(30)));
+        assert_eq!(head.handshake().expect("handshake").pallets.get("main"), None);
+
+        // The commit's seal condition: refused on a seal it did not read, held on the one it did.
+        assert_eq!(commit("absent", None), CasOutcome::TrustSealMoved, "read as none, the seal is there now");
+        assert_eq!(commit("other", Some(unknown)), CasOutcome::TrustSealMoved);
+        assert_eq!(commit("feature", Some(&live)), CasOutcome::Committed);
+
+        // A delete conditions on no seal, so a live one holds none off.
+        assert_eq!(
+            head.refs.delete_head(PalletNamespace::User, "feature", &main_head, OfficePrecondition::NotConsumed, None, &fence(), &request_token())
+                .expect("delete"),
+            CasOutcome::Committed
+        );
+
+        // A seal past its lease is broken, and the update lands.
+        assert_eq!(write(&sealed("one", 1), Some(&live)), RedactionWrite::Written);
+        update("main").expect("the expired seal is broken");
+        assert_eq!(head.handshake().expect("handshake").pallets.get("main"), Some(&main_head));
+        let first = seal();
+        assert!(first.contains(r#""state":"lifted""#), "{}", first);
+
+        // A second break writes bytes of its own, so a write expecting the first is refused.
+        assert_eq!(write(&sealed("two", 1), Some(&first)), RedactionWrite::Written);
+        update("second").expect("the second expired seal is broken");
+        let second = seal();
+        assert!(second.contains(r#""state":"lifted""#), "{}", second);
+        assert_ne!(first, second);
+        assert_eq!(write(&live, Some(&first)), RedactionWrite::Moved);
+        assert_eq!(seal(), second);
+    })
+    .await
+    .expect("the trust seal");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3052,7 +3158,7 @@ async fn dynamo_ref_store_lists_every_withheld_item_of_its_warehouse() {
 
         let fence = format::gate(&refs).expect("a new warehouse is served");
         refs.compare_and_set_head(PalletNamespace::User, "main", ExpectedHead::Unborn, &"1".repeat(64),
-            OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, &fence, &request_token())
+            OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &fence, &request_token())
             .expect("the first write stamps the format");
 
         // Each statement near its cap, so the items span more than one 1 MB page.

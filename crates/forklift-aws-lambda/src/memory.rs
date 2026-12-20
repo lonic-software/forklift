@@ -26,7 +26,7 @@ use forklift_core::util::pallet_utils::{PalletNamespace, PalletRef, DEFAULT_PALL
 
 use crate::aws::dynamo::{
     item_entity, ATTR_ANCHOR, ATTR_DELETED_HEAD, ATTR_HEAD, ATTR_STATE, ENTITY_CHUNK_FENCE, ENTITY_CHUNK_LEDGER,
-    ENTITY_FORMAT, ENTITY_PALLET_PREFIX, ENTITY_REDACTION_PREFIX, ENTITY_TRUST, ENTITY_WITHHELD_PREFIX,
+    ENTITY_FORMAT, ENTITY_PALLET_PREFIX, ENTITY_REDACTION_PREFIX, ENTITY_TRUST, ENTITY_TRUST_SEAL, ENTITY_WITHHELD_PREFIX,
 };
 use crate::store::{
     CasOutcome, ExpectedHead, FormatFence, FormatStore, IntakeCopy, ObjectAccess, ObjectStore, OffloadedResponse,
@@ -578,7 +578,7 @@ impl MemoryRefStore {
 
             match (entity.as_str(), pallet, attribute.as_str()) {
                 (ENTITY_FORMAT, _, ATTR_STATE) => state.format = Some(value.clone()),
-                (ENTITY_CHUNK_FENCE | ENTITY_CHUNK_LEDGER, _, ATTR_STATE) => {
+                (ENTITY_CHUNK_FENCE | ENTITY_CHUNK_LEDGER | ENTITY_TRUST_SEAL, _, ATTR_STATE) => {
                     state.items.insert(entity.clone(), value.clone());
                 }
                 (_, None, ATTR_STATE) if redaction.is_some() || withheld.is_some() => {
@@ -652,13 +652,15 @@ impl MemoryRefStore {
         }
     }
 
-    /// Check the office, `@redactions` and anchor preconditions under the held guard: `Some`
-    /// names the one that failed, `None` means all hold.
+    /// Check the office, `@redactions`, anchor, trust seal and chunk fence preconditions under the
+    /// held guard, in the order `DynamoRefStore` pushes their checks: `Some` names the first that
+    /// failed, `None` means all hold.
     fn moved_inputs(
         state: &RefState,
         office: Option<Option<&str>>,
         redactions: Option<Option<&str>>,
         anchor: Option<&str>,
+        trust_seal: Option<Option<&str>>,
         chunk_fence: Option<Option<&str>>,
     ) -> Option<CasOutcome> {
         if let Some(office_head) = office {
@@ -679,6 +681,12 @@ impl MemoryRefStore {
 
         if state.trust.as_deref() != anchor {
             return Some(CasOutcome::AnchorMoved);
+        }
+
+        if let Some(seal) = trust_seal {
+            if state.items.get(ENTITY_TRUST_SEAL).map(String::as_str) != seal {
+                return Some(CasOutcome::TrustSealMoved);
+            }
         }
 
         if let Some(fence) = chunk_fence {
@@ -746,6 +754,7 @@ impl RefStore for MemoryRefStore {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &FormatFence,
         _request_token: &str,
     ) -> Result<CasOutcome, String> {
@@ -774,7 +783,7 @@ impl RefStore for MemoryRefStore {
             return Ok(CasOutcome::Conflict { current });
         }
 
-        if let Some(moved) = Self::moved_inputs(&state, office, redactions, anchor, Some(chunk_fence)) {
+        if let Some(moved) = Self::moved_inputs(&state, office, redactions, anchor, Some(trust_seal), Some(chunk_fence)) {
             return Ok(moved);
         }
 
@@ -809,7 +818,7 @@ impl RefStore for MemoryRefStore {
             return Ok(CasOutcome::Conflict { current });
         }
 
-        if let Some(moved) = Self::moved_inputs(&state, office, None, anchor, None) {
+        if let Some(moved) = Self::moved_inputs(&state, office, None, anchor, None, None) {
             return Ok(moved);
         }
 

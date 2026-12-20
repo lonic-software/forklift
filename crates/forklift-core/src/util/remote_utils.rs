@@ -214,8 +214,10 @@ const FETCH_THROTTLE_PATIENCE: std::time::Duration = std::time::Duration::from_s
 /// to 10 s for an owed apply (`APPLY_WAIT`), and each `503` asks for 10 s (`RETRY_AFTER_SECONDS`);
 /// this outlasts a few of those. It is not sized to outlast the serverless head's redacted-chunk
 /// round, which refuses ref updates while its census and delete run; a request still refused past
-/// it fails loudly with the remote's answer.
-const UNAVAILABLE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
+/// it fails loudly with the remote's answer. The serverless head's trust-seal lease plus one of its
+/// `Retry-After` waits must stay under it, so that a client outlasts a crashed installer's seal
+/// (`forklift-aws-lambda`'s `head::seal` tests pin this).
+pub const UNAVAILABLE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The wait before retrying a throttled attempt: the remote's `Retry-After` when it sent one,
 /// never shorter than the backoff, so a `Retry-After: 0` cannot become a tight loop.

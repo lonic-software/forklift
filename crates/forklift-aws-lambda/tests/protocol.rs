@@ -461,6 +461,7 @@ fn plant(refs: &MemoryRefStore, name: &str, new: &str) {
     let fence = forklift_aws_lambda::format::gate(refs).expect("format gate");
     let outcome = refs.compare_and_set_head(
         pallet_utils::PalletNamespace::User, name, ExpectedHead::Unborn, new, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None,
+        None,
         &fence, &request_token(),
     ).expect("plant");
     assert_eq!(outcome, CasOutcome::Committed);
@@ -675,7 +676,7 @@ fn plant_meta(refs: &MemoryRefStore, name: &str, expected: Option<&str>, new: &s
     let fence = forklift_aws_lambda::format::gate(refs).expect("format gate");
     let outcome = refs.compare_and_set_head(
         pallet_utils::PalletNamespace::Meta, name, expected.map_or(ExpectedHead::Unborn, ExpectedHead::At), new,
-        OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, &fence, &request_token(),
+        OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &fence, &request_token(),
     ).expect("plant");
     assert_eq!(outcome, CasOutcome::Committed);
 }
@@ -837,6 +838,7 @@ impl RefStore for RedactionsMoveBeforeTheCommit {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
@@ -846,7 +848,7 @@ impl RefStore for RedactionsMoveBeforeTheCommit {
             plant_meta(&self.inner, REDACTIONS_PALLET_NAME, current.live(), &next);
         }
 
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, format, request_token)
+        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
     }
 
     fn delete_head(
@@ -1410,6 +1412,7 @@ fn a_writer_promoting_themselves_is_forbidden_and_an_admin_promoting_them_is_not
             RedactionsPrecondition::NotConsumed,
             trust.as_ref().map(|(_, raw)| raw.as_str()),
             None,
+            None,
             &forklift_aws_lambda::format::gate(&head.refs).expect("format gate"),
             &request_token(),
         ),
@@ -1494,6 +1497,7 @@ fn an_office_and_an_anchor_never_exist_apart() {
             &office_head,
             OfficePrecondition::NotConsumed,
             RedactionsPrecondition::NotConsumed,
+            None,
             None,
             None,
             &forklift_aws_lambda::format::gate(&*refs).expect("format gate"),
@@ -2618,11 +2622,12 @@ impl RefStore for AsyncRefStore {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
         self.bridge.block_on(suspending(|| {
-            self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, format, request_token)
+            self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
         }))
     }
 
@@ -2780,10 +2785,11 @@ impl RefStore for SharedMemoryRefs {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.0.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, format, request_token)
+        self.0.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
     }
 
     fn delete_head(
@@ -2901,6 +2907,7 @@ impl RefStore for OfficeMovesAfterTheSnapshot {
                         RedactionsPrecondition::NotConsumed,
                         anchor_bytes.as_deref(),
                         None,
+                        None,
                         &forklift_aws_lambda::format::gate(&*self.inner).expect("format gate"),
                         &request_token(),
                     )
@@ -2926,10 +2933,11 @@ impl RefStore for OfficeMovesAfterTheSnapshot {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, format, request_token)
+        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
     }
 
     fn delete_head(
@@ -3029,10 +3037,11 @@ impl RefStore for AnchorMovesAfterTheSnapshot {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, format, request_token)
+        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
     }
 
     fn delete_head(
@@ -3203,6 +3212,7 @@ impl RefStore for TransientOnCommit {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
@@ -3226,7 +3236,7 @@ impl RefStore for TransientOnCommit {
             return Ok(self.refusal.clone());
         }
 
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, format, request_token)
+        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
     }
 
     fn delete_head(
@@ -3693,6 +3703,7 @@ fn an_untrusted_warehouses_concurrent_office_move_does_not_refuse_the_commit() {
             RedactionsPrecondition::NotConsumed,
             None,
             None,
+            None,
             &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
             &request_token(),
         ),
@@ -3873,6 +3884,7 @@ fn a_concurrently_moved_unrelated_pallet_does_not_refuse_the_commit() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&anchor_bytes),
                 None,
+                None,
                 &forklift_aws_lambda::format::gate(&head.refs).expect("format gate"),
                 &request_token(),
             )
@@ -3935,6 +3947,7 @@ fn seeded_trust(office_head: &str) -> (Arc<MemoryRefStore>, TrustAnchorDto, Stri
                 OfficePrecondition::NotConsumed,
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes),
+                None,
                 None,
                 &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
                 &request_token(),
@@ -4183,6 +4196,7 @@ fn a_concurrently_moved_unrelated_pallet_does_not_refuse_the_re_genesis() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes),
                 None,
+                None,
                 &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
                 &request_token(),
             )
@@ -4263,10 +4277,11 @@ impl RefStore for TransientOnAnchorWrite {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, format, request_token)
+        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
     }
 
     fn delete_head(
@@ -4390,10 +4405,11 @@ impl RefStore for AnchorMovedOnAnchorWrite {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, format, request_token)
+        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
     }
 
     fn delete_head(
@@ -4853,12 +4869,15 @@ fn code_and_next_step(message: &str) -> (String, String) {
 }
 
 /// A delete leaves a tombstone: the handshake names it in place of the head, holds walks from it,
-/// a retry at it answers `200` with nothing written, and a restore at its head clears it.
+/// a retry at it answers `200` with nothing written, and a restore at its head clears it. A
+/// trust seal holds no delete off, so the delete and its retry run under a live one.
 #[test]
 fn a_delete_leaves_a_tombstone_the_handshake_and_holds_read() {
     let area = Area::new("delete");
     let (harvest, main_head, feature_v2, feature_v3) = feature_warehouse(&area);
     let head = lifted_feature(MemoryRefStore::new(), &harvest, &main_head, &feature_v2);
+    let sealed = sealed_state("installer", SEALED_FOR_GOOD);
+    write_seal(&head.refs, &sealed, None);
 
     head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect("delete feature");
 
@@ -4875,7 +4894,8 @@ fn a_delete_leaves_a_tombstone_the_handshake_and_holds_read() {
     head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect("a retry at the tombstone");
     assert_eq!(head.handshake().expect("handshake").tombstone("feature"), Some(&feature_v2));
 
-    // A restore is the acknowledged re-creation at the tombstone's own head.
+    // A restore is the acknowledged re-creation at the tombstone's own head, once the seal lifts.
+    write_seal(&head.refs, r#"{"version":1,"state":"lifted","token":"done"}"#, Some(&sealed));
     let restore = RefUpdateRequest { old_head: None, new_head: feature_v2.clone(), tombstone: Some(feature_v2.clone()) };
     head.ref_update(&Principal::Static, "feature", &restore).expect("restore feature");
     let info = head.handshake().expect("handshake");
@@ -5049,10 +5069,11 @@ impl RefStore for RacesTheDelete {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, format, request_token)
+        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
     }
 
     fn delete_head(
@@ -5170,6 +5191,7 @@ fn racing_lift(from: String, to: String) -> RacingWrite {
                 &to,
                 OfficePrecondition::NotConsumed,
                 RedactionsPrecondition::NotConsumed,
+                None,
                 None,
                 None,
                 &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
@@ -5383,6 +5405,7 @@ fn an_office_lift_in_the_bootstrap_window_refuses_a_delete_it_denies() {
                 OfficePrecondition::NotConsumed,
                 RedactionsPrecondition::NotConsumed,
                 anchor.as_deref(),
+                None,
                 None,
                 &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
                 &request_token(),
@@ -5800,10 +5823,11 @@ impl RefStore for LosesEveryRescan {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, format, request_token)
+        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
     }
 
     fn delete_head(
@@ -6309,7 +6333,7 @@ fn a_head_commit_is_refused_once_the_chunk_fence_moved() {
     let fence = || forklift_aws_lambda::format::gate(&refs).expect("format gate");
     let commit = |chunk_fence: Option<&str>| refs.compare_and_set_head(
         pallet_utils::PalletNamespace::User, "main", ExpectedHead::Unborn, &"1".repeat(64), OfficePrecondition::NotConsumed,
-        RedactionsPrecondition::NotConsumed, None, chunk_fence, &fence(), &request_token(),
+        RedactionsPrecondition::NotConsumed, None, chunk_fence, None, &fence(), &request_token(),
     ).expect("commit");
 
     let announced = r#"{"version":1,"round":1,"phase":"announced","started":0,"recipes":[],"lease_until":null}"#;
@@ -7479,4 +7503,254 @@ fn a_batch_refuses_a_held_object_core_does_not_take_in() {
     let err = head.batch(std::slice::from_ref(&hash)).err().expect("batch");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(err.message.contains("cannot serve") && err.message.contains("not a well-formed object"), "{}", err.message);
+}
+
+// ---------------------------------------------------------------------------------------
+// The trust seal: the item an install of a trust anchor sets to hold every ref update off.
+// ---------------------------------------------------------------------------------------
+
+/// A lease end no test outlives, in seconds since the Unix epoch.
+const SEALED_FOR_GOOD: u64 = 99_999_999_999;
+
+/// A trust-seal item's state: sealed until `until` by an installer whose token is `token`.
+fn sealed_state(token: &str, until: u64) -> String {
+    format!(r#"{{"version":1,"state":"sealed","token":"{}","sealed_until":{}}}"#, token, until)
+}
+
+/// Write `state` into the trust-seal item over `expected`, as an installer would.
+fn write_seal<R: RefStore + ?Sized>(refs: &R, state: &str, expected: Option<&str>) {
+    let fence = forklift_aws_lambda::format::gate(refs).expect("format gate");
+    let written = refs.put_items(&[ItemWrite { key: ItemKey::TrustSeal, state, expected }], &fence).expect("write");
+    assert_eq!(written, RedactionWrite::Written);
+}
+
+/// The trust-seal item's state and token.
+fn seal_of<R: RefStore>(refs: &R) -> (String, String) {
+    let stored = refs.get_item(ItemKey::TrustSeal).expect("read").expect("a seal item");
+    let seal: serde_json::Value = serde_json::from_str(&stored).expect("json");
+
+    (seal["state"].as_str().expect("a state").to_string(), seal["token"].as_str().expect("a token").to_string())
+}
+
+/// While a seal holds, a ref update answers `503` with `Retry-After: 30` and moves nothing.
+// Revert: read a sealed seal as lifted → the update commits → red.
+#[test]
+fn a_ref_update_waits_out_a_live_trust_seal() {
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    write_seal(&head.refs, &sealed_state("installer", SEALED_FOR_GOOD), None);
+
+    let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
+    let request = RefUpdateRequest { old_head: None, new_head: main, tombstone: None };
+    let err = head.ref_update(&Principal::Static, "main", &request).expect_err("the seal holds it off");
+
+    assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{}", err.message);
+    assert!(err.message.contains("A trust anchor is being installed"), "{}", err.message);
+    assert_eq!(user_head(&head, "main"), None);
+}
+
+/// Forwards every call to a shared [`MemoryRefStore`]; on the first user-pallet commit while
+/// `seal` holds a state, writes it into the trust-seal item first, as an install sealing between
+/// a ref update's seal read and its commit would.
+struct SealsBeforeTheCommit {
+    inner: Arc<MemoryRefStore>,
+    seal: RefCell<Option<String>>,
+}
+
+impl RefStore for SealsBeforeTheCommit {
+    fn read_format(&self) -> Result<Option<String>, String> {
+        self.inner.read_format()
+    }
+
+    fn partition_has_items(&self) -> Result<bool, String> {
+        self.inner.partition_has_items()
+    }
+
+    fn get_head(&self, namespace: pallet_utils::PalletNamespace, name: &str) -> Result<RefHead, String> {
+        self.inner.get_head(namespace, name)
+    }
+
+    fn compare_and_set_head(
+        &self,
+        namespace: pallet_utils::PalletNamespace,
+        name: &str,
+        expected: ExpectedHead<'_>,
+        new: &str,
+        office_head: OfficePrecondition<'_>,
+        redactions: RedactionsPrecondition<'_>,
+        anchor: Option<&str>,
+        chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
+        format: &forklift_aws_lambda::FormatFence,
+        request_token: &str,
+    ) -> Result<CasOutcome, String> {
+        if namespace == pallet_utils::PalletNamespace::User {
+            if let Some(state) = self.seal.borrow_mut().take() {
+                write_seal(&*self.inner, &state, None);
+            }
+        }
+
+        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+    }
+
+    fn delete_head(
+        &self,
+        namespace: pallet_utils::PalletNamespace,
+        name: &str,
+        old: &str,
+        office_head: OfficePrecondition<'_>,
+        anchor: Option<&str>,
+        format: &forklift_aws_lambda::FormatFence,
+        request_token: &str,
+    ) -> Result<CasOutcome, String> {
+        self.inner.delete_head(namespace, name, old, office_head, anchor, format, request_token)
+    }
+
+    fn list_refs(&self) -> Result<RefListing, String> {
+        self.inner.list_refs()
+    }
+
+    fn default_pallet(&self) -> Result<String, String> {
+        self.inner.default_pallet()
+    }
+
+    fn get_trust(&self) -> Result<Option<(office_utils::TrustAnchor, String)>, String> {
+        self.inner.get_trust()
+    }
+
+    fn put_trust_if_absent(
+        &self,
+        anchor: &office_utils::TrustAnchor,
+        format: &forklift_aws_lambda::FormatFence,
+        request_token: &str,
+    ) -> Result<TrustOutcome, String> {
+        self.inner.put_trust_if_absent(anchor, format, request_token)
+    }
+
+    fn replace_trust(
+        &self,
+        anchor: &office_utils::TrustAnchor,
+        expected_anchor: &str,
+        office_head: Option<&str>,
+        format: &forklift_aws_lambda::FormatFence,
+        request_token: &str,
+    ) -> Result<TrustWriteOutcome, String> {
+        self.inner.replace_trust(anchor, expected_anchor, office_head, format, request_token)
+    }
+
+    fn get_item(&self, key: ItemKey<'_>) -> Result<Option<String>, String> {
+        self.inner.get_item(key)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+        self.inner.list_withheld()
+    }
+
+    fn put_items(&self, writes: &[ItemWrite<'_>], format: &forklift_aws_lambda::FormatFence) -> Result<RedactionWrite, String> {
+        self.inner.put_items(writes, format)
+    }
+}
+
+/// A seal written between a ref update's seal read and its commit refuses the commit: the update
+/// answers `503` with `Retry-After: 30`, and the head is where it was.
+// Revert: drop the seal comparison from the memory store's commit → it commits → red.
+#[test]
+fn a_seal_written_after_the_read_refuses_the_commit() {
+    let inner = Arc::new(MemoryRefStore::new());
+    let refs = SealsBeforeTheCommit {
+        inner: inner.clone(),
+        seal: RefCell::new(Some(sealed_state("installer", SEALED_FOR_GOOD))),
+    };
+    let head = Head::new(MemoryObjectStore::new(), refs);
+
+    let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
+    let request = RefUpdateRequest { old_head: None, new_head: main, tombstone: None };
+    let err = head.ref_update(&Principal::Static, "main", &request).expect_err("sealed before the commit");
+
+    assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{}", err.message);
+    assert!(err.message.contains("A trust anchor is being installed"), "{}", err.message);
+    assert!(head.refs.seal.borrow().is_none(), "the seal was written before the commit");
+    assert_eq!(inner.get_head(pallet_utils::PalletNamespace::User, "main").unwrap(), RefHead::Absent);
+}
+
+/// A seal past its lease is broken: the update lands, and the item then holds a lifted seal under
+/// a token of its own.
+// Revert: invert the lease comparison → the expired seal reads live → 503 → red.
+#[test]
+fn a_ref_update_breaks_an_expired_trust_seal_and_lands() {
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    write_seal(&head.refs, &sealed_state("installer", 1), None);
+
+    let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
+    let request = RefUpdateRequest { old_head: None, new_head: main.clone(), tombstone: None };
+    head.ref_update(&Principal::Static, "main", &request).expect("the expired seal is broken");
+
+    assert_eq!(user_head(&head, "main"), Some(main));
+    let (state, token) = seal_of(&head.refs);
+    assert_eq!(state, "lifted");
+    assert_ne!(token, "installer");
+}
+
+/// Each break writes a lifted seal of its own: an installer that read the first one finds its
+/// write refused once a second seal was set and broken after it.
+// Revert: break with a constant token → the two lifted seals are equal bytes → red.
+#[test]
+fn no_two_breaks_of_a_trust_seal_write_the_same_bytes() {
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    let first_head = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
+    let second_head = gate_parcel(&head, &[&first_head], vec![gate_file(&head, "x", "2")]);
+
+    write_seal(&head.refs, &sealed_state("one", 1), None);
+    let request = RefUpdateRequest { old_head: None, new_head: first_head.clone(), tombstone: None };
+    head.ref_update(&Principal::Static, "main", &request).expect("the first break");
+    let first = head.refs.get_item(ItemKey::TrustSeal).expect("read").expect("a seal item");
+
+    write_seal(&head.refs, &sealed_state("two", 1), Some(&first));
+    let request = RefUpdateRequest { old_head: Some(first_head), new_head: second_head.clone(), tombstone: None };
+    head.ref_update(&Principal::Static, "main", &request).expect("the second break");
+    let second = head.refs.get_item(ItemKey::TrustSeal).expect("read").expect("a seal item");
+
+    assert_eq!(user_head(&head, "main"), Some(second_head));
+    assert_eq!(seal_of(&head.refs).0, "lifted");
+    assert_ne!(first, second);
+
+    let fence = forklift_aws_lambda::format::gate(&head.refs).expect("format gate");
+    let stale = sealed_state("stale", SEALED_FOR_GOOD);
+    let written = head.refs.put_items(&[ItemWrite { key: ItemKey::TrustSeal, state: &stale, expected: Some(&first) }], &fence).expect("write");
+    assert_eq!(written, RedactionWrite::Moved);
+}
+
+/// A seal item this build cannot read refuses every ref update with a `500`, never read as lifted.
+#[test]
+fn a_trust_seal_of_an_unknown_version_refuses_a_ref_update() {
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    write_seal(&head.refs, r#"{"version":2,"state":"lifted","token":"t"}"#, None);
+
+    let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
+    let request = RefUpdateRequest { old_head: None, new_head: main, tombstone: None };
+    let err = head.ref_update(&Principal::Static, "main", &request).expect_err("an unreadable seal");
+
+    assert_eq!(err.status, Status::Internal, "{}", err.message);
+    assert!(err.message.contains("The trust-seal item is of a version this build does not read (2)"), "{}", err.message);
+    assert_eq!(user_head(&head, "main"), None);
+}
+
+/// The memory store's commit is refused on a seal that moved, and on both a moved anchor and a
+/// moved seal names the anchor, as DynamoDB's attribution does.
+// Revert: compare the seal before the anchor in `moved_inputs` → `TrustSealMoved` → red.
+#[test]
+fn a_commit_refused_on_the_anchor_and_the_seal_names_the_anchor() {
+    let refs = MemoryRefStore::new();
+    let fence = || forklift_aws_lambda::format::gate(&refs).expect("format gate");
+    let commit = |name: &str, anchor: Option<&str>, trust_seal: Option<&str>| refs.compare_and_set_head(
+        pallet_utils::PalletNamespace::User, name, ExpectedHead::Unborn, &"1".repeat(64), OfficePrecondition::NotConsumed,
+        RedactionsPrecondition::NotConsumed, anchor, None, trust_seal, &fence(), &request_token(),
+    ).expect("commit");
+
+    let sealed = sealed_state("installer", SEALED_FOR_GOOD);
+    write_seal(&refs, &sealed, None);
+
+    assert_eq!(commit("both", Some("an anchor this warehouse never had"), None), CasOutcome::AnchorMoved);
+    assert_eq!(commit("absent", None, None), CasOutcome::TrustSealMoved, "read as none, the seal is there now");
+    assert_eq!(commit("other", None, Some("{}")), CasOutcome::TrustSealMoved);
+    assert_eq!(commit("held", None, Some(&sealed)), CasOutcome::Committed);
 }

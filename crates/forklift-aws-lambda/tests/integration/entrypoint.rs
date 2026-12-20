@@ -110,10 +110,11 @@ impl RefStore for SharedRefs {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.0.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, format, request_token)
+        self.0.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
     }
     fn delete_head(
         &self,
@@ -1119,6 +1120,7 @@ fn a_shared_bearer_holder_may_move_any_pallet_including_the_office() {
                 RedactionsPrecondition::NotConsumed,
                 Some(stored_anchor.as_str()),
                 None,
+                None,
                 &forklift_aws_lambda::format::gate(&*main_fixture.refs).expect("format gate"),
                 &request_token(),
             )
@@ -1807,11 +1809,12 @@ impl RefStore for MarkedMidRequest {
         redactions: RedactionsPrecondition<'_>,
         anchor: Option<&str>,
         chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
         self.0.set_format(Some(MARKED_MID_REQUEST));
-        self.0.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, format, request_token)
+        self.0.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
     }
     fn delete_head(
         &self,
