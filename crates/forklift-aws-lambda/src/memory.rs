@@ -442,7 +442,8 @@ pub enum SwapFault {
     /// given number of later swap calls (at least one) have looked at the item and made their own
     /// writes, if the item still holds the late swap's expected state then. The stand-in for an
     /// attempt DynamoDB applies after later requests on the item, such as one still in progress
-    /// while the next writes meet it as a conflict.
+    /// while the next writes meet it as a conflict. One waits at a time: a `Late` that arrives
+    /// while another is still waiting panics.
     Late(usize),
 }
 
@@ -1042,6 +1043,8 @@ impl FormatStore for MemoryRefStore {
         }
 
         if let Some(SwapFault::Late(calls)) = fault {
+            // One late swap at a time: a second would replace the first, which then never lands.
+            assert!(state.late_swap.is_none(), "a late swap is already waiting to land; inject one at a time");
             state.late_swap = Some((calls.max(1), expected.to_string(), new.to_string()));
         }
 
@@ -1117,5 +1120,26 @@ mod tests {
 
         // An empty batch is trivially complete.
         assert!(store.objects_missing(&[]).expect("bulk probe").is_empty());
+    }
+
+    /// A late swap lands after exactly the calls it waits for, and a second one injected while
+    /// the first still waits is refused rather than silently replacing it.
+    #[test]
+    fn a_late_swap_lands_after_its_calls_and_waits_alone() {
+        let store = MemoryRefStore::new();
+        store.set_format(Some("1"));
+        store.fail_swaps(0, &[SwapFault::Late(2)]);
+
+        assert!(matches!(store.swap_format("1", "2"), Err(SwapError::Unconfirmed(_))));
+        assert_eq!(store.swap_format("x", "y"), Ok(false));
+        assert_eq!(store.read_format().unwrap().as_deref(), Some("1"));
+        assert_eq!(store.swap_format("x", "y"), Ok(false));
+        assert_eq!(store.read_format().unwrap().as_deref(), Some("2"));
+
+        store.set_format(Some("1"));
+        store.fail_swaps(0, &[SwapFault::Late(2), SwapFault::Late(1)]);
+        let _ = store.swap_format("1", "2");
+        let second = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.swap_format("1", "3")));
+        assert!(second.is_err(), "a second late swap while one waits must panic");
     }
 }
