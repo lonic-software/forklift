@@ -82,7 +82,7 @@ A build reads exactly one [warehouse format](format/WAREHOUSE_FORMAT.md). `serve
 that warehouse, and for one whose upgrade stopped before it finished, and goes on serving the
 others. No wait ends either, so the answer carries no `Retry-After`, and the cause and its way out go
 to the server's log. While an upgrade is running, the answer is a `503` with `Retry-After`, which the
-client retries for up to two minutes. A served warehouse holds `format.lock` shared for as
+client treats as any such `503` ([remote protocol](format/REMOTE_PROTOCOL.md)). A served warehouse holds `format.lock` shared for as
 long as it is served. A trust file that a newer version of Forklift wrote is refused too
 when the server starts serving the warehouse, and so is its copy (`.forklift/trust-copy`) beside a
 trust file in a warehouse never served before: `serve --root` refuses to start and says which file,
@@ -94,8 +94,8 @@ until the server is upgraded.
 `forklift-server upgrade --root <root>` upgrades a warehouse to the format this build reads, with
 the same steps as `forklift upgrade`, and resumes one that was interrupted. It needs the warehouse to
 itself: stop every server serving it and let any `bundle` or `gc` finish first, or it refuses. On a
-`--warehouses` server, stop the server, upgrade each warehouse its log names as in an older format or
-as one whose upgrade stopped, and start it again.
+`--warehouses` server, stop the server, take the next step its log gives for each warehouse it
+refuses over its format (upgrade it, make it again, or upgrade this server), and start it again.
 
 ## Serving many warehouses
 

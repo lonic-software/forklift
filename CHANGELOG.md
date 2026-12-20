@@ -1006,8 +1006,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 - **A client no longer waits on a warehouse `forklift-server` cannot read the format of.** A
   `--warehouses` server answered a warehouse in another format, or one whose upgrade stopped before
-  it finished, with a `503` carrying `Retry-After`, so the client kept retrying a request for up to
-  two minutes on a refusal only the server's operator can end. It is now a `409` with no
+  it finished, with a `503` carrying `Retry-After`, so a client could keep retrying a request for up
+  to two minutes on a refusal only the server's operator can end. It is now a `409` with no
   `Retry-After`. Only a warehouse whose upgrade is running is still a `503` with `Retry-After`, and
   its message now says to try again once the upgrade finishes.
 - **`forklift-server` refuses to serve a warehouse whose trust file a newer Forklift wrote,** or

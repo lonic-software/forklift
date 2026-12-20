@@ -435,7 +435,8 @@ enum ServingRefusal {
     /// [`ServingRefusal::Unreadable`]. The others this server holds are served all the same.
     OtherFormat(String),
 
-    /// An upgrade holds its format lock right now. It can be served once the upgrade finishes.
+    /// An upgrade holds its format lock right now. It can be served once the upgrade finishes, if
+    /// the upgrade leaves it in the format this server reads.
     Upgrading(String),
 
     /// A newer Forklift wrote its trust file, or, in a root never served, the trust file's copy,
@@ -2966,14 +2967,15 @@ fn resolve_handle(state: &AppState,
                 )
             }
             // The upgrade ends by itself, so the client is told to try again: a 503, which carries
-            // `Retry-After`.
+            // `Retry-After`. The message promises no serve after it: an upgrade to a format newer
+            // than this server reads ends in the 409 above.
             ServingRefusal::Upgrading(reason) => {
                 tracing::warn!(warehouse = %id, %reason, "the warehouse is not served: it is being upgraded");
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
                     format!(
-                        "Warehouse \"{}\" is temporarily unavailable: it is being upgraded. Try again \
-                        once the upgrade finishes.",
+                        "Warehouse \"{}\" is unavailable while it is being upgraded. Try again once \
+                        the upgrade finishes.",
                         id
                     ),
                 )
@@ -9175,7 +9177,7 @@ mod tests {
             ("stopped upgrade", "format 1\nfull\nupgrading 2 0\n", false, StatusCode::CONFLICT, false, refused_for_good),
             // The marker an upgrade writes while it runs: only its lock tells it from a stopped one.
             ("running upgrade", "format 1\nfull\nupgrading 2 0\n", true, StatusCode::SERVICE_UNAVAILABLE, true,
-                "Warehouse \"w\" is temporarily unavailable: it is being upgraded. Try again once the upgrade finishes."),
+                "Warehouse \"w\" is unavailable while it is being upgraded. Try again once the upgrade finishes."),
         ] {
             let base = scratch_dir(&format!("resolve-multi-format-{}", what.replace(' ', "-")));
             let state = capped_state(&base, 8, &["w", "fine"]);

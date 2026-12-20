@@ -53,7 +53,9 @@ pieces of its own format under another number.
 | Newer than this build | `warehouse_format_newer` | 41 | Update the binary. Upgrades are one-way. |
 
 A `--warehouses` server answers `409`, with no `Retry-After`, for such a warehouse and serves the
-others. While an upgrade of a warehouse is running, it answers `503` with `Retry-After` for it. No warehouse can
+others. A running upgrade leaves the same `upgrading` marker as a stopped one, and only its exclusive
+hold on `format.lock` ([the lease](#the-lease)) tells them apart: while an upgrade holds it, the
+server answers `503` with `Retry-After` instead. No warehouse can
 reach the first or third row without a hand-edited marker until a second format exists.
 
 ## The upgrade
