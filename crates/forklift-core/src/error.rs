@@ -524,7 +524,8 @@ refusal_codes! {
     /// head outside trust, so nothing was lifted. The details carry `{pallet, head, missing_parcel}`
     /// (`missing_parcel` is a parcel this warehouse lacks, which stops it from telling, else null).
     /// Where a new clone of the remote verifies, the next step makes the reset there, which holds the
-    /// head once its pallets are lowered; elsewhere it says no clone verifies.
+    /// head once its pallets are lowered; elsewhere there is no next step, and the message says no
+    /// new clone verifies.
     ResetUnvouchedHead => "reset_unvouched_head",
 
     /// Another forklift process that is still running holds the bay's warehouse lock, which every

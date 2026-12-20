@@ -9378,10 +9378,11 @@ fn first_anchor_refusal(name: &str, head: &str, subject: &str) -> String {
 /// `head`, where `obstacle` may hide it, sent to `subject`. A fault reading the history is that fault.
 /// Otherwise it is [`RefusalCode::ResetUnvouchedHead`]. Where a new clone of the remote verifies
 /// (`clonable`), its next step makes the reset there: that clone holds the head once its pallets are
-/// lowered, whether this warehouse's history misses it or only lacks a parcel to tell. Elsewhere it
-/// says so and names no warehouse: this one, holding the reset's key, may not reset again.
+/// lowered, whether this warehouse's history misses it or only lacks a parcel to tell. Elsewhere the
+/// message says so and there is no next step: this warehouse, holding the reset's key, may not reset
+/// again either.
 fn reset_refusal(name: &str, head: &str, obstacle: Option<audit_utils::Obstacle>, subject: &str, clonable: bool) -> String {
-    let (message, missing) = match obstacle {
+    let (mut message, missing) = match obstacle {
         Some(audit_utils::Obstacle::Unreadable(fault)) => return fault,
         Some(audit_utils::Obstacle::Absent(absent)) => (format!(
             "This warehouse cannot tell whether its re-genesis vouches for the remote's pallet \"{}\", at \
@@ -9397,7 +9398,12 @@ fn reset_refusal(name: &str, head: &str, obstacle: Option<audit_utils::Obstacle>
     };
     let details = serde_json::json!({ "pallet": name, "head": head, "missing_parcel": missing });
 
-    let next_step = if clonable { reset_in_a_new_clone(subject) } else { NO_CLONE_VERIFIES.to_string() };
+    let next_step = if clonable {
+        reset_in_a_new_clone(subject)
+    } else {
+        message = format!("{} {}", message, NO_CLONE_VERIFIES);
+        String::new()
+    };
 
     CoreError::refusal_with_details(RefusalCode::ResetUnvouchedHead, message, next_step, details).into()
 }
@@ -9417,9 +9423,10 @@ fn reset_in_a_new_clone(subject: &str) -> String {
     )
 }
 
-/// The next step of [`RefusalCode::ResetUnvouchedHead`] where no new clone of the remote verifies.
-const NO_CLONE_VERIFIES: &str = "A new clone of the remote cannot verify its office yet, so the reset \
-    cannot be made in one either. The remote is as it was.";
+/// What [`RefusalCode::ResetUnvouchedHead`] adds to its message where no new clone of the remote
+/// verifies, in place of a next step.
+const NO_CLONE_VERIFIES: &str = "No new clone of the remote verifies its office now, so none can make \
+    the reset either.";
 
 /// The outcome of lifting one meta pallet (its wire ref, e.g. `@manifest`).
 pub struct MetaPalletLift {

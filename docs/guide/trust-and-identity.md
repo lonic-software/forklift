@@ -529,7 +529,7 @@ remote's office to the office head that the next reset here adopted, then sends 
 A reset vouches for the pallets as they stand where it is made. A lift refuses one that does not
 vouch for a pallet head the remote holds, or lacks a parcel to tell whether it does, with
 `reset_unvouched_head`, and sends nothing; the reset is then made again in a new clone of the remote
-([lost keys](recovery.md#lost-keys-re-genesis)).
+([lost keys](recovery.md#lost-keys-re-genesis)), unless the refusal says no new clone verifies.
 
 You can reset trust again before the last reset was lifted, for example when the new key is lost too.
 The next `lift` then replaces the remote's older anchor with the latest one directly. Make that lift

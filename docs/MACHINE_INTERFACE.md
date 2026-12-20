@@ -90,7 +90,8 @@ with it before sending a trust reset that is not found to vouch for a pallet hea
 the head is not in the history the reset vouches for, or this warehouse lacks a parcel of that
 history and cannot tell (`details` `{pallet, head, missing_parcel}`, where `missing_parcel` is a
 parcel this warehouse lacks, which stops it from telling, else null). Where a new clone of the
-remote verifies, the `next_step` makes the reset there. A parcel this warehouse cannot read is
+remote verifies, the `next_step` makes the reset there; where none does, `next_step` is absent and
+the message says so. A parcel this warehouse cannot read is
 reported as that fault, uncoded as before. Before, the refusal was uncoded.
 
 **Schema 62**: `office accept-regenesis --confirm` refuses with `confirmation_required`
