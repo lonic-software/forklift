@@ -431,7 +431,8 @@ The format item records the warehouse's format (`docs/format/WAREHOUSE_FORMAT.md
 Every request reads it strongly consistent before anything else and is refused unless it holds
 exactly the format the deployment reads: with a `503` and `Retry-After` while the lease of an upgrade
 this deployment's own chain does is live, and with a `409` otherwise. A write gates again before it
-commits, and a request refused there may already have written, so it gets no `Retry-After`. A warehouse with nothing stored
+commits, and a request refused there may already have written, so it gets no `Retry-After`; nor
+does a write that finds the format item changed and changed back meanwhile, which is a `503`. A warehouse with nothing stored
 is new, and its first write records the format.
 
 ### The CAS

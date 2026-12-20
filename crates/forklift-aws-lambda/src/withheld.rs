@@ -265,8 +265,6 @@ pub fn add<R: RefStore + ?Sized>(refs: &R, hash: &str, statement: &str) -> Resul
     add_at(refs, hash, statement, epoch_seconds(SystemTime::now()), &pause)
 }
 
-/// [`add`], withheld at `now`, calling `pause` with the attempt's index (from 0) before reading
-/// the item again after a write refused as transient.
 /// How [`add_at`] words a refusal of the warehouse's format: that nothing in it was changed only
 /// while no write of the add's may have landed. A write of unknown fate may still commit after a
 /// later one is certainly refused, so once one was made the refusal says a write may have landed.
@@ -284,6 +282,8 @@ fn refused(fate_unknown: bool) -> impl Fn(crate::HeadError) -> crate::HeadError 
     }
 }
 
+/// [`add`], withheld at `now`, calling `pause` with the attempt's index (from 0) before reading
+/// the item again after a write refused as transient.
 fn add_at<R: RefStore + ?Sized>(
     refs: &R,
     hash: &str,

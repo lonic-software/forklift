@@ -121,9 +121,9 @@ Its `state` is the format number, or `N>M owner step until` while an upgrade fro
 it: `owner` is the run's token, `step` how many of that migration's steps it has done, and `until`
 its lease, a time in whole seconds since the Unix epoch until which the run promises to be alive.
 `forklift-aws-upgrade` sets the lease past its wait, by 600 seconds, when it marks or takes over a
-warehouse, renews it by 600 seconds at each step it finishes, and sets it to the current time
-before it stops with an error, from a step or from a write of its mark, so only a run that dies
-without returning leaves its lease to run out. A state is parsed strictly: one that does not print back to the same text, the
+warehouse, renews it by 600 seconds at each step it finishes, and tries to set it to the current
+time before it stops with an error, from a step or from a write of its mark. A run that dies
+without returning, or whose write of the lapse fails too, leaves its lease to run out. A state is parsed strictly: one that does not print back to the same text, the
 four-field mark of earlier versions included, is one the deployment cannot read.
 
 Every request reads that item strongly consistent before anything else, and is refused unless the
@@ -151,8 +151,11 @@ so the live lease there is a `503` without it:
 The lease only chooses between two refusals, so a wrong judgment of it never lets a request
 through. It assumes the operator's clock and the deployment's agree to well within the lease, and
 that no step outlasts it: a step that does, or an operator clock running behind, gets the lapsed
-`409` while the run is still going, and an operator clock running ahead keeps a dead run's mark
-answered as live for that much longer.
+`409` while the run is still going, and an operator clock running ahead keeps a dead run's mark,
+or one its run let lapse, answered as live for that much longer.
+
+A write that gates again and finds the state changed and then back to what it was, while the write
+was being made, is refused with a `503` and no `Retry-After`, whatever the state holds.
 
 Every ref and trust write is a transaction whose first action is that check: a `ConditionCheck` on the
 state the request read, which never rewrites it, or, for a new warehouse, a `Put` of the format item

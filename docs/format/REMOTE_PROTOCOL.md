@@ -104,7 +104,9 @@ its own [format](WAREHOUSE_FORMAT.md#the-aws-head) refusals the same way, with t
 upgrade its own chain does where forklift-server has a held lock: `503` with `Retry-After` while that
 lease holds, and `409` with no `code` otherwise. The exception is a request the mark meets inside
 its route, past the gate at its start, which may already have written: it gets a `503` without
-`Retry-After` while that lease holds, and its message says what it wrote before then stays.
+`Retry-After` while that lease holds, and its message says what it wrote before then stays. A
+write that finds the format record changed and changed back while it was being made is also a `503`
+without `Retry-After`, whatever the lease.
 
 A warehouse whose trust file a newer version of Forklift wrote, or, before it is first served, that
 file's copy, is refused when forklift-server starts serving it: `serve --root` does not start, and a

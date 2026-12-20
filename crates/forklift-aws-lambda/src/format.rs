@@ -23,8 +23,9 @@
 //! advancing the mark's step after each, and swaps the mark for the new format. The lease rides on
 //! those writes: marking or taking over sets it past the wait by [`MARK_LEASE`], and each advance
 //! renews it by [`MARK_LEASE`]. A run that returns an error, from a step or from a write of its
-//! mark, first lets its own lease lapse, so requests are not left waiting on a mark nothing will
-//! move; only a run that dies without returning leaves its lease to run out. Every write a step
+//! mark, first tries to let its own lease lapse, so requests are not left waiting on a mark nothing
+//! will move; a run that dies without returning, or whose lapse fails too, leaves its lease to run
+//! out. Every write a step
 //! makes is fenced on the exact mark, so an operator that stalls and is taken over can no longer
 //! write. A mark on record is taken over only when the operator says the run that left it is dead
 //! (`--takeover`). Steps are confined to the warehouse's own DynamoDB partition: a step is given
