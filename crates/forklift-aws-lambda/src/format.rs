@@ -613,7 +613,8 @@ pub fn upgrade<S: RefStore + FormatStore>(
                     Err(lapse) => format!(
                         "{} Letting this run's hold lapse failed too: {}. The upgrade stays on record; \
                         run it again with --takeover.",
-                        failed, lapse
+                        failed,
+                        lapse.trim_end_matches('.')
                     ),
                 });
             }
@@ -667,13 +668,15 @@ fn lapse<S: FormatStore>(store: &S, mark: &FormatState, options: &UpgradeOptions
 /// the one the swap wrote first, and each is lapsed until one is taken. A mark another run left is
 /// never among them: lapsing it would end a hold this run does not own.
 fn stopped<S: FormatStore>(store: &S, error: String, marks: &[&FormatState], options: &UpgradeOptions) -> String {
-    let mut said = error;
+    let mut said = format!("{}.", error.trim_end_matches('.'));
 
     for mark in marks {
         match lapse(store, mark, options) {
             Ok(true) => return format!("{} This run let its hold on \"{}\" lapse.", said, mark),
             Ok(false) => {}
-            Err(lapse) => said = format!("{} Letting this run's hold on \"{}\" lapse failed too: {}.", said, mark, lapse),
+            Err(lapse) => {
+                said = format!("{} Letting this run's hold on \"{}\" lapse failed too: {}.", said, mark, lapse.trim_end_matches('.'))
+            }
         }
     }
 
@@ -1194,6 +1197,7 @@ mod tests {
 
             assert_eq!(store.read_format().unwrap(), Some(left), "{}: {}", row, error);
             assert_eq!(error.contains("This run let its hold on"), lapsed, "{}: {}", row, error);
+            assert!(error.contains("error after it was made.") || error.contains("before it was written."), "{}: {}", row, error);
             assert!(!store.read_format().unwrap().unwrap().contains(&live.to_string()), "{}", row);
         }
     }
