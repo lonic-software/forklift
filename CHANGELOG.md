@@ -1004,6 +1004,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A trust reset that `lift` refuses over a remote's pallet head has a refusal code and a way on.**
+  When the reset does not vouch for a pallet head the remote holds that this warehouse's pallets did
+  not hold when the reset was made, or this warehouse lacks a parcel of the history and cannot tell,
+  `lift` refused in prose only. It now refuses with `reset_unvouched_head` (exit 73, `--json` schema
+  63), with `details` `{pallet, head, missing_parcel}`, and names the way on: make the reset in a new
+  clone of the remote, with its absent pallets lowered there, and lift from it. Parcels stacked here
+  and never lifted are not in that clone. Where no new clone of the remote verifies its office,
+  the refusal says so instead. A parcel this warehouse cannot read is still reported as that fault.
 - **A warehouse whose first trust anchor the remote's history went past is told how to go on.**
   When another warehouse lifted after you ran `forklift office enroll` and before your first lift
   (or `--offline` left out what the remote held, or the remote is another one), `lift` was refused

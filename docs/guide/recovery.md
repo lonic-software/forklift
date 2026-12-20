@@ -863,11 +863,21 @@ you who stacked it.
 - If another admin holds one, have them [re-key you](trust-and-identity.md#3-adding-people).
 
 If every key is gone and no admin is left, reset trust. The reset vouches for the pallets as they
-stand in the warehouse that makes it. Where the remote already has a trust anchor, `lift` refuses a
-reset that does not vouch for a pallet the remote holds, or that it cannot tell about. The remote is
-then left as it was, but the warehouse that made the reset can no longer `lower` from it. A reset made in a new clone, with the remote's other pallets lowered there, vouches for them.
-A new clone has only what was lifted. Parcels stacked on a pallet and not lifted before the reset do
-not stand in its way: they are lifted after it, with one `lift` from each such pallet.
+stand in the warehouse that makes it. Parcels stacked on a pallet and not lifted before the reset do
+not stand in its way: once the remote takes the reset, they are lifted after it, with one `lift` from
+each such pallet.
+
+Where the remote already has a trust anchor, `lift` refuses a reset that does not vouch for a pallet
+head the remote holds, or that lacks a parcel to tell whether it does, with `reset_unvouched_head`
+(exit 73); a parcel this warehouse cannot read is reported as that fault instead. The remote is then
+left as it was, but the warehouse that made the reset can no longer `lower` from it. Make the reset
+again in a new clone of the remote: clone it into a new folder, with the operator's static token
+where the remote asks for a token; run `forklift lower <pallet>` there for each pallet
+`forklift pallet list --remote --all` shows as absent; then `forklift office regenesis --confirm` and
+`forklift lift` there, and work from that clone. A new clone has only what was lifted, so parcels
+stacked in the old warehouse and never lifted are not in it. Where no new clone of the remote
+verifies its office, as after an earlier reset's lift stopped before moving it, the refusal says
+so instead.
 
 ```sh
 forklift office regenesis             # shows what it would reset
@@ -878,6 +888,15 @@ forklift lift                         # needs the server operator's static token
 Everyone with a clone then gets `trust_changed` and must accept the new genesis, as above. Old history
 stays readable, but its guarantee drops from verified to attested. It is refused while you are an
 admin with a usable key. See [re-genesis](trust-and-identity.md#9-recovery-re-genesis).
+
+### `reset_unvouched_head` (exit 73)
+
+`lift` would send this warehouse's trust reset to a remote holding a pallet head the reset is not
+found to vouch for: one this warehouse's pallets did not hold when the reset was made, or one it
+cannot tell about because it lacks a parcel of the history. Nothing was lifted, and the remote is as
+it was. `details` name the pallet, the head and the missing parcel, if any. Make the reset again in a
+new clone of the remote, as [lost keys](#lost-keys-re-genesis) describes, and work from that clone,
+unless the refusal says no new clone verifies.
 
 ### `history_unverified` (exit 34)
 

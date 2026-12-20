@@ -100,7 +100,7 @@ pub fn trust_in_a_new_clone(subject: &str) -> String {
         with \"--token <token>\" where the remote asks for one), run \"forklift office enroll\" there and lift \
         from it. This warehouse's anchor then differs from the remote's, so it can no longer lift or lower \
         there. If the anchor did reach this remote, it was removed there: report it to whoever runs the remote.",
-        subject
+        crate::util::franchise_utils::quote(subject)
     )
 }
 
