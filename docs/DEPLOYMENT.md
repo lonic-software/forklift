@@ -712,7 +712,7 @@ warehouse; the ref-update commit's `TransactWriteItems` → `UpdateItem` (the ta
 head) and `ConditionCheckItem` (the office head, `@redactions`, trust anchor, trust seal and chunk
 fence `ConditionCheck`s the same transaction carries); the trust door's and the anchor write's
 `TransactWriteItems` → `PutItem` (the trust item and the trust seal item) and `ConditionCheckItem`
-(the office head); an install's seal and its lift, and a ref update's break of a lapsed seal →
+(the office head); an install's seal and its lift, and a ref update's break of a lapsed or far-ahead seal →
 `PutItem` (the trust seal item) —
 **not** `dynamodb:TransactWriteItems`, which is not a real IAM action; see "The CAS" above for
 why granting it would have been a no-op that left the transaction still refused. The `Logs` statement (`logs:CreateLogGroup`/`logs:CreateLogStream`/
