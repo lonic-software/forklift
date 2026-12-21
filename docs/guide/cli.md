@@ -1197,6 +1197,12 @@ keeping yours is refused, since that would move theirs. An admin demoted before 
 they cut is left holding a tag the remote refuses; `lift` says so, and
 `lower --keep @tags:<name>=theirs --confirm` drops it the same way, once `@tags` is on the remote.
 
+`lift` sends `@tags` after the working pallet, and holds it back while a new tag points at a
+parcel the remote is not known to hold, such as one on a pallet never lifted: lifting that pallet
+sends it along, and one `lower` with a `--keep @tags:<name>=theirs` per held tag and `--confirm`
+drops them instead, even while the remote has no `@tags` yet. A `lower` that replays a diverged
+`@tags` holds it the same way.
+
 A tag's subject is nothing more than a parcel hash: if the parcel was never fetched here,
 or was collected because nothing else referenced it (e.g. after an `undo` moved the only
 pallet head off it), the hash still exists in the record but the parcel is gone. Both

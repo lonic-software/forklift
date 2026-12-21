@@ -4,7 +4,7 @@ use serde::Serialize;
 use forklift_core::util::progress_utils::Progress;
 use forklift_core::util::remote_utils::{AnchorSent, BatchLaneClosure, LiftResult, RemoteClient, TrustLift};
 use forklift_core::util::{
-    audit_utils, file_utils, haul_utils, merge_utils, meta_tree, object_utils, pallet_utils,
+    audit_utils, file_utils, haul_utils, merge_utils, meta_tree, object_utils, pallet_utils, tag_utils,
     remote_utils, take_utils,
 };
 use forklift_core::util::office_utils::OFFICE_PALLET_NAME;
@@ -136,21 +136,21 @@ impl Lift {
         // The office carries the keys, so it lifts first (above); the manifest and any
         // other meta pallet follow, once the remote can verify their signatures. Each lifts
         // on its own: one that fails is reported after the rest, and the working pallet,
-        // have gone through. @haul lifts last, after the working pallet's attempt, since a
-        // merge it records may wait for that pallet's parcel.
+        // have gone through. @tags and @haul lift last, after the working pallet's attempt,
+        // since a tag or a merge they record may wait for that pallet's parcel.
         // Failures are the last attempt's to reach this point: every meta pallet an earlier one
         // failed is lifted again or refused again below. An attempt that stops before it leaves
         // them standing, since none was tried again.
         self.landed.clear_failed();
 
         for name in pallet_utils::list_meta_pallets()? {
-            if name != OFFICE_PALLET_NAME && name != haul_utils::HAUL_PALLET_NAME {
+            if name != OFFICE_PALLET_NAME && !LATE_META_PALLETS.contains(&name.as_str()) {
                 lift_meta(&client, &info, &name, None, &mut self.landed).await;
             }
         }
 
         let Some(head) = local_head else {
-            lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, None, &mut self.landed).await;
+            lift_late_meta(&client, &info, None, &mut self.landed).await;
 
             // "Nothing to lift" only where nothing else went through or failed to.
             return Err(Exit::from(match self.landed.is_empty() {
@@ -177,7 +177,7 @@ impl Lift {
                     }
                     Ok(false) => {}
                     Err(why) => {
-                        lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, None, &mut self.landed).await;
+                        lift_late_meta(&client, &info, None, &mut self.landed).await;
                         return Err(Exit::from(why));
                     }
                 }
@@ -189,7 +189,7 @@ impl Lift {
         ).await;
 
         let landed = lifted.is_ok().then_some((pallet.as_str(), head.as_str()));
-        lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, landed, &mut self.landed).await;
+        lift_late_meta(&client, &info, landed, &mut self.landed).await;
 
         let mut report = LiftReport {
             anchor_sent: self.landed.sent_anchor(),
@@ -261,8 +261,22 @@ fn lift_withheld(hashes: Vec<String>, info: &forklift_core::model::remote::Wareh
         .collect()
 }
 
-/// Lift one meta pallet other than the office, recording the outcome. `@haul` lifts after the
-/// working pallet's attempt, `landed` when that lift went through.
+/// The meta pallets that lift after the working pallet's attempt, in this order: each may hold a
+/// record of a parcel that waits for that pallet's lift — a tag's subject, a merge's parcel.
+const LATE_META_PALLETS: [&str; 2] = [tag_utils::TAGS_PALLET_NAME, haul_utils::HAUL_PALLET_NAME];
+
+/// Lift the [`LATE_META_PALLETS`], `landed` when the working pallet's lift went through.
+async fn lift_late_meta(client: &RemoteClient,
+                        info: &forklift_core::model::remote::WarehouseInfo,
+                        landed: Option<(&str, &str)>,
+                        meta: &mut Landed) {
+    for name in LATE_META_PALLETS {
+        lift_meta(client, info, name, landed, meta).await;
+    }
+}
+
+/// Lift one meta pallet other than the office, recording the outcome. `landed` is the working
+/// pallet's lift for one of the [`LATE_META_PALLETS`], when it went through.
 ///
 /// Under trust, a pallet whose new parcels include unvouched ones — written before trust, outside
 /// the anchor's boundary — would be refused as it is, so its local net change is replayed under
@@ -300,6 +314,12 @@ async fn lift_meta(client: &RemoteClient,
         }
         Ok(None) if name == haul_utils::HAUL_PALLET_NAME => {
             match remote_utils::lift_haul_pallet(client, info, landed).await {
+                None => return,
+                Some(lift) => lift.result.map(|result| matches!(result, LiftResult::Lifted(_))),
+            }
+        }
+        Ok(None) if name == tag_utils::TAGS_PALLET_NAME => {
+            match remote_utils::lift_tags_pallet(client, info, landed).await {
                 None => return,
                 Some(lift) => lift.result.map(|result| matches!(result, LiftResult::Lifted(_))),
             }

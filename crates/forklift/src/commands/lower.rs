@@ -8,7 +8,8 @@ use forklift_core::util::progress_utils::Progress;
 use forklift_core::util::remote_utils::{BatchLaneClosure, LiftResult, RemoteClient};
 use forklift_core::util::{
     alias_utils, audit_utils, bay_utils, config_utils, file_utils, haul_utils, held_heads, kv_utils, merge_utils, object_utils,
-    operation_utils, pallet_utils, redaction_utils, remote_utils, repair_utils, scope_utils, shift_utils, take_utils, trust_utils,
+    operation_utils, pallet_utils, redaction_utils, remote_utils, repair_utils, scope_utils, shift_utils, tag_utils, take_utils,
+    trust_utils,
 };
 use forklift_core::util::take_utils::{FetchAt, TakeTrust};
 use forklift_core::util::operation_utils::{Operation, OperationKind};
@@ -1423,7 +1424,8 @@ async fn sync_meta(client: &RemoteClient,
 /// head (`None`), as a root parcel — and lift the result. The remote's new parcels were
 /// verified when they were adopted. The local head moves only once the remote has accepted the
 /// replayed parcel. `landed` is `(pallet, head)` for a working pallet lifted just before, which
-/// stands in for the handshake's head of it when a `@haul` merge record waits for it;
+/// stands in for the handshake's head of it when a `@haul` merge record or a `@tags` tag waits
+/// for it;
 /// `command` is the one to run again once such a record can go. The pallet and the cells it
 /// re-signed go into `record` as soon as the remote accepts the replay, before the local head
 /// moves.
@@ -1490,6 +1492,21 @@ pub(crate) async fn replay(client: &RemoteClient,
                 there) and this warehouse holds that head ({} fetches it), run \"forklift {}\" \
                 again; or drop the record with {}.",
                 haul_utils::describe_held(&held), targets.join(" and "), command, haul_utils::drop_held(&held)
+            ));
+        }
+    }
+
+    // A replay of @tags publishes a tag only once the remote holds its parcel, as a lift does.
+    if name == tag_utils::TAGS_PALLET_NAME {
+        let published = tag_utils::published_tags(plan.changes())?;
+        let held = remote_utils::held_tags(client, info, landed, published).await;
+
+        if !held.is_empty() {
+            return Err(format!(
+                "{}. Once a pallet of the remote holds the parcel (\"forklift lift\" from a pallet whose \
+                history holds it here, if one does, sends it), run \"forklift {}\" again; or drop \
+                {}.",
+                tag_utils::describe_held(&held), command, tag_utils::drop_held(&held)
             ));
         }
     }

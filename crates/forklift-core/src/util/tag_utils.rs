@@ -19,10 +19,10 @@ use toml_edit::{value, Table};
 use crate::model::operator::Operator;
 use crate::util::meta_tree::{
     MetaCheckError, broken,
-    self, CellEnvelope, CellRead, MetaKind, MetaWriter, PalletRules, ParcelChange,
+    self, CellChange, CellEnvelope, CellRead, MetaKind, MetaWriter, PalletRules, ParcelChange,
 };
 use crate::util::office_utils::{self, OfficeState, Role};
-use crate::util::object_utils;
+use crate::util::{file_utils, merge_utils, object_utils};
 
 /// The name of the tags meta pallet. Lives in the meta namespace, so it is reached as
 /// `@tags` and reserves no user pallet name (DESIGN.html §3.3).
@@ -296,6 +296,84 @@ pub fn find_tag(name: &str) -> Result<Option<AttributedTag>, String> {
     Ok(read.tags.into_iter().find(|tag| tag.tag.name == name))
 }
 
+/// A tag a lift of `@tags` would publish: its name and the parcel it points at.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PublishedTag {
+    pub name: String,
+    pub subject: String,
+}
+
+/// The tags among `changes` — the cells an `@tags` lift would publish over the remote's head —
+/// each with its subject, for the caller to hold back those whose subject the remote does not
+/// hold. A tag this build cannot read is an error: whether the remote holds its parcel cannot be
+/// told, so it is never published unchecked.
+pub fn published_tags(changes: &[CellChange]) -> Result<Vec<PublishedTag>, String> {
+    let mut published = Vec::new();
+
+    for change in changes {
+        let Some(after) = &change.after else { continue };
+        let tag = match meta_tree::read_cell_blob(after, &TagsRules)? {
+            CellRead::Readable(envelope) => parse_value(&change.path, &envelope.value)
+                .map_err(|why| format!("the value {}", why)),
+            CellRead::Unknown { schema, .. } =>
+                Err(format!("written with the schema \"{}\", which this forklift does not know", schema)),
+            CellRead::Malformed(why) => Err(why),
+        };
+        let tag = tag.map_err(|why| format!(
+            "@{} was not lifted: the tag \"{}\" cannot be read ({}), so whether the remote holds its \
+             parcel cannot be told",
+            TAGS_PALLET_NAME, change.path, why
+        ))?;
+
+        published.push(PublishedTag { name: tag.name, subject: tag.subject });
+    }
+
+    Ok(published)
+}
+
+/// The tags a lift of the local `@tags` head `local_head` over the remote's head `remote_head`
+/// would publish ([`published_tags`]). None when the remote's head is not held here, or is held
+/// but not in the local head's history: that lift is a divergence, which the lift itself refuses
+/// (naming "lower") before anything is published.
+pub fn published_by_lift(local_head: &str, remote_head: Option<&str>) -> Result<Vec<PublishedTag>, String> {
+    let before = match remote_head {
+        Some(remote) if !file_utils::does_object_exist(remote)? => return Ok(Vec::new()),
+        Some(remote) if !merge_utils::is_ancestor(remote, local_head)? => return Ok(Vec::new()),
+        Some(remote) => meta_tree::cells_at(TAGS_PALLET_NAME, remote, &TagsRules)?,
+        None => None,
+    };
+    let after = meta_tree::cells_at(TAGS_PALLET_NAME, local_head, &TagsRules)?;
+
+    published_tags(&meta_tree::net_diff(before.as_deref(), after.as_deref())?)
+}
+
+/// The fact of held tags, for a caller to add its way out to.
+pub fn describe_held(held: &[PublishedTag]) -> String {
+    let tags: Vec<String> = held.iter()
+        .map(|tag| format!("{} on {}", tag.name, tag.subject.chars().take(12).collect::<String>()))
+        .collect();
+
+    format!(
+        "@{} was not lifted: it adds a tag whose parcel the remote is not known to hold ({})",
+        TAGS_PALLET_NAME, tags.join("; ")
+    )
+}
+
+/// "The tag(s) with" the one command that drops every held tag: keeping the remote's side of each path takes a
+/// replay without them. One command, since a replay that drops only some is still held by the rest.
+pub fn drop_held(held: &[PublishedTag]) -> String {
+    let keeps: Vec<String> = held.iter()
+        .map(|tag| format!("--keep @{}:{}=theirs", TAGS_PALLET_NAME, tag.name))
+        .collect();
+
+    let what = match held.len() {
+        1 => "the tag",
+        _ => "the tags",
+    };
+
+    format!("{} with \"forklift lower {} --confirm\"", what, keeps.join(" "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,6 +400,28 @@ mod tests {
         let mut untimed = tag_value(&tag());
         untimed.insert(FIELD_TAGGED_AT, value("yesterday"));
         assert!(parse_value("v1.0", &untimed).unwrap_err().contains("not an integer"));
+    }
+
+    #[test]
+    fn a_published_tag_this_build_cannot_read_is_refused() {
+        let root = std::env::temp_dir().join(format!("forklift-tag-utils-test-{}", std::process::id()));
+        let _ = file_utils::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        let scope = crate::globals::StorageRootScope::enter(&root);
+        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+
+        let mut blob = crate::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
+            &crate::model::blob::Blob { content: b"not an envelope".to_vec() }
+        );
+        blob.store().unwrap();
+        let change = CellChange { path: "v9".to_string(), before: None, after: Some(blob.hash.clone()) };
+
+        let why = published_tags(&[change]).unwrap_err();
+        assert!(why.starts_with("@tags was not lifted: the tag \"v9\" cannot be read ("), "{}", why);
+        assert!(why.ends_with("), so whether the remote holds its parcel cannot be told"), "{}", why);
+
+        drop(scope);
+        let _ = file_utils::remove_dir_all(&root);
     }
 
     #[test]
