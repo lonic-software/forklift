@@ -6693,9 +6693,9 @@ fn a_damaged_withheld_item_refuses_every_route_as_withheld_damaged() {
 
     damaged("object get", head.object_get(&other).expect_err("damaged"));
     damaged("object put", head.object_put(&Principal::Static, None, &blob_hash("new\n"), b"new\n").expect_err("damaged"));
-    damaged("upload targets", head.upload_targets(&Principal::Static, "lift-1", &[other.clone()]).err().expect("damaged"));
-    damaged("missing", head.missing(&[other.clone()]).expect_err("damaged"));
-    damaged("batch", head.batch(&[other.clone()]).expect_err("damaged"));
+    damaged("upload targets", head.upload_targets(&Principal::Static, "lift-1", std::slice::from_ref(&other)).err().expect("damaged"));
+    damaged("missing", head.missing(std::slice::from_ref(&other)).expect_err("damaged"));
+    damaged("batch", head.batch(std::slice::from_ref(&other)).expect_err("damaged"));
     damaged("handshake", head.handshake().err().expect("damaged"));
 
     let never_uploaded = "e".repeat(64);
