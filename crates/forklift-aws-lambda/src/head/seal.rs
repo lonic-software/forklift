@@ -321,8 +321,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             |outcome| *outcome == RedactionWrite::FormatMoved,
         );
 
+        // `Moved` means the seal is no longer this install's (a ref update broke it, or the seal
+        // write never landed): nothing of this install's holds updates off, so nothing is logged.
         match outcome {
-            Ok(RedactionWrite::Written) => {}
+            Ok(RedactionWrite::Written | RedactionWrite::Moved) => {}
             Ok(other) => eprintln!("trust: an install's seal was not lifted ({:?}); it holds ref updates until its lease ends", other),
             Err(error) => eprintln!("trust: an install's seal was not lifted: {}; it holds ref updates until its lease ends", error.message),
         }
