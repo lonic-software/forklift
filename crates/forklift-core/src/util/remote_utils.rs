@@ -499,6 +499,28 @@ pub struct TrustLift {
     pub office: LiftResult,
 }
 
+/// Why [`push_local_trust`] failed (`why`), beside what it had put on the remote before it did: the
+/// anchor it sent (`anchor`), and the new parcels of an office it moved (`office`), which a reset's
+/// adopted history moves before the anchor. A failure before either landed carries neither.
+#[derive(Debug)]
+pub struct TrustLiftFailure {
+    pub why: String,
+    pub anchor: Option<AnchorSent>,
+    pub office: Option<usize>,
+}
+
+impl From<String> for TrustLiftFailure {
+    fn from(why: String) -> Self {
+        TrustLiftFailure { why, anchor: None, office: None }
+    }
+}
+
+impl From<CoreError> for TrustLiftFailure {
+    fn from(error: CoreError) -> Self {
+        String::from(error).into()
+    }
+}
+
 /// The outcome of lifting one pallet.
 pub enum LiftResult {
     /// The remote already has the local head.
@@ -9200,10 +9222,10 @@ fn check_drop_office(lost: Option<&str>, drop_office: Option<&str>, confirmed: &
 /// * `Ok(Some(TrustLift))` - Trust is established locally; the anchor sent, if any, and the office
 ///                          lift's outcome.
 /// * `Ok(None)`            - This warehouse has no trust; nothing to push.
-/// * `Err(String)`         - On anchor mismatch, a remote that is ahead, or a failed
-///                           transfer.
+/// * `Err(TrustLiftFailure)` - On anchor mismatch, a remote that is ahead, or a failed transfer,
+///                             beside what landed before it.
 pub async fn push_local_trust(client: &RemoteClient,
-                              info: &WarehouseInfo) -> Result<Option<TrustLift>, String> {
+                              info: &WarehouseInfo) -> Result<Option<TrustLift>, TrustLiftFailure> {
     let local = office_utils::read_trust_anchor()?;
 
     // A stripped remote is refused here as it is on lower: uploading an anchor over an office
@@ -9216,7 +9238,7 @@ pub async fn push_local_trust(client: &RemoteClient,
         if info.trust.is_some() {
             return Err(
                 "The remote has trust established but this warehouse does not. \
-                \"forklift lower\" first to adopt the remote's office.".to_string()
+                \"forklift lower\" first to adopt the remote's office.".to_string().into()
             );
         }
 
@@ -9228,7 +9250,7 @@ pub async fn push_local_trust(client: &RemoteClient,
         // Lower is the way out only where this remote holds this warehouse's office to take.
         let lowerable = info.trust.as_ref().is_some_and(|trust| trust.genesis == local.genesis)
             && info.pallets.contains_key(&office_utils::office_wire_key());
-        return Err(office_utils::office_unborn_refusal_over("Nothing was lifted.", Some(lowerable)));
+        return Err(office_utils::office_unborn_refusal_over("Nothing was lifted.", Some(lowerable)).into());
     };
 
     // The anchor the remote holds once this lift has sent one, if any. Where it passes over a reset,
@@ -9265,6 +9287,8 @@ pub async fn push_local_trust(client: &RemoteClient,
     let mut remote_office_head = info.pallets.get(&office_key).cloned();
     let mut adopted_parcels = 0;
     let mut sent = None;
+    // The new parcels of the office a reset's adopted history moved on the remote, if it moved one.
+    let mut office_moved = None;
 
     if let Some(remote_trust) = &info.trust {
         if remote_trust.genesis != local.genesis {
@@ -9289,15 +9313,18 @@ pub async fn push_local_trust(client: &RemoteClient,
                         && (unfinished_reset || merge_utils::is_ancestor(head, adopts)?) => Some(adopts),
                     _ => None,
                 };
-                let Some(adopts) = behind else { return Err(refusal) };
+                let Some(adopts) = behind else { return Err(refusal.into()) };
 
+                // The remote's office moved, whatever the anchor's own upload does next.
                 if let LiftResult::Lifted(stats) = lift_pallet_inner(
                     client, &office_key, adopts, remote_office_head.as_deref(), None, unfinished_reset, info, &Progress::NONE,
                 ).await? {
                     adopted_parcels = stats.new_parcels;
+                    office_moved = Some(stats.new_parcels);
                 }
 
-                client.put_trust(&anchor).await?;
+                client.put_trust(&anchor).await
+                    .map_err(|why| TrustLiftFailure { why, anchor: None, office: office_moved })?;
             }
 
             sent = Some(AnchorSent::Reset);
@@ -9326,6 +9353,8 @@ pub async fn push_local_trust(client: &RemoteClient,
     // now holds adopts its head.
     let adopted_reset = remote_office_head.is_some() && anchor.adopts == remote_office_head;
 
+    // A failure here comes after the anchor landed, so it says so, beside an office the adopted
+    // history moved; a first anchor's adopted history is uploaded without a ref, so it moves none.
     let mut result = lift_pallet_inner(
         client,
         &office_key,
@@ -9335,7 +9364,11 @@ pub async fn push_local_trust(client: &RemoteClient,
         adopted_reset,
         info,
         &Progress::NONE,
-    ).await?;
+    ).await.map_err(|why| TrustLiftFailure {
+        why,
+        anchor: sent,
+        office: office_moved,
+    })?;
 
     if let LiftResult::Lifted(stats) = &mut result {
         stats.new_parcels += adopted_parcels;

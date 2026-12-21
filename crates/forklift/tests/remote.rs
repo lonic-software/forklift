@@ -5202,6 +5202,116 @@ fn a_refused_lift_names_the_office_it_lifted_first() {
     assert!(message.ends_with(" This lift still lifted the office pallet (1 new parcel(s))."), "{}", message);
 }
 
+/// A lift that auto-merges goes round again, and the second attempt finds the office and the meta
+/// pallets the first lifted already on the remote. The report still names them: in the --json
+/// success report, and in a later attempt's error. A meta pallet that fails in both attempts is
+/// named once, as the last attempt's failure.
+// Revert: start each attempt with an empty `Landed` → the office and @tags go unsaid.
+// Revert: keep the earlier attempts' meta failures → @tags is named twice.
+#[test]
+fn an_auto_merged_lift_names_what_its_first_attempt_lifted() {
+    for ending in ["lifted", "refused", "meta failed"] {
+        let area = TestArea::new(&format!("auto-merged-landed-{}", ending));
+        let server = enrolled_over_a_remote(&area, "in sync");
+        let base = pallet_head(&area, "a", "main");
+        assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
+        stack_file(&area, "b", "from_b.txt", "b\n");
+        assert_success(&area.forklift("b", &["lift"]));
+
+        let args = keygen_admit_args(&area, "first@forklift");
+        assert_success(&area.forklift("a", &["office", "admit", &args[0], &args[1], &args[2]]));
+        assert_success(&area.forklift("a", &["tag", "create", "v1.0", &base]));
+        stack_file(&area, "a", "from_a.txt", "a\n");
+        // Only an auto-merge moves the local head in a lift: each ending below checks that one
+        // happened, so the first attempt's lines are a first attempt's.
+        let stacked = pallet_head(&area, "a", "main");
+
+        if ending == "lifted" {
+            let lifted = area.forklift("a", &["--json", "lift"]);
+            assert_success(&lifted);
+            let data = &json_of(&lifted)["data"];
+            assert_eq!(data["auto_merged"], 1, "{}", data);
+            assert_eq!(data["office_new_parcels"], 1, "{}", data);
+            assert_eq!(data["meta_pallets"], serde_json::json!(["@tags"]), "{}", data);
+            continue;
+        }
+
+        if ending == "meta failed" {
+            let proxy = InterceptingProxy::start_seeing(&server.url, |path, head| {
+                (head.starts_with("POST") && path == "/v1/pallets/%40tags")
+                    .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+            });
+            assert_success(&area.forklift("a", &["config", "set", "remote.url", &proxy.url]));
+            let failed = area.forklift("a", &["--json", "lift"]);
+            assert!(!failed.status.success(), "{}", stdout(&failed));
+            let message = json_of(&failed)["error"]["message"].as_str().unwrap().to_string();
+            assert!(message.starts_with("Could not sync 1 meta pallet(s). @tags: "), "{}", message);
+            assert_eq!(message.matches("@tags: ").count(), 1, "{}", message);
+            assert!(message.contains(" This lift still lifted the office pallet (1 new parcel(s)) and lifted pallet \"main\" to "), "{}", message);
+            assert_ne!(pallet_head(&area, "a", "main"), stacked);
+            continue;
+        }
+
+        // The second attempt's lift of the merge parcel is refused: the remote moved again.
+        let moved = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let once = std::sync::Arc::clone(&moved);
+        let proxy = InterceptingProxy::start_seeing(&server.url, move |path, head| {
+            (head.starts_with("POST") && path == "/v1/pallets/main"
+                && !once.swap(true, std::sync::atomic::Ordering::SeqCst))
+                .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+        });
+        assert_success(&area.forklift("a", &["config", "set", "remote.url", &proxy.url]));
+        let refused = area.forklift("a", &["lift"]);
+        assert!(!refused.status.success(), "{}", stdout(&refused));
+        assert!(stdout(&refused).contains("Lifted the office pallet: 1 new parcel(s).\nLifted the @tags pallet.\n"), "{}", stdout(&refused));
+        assert!(moved.load(std::sync::atomic::Ordering::SeqCst));
+        assert_ne!(pallet_head(&area, "a", "main"), stacked);
+    }
+}
+
+/// The office lift that follows an anchor can fail. The anchor stays on the remote, and the error
+/// says so: a first anchor, and a reset whose adopted office history moved the remote's office
+/// before the anchor's own upload failed.
+// Revert: drop `anchor: sent` from the office lift's failure in `push_local_trust` → the anchor goes unsaid.
+// Revert: drop `office: office_moved` from the reset's upload failure → the moved office goes unsaid.
+#[test]
+fn a_lift_whose_office_fails_after_the_anchor_says_the_anchor_landed() {
+    let area = TestArea::new("office-fails-after-anchor");
+    let server = enrolled_over_a_remote(&area, "empty");
+    let proxy = InterceptingProxy::start_seeing(&server.url, |path, head| {
+        (head.starts_with("POST") && path.starts_with("/v1/pallets/") && path.contains("office"))
+            .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+    });
+    assert_success(&area.forklift("a", &["config", "set", "remote.url", &proxy.url]));
+
+    let refused = area.forklift("a", &["--json", "lift"]);
+    assert!(!refused.status.success(), "{}", stdout(&refused));
+    let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.ends_with(" This lift still sent the remote this warehouse's trust anchor."), "{}", message);
+    assert!(served_trust(&area).0.is_some(), "the anchor landed");
+    drop(server);
+
+    // A reset over a remote whose office is behind lifts the adopted history first, then offers the
+    // anchor again; that second upload fails here.
+    let area = TestArea::new("reset-upload-fails-after-office");
+    let server = regenesis_over_a_remote(&area, "behind");
+    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+    let offers = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&offers);
+    let proxy = InterceptingProxy::start_seeing(&server.url, move |path, head| {
+        (head.starts_with("PUT") && path == "/v1/trust"
+            && counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1)
+            .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+    });
+    assert_success(&area.forklift("a", &["config", "set", "remote.url", &proxy.url]));
+
+    let refused = area.forklift("a", &["--json", "lift"]);
+    assert!(!refused.status.success(), "{}", stdout(&refused));
+    let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.ends_with(" This lift still lifted the office pallet (1 new parcel(s))."), "{}", message);
+    assert_eq!(offers.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
 /// A re-genesis that stopped after its trust file and before its office holds an anchor that does
 /// not verify the office beside it. No remote is given that pair: the lift is refused with the
 /// remote as it was. Heal, the step it names, undoes the half, and the re-genesis made again lifts.
@@ -13642,8 +13752,9 @@ fn a_re_signed_lift_whose_local_head_did_not_move_catches_up_without_a_conflict(
     let failed = area.forklift("b", &["lift"]);
     assert!(!failed.status.success(), "{}", stdout(&failed));
     let said = stderr(&failed);
-    assert!(said.contains("its local head was not moved") && said.contains("re-signed under your current key"), "{}", said);
-    assert!(said.contains("The remote holds @kv "), "{}", said);
+    assert!(said.contains("its local head was not moved"), "{}", said);
+    assert!(stdout(&failed).contains("Re-signed @kv "), "{}", stdout(&failed));
+    assert!(!said.contains("re-signed under your current key"), "{}", said);
     let replayed = remote_pallet_head(&server, "@kv").expect("the remote holds the replay");
 
     // Put the unvouched head back: the remote holds its change re-signed, so lower adopts.
@@ -13656,6 +13767,127 @@ fn a_re_signed_lift_whose_local_head_did_not_move_catches_up_without_a_conflict(
     let again = area.forklift("b", &["lift"]);
     assert_success(&again);
     assert!(!stdout(&again).contains("@kv"), "{}", stdout(&again));
+}
+
+/// A re-signing replay can land on the remote and then fail to move the local head. Those cells
+/// stay named by a lift that auto-merges and goes again, whose second attempt finds the replay on
+/// the remote and re-signs nothing, and by a lower's --json error. The lift names the pallet as
+/// lifted too, in its --json error and in a human's report lines.
+// Revert: let the replay report its re-signed cells only once the local head moved → both go unsaid.
+// Revert: record the replayed pallet only once the local head moved → the lift's two go unsaid.
+#[test]
+fn a_replay_that_landed_and_then_failed_names_its_re_signed_cells() {
+    for (command, json) in [("lift", true), ("lift", false), ("lower", true)] {
+        let area = TestArea::new(&format!("resign-landed-then-failed-{}-{}", command, json));
+        let server = Server::start(&area, None);
+
+        prepare_warehouse(&area, "a", &server.url);
+        area.write_file("a/code.txt", "v1\n");
+        assert_success(&area.forklift("a", &["load", "."]));
+        assert_success(&area.forklift("a", &["stack", "-m", "base"]));
+        assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "green"]));
+        assert_success(&area.forklift("a", &["lift"]));
+
+        // The clone records a change before trust, and lowers the enrolled office after.
+        assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
+        assert_success(&area.forklift("b", &["manifest", "set", "main", "ci", "blue"]));
+        assert_success(&area.forklift(".", &["clone", &server.url, "c"]));
+        assert_success(&area.forklift("c", &["office", "enroll"]));
+        assert_success(&area.forklift("c", &["lift"]));
+        assert_success(&area.forklift("b", &["lower"]));
+
+        // The lift's first attempt re-signs b's @kv onto the remote's, and auto-merges main, which
+        // c moved meanwhile. The lower replays b's @kv onto one c moved.
+        match command {
+            "lift" => {
+                stack_file(&area, "c", "from_c.txt", "c\n");
+                stack_file(&area, "b", "from_b.txt", "b\n");
+            }
+            _ => assert_success(&area.forklift("c", &["manifest", "set", "main", "from-c", "c"])),
+        }
+        assert_success(&area.forklift("c", &["lift"]));
+        let stacked = pallet_head(&area, "b", "main");
+        let replay_base = remote_pallet_head(&server, "@kv").expect("the remote holds @kv");
+
+        // Just as the remote takes the replay, something else moves b's @kv.
+        let kv_ref = area.path("b/.forklift/meta/kv");
+        let moved = std::sync::atomic::AtomicBool::new(false);
+        let proxy = InterceptingProxy::start_seeing(&server.url, move |path, head| {
+            let ref_update = head.starts_with("POST") && path == "/v1/pallets/%40kv";
+            if ref_update && !moved.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                std::fs::write(&kv_ref, format!("{}\n", replay_base)).unwrap();
+            }
+            None
+        });
+        assert_success(&area.forklift("b", &["config", "set", "remote.url", &proxy.url]));
+
+        let args: &[&str] = if json { &["--json", command] } else { &[command] };
+        let failed = area.forklift("b", args);
+        assert!(!failed.status.success(), "{}{}", stdout(&failed), stderr(&failed));
+        if json {
+            let message = json_of(&failed)["error"]["message"].as_str().unwrap().to_string();
+            assert!(message.contains("Also: the remote now holds @kv ") && message.contains("re-signed under your current key"), "{}: {}", command, message);
+            assert_eq!(message.matches("re-signed under your current key").count(), 1, "{}: {}", command, message);
+            if command == "lift" {
+                assert_eq!(message.matches("lifted the @kv pallet").count(), 1, "{}", message);
+            }
+        } else {
+            let printed = stdout(&failed);
+            assert_eq!(printed.matches("Lifted the @kv pallet.").count(), 1, "{}{}", printed, stderr(&failed));
+            assert!(printed.contains("Re-signed @kv "), "{}{}", printed, stderr(&failed));
+        }
+        if command == "lift" {
+            // Only an auto-merge moves the local head in a lift.
+            assert_ne!(pallet_head(&area, "b", "main"), stacked);
+        }
+    }
+}
+
+/// A lower that stops only on one meta pallet's conflict still names the cells another pallet's
+/// replay re-signed onto the remote: under --json in its error, for a human in the report lines.
+// Revert: leave `with_resigned` off the conflict exit → the re-signed @tags goes unsaid under --json.
+#[test]
+fn a_conflicted_lower_names_the_cells_another_replay_re_signed() {
+    for json in [true, false] {
+        let area = TestArea::new(&format!("resign-then-conflict-{}", json));
+        let server = Server::start(&area, None);
+
+        prepare_warehouse(&area, "a", &server.url);
+        area.write_file("a/code.txt", "v1\n");
+        assert_success(&area.forklift("a", &["load", "."]));
+        assert_success(&area.forklift("a", &["stack", "-m", "base"]));
+        assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "green"]));
+        assert_success(&area.forklift("a", &["tag", "create", "v0.9", "main"]));
+        assert_success(&area.forklift("a", &["lift"]));
+
+        // Before trust the clone tags and changes ci; after it, the enrolled side changes both too.
+        assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
+        assert_success(&area.forklift("b", &["tag", "create", "v1.0", "main"]));
+        assert_success(&area.forklift("b", &["manifest", "set", "main", "ci", "amber"]));
+        assert_success(&area.forklift(".", &["clone", &server.url, "c"]));
+        assert_success(&area.forklift("c", &["office", "enroll"]));
+        assert_success(&area.forklift("c", &["lift"]));
+        assert_success(&area.forklift("c", &["manifest", "set", "main", "ci", "red"]));
+        assert_success(&area.forklift("c", &["tag", "create", "c1", "main"]));
+        assert_success(&area.forklift("c", &["lift"]));
+
+        // @tags replays b's tag re-signed and lifts it; @kv conflicts on ci.
+        let args: &[&str] = if json { &["--json", "lower"] } else { &["lower"] };
+        let conflicted = area.forklift("b", args);
+        assert_eq!(conflicted.status.code(), Some(24), "{}{}", stdout(&conflicted), stderr(&conflicted));
+        if json {
+            let value = json_of(&conflicted);
+            assert_eq!(value["error"]["code"], "meta_conflict", "{}", value);
+            assert_eq!(value["error"]["details"]["pallets"][0]["pallet"], "@kv", "{}", value);
+            let message = value["error"]["message"].as_str().unwrap();
+            assert!(message.contains("Also: the remote now holds @tags "), "{}", message);
+            assert_eq!(message.matches("re-signed under your current key").count(), 1, "{}", message);
+        } else {
+            assert!(stdout(&conflicted).contains("Re-signed @tags "), "{}{}", stdout(&conflicted), stderr(&conflicted));
+            assert!(!stderr(&conflicted).contains("re-signed under your current key"), "{}", stderr(&conflicted));
+        }
+        assert_eq!(remote_pallet_head(&server, "@tags"), Some(area.read_file("b/.forklift/meta/tags").trim().to_string()));
+    }
 }
 
 /// A lift that re-signs and lands metadata and then fails on the working pallet still names the
@@ -13705,6 +13937,63 @@ fn a_lift_that_fails_after_re_signing_names_the_cells_that_landed() {
         let printed = stdout(&failed).contains("Re-signed @kv ");
         assert!(if json || !diverged { named && !printed } else { printed && !named }, "{}: {}", diverged, said);
         assert_eq!(remote_pallet_head(&server, "@kv"), Some(area.read_file("b/.forklift/meta/kv").trim().to_string()));
+    }
+}
+
+/// A lift whose working pallet went through but whose other meta pallet failed names, under --json,
+/// the cells the remote now holds re-signed beside what it lifted, as a human report prints them.
+/// When the remote refuses the re-signing replay itself, neither the pallet nor its cells landed,
+/// and neither is named.
+// Revert: drop `with_resigned` from the meta failure's --json exit → the re-signed @kv goes unsaid.
+// Revert: record the replay before the remote accepts it, or on any replay failure → the refused
+// @kv is named.
+#[test]
+fn a_lift_whose_meta_pallet_fails_after_re_signing_names_the_cells_that_landed() {
+    for (json, refused) in [(true, "tags"), (false, "tags"), (true, "kv"), (false, "kv")] {
+        let area = TestArea::new(&format!("unsigned-meta-resign-then-meta-fails-{}-{}", json, refused));
+        let server = Server::start(&area, None);
+
+        prepare_warehouse(&area, "a", &server.url);
+        area.write_file("a/code.txt", "v1\n");
+        assert_success(&area.forklift("a", &["load", "."]));
+        assert_success(&area.forklift("a", &["stack", "-m", "base"]));
+        assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "green"]));
+        assert_success(&area.forklift("a", &["lift"]));
+
+        assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
+        assert_success(&area.forklift("b", &["manifest", "set", "main", "ci", "blue"]));
+        assert_success(&area.forklift(".", &["clone", &server.url, "c"]));
+        assert_success(&area.forklift("c", &["office", "enroll"]));
+        assert_success(&area.forklift("c", &["lift"]));
+        assert_success(&area.forklift("b", &["lower"]));
+        stack_file(&area, "b", "code.txt", "v2\n");
+        assert_success(&area.forklift("b", &["tag", "create", "v1.0", "main"]));
+
+        let refused_path = format!("/v1/pallets/%40{}", refused);
+        let proxy = InterceptingProxy::start_seeing(&server.url, move |path, head| {
+            (head.starts_with("POST") && path == refused_path)
+                .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+        });
+        assert_success(&area.forklift("b", &["config", "set", "remote.url", &proxy.url]));
+        let kv_before = remote_pallet_head(&server, "@kv");
+
+        let args: &[&str] = if json { &["--json", "lift"] } else { &["lift"] };
+        let failed = area.forklift("b", args);
+        assert!(!failed.status.success(), "{}", stdout(&failed));
+        let said = format!("{}{}", stdout(&failed), stderr(&failed));
+        assert!(said.contains(&format!("Could not sync 1 meta pallet(s). @{}: ", refused)), "{}", said);
+        let named = said.contains("Also: the remote now holds @kv ") && said.contains("re-signed under your current key");
+        let printed = stdout(&failed).contains("Re-signed @kv ");
+        let lifted = said.contains(if json { "lifted the @kv pallet" } else { "Lifted the @kv pallet." });
+        if refused == "kv" {
+            assert!(!lifted, "the refused @kv is named as lifted: {}", said);
+            assert!(!named && !printed, "the refused @kv's cells are named: {}", said);
+            assert_eq!(remote_pallet_head(&server, "@kv"), kv_before);
+        } else {
+            assert!(if json { named && !printed } else { printed && !named }, "{}", said);
+            assert!(lifted, "{}", said);
+        }
+        assert_eq!(remote_pallet_head(&server, "main"), Some(pallet_head(&area, "b", "main")));
     }
 }
 
