@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 use forklift_core::util::progress_utils::Progress;
-use forklift_core::util::remote_utils::{AnchorSent, BatchLaneClosure, LiftResult, RemoteClient, TrustLift, TrustLiftFailure};
+use forklift_core::util::remote_utils::{AnchorSent, BatchLaneClosure, LiftResult, RemoteClient, TrustLift};
 use forklift_core::util::{
     audit_utils, file_utils, haul_utils, merge_utils, meta_tree, object_utils, pallet_utils,
     remote_utils, take_utils,
@@ -103,12 +103,6 @@ impl From<forklift_core::error::CoreError> for Exit {
     }
 }
 
-impl From<TrustLiftFailure> for Exit {
-    fn from(failure: TrustLiftFailure) -> Self {
-        Exit::Unsaid(failure.why)
-    }
-}
-
 impl Lift {
     /// One attempt: the trust anchor and office, the meta pallets, then the working pallet, unless the
     /// remote diverged and an auto-merge sends the lift round again.
@@ -154,7 +148,7 @@ impl Lift {
                     self.landed.office(new_parcels);
                 }
 
-                return Err(failure.into());
+                return Err(Exit::Unsaid(failure.why));
             }
         }
 
@@ -686,11 +680,11 @@ impl LiftReport {
         }
 
         for pallet in &self.meta_pallets {
-            println!("Lifted the {} pallet.", pallet);
+            println!("Lifted the {} pallet.", forklift_core::error::sanitize(pallet));
         }
 
         for cell in &self.meta_resigned {
-            println!("Re-signed {} under your current key.", cell);
+            println!("Re-signed {} under your current key.", forklift_core::error::sanitize(cell));
         }
     }
 }

@@ -13843,6 +13843,53 @@ fn a_replay_that_landed_and_then_failed_names_its_re_signed_cells() {
     }
 }
 
+/// A lower that stops only on one meta pallet's conflict still names the cells another pallet's
+/// replay re-signed onto the remote: under --json in its error, for a human in the report lines.
+// Revert: leave `with_resigned` off the conflict exit → the re-signed @tags goes unsaid under --json.
+#[test]
+fn a_conflicted_lower_names_the_cells_another_replay_re_signed() {
+    for json in [true, false] {
+        let area = TestArea::new(&format!("resign-then-conflict-{}", json));
+        let server = Server::start(&area, None);
+
+        prepare_warehouse(&area, "a", &server.url);
+        area.write_file("a/code.txt", "v1\n");
+        assert_success(&area.forklift("a", &["load", "."]));
+        assert_success(&area.forklift("a", &["stack", "-m", "base"]));
+        assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "green"]));
+        assert_success(&area.forklift("a", &["tag", "create", "v0.9", "main"]));
+        assert_success(&area.forklift("a", &["lift"]));
+
+        // Before trust the clone tags and changes ci; after it, the enrolled side changes both too.
+        assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
+        assert_success(&area.forklift("b", &["tag", "create", "v1.0", "main"]));
+        assert_success(&area.forklift("b", &["manifest", "set", "main", "ci", "amber"]));
+        assert_success(&area.forklift(".", &["clone", &server.url, "c"]));
+        assert_success(&area.forklift("c", &["office", "enroll"]));
+        assert_success(&area.forklift("c", &["lift"]));
+        assert_success(&area.forklift("c", &["manifest", "set", "main", "ci", "red"]));
+        assert_success(&area.forklift("c", &["tag", "create", "c1", "main"]));
+        assert_success(&area.forklift("c", &["lift"]));
+
+        // @tags replays b's tag re-signed and lifts it; @kv conflicts on ci.
+        let args: &[&str] = if json { &["--json", "lower"] } else { &["lower"] };
+        let conflicted = area.forklift("b", args);
+        assert_eq!(conflicted.status.code(), Some(24), "{}{}", stdout(&conflicted), stderr(&conflicted));
+        if json {
+            let value = json_of(&conflicted);
+            assert_eq!(value["error"]["code"], "meta_conflict", "{}", value);
+            assert_eq!(value["error"]["details"]["pallets"][0]["pallet"], "@kv", "{}", value);
+            let message = value["error"]["message"].as_str().unwrap();
+            assert!(message.contains("Also: the remote now holds @tags "), "{}", message);
+            assert_eq!(message.matches("re-signed under your current key").count(), 1, "{}", message);
+        } else {
+            assert!(stdout(&conflicted).contains("Re-signed @tags "), "{}{}", stdout(&conflicted), stderr(&conflicted));
+            assert!(!stderr(&conflicted).contains("re-signed under your current key"), "{}", stderr(&conflicted));
+        }
+        assert_eq!(remote_pallet_head(&server, "@tags"), Some(area.read_file("b/.forklift/meta/tags").trim().to_string()));
+    }
+}
+
 /// A lift that re-signs and lands metadata and then fails on the working pallet still names the
 /// cells the remote now holds re-signed: in its error, or for a human, in the lines printed
 /// before it when the working pallet's own lift is what failed.

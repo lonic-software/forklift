@@ -1019,11 +1019,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   its first attempt lifted, in the report and in an error, where before the second attempt found it
   on the remote and left it out. A meta pallet re-signed under the current key is named as lifted
   once the remote takes it, even when this warehouse then fails to move its local head there. The
-  cells a re-signing replay put on the remote are named however the rest goes: a human report prints
-  them as "Re-signed …" lines, and a `--json` error from `lift` or `lower` says "Also: the
-  remote now holds … re-signed under your current key"; a replay's own refusal no longer lists them.
-  A lift's human report also says when it sent the remote a trust anchor or replaced it with a
-  re-genesis. The exit statuses are unchanged.
+  cells a re-signing replay put on the remote are named however the rest goes: a human `lift` or
+  `lower` that prints its report lists them as "Re-signed …" lines, and otherwise its error names
+  them, as every `--json` error from `lift` or `lower` does: "Also: the remote now holds …
+  re-signed under your current key". A replay's own refusal no longer lists them. A lift's human
+  report also says when it sent the remote a trust anchor or replaced it with a re-genesis. The exit
+  statuses are unchanged.
 - **The AWS head refuses a trust anchor that leaves out a pallet head it holds.** Like
   `forklift-server`, it now answers `PUT /v1/trust` with a `409` when a pallet head the warehouse
   holds is outside the new anchor's boundary, `@office` aside, a first anchor's as well as a trust

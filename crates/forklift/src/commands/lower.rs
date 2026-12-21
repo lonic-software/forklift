@@ -237,7 +237,12 @@ pub async fn handle_command(pallet: Option<String>,
             });
         }
 
-        return Err(meta_conflict_refusal(&report.meta_conflicts, &report.pallet, &report.head));
+        let refusal = meta_conflict_refusal(&report.meta_conflicts, &report.pallet, &report.head);
+
+        return Err(match output::is_json() {
+            true => with_resigned(refusal, &report.meta_restamped),
+            false => refusal,
+        });
     }
 
     output::emit(&report);
