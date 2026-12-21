@@ -113,9 +113,6 @@ impl Lift {
     /// One attempt: the trust anchor and office, the meta pallets, then the working pallet, unless the
     /// remote diverged and an auto-merge sends the lift round again.
     async fn attempt(&mut self) -> Result<Attempt, Exit> {
-        // Failures are the last attempt's: an earlier one's is lifted again or refused again here.
-        self.landed.failed.clear();
-
         // A partial warehouse lifts only to its origin, the one remote proved to hold what it
         // lacks; another could fail late at its closure check over objects never verified there.
         let client = RemoteClient::for_warehouse()?;
@@ -166,6 +163,11 @@ impl Lift {
         // on its own: one that fails is reported after the rest, and the working pallet,
         // have gone through. @haul lifts last, after the working pallet's attempt, since a
         // merge it records may wait for that pallet's parcel.
+        // Failures are the last attempt's to reach this point: every meta pallet an earlier one
+        // failed is lifted again or refused again below. An attempt that stops before it leaves
+        // them standing, since none was tried again.
+        self.landed.failed.clear();
+
         for name in pallet_utils::list_meta_pallets()? {
             if name != OFFICE_PALLET_NAME && name != haul_utils::HAUL_PALLET_NAME {
                 lift_meta(&client, &info, &name, None, &mut self.landed).await;
@@ -262,7 +264,7 @@ impl Lift {
                 return Err(Exit::Said(error));
             }
 
-            return Err(Exit::Said(with_resigned(with_landed(error, report.landed()), &report.meta_resigned)));
+            return Err(Exit::Said(lower::with_resigned(with_landed(error, report.landed()), &report.meta_resigned)));
         }
 
         // Only a lift that ends in its success result mirrors (§9.8), and its outcome never fails
@@ -336,19 +338,6 @@ fn join_parts(parts: &[String]) -> String {
     }
 }
 
-/// `error`, naming the cells a replay re-signed onto the remote before it (`resigned`): they landed, so
-/// they are not first heard of on the next lift.
-fn with_resigned(error: String, resigned: &[String]) -> String {
-    if resigned.is_empty() {
-        return error;
-    }
-
-    forklift_core::error::append_to_message(error, &format!(
-        "Also: the remote now holds {} re-signed under your current key.",
-        resigned.join(", ")
-    ))
-}
-
 /// What a lift has put on the remote beside the working pallet, over every attempt so far, and the
 /// meta pallets that failed in the last one.
 #[derive(Default)]
@@ -393,7 +382,7 @@ impl Landed {
     fn told(&self, why: String) -> String {
         let why = with_landed(why, landed_sentence(&landed_parts(self.anchor, self.office, &self.lifted)));
 
-        lower::with_meta_failures(with_resigned(why, &self.resigned), &self.failed)
+        lower::with_meta_failures(lower::with_resigned(why, &self.resigned), &self.failed)
     }
 }
 
@@ -586,21 +575,24 @@ pub(crate) struct LiftReport {
     #[serde(skip)]
     anchor_sent: Option<AnchorSent>,
 
-    /// The parcels the office lift uploaded, when one happened.
+    /// The parcels the office lifts uploaded, when one happened, summed over every attempt of an
+    /// auto-merged lift.
     #[serde(skip_serializing_if = "Option::is_none")]
     office_new_parcels: Option<usize>,
 
-    /// The meta pallets (e.g. `@manifest`) lifted with new parcels.
+    /// The meta pallets (e.g. `@manifest`) lifted with new parcels, in any attempt of an
+    /// auto-merged lift.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     meta_pallets: Vec<String>,
 
     /// The cells (`<pallet> <path>`) a meta pallet's lift re-signed under the current key: written
-    /// here before trust was established, and replayed under it.
+    /// here before trust was established, and replayed under it. In any attempt of an auto-merged
+    /// lift, including one whose meta pallet then failed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     meta_resigned: Vec<String>,
 
-    /// The meta pallets that failed to lift. Never in a successful report: a failure makes the
-    /// command fail, after the rest have gone through.
+    /// The meta pallets that failed to lift, in the last attempt that tried them. Never in a
+    /// successful report: a failure makes the command fail, after the rest have gone through.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     meta_failed: Vec<MetaPalletFailure>,
 

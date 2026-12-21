@@ -5222,6 +5222,9 @@ fn an_auto_merged_lift_names_what_its_first_attempt_lifted() {
         assert_success(&area.forklift("a", &["office", "admit", &args[0], &args[1], &args[2]]));
         assert_success(&area.forklift("a", &["tag", "create", "v1.0", &base]));
         stack_file(&area, "a", "from_a.txt", "a\n");
+        // Only an auto-merge moves the local head in a lift: each ending below checks that one
+        // happened, so the first attempt's lines are a first attempt's.
+        let stacked = pallet_head(&area, "a", "main");
 
         if ending == "lifted" {
             let lifted = area.forklift("a", &["--json", "lift"]);
@@ -5245,6 +5248,7 @@ fn an_auto_merged_lift_names_what_its_first_attempt_lifted() {
             assert!(message.starts_with("Could not sync 1 meta pallet(s). @tags: "), "{}", message);
             assert_eq!(message.matches("@tags: ").count(), 1, "{}", message);
             assert!(message.contains(" This lift still lifted the office pallet (1 new parcel(s)) and lifted pallet \"main\" to "), "{}", message);
+            assert_ne!(pallet_head(&area, "a", "main"), stacked);
             continue;
         }
 
@@ -5261,6 +5265,7 @@ fn an_auto_merged_lift_names_what_its_first_attempt_lifted() {
         assert!(!refused.status.success(), "{}", stdout(&refused));
         assert!(stdout(&refused).contains("Lifted the office pallet: 1 new parcel(s).\nLifted the @tags pallet.\n"), "{}", stdout(&refused));
         assert!(moved.load(std::sync::atomic::Ordering::SeqCst));
+        assert_ne!(pallet_head(&area, "a", "main"), stacked);
     }
 }
 
@@ -13747,8 +13752,9 @@ fn a_re_signed_lift_whose_local_head_did_not_move_catches_up_without_a_conflict(
     let failed = area.forklift("b", &["lift"]);
     assert!(!failed.status.success(), "{}", stdout(&failed));
     let said = stderr(&failed);
-    assert!(said.contains("its local head was not moved") && said.contains("re-signed under your current key"), "{}", said);
-    assert!(said.contains("The remote holds @kv "), "{}", said);
+    assert!(said.contains("its local head was not moved"), "{}", said);
+    assert!(stdout(&failed).contains("Re-signed @kv "), "{}", stdout(&failed));
+    assert!(!said.contains("re-signed under your current key"), "{}", said);
     let replayed = remote_pallet_head(&server, "@kv").expect("the remote holds the replay");
 
     // Put the unvouched head back: the remote holds its change re-signed, so lower adopts.
@@ -13761,6 +13767,68 @@ fn a_re_signed_lift_whose_local_head_did_not_move_catches_up_without_a_conflict(
     let again = area.forklift("b", &["lift"]);
     assert_success(&again);
     assert!(!stdout(&again).contains("@kv"), "{}", stdout(&again));
+}
+
+/// A re-signing replay can land on the remote and then fail to move the local head. Those cells
+/// stay named by a lift that auto-merges and goes again, whose second attempt finds the replay on
+/// the remote and re-signs nothing, and by a lower's --json error.
+// Revert: let the replay report its re-signed cells only once the local head moved → both go unsaid.
+#[test]
+fn a_replay_that_landed_and_then_failed_names_its_re_signed_cells() {
+    for command in ["lift", "lower"] {
+        let area = TestArea::new(&format!("resign-landed-then-failed-{}", command));
+        let server = Server::start(&area, None);
+
+        prepare_warehouse(&area, "a", &server.url);
+        area.write_file("a/code.txt", "v1\n");
+        assert_success(&area.forklift("a", &["load", "."]));
+        assert_success(&area.forklift("a", &["stack", "-m", "base"]));
+        assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "green"]));
+        assert_success(&area.forklift("a", &["lift"]));
+
+        // The clone records a change before trust, and lowers the enrolled office after.
+        assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
+        assert_success(&area.forklift("b", &["manifest", "set", "main", "ci", "blue"]));
+        assert_success(&area.forklift(".", &["clone", &server.url, "c"]));
+        assert_success(&area.forklift("c", &["office", "enroll"]));
+        assert_success(&area.forklift("c", &["lift"]));
+        assert_success(&area.forklift("b", &["lower"]));
+
+        // The lift's first attempt re-signs b's @kv onto the remote's, and auto-merges main, which
+        // c moved meanwhile. The lower replays b's @kv onto one c moved.
+        match command {
+            "lift" => {
+                stack_file(&area, "c", "from_c.txt", "c\n");
+                stack_file(&area, "b", "from_b.txt", "b\n");
+            }
+            _ => assert_success(&area.forklift("c", &["manifest", "set", "main", "from-c", "c"])),
+        }
+        assert_success(&area.forklift("c", &["lift"]));
+        let stacked = pallet_head(&area, "b", "main");
+        let replay_base = remote_pallet_head(&server, "@kv").expect("the remote holds @kv");
+
+        // Just as the remote takes the replay, something else moves b's @kv.
+        let kv_ref = area.path("b/.forklift/meta/kv");
+        let moved = std::sync::atomic::AtomicBool::new(false);
+        let proxy = InterceptingProxy::start_seeing(&server.url, move |path, head| {
+            let ref_update = head.starts_with("POST") && path == "/v1/pallets/%40kv";
+            if ref_update && !moved.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                std::fs::write(&kv_ref, format!("{}\n", replay_base)).unwrap();
+            }
+            None
+        });
+        assert_success(&area.forklift("b", &["config", "set", "remote.url", &proxy.url]));
+
+        let failed = area.forklift("b", &["--json", command]);
+        assert!(!failed.status.success(), "{}{}", stdout(&failed), stderr(&failed));
+        let message = json_of(&failed)["error"]["message"].as_str().unwrap().to_string();
+        assert!(message.contains("Also: the remote now holds @kv ") && message.contains("re-signed under your current key"), "{}: {}", command, message);
+        assert_eq!(message.matches("re-signed under your current key").count(), 1, "{}: {}", command, message);
+        if command == "lift" {
+            // Only an auto-merge moves the local head in a lift.
+            assert_ne!(pallet_head(&area, "b", "main"), stacked);
+        }
+    }
 }
 
 /// A lift that re-signs and lands metadata and then fails on the working pallet still names the
