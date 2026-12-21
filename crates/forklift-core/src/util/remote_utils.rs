@@ -3558,6 +3558,26 @@ impl RemoteClient {
             ).into()));
         }
 
+        // Every command takes a pallet's name from here as given: it writes refs under it, matches
+        // it against local names, and prints it. A name a valid pallet cannot have (a control
+        // character, a path component that climbs) is refused before any of them sees it, so no
+        // caller has to judge it. The pallet need not be one this build knows: a newer head's meta
+        // pallet is still a valid reference. The name is not repeated, for the same reason as above.
+        let tombstone_names = info.tombstones.iter().flat_map(|tombstones| tombstones.keys());
+        if info.pallets.keys().chain(tombstone_names).chain(std::iter::once(&info.default_pallet))
+            .any(|name| pallet_utils::PalletRef::parse(name).is_err())
+        {
+            return Err(HandshakeError::Answered(CoreError::refusal(
+                RefusalCode::RemoteProtocolViolation,
+                format!(
+                    "The remote {} reports a pallet whose name is not a valid pallet name. \
+                    Refusing to sync with it.",
+                    self.base
+                ),
+                "Report it to whoever runs the remote; retrying gets the same answer.",
+            ).into()));
+        }
+
         self.leave_out_withheld(&info);
         *self.served_anchor.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(info.trust.is_some());
 
@@ -12975,6 +12995,64 @@ mod tests {
 
         let error = serve(hash.clone(), hash.to_uppercase()).err().expect("an uppercase tombstone must be refused");
         assert!(error.contains("not an object hash"), "{}", error);
+    }
+
+    /// A handshake naming a pallet by a name no valid pallet can have is refused before any caller
+    /// writes a ref under it, matches it or prints it: a meta pallet's key used to reach lower's
+    /// "Could not sync" line with its escape sequence intact. Each place a name arrives is checked
+    /// on its own, and an unknown meta pallet with a valid name still passes, since a newer head
+    /// may serve one. Revert: drop one place from the check → its row passes.
+    #[test]
+    fn fetch_info_refuses_a_handshake_naming_a_pallet_by_an_invalid_name() {
+        let hash = "ab".repeat(32);
+        let serve = |default_pallet: &str, pallet: &str, tombstone: &str| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let body = serde_json::json!({
+                "protocol": PROTOCOL_VERSION,
+                "default_pallet": default_pallet,
+                "pallets": { "main": hash, pallet: hash },
+                "trust": null,
+                "tombstones": { tombstone: hash },
+            }).to_string();
+
+            std::thread::spawn(move || {
+                use std::io::Write;
+
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let _ = read_test_request(&mut stream);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                        Connection: close\r\n\r\n{}",
+                        body.len(), body
+                    );
+                    let _ = stream.flush();
+                }
+            });
+
+            let client = RemoteClient::new(&url, None).unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(client.fetch_info())
+        };
+
+        let info = serve("main", "@future", "feature/gone").expect("valid names, an unknown meta pallet's included, pass");
+        assert!(info.pallets.contains_key("@future"), "the unknown meta pallet is kept");
+
+        let escape = "\u{1b}[31mx";
+        let rows = [
+            ("a meta pallet's key", serve("main", &format!("@k{}", escape), "gone")),
+            ("a user pallet's key", serve("main", &format!("m{}", escape), "gone")),
+            ("a key that climbs", serve("main", "../x", "gone")),
+            ("a tombstone's key", serve("main", "@kv", &format!("g{}", escape))),
+            ("the default pallet", serve(&format!("d{}", escape), "@kv", "gone")),
+        ];
+
+        for (place, answer) in rows {
+            let error = answer.err().unwrap_or_else(|| panic!("an invalid name as {} must be refused", place));
+            assert!(error.contains("not a valid pallet name"), "{}: {}", place, error);
+            assert!(!error.contains('\u{1b}'), "{}: the remote's name is not repeated: {}", place, error);
+        }
     }
 
     impl BatchOutcome {
