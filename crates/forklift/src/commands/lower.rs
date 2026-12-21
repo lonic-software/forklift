@@ -1504,8 +1504,8 @@ pub(crate) async fn replay(client: &RemoteClient,
         if !held.is_empty() {
             return Err(format!(
                 "{}. Once a pallet of the remote holds the parcel (\"forklift lift\" from a pallet whose \
-                history holds it here, if one does, sends it), run \"forklift {}\" again; or drop the tag \
-                with {}.",
+                history holds it here, if one does, sends it), run \"forklift {}\" again; or drop \
+                {}.",
                 tag_utils::describe_held(&held), command, tag_utils::drop_held(&held)
             ));
         }

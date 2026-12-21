@@ -305,14 +305,25 @@ pub struct PublishedTag {
 
 /// The tags among `changes` — the cells an `@tags` lift would publish over the remote's head —
 /// each with its subject, for the caller to hold back those whose subject the remote does not
-/// hold. A cell this build cannot read is left out: its subject cannot be read here either.
+/// hold. A tag this build cannot read is an error: whether the remote holds its parcel cannot be
+/// told, so it is never published unchecked.
 pub fn published_tags(changes: &[CellChange]) -> Result<Vec<PublishedTag>, String> {
     let mut published = Vec::new();
 
     for change in changes {
         let Some(after) = &change.after else { continue };
-        let CellRead::Readable(envelope) = meta_tree::read_cell_blob(after, &TagsRules)? else { continue };
-        let Ok(tag) = parse_value(&change.path, &envelope.value) else { continue };
+        let tag = match meta_tree::read_cell_blob(after, &TagsRules)? {
+            CellRead::Readable(envelope) => parse_value(&change.path, &envelope.value)
+                .map_err(|why| format!("the value {}", why)),
+            CellRead::Unknown { schema, .. } =>
+                Err(format!("written with the schema \"{}\", which this forklift does not know", schema)),
+            CellRead::Malformed(why) => Err(why),
+        };
+        let tag = tag.map_err(|why| format!(
+            "@{} was not lifted: the tag \"{}\" cannot be read ({}), so whether the remote holds its \
+             parcel cannot be told",
+            TAGS_PALLET_NAME, change.path, why
+        ))?;
 
         published.push(PublishedTag { name: tag.name, subject: tag.subject });
     }
@@ -343,19 +354,24 @@ pub fn describe_held(held: &[PublishedTag]) -> String {
         .collect();
 
     format!(
-        "@{} was not lifted: it adds a tag whose parcel the remote does not hold yet ({})",
+        "@{} was not lifted: it adds a tag whose parcel the remote is not known to hold ({})",
         TAGS_PALLET_NAME, tags.join("; ")
     )
 }
 
-/// The commands that drop each held tag, which the remote does not hold yet: keeping the remote's
-/// side of its path takes a replay without it.
+/// "The tag(s) with" the one command that drops every held tag: keeping the remote's side of each path takes a
+/// replay without them. One command, since a replay that drops only some is still held by the rest.
 pub fn drop_held(held: &[PublishedTag]) -> String {
-    let drops: Vec<String> = held.iter()
-        .map(|tag| format!("\"forklift lower --keep @{}:{}=theirs --confirm\"", TAGS_PALLET_NAME, tag.name))
+    let keeps: Vec<String> = held.iter()
+        .map(|tag| format!("--keep @{}:{}=theirs", TAGS_PALLET_NAME, tag.name))
         .collect();
 
-    drops.join(" and ")
+    let what = match held.len() {
+        1 => "the tag",
+        _ => "the tags",
+    };
+
+    format!("{} with \"forklift lower {} --confirm\"", what, keeps.join(" "))
 }
 
 #[cfg(test)]
@@ -384,6 +400,28 @@ mod tests {
         let mut untimed = tag_value(&tag());
         untimed.insert(FIELD_TAGGED_AT, value("yesterday"));
         assert!(parse_value("v1.0", &untimed).unwrap_err().contains("not an integer"));
+    }
+
+    #[test]
+    fn a_published_tag_this_build_cannot_read_is_refused() {
+        let root = std::env::temp_dir().join(format!("forklift-tag-utils-test-{}", std::process::id()));
+        let _ = file_utils::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        let scope = crate::globals::StorageRootScope::enter(&root);
+        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+
+        let mut blob = crate::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
+            &crate::model::blob::Blob { content: b"not an envelope".to_vec() }
+        );
+        blob.store().unwrap();
+        let change = CellChange { path: "v9".to_string(), before: None, after: Some(blob.hash.clone()) };
+
+        let why = published_tags(&[change]).unwrap_err();
+        assert!(why.starts_with("@tags was not lifted: the tag \"v9\" cannot be read ("), "{}", why);
+        assert!(why.ends_with("), so whether the remote holds its parcel cannot be told"), "{}", why);
+
+        drop(scope);
+        let _ = file_utils::remove_dir_all(&root);
     }
 
     #[test]

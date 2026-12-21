@@ -2559,7 +2559,6 @@ fn stack_file(area: &TestArea, dir: &str, path: &str, content: &str) {
     assert_success(&area.forklift(dir, &["stack", "-m", path]));
 }
 
-/// A warehouse "a" on `server` with an enrolled office, `main` and `feat` lifted, standing on main.
 /// A tag waits for its parcel: a lift publishes @tags only once the remote holds every new tag's
 /// subject in the history of one of its pallets — the one this lift lands, one whose head is held
 /// here, or one the remote confirms when asked. A held tag names the drop that clears it.
@@ -2593,7 +2592,7 @@ fn a_lifted_tag_waits_until_the_remote_holds_its_parcel() {
     let held = area.forklift("a", &["lift"]);
     assert!(!held.status.success(), "{}", stdout(&held));
     let why = stderr(&held);
-    assert!(why.contains(&format!("@tags was not lifted: it adds a tag whose parcel the remote does not hold yet (v2 on {})", &side[..12])), "{}", why);
+    assert!(why.contains(&format!("@tags was not lifted: it adds a tag whose parcel the remote is not known to hold (v2 on {})", &side[..12])), "{}", why);
     assert_eq!(remote_pallet_head(&server, "@tags"), published, "the remote's @tags did not move");
     assert_eq!(remote_pallet_head(&server, "main"), Some(pallet_head(&area, "a", "main")), "main still lifted");
 
@@ -2602,16 +2601,20 @@ fn a_lifted_tag_waits_until_the_remote_holds_its_parcel() {
     assert_eq!(remote_pallet_head(&server, "@tags"), Some(local_tags()), "v2 went with side");
     assert_success(&area.forklift("a", &["shift", "main"]));
 
-    // The printed drop clears a held tag, and the lift after it goes through.
+    // The printed drop clears every held tag in one command, and the lift after it goes through.
     assert_success(&area.forklift("a", &["pallet", "create", "scratch"]));
     stack_file(&area, "a", "scratch.txt", "x\n");
     assert_success(&area.forklift("a", &["shift", "main"]));
     assert_success(&area.forklift("a", &["tag", "create", "v3", "scratch"]));
+    assert_success(&area.forklift("a", &["tag", "create", "v3b", "scratch"]));
     let held = area.forklift("a", &["lift"]);
     assert!(!held.status.success(), "{}", stdout(&held));
-    assert!(stderr(&held).contains("or drop the tag with \"forklift lower --keep @tags:v3=theirs --confirm\"."), "{}", stderr(&held));
-    assert_success(&area.forklift("a", &["lower", "--keep", "@tags:v3=theirs", "--confirm"]));
+    let printed = "forklift lower --keep @tags:v3=theirs --keep @tags:v3b=theirs --confirm";
+    assert!(stderr(&held).contains(&format!("or drop the tags with \"{}\".", printed)), "{}", stderr(&held));
+    let args: Vec<&str> = printed.split(' ').skip(1).collect();
+    assert_success(&area.forklift("a", &args));
     assert!(!area.forklift("a", &["tag", "show", "v3"]).status.success(), "v3 was dropped");
+    assert!(!area.forklift("a", &["tag", "show", "v3b"]).status.success(), "v3b was dropped");
     assert_success(&area.forklift("a", &["lift"]));
     assert_eq!(remote_pallet_head(&server, "@tags"), Some(local_tags()), "the rest of @tags went");
 
@@ -2677,11 +2680,12 @@ fn a_replayed_tag_waits_until_the_remote_holds_its_parcel() {
     let held = area.forklift("a", &["lower"]);
     assert!(!held.status.success(), "{}", stdout(&held));
     let why = stderr(&held);
-    assert!(why.contains(&format!("@tags was not lifted: it adds a tag whose parcel the remote does not hold yet (v2 on {})", &side[..12])), "{}", why);
+    assert!(why.contains(&format!("@tags was not lifted: it adds a tag whose parcel the remote is not known to hold (v2 on {})", &side[..12])), "{}", why);
     assert!(why.contains("run \"forklift lower\" again"), "{}", why);
     assert_eq!(remote_meta_head(&area, "a", "@tags"), published, "the remote's @tags did not move");
 }
 
+/// A warehouse "a" on `server` with an enrolled office, `main` and `feat` lifted, standing on main.
 fn haul_warehouse(area: &TestArea, server: &Server) {
     prepare_warehouse(area, "a", &server.url);
     stack_file(area, "a", "base.txt", "base\n");
@@ -2784,7 +2788,8 @@ fn a_haul_merge_waits_while_the_remote_target_lacks_its_parcel() {
     assert_eq!(remote_pallet_head(&server, "@haul"), Some(area.read_file("a/.forklift/meta/haul").trim().to_string()));
 
     // The target's own lift fails on an overlap: the record is held, and so is a tag on main's
-    // new head, whose parcel the remote lacks too.
+    // new head, whose parcel the remote lacks too; @kv (a manifest value), which nothing holds, still
+    // lifts.
     let second = open_haul(&area, "a", "Second");
     assert_success(&area.forklift("a", &["lift"]));
     let remote_haul = remote_pallet_head(&server, "@haul");
@@ -2800,6 +2805,7 @@ fn a_haul_merge_waits_while_the_remote_target_lacks_its_parcel() {
     assert_success(&area.forklift("a", &["haul", "update", &second]));
     assert_success(&area.forklift("a", &["haul", "consolidate", &second]));
     assert_success(&area.forklift("a", &["tag", "create", "v1.0", "main"]));
+    assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "green"]));
 
     let failed = area.forklift("a", &["lift"]);
     assert!(!failed.status.success(), "{}", stdout(&failed));
@@ -2808,6 +2814,15 @@ fn a_haul_merge_waits_while_the_remote_target_lacks_its_parcel() {
     assert_eq!(remote_pallet_head(&server, "@haul"), remote_haul, "the remote's @haul did not move");
     assert!(why.contains("v1.0 on "), "a tag on main's unlifted head is held too: {}", why);
     assert_eq!(remote_pallet_head(&server, "@tags"), None, "the remote's @tags did not move");
+    let kv = area.read_file("a/.forklift/meta/kv").trim().to_string();
+    assert_eq!(remote_pallet_head(&server, "@kv"), Some(kv), "a meta pallet nothing holds still lifts");
+
+    // The printed drop clears the held tag even though the remote has no @tags at all (the same
+    // lower then stops on main's divergence from B, which is not what this checks).
+    assert!(why.contains("or drop the tag with \"forklift lower --keep @tags:v1.0=theirs --confirm\"."), "{}", why);
+    let dropped = area.forklift("a", &["lower", "--keep", "@tags:v1.0=theirs", "--confirm"]);
+    assert!(stdout(&dropped).contains("Replayed the local @tags changes"), "{}", stdout(&dropped));
+    assert!(!area.forklift("a", &["tag", "show", "v1.0"]).status.success(), "v1.0 was dropped");
 }
 
 /// A held merge record names a way out for an operator who cannot lift the target: followed as
