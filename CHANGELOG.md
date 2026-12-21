@@ -1029,8 +1029,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 - **The AWS head refuses a damaged pallet item instead of reading past it.** An item in its
   table that held both a head and a tombstone, neither, or a value that is not a hash was read as
-  live or as missing, and a meta pallet's tombstone as unborn. A pallet read as missing dropped out of the head's listing, so the round of
-  chunk deletion could delete content only its history kept. Such an item now refuses every
+  live or as missing, and a meta pallet's tombstone as unborn. A pallet read as missing dropped
+  out of the head's listing, so the round of chunk deletion could delete content only its history
+  kept. Such an item now refuses every
   request that reads it, the handshake included, with a `503` coded `tombstones_damaged` and no
   `Retry-After`, and chunk deletion stops until the operator restores the item.
 

@@ -429,19 +429,26 @@ schemaless beyond the key.
 
 A pallet item holds exactly one of `head` and `deleted_head`, a string of 64 lowercase hex
 characters, and a meta pallet's (`pallet#@…`) holds `head`, since meta pallets are never deleted.
-One that holds both, neither, or any other value is damaged: whether the pallet is live or deleted,
-and which history the warehouse keeps for it, cannot be told. A request that reads
-that pallet, or lists every pallet (the handshake, and the redaction and withholding scans among
-them), is answered with a `503` coded `tombstones_damaged` and no `Retry-After`, and a round of
-chunk deletion cannot take its census, so it deletes nothing. The function logs the item's sort key.
-Nothing this deployment writes leaves such an item, so it comes from an edit of the table, and an
-edit mends it: put the item's one attribute back as it was. Point-in-time recovery (on by default
-in `infra/aws-serverless`) restores a table only into a new table, so restore one from before the
-damage, read the item there, and copy its attribute back by hand. Where no earlier copy of the
-table holds it, a clone that fetched a live pallet since its last move holds the pallet's head.
-The head has no "not served" state, so the edit is made while it serves. **Do not delete the item to clear the refusal:** a pallet with no item
-holds no history, and the next round of chunk deletion may then delete content only that pallet's
-history reached.
+One that holds both, neither, or any other value, or whose sort key does not read as a pallet's
+name, is damaged: whether the pallet is live or deleted, and which history the warehouse keeps for
+it, cannot be told. A request that reads that pallet, or lists every pallet (the handshake, and the
+redaction and withholding scans among them), is answered with a `503` coded `tombstones_damaged`
+and no `Retry-After`, and a round of chunk deletion cannot take its census, so it deletes nothing.
+The function logs the item's sort key.
+
+Nothing this deployment writes leaves such an item, so it comes from an edit of the table, and one
+edit mends it: **write back the item's attribute exactly as it stood when it was damaged**, `head`
+or `deleted_head`. Any other value reads as healthy and is a loss: an older head, or a live pallet
+turned into a tombstone, lets the next round of chunk deletion free history only the true value
+kept. Point-in-time recovery (on by default in `infra/aws-serverless`) restores into a new table:
+restore one to the latest time before the damage, since an earlier point may hold a head the
+pallet has since left, read the item there, and copy its attribute back by hand. A clone cannot
+stand in for it, since it cannot tell whether the pallet moved after it fetched, and holds no
+tombstone at all. Where no copy from that moment exists, there is no value to write: leave the item
+as it is, and the head stays refused and deletes nothing. The head has no "not served" state, so
+the edit is made while it serves. **Do not delete the item to clear the refusal:** a pallet with no
+item holds no history, and the next round of chunk deletion may then delete content only that
+pallet's history reached.
 
 The format item records the warehouse's format (`docs/format/WAREHOUSE_FORMAT.md`, "The AWS head").
 Every request reads it strongly consistent before anything else and is refused unless it holds

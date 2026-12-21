@@ -498,9 +498,9 @@ impl Partition<'_> {
                 .expression_attribute_names("#h", ATTR_HEAD)
                 .expression_attribute_values(":h", s(head)),
             // `attribute_not_exists(#h)` names the *head attribute*, not the item: a tombstone
-            // passes it as a missing item does. An item carrying a head
-            // that is not a string also fails `#h = :h`. The heads callers pass here are read with
-            // `get_head`, which refuses a damaged item (`ref_head_of`) before any commit is built.
+            // passes it as a missing item does. An item carrying a head that is not a string also
+            // fails `#h = :h`. The heads callers pass here are read with `get_head`, which refuses
+            // a damaged item (`ref_head_of`) before any commit is built.
             None => builder
                 .condition_expression("attribute_not_exists(#h)")
                 .expression_attribute_names("#h", ATTR_HEAD),
