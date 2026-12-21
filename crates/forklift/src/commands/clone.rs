@@ -863,7 +863,7 @@ impl WayOut {
                 "The remote has nothing stacked yet: name a pallet to start with --pallet.".to_string()
             ),
             Names::OneOf(names) => sentences.push(
-                format!("Name one to check out with --pallet: {}.", names.join(", "))
+                format!("Name one to check out with --pallet: {}.", quoted(names))
             ),
             Names::Nothing => {}
         }
@@ -876,9 +876,8 @@ impl WayOut {
 
         if !self.unusable.is_empty() {
             sentences.push(format!(
-                "The remote also has {} this version can't check out: {}.",
-                if self.unusable.len() == 1 { "a pallet under a name" } else { "pallets under names" },
-                self.unusable.join(", ")
+                "Pallets on the remote whose names this version cannot check out: {}.",
+                quoted(&self.unusable)
             ));
         }
 
@@ -891,6 +890,12 @@ impl WayOut {
 
         sentences
     }
+}
+
+/// Names as a refusal lists them, each quoted, so a name holding a comma or a full stop still
+/// reads as one name.
+fn quoted(names: &[String]) -> String {
+    names.iter().map(|name| format!("\"{}\"", name)).collect::<Vec<_>>().join(", ")
 }
 
 /// A clone's pallet refused from the handshake: what is wrong, and what can be done instead.
@@ -1219,7 +1224,9 @@ mod tests {
             ("valid unlisted", "feature", &["fresh", "foreign", "mixed"]),
         ];
         // For `--pallet`, the remote's default beside it: two this build checks out ("dev"
-        // unborn, "main" listed where the state lists it), and two it cannot.
+        // unborn, "main" listed where the state lists it), and two it cannot. The handshake
+        // already refuses a meta default ("@office"); its cells are kept as a defensive check of
+        // this function alone.
         let defaults = ["dev", "main", "Bad Default", "@office"];
 
         let mut cells = 0;
@@ -1254,7 +1261,8 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cells, 72, "every possible cell of request x name class x remote state x default was visited");
+        assert_eq!(cells, 72, "every cell of request x name class x remote state x default was visited, \
+            the handshake-refused meta default included");
     }
 
     /// The handshake `resolve_pallet` reads, from the default pallet and the listed pallets.
@@ -1316,7 +1324,7 @@ mod tests {
         // Every request that could resolve: the default, each listed name, and one unlisted name of
         // each class besides.
         let mut names: Vec<&str> = remote.pallets.keys().map(String::as_str).collect();
-        names.extend([remote.default_pallet.as_str(), "feature", "My Pallet", "@office", "@tags"]);
+        names.extend([remote.default_pallet.as_str(), "feature", "team/feature", "My Pallet", "@office", "@tags"]);
         let offered = |name: &str| match &way_out.names {
             Names::AnyName => pallet_utils::pallet_name_problem(name).is_none() && !name.starts_with('@'),
             Names::OneOf(listed) => listed.iter().any(|listed| listed == name),
@@ -1361,22 +1369,35 @@ mod tests {
             pallet. The remote has nothing stacked yet: name a pallet to start with --pallet. Leave out \
             --pallet to check out the remote's default pallet \"main\".");
         assert_eq!(refusal("main", &["main", "dev", "Trunk"], Some("feature")),
-            "The remote has no pallet \"feature\". Name one to check out with --pallet: dev. Leave out \
-            --pallet to check out the remote's default pallet \"main\". The remote also has a pallet under \
-            a name this version can't check out: Trunk.");
-        assert_eq!(refusal("dev", &["Trunk", "Other"], Some("feature")),
+            "The remote has no pallet \"feature\". Name one to check out with --pallet: \"dev\". Leave \
+            out --pallet to check out the remote's default pallet \"main\". Pallets on the remote whose \
+            names this version cannot check out: \"Trunk\".");
+        assert_eq!(refusal("dev", &["Trunk", "Release, Q3"], Some("feature")),
             "The remote has no pallet \"feature\". Leave out --pallet to check out the remote's default \
-            pallet \"dev\". The remote also has pallets under names this version can't check out: Other, \
-            Trunk.");
+            pallet \"dev\". Pallets on the remote whose names this version cannot check out: \
+            \"Release, Q3\", \"Trunk\".");
         assert_eq!(refusal("Trunk", &["main", "Trunk"], None),
             "The remote's default pallet \"Trunk\" is not a name this version can check out: only lowercase \
             ASCII letters, digits, \".\", \"_\", \"-\" and \"/\" are allowed. Name one to check out with \
-            --pallet: main.");
+            --pallet: \"main\".");
         assert_eq!(refusal("Trunk", &["Trunk", "Other"], None),
             "The remote's default pallet \"Trunk\" is not a name this version can check out: only lowercase \
-            ASCII letters, digits, \".\", \"_\", \"-\" and \"/\" are allowed. The remote also has a pallet \
-            under a name this version can't check out: Other. Neither the remote's default pallet nor any \
+            ASCII letters, digits, \".\", \"_\", \"-\" and \"/\" are allowed. Pallets on the remote whose \
+            names this version cannot check out: \"Other\". Neither the remote's default pallet nor any \
             pallet it has is a name this version can check out, so this version cannot clone it.");
+
+        // The `--pallet` names offered per remote state, against literals: any name on a remote
+        // with nothing stacked, none on one stacked only under unusable names, and the listed
+        // checkable ones (the default aside) otherwise.
+        let names = |default: &str, pallets: &[&str]| {
+            resolve_pallet(&info(default, pallets), Some("My Pallet".to_string())).err().unwrap().way_out.names
+        };
+        assert_eq!(names("main", &["@office"]), Names::AnyName);
+        assert_eq!(names("main", &["Trunk", "@office"]), Names::Nothing);
+        assert_eq!(names("dev", &["main", "Trunk"]), Names::OneOf(vec!["main".to_string()]));
+        assert_eq!(names("main", &["main", "Trunk"]), Names::Nothing);
+        assert!(resolve_pallet(&info("main", &["@office"]), Some("team/feature".to_string())).is_ok(),
+            "any name means any valid name, a \"/\" included");
     }
 
     #[test]

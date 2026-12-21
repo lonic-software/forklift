@@ -1845,9 +1845,9 @@ The remote is contacted before anything is written, and a `--pallet` typo is che
 handshake's own answer before anything is fetched, so a bad URL, a bad token, an unreachable
 host, or a pallet that does not exist all leave the target exactly as it was found. So does a
 pallet name this version cannot check out: the remote's default may follow other naming rules.
-The refusal names every way out that works: any pallet on a remote with nothing stacked yet, the
-pallets it lists that this version can check out, or leaving out `--pallet` when the remote's
-default can be checked out. It says this version cannot clone the remote only when none of these
+The refusal names every pallet request this version can check out from the remote: any pallet on
+a remote with nothing stacked yet, the pallets it lists that this version can check out, or
+leaving out `--pallet` when the remote's default can be checked out. It says this version cannot clone the remote only when none of these
 exists. A `--pallet` naming the remote's own default is checked out like a clone without one, unborn
 if nothing is stacked on it yet.
 
