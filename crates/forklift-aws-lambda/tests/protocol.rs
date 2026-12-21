@@ -7869,16 +7869,16 @@ const INSTALL_CONTENDED: &str = "The trust anchor was not installed: another ins
 const INSTALL_OUT_OF_TIME: &str =
     "The trust anchor was not installed: too little of this request's time was left to install it. Try again.";
 
-/// How a seal write the install makes ends, for [`InstallHooks`].
+/// How a seal write the install makes ends, for [`InstallHooks`]: each is answered transient.
 #[derive(Clone, Copy)]
 enum SealWriteFate {
     /// Answered transient after it was written.
-    TransientLanded,
+    Landed,
     /// Answered transient without being written.
-    TransientLost,
+    Lost,
     /// Answered transient without being written, and written just after the install reads the
     /// seal back, as an attempt still in flight lands.
-    TransientLandsLate,
+    LandsLate,
 }
 
 /// Forwards every [`RefStore`] call to a shared [`MemoryRefStore`], with hooks into an install:
@@ -8033,12 +8033,12 @@ impl RefStore for InstallHooks {
 
         match self.seal_write.filter(|_| sealing) {
             None => self.inner.put_items(writes, format),
-            Some(SealWriteFate::TransientLanded) => {
+            Some(SealWriteFate::Landed) => {
                 assert_eq!(self.inner.put_items(writes, format)?, RedactionWrite::Written);
                 Ok(RedactionWrite::Transient(TransientCause::FateUnknown))
             }
-            Some(SealWriteFate::TransientLost) => Ok(RedactionWrite::Transient(TransientCause::FateUnknown)),
-            Some(SealWriteFate::TransientLandsLate) => {
+            Some(SealWriteFate::Lost) => Ok(RedactionWrite::Transient(TransientCause::FateUnknown)),
+            Some(SealWriteFate::LandsLate) => {
                 *self.late_seal.borrow_mut() = Some(writes[0].state.to_string());
                 Ok(RedactionWrite::Transient(TransientCause::FateUnknown))
             }
@@ -8215,12 +8215,12 @@ fn an_install_waits_out_a_live_seal() {
 fn a_transient_seal_write_is_read_back() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
-        let head = Head::new(MemoryObjectStore::new(), InstallHooks { seal_write: Some(SealWriteFate::TransientLanded), ..InstallHooks::new(store.clone()) });
+        let head = Head::new(MemoryObjectStore::new(), InstallHooks { seal_write: Some(SealWriteFate::Landed), ..InstallHooks::new(store.clone()) });
         assert_eq!(head.put_trust(&Principal::Static, &anchor).expect("landed"), TrustResult::Established, "{:?}", install);
 
         let (store, anchor) = install_fixture(install, vec![]);
         let (before, seal_before) = (stored_anchor(&store), store.get_item(ItemKey::TrustSeal).expect("read"));
-        let head = Head::new(MemoryObjectStore::new(), InstallHooks { seal_write: Some(SealWriteFate::TransientLost), ..InstallHooks::new(store.clone()) });
+        let head = Head::new(MemoryObjectStore::new(), InstallHooks { seal_write: Some(SealWriteFate::Lost), ..InstallHooks::new(store.clone()) });
         let err = head.put_trust(&Principal::Static, &anchor).expect_err("not landed");
         assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
         assert_eq!(err.message, INSTALL_CONTENDED);
@@ -8236,7 +8236,7 @@ fn a_seal_write_landing_after_its_read_back_is_lifted() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
         let before = stored_anchor(&store);
-        let head = Head::new(MemoryObjectStore::new(), InstallHooks { seal_write: Some(SealWriteFate::TransientLandsLate), ..InstallHooks::new(store.clone()) });
+        let head = Head::new(MemoryObjectStore::new(), InstallHooks { seal_write: Some(SealWriteFate::LandsLate), ..InstallHooks::new(store.clone()) });
 
         let err = head.put_trust(&Principal::Static, &anchor).expect_err("not landed when read back");
         assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
