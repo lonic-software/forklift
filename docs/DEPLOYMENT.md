@@ -525,14 +525,16 @@ synthetic and settle nothing). Results on 2026-08-30 in `eu-central-1`, items al
 The one-action transaction against the bare `UpdateItem` isolates the multiplier from the action
 count, and the rest show it applies **per action** and to `ConditionCheck` as well — reported as
 `WriteCapacityUnits`, so a `ConditionCheck` bills against write capacity despite writing
-nothing. Every figure below is that measured `2x` multiplied by the transaction's item count. A trusted lift to a non-office
-pallet touches four items (the format `ConditionCheck`, the pallet `Update`, the office
-`ConditionCheck`, the anchor `ConditionCheck`) for 8 WCU; a lift to `@office` itself or any push on
-an untrusted warehouse touches three (no office `ConditionCheck` is built) for 6 WCU. **A
-re-genesis** — `replace_trust`'s own transaction, the format check, a `Put` on the trust item, a
-`ConditionCheck` on the office item and a `Put` on the trust seal item — is always four actions, so 8
-WCU, on the rarest write this warehouse ever takes; the install's own seal write before it is one
-more conditioned `PutItem`. Every request also reads the format item strongly consistent first, and a
+nothing. Every figure below is that measured `2x` multiplied by the transaction's item count. A trusted lift to a pallet
+other than `@office` and `@redactions` touches seven items (the format check, the pallet `Update`,
+and `ConditionCheck`s on the office, `@redactions`, anchor, trust seal and chunk fence items) for 14
+WCU; a lift to `@office` itself or any push on an untrusted warehouse touches six (no office
+`ConditionCheck` is built) for 12 WCU. **A re-genesis** — `replace_trust`'s own transaction, the
+format check, a `Put` on the trust item, a `ConditionCheck` on the office item and a `Put` on the
+trust seal item — is always four actions, so 8 WCU, on the rarest write this warehouse ever takes. A
+first anchor's transaction is three actions (no office check), so 6 WCU. Before either, the install
+seals in a transaction of its own, the format check and a `Put` on the trust seal item, so 4 WCU, and
+an install that ends without its anchor lifts the seal in another of the same. Every request also reads the format item strongly consistent first, and a
 write reads it again right before its transaction: one read capacity unit each. **These are a floor, not a
 ceiling: both figures assume every item is ≤ 1 KB, and AWS's own write-unit definition
 (`provisioned-capacity-mode.md`, verified) is one WCU per item *per KB*, rounded up — a bigger
@@ -542,7 +544,7 @@ trust item is the one likely to cross that line in practice: it carries the anch
 re-genesised, and the head of each pallet the remote then held further back (`TrustAnchor::boundary`'s
 own doc), fixed at that size once the remote takes the anchor rather than growing with ordinary
 lifts. Each boundary hash costs roughly 70 bytes of JSON, so an anchor listing on the order of 16
-heads already exceeds 1 KB there — pushing a trusted lift's cost above 8 WCU for that item alone,
+heads already exceeds 1 KB there — pushing a trusted lift's cost above 14 WCU for that item alone,
 with no change to the item *count* this section derives from. On-demand billing absorbs this without
 a capacity-planning step; on provisioned capacity, size write throughput against how many heads the
 remote's anchor lists, not just the fixed item count. That is one for each pallet at the last
@@ -564,7 +566,7 @@ so a busy table yields a
 `503` the client can act on rather than an API Gateway `504`. The SDK's own retry is switched off
 for these two transactions only — every other DynamoDB and S3 call keeps the SDK default — so
 four attempts are four billed transactions, not up to twelve. Since a cancelled transaction
-still consumes its capacity, the worst case per request is four times the figures above: 32 WCU
+still consumes its capacity, the worst case per request is four times the figures above: 56 WCU
 for a trusted lift's commit and 32 for a re-genesis, with items ≤ 1 KB. The expected case is
 still one attempt.
 
@@ -707,9 +709,11 @@ on `intake/*`; `ListObjectsV2`
 enumeration, the format item and the partition check behind it) → the table ARN, no index ARN
 needed; every transaction's format fence → `ConditionCheckItem`, or `PutItem` when it stamps a new
 warehouse; the ref-update commit's `TransactWriteItems` → `UpdateItem` (the target pallet's own
-head) and `ConditionCheckItem` (the office head and trust anchor `ConditionCheck`s the same
-transaction carries); the trust door's and the anchor write's `TransactWriteItems` → `PutItem` (the
-trust item and the trust seal item) and `ConditionCheckItem` (the office head) —
+head) and `ConditionCheckItem` (the office head, `@redactions`, trust anchor, trust seal and chunk
+fence `ConditionCheck`s the same transaction carries); the trust door's and the anchor write's
+`TransactWriteItems` → `PutItem` (the trust item and the trust seal item) and `ConditionCheckItem`
+(the office head); an install's seal and its lift, and a ref update's break of a lapsed seal →
+`PutItem` (the trust seal item) —
 **not** `dynamodb:TransactWriteItems`, which is not a real IAM action; see "The CAS" above for
 why granting it would have been a no-op that left the transaction still refused. The `Logs` statement (`logs:CreateLogGroup`/`logs:CreateLogStream`/
 `logs:PutLogEvents`) is the standard Lambda execution-role grant every function needs to write to

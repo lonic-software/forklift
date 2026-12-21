@@ -7876,24 +7876,40 @@ enum SealWriteFate {
     TransientLanded,
     /// Answered transient without being written.
     TransientLost,
+    /// Answered transient without being written, and written just after the install reads the
+    /// seal back, as an attempt still in flight lands.
+    TransientLandsLate,
 }
 
 /// Forwards every [`RefStore`] call to a shared [`MemoryRefStore`], with hooks into an install:
 /// `listing` runs inside `list_refs`, before the listing is read, the first time it is called. The
 /// install lists under its seal, so what the hook does lands between the seal and the anchor write.
 /// `seal_write` answers the install's seal write transient, landed or not; `anchor_write_fails`
-/// answers its anchor write with a store error.
+/// answers its anchor write with a store error. `before_seal_read` runs before each read of the
+/// seal, and `gate_delay` delays the first format read after the listing.
 struct InstallHooks {
     inner: Arc<MemoryRefStore>,
     listing: Box<dyn Fn(&MemoryRefStore)>,
     listed: Cell<bool>,
     seal_write: Option<SealWriteFate>,
+    late_seal: RefCell<Option<String>>,
     anchor_write_fails: bool,
+    before_seal_read: Box<dyn Fn(&MemoryRefStore)>,
+    gate_delay: Cell<Option<std::time::Duration>>,
 }
 
 impl InstallHooks {
     fn new(inner: Arc<MemoryRefStore>) -> InstallHooks {
-        InstallHooks { inner, listing: Box::new(|_| {}), listed: Cell::new(false), seal_write: None, anchor_write_fails: false }
+        InstallHooks {
+            inner,
+            listing: Box::new(|_| {}),
+            listed: Cell::new(false),
+            seal_write: None,
+            late_seal: RefCell::new(None),
+            anchor_write_fails: false,
+            before_seal_read: Box::new(|_| {}),
+            gate_delay: Cell::new(None),
+        }
     }
 
     fn listing(inner: Arc<MemoryRefStore>, hook: impl Fn(&MemoryRefStore) + 'static) -> InstallHooks {
@@ -7903,6 +7919,11 @@ impl InstallHooks {
 
 impl RefStore for InstallHooks {
     fn read_format(&self) -> Result<Option<String>, String> {
+        if self.listed.get() {
+            if let Some(delay) = self.gate_delay.take() {
+                std::thread::sleep(delay);
+            }
+        }
         self.inner.read_format()
     }
 
@@ -7988,7 +8009,19 @@ impl RefStore for InstallHooks {
     }
 
     fn get_item(&self, key: ItemKey<'_>) -> Result<Option<String>, String> {
-        self.inner.get_item(key)
+        if key == ItemKey::TrustSeal {
+            (self.before_seal_read)(&self.inner);
+        }
+        let found = self.inner.get_item(key)?;
+
+        if key == ItemKey::TrustSeal {
+            if let Some(state) = self.late_seal.borrow_mut().take() {
+                let write = [ItemWrite { key: ItemKey::TrustSeal, state: &state, expected: found.as_deref() }];
+                let fence = forklift_aws_lambda::format::gate(&*self.inner).expect("format gate");
+                assert_eq!(self.inner.put_items(&write, &fence)?, RedactionWrite::Written, "the late seal lands");
+            }
+        }
+        Ok(found)
     }
 
     fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
@@ -8005,6 +8038,10 @@ impl RefStore for InstallHooks {
                 Ok(RedactionWrite::Transient(TransientCause::FateUnknown))
             }
             Some(SealWriteFate::TransientLost) => Ok(RedactionWrite::Transient(TransientCause::FateUnknown)),
+            Some(SealWriteFate::TransientLandsLate) => {
+                *self.late_seal.borrow_mut() = Some(writes[0].state.to_string());
+                Ok(RedactionWrite::Transient(TransientCause::FateUnknown))
+            }
         }
     }
 }
@@ -8160,7 +8197,11 @@ fn an_install_waits_out_a_live_seal() {
 
         let err = head.put_trust(&Principal::Static, &anchor).expect_err("sealed");
         assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
-        assert!(err.message.contains("A trust anchor is being installed"), "{}", err.message);
+        assert_eq!(
+            err.message,
+            "The trust anchor was not installed: another install of a trust anchor is in progress in this warehouse. \
+            Try again shortly."
+        );
         assert_eq!(stored_anchor(&store), before);
         assert_eq!(store.get_item(ItemKey::TrustSeal).expect("read"), Some(foreign), "the other install's seal stays");
     }
@@ -8184,6 +8225,92 @@ fn a_transient_seal_write_is_read_back() {
         assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
         assert_eq!(err.message, INSTALL_CONTENDED);
         assert_eq!((stored_anchor(&store), store.get_item(ItemKey::TrustSeal).expect("read")), (before, seal_before));
+    }
+}
+
+/// (T5) A seal write of unknown fate that lands after the install read it back, still holding the
+/// old bytes, is lifted: the install answers `503` and leaves no seal holding ref updates off.
+// Revert: answer the not-landed read-back without lifting → the late seal stays sealed → red.
+#[test]
+fn a_seal_write_landing_after_its_read_back_is_lifted() {
+    for install in BOTH_INSTALLS {
+        let (store, anchor) = install_fixture(install, vec![]);
+        let before = stored_anchor(&store);
+        let head = Head::new(MemoryObjectStore::new(), InstallHooks { seal_write: Some(SealWriteFate::TransientLandsLate), ..InstallHooks::new(store.clone()) });
+
+        let err = head.put_trust(&Principal::Static, &anchor).expect_err("not landed when read back");
+        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        assert_eq!(err.message, INSTALL_CONTENDED);
+        assert_eq!(stored_anchor(&store), before, "{:?}", install);
+        assert!(store.get_item(ItemKey::TrustSeal).expect("read").is_some_and(|seal| seal.contains(r#""state":"lifted""#)), "{:?}: the late seal landed and was lifted", install);
+    }
+}
+
+/// An install whose anchor another install replaced between its read and its seal is answered from
+/// the anchor stored now, before the heads are judged, since that anchor need not reach them: `200`
+/// when it is this request's anchor, and otherwise the first anchor's one-way door or the
+/// re-genesis's lost race, never the boundary's `409`.
+// Revert: skip reading the anchor again under the seal → every row answers the boundary's 409 → red.
+#[test]
+fn an_install_raced_by_another_is_answered_from_the_anchor_stored_now() {
+    for install in BOTH_INSTALLS {
+        for identical in [true, false] {
+            let (store, anchor) = install_fixture(install, vec![]);
+            let theirs = if identical { anchor.clone() } else { TrustAnchorDto { enabled_at: anchor.enabled_at + 1, ..anchor.clone() } };
+            let other = store.clone();
+            // The racer finishes before this install reads the seal, so this install seals; only
+            // this install's reads pass through the hooks, and the racer runs once.
+            let raced = Cell::new(false);
+            let head = Head::new(MemoryObjectStore::new(), InstallHooks { before_seal_read: Box::new(move |_| {
+                if raced.replace(true) {
+                    return;
+                }
+                let racer = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(other.clone()));
+                assert_eq!(racer.put_trust(&Principal::Static, &theirs).expect("the other install"), TrustResult::Established);
+                plant_head(&other, pallet_utils::PalletNamespace::User, "main", &"e".repeat(64));
+            }), ..InstallHooks::new(store.clone()) });
+
+            let result = head.put_trust(&Principal::Static, &anchor);
+            match (install, identical) {
+                (_, true) => assert_eq!(result.expect("the identical anchor"), TrustResult::Unchanged, "{:?}", install),
+                (Install::First, false) => {
+                    let err = result.expect_err("another first anchor");
+                    assert_eq!(err.status, Status::Conflict, "{}", err.message);
+                    assert_eq!(err.message, "This warehouse already has a different trust anchor; trust is a one-way door and cannot be replaced.");
+                }
+                (Install::Regenesis, false) => {
+                    let err = result.expect_err("another re-genesis");
+                    assert_eq!(err.status, Status::Conflict, "{}", err.message);
+                    assert!(err.message.starts_with("Another re-genesis replaced this warehouse's trust anchor"), "{}", err.message);
+                }
+            }
+            assert!(seal_lifted(&*store), "{:?} {}", install, identical);
+        }
+    }
+}
+
+/// (T6) The anchor write's own format read comes out of the time before the lift's reserve, not out
+/// of the reserve: with 1.75 s left before the reserve once the heads are listed, enough for an
+/// attempt, and that read taking a second, the write is skipped and answered `503`, the seal lifted.
+// Revert: check the time only before the format read → the write lands → red.
+#[test]
+fn the_anchor_writes_format_read_does_not_spend_the_lifts_reserve() {
+    for install in BOTH_INSTALLS {
+        let (store, anchor) = install_fixture(install, vec![]);
+        let before = stored_anchor(&store);
+        let deadline = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + std::time::Duration::from_millis(200);
+        let listed_at = deadline - SEAL_LIFT_RESERVE - std::time::Duration::from_millis(1750);
+        let hooks = InstallHooks::listing(store.clone(), move |_| {
+            std::thread::sleep(listed_at.duration_since(std::time::SystemTime::now()).unwrap_or_default());
+        });
+        hooks.gate_delay.set(Some(std::time::Duration::from_secs(1)));
+        let head = Head::new(MemoryObjectStore::new(), hooks).with_deadline(deadline);
+
+        let err = head.put_trust(&Principal::Static, &anchor).expect_err("no time left for the anchor write");
+        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        assert_eq!(err.message, INSTALL_OUT_OF_TIME);
+        assert_eq!(stored_anchor(&store), before, "{:?}", install);
+        assert!(seal_lifted(&*store), "{:?}", install);
     }
 }
 

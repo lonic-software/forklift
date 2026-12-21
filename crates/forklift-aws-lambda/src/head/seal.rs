@@ -183,6 +183,15 @@ fn install_out_of_time() -> HeadError {
     )
 }
 
+/// The `503` an install answers when another install's seal is live.
+fn install_sealed() -> HeadError {
+    HeadError::retry_after(
+        "The trust anchor was not installed: another install of a trust anchor is in progress in \
+        this warehouse. Try again shortly.",
+        TRUST_SEAL_RETRY_AFTER_SECONDS,
+    )
+}
+
 /// The `503` a ref update answers while a seal holds it off.
 fn sealed() -> HeadError {
     HeadError::retry_after(
@@ -258,7 +267,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let now = epoch_seconds(SystemTime::now());
 
         match read(stored.as_deref(), now).map_err(HeadError::internal)? {
-            Read::Live => return Err(sealed()),
+            Read::Live => return Err(install_sealed()),
             Read::Open | Read::Expired => {}
         }
 
@@ -277,7 +286,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // this read holds updates off for at most its lease, and no anchor rides on it.
             Ok(RedactionWrite::Transient(_)) => match self.refs.get_item(ItemKey::TrustSeal) {
                 Ok(Some(found)) if found == sealed_bytes => Ok(sealed_bytes),
-                Ok(_) => Err(install_contended()),
+                // The write may still be in flight. Lifting is conditioned on its bytes, so this
+                // clears it if it has landed since and changes nothing otherwise.
+                Ok(_) => {
+                    self.lift_install_seal(&sealed_bytes);
+                    Err(install_contended())
+                }
                 Err(error) => {
                     self.lift_install_seal(&sealed_bytes);
                     Err(HeadError::internal(error))
@@ -301,11 +315,17 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         };
         let write = [ItemWrite { key: ItemKey::TrustSeal, state: &lifted, expected: Some(sealed_bytes) }];
 
-        let _ = fenced(
+        let outcome = fenced(
             &self.refs,
             |fence| self.refs.put_items(&write, fence).map_err(HeadError::internal),
             |outcome| *outcome == RedactionWrite::FormatMoved,
         );
+
+        match outcome {
+            Ok(RedactionWrite::Written) => {}
+            Ok(other) => eprintln!("trust: an install's seal was not lifted ({:?}); it holds ref updates until its lease ends", other),
+            Err(error) => eprintln!("trust: an install's seal was not lifted: {}; it holds ref updates until its lease ends", error.message),
+        }
     }
 
     /// The `503` an install answers when the seal it holds moved before its anchor write.

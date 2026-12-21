@@ -624,8 +624,9 @@ declares one. A re-genesis that adopts any other head than `@office`'s is `422`,
 `@office` included. That mismatch is answered **last**: every refusal that does not depend on
 where `@office` stands (the `403`, a pallet head outside the anchor's boundary, a damaged trust
 store) comes before it. Both heads refuse a pallet head outside the boundary, `409`, a first anchor's
-as well as a re-genesis's; the serverless head lists the heads after holding ref updates off, so
-no ref update lands between that listing and the anchor's write. So a client replaces an anchor only when the new one's boundary
+as well as a re-genesis's; the serverless head lists the heads after holding ref updates off, and
+its anchor write commits only while that hold is still its own, so no ref update moves a head
+between that listing and an anchor that lands. A pallet deletion is not held off. So a client replaces an anchor only when the new one's boundary
 reaches every pallet head the handshake shows, `@office` aside, and refuses the reset itself
 otherwise. `forklift-server` compares each head with the boundary **as listed**, because it may not
 hold the parcels between a head of its own and a listed one. So in every anchor it sends, a first one

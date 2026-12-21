@@ -730,6 +730,25 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             deadline.checked_sub(SEAL_LIFT_RESERVE).unwrap_or(SystemTime::UNIX_EPOCH)
         });
 
+        // Another install may have written its anchor between `put_trust`'s read and this seal,
+        // and that anchor may not reach the heads listed now. So the anchor is read again first and
+        // answered as the anchor write would answer it, as forklift-server checks the anchor before
+        // the heads. No other install can write it before this one's anchor write: it would need
+        // the seal.
+        let current = self.refs.get_trust().map_err(HeadError::internal)?;
+        let current_bytes = current.as_ref().map(|(_, bytes)| bytes.as_str());
+
+        if current_bytes != existing_bytes {
+            if current.as_ref().is_some_and(|(stored, _)| TrustAnchorDto::from(stored) == *anchor) {
+                return Ok((TrustResult::Unchanged, false));
+            }
+
+            return Err(match existing_bytes {
+                None => self.trust_one_way_door(),
+                Some(_) => self.regenesis_lost_the_race(current_bytes),
+            });
+        }
+
         self.require_within_boundary(anchor)?;
 
         // Minted once, so every re-issue under one request token sends identical items.
@@ -737,10 +756,6 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let seal = SealLift { sealed, lifted: &lifted };
 
         let Some(existing_bytes) = existing_bytes else {
-            if !affords_attempt(deadline) {
-                return Err(self.install_out_of_time());
-            }
-
             // Fenced on the warehouse's format like every write, and so a transaction re-issued
             // like every other: under one token, an attempt of unknown fate that landed makes the
             // next one find the identical anchor.
@@ -749,6 +764,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             let outcome = fenced(
                 &self.refs,
                 |fence| {
+                    // Checked after the gate's read, on every pass, since `reissue` does not check
+                    // its first attempt: the lift's reserve stays whole.
+                    if !affords_attempt(deadline) {
+                        return Err(self.install_out_of_time());
+                    }
+
                     reissue(
                         deadline,
                         |token| self.refs.put_trust_if_absent(&planted, seal, fence, token),
@@ -780,10 +801,6 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             return Err(self.adopts_mismatch(anchor.adopts.as_deref(), office_head.as_deref()));
         }
 
-        if !affords_attempt(deadline) {
-            return Err(self.install_out_of_time());
-        }
-
         // The tests above ran against values that can move underneath them, so the write
         // conditions on each and this match is where those refusals land. Before FORK-95 the
         // write was a bare unconditional `put_item`: two concurrent re-geneses could each pass
@@ -802,6 +819,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let outcome = fenced(
             &self.refs,
             |fence| {
+                if !affords_attempt(deadline) {
+                    return Err(self.install_out_of_time());
+                }
+
                 reissue(
                     deadline,
                     |token| {
