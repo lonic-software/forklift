@@ -42,6 +42,10 @@ pub(crate) struct Landed {
 
     failed: Vec<MetaPalletFailure>,
     conflicts: Vec<MetaPalletConflicts>,
+
+    /// The one command that drops what holds every failed meta pallet, when their own messages
+    /// leave it out.
+    drop_all: Option<String>,
 }
 
 /// How an attempt failed. Its error is read out only by [`Landed::told`].
@@ -90,6 +94,7 @@ impl Landed {
             pallet: None,
             failed: Vec::new(),
             conflicts: Vec::new(),
+            drop_all: None,
         }
     }
 
@@ -128,12 +133,23 @@ impl Landed {
     /// Forget the failures of an earlier attempt, which this one tries again.
     pub(crate) fn clear_failed(&mut self) {
         self.failed.clear();
+        self.drop_all = None;
     }
 
-    /// The meta pallets that failed and conflicted while a lower synced them.
-    pub(crate) fn unlanded(&mut self, failed: Vec<MetaPalletFailure>, conflicts: Vec<MetaPalletConflicts>) {
+    /// The meta pallets that failed and conflicted while a lower synced them, and the one command
+    /// that drops what holds the failed ones, when their own messages leave it out.
+    pub(crate) fn unlanded(&mut self,
+                           failed: Vec<MetaPalletFailure>,
+                           conflicts: Vec<MetaPalletConflicts>,
+                           drop_all: Option<String>) {
         self.failed = failed;
         self.conflicts = conflicts;
+        self.drop_all = drop_all;
+    }
+
+    /// The one command that drops what holds every failed meta pallet, if their messages leave it out.
+    pub(crate) fn drop_all(&self) -> Option<&str> {
+        self.drop_all.as_deref()
     }
 
     /// The trust anchor sent, if any was.
@@ -188,7 +204,7 @@ impl Landed {
     pub(crate) fn told(&self, exit: Exit) -> String {
         match exit.0 {
             Told::Unsaid(why) => {
-                lower::with_meta_conflicts(lower::with_meta_failures(self.in_words(why), &self.failed), &self.conflicts)
+                lower::with_meta_conflicts(lower::with_meta_failures(self.in_words(why), &self.failed, self.drop_all()), &self.conflicts)
             }
             Told::Said(why) => why,
         }
@@ -204,7 +220,7 @@ impl Landed {
 
         let Shown(()) = show(self);
 
-        Exit(Told::Said(lower::with_meta_conflicts(lower::with_meta_failures(why, &self.failed), &self.conflicts)))
+        Exit(Told::Said(lower::with_meta_conflicts(lower::with_meta_failures(why, &self.failed, self.drop_all()), &self.conflicts)))
     }
 
     /// A failure whose `error` is the meta pallets' own. Under `--json` it is told with what went

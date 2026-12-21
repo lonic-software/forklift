@@ -2946,6 +2946,79 @@ fn a_held_haul_replay_names_one_drop_that_repeats_its_resolutions() {
     assert_eq!(remote_pallet_head(&server, "@haul"), Some(area.read_file("a/.forklift/meta/haul").trim().to_string()));
 }
 
+/// Two meta pallets held in one lower name one drop for both, after facts that name neither's own:
+/// run as printed, it drops what holds each (records, one of a haul the remote lacks, and a tag),
+/// repeats each one's resolution, and leaves out that of a third pallet, which landed.
+// Revert: print each held pallet's own drop → no single printed command clears both.
+// Revert: repeat the landed pallet's resolution → run as printed, it is refused as nothing to resolve.
+#[test]
+fn meta_pallets_held_in_one_lower_name_one_drop_for_all() {
+    let area = TestArea::new("held-pallets-one-drop");
+    let server = Server::start(&area, None);
+    haul_warehouse(&area, &server);
+    let feat = pallet_head(&area, "a", "feat");
+
+    assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "green"]));
+    let k = open_haul(&area, "a", "K");
+    let h1 = open_haul(&area, "a", "H1");
+    assert_success(&area.forklift("a", &["lift"]));
+    let subject = pallet_head(&area, "a", "main");
+
+    // B closes K, cuts tag c and sets ci; A changes all three its own way: conflicts on @haul,
+    // @tags and @kv, each of which A resolves.
+    assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
+    assert_success(&area.forklift("b", &["haul", "close", &k]));
+    assert_success(&area.forklift("b", &["tag", "create", "c", "main"]));
+    assert_success(&area.forklift("b", &["manifest", "set", "main", "ci", "red"]));
+    assert_success(&area.forklift("b", &["lift"]));
+
+    assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "blue"]));
+    assert_success(&area.forklift("a", &["tag", "create", "c", &feat]));
+    assert_success(&area.forklift("a", &["shift", "feat"]));
+    stack_file(&area, "a", "feat2.txt", "y\n");
+    assert_success(&area.forklift("a", &["shift", "main"]));
+    assert_success(&area.forklift("a", &["haul", "update", &k]));
+    assert_success(&area.forklift("a", &["haul", "consolidate", &h1]));
+    assert_success(&area.forklift("a", &["shift", "feat"]));
+    stack_file(&area, "a", "feat3.txt", "z\n");
+    assert_success(&area.forklift("a", &["shift", "main"]));
+    let h2 = open_haul(&area, "a", "H2");
+    assert_success(&area.forklift("a", &["haul", "consolidate", &h2]));
+    // A tag on main's unlifted merge, whose parcel the remote lacks.
+    assert_success(&area.forklift("a", &["tag", "create", "v2", "main"]));
+
+    let held = area.forklift("a", &[
+        "lower", "--keep", &format!("@haul:{}/state=ours", k), "--keep", "@tags:c=theirs",
+        "--keep", &format!("@kv:{}/ci=theirs", subject), "--confirm",
+    ]);
+    assert!(!held.status.success(), "{}", stdout(&held));
+    let why = stderr(&held);
+    assert!(why.contains("Could not sync 2 meta pallet(s)."), "{}", why);
+    assert!(why.contains(&format!("haul {} merged as", &h1[..12])) && why.contains("v2 on "), "{}", why);
+    assert!(!why.contains("or drop the records") && !why.contains("or drop the tag"), "no pallet's own drop: {}", why);
+
+    let lead = "Or drop the records of @haul and the tag of @tags at once with \"";
+    let at = why.find(lead).unwrap_or_else(|| panic!("one drop for both: {}", why)) + lead.len();
+    let printed = &why[at..at + why[at..].find('"').unwrap()];
+    assert!(why[at + printed.len()..].starts_with(&format!("\" (which drops haul {}, not on the remote yet).", &h2[..12])), "{}", why);
+    assert!(!printed.contains("@kv:"), "the landed resolution is left out: {}", printed);
+
+    let command: Vec<&str> = printed.split(' ').skip(1).collect();
+    let dropped = area.forklift("a", &command);
+    assert_success(&dropped);
+
+    let status = |id: &str| serde_json::from_str::<serde_json::Value>(&stdout(&area.forklift("a", &["--json", "haul", "show", id])))
+        .unwrap()["data"]["status"].clone();
+    assert_eq!(status(&k), "open", "K keeps A's state, as resolved");
+    assert_eq!(status(&h1), "open", "H1's merge record is dropped");
+    assert!(!area.forklift("a", &["haul", "show", &h2]).status.success(), "H2, which the remote lacked, is dropped");
+    assert!(!area.forklift("a", &["tag", "show", "v2"]).status.success(), "v2 is dropped");
+    assert!(!stdout(&area.forklift("a", &["tag", "show", "c"])).contains(&feat[..12]), "c is B's, as resolved");
+    assert_eq!(stdout(&area.forklift("a", &["manifest", "get", &subject, "ci"])).trim(), "red", "ci is B's, as resolved");
+    assert_eq!(remote_pallet_head(&server, "@haul"), Some(area.read_file("a/.forklift/meta/haul").trim().to_string()));
+    assert_eq!(remote_pallet_head(&server, "@tags"), Some(area.read_file("a/.forklift/meta/tags").trim().to_string()));
+}
+
 /// A merge held on the first lift of @haul names dropping it too: with no remote side, keeping
 /// "theirs" replays the rest of the pallet as the remote's first parcel.
 #[test]

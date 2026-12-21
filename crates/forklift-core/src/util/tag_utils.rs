@@ -360,21 +360,26 @@ pub fn describe_held(held: &[PublishedTag]) -> String {
     )
 }
 
+/// The cell paths that drop every held tag, in the order of `held`.
+pub fn drop_paths(held: &[PublishedTag]) -> Result<Vec<String>, String> {
+    held.iter().map(|tag| TagsRules.resolution_path(&tag.name)).collect()
+}
+
+/// "the tag" or "the tags", as a drop of `held` names them.
+pub fn drop_what(held: &[PublishedTag]) -> &'static str {
+    match held.len() {
+        1 => "the tag",
+        _ => "the tags",
+    }
+}
+
 /// "The tag(s) with" the one command that drops every held tag and repeats the run's resolutions
 /// `keep` ([`meta_tree::drop_keeps`]): keeping the remote's side of each path takes a replay
 /// without them. One command, since a replay that drops only some is still held by the rest.
 pub fn drop_held(held: &[PublishedTag], keep: &BTreeMap<String, KeepSide>) -> Result<String, String> {
-    let dropped: Vec<String> = held.iter()
-        .map(|tag| TagsRules.resolution_path(&tag.name))
-        .collect::<Result<_, _>>()?;
-    let keeps = meta_tree::drop_keeps(TAGS_PALLET_NAME, &TagsRules, keep, &dropped);
+    let keeps = meta_tree::drop_keeps(TAGS_PALLET_NAME, &TagsRules, keep, &drop_paths(held)?);
 
-    let what = match held.len() {
-        1 => "the tag",
-        _ => "the tags",
-    };
-
-    Ok(format!("{} with \"forklift lower {} --confirm\"{}", what, keeps.args(), keeps.widened_note()))
+    Ok(format!("{} with \"forklift lower {} --confirm\"{}", drop_what(held), keeps.args(), keeps.note(&[])))
 }
 
 #[cfg(test)]
