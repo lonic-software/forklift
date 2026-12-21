@@ -240,6 +240,16 @@ tag name is immutable everywhere. Two tags created concurrently under one name a
 at `lower`: keeping `theirs` drops the local tag, and keeping `ours` is refused by the
 immutability rule.
 
+A lift of `@tags` (and the replay a diverged `lower` lifts) holds back a new tag whose subject the
+remote is not known to hold, so a remote never lists a tag on a parcel it cannot serve. The remote
+holds a subject when it is in the history of one of the remote's live pallets: judged here against
+each head this warehouse holds, counting a head the lift just landed, then asked of the remote
+(`POST /v1/holds/<pallet>`), where only a `held` answer counts. `lift` lifts `@tags` after the
+working pallet, whatever that lift's outcome, and before `@haul`. A held `@tags` fails as a meta
+pallet naming each held tag and its parcel, and nothing of it is lifted. It goes once a pallet
+holding the parcel is lifted; `lower --keep @tags:<name>=theirs --confirm` drops a tag the remote
+does not hold yet instead.
+
 ### `@redactions`
 
 Permanent redactions, one cell per redacted object, signed under trust:
@@ -352,8 +362,8 @@ A lift of `@haul` (and the replay a diverged `lower` lifts) holds back a merge r
 is in the history of the local target while the remote's target is not known to hold it — the
 remote has no such pallet, its head is not held here, or it is held without the parcel — so a
 remote never holds a final merge before the parcel it names. `lift` lifts `@haul` after the
-working pallet, whatever that lift's outcome, counting a head it just landed; the other meta
-pallets lift first. A held `@haul` fails as a meta pallet naming each haul, parcel and target. It
+working pallet, whatever that lift's outcome, counting a head it just landed, after `@tags`;
+the other meta pallets lift first. A held `@haul` fails as a meta pallet naming each haul, parcel and target. It
 goes once an operator who may write the target lifts it there (lowering it first when the
 remote's head is not held here). A record whose parcel is on no local target, or whose target is
 not held here, goes through: waiting would not bring that parcel.

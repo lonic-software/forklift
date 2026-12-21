@@ -1010,6 +1010,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A lift no longer publishes a tag whose parcel the remote does not hold.** `lift` sent `@tags`
+  before the working pallet, so a tag on a parcel that never reached the remote (a lift refused
+  on a diverged pallet, a tag on a pallet never lifted) was published anyway, and every clone
+  listed a tag nobody could fetch. `@tags` now lifts after the working pallet, and a lift, or a
+  `lower` replaying a diverged `@tags`, holds it back while a new tag's parcel is not on the
+  remote, naming the tag and the `lower --keep @tags:<name>=theirs --confirm` that drops it.
 - **A remote that defaults to or deletes a meta pallet is refused.** A remote whose handshake
   names a meta pallet (such as `@office`) as its default pallet or as a deleted pallet is now
   refused as `remote_protocol_violation` before anything is synced. Before, `clone` downloaded the
