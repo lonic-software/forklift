@@ -828,27 +828,68 @@ fn describe_scope(scope: &PathScope) -> String {
     if scope.is_full() { "every path".to_string() } else { scope.prefixes().join(", ") }
 }
 
-/// The `--pallet` names a clone refused for its pallet can be offered, derived from the same
-/// handshake that decided the refusal: each name offered resolves. A refusal never states that no
-/// way out exists: the remote's default, left out of this value, may still resolve.
+/// What a clone refused for its pallet can do instead, derived from the same handshake that decided
+/// the refusal. Every request it offers resolves, and it says that nothing resolves only when no
+/// request does: neither the remote's default nor any `--pallet` name.
 #[derive(Debug, Clone, PartialEq)]
-enum WayOut {
+struct WayOut {
+    /// The remote's default pallet, when it resolves: a plain clone (no `--pallet`) checks it out.
+    default: Option<String>,
+    /// The `--pallet` names that resolve, besides the default.
+    names: Names,
+    /// The listed working pallets this build cannot check out, besides the one the request named.
+    unusable: Vec<String>,
+}
+
+/// The `--pallet` names a refusal can offer.
+#[derive(Debug, Clone, PartialEq)]
+enum Names {
     /// The remote has nothing stacked, so any valid name starts unborn.
     AnyName,
-    /// These listed pallets can be checked out (and, the remote not being fresh, nothing else).
+    /// These listed pallets can be checked out (and, the remote not being fresh, besides the
+    /// default, nothing else).
     OneOf(Vec<String>),
-    /// No `--pallet` name is offered: every listed pallet has a name this build cannot use.
+    /// No `--pallet` name resolves other than the default.
     Nothing,
 }
 
 impl WayOut {
-    /// The sentence a refusal ends with, if it offers anything.
-    fn sentence(&self) -> Option<String> {
-        match self {
-            WayOut::AnyName => Some("The remote has nothing stacked yet: name a pallet to start with --pallet.".to_string()),
-            WayOut::OneOf(names) => Some(format!("Name one to check out with --pallet: {}.", names.join(", "))),
-            WayOut::Nothing => None,
+    /// The sentences a refusal ends with, in order.
+    fn sentences(&self) -> Vec<String> {
+        let mut sentences = Vec::new();
+
+        match &self.names {
+            Names::AnyName => sentences.push(
+                "The remote has nothing stacked yet: name a pallet to start with --pallet.".to_string()
+            ),
+            Names::OneOf(names) => sentences.push(
+                format!("Name one to check out with --pallet: {}.", names.join(", "))
+            ),
+            Names::Nothing => {}
         }
+
+        if let Some(default) = &self.default {
+            sentences.push(format!(
+                "Leave out --pallet to check out the remote's default pallet \"{}\".", default
+            ));
+        }
+
+        if !self.unusable.is_empty() {
+            sentences.push(format!(
+                "The remote also has {} this version can't check out: {}.",
+                if self.unusable.len() == 1 { "a pallet under a name" } else { "pallets under names" },
+                self.unusable.join(", ")
+            ));
+        }
+
+        if self.default.is_none() && self.names == Names::Nothing {
+            sentences.push(
+                "Neither the remote's default pallet nor any pallet it has is a name this version can \
+                check out, so this version cannot clone it.".to_string()
+            );
+        }
+
+        sentences
     }
 }
 
@@ -861,21 +902,17 @@ struct PalletRefused {
 
 impl From<PalletRefused> for String {
     fn from(refused: PalletRefused) -> String {
-        match refused.way_out.sentence() {
-            Some(sentence) => format!("{} {}", refused.problem, sentence),
-            None => refused.problem,
-        }
+        std::iter::once(refused.problem).chain(refused.way_out.sentences()).collect::<Vec<_>>().join(" ")
     }
 }
 
 /// Resolve which pallet clone should check out, using only the handshake's own answer
 /// (`info.pallets`) — no I/O, so every refusal comes before anything is fetched or mutated. A
-/// pallet named explicitly and absent from the remote is refused, unless the remote is entirely
-/// fresh (no working pallets stacked at all), in which case it starts unborn, exactly like the
-/// default pallet does. A name this build cannot check out (a meta pallet, or one following other
-/// naming rules) is refused too: it would otherwise fail only at its ref write, after the whole
-/// history was downloaded. A refusal offers the `--pallet` names of its [`WayOut`], each of which
-/// resolves; it never states that no way out exists.
+/// pallet named explicitly and absent from the remote is refused, unless it is the remote's own
+/// default (which a plain clone checks out unborn too) or the remote is entirely fresh (no working
+/// pallets stacked at all), in which case it starts unborn. A name this build cannot check out (a
+/// meta pallet, or one following other naming rules) is refused too: it would otherwise fail only
+/// at its ref write, after the whole history was downloaded. A refusal carries its [`WayOut`].
 ///
 /// # Returns
 /// * `Ok(PalletResolution)`  - The pallet to check out, and its head (`None` if unborn).
@@ -883,6 +920,9 @@ impl From<PalletRefused> for String {
 fn resolve_pallet(info: &WarehouseInfo, pallet: Option<String>) -> Result<PalletResolution, PalletRefused> {
     let explicitly_requested = pallet.is_some();
     let pallet_name = pallet.unwrap_or_else(|| info.default_pallet.clone());
+    let checks_out = |name: &str| {
+        !name.starts_with(pallet_utils::META_QUALIFIER) && pallet_utils::pallet_name_problem(name).is_none()
+    };
 
     // Meta pallets (`@office`, …) are not working pallets: a remote with only those is still
     // fresh. A listed name this build cannot check out, which a remote with other naming rules
@@ -891,16 +931,23 @@ fn resolve_pallet(info: &WarehouseInfo, pallet: Option<String>) -> Result<Pallet
         .filter(|name| !name.starts_with(pallet_utils::META_QUALIFIER))
         .collect();
     let is_fresh = user_pallets.is_empty();
-    let checkable: Vec<String> = user_pallets.into_iter()
-        .filter(|name| pallet_utils::pallet_name_problem(name).is_none())
+    let default = Some(info.default_pallet.clone()).filter(|name| checks_out(name));
+    let (checkable, unusable): (Vec<&String>, Vec<&String>) = user_pallets.into_iter()
+        .partition(|name| checks_out(name));
+    let checkable: Vec<String> = checkable.into_iter()
+        .filter(|name| default.as_ref() != Some(*name))
         .cloned()
         .collect();
-    let way_out = if is_fresh {
-        WayOut::AnyName
-    } else if checkable.is_empty() {
-        WayOut::Nothing
-    } else {
-        WayOut::OneOf(checkable)
+    let way_out = WayOut {
+        default,
+        names: if is_fresh {
+            Names::AnyName
+        } else if checkable.is_empty() {
+            Names::Nothing
+        } else {
+            Names::OneOf(checkable)
+        },
+        unusable: unusable.into_iter().filter(|name| **name != pallet_name).cloned().collect(),
     };
     let refuse = |problem: String| Err(PalletRefused { problem, way_out: way_out.clone() });
 
@@ -936,9 +983,9 @@ fn resolve_pallet(info: &WarehouseInfo, pallet: Option<String>) -> Result<Pallet
 
     // A pallet absent from the handshake is unborn on the remote. The remote's own default
     // pallet legitimately starts unborn (a fresh remote, or one whose current pallet has
-    // nothing stacked while others do); a pallet the user asked for by name gets typo
-    // protection instead, unless nothing is stacked at all.
-    if explicitly_requested && !is_fresh {
+    // nothing stacked while others do), whether it is named or left out; any other pallet the
+    // user asked for by name gets typo protection instead, unless nothing is stacked at all.
+    if explicitly_requested && !is_fresh && pallet_name != info.default_pallet {
         return refuse(format!("The remote has no pallet \"{}\".", pallet_name));
     }
 
@@ -1149,37 +1196,21 @@ mod tests {
     /// A pallet name this build cannot check out is refused from the handshake alone, before
     /// anything is fetched: it used to fail only at the ref write, after the whole download.
     /// Every pallet request, over the whole domain `resolve_pallet` reads: the request (the
-    /// remote's default, or `--pallet`) × the name's class × the remote's state. The expected
-    /// outcome of each cell is written out here, not derived from the code, and every refusal's
-    /// way out is held to what it promises: each name it offers resolves, "any name" lets an
-    /// unlisted valid name resolve, and where no name resolves none is offered. No refusal states
-    /// that no way out exists (the remote's default may still resolve). Revert: drop a check,
-    /// offer an uncheckable pallet, offer --pallet where no name resolves (or withhold it where one
-    /// does), or keep the validator's lowercase hint → a cell fails, naming itself.
+    /// remote's default, or `--pallet`) × the name's class × the remote's state × whether the
+    /// remote's default can be checked out. The expected outcome of each cell is written out here,
+    /// not derived from the code. Revert: drop a check, or refuse `--pallet` naming the remote's
+    /// unborn default → a cell fails, naming itself.
     #[test]
     fn a_pallet_name_this_build_cannot_check_out_is_refused_before_any_fetch() {
-        let hash = "ab".repeat(32);
-        let info = |default_pallet: &str, pallets: &[&str]| -> WarehouseInfo {
-            let pallets: serde_json::Map<String, serde_json::Value> = pallets.iter()
-                .map(|name| (name.to_string(), serde_json::Value::from(hash.clone())))
-                .collect();
-            serde_json::from_value(serde_json::json!({
-                "protocol": forklift_core::model::remote::PROTOCOL_VERSION,
-                "default_pallet": default_pallet,
-                "pallets": pallets,
-                "trust": null,
-            })).unwrap()
-        };
-
         // The remote's states: nothing stacked; stacked only under names this build cannot use;
         // stacked under both kinds.
-        let states: [(&str, &[&str], WayOut); 3] = [
-            ("fresh", &["@office"], WayOut::AnyName),
-            ("foreign", &["Trunk", "@office"], WayOut::Nothing),
-            ("mixed", &["main", "Trunk", "@office"], WayOut::OneOf(vec!["main".to_string()])),
+        let states: [(&str, &[&str]); 3] = [
+            ("fresh", &["@office"]),
+            ("foreign", &["Trunk", "@office"]),
+            ("mixed", &["main", "Trunk", "@office"]),
         ];
-        // The name classes, each with whether a state lists it (a listed non-meta name makes a
-        // remote not fresh, and a listed valid one makes it mixed: those cells cannot exist).
+        // The name classes, each with the states that can hold it (a listed non-meta name makes
+        // a remote not fresh, and a listed valid one makes it mixed: those cells cannot exist).
         let classes: [(&str, &str, &[&str]); 5] = [
             ("meta", "@office", &["fresh", "foreign", "mixed"]),
             ("invalid listed", "Trunk", &["foreign", "mixed"]),
@@ -1187,94 +1218,165 @@ mod tests {
             ("valid listed", "main", &["mixed"]),
             ("valid unlisted", "feature", &["fresh", "foreign", "mixed"]),
         ];
+        // For `--pallet`, the remote's default beside it: one this build checks out (unborn
+        // unless listed), and two it cannot.
+        let defaults = ["dev", "Bad Default", "@office"];
 
         let mut cells = 0;
-        for (state, pallets, way_out) in &states {
+        for (state, pallets) in &states {
             for (class, name, possible_in) in &classes {
                 if !possible_in.contains(state) {
                     continue;
                 }
 
-                for explicit in [false, true] {
+                // The remote's default request, where the default is the name itself.
+                cells += 1;
+                let cell = format!("{} name, {} remote, the default", class, state);
+                let accepted = matches!(*class, "valid listed" | "valid unlisted");
+                check_request(&cell, &info(name, pallets), None, accepted);
+
+                for default in defaults {
                     cells += 1;
-                    let cell = format!("{} name, {} remote, {}", class, state,
-                        if explicit { "--pallet" } else { "the default" });
-                    let (remote, request) = if explicit {
-                        (info("main", pallets), Some(name.to_string()))
-                    } else {
-                        (info(name, pallets), None)
-                    };
+                    let cell = format!("{} name, {} remote, --pallet beside default {:?}", class, state, default);
                     let accepted = match *class {
                         "valid listed" => true,
-                        "valid unlisted" => !explicit || *state == "fresh",
+                        "valid unlisted" => *state == "fresh",
                         _ => false,
                     };
-
-                    match resolve_pallet(&remote, request) {
-                        Ok(resolved) => {
-                            assert!(accepted, "{}: must be refused, resolved", cell);
-                            assert_eq!(resolved.pallet_name, *name, "{}", cell);
-                            let listed = pallets.contains(name);
-                            assert_eq!(resolved.remote_head.is_some(), listed, "{}: head iff listed", cell);
-                        }
-                        Err(refused) => {
-                            assert!(!accepted, "{}: must resolve, refused: {:?}", cell, refused);
-                            assert_eq!(&refused.way_out, way_out, "{}: the way out", cell);
-                            assert!(!refused.problem.contains("the lowercase"),
-                                "{}: no lowercase name the remote may lack is offered: {}", cell, refused.problem);
-                            let text = String::from(refused.clone());
-                            assert!(!text.contains("cannot"), "{}: a refusal never denies every way out: {}", cell, text);
-                            if *way_out == WayOut::Nothing {
-                                assert_eq!(text, refused.problem, "{}: nothing is offered", cell);
-                            }
-                            let expected_problem = match (*class, explicit) {
-                                ("meta", true) => "names a meta pallet (a leading \"@\")".to_string(),
-                                (_, false) if *class != "valid unlisted" =>
-                                    format!("The remote's default pallet \"{}\" is not a name this version can check out", name),
-                                ("invalid listed", true) =>
-                                    format!("The remote's pallet \"{}\" is not a name this version can check out", name),
-                                ("invalid unlisted", true) =>
-                                    format!("Pallet \"{}\" is not a name this version can check out", name),
-                                _ => format!("The remote has no pallet \"{}\".", name),
-                            };
-                            assert!(refused.problem.contains(&expected_problem), "{}: {}", cell, refused.problem);
-                        }
-                    }
+                    check_request(&cell, &info(default, pallets), Some(name), accepted);
                 }
             }
-        }
-        assert_eq!(cells, 24, "every possible cell of request x name class x remote state was visited");
 
-        // Each way out keeps its promise: the names it offers resolve, and none is withheld.
-        for (state, pallets, way_out) in &states {
-            let remote = info("main", pallets);
-            let resolves = |name: &str| resolve_pallet(&remote, Some(name.to_string())).is_ok();
-            match way_out {
-                WayOut::AnyName => assert!(resolves("feature"), "{}: any valid name resolves", state),
-                WayOut::OneOf(names) => {
-                    for name in names {
-                        assert!(resolves(name), "{}: offered {} resolves", state, name);
-                    }
-                    assert!(!resolves("feature"), "{}: only the offered names resolve", state);
-                }
-                WayOut::Nothing => {
-                    for name in pallets.iter().copied().chain(["feature", "main"]) {
-                        assert!(!resolves(name), "{}: no --pallet name was offered, yet {} resolves", state, name);
-                    }
-                }
+            // `--pallet` naming the remote's default: it resolves exactly when a plain clone does.
+            for default in defaults {
+                cells += 1;
+                let cell = format!("{} remote, --pallet naming its default {:?}", state, default);
+                check_request(&cell, &info(default, pallets), Some(default), default == "dev");
             }
         }
+        assert_eq!(cells, 57, "every possible cell of request x name class x remote state x default was visited");
+    }
 
-        // What each way out says, against literals.
-        assert_eq!(WayOut::AnyName.sentence().as_deref(),
-            Some("The remote has nothing stacked yet: name a pallet to start with --pallet."));
-        assert_eq!(WayOut::OneOf(vec!["main".to_string(), "dev".to_string()]).sentence().as_deref(),
-            Some("Name one to check out with --pallet: main, dev."));
-        assert_eq!(WayOut::Nothing.sentence(), None);
-        let refused = resolve_pallet(&info("Trunk", &["main", "Trunk"]), None).err().unwrap();
-        assert_eq!(String::from(refused), "The remote's default pallet \"Trunk\" is not a name this version can \
-            check out: only lowercase ASCII letters, digits, \".\", \"_\", \"-\" and \"/\" are allowed. Name one \
-            to check out with --pallet: main.");
+    /// The handshake `resolve_pallet` reads, from the default pallet and the listed pallets.
+    fn info(default_pallet: &str, pallets: &[&str]) -> WarehouseInfo {
+        let hash = "ab".repeat(32);
+        let pallets: serde_json::Map<String, serde_json::Value> = pallets.iter()
+            .map(|name| (name.to_string(), serde_json::Value::from(hash.clone())))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "protocol": forklift_core::model::remote::PROTOCOL_VERSION,
+            "default_pallet": default_pallet,
+            "pallets": pallets,
+            "trust": null,
+        })).unwrap()
+    }
+
+    /// Resolve one request and hold it to the cell's expected outcome; a refusal is held to its
+    /// way out too (see [`check_way_out`]).
+    fn check_request(cell: &str, remote: &WarehouseInfo, name: Option<&str>, accepted: bool) {
+        let requested = name.unwrap_or(&remote.default_pallet).to_string();
+        match resolve_pallet(remote, name.map(str::to_string)) {
+            Ok(resolved) => {
+                assert!(accepted, "{}: must be refused, resolved", cell);
+                assert_eq!(resolved.pallet_name, requested, "{}", cell);
+                let listed = remote.pallets.contains_key(&requested);
+                assert_eq!(resolved.remote_head.is_some(), listed, "{}: head iff listed", cell);
+            }
+            Err(refused) => {
+                assert!(!accepted, "{}: must resolve, refused: {:?}", cell, refused);
+                assert!(!refused.problem.contains("the lowercase"),
+                    "{}: no lowercase name the remote may lack is offered: {}", cell, refused.problem);
+                let expected_problem = if requested.starts_with('@') && name.is_some() {
+                    "names a meta pallet (a leading \"@\")".to_string()
+                } else if name.is_none() {
+                    format!("The remote's default pallet \"{}\" is not a name this version can check out", requested)
+                } else if requested == "Trunk" {
+                    format!("The remote's pallet \"{}\" is not a name this version can check out", requested)
+                } else if requested == "My Pallet" || requested == "Bad Default" {
+                    format!("Pallet \"{}\" is not a name this version can check out", requested)
+                } else {
+                    format!("The remote has no pallet \"{}\".", requested)
+                };
+                assert!(refused.problem.contains(&expected_problem), "{}: {}", cell, refused.problem);
+                check_way_out(cell, remote, &requested, &refused);
+            }
+        }
+    }
+
+    /// A refusal's way out is complete and true, checked by calling `resolve_pallet` with every
+    /// request it could stand for, the remote's default (`None`) included: a request is offered
+    /// exactly when it resolves, the names it reports unusable are the remote's listed working
+    /// pallets this build cannot check out (the refused one aside), and it says this version
+    /// cannot clone the remote exactly when no request resolves. The rendered refusal is the
+    /// problem followed by the way out's sentences, and nothing else.
+    fn check_way_out(cell: &str, remote: &WarehouseInfo, requested: &str, refused: &PalletRefused) {
+        let way_out = &refused.way_out;
+        let resolves = |name: Option<&str>| resolve_pallet(remote, name.map(str::to_string)).is_ok();
+
+        // Every request that could resolve: the default, each listed name, and one unlisted name of
+        // each class besides.
+        let mut names: Vec<&str> = remote.pallets.keys().map(String::as_str).collect();
+        names.extend([remote.default_pallet.as_str(), "feature", "My Pallet", "@office", "@tags"]);
+        let offered = |name: &str| match &way_out.names {
+            Names::AnyName => pallet_utils::pallet_name_problem(name).is_none() && !name.starts_with('@'),
+            Names::OneOf(listed) => listed.iter().any(|listed| listed == name),
+            Names::Nothing => false,
+        } || way_out.default.as_deref() == Some(name);
+
+        assert_eq!(way_out.default.is_some(), resolves(None), "{}: the default is offered iff it resolves", cell);
+        if let Some(default) = &way_out.default {
+            assert_eq!(default, &remote.default_pallet, "{}", cell);
+        }
+        for name in &names {
+            assert_eq!(offered(name), resolves(Some(name)), "{}: {:?} is offered iff it resolves", cell, name);
+        }
+        if let Names::OneOf(listed) = &way_out.names {
+            assert!(!listed.contains(&remote.default_pallet), "{}: the default is offered once", cell);
+        }
+
+        let unusable: Vec<&String> = remote.pallets.keys()
+            .filter(|name| !name.starts_with('@') && name.as_str() != requested)
+            .filter(|name| pallet_utils::pallet_name_problem(name).is_some())
+            .collect();
+        assert_eq!(way_out.unusable.iter().collect::<Vec<_>>(), unusable, "{}: the unusable names", cell);
+
+        let nothing_resolves = !resolves(None) && !names.iter().any(|name| resolves(Some(name)));
+        let sentences = way_out.sentences();
+        let denies = sentences.iter().any(|sentence| sentence.contains("cannot clone it"));
+        assert_eq!(denies, nothing_resolves, "{}: the denial is said iff no request resolves: {:?}", cell, sentences);
+
+        let expected = std::iter::once(refused.problem.clone()).chain(sentences).collect::<Vec<_>>().join(" ");
+        assert_eq!(String::from(refused.clone()), expected, "{}: the problem, then the way out", cell);
+    }
+
+    /// What each way out says, against literals.
+    #[test]
+    fn a_refused_clone_pallet_names_each_way_out() {
+        let refusal = |default: &str, pallets: &[&str], name: Option<&str>| {
+            String::from(resolve_pallet(&info(default, pallets), name.map(str::to_string)).err().unwrap())
+        };
+
+        assert_eq!(refusal("main", &["@office"], Some("@office")),
+            "\"@office\" names a meta pallet (a leading \"@\"), which is never checked out as the working \
+            pallet. The remote has nothing stacked yet: name a pallet to start with --pallet. Leave out \
+            --pallet to check out the remote's default pallet \"main\".");
+        assert_eq!(refusal("main", &["main", "dev", "Trunk"], Some("feature")),
+            "The remote has no pallet \"feature\". Name one to check out with --pallet: dev. Leave out \
+            --pallet to check out the remote's default pallet \"main\". The remote also has a pallet under \
+            a name this version can't check out: Trunk.");
+        assert_eq!(refusal("dev", &["Trunk", "Other"], Some("feature")),
+            "The remote has no pallet \"feature\". Leave out --pallet to check out the remote's default \
+            pallet \"dev\". The remote also has pallets under names this version can't check out: Other, \
+            Trunk.");
+        assert_eq!(refusal("Trunk", &["main", "Trunk"], None),
+            "The remote's default pallet \"Trunk\" is not a name this version can check out: only lowercase \
+            ASCII letters, digits, \".\", \"_\", \"-\" and \"/\" are allowed. Name one to check out with \
+            --pallet: main.");
+        assert_eq!(refusal("Trunk", &["Trunk", "Other"], None),
+            "The remote's default pallet \"Trunk\" is not a name this version can check out: only lowercase \
+            ASCII letters, digits, \".\", \"_\", \"-\" and \"/\" are allowed. The remote also has a pallet \
+            under a name this version can't check out: Other. Neither the remote's default pallet nor any \
+            pallet it has is a name this version can check out, so this version cannot clone it.");
     }
 
     #[test]
