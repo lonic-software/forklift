@@ -68,8 +68,8 @@ const BYTE_READS: &[(&str, &str)] = &[
 /// into the adoption itself (`PreparedTrust::commit`: its install and its read-back), which names
 /// no mode of its own.
 const ADOPTS: &[(&str, &str)] = &[
-    ("crates/forklift/src/commands/lower.rs", "handle_command"),
-    ("crates/forklift/src/commands/lower.rs", "handle_command"),
+    ("crates/forklift/src/commands/lower.rs", "lower"),
+    ("crates/forklift/src/commands/lower.rs", "lower"),
 ];
 
 /// How often `line` names the adoption variant, however it reaches it: through the enum, or bare

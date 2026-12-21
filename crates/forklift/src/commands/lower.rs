@@ -13,7 +13,7 @@ use forklift_core::util::{
 use forklift_core::util::take_utils::{FetchAt, TakeTrust};
 use forklift_core::util::operation_utils::{Operation, OperationKind};
 use crate::commands::consolidate::{self, MergeStatus};
-use crate::commands::lift::Landed;
+use crate::commands::landed::{self, Exit, Landed, Shown};
 use crate::commands::{merge_abort, office, redact, shift};
 use crate::events;
 use crate::output::{self, CommandOutput};
@@ -66,6 +66,20 @@ pub async fn handle_command(pallet: Option<String>,
                             confirm: bool,
                             repair: bool,
                             store_access: &mut Option<forklift_core::util::lock_utils::StoreAccessLock>) -> Result<(), String> {
+    let mut landed = Landed::lower();
+    let lowered = lower(pallet, expect, keep, confirm, repair, store_access, &mut landed).await;
+
+    lowered.map_err(|exit| landed.told(exit))
+}
+
+/// [`handle_command`]'s body, recording the replays it lifted in `landed`, which tells its exit.
+async fn lower(pallet: Option<String>,
+               expect: Option<String>,
+               keep: Vec<String>,
+               confirm: bool,
+               repair: bool,
+               store_access: &mut Option<forklift_core::util::lock_utils::StoreAccessLock>,
+               landed: &mut Landed) -> Result<(), Exit> {
     let keeps = parse_keeps(&keep)?;
 
     // Rule 5: a "theirs" resolution destroys local changes nobody else made. One is accepted only
@@ -159,7 +173,8 @@ pub async fn handle_command(pallet: Option<String>,
 
     // Meta pallets (the manifest, …) sync alongside trust — fast-forwarded, never
     // materialized; diverged ones are reconciled by their pallet's policy.
-    let meta = sync_meta(&client, &info, &keeps).await;
+    let meta = sync_meta(&client, &info, &keeps, landed).await;
+    landed.unlanded(meta.failed, meta.conflicts);
 
     // Before any pallet's history is fetched: what this applies, the fetch leaves out, as the
     // remote no longer serves it; nothing else is left out, so a head write here never meets
@@ -174,10 +189,10 @@ pub async fn handle_command(pallet: Option<String>,
         adopted_genesis: trust.adopted_genesis,
         office_moved: trust.office_moved,
         meta_adopted: meta.adopted,
-        meta_replayed: meta.landed.pallets().to_vec(),
-        meta_restamped: meta.landed.resigned().to_vec(),
-        meta_conflicts: meta.conflicts,
-        meta_failed: meta.failed,
+        meta_replayed: landed.pallets().to_vec(),
+        meta_restamped: landed.resigned().to_vec(),
+        meta_conflicts: landed.conflicts().to_vec(),
+        meta_failed: landed.failures().to_vec(),
         pallet: named.clone().unwrap_or(current),
         outcome: None,
         head: String::new(),
@@ -211,9 +226,7 @@ pub async fn handle_command(pallet: Option<String>,
     // The most severe outcome decides the exit: the working pallet's own failure, then a meta
     // pallet that failed, then a meta conflict. The report shows what did go through.
     if let Err(why) = lowered {
-        let why = report.refused(why, false);
-
-        return Err(with_meta_conflicts(with_meta_failures(why, &report.meta_failed), &report.meta_conflicts));
+        return Err(landed.stopped(why, |landed| report.render_with(landed, false)));
     }
 
     if !report.meta_failed.is_empty() || !report.meta_conflicts.is_empty() {
@@ -222,7 +235,7 @@ pub async fn handle_command(pallet: Option<String>,
             true => meta_conflict_refusal(&report.meta_conflicts, &report.pallet, &report.head),
         };
 
-        return Err(report.refused(error, true));
+        return Err(landed.meta_stopped(error, |landed| report.render_with(landed, true)));
     }
 
     output::emit(&report);
@@ -999,25 +1012,22 @@ pub(crate) struct LowerReport {
 }
 
 impl LowerReport {
-    /// The error `why` of an exit after the meta pallets synced, said with what went onto the remote
-    /// all the same. The human lines print the report, only its trust and meta lines when the pallet
-    /// itself failed (`lowered` false); a --json error has only its message, so the replays lifted and
-    /// the cells re-signed are named there.
-    fn refused(&self, why: String, lowered: bool) -> String {
-        if output::is_json() {
-            return with_resigned(with_replayed(why, &self.meta_replayed), &self.meta_restamped);
+    /// The human lines of an exit after the meta pallets synced, the landed set's printed from
+    /// `landed`: only the trust and meta lines when the pallet itself failed (`lowered` false).
+    fn render_with(&self, landed: &Landed, lowered: bool) -> Shown {
+        self.render_trust();
+        let shown = landed.lines();
+        self.render_unlanded();
+
+        if lowered {
+            self.render_pallet();
         }
 
-        match lowered {
-            true => self.render_human(),
-            false => self.render_meta(),
-        }
-
-        why
+        shown
     }
 
-    /// The trust and meta pallet lines: what synced before the working pallet.
-    fn render_meta(&self) {
+    /// The trust lines and the meta pallets adopted: what synced from the remote first.
+    fn render_trust(&self) {
         if let Some(genesis) = &self.adopted_genesis {
             println!(
                 "Adopted the remote's trust anchor (genesis {}); every parcel is signed from now on.",
@@ -1032,15 +1042,10 @@ impl LowerReport {
         for pallet in &self.meta_adopted {
             println!("Updated the {} pallet from the remote.", pallet);
         }
+    }
 
-        for pallet in &self.meta_replayed {
-            println!("Replayed the local {} changes onto the remote's and lifted them.", pallet);
-        }
-
-        for cell in &self.meta_restamped {
-            println!("Re-signed {} under your current key.", forklift_core::error::sanitize(cell));
-        }
-
+    /// The meta pallets that conflicted or failed: nothing was lifted for them.
+    fn render_unlanded(&self) {
         for pallet in &self.meta_conflicts {
             println!("{} changed differently on both sides; nothing was lifted for it:", pallet.pallet);
 
@@ -1075,8 +1080,16 @@ fn describe_side(side: &MetaConflictSide) -> String {
 
 impl CommandOutput for LowerReport {
     fn render_human(&self) {
-        self.render_meta();
+        self.render_trust();
+        landed::print_lower_lines(&self.meta_replayed, &self.meta_restamped);
+        self.render_unlanded();
+        self.render_pallet();
+    }
+}
 
+impl LowerReport {
+    /// The working pallet's lines: what happened to it, then the redactions and the batch lane.
+    fn render_pallet(&self) {
         match self.outcome {
             None => {}
             Some(LowerOutcome::UpToDate) => {
@@ -1305,10 +1318,6 @@ fn parse_keeps(specs: &[String]) -> Result<Keeps, String> {
 #[derive(Default)]
 struct MetaSync {
     adopted: Vec<String>,
-
-    /// The replays the remote took and the cells they re-signed, recorded at the remote write, so
-    /// a replay whose local head then failed to move is named all the same.
-    landed: Landed,
     conflicts: Vec<MetaPalletConflicts>,
     failed: Vec<MetaPalletFailure>,
 }
@@ -1325,13 +1334,16 @@ pub(crate) enum Reconciled {
     Conflicts(MetaPalletConflicts),
 }
 
-/// Adopt the remote's non-office meta pallets and reconcile any that diverged, each on its own.
+/// Adopt the remote's non-office meta pallets and reconcile any that diverged, each on its own,
+/// recording in `landed` the replays the remote took and the cells they re-signed, at the remote
+/// write, so a replay whose local head then failed to move is named all the same.
 /// Each one — `@kv`, `@manifest`, `@tags`, `@haul` — replays its local net change onto the
 /// remote head as one parcel and lifts it. A pallet with no rules that diverged fails with its
 /// name.
 async fn sync_meta(client: &RemoteClient,
                    info: &forklift_core::model::remote::WarehouseInfo,
-                   keeps: &Keeps) -> MetaSync {
+                   keeps: &Keeps,
+                   landed: &mut Landed) -> MetaSync {
     let adopt = remote_utils::adopt_meta_pallets(client, info).await;
 
     let mut sync = MetaSync {
@@ -1368,7 +1380,7 @@ async fn sync_meta(client: &RemoteClient,
         let keep = keeps.get(name).unwrap_or(&no_keeps);
 
         let reconciled = match meta_tree::meta_rules(name) {
-            Some(rules) => replay(client, info, name, rules, *remote_head, None, "lower", keep, &mut sync.landed).await,
+            Some(rules) => replay(client, info, name, rules, *remote_head, None, "lower", keep, landed).await,
             None => Err(format!("The @{} pallet diverged from the remote and has no rules to replay it.", name)),
         };
 
@@ -1784,14 +1796,14 @@ pub(crate) fn with_resigned(error: String, resigned: &[String]) -> String {
 
 /// `error`, naming the meta pallets whose replay was lifted to the remote (`replayed`) for a reader
 /// with no report of them: they landed, whatever happened to their local heads after.
-fn with_replayed(error: String, replayed: &[String]) -> String {
+pub(crate) fn with_replayed(error: String, replayed: &[String]) -> String {
     if replayed.is_empty() {
         return error;
     }
 
     forklift_core::error::append_to_message(error, &format!(
         "Also: the local {} changes were replayed onto the remote's and lifted.",
-        crate::commands::lift::join_parts(replayed)
+        landed::join_parts(replayed)
     ))
 }
 
@@ -1806,7 +1818,7 @@ pub(crate) fn with_meta_failures(error: String, failed: &[MetaPalletFailure]) ->
 
 /// A working pallet's error, with any meta pallet conflicts named, so they are not first heard
 /// of on the lower after the working pallet is fixed.
-fn with_meta_conflicts(error: String, conflicts: &[MetaPalletConflicts]) -> String {
+pub(crate) fn with_meta_conflicts(error: String, conflicts: &[MetaPalletConflicts]) -> String {
     if conflicts.is_empty() {
         return error;
     }
