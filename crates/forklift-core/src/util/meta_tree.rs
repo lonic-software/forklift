@@ -4825,20 +4825,34 @@ mod tests {
         let fresh = vec![HeldMerge { on_remote: false, ..waiting[0].clone() }];
         assert_eq!(haul_utils::held_by_lift(&local, None, &target).unwrap(), fresh, "a remote with no @haul yet");
 
+        // Whether the remote holds a state of the haul is read from the remote's cells, not from
+        // the side the changes were judged from: a replay judges them from the common ancestor.
+        let remote_cells = cells_at(haul_utils::HAUL_PALLET_NAME, &remote, &haul_utils::HaulRules).unwrap();
+        let local_cells = cells_at(haul_utils::HAUL_PALLET_NAME, &local, &haul_utils::HaulRules).unwrap();
+        let no_target = |_: &str| None;
+        let from_root = net_diff(None, local_cells.as_deref()).unwrap();
+        assert_eq!(haul_utils::held_merges(&from_root, local_cells.as_deref(), remote_cells.as_deref(), &no_target).unwrap(),
+                   waiting, "the remote holds a state, though the ancestor had none");
+        let from_remote = net_diff(remote_cells.as_deref(), local_cells.as_deref()).unwrap();
+        assert_eq!(haul_utils::held_merges(&from_remote, local_cells.as_deref(), None, &no_target).unwrap(),
+                   fresh, "the remote holds no @haul, though the ancestor held the haul");
+
         // Dropping keeps the remote's state where it has one, else the haul it lacks.
-        assert_eq!(haul_utils::drop_held(&waiting), format!("the record with \"forklift lower --keep @haul:{}/state=theirs --confirm\"", id));
-        assert_eq!(haul_utils::drop_held(&fresh),
+        assert_eq!(haul_utils::drop_held(&waiting, &[]), format!("the record with \"forklift lower --keep @haul:{}/state=theirs --confirm\"", id));
+        assert_eq!(haul_utils::drop_held(&fresh, &[]),
                    format!("the record with \"forklift lower --keep @haul:{}=theirs --confirm\" (which drops the haul, not on the remote yet)", id));
 
         // Several records drop in one command, since a replay keeping any of them is still held.
         let other = HeldMerge { haul: "ef".repeat(32), on_remote: false, ..waiting[0].clone() };
         let third = HeldMerge { haul: "12".repeat(32), ..other.clone() };
-        assert_eq!(haul_utils::drop_held(&[waiting[0].clone(), other.clone()]),
+        assert_eq!(haul_utils::drop_held(&[waiting[0].clone(), other.clone()], &[]),
                    format!("the records with \"forklift lower --keep @haul:{}/state=theirs --keep @haul:{}=theirs --confirm\" \
                             (which drops haul efefefefefef, not on the remote yet)", id, "ef".repeat(32)));
-        assert_eq!(haul_utils::drop_held(&[other, third]),
-                   format!("the records with \"forklift lower --keep @haul:{}=theirs --keep @haul:{}=theirs --confirm\" \
-                            (which drops hauls efefefefefef and 121212121212, not on the remote yet)", "ef".repeat(32), "12".repeat(32)));
+        let fourth = HeldMerge { haul: "34".repeat(32), ..other.clone() };
+        assert_eq!(haul_utils::drop_held(&[other, third, fourth], &["--keep @haul:carried=ours".to_string()]),
+                   format!("the records with \"forklift lower --keep @haul:{}=theirs --keep @haul:{}=theirs --keep @haul:{}=theirs \
+                            --keep @haul:carried=ours --confirm\" (which drops hauls efefefefefef, 121212121212 and 343434343434, \
+                            not on the remote yet)", "ef".repeat(32), "12".repeat(32), "34".repeat(32)));
     }
 
     #[test]

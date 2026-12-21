@@ -2674,15 +2674,29 @@ fn a_replayed_tag_waits_until_the_remote_holds_its_parcel() {
     let side = pallet_head(&area, "a", "side");
     assert_success(&area.forklift("a", &["shift", "main"]));
     assert_success(&area.forklift("a", &["tag", "create", "v2", "side"]));
+    // Both cut a tag "c", on different parcels: a conflict A resolves by keeping B's.
+    assert_success(&area.forklift("a", &["tag", "create", "c", &base]));
+    assert_success(&area.forklift("b", &["tag", "create", "c", "main"]));
     diverge("w2", "b2.txt");
     let published = remote_meta_head(&area, "a", "@tags");
 
-    let held = area.forklift("a", &["lower"]);
+    let held = area.forklift("a", &["lower", "--keep", "@tags:c=theirs", "--confirm"]);
     assert!(!held.status.success(), "{}", stdout(&held));
     let why = stderr(&held);
     assert!(why.contains(&format!("@tags was not lifted: it adds a tag whose parcel the remote is not known to hold (v2 on {})", &side[..12])), "{}", why);
     assert!(why.contains("run \"forklift lower\" again"), "{}", why);
     assert_eq!(remote_meta_head(&area, "a", "@tags"), published, "the remote's @tags did not move");
+
+    // The printed drop repeats the resolution, so run as printed it does not bring the conflict back.
+    let printed = "forklift lower --keep @tags:v2=theirs --keep @tags:c=theirs --confirm";
+    assert!(why.contains(&format!("or drop the tag with \"{}\".", printed)), "{}", why);
+    let args: Vec<&str> = printed.split(' ').skip(1).collect();
+    assert_success(&area.forklift("a", &args));
+    assert!(!area.forklift("a", &["tag", "show", "v2"]).status.success(), "v2 was dropped");
+    let c = area.forklift("a", &["tag", "show", "c"]);
+    assert_success(&c);
+    assert!(!stdout(&c).contains(&base[..12]), "c is B's: {}", stdout(&c));
+    assert_eq!(remote_meta_head(&area, "a", "@tags"), Some(area.read_file("a/.forklift/meta/tags").trim().to_string()), "the rest went");
 }
 
 /// A warehouse "a" on `server` with an enrolled office, `main` and `feat` lifted, standing on main.
@@ -2867,7 +2881,68 @@ fn held_haul_merges_name_one_drop_that_keeps_the_rest_of_the_haul() {
     let shown: serde_json::Value = serde_json::from_str(&stdout(&area.forklift("a", &["--json", "haul", "show", &id]))).unwrap();
     assert_eq!(shown["data"]["status"], "open", "the merge record is dropped");
     assert!(stdout(&area.forklift("a", &["haul", "show", &id])).contains("kept"), "the comment stays");
-    assert!(!area.forklift("a", &["haul", "show", &second]).status.success(), "the haul the remote lacked is dropped");
+    let gone = area.forklift("a", &["--json", "haul", "show", &second]);
+    assert!(!gone.status.success(), "the haul the remote lacked is dropped");
+    assert!(stdout(&gone).contains("No haul matches"), "{}", stdout(&gone));
+    assert_eq!(remote_pallet_head(&server, "@haul"), Some(area.read_file("a/.forklift/meta/haul").trim().to_string()));
+}
+
+/// A lower whose replay of a diverged @haul is held names one drop that also repeats the
+/// resolutions it was given: run as printed, it drops both records (one the remote holds a state
+/// of, one it does not hold at all) and keeps the resolved conflict on a third haul.
+// Revert: leave the given resolutions out of the printed drop → it brings the conflict back.
+#[test]
+fn a_held_haul_replay_names_one_drop_that_repeats_its_resolutions() {
+    let area = TestArea::new("haul-replay-held-drop");
+    let server = Server::start(&area, None);
+    haul_warehouse(&area, &server);
+
+    let k = open_haul(&area, "a", "K");
+    let h1 = open_haul(&area, "a", "H1");
+    assert_success(&area.forklift("a", &["lift"]));
+
+    // B closes K while A moves it to new work: a conflict on K's state.
+    assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
+    assert_success(&area.forklift("b", &["haul", "close", &k]));
+    assert_success(&area.forklift("b", &["lift"]));
+
+    assert_success(&area.forklift("a", &["shift", "feat"]));
+    stack_file(&area, "a", "feat2.txt", "y\n");
+    assert_success(&area.forklift("a", &["shift", "main"]));
+    assert_success(&area.forklift("a", &["haul", "update", &k]));
+    assert_success(&area.forklift("a", &["haul", "consolidate", &h1]));
+
+    assert_success(&area.forklift("a", &["shift", "feat"]));
+    stack_file(&area, "a", "feat3.txt", "z\n");
+    assert_success(&area.forklift("a", &["shift", "main"]));
+    let h2 = open_haul(&area, "a", "H2");
+    assert_success(&area.forklift("a", &["haul", "consolidate", &h2]));
+
+    let resolved = format!("--keep @haul:{}/state=ours", k);
+    let held = area.forklift("a", &["lower", "--keep", &format!("@haul:{}/state=ours", k)]);
+    assert!(!held.status.success(), "{}", stdout(&held));
+    let why = stderr(&held);
+    assert!(why.contains(&format!("haul {} merged as", &h1[..12])) && why.contains(&format!("haul {} merged as", &h2[..12])), "{}", why);
+
+    // The records come in @haul's path order, that is by haul id; the resolutions follow.
+    let mut keeps = [format!("--keep @haul:{}/state=theirs", h1), format!("--keep @haul:{}=theirs", h2)];
+    keeps.sort();
+    let printed = format!("forklift lower {} {} --confirm", keeps.join(" "), resolved);
+    assert!(why.contains(&format!("or drop the records with \"{}\" (which drops haul {}, not on the remote yet).", printed, &h2[..12])),
+            "{}", why);
+
+    let command: Vec<&str> = printed.split(' ').skip(1).collect();
+    let dropped = area.forklift("a", &command);
+    assert_success(&dropped);
+    assert!(stdout(&dropped).contains("Replayed the local @haul"), "{}", stdout(&dropped));
+
+    let status = |id: &str| serde_json::from_str::<serde_json::Value>(&stdout(&area.forklift("a", &["--json", "haul", "show", id])))
+        .unwrap()["data"]["status"].clone();
+    assert_eq!(status(&k), "open", "K keeps A's state, as resolved");
+    assert_eq!(status(&h1), "open", "H1's merge record is dropped");
+    let gone = area.forklift("a", &["--json", "haul", "show", &h2]);
+    assert!(!gone.status.success(), "H2, which the remote lacked, is dropped");
+    assert!(stdout(&gone).contains("No haul matches"), "{}", stdout(&gone));
     assert_eq!(remote_pallet_head(&server, "@haul"), Some(area.read_file("a/.forklift/meta/haul").trim().to_string()));
 }
 

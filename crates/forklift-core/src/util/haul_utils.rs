@@ -828,9 +828,12 @@ pub struct HeldMerge {
 /// not held here, goes through: waiting would not bring that parcel, and a reader judges it on
 /// read ([`merge_proof`]).
 ///
-/// `local_cells` is the local `@haul` cells tree, where each changed state's proposal is read.
+/// `local_cells` is the local `@haul` cells tree, where each changed state's proposal is read;
+/// `remote_cells` the remote's, which says whether the remote holds a state of the haul. (A
+/// replay's changes are judged from the common ancestor, which need not be the remote's head.)
 pub fn held_merges(changes: &[CellChange],
                    local_cells: Option<&str>,
+                   remote_cells: Option<&str>,
                    remote_target_head: &dyn Fn(&str) -> Option<String>) -> Result<Vec<HeldMerge>, String> {
     let mut held = Vec::new();
 
@@ -865,7 +868,7 @@ pub fn held_merges(changes: &[CellChange],
         };
 
         if !contained {
-            let on_remote = change.before.is_some();
+            let on_remote = meta_tree::read_cell_in(remote_cells, &change.path, &HaulRules)?.is_some();
             held.push(HeldMerge { haul: haul.to_string(), parcel, target: opened.target, on_remote });
         }
     }
@@ -889,7 +892,7 @@ pub fn held_by_lift(local_head: &str,
     let after = meta_tree::cells_at(HAUL_PALLET_NAME, local_head, &HaulRules)?;
 
     let changes = meta_tree::net_diff(before.as_deref(), after.as_deref())?;
-    held_merges(&changes, after.as_deref(), remote_target_head)
+    held_merges(&changes, after.as_deref(), before.as_deref(), remote_target_head)
 }
 
 /// The fact of held merge records, for a caller to add its way out to.
@@ -904,16 +907,25 @@ pub fn describe_held(held: &[HeldMerge]) -> String {
     )
 }
 
-/// "The record(s) with" the one command that drops every held merge record by keeping the
+/// The `--keep` path, as the operator spells it, that drops a held merge record by keeping the
 /// remote's side of it: its state when the remote holds one, else the haul, which the remote does
-/// not hold yet. One command, since a replay that drops only some records is still held by the
-/// rest. It takes a replay without them; a replay with nothing else to publish is empty, and needs
-/// no signature.
-pub fn drop_held(held: &[HeldMerge]) -> String {
-    let keeps: Vec<String> = held.iter().map(|merge| match merge.on_remote {
-        true => format!("--keep @{}:{}/state=theirs", HAUL_PALLET_NAME, merge.haul),
-        false => format!("--keep @{}:{}=theirs", HAUL_PALLET_NAME, merge.haul),
-    }).collect();
+/// not hold yet.
+pub fn drop_path(merge: &HeldMerge) -> String {
+    match merge.on_remote {
+        true => format!("{}/state", merge.haul),
+        false => merge.haul.clone(),
+    }
+}
+
+/// "The record(s) with" the one command that drops every held merge record ([`drop_path`]),
+/// followed by the `carried` resolutions (`--keep` flags) the command must repeat. One command,
+/// since a replay that drops only some records is still held by the rest. It takes a replay
+/// without them; a replay with nothing else to publish is empty, and needs no signature.
+pub fn drop_held(held: &[HeldMerge], carried: &[String]) -> String {
+    let keeps: Vec<String> = held.iter()
+        .map(|merge| format!("--keep @{}:{}=theirs", HAUL_PALLET_NAME, drop_path(merge)))
+        .chain(carried.iter().cloned())
+        .collect();
 
     let what = match held.len() {
         1 => "the record",
@@ -921,11 +933,11 @@ pub fn drop_held(held: &[HeldMerge]) -> String {
     };
 
     let fresh: Vec<String> = held.iter().filter(|merge| !merge.on_remote).map(|merge| short(&merge.haul)).collect();
-    let note = match (held.len(), fresh.len()) {
-        (_, 0) => String::new(),
+    let note = match (held.len(), fresh.as_slice()) {
+        (_, []) => String::new(),
         (1, _) => " (which drops the haul, not on the remote yet)".to_string(),
-        (_, 1) => format!(" (which drops haul {}, not on the remote yet)", fresh[0]),
-        _ => format!(" (which drops hauls {}, not on the remote yet)", fresh.join(" and ")),
+        (_, [one]) => format!(" (which drops haul {}, not on the remote yet)", one),
+        (_, [rest @ .., last]) => format!(" (which drops hauls {} and {}, not on the remote yet)", rest.join(", "), last),
     };
 
     format!("{} with \"forklift lower {} --confirm\"{}", what, keeps.join(" "), note)
