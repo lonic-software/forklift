@@ -1506,11 +1506,7 @@ pub(crate) async fn replay(client: &RemoteClient,
             Some((pallet, head)) if pallet == target => Some(head.to_string()),
             _ => info.pallets.get(target).cloned(),
         };
-        let remote_cells = match remote_head {
-            Some(remote_head) => meta_tree::cells_at(name, remote_head, rules)?,
-            None => None,
-        };
-        let held = haul_utils::held_merges(plan.changes(), local_cells.as_deref(), remote_cells.as_deref(), &remote_target_head)?;
+        let held = haul_utils::held_merges(plan.changes(), local_cells.as_deref(), plan.theirs_cells(), &remote_target_head)?;
 
         if !held.is_empty() {
             let dropped: Vec<String> = held.iter().map(haul_utils::drop_path).collect();

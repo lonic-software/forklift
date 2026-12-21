@@ -816,7 +816,7 @@ pub struct HeldMerge {
     pub haul: String,
     pub parcel: String,
     pub target: String,
-    /// Whether the remote holds a state of the haul, which keeping theirs restores.
+    /// Whether the remote holds the haul, so keeping theirs at its state restores the remote's.
     pub on_remote: bool,
 }
 
@@ -829,7 +829,7 @@ pub struct HeldMerge {
 /// read ([`merge_proof`]).
 ///
 /// `local_cells` is the local `@haul` cells tree, where each changed state's proposal is read;
-/// `remote_cells` the remote's, which says whether the remote holds a state of the haul. (A
+/// `remote_cells` the remote's, which says whether the remote holds the haul. (A
 /// replay's changes are judged from the common ancestor, which need not be the remote's head.)
 pub fn held_merges(changes: &[CellChange],
                    local_cells: Option<&str>,
@@ -868,7 +868,7 @@ pub fn held_merges(changes: &[CellChange],
         };
 
         if !contained {
-            let on_remote = meta_tree::read_cell_in(remote_cells, &change.path, &HaulRules)?.is_some();
+            let on_remote = meta_tree::holds_entry(remote_cells, &haul_dir(haul))?;
             held.push(HeldMerge { haul: haul.to_string(), parcel, target: opened.target, on_remote });
         }
     }
@@ -908,8 +908,8 @@ pub fn describe_held(held: &[HeldMerge]) -> String {
 }
 
 /// The `--keep` path, as the operator spells it, that drops a held merge record by keeping the
-/// remote's side of it: its state when the remote holds one, else the haul, which the remote does
-/// not hold yet.
+/// remote's side of it: its state when the remote holds the haul, else the haul, which the remote
+/// does not hold yet.
 pub fn drop_path(merge: &HeldMerge) -> String {
     match merge.on_remote {
         true => format!("{}/state", merge.haul),

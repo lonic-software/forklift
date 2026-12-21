@@ -811,6 +811,11 @@ fn union_names<'a>(levels: &[&'a Level]) -> BTreeSet<&'a String> {
 }
 
 /// The value at a path in a cells tree.
+/// Whether a `cells/` tree read with [`cells_at`] holds anything at a path: a cell or a directory.
+pub fn holds_entry(cells: Option<&str>, path: &str) -> Result<bool, String> {
+    Ok(!matches!(resolve_entry(cells, path)?, Entry::Absent))
+}
+
 fn resolve_entry(cells: Option<&str>, path: &str) -> Result<Entry, String> {
     resolve_entry_checked(cells, path).map_err(String::from)
 }
@@ -2316,6 +2321,11 @@ impl ReplayPlan {
     /// The cells the replay would apply over the remote head.
     pub fn changes(&self) -> &[CellChange] {
         &self.changes
+    }
+
+    /// The remote head's `cells/` tree the plan was made over; `None` when it has none.
+    pub fn theirs_cells(&self) -> Option<&str> {
+        self.theirs_cells.as_deref()
     }
 }
 
@@ -4825,19 +4835,19 @@ mod tests {
         let fresh = vec![HeldMerge { on_remote: false, ..waiting[0].clone() }];
         assert_eq!(haul_utils::held_by_lift(&local, None, &target).unwrap(), fresh, "a remote with no @haul yet");
 
-        // Whether the remote holds a state of the haul is read from the remote's cells, not from
+        // Whether the remote holds the haul is read from the remote's cells, not from
         // the side the changes were judged from: a replay judges them from the common ancestor.
         let remote_cells = cells_at(haul_utils::HAUL_PALLET_NAME, &remote, &haul_utils::HaulRules).unwrap();
         let local_cells = cells_at(haul_utils::HAUL_PALLET_NAME, &local, &haul_utils::HaulRules).unwrap();
         let no_target = |_: &str| None;
         let from_root = net_diff(None, local_cells.as_deref()).unwrap();
         assert_eq!(haul_utils::held_merges(&from_root, local_cells.as_deref(), remote_cells.as_deref(), &no_target).unwrap(),
-                   waiting, "the remote holds a state, though the ancestor had none");
+                   waiting, "the remote holds the haul, though the ancestor had none");
         let from_remote = net_diff(remote_cells.as_deref(), local_cells.as_deref()).unwrap();
         assert_eq!(haul_utils::held_merges(&from_remote, local_cells.as_deref(), None, &no_target).unwrap(),
                    fresh, "the remote holds no @haul, though the ancestor held the haul");
 
-        // Dropping keeps the remote's state where it has one, else the haul it lacks.
+        // Dropping keeps the remote's state where it holds the haul, else drops the haul it lacks.
         assert_eq!(haul_utils::drop_held(&waiting, &[]), format!("the record with \"forklift lower --keep @haul:{}/state=theirs --confirm\"", id));
         assert_eq!(haul_utils::drop_held(&fresh, &[]),
                    format!("the record with \"forklift lower --keep @haul:{}=theirs --confirm\" (which drops the haul, not on the remote yet)", id));
