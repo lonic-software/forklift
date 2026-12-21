@@ -5,6 +5,7 @@ pub mod blame;
 pub mod scope_fetch;
 pub mod clone;
 pub mod lift;
+pub(crate) mod landed;
 pub mod scope_narrow;
 pub mod lower;
 pub mod park;
