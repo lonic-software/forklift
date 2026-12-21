@@ -2853,7 +2853,7 @@ fn held_haul_merges_name_one_drop_that_keeps_the_rest_of_the_haul() {
     assert!(why.contains(&format!("haul {} merged as", &id[..12])), "{}", why);
     assert!(why.contains(&format!("haul {} merged as", &second[..12])), "{}", why);
     // The records come in @haul's path order, that is by haul id.
-    let mut keeps = vec![format!("--keep @haul:{}/state=theirs", id), format!("--keep @haul:{}=theirs", second)];
+    let mut keeps = [format!("--keep @haul:{}/state=theirs", id), format!("--keep @haul:{}=theirs", second)];
     keeps.sort();
     let printed = format!("forklift lower {} --confirm", keeps.join(" "));
     assert!(why.contains(&format!("or drop the records with \"{}\" (which drops haul {}, not on the remote yet).", printed, &second[..12])),
