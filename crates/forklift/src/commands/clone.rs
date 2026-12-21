@@ -1218,12 +1218,19 @@ mod tests {
             ("valid listed", "main", &["mixed"]),
             ("valid unlisted", "feature", &["fresh", "foreign", "mixed"]),
         ];
-        // For `--pallet`, the remote's default beside it: one this build checks out (unborn
-        // unless listed), and two it cannot.
-        let defaults = ["dev", "Bad Default", "@office"];
+        // For `--pallet`, the remote's default beside it: two this build checks out ("dev"
+        // unborn, "main" listed where the state lists it), and two it cannot.
+        let defaults = ["dev", "main", "Bad Default", "@office"];
 
         let mut cells = 0;
         for (state, pallets) in &states {
+            // `--pallet` naming the remote's default: it resolves exactly when a plain clone does.
+            for default in defaults {
+                cells += 1;
+                let cell = format!("{} remote, --pallet naming its default {:?}", state, default);
+                check_request(&cell, &info(default, pallets), Some(default), matches!(default, "dev" | "main"));
+            }
+
             for (class, name, possible_in) in &classes {
                 if !possible_in.contains(state) {
                     continue;
@@ -1246,15 +1253,8 @@ mod tests {
                     check_request(&cell, &info(default, pallets), Some(name), accepted);
                 }
             }
-
-            // `--pallet` naming the remote's default: it resolves exactly when a plain clone does.
-            for default in defaults {
-                cells += 1;
-                let cell = format!("{} remote, --pallet naming its default {:?}", state, default);
-                check_request(&cell, &info(default, pallets), Some(default), default == "dev");
-            }
         }
-        assert_eq!(cells, 57, "every possible cell of request x name class x remote state x default was visited");
+        assert_eq!(cells, 72, "every possible cell of request x name class x remote state x default was visited");
     }
 
     /// The handshake `resolve_pallet` reads, from the default pallet and the listed pallets.
