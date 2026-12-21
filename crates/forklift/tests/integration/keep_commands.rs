@@ -15,20 +15,20 @@ const SITES: &[(&str, &str, &str)] = &[
     ("crates/forklift/src/commands/lift.rs", "with_drop_hint", "a template"),
     // An example naming one of the conflicts, to be repeated "for each named path".
     ("crates/forklift/src/commands/lower.rs", "meta_conflict_refusal", "an example"),
-    // The user's own --keep value, respelled with the "@" it lacked.
+    // The user's own --keep value: respelled with the "@" it lacked, and quoted in its refusals.
     ("crates/forklift/src/commands/lower.rs", "parse_keeps", "the user's value"),
 ];
 
 /// How many `--keep` flags a line formats: a `--keep ` followed by a word that holds a
 /// placeholder (`{}`, `{name}`, `{:?}`), or by a string continued on the next line (`\`), which is
-/// counted unread. A quoted `--keep` value in a refusal (`\"--keep {}\"`: an escaped quote just
-/// before it, and no side in the word) is not a flag.
+/// counted unread. A quoted value in a refusal (`\"--keep {}\"`) counts too, since nothing on the
+/// line tells it from a printed flag whose whole value arrives through the placeholder: its
+/// function is listed instead.
 fn formatted_keeps(line: &str) -> usize {
     line.match_indices("--keep ")
         .filter(|(at, flag)| {
             let word = line[at + flag.len()..].split_whitespace().next().unwrap_or_default();
-            let quoted = line[..*at].ends_with("\\\"") && !word.contains('=');
-            (word.contains('{') && !quoted) || word == "\\"
+            word.contains('{') || word == "\\"
         })
         .count()
 }
@@ -43,12 +43,13 @@ fn found_sites() -> Vec<(String, String)> {
     production_sites(&dirs, formatted_keeps)
 }
 
-/// The scan counts a formatted flag, and not a quoted value or a flag with nothing filled in.
+/// The scan counts a formatted flag, quoted or not, and not a flag with nothing filled in.
 #[test]
 fn the_scan_finds_a_formatted_keep_flag() {
     assert_eq!(formatted_keeps(r#"format!("--keep @{}:{}=theirs", a, b)"#), 1);
     assert_eq!(formatted_keeps(r#"format!("lower --keep @haul:{}=theirs --keep {}=ours", a, b)"#), 2);
-    assert_eq!(formatted_keeps(r#"format!("\"--keep {}\" is not of the form", spec)"#), 0);
+    assert_eq!(formatted_keeps(r#"format!("\"--keep {}\" is not of the form", spec)"#), 1);
+    assert_eq!(formatted_keeps(r#"format!("with \"--keep {} --confirm\"", spec)"#), 1);
     assert_eq!(formatted_keeps(r#""forklift lower --keep @kv:a=theirs --confirm""#), 0);
     assert_eq!(formatted_keeps(r#"format!("lower --keep @haul:{path}=theirs --keep @{name}:{:?}=ours")"#), 2);
     assert_eq!(formatted_keeps(r#""forklift lower --keep \"#), 1);

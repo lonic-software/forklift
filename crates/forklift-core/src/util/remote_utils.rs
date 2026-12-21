@@ -30,7 +30,7 @@ use crate::util::scope_utils::{self, PathScope, ScopeClass};
 use crate::util::body_utils::{self, BodyReadError, JsonReadError};
 use crate::util::object_utils::MAX_OBJECT_BYTES;
 use crate::util::{
-    audit_utils, bundle_utils, config_utils, fetch_ledger, file_utils, haul_utils, held_heads, merge_utils, meta_tree, object_utils,
+    audit_utils, bundle_utils, config_utils, fetch_ledger, file_utils, held_heads, merge_utils, meta_tree, object_utils,
     office_utils, origin_utils, pack_utils, pallet_utils, redaction_utils, sealed_utils, sign_utils, tag_utils, take_utils,
     tree_utils, trust_utils,
 };
@@ -9526,55 +9526,6 @@ fn reset_in_a_new_clone(subject: &str) -> String {
 const NO_CLONE_VERIFIES: &str = "No new clone of the remote verifies its office now, so none can make \
     the reset either.";
 
-/// The outcome of lifting one meta pallet (its wire ref, e.g. `@manifest`).
-pub struct MetaPalletLift {
-    pub pallet: String,
-
-    /// The lift, or why it failed: a divergence (lower first), a remote that is ahead, a
-    /// refusal of the pallet's content, or a failed transfer.
-    pub result: Result<LiftResult, String>,
-}
-
-/// Lift the local `@haul` head, unless it would publish a merge record whose parcel the remote's
-/// target is not known to hold ([`haul_utils::held_by_lift`]): then nothing is lifted and the
-/// outcome fails naming each held record and its way out. Runs after the working pallet's lift
-/// attempt, whatever its outcome; `landed` is `(pallet, head)` when that lift landed, and stands
-/// in for the handshake's head of that pallet.
-///
-/// # Returns
-/// * `None` - There is no local `@haul` head.
-/// * `Some(MetaPalletLift)` - The lift, or why it failed or was held.
-pub async fn lift_haul_pallet(client: &RemoteClient,
-                              info: &WarehouseInfo,
-                              landed: Option<(&str, &str)>) -> Option<MetaPalletLift> {
-    let wire = pallet_utils::PalletRef::meta(haul_utils::HAUL_PALLET_NAME).to_wire();
-
-    let local_head = match pallet_utils::get_meta_pallet_head(haul_utils::HAUL_PALLET_NAME) {
-        Ok(Some(local_head)) => local_head,
-        Ok(None) => return None,
-        Err(why) => return Some(MetaPalletLift { pallet: wire, result: Err(why) }),
-    };
-
-    let remote_head = info.pallets.get(&wire).map(String::as_str);
-
-    let remote_target_head = |target: &str| match landed {
-        Some((pallet, head)) if pallet == target => Some(head.to_string()),
-        _ => info.pallets.get(target).cloned(),
-    };
-
-    let result = match haul_utils::held_by_lift(&local_head, remote_head, &remote_target_head) {
-        Err(why) => Err(why),
-        Ok(held) if !held.is_empty() => haul_utils::drop_held(&held, &BTreeMap::new()).and_then(|drop| Err(format!(
-            "{}. It goes once the remote's target holds the parcel: an operator who may write the target \
-             lifts it (lowering it first when the remote's head is not held here), then lift again; or \
-             drop {}.",
-            haul_utils::describe_held(&held), drop))),
-        Ok(_) => lift_pallet(client, &wire, &local_head, remote_head, None, info, &Progress::NONE).await,
-    };
-
-    Some(MetaPalletLift { pallet: wire, result })
-}
-
 /// The tags among `published` whose subject parcel the remote is not known to hold, which a lift
 /// or replay of `@tags` holds back. A subject counts as held when it is in the history of one of
 /// the remote's working pallets: judged first from the local store, against each head the
@@ -9620,44 +9571,6 @@ pub async fn held_tags(client: &RemoteClient,
     }
 
     undecided
-}
-
-/// Lift the local `@tags` head, unless it would publish a tag whose parcel the remote is not known
-/// to hold ([`held_tags`]): then nothing is lifted and the outcome fails naming each held tag and
-/// its way out. Runs after the working pallet's lift attempt, whatever its outcome; `landed` is
-/// `(pallet, head)` when that lift landed.
-///
-/// # Returns
-/// * `None` - There is no local `@tags` head.
-/// * `Some(MetaPalletLift)` - The lift, or why it failed or was held.
-pub async fn lift_tags_pallet(client: &RemoteClient,
-                              info: &WarehouseInfo,
-                              landed: Option<(&str, &str)>) -> Option<MetaPalletLift> {
-    let wire = pallet_utils::PalletRef::meta(tag_utils::TAGS_PALLET_NAME).to_wire();
-
-    let local_head = match pallet_utils::get_meta_pallet_head(tag_utils::TAGS_PALLET_NAME) {
-        Ok(Some(local_head)) => local_head,
-        Ok(None) => return None,
-        Err(why) => return Some(MetaPalletLift { pallet: wire, result: Err(why) }),
-    };
-
-    let remote_head = info.pallets.get(&wire).map(String::as_str);
-
-    let held = match tag_utils::published_by_lift(&local_head, remote_head) {
-        Ok(published) => Ok(held_tags(client, info, landed, published).await),
-        Err(why) => Err(why),
-    };
-
-    let result = match held {
-        Err(why) => Err(why),
-        Ok(held) if !held.is_empty() => tag_utils::drop_held(&held, &BTreeMap::new()).and_then(|drop| Err(format!(
-            "{}. It goes once a pallet of the remote holds the parcel: lift a pallet whose history holds it \
-             here, if one does, and it goes with that lift; or drop {}.",
-            tag_utils::describe_held(&held), drop))),
-        Ok(_) => lift_pallet(client, &wire, &local_head, remote_head, None, info, &Progress::NONE).await,
-    };
-
-    Some(MetaPalletLift { pallet: wire, result })
 }
 
 /// Whether the local head of a meta pallet is ahead of the remote's: it descends from it and is

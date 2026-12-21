@@ -9,7 +9,7 @@
 //! `told`, and one that claims the set was said without building it here.
 
 use forklift_core::util::remote_utils::AnchorSent;
-use crate::commands::lower::{self, MetaPalletConflicts, MetaPalletFailure};
+use crate::commands::lower::{self, HeldDrop, MetaPalletConflicts, MetaPalletFailure};
 use crate::output;
 
 /// Which command's words the landed set is told in.
@@ -46,6 +46,10 @@ pub(crate) struct Landed {
     /// The one command that drops what holds every failed meta pallet, when their own messages
     /// leave it out.
     drop_all: Option<String>,
+
+    /// A lift's meta pallets held with a drop in this attempt, by their place in `failed`, whose
+    /// refusals [`Landed::settle_held`] writes there once every meta pallet was tried.
+    held: Vec<(usize, Box<HeldDrop>)>,
 }
 
 /// How an attempt failed. Its error is read out only by [`Landed::told`].
@@ -95,6 +99,7 @@ impl Landed {
             failed: Vec::new(),
             conflicts: Vec::new(),
             drop_all: None,
+            held: Vec::new(),
         }
     }
 
@@ -130,10 +135,26 @@ impl Landed {
         self.failed.push(failure);
     }
 
+    /// A meta pallet held in this attempt with a way out that drops local changes, which
+    /// [`Landed::settle_held`] tells, alone or with the other held pallets' drops.
+    pub(crate) fn held(&mut self, pallet: String, drop: Box<HeldDrop>) {
+        self.held.push((self.failed.len(), drop));
+        self.failed.push(MetaPalletFailure::new(pallet, String::new()));
+    }
+
+    /// Write the refusals of the pallets held in this attempt, and the one command that drops what
+    /// holds them all when no pallet's own drop is it ([`lower::settle_held`]). A lift resolves
+    /// nothing, so the command repeats no resolution of its own.
+    pub(crate) fn settle_held(&mut self) {
+        let held = std::mem::take(&mut self.held);
+        self.drop_all = lower::settle_held(&mut self.failed, held, &lower::Keeps::new(), &[]);
+    }
+
     /// Forget the failures of an earlier attempt, which this one tries again.
     pub(crate) fn clear_failed(&mut self) {
         self.failed.clear();
         self.drop_all = None;
+        self.held.clear();
     }
 
     /// The meta pallets that failed and conflicted while a lower synced them, and the one command
