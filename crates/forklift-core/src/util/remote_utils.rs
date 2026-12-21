@@ -13039,11 +13039,13 @@ mod tests {
         let info = serve("main", "@future", "feature/gone").expect("valid names, an unknown meta pallet's included, pass");
         assert!(info.pallets.contains_key("@future"), "the unknown meta pallet is kept");
 
-        let escape = "\u{1b}[31mx";
+        // A token no message holds, so the remote's name shows if repeated: the refusal's frame
+        // neutralizes the escape itself whether or not the name is repeated.
+        let escape = "\u{1b}[31mzq9";
         let rows = [
             ("a meta pallet's key", serve("main", &format!("@k{}", escape), "gone")),
             ("a user pallet's key", serve("main", &format!("m{}", escape), "gone")),
-            ("a key that climbs", serve("main", "../x", "gone")),
+            ("a key that climbs", serve("main", "../zq9", "gone")),
             ("a tombstone's key", serve("main", "@kv", &format!("g{}", escape))),
             ("the default pallet", serve(&format!("d{}", escape), "@kv", "gone")),
         ];
@@ -13051,7 +13053,7 @@ mod tests {
         for (place, answer) in rows {
             let error = answer.err().unwrap_or_else(|| panic!("an invalid name as {} must be refused", place));
             assert!(error.contains("not a valid pallet name"), "{}: {}", place, error);
-            assert!(!error.contains('\u{1b}'), "{}: the remote's name is not repeated: {}", place, error);
+            assert!(!error.contains("zq9"), "{}: the remote's name is not repeated: {}", place, error);
         }
     }
 
