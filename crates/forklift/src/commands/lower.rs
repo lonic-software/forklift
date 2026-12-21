@@ -1420,6 +1420,32 @@ async fn sync_meta(client: &RemoteClient,
     sync
 }
 
+/// The `--keep` flags of this lower's resolutions on `name` that a drop of the paths `dropped`
+/// (as the operator spells them) must repeat: run without them, the printed drop would bring
+/// back the conflicts they resolved. A resolution at, beneath or above a dropped path is replaced
+/// by the drop.
+fn carried_keeps(name: &str,
+                 rules: &dyn PalletRules,
+                 keep: &BTreeMap<String, KeepSide>,
+                 dropped: &[String]) -> Result<Vec<String>, String> {
+    let dropped: Vec<String> = dropped.iter().map(|path| rules.resolution_path(path)).collect::<Result<_, _>>()?;
+    let nested = |inner: &str, outer: &str| inner.strip_prefix(outer).is_some_and(|rest| rest.starts_with('/'));
+    let overlaps = |path: &str| dropped.iter().any(|drop| path == drop || nested(path, drop) || nested(drop, path));
+
+    Ok(keep.iter()
+        .filter(|(path, _)| !overlaps(path))
+        .map(|(path, side)| format!(
+            "--keep @{}:{}={}",
+            name,
+            rules.display_path(path),
+            match side {
+                KeepSide::Ours => "ours",
+                KeepSide::Theirs => "theirs",
+            }
+        ))
+        .collect())
+}
+
 /// Replay a meta pallet's local net change onto the remote head — or, when the remote holds no
 /// head (`None`), as a root parcel — and lift the result. The remote's new parcels were
 /// verified when they were adopted. The local head moves only once the remote has accepted the
@@ -1480,9 +1506,12 @@ pub(crate) async fn replay(client: &RemoteClient,
             Some((pallet, head)) if pallet == target => Some(head.to_string()),
             _ => info.pallets.get(target).cloned(),
         };
-        let held = haul_utils::held_merges(plan.changes(), local_cells.as_deref(), &remote_target_head)?;
+        let held = haul_utils::held_merges(plan.changes(), local_cells.as_deref(), plan.theirs_cells(), &remote_target_head)?;
 
         if !held.is_empty() {
+            let dropped: Vec<String> = held.iter().map(haul_utils::drop_path).collect();
+            let carried = carried_keeps(name, rules, keep, &dropped)?;
+
             let mut targets: Vec<String> = held.iter().map(|merge| format!("\"forklift lower {}\"", merge.target)).collect();
             targets.sort();
             targets.dedup();
@@ -1490,8 +1519,8 @@ pub(crate) async fn replay(client: &RemoteClient,
             return Err(format!(
                 "{}. Once the remote's target holds the parcel (an operator who may write it lifts it \
                 there) and this warehouse holds that head ({} fetches it), run \"forklift {}\" \
-                again; or drop the record with {}.",
-                haul_utils::describe_held(&held), targets.join(" and "), command, haul_utils::drop_held(&held)
+                again; or drop {}.",
+                haul_utils::describe_held(&held), targets.join(" and "), command, haul_utils::drop_held(&held, &carried)
             ));
         }
     }
@@ -1502,11 +1531,14 @@ pub(crate) async fn replay(client: &RemoteClient,
         let held = remote_utils::held_tags(client, info, landed, published).await;
 
         if !held.is_empty() {
+            let dropped: Vec<String> = held.iter().map(|tag| tag.name.clone()).collect();
+            let carried = carried_keeps(name, rules, keep, &dropped)?;
+
             return Err(format!(
                 "{}. Once a pallet of the remote holds the parcel (\"forklift lift\" from a pallet whose \
                 history holds it here, if one does, sends it), run \"forklift {}\" again; or drop \
                 {}.",
-                tag_utils::describe_held(&held), command, tag_utils::drop_held(&held)
+                tag_utils::describe_held(&held), command, tag_utils::drop_held(&held, &carried)
             ));
         }
     }

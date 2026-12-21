@@ -1264,10 +1264,12 @@ until it lowers the target. `lift` sends `@haul` after the working pallet, and h
 merge whose parcel the remote's target does not hold yet; lifting the target (lowering it
 first if someone else moved it) lets it go. A `lower` that replays a diverged `@haul` holds it
 the same way: once the target is lifted and lowered here, `lower` again. Either way, an
-operator who cannot lift the target drops the record instead, as the message names it:
-`lower --keep @haul:<haul>/state=theirs --confirm` puts back the remote's state of the haul and keeps
-its reviews and comments, or, for a haul the remote does not hold yet,
-`lower --keep @haul:<haul>=theirs --confirm` drops the haul.
+operator who cannot lift the target drops the records instead, with the one
+`lower ... --confirm` the message names, which carries a `--keep` for each held record (and
+repeats the lower's other resolutions of `@haul`):
+`--keep @haul:<haul>/state=theirs` puts back the remote's state of the haul and keeps its reviews
+and comments, or, for a haul the remote does not hold yet, `--keep @haul:<haul>=theirs` drops the
+haul.
 
 This release is **intra-warehouse** (pallet → pallet), and reviews are **recorded but not
 enforced** — any writer of the target can merge (approval-gating is a later policy layer).

@@ -359,11 +359,14 @@ pub fn describe_held(held: &[PublishedTag]) -> String {
     )
 }
 
-/// "The tag(s) with" the one command that drops every held tag: keeping the remote's side of each path takes a
-/// replay without them. One command, since a replay that drops only some is still held by the rest.
-pub fn drop_held(held: &[PublishedTag]) -> String {
+/// "The tag(s) with" the one command that drops every held tag, followed by the `carried`
+/// resolutions (`--keep` flags) the command must repeat: keeping the remote's side of each path
+/// takes a replay without them. One command, since a replay that drops only some is still held by
+/// the rest.
+pub fn drop_held(held: &[PublishedTag], carried: &[String]) -> String {
     let keeps: Vec<String> = held.iter()
         .map(|tag| format!("--keep @{}:{}=theirs", TAGS_PALLET_NAME, tag.name))
+        .chain(carried.iter().cloned())
         .collect();
 
     let what = match held.len() {
