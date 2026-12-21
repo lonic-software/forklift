@@ -841,6 +841,21 @@ fn resolve_pallet(info: &WarehouseInfo, pallet: Option<String>) -> Result<Pallet
     let explicitly_requested = pallet.is_some();
     let pallet_name = pallet.unwrap_or_else(|| info.default_pallet.clone());
 
+    // A name this build cannot check out would otherwise be found only when its ref is written,
+    // after the whole history was downloaded. The remote's default may follow naming rules this
+    // build does not (the handshake lets such a name through), so its way out is to name one.
+    if let Err(problem) = pallet_utils::validate_pallet_name(&pallet_name) {
+        if explicitly_requested {
+            return Err(problem);
+        }
+
+        return Err(format!(
+            "The remote's default pallet cannot be checked out here: {}. Name the pallet to \
+            check out with --pallet.",
+            problem
+        ));
+    }
+
     if let Some(remote_head) = info.pallets.get(&pallet_name) {
         return Ok(PalletResolution { pallet_name, remote_head: Some(remote_head.clone()) });
     }
@@ -1066,6 +1081,42 @@ mod tests {
             CoreError::Refusal { code, message, details, .. } => (code, message, details.unwrap()),
             other => panic!("expected a refusal, got {:?}", other),
         }
+    }
+
+    /// A pallet name this build cannot check out is refused from the handshake alone, before
+    /// anything is fetched: it used to fail only at the ref write, after the whole download. The
+    /// remote's own default is told to name a pallet with --pallet; a --pallet the user typed is
+    /// told only what is wrong with it.
+    /// Revert: drop the check → the unparseable rows resolve; drop the default's sentence → its
+    /// row's "--pallet" assertion fails.
+    #[test]
+    fn a_pallet_name_this_build_cannot_check_out_is_refused_before_any_fetch() {
+        let hash = "ab".repeat(32);
+        let info = |default_pallet: &str| -> WarehouseInfo {
+            serde_json::from_value(serde_json::json!({
+                "protocol": forklift_core::model::remote::PROTOCOL_VERSION,
+                "default_pallet": default_pallet,
+                "pallets": { "main": hash, "Trunk": hash, "@office": hash },
+                "trust": null,
+            })).unwrap()
+        };
+
+        let resolved = resolve_pallet(&info("main"), None).unwrap();
+        assert_eq!((resolved.pallet_name.as_str(), resolved.remote_head.as_deref()), ("main", Some(hash.as_str())));
+        let resolved = resolve_pallet(&info("Trunk"), Some("main".to_string())).unwrap();
+        assert_eq!(resolved.pallet_name, "main", "a pallet named by the user replaces a default this build cannot use");
+
+        let error = resolve_pallet(&info("Trunk"), None).err().expect("an unparseable default must be refused");
+        assert!(error.contains("not a valid pallet name"), "{}", error);
+        assert!(error.contains("--pallet"), "the default's way out is to name a pallet: {}", error);
+
+        let error = resolve_pallet(&info("main"), Some("Trunk".to_string())).err()
+            .expect("an unparseable --pallet must be refused, even one the remote lists");
+        assert!(error.contains("not a valid pallet name"), "{}", error);
+
+        let error = resolve_pallet(&info("main"), Some("@office".to_string())).err()
+            .expect("a meta pallet is not checked out as the working pallet");
+        assert!(error.contains("not a valid pallet name"), "{}", error);
     }
 
     #[test]

@@ -1843,7 +1843,9 @@ downloaded or created; a mismatch refuses with `trust_changed` (exit 22). See
 
 The remote is contacted before anything is written, and a `--pallet` typo is checked against the
 handshake's own answer before anything is fetched, so a bad URL, a bad token, an unreachable
-host, or a pallet that does not exist all leave the target exactly as it was found.
+host, or a pallet that does not exist all leave the target exactly as it was found. So does a
+pallet name this version cannot check out: the remote's default may follow other naming rules, and
+then `--pallet` names the pallet to check out instead.
 
 **A clone that fails partway keeps what it fetched.** Once clone has claimed the target
 directory (created it, or found it empty, and put its `.forklift` folder there), the directory
