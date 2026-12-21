@@ -1863,7 +1863,7 @@ pub enum RemoteAction {
         url: String,
 
         /// The bearer token for the new origin, stored as remote.token when the move completes
-        /// (default: the current remote.token)
+        /// (default: FORKLIFT_REMOTE_TOKEN, else the current remote.token)
         #[arg(long)]
         token: Option<String>,
     },

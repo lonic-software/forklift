@@ -295,6 +295,10 @@ fn mode(path: &Path) -> u32 {
 #[test]
 fn a_file_holding_the_token_is_readable_by_its_owner_alone() {
     let area = Area::new("token-mode");
+    // Widened by hand first, so the narrowing is the write's and not a strict umask's.
+    area.run_ok(&["config", "unset", "remote.token"]);
+    std::fs::set_permissions(area.config(), std::fs::Permissions::from_mode(0o644)).unwrap();
+    area.run_ok(&["config", "set", "remote.token", TOKEN]);
     assert_eq!(mode(&area.config()), 0o600, "setting the token narrows the warehouse file");
 
     std::fs::set_permissions(area.config(), std::fs::Permissions::from_mode(0o640)).unwrap();

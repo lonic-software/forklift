@@ -91,8 +91,12 @@ pub async fn handle_command(url: &str,
         );
     }
 
-    // Dialed with, never remembered: the record and the configuration keep only a --token.
-    let environment_token = config_utils::environment_token(std::env::var_os(config_utils::ENV_REMOTE_TOKEN))?;
+    // Dialed with, never remembered: the record and the configuration keep only a --token. A
+    // --token outranks it, so with one given the variable is not read at all.
+    let environment_token = match token {
+        Some(_) => None,
+        None => config_utils::environment_token(std::env::var_os(config_utils::ENV_REMOTE_TOKEN))?,
+    };
 
     let target = Path::new(directory);
 

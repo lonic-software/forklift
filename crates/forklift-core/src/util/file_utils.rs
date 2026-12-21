@@ -1619,11 +1619,25 @@ pub(crate) fn staged_temp_base(file_name: &str) -> Option<&str> {
 /// cleans it up. Retrying on `AlreadyExists`, rather than checking first, costs nothing when
 /// nothing collides and leaves no window between the check and the create. Any other error
 /// returns.
-fn create_fresh_temp(file_path: &Path,
+///
+/// For [`Access::OwnerOnly`] the file is created `0600` on Unix (the umask can only narrow it), so
+/// it is never open to anyone else, not even empty: a descriptor another user opened while it was
+/// wider would read whatever is written to it later.
+fn create_fresh_temp(file_path: &Path, access: Access,
                      mut next_name: impl FnMut(&Path) -> Result<PathBuf, String>) -> Result<(PathBuf, std::fs::File), String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    if access == Access::OwnerOnly {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = access;
+
     loop {
         let path = next_name(file_path)?;
-        match std::fs::File::create_new(&path) {
+        match options.open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("Error while writing file \"{}\": {}", path.to_string_lossy(), e)),
@@ -1896,7 +1910,7 @@ pub(crate) fn replace_file_unsynced(file_path: &Path, content: &[u8]) -> Result<
 /// step fails. `sync` says whether the replacement's bytes are fsynced before the rename; the
 /// folder sync, if any, is the caller's. The replacement takes `mode_of`'s permissions.
 fn publish_replacement(file_path: &Path, content: &[u8], sync: bool, mode_of: &Path, access: Access) -> Result<(), String> {
-    let (temporary_file_path, file) = create_fresh_temp(file_path, temp_path_for)?;
+    let (temporary_file_path, file) = create_fresh_temp(file_path, access, temp_path_for)?;
     let temporary_file_path = temporary_file_path.as_path();
 
     let written = write_replacement(file, temporary_file_path, mode_of, access, content, sync).and_then(|()|
@@ -1969,7 +1983,24 @@ fn replacement_mode(existing: Option<u32>, access: Access) -> Option<u32> {
 
 #[cfg(all(test, unix))]
 mod replacement_mode_tests {
-    use super::{replacement_mode, Access};
+    use super::{create_fresh_temp, replacement_mode, Access};
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A secret's temp file is never open to anyone else, even before it is narrowed and filled.
+    /// Revert: create it without a mode (the umask's 0644) → red.
+    #[test]
+    fn a_secret_temp_is_created_owner_only() {
+        let dir = std::env::temp_dir().join(format!("forklift-secret-temp-{}", std::process::id()));
+        let _ = super::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("config.toml");
+        let temp = target.with_extension("tmp");
+
+        let (path, _file) = create_fresh_temp(&target, Access::OwnerOnly, |_| Ok(temp.clone())).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o077, 0, "the empty temp is readable beyond its owner: {:o}", mode);
+        super::remove_dir_all(&dir).unwrap();
+    }
 
     /// Revert: OwnerOnly keeps the mode (`Some(mode)`) → the 0644 row reads 0644 → red. Revert:
     /// an absent file left at the umask (`None`) → the absent row reads None → red.
@@ -6669,7 +6700,7 @@ pub(crate) mod tests {
         }
 
         let mut source = names.clone().into_iter();
-        let (fresh, _file) = create_fresh_temp(&target, |_| Ok(source.next().expect("asked past the last name")))
+        let (fresh, _file) = create_fresh_temp(&target, Access::Kept, |_| Ok(source.next().expect("asked past the last name")))
             .expect("a stale temp must not block the write");
         assert_eq!(fresh, names[3], "the first name that does not exist must be the one created");
         for litter in &names[..3] {
@@ -6679,7 +6710,7 @@ pub(crate) mod tests {
         // Any other failure returns rather than retrying forever.
         let missing = dir.join("absent").join("metadata.tmp~1-0");
         let mut asked = 0;
-        let result = create_fresh_temp(&target, |_| { asked += 1; Ok(missing.clone()) });
+        let result = create_fresh_temp(&target, Access::Kept, |_| { asked += 1; Ok(missing.clone()) });
         assert!(result.is_err() && asked == 1, "a missing folder must fail at once, asked {} times", asked);
         let _ = remove_dir_all(&dir);
     }

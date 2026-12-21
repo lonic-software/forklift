@@ -128,8 +128,10 @@ async fn check_and_rewrite(target: &str,
 
     let checked = origin_check::check_new_origin(&client, &info, store_access, &events::progress()).await?;
 
-    // The previous origin is dialed with the token configured for it, whatever the new one's is.
-    let previous_token = config_utils::remote_token()?;
+    // The previous origin is dialed with the token configured for it (remote.token), whatever
+    // --token or FORKLIFT_REMOTE_TOKEN gave the new one: the variable is not tied to a server, and
+    // a move is the one command that dials two, so it goes only to the server being moved to.
+    let previous_token = config_utils::get_effective_value(config_utils::KEY_REMOTE_TOKEN)?.map(|(value, _)| value);
     let judged = origin_check::judge_withheld(&checked.withheld, previous, target, previous_token).await?;
 
     let lock = RefLock::acquire()?;

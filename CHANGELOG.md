@@ -15,7 +15,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 - **The remote token can come from `FORKLIFT_REMOTE_TOKEN`.** A CI job or a script can now
   authenticate without putting the token on a command line or in a file. The variable outranks
   `remote.token` in either configuration file, a `--token` outranks it, and nothing ever writes it
-  down. Set but empty, it is refused rather than ignored.
+  down. `remote move` dials only the new server with it, never the previous origin. Set but empty,
+  or holding a control character such as a trailing newline, it is refused rather than ignored.
 
 - **`forklift-server`'s admission hook is asked about reads too.** A deployment's admission policy
   can now refuse fetches as well as writes: object and signature downloads, batch fetches and the
@@ -142,9 +143,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Changed
 
-- **A file holding the remote token is readable by its owner alone (Unix).** A configuration write
-  that leaves `remote.token` in the file clears its group and other permission bits, and a new file
-  holding one is created `0600`, whatever the umask. The same goes for an unfinished clone's record
+- **A file Forklift writes with the remote token in it is readable by its owner alone (Unix).** A
+  configuration write that leaves `remote.token` in the file clears its group and other permission
+  bits, and a new file holding one is created `0600`, whatever the umask. A file that already holds
+  a token keeps its mode until Forklift next writes it. The same goes for an unfinished clone's record
   holding a `--token` and the damaged copy `heal --config` sets aside. Before, a token set with
   `config set` or `clone --token` usually landed in a world-readable file. Windows sets no
   permission; the file takes its folder's access.

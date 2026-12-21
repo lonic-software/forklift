@@ -1017,9 +1017,10 @@ pub fn get_effective_value(key: &str) -> Result<Option<(String, ConfigScope)>, S
 /// # Returns
 /// * `Ok(Some(String))` - The token.
 /// * `Ok(None)`         - Neither the variable nor the key is set.
-/// * `Err(String)`      - The variable is set but empty or not valid Unicode (refused rather than
-///                        read as unset, so a missing CI secret is not silently replaced by a token
-///                        from a configuration file), or a configuration file could not be read.
+/// * `Err(String)`      - The variable is set but empty, holds a control character, or is not
+///                        valid Unicode (refused rather than read as unset, so a missing CI
+///                        secret is not silently replaced by a token from a configuration file),
+///                        or a configuration file could not be read.
 pub fn remote_token() -> Result<Option<String>, String> {
     match environment_token(std::env::var_os(ENV_REMOTE_TOKEN))? {
         Some(token) => Ok(Some(token)),
@@ -1032,23 +1033,30 @@ pub fn remote_token() -> Result<Option<String>, String> {
 /// # Returns
 /// * `Ok(Some(String))` - The variable holds a token.
 /// * `Ok(None)`         - The variable is unset.
-/// * `Err(String)`      - The variable is set but blank ([`is_blank`]) or not valid Unicode.
+/// * `Err(String)`      - The variable is set but blank ([`is_blank`]), holds a control character
+///                        (a newline from a secret file), or is not valid Unicode.
 pub fn environment_token(value: Option<std::ffi::OsString>) -> Result<Option<String>, String> {
     let Some(value) = value else {
         return Ok(None);
     };
 
     match value.into_string() {
-        Ok(token) if !is_blank(&token) => Ok(Some(token)),
-        Ok(_) => Err(format!(
+        Ok(token) if is_blank(&token) => Err(format!(
             "The environment variable {} is set but empty. Give it the remote's token, or unset it \
-             to use the configured {}.",
-            ENV_REMOTE_TOKEN, KEY_REMOTE_TOKEN
+             if no token should come from the environment.",
+            ENV_REMOTE_TOKEN
         )),
+        Ok(token) if token.chars().any(char::is_control) => Err(format!(
+            "The environment variable {} holds a control character (a trailing newline, perhaps), \
+             which a token cannot carry. Give it the token alone, or unset it if no token should \
+             come from the environment.",
+            ENV_REMOTE_TOKEN
+        )),
+        Ok(token) => Ok(Some(token)),
         Err(_) => Err(format!(
             "The environment variable {} is not valid Unicode, so it cannot be sent as a token. Give \
-             it the remote's token, or unset it to use the configured {}.",
-            ENV_REMOTE_TOKEN, KEY_REMOTE_TOKEN
+             it the remote's token, or unset it if no token should come from the environment.",
+            ENV_REMOTE_TOKEN
         )),
     }
 }
@@ -1903,6 +1911,10 @@ mod tests {
         for blank in ["", "  "] {
             let refused = environment_token(Some(blank.into())).unwrap_err();
             assert!(refused.contains("FORKLIFT_REMOTE_TOKEN is set but empty"), "{:?}: {}", blank, refused);
+        }
+        for controlled in ["tok\n", "t\tok"] {
+            let refused = environment_token(Some(controlled.into())).unwrap_err();
+            assert!(refused.contains("FORKLIFT_REMOTE_TOKEN holds a control character"), "{:?}: {}", controlled, refused);
         }
         #[cfg(unix)]
         {
