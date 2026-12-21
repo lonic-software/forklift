@@ -1027,6 +1027,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **The AWS head refuses a damaged pallet item instead of reading past it.** An item in its
+  table that held both a head and a tombstone, neither, or a value that is not a hash was read as
+  live or as missing. A pallet read as missing dropped out of the head's listing, so the round of
+  chunk deletion could delete content only its history kept. Such an item now refuses every
+  request that reads it, the handshake included, with a `503` coded `tombstones_damaged` and no
+  `Retry-After`, and chunk deletion stops until the operator restores the item.
+
 - **One command clears every meta pallet held in one `lower` or `lift`.** When a `lower` or a
   `lift` was held on more than one meta pallet at once (say a merge record on `@haul` and a tag on
   `@tags`), each pallet's message printed a drop for that pallet alone, so no single printed

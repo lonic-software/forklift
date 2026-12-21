@@ -249,7 +249,8 @@ no longer checked for loss. `forklift scope fetch <path>` adds one back.
 ### `tombstones_damaged` (exit 55)
 
 The list of pallets deleted on a server (`.forklift/tombstones`) or its `served` mark is lost or
-damaged. That list keeps the deleted pallets' history from gc, since clones may have pruned
+damaged. On an AWS head it is a pallet's item in the head's table that does not read, and the
+remote's operator restores it (`docs/DEPLOYMENT.md`, "The DynamoDB table"). That list keeps the deleted pallets' history from gc, since clones may have pruned
 against it, so nothing that frees history runs until it is repaired. Nothing was changed.
 
 `heal` and the commands that read the trust file say the same where both the list and the mark

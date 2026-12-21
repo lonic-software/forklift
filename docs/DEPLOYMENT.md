@@ -427,6 +427,19 @@ a redaction item) are not part
 of the key schema and need no separate declaration when you create the table; DynamoDB is
 schemaless beyond the key.
 
+A pallet item holds exactly one of `head` and `deleted_head`, a string of 64 lowercase hex
+characters. One that holds both, neither, or any other value is damaged: whether the pallet is live
+or deleted, and which history the warehouse keeps for it, cannot be told. A request that reads
+that pallet, or lists every pallet (the handshake, and the redaction and withholding scans among
+them), is answered with a `503` coded `tombstones_damaged` and no `Retry-After`, and a round of
+chunk deletion cannot take its census, so it deletes nothing. The function logs the item's sort key.
+Nothing this deployment writes leaves such an item, so it comes from an edit of the table, and an
+edit mends it: restore the item's one attribute, for instance from the table's point-in-time
+recovery (on by default in `infra/aws-serverless`). The head has no "not served" state, so the edit
+is made while it serves. **Do not delete the item to clear the refusal:** a pallet with no item
+holds no history, and the next round of chunk deletion may then delete content only that pallet's
+history reached.
+
 The format item records the warehouse's format (`docs/format/WAREHOUSE_FORMAT.md`, "The AWS head").
 Every request reads it strongly consistent before anything else and is refused unless it holds
 exactly the format the deployment reads: with a `503` and `Retry-After` while the lease of an upgrade

@@ -76,7 +76,10 @@ of the server's directory:
 
 - `tombstones_damaged`: the list of deleted pallets (and so which history the warehouse keeps for
   them), or the mark that says the warehouse was served, is missing or cannot be read. `next_step`
-  names `forklift-server tombstone repair`.
+  names `forklift-server tombstone repair`. The serverless head answers it too, as a `503` with no
+  `Retry-After`, when a pallet's item in its table does not read as one head or one tombstone: its
+  `message` names no pallet, and `next_step` is empty, since only an edit of the table mends it
+  (`docs/DEPLOYMENT.md`).
 - `withheld_damaged`: the record of withheld content is missing or cannot be read. `next_step` names
   `forklift-server withhold repair`.
 - `object_unreadable`: an object the request needs is missing from the server's store, is held
