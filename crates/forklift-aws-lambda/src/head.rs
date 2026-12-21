@@ -61,11 +61,11 @@ use forklift_core::util::{
 
 use crate::error::{HeadError, HeadResult};
 use crate::format::fenced;
-use crate::reissue::reissue;
+use crate::reissue::{affords_attempt, reissue};
 use crate::scratch::{materialize, materialize_state, MirroredObjects, Mirror, Scratch};
 use crate::store::{
     CasOutcome, ExpectedHead, ObjectAccess, ObjectStore, OffloadedResponse, OfficePrecondition, PromoteOutcome, PutTarget,
-    RedactionsPrecondition, RefHead, RefStore, SignatureOutcome, TransientCause, TrustOutcome, TrustWriteOutcome,
+    RedactionsPrecondition, RefHead, RefStore, SealLift, SignatureOutcome, TransientCause, TrustOutcome, TrustWriteOutcome,
 };
 
 mod chunks;
@@ -75,7 +75,10 @@ mod withholding;
 
 pub use chunks::{fixture_items as chunk_fixture_items, items_read as chunk_items_read, refuses_promotion as chunk_promotion_refused, Withheld, ROUND_RETRY_AFTER_SECONDS};
 pub use redaction::{delete_if_applied as delete_if_redaction_applied, AppliedCopies, is_applied as redaction_applied, record_state as redaction_record};
-pub use seal::{fixture_item as trust_seal_fixture_item, reads_lifted as trust_seal_reads_lifted};
+pub use seal::{
+    fixture_item as trust_seal_fixture_item, reads_lifted as trust_seal_reads_lifted, sealed_item as trust_seal_sealed_item,
+    SEAL_INSTALL_RESERVE, SEAL_LIFT_RESERVE, TRUST_SEAL_LEASE_SECONDS,
+};
 
 /// The `genesis` of a stored anchor's bytes.
 ///
@@ -643,6 +646,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// with the one sanctioned replacement: a re-genesis (§8.7), which only the deployment's
     /// own credential may make (`authority_utils::may_regenesis`), exactly as the server head
     /// restricts it to its static token. Establishing a first anchor is not restricted.
+    ///
+    /// Either install is refused while a live pallet head other than `@office`'s lies outside the
+    /// anchor's boundary, as forklift-server refuses it. The heads are listed under the trust seal
+    /// (`seal.rs`), which this install sets once every check that reads no pallet head has passed,
+    /// and its anchor write lifts the seal in the same transaction, on condition that the seal is
+    /// still its own. So no head moves between the listing and the anchor.
     pub fn put_trust(&self, caller: &Principal, anchor: &TrustAnchorDto) -> HeadResult<TrustResult> {
         // Clients refuse a malformed anchor at the handshake, and trust here is a one-way door:
         // one stored would lock every client out of this warehouse for good.
@@ -654,15 +663,83 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // read (FORK-95, claim C13). This path is a read-validate-write, and validating is not
         // holding: the incumbent read here is the value the chain-of-custody test below runs
         // against, and `replace_trust` conditions the write on it being unmoved.
-        let Some((existing, existing_bytes)) = existing else {
-            // No anchor but an office: the anchor was lost, and whichever client lifts first
-            // would otherwise plant its own over a chain it never verified. No head lifts an
-            // office without an anchor, so the office cannot appear after this read.
-            let office_head = self.read_office_head()?;
-            if office_head.is_some() {
-                return Err(Self::anchor_lost());
+        let existing_bytes = match existing {
+            None => {
+                // No anchor but an office: the anchor was lost, and whichever client lifts first
+                // would otherwise plant its own over a chain it never verified. No head lifts an
+                // office without an anchor, so the office cannot appear after this read.
+                if self.read_office_head()?.is_some() {
+                    return Err(Self::anchor_lost());
+                }
+                self.require_adopted_history(anchor)?;
+
+                None
             }
-            self.require_adopted_history(anchor)?;
+            Some((existing, existing_bytes)) => {
+                if TrustAnchorDto::from(&existing) == *anchor {
+                    return Ok(TrustResult::Unchanged);
+                }
+
+                // A re-genesis anchor names the current genesis as its prior and adopts the
+                // office head exactly as it stands — nothing of the old chain may be silently
+                // dropped.
+                if anchor.prior_genesis.as_deref() != Some(existing.genesis.as_str()) {
+                    return Err(self.trust_one_way_door());
+                }
+
+                authority_utils::may_regenesis(caller).map_err(forbidden)?;
+
+                Some(existing_bytes)
+            }
+        };
+
+        let sealed = self.seal_for_install()?;
+        let installed = self.install_under_seal(anchor, existing_bytes.as_deref(), &sealed);
+
+        // Every exit lifts the seal unless the anchor write did, `?` exits included. After a
+        // write of unknown fate the lift is worth more than tidiness: landing first, it makes the
+        // write that is still in flight fail on its seal condition.
+        match installed {
+            Ok((result, true)) => Ok(result),
+            Ok((result, false)) => {
+                self.lift_install_seal(&sealed);
+                Ok(result)
+            }
+            Err(error) => {
+                self.lift_install_seal(&sealed);
+                Err(error)
+            }
+        }
+    }
+
+    /// The steps of [`put_trust`](Self::put_trust) under its seal, whose bytes are `sealed`:
+    /// list the heads, check the boundary, check what the anchor adopts on a re-genesis
+    /// (`existing_bytes`, the incumbent's), and write the anchor, lifting the seal. Returns the
+    /// answer and whether the anchor write committed, which lifted the seal.
+    ///
+    /// Every step runs against the invocation deadline shortened by `SEAL_LIFT_RESERVE`, so the
+    /// lift that follows a refusal has its own time; an anchor write that cannot start inside it is
+    /// skipped and answered `503`.
+    fn install_under_seal(
+        &self,
+        anchor: &TrustAnchorDto,
+        existing_bytes: Option<&str>,
+        sealed: &str,
+    ) -> HeadResult<(TrustResult, bool)> {
+        let deadline = self.deadline.map(|deadline| {
+            deadline.checked_sub(SEAL_LIFT_RESERVE).unwrap_or(SystemTime::UNIX_EPOCH)
+        });
+
+        self.require_within_boundary(anchor)?;
+
+        // Minted once, so every re-issue under one request token sends identical items.
+        let lifted = seal::lifted_for_install()?;
+        let seal = SealLift { sealed, lifted: &lifted };
+
+        let Some(existing_bytes) = existing_bytes else {
+            if !affords_attempt(deadline) {
+                return Err(self.install_out_of_time());
+            }
 
             // Fenced on the warehouse's format like every write, and so a transaction re-issued
             // like every other: under one token, an attempt of unknown fate that landed makes the
@@ -673,8 +750,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 &self.refs,
                 |fence| {
                     reissue(
-                        self.deadline,
-                        |token| self.refs.put_trust_if_absent(&planted, fence, token),
+                        deadline,
+                        |token| self.refs.put_trust_if_absent(&planted, seal, fence, token),
                         |outcome| match outcome {
                             TrustOutcome::Transient(cause) => Some(noting_uncertainty(&uncertain, *cause)),
                             _ => None,
@@ -686,38 +763,29 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             )?;
 
             return match outcome {
-                TrustOutcome::Established => Ok(TrustResult::Established),
-                TrustOutcome::AlreadyIdentical => Ok(TrustResult::Unchanged),
+                TrustOutcome::Established => Ok((TrustResult::Established, true)),
+                TrustOutcome::AlreadyIdentical => Ok((TrustResult::Unchanged, false)),
                 TrustOutcome::Conflict => Err(self.trust_one_way_door()),
+                TrustOutcome::SealMoved => Err(self.install_seal_moved()),
                 TrustOutcome::Transient(_) => Err(self.trust_plant_contention(uncertain.get())),
                 TrustOutcome::FormatMoved => unreachable!("`fenced` answers a moved format itself"),
             };
         };
 
-        let existing_dto = TrustAnchorDto::from(&existing);
-
-        if existing_dto == *anchor {
-            return Ok(TrustResult::Unchanged);
-        }
-
-        // A re-genesis anchor names the current genesis as its prior and adopts the office
-        // head exactly as it stands — nothing of the old chain may be silently dropped.
-        let is_regenesis = anchor.prior_genesis.as_deref() == Some(existing.genesis.as_str());
-
-        if !is_regenesis {
-            return Err(self.trust_one_way_door());
-        }
-
-        authority_utils::may_regenesis(caller).map_err(forbidden)?;
-
+        // Last of the checks, as forklift-server places it: a client told of this mismatch moves
+        // the office and resends, so every other refusal has to come first.
         let office_head = self.read_office_head()?;
 
         if anchor.adopts.as_deref() != office_head.as_deref() {
             return Err(self.adopts_mismatch(anchor.adopts.as_deref(), office_head.as_deref()));
         }
 
-        // The two tests above ran against values that can move underneath them, so the write
-        // conditions on both and this match is where those refusals land. Before FORK-95 the
+        if !affords_attempt(deadline) {
+            return Err(self.install_out_of_time());
+        }
+
+        // The tests above ran against values that can move underneath them, so the write
+        // conditions on each and this match is where those refusals land. Before FORK-95 the
         // write was a bare unconditional `put_item`: two concurrent re-geneses could each pass
         // the `prior_genesis` test and both write, one genesis silently overwriting another
         // through a door this code calls one-way; and the office head could move between the
@@ -735,9 +803,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             &self.refs,
             |fence| {
                 reissue(
-                    self.deadline,
+                    deadline,
                     |token| {
-                        self.refs.replace_trust(&replacement, &existing_bytes, office_head.as_deref(), fence, token)
+                        self.refs.replace_trust(&replacement, existing_bytes, office_head.as_deref(), seal, fence, token)
                     },
                     |outcome| match outcome {
                         TrustWriteOutcome::Transient(cause) => Some(noting_uncertainty(&uncertain, *cause)),
@@ -750,13 +818,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         )?;
 
         match outcome {
-            TrustWriteOutcome::Replaced => Ok(TrustResult::Established),
+            TrustWriteOutcome::Replaced => Ok((TrustResult::Established, true)),
             // Someone else planted the identical anchor inside this request's window. The
-            // read-side `existing_dto == *anchor` check above answers exactly this case with
+            // read-side identical-anchor check in `put_trust` answers exactly this case with
             // `Unchanged` when the anchor was already identical when read; answering it any
             // differently here would make the documented idempotency of `PUT /v1/trust` hold
             // only when no one else is asking for the same thing at the same time.
-            TrustWriteOutcome::AlreadyIdentical => Ok(TrustResult::Unchanged),
+            TrustWriteOutcome::AlreadyIdentical => Ok((TrustResult::Unchanged, false)),
             // The same `409` the read-side test gives, but *not* the same message. This arm is
             // reached by a re-genesis that was authorized and validated correctly and merely lost
             // a race; `trust_one_way_door` says the replacement is impossible, which would tell
@@ -770,8 +838,36 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             TrustWriteOutcome::OfficeMoved { current } => {
                 Err(self.adopts_mismatch(anchor.adopts.as_deref(), current.as_deref()))
             }
+            TrustWriteOutcome::SealMoved => Err(self.install_seal_moved()),
             TrustWriteOutcome::Transient(_) => Err(self.anchor_write_contention(uncertain.get())),
             TrustWriteOutcome::FormatMoved => unreachable!("`fenced` answers a moved format itself"),
+        }
+    }
+
+    /// Refuse an anchor whose boundary leaves out a live pallet head, `@office`'s aside, with
+    /// forklift-server's `409` (`trust_install_refusal`): that history would stand under the
+    /// anchor unvouched. The heads are listed strongly consistently; a tombstoned pallet has no
+    /// live head and is not checked.
+    fn require_within_boundary(&self, anchor: &TrustAnchorDto) -> HeadResult<()> {
+        let listing = self.refs.list_refs().map_err(HeadError::internal)?;
+        let boundary: HashSet<&str> = anchor.boundary.iter().map(String::as_str).collect();
+
+        let outside = listing.live.iter().find(|(pallet, head)| {
+            let office = pallet.namespace == PalletNamespace::Meta && pallet.name == OFFICE_PALLET_NAME;
+
+            !office && !boundary.contains(head.as_str())
+        });
+
+        match outside {
+            None => Ok(()),
+            // The boundary is the client's, and whether its history holds this head is not known
+            // here, so this names what is outside the listed heads and promises no way out.
+            Some((pallet, found)) => Err(HeadError::conflict(format!(
+                "Pallet \"{}\" here is at {}, which the trust anchor's boundary does not hold: \
+                installing the anchor would leave that history outside trust. Nothing was written.",
+                pallet.to_wire(),
+                found
+            ))),
         }
     }
 

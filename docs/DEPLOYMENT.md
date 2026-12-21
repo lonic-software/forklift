@@ -453,7 +453,9 @@ the bytes the update read before its audit, or on the item's absence when it rea
 either applies the whole transaction with every condition holding or applies nothing; on a condition failure
 `ReturnValuesOnConditionCheckFailure=ALL_OLD` hands back the failed item, so the store reports
 which precondition moved without a second round trip. `put_trust_if_absent`, the one-way trust
-door, is a transaction too: a `Put` on the trust item conditioned on its absence.
+door, is a transaction too: a `Put` on the trust item conditioned on its absence, then a `Put` of a
+lifted trust seal conditioned on the sealed bytes the install wrote, so an anchor lands only while
+the seal the install's listing was taken under still holds, and lands lifting it.
 
 Every one of these transactions carries one more action, first: the format fence. It is a
 `ConditionCheck` on the format item at the state the request's gate read, or, for a warehouse that
@@ -471,8 +473,9 @@ conditioned on the item's absence refuses it.
 `replace_trust` — the one sanctioned overwrite of the anchor, a re-genesis — is a transaction
 too, added in FORK-95 slice 4: a `Put` on the trust item conditioned
 on the incumbent anchor's stored bytes, plus a `ConditionCheck` on the office item at the head
-the caller's `adopts` test consumed. Both actions are always built (the trust item and the
-office item are never the same item, so nothing collapses). It was an unconditional `PutItem`
+the caller's `adopts` test consumed, then the same lifting `Put` on the trust seal item. All three
+actions are always built (the trust, office and seal items are never the same item, so nothing
+collapses). It was an unconditional `PutItem`
 before that, which is how two concurrent re-geneses could both validate against the same
 incumbent and both write, one silently overwriting the other. **No secondary index is used or
 needed:** every action conditions on a single item's own attribute(s), and ref enumeration
@@ -526,9 +529,10 @@ nothing. Every figure below is that measured `2x` multiplied by the transaction'
 pallet touches four items (the format `ConditionCheck`, the pallet `Update`, the office
 `ConditionCheck`, the anchor `ConditionCheck`) for 8 WCU; a lift to `@office` itself or any push on
 an untrusted warehouse touches three (no office `ConditionCheck` is built) for 6 WCU. **A
-re-genesis** — `replace_trust`'s own transaction, the format check, a `Put` on the trust item and a
-`ConditionCheck` on the office item — is always three actions, so 6 WCU, on the rarest write this
-warehouse ever takes. Every request also reads the format item strongly consistent first, and a
+re-genesis** — `replace_trust`'s own transaction, the format check, a `Put` on the trust item, a
+`ConditionCheck` on the office item and a `Put` on the trust seal item — is always four actions, so 8
+WCU, on the rarest write this warehouse ever takes; the install's own seal write before it is one
+more conditioned `PutItem`. Every request also reads the format item strongly consistent first, and a
 write reads it again right before its transaction: one read capacity unit each. **These are a floor, not a
 ceiling: both figures assume every item is ≤ 1 KB, and AWS's own write-unit definition
 (`provisioned-capacity-mode.md`, verified) is one WCU per item *per KB*, rounded up — a bigger
@@ -561,7 +565,7 @@ so a busy table yields a
 for these two transactions only — every other DynamoDB and S3 call keeps the SDK default — so
 four attempts are four billed transactions, not up to twelve. Since a cancelled transaction
 still consumes its capacity, the worst case per request is four times the figures above: 32 WCU
-for a trusted lift's commit and 24 for a re-genesis, with items ≤ 1 KB. The expected case is
+for a trusted lift's commit and 32 for a re-genesis, with items ≤ 1 KB. The expected case is
 still one attempt.
 
 ### TTL
@@ -705,7 +709,7 @@ needed; every transaction's format fence → `ConditionCheckItem`, or `PutItem` 
 warehouse; the ref-update commit's `TransactWriteItems` → `UpdateItem` (the target pallet's own
 head) and `ConditionCheckItem` (the office head and trust anchor `ConditionCheck`s the same
 transaction carries); the trust door's and the anchor write's `TransactWriteItems` → `PutItem` (the
-trust item) and `ConditionCheckItem` (the office head) —
+trust item and the trust seal item) and `ConditionCheckItem` (the office head) —
 **not** `dynamodb:TransactWriteItems`, which is not a real IAM action; see "The CAS" above for
 why granting it would have been a no-op that left the transaction still refused. The `Logs` statement (`logs:CreateLogGroup`/`logs:CreateLogStream`/
 `logs:PutLogEvents`) is the standard Lambda execution-role grant every function needs to write to

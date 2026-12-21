@@ -167,7 +167,10 @@ async fn the_anchor_write_sends_one_request_per_call() {
     let (refs, counts) = stub_store(Stub::InternalServerError).await;
 
     let outcome = tokio::task::spawn_blocking(move || {
-        refs.replace_trust(&anchor().to_anchor(), "{}", Some(&"d".repeat(64)), &forklift_aws_lambda::FormatFence::At("1".to_string()), &request_token())
+        // The stub answers every request with a 500, so no seal can be planted first: the lift is
+        // built without one, and the stub never reads it.
+        let seal = forklift_aws_lambda::store::SealLift { sealed: "{}", lifted: "{}" };
+        refs.replace_trust(&anchor().to_anchor(), "{}", Some(&"d".repeat(64)), seal, &forklift_aws_lambda::FormatFence::At("1".to_string()), &request_token())
     })
     .await
     .unwrap();

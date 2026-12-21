@@ -31,7 +31,7 @@ use crate::aws::dynamo::{
 use crate::store::{
     CasOutcome, ExpectedHead, FormatFence, FormatStore, IntakeCopy, ObjectAccess, ObjectStore, OffloadedResponse,
     ItemKey, ItemWrite, OfficePrecondition, PromoteOutcome, PutOutcome, PutTarget, RedactionWrite, RedactionsPrecondition, RefHead, RefListing, RefStore,
-    SignatureOutcome, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome,
+    SealLift, SignatureOutcome, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome,
 };
 
 /// An in-memory [`ObjectStore`]. Object bytes are the uncompressed wire form, keyed by hash.
@@ -724,6 +724,16 @@ impl RefState {
     fn live_head(&self, key: &str) -> Option<String> {
         self.entry(key).live().map(str::to_string)
     }
+
+    /// Whether the trust seal item still holds the installer's sealed bytes.
+    fn seal_holds(&self, seal: SealLift<'_>) -> bool {
+        self.items.get(ENTITY_TRUST_SEAL).map(String::as_str) == Some(seal.sealed)
+    }
+
+    /// The anchor write's seal action: the lifted bytes replace the sealed ones.
+    fn lift_seal(&mut self, seal: SealLift<'_>) {
+        self.items.insert(ENTITY_TRUST_SEAL.to_string(), seal.lifted.to_string());
+    }
 }
 
 impl RefStore for MemoryRefStore {
@@ -912,6 +922,7 @@ impl RefStore for MemoryRefStore {
     fn put_trust_if_absent(
         &self,
         anchor: &TrustAnchor,
+        seal: SealLift<'_>,
         format: &FormatFence,
         _request_token: &str,
     ) -> Result<TrustOutcome, String> {
@@ -933,9 +944,12 @@ impl RefStore for MemoryRefStore {
                     Ok(TrustOutcome::Conflict)
                 }
             }
+            // Checked after the anchor, as the transaction's last action is.
+            None if !state.seal_holds(seal) => Ok(TrustOutcome::SealMoved),
             None => {
                 state.apply_format(format);
                 state.trust = Some(json);
+                state.lift_seal(seal);
                 Ok(TrustOutcome::Established)
             }
         }
@@ -946,6 +960,7 @@ impl RefStore for MemoryRefStore {
         anchor: &TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: SealLift<'_>,
         format: &FormatFence,
         _request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
@@ -994,8 +1009,13 @@ impl RefStore for MemoryRefStore {
             return Ok(TrustWriteOutcome::OfficeMoved { current: current_office });
         }
 
+        if !state.seal_holds(seal) {
+            return Ok(TrustWriteOutcome::SealMoved);
+        }
+
         state.apply_format(format);
         state.trust = Some(json);
+        state.lift_seal(seal);
 
         Ok(TrustWriteOutcome::Replaced)
     }

@@ -111,6 +111,12 @@ fn affordable(elapsed: Duration, wait: Duration, now: SystemTime, deadline: Opti
     }
 }
 
+/// Whether a first attempt started now can finish before `deadline` with [`ANSWER_RESERVE`] still
+/// left, as [`reissue`] judges every later one. `None`, no deadline, always can.
+pub fn affords_attempt(deadline: Option<SystemTime>) -> bool {
+    affordable(Duration::ZERO, Duration::ZERO, SystemTime::now(), deadline)
+}
+
 /// A jitter fraction in `[0, 1)` derived from the request token and the re-issue number — no
 /// random-number dependency, and distinct across the requests a conflict refuses together.
 fn jitter(token: &str, reissue: u32) -> f64 {

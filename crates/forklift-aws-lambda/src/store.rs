@@ -276,6 +276,16 @@ pub struct ItemWrite<'a> {
     pub expected: Option<&'a str>,
 }
 
+/// The trust seal's part in an anchor write: the write lands only while the seal item still holds
+/// `sealed`, the bytes the installer wrote, and replaces them with `lifted` in the same
+/// transaction. So no anchor lands under a seal that another writer broke, and none leaves its
+/// seal standing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SealLift<'a> {
+    pub sealed: &'a str,
+    pub lifted: &'a str,
+}
+
 /// Every pallet with an entry, across both namespaces: those live, and those deleted.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RefListing {
@@ -391,6 +401,11 @@ pub enum TrustWriteOutcome {
     OfficeMoved { current: Option<String> },
     /// The format item moved, as for [`CasOutcome::FormatMoved`].
     FormatMoved,
+    /// The trust seal no longer holds the installer's sealed bytes: a ref update or another
+    /// install broke it after its lease ended. Nothing was written. Checked after the anchor and
+    /// the office, so a re-issue that finds its own anchor landed is still
+    /// [`AlreadyIdentical`](Self::AlreadyIdentical).
+    SealMoved,
     /// Refused for a reason establishing nothing about whether either input moved — on DynamoDB,
     /// `TransactionConflict` principally. Note this write condition-checks the *same* shared
     /// office item every trusted lift now touches, so a re-genesis merely running alongside an
@@ -442,6 +457,9 @@ pub enum TrustOutcome {
     Conflict,
     /// The format item moved, as for [`CasOutcome::FormatMoved`]; nothing was planted.
     FormatMoved,
+    /// The trust seal no longer holds the installer's sealed bytes, as for
+    /// [`TrustWriteOutcome::SealMoved`]; nothing was planted. Checked after the anchor.
+    SealMoved,
     /// Refused for a reason establishing nothing, as for [`CasOutcome::Transient`], and re-issued
     /// the same way.
     Transient(TransientCause),
@@ -849,11 +867,12 @@ pub trait RefStore {
     fn get_trust(&self) -> Result<Option<(TrustAnchor, String)>, String>;
 
     /// Plant the trust anchor iff none exists yet (the one-way door). Idempotent for an
-    /// identical anchor; a conflicting one is refused. Atomic with the format fence, like the head
-    /// CAS, and re-issued under `request_token` like it.
+    /// identical anchor; a conflicting one is refused. Atomic with the format fence and with
+    /// `seal`'s lift (see [`SealLift`]), and re-issued under `request_token` like the head CAS.
     fn put_trust_if_absent(
         &self,
         anchor: &TrustAnchor,
+        seal: SealLift<'_>,
         format: &FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String>;
@@ -878,6 +897,7 @@ pub trait RefStore {
     ///   "consumed as unborn": `put_trust` reads the office head *unconditionally* on this
     ///   path, so there is no "never consumed" state to confuse it with. The head itself never
     ///   passes `None`: a re-genesis that adopts nothing is refused before this is called.
+    /// * `seal` — the installer's seal, lifted by the same write (see [`SealLift`]).
     /// * `format` and `request_token` — as for
     ///   [`compare_and_set_head`](RefStore::compare_and_set_head).
     fn replace_trust(
@@ -885,6 +905,7 @@ pub trait RefStore {
         anchor: &TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: SealLift<'_>,
         format: &FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String>;
