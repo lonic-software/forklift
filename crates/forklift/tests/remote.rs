@@ -2318,12 +2318,28 @@ fn tags_sync_hold_the_admin_rule_at_admission_and_never_move() {
     assert!(stdout(&franchised).contains("Adopted the @tags pallet"), "{}", stdout(&franchised));
     assert!(stdout(&area.forklift("c", &["tag", "show", "v1.0"])).contains("release"));
 
-    // The worker's unpublished tag is now refused by the server, and a new one locally.
+    // The worker's unpublished tag is now refused by the server, and a new one locally. The working
+    // pallet still lifts, which the refusal names under --json, where no human line says so.
     assert_success(&area.forklift("b", &["lower"]));
+    stack_file(&area, "b", "worker.txt", "w\n");
+    let worker_head = pallet_head(&area, "b", "main");
+    let refused = area.forklift("b", &["--json", "lift"]);
+    let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.contains("not an admin"), "{}", message);
+    assert!(message.ends_with(&format!(" This lift still lifted pallet \"main\" to {}.", worker_head)), "{}", message);
     let refused = area.forklift("b", &["lift"]);
     assert!(!refused.status.success(), "a demoted tagger's tag must not be admitted");
     assert!(stderr(&refused).contains("not an admin"), "{}", stderr(&refused));
     assert!(stderr(&refused).contains("\"forklift lower --keep @tags:<path>=theirs --confirm\" drops it"), "{}", stderr(&refused));
+
+    // From a pallet with nothing stacked, the failed @tags is all the lift did: it does not say
+    // there was nothing to lift.
+    stand_bay_at(&area, "b", "fresh", "");
+    let refused = area.forklift("b", &["lift"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains("Pallet \"fresh\" has nothing stacked yet, so it was not lifted."), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains("not an admin") && !stderr(&refused).contains("This lift still"), "{}", stderr(&refused));
+    stand_bay_at(&area, "b", "main", &worker_head);
 
     // The way out: lower with theirs at the refused tag. Ours is refused, since nothing on the
     // remote conflicts with it, and so is theirs at a path with no local change.
@@ -2343,7 +2359,8 @@ fn tags_sync_hold_the_admin_rule_at_admission_and_never_move() {
     assert!(stderr(&refused).contains("is not an admin"), "{}", stderr(&refused));
 
     // With its key retired as well the worker can sign nothing, and theirs still drops the tag:
-    // a drop signs no parcel.
+    // a drop signs no parcel. The admin first takes the worker's parcel on main.
+    assert_success(&area.forklift("a", &["lower"]));
     let list = stdout(&area.forklift("a", &["office", "list"]));
     let worker_key_id = list.lines()
         .rev()
@@ -2595,18 +2612,14 @@ fn a_haul_merge_lifts_with_its_target() {
     assert!(stdout(&lifted).contains("Lifted the @haul pallet"), "{}", stdout(&lifted));
     assert_eq!(remote_pallet_head(&server, "@haul"), Some(local_haul()));
 
-    // With nothing stacked on the working pallet, @haul still lifts. No command stands a bay on a
-    // pallet with no head once the warehouse has one, so the position is written by hand.
+    // With nothing stacked on the working pallet, @haul still lifts.
     open_haul(&area, "a", "Third");
     let before = remote_pallet_head(&server, "@haul");
-    let position = area.read_file("a/.forklift/position");
-    let header = position.lines().next().unwrap();
-    std::fs::write(area.path("a/.forklift/position"), forklift_core::util::record_utils::with_digest(format!("{}\nfresh\n\n", header).into_bytes())).unwrap();
+    stand_bay_at(&area, "a", "fresh", "");
 
     let unstacked = area.forklift("a", &["lift"]);
     assert!(!unstacked.status.success());
-    assert!(stderr(&unstacked).contains("has nothing stacked yet"), "{}", stderr(&unstacked));
-    assert!(!stderr(&unstacked).contains("@haul"), "{}", stderr(&unstacked));
+    assert!(stderr(&unstacked).contains("Pallet \"fresh\" has nothing stacked yet, so it was not lifted. This lift still lifted the @haul pallet."), "{}", stderr(&unstacked));
     assert_eq!(remote_pallet_head(&server, "@haul"), Some(local_haul()));
     assert_ne!(remote_pallet_head(&server, "@haul"), before, "the new haul went");
 }
@@ -5081,6 +5094,112 @@ fn a_regenesis_lifts_to_a_remote_whose_office_is_behind_the_head_it_adopts() {
         assert_success(&area.forklift(".", &["clone", &server.url, "c", "--token", "root"]));
         assert_success(&area.forklift("c", &["audit"]));
     }
+}
+
+/// Stand warehouse `dir`'s bay on `pallet` with its files at parcel `base` ("" for none), by hand: no
+/// command stands a bay on a pallet with no head once the warehouse has one, or behind its pallet.
+fn stand_bay_at(area: &TestArea, dir: &str, pallet: &str, base: &str) {
+    let record = format!("{}/.forklift/position", dir);
+    let position = area.read_file(&record);
+    let header = position.lines().next().unwrap();
+    std::fs::write(area.path(&record), forklift_core::util::record_utils::with_digest(format!("{}\n{}\n{}\n", header, pallet, base).into_bytes())).unwrap();
+}
+
+/// A lift from a pallet with nothing stacked still sends the anchor and lifts the office, and its
+/// error says so rather than reading as a lift that put nothing on the remote. A reset the remote took
+/// is named as one, beside the office (unborn); a lift that goes through says so too (stacked). Once
+/// the remote holds all of it, the error says there is nothing to lift.
+// Revert: drop `with_landed` from the unborn pallet's exit → the reset and office go unsaid.
+// Revert: mark the reset's anchor `AnchorSent::First` → named as a first anchor.
+// Revert: drop the anchor line from `render_meta` → the stacked lift never says the anchor was replaced.
+#[test]
+fn a_lift_from_an_unborn_pallet_says_the_reset_and_office_it_lifted() {
+    for pallet in ["unborn", "stacked"] {
+        let area = TestArea::new(&format!("unborn-lift-reset-{}", pallet));
+        let _server = regenesis_over_a_remote(&area, "in sync");
+        let old_office = area.read_file("a/.forklift/meta/office").trim().to_string();
+        assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+        let new_office = area.read_file("a/.forklift/meta/office").trim().to_string();
+
+        if pallet == "stacked" {
+            let lifted = area.forklift("a", &["lift"]);
+            assert_success(&lifted);
+            assert!(stdout(&lifted).starts_with(
+                "Replaced the remote's trust anchor with this warehouse's re-genesis.\nLifted the office pallet: 1 new parcel(s).\n"
+            ), "{}", stdout(&lifted));
+            continue;
+        }
+
+        stand_bay_at(&area, "a", "fresh", "");
+        let refused = area.forklift("a", &["--json", "lift"]);
+        assert_eq!(refused.status.code(), Some(1), "{}", stdout(&refused));
+        let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
+        assert_eq!(message,
+            "Pallet \"fresh\" has nothing stacked yet, so it was not lifted. This lift still replaced the remote's \
+            trust anchor with this warehouse's re-genesis and lifted the office pallet (1 new parcel(s)).");
+
+        let (anchor, office) = served_trust(&area);
+        assert_eq!(office.as_deref(), Some(new_office.as_str()));
+        assert!(anchor.unwrap().contains(&format!("adopts = \"{}\"", old_office)));
+
+        let again = area.forklift("a", &["lift"]);
+        assert_eq!(again.status.code(), Some(1), "{}", stdout(&again));
+        assert!(stderr(&again).contains("Pallet \"fresh\" has nothing stacked yet; there is nothing to lift."), "{}", stderr(&again));
+        assert!(!stderr(&again).contains("This lift still"), "{}", stderr(&again));
+    }
+}
+
+/// A first anchor sent from a pallet with nothing stacked is named as one, beside the office.
+// Revert: mark the first anchor `AnchorSent::Reset` → named as a reset.
+#[test]
+fn a_lift_from_an_unborn_pallet_says_the_first_anchor_it_sent() {
+    let area = TestArea::new("unborn-lift-first");
+    let server = enrolled_over_a_remote(&area, "empty");
+    stand_bay_at(&area, "a", "fresh", "");
+
+    let refused = area.forklift("a", &["lift"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", stdout(&refused));
+    assert!(stderr(&refused).contains(
+        "Pallet \"fresh\" has nothing stacked yet, so it was not lifted. This lift still sent the remote this \
+        warehouse's trust anchor and lifted the office pallet (1 new parcel(s))."
+    ), "{}", stderr(&refused));
+    assert_eq!(served_trust(&area).1.as_deref(), Some(area.read_file("a/.forklift/meta/office").trim()));
+    drop(server);
+}
+
+/// A lift refused on its working pallet names the office it lifted first under --json, where no
+/// human line carries it: when the remote diverged with a conflict, and when the auto-merge refuses
+/// because this bay is behind its pallet.
+// Revert: drop `with_landed` from the working pallet's refused lift → the office goes unsaid.
+// Revert: drop `with_landed` from the refused auto-merge → the office goes unsaid.
+#[test]
+fn a_refused_lift_names_the_office_it_lifted_first() {
+    let area = TestArea::new("refused-lift-office");
+    let server = enrolled_over_a_remote(&area, "in sync");
+    let base = pallet_head(&area, "a", "main");
+    assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
+    stack_file(&area, "b", "code.txt", "b\n");
+    assert_success(&area.forklift("b", &["lift"]));
+
+    // Each admission moves the office here without revoking the key both warehouses sign with.
+    let admit = |operator: &str| {
+        let args = keygen_admit_args(&area, operator);
+        assert_success(&area.forklift("a", &["office", "admit", &args[0], &args[1], &args[2]]));
+    };
+    admit("first@forklift");
+    stack_file(&area, "a", "code.txt", "a\n");
+    let diverged = area.forklift("a", &["--json", "lift"]);
+    assert_eq!(diverged.status.code(), Some(5), "{}", stdout(&diverged));
+    let message = json_of(&diverged)["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.ends_with(" This lift still lifted the office pallet (1 new parcel(s))."), "{}", message);
+
+    admit("second@forklift");
+    stand_bay_at(&area, "a", "main", &base);
+
+    let behind = area.forklift("a", &["--json", "lift"]);
+    assert_eq!(behind.status.code(), Some(26), "{}", stdout(&behind));
+    let message = json_of(&behind)["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.ends_with(" This lift still lifted the office pallet (1 new parcel(s))."), "{}", message);
 }
 
 /// A re-genesis that stopped after its trust file and before its office holds an anchor that does
@@ -13574,9 +13693,7 @@ fn a_lift_that_fails_after_re_signing_names_the_cells_that_landed() {
             assert_success(&area.forklift("b", &["stack", "-m", "local"]));
         } else {
             // The clone's position names a pallet with nothing stacked.
-            let position = area.read_file("b/.forklift/position");
-            let header = position.lines().next().unwrap().to_string();
-            std::fs::write(area.path("b/.forklift/position"), forklift_core::util::record_utils::with_digest(format!("{}\nfresh\n\n", header).into_bytes())).unwrap();
+            stand_bay_at(&area, "b", "fresh", "");
         }
 
         let args: &[&str] = if json { &["--json", "lift"] } else { &["lift"] };

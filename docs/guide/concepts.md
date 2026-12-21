@@ -175,6 +175,7 @@ Back in the first terminal, lift the warehouse, then clone only `src`:
 $ cd shop
 $ forklift config set remote.url http://127.0.0.1:7171
 $ forklift lift
+Sent the remote this warehouse's trust anchor.
 Lifted the office pallet: 1 new parcel(s).
 Lifted the @kv pallet.
 Lifted the @manifest pallet.
