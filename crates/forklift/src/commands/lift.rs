@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 use forklift_core::util::progress_utils::Progress;
-use forklift_core::util::remote_utils::{AnchorSent, BatchLaneClosure, LiftResult, RemoteClient, TrustLift};
+use forklift_core::util::remote_utils::{AnchorSent, BatchLaneClosure, LiftResult, RemoteClient, TrustLift, TrustLiftFailure};
 use forklift_core::util::{
     audit_utils, file_utils, haul_utils, merge_utils, meta_tree, object_utils, pallet_utils,
     remote_utils, take_utils,
@@ -36,26 +36,93 @@ const MAX_AUTO_MERGES: usize = 5;
 /// * `Err(String)` - If no remote is configured, the remote is ahead, or a transfer
 ///                   failed.
 pub async fn handle_command(recreate: bool) -> Result<(), String> {
-    let progress = events::progress();
-    let mut auto_merged = 0usize;
-    // Each attempt dials a fresh client, so a lane an earlier attempt's fetch closed is carried here.
-    let mut batch_lane: Option<BatchLaneClosure> = None;
+    let mut lift = Lift {
+        recreate,
+        progress: events::progress(),
+        auto_merged: 0,
+        batch_lane: None,
+        intake: output::IntakeWarnings(None),
+        landed: Landed::default(),
+    };
 
     // Optimistic lift (§7.7): a diverged push whose merge is clean auto-lowers,
     // consolidates and retries, so a fleet stacking to one pallet stops serializing
     // through a human. True overlaps still stop with the diverged error.
-    // Every attempt's lifts, the office's and the meta pallets' included, share one digest-intake
-    // ledger, reported on every exit.
-    let mut intake = output::IntakeWarnings(None);
-
     loop {
+        match lift.attempt().await {
+            Ok(Attempt::Merged) => continue,
+            Ok(Attempt::Done) => return Ok(()),
+            Err(Exit::Unsaid(why)) => return Err(lift.landed.told(why)),
+            Err(Exit::Said(why)) => return Err(why),
+        }
+    }
+}
+
+/// One lift, across the attempts its auto-merges make.
+struct Lift {
+    /// Re-create a pallet the remote deleted (`--recreate`).
+    recreate: bool,
+    progress: Progress,
+    auto_merged: usize,
+
+    /// Each attempt dials a fresh client, so a lane an earlier attempt's fetch closed is carried here.
+    batch_lane: Option<BatchLaneClosure>,
+
+    /// Every attempt's lifts, the office's and the meta pallets' included, share one digest-intake
+    /// ledger, reported on every exit.
+    intake: output::IntakeWarnings,
+
+    /// What every attempt so far put on the remote beside the working pallet. A later attempt finds
+    /// it there already, so only this says it landed.
+    landed: Landed,
+}
+
+/// How an attempt ended without failing: it auto-merged a diverged remote and the lift goes again
+/// (`Merged`), or the lift is over (`Done`).
+enum Attempt {
+    Merged,
+    Done,
+}
+
+/// How an attempt failed: with an error that does not yet say what the lift put on the remote
+/// (`Unsaid`), or with one that does, or whose human lines already did (`Said`).
+enum Exit {
+    Unsaid(String),
+    Said(String),
+}
+
+impl From<String> for Exit {
+    fn from(why: String) -> Self {
+        Exit::Unsaid(why)
+    }
+}
+
+impl From<forklift_core::error::CoreError> for Exit {
+    fn from(error: forklift_core::error::CoreError) -> Self {
+        Exit::Unsaid(error.into())
+    }
+}
+
+impl From<TrustLiftFailure> for Exit {
+    fn from(failure: TrustLiftFailure) -> Self {
+        Exit::Unsaid(failure.why)
+    }
+}
+
+impl Lift {
+    /// One attempt: the trust anchor and office, the meta pallets, then the working pallet, unless the
+    /// remote diverged and an auto-merge sends the lift round again.
+    async fn attempt(&mut self) -> Result<Attempt, Exit> {
+        // Failures are the last attempt's: an earlier one's is lifted again or refused again here.
+        self.landed.failed.clear();
+
         // A partial warehouse lifts only to its origin, the one remote proved to hold what it
         // lacks; another could fail late at its closure check over objects never verified there.
         let client = RemoteClient::for_warehouse()?;
-        let client = match &intake.0 {
+        let client = match &self.intake.0 {
             Some(first) => client.with_intake_ledger_of(first),
             None => {
-                intake.0 = Some(client.clone());
+                self.intake.0 = Some(client.clone());
                 client
             }
         };
@@ -70,41 +137,49 @@ pub async fn handle_command(recreate: bool) -> Result<(), String> {
         // pallet uploads, unless it is acknowledged; the remote refuses an unacknowledged creation
         // of a deleted pallet all the same.
         let tombstone = match &local_head {
-            Some(head) => remote_utils::acknowledged_tombstone(&info, &pallet, head, recreate)?,
+            Some(head) => remote_utils::acknowledged_tombstone(&info, &pallet, head, self.recreate)?,
             None => None,
         };
 
-        let (anchor_sent, office_new_parcels) = match remote_utils::push_local_trust(&client, &info).await? {
-            Some(TrustLift { anchor, office: LiftResult::Lifted(stats) }) => (anchor, Some(stats.new_parcels)),
-            Some(TrustLift { anchor, office: LiftResult::UpToDate }) => (anchor, None),
-            None => (None, None),
-        };
+        match remote_utils::push_local_trust(&client, &info).await {
+            Ok(Some(TrustLift { anchor, office })) => {
+                self.landed.anchor(anchor);
+
+                if let LiftResult::Lifted(stats) = office {
+                    self.landed.office(stats.new_parcels);
+                }
+            }
+            Ok(None) => {}
+            Err(failure) => {
+                self.landed.anchor(failure.anchor);
+
+                if let Some(new_parcels) = failure.office {
+                    self.landed.office(new_parcels);
+                }
+
+                return Err(failure.into());
+            }
+        }
 
         // The office carries the keys, so it lifts first (above); the manifest and any
         // other meta pallet follow, once the remote can verify their signatures. Each lifts
         // on its own: one that fails is reported after the rest, and the working pallet,
         // have gone through. @haul lifts last, after the working pallet's attempt, since a
         // merge it records may wait for that pallet's parcel.
-        let mut meta = MetaLifts::default();
-
         for name in pallet_utils::list_meta_pallets()? {
             if name != OFFICE_PALLET_NAME && name != haul_utils::HAUL_PALLET_NAME {
-                lift_meta(&client, &info, &name, None, &mut meta).await;
+                lift_meta(&client, &info, &name, None, &mut self.landed).await;
             }
         }
 
-        // What went through beside the working pallet, which an error exit names: it is not undone.
-        let landed_first = |meta: &MetaLifts| landed_sentence(&landed_parts(anchor_sent, office_new_parcels, &meta.lifted));
-
         let Some(head) = local_head else {
-            lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, None, &mut meta).await;
-            let landed = landed_first(&meta);
+            lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, None, &mut self.landed).await;
+
             // "Nothing to lift" only where nothing else went through or failed to.
-            let error = match landed.is_none() && meta.failed.is_empty() {
+            return Err(Exit::Unsaid(match self.landed.is_empty() {
                 true => format!("Pallet \"{}\" has nothing stacked yet; there is nothing to lift.", pallet),
                 false => format!("Pallet \"{}\" has nothing stacked yet, so it was not lifted.", pallet),
-            };
-            return Err(with_meta_outcome(with_landed(error, landed), &meta.resigned, &meta.failed));
+            }));
         };
 
         let remote_head = info.pallets.get(&pallet).cloned();
@@ -112,33 +187,40 @@ pub async fn handle_command(recreate: bool) -> Result<(), String> {
         // If the remote diverged and the merge is clean, auto-merge and retry rather than
         // stopping. Overlapping changes fall through to the diverged error below.
         if let Some(remote) = &remote_head {
-            if remote != &head && auto_merged < MAX_AUTO_MERGES {
+            if remote != &head && self.auto_merged < MAX_AUTO_MERGES {
                 // The auto-merge takes their history without content the remote's host withholds,
                 // as a lower does: the handshake set the client to leave it out.
-                let merged = try_auto_merge(&client, &pallet, position.base.as_deref(), &head, remote, &progress).await;
-                batch_lane = batch_lane.or(client.batch_lane_closure());
+                let merged = try_auto_merge(&client, &pallet, position.base.as_deref(), &head, remote, &self.progress).await;
+                self.batch_lane = self.batch_lane.or(client.batch_lane_closure());
 
                 match merged {
                     Ok(true) => {
-                        auto_merged += 1;
-                        continue;
+                        self.auto_merged += 1;
+                        return Ok(Attempt::Merged);
                     }
                     Ok(false) => {}
                     Err(why) => {
-                        lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, None, &mut meta).await;
-                        return Err(with_meta_outcome(with_landed(why, landed_first(&meta)), &meta.resigned, &meta.failed));
+                        lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, None, &mut self.landed).await;
+                        return Err(Exit::Unsaid(why));
                     }
                 }
             }
         }
 
+        let lifted = remote_utils::lift_pallet(
+            &client, &pallet, &head, remote_head.as_deref(), tombstone.as_deref(), &info, &self.progress
+        ).await;
+
+        let landed = lifted.is_ok().then_some((pallet.as_str(), head.as_str()));
+        lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, landed, &mut self.landed).await;
+
         let mut report = LiftReport {
-            anchor_sent,
-            office_new_parcels,
-            meta_pallets: Vec::new(),
-            meta_resigned: Vec::new(),
-            meta_failed: Vec::new(),
-            auto_merged,
+            anchor_sent: self.landed.anchor,
+            office_new_parcels: self.landed.office,
+            meta_pallets: self.landed.lifted.clone(),
+            meta_resigned: self.landed.resigned.clone(),
+            meta_failed: self.landed.failed.clone(),
+            auto_merged: self.auto_merged,
             pallet: pallet.clone(),
             up_to_date: false,
             head: head.clone(),
@@ -146,18 +228,9 @@ pub async fn handle_command(recreate: bool) -> Result<(), String> {
             uploaded_objects: 0,
             uploaded_signatures: 0,
             withheld: Vec::new(),
-            batch_lane: None,
+            batch_lane: self.batch_lane.or(client.batch_lane_closure()),
             mirror: None,
         };
-
-        let lifted = remote_utils::lift_pallet(
-            &client, &pallet, &head, remote_head.as_deref(), tombstone.as_deref(), &info, &progress
-        ).await;
-
-        let landed = lifted.is_ok().then_some((pallet.as_str(), head.as_str()));
-        lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, landed, &mut meta).await;
-        (report.meta_pallets, report.meta_resigned, report.meta_failed) = (meta.lifted, meta.resigned, meta.failed);
-        report.batch_lane = batch_lane.or(client.batch_lane_closure());
 
         match lifted {
             Ok(LiftResult::UpToDate) => report.up_to_date = true,
@@ -170,30 +243,26 @@ pub async fn handle_command(recreate: bool) -> Result<(), String> {
                 report.uploaded_signatures = stats.uploaded_signatures;
                 report.withheld = lift_withheld(stats.withheld, &info);
             }
+            // The human lines name what went through and the re-signed cells; JSON has only the
+            // error to carry them.
+            Err(why) if output::is_json() => return Err(Exit::Unsaid(why)),
             Err(why) => {
-                // The human lines name what went through and the re-signed cells; JSON has only the
-                // error to carry them.
-                let (why, resigned): (String, &[String]) = if output::is_json() {
-                    (with_landed(why, landed_sentence(&landed_parts(anchor_sent, office_new_parcels, &report.meta_pallets))), &report.meta_resigned)
-                } else {
-                    report.render_meta();
-                    (why, &[])
-                };
-
-                return Err(with_meta_outcome(why, resigned, &report.meta_failed));
+                report.render_meta();
+                return Err(Exit::Said(lower::with_meta_failures(why, &report.meta_failed)));
             }
         }
 
         if !report.meta_failed.is_empty() {
             let error = lower::meta_failure_error(&report.meta_failed);
 
-            // The human lines say what went through; JSON has only the error to carry it.
+            // The human lines say what went through; JSON has only the error to carry it, and the
+            // cells re-signed onto the remote.
             if !output::is_json() {
                 report.render_human();
-                return Err(error);
+                return Err(Exit::Said(error));
             }
 
-            return Err(with_landed(error, report.landed()));
+            return Err(Exit::Said(with_resigned(with_landed(error, report.landed()), &report.meta_resigned)));
         }
 
         // Only a lift that ends in its success result mirrors (§9.8), and its outcome never fails
@@ -202,7 +271,7 @@ pub async fn handle_command(recreate: bool) -> Result<(), String> {
 
         output::emit(&report);
 
-        return Ok(());
+        Ok(Attempt::Done)
     }
 }
 
@@ -267,27 +336,65 @@ fn join_parts(parts: &[String]) -> String {
     }
 }
 
-/// A lift's error, naming the cells a replay re-signed onto the remote before it — they landed,
-/// so they are not first heard of on the next lift — and any meta pallet that failed.
-fn with_meta_outcome(error: String, resigned: &[String], failed: &[MetaPalletFailure]) -> String {
-    let error = if resigned.is_empty() {
-        error
-    } else {
-        forklift_core::error::append_to_message(error, &format!(
-            "Also: the remote now holds {} re-signed under your current key.",
-            resigned.join(", ")
-        ))
-    };
+/// `error`, naming the cells a replay re-signed onto the remote before it (`resigned`): they landed, so
+/// they are not first heard of on the next lift.
+fn with_resigned(error: String, resigned: &[String]) -> String {
+    if resigned.is_empty() {
+        return error;
+    }
 
-    lower::with_meta_failures(error, failed)
+    forklift_core::error::append_to_message(error, &format!(
+        "Also: the remote now holds {} re-signed under your current key.",
+        resigned.join(", ")
+    ))
 }
 
-/// What lifting the meta pallets did.
+/// What a lift has put on the remote beside the working pallet, over every attempt so far, and the
+/// meta pallets that failed in the last one.
 #[derive(Default)]
-struct MetaLifts {
+struct Landed {
+    /// The trust anchor sent: the first one an attempt sent, as a later one finds it on the remote.
+    anchor: Option<AnchorSent>,
+
+    /// The office's new parcels, summed over the attempts that moved it.
+    office: Option<usize>,
+
+    /// The meta pallets lifted, each named once.
     lifted: Vec<String>,
+
+    /// The cells a meta pallet's replay re-signed under the current key.
     resigned: Vec<String>,
+
     failed: Vec<MetaPalletFailure>,
+}
+
+impl Landed {
+    fn anchor(&mut self, sent: Option<AnchorSent>) {
+        self.anchor = self.anchor.or(sent);
+    }
+
+    fn office(&mut self, new_parcels: usize) {
+        *self.office.get_or_insert(0) += new_parcels;
+    }
+
+    fn lifted(&mut self, pallet: String) {
+        if !self.lifted.contains(&pallet) {
+            self.lifted.push(pallet);
+        }
+    }
+
+    /// Whether nothing went onto the remote beside the working pallet, and nothing failed to.
+    fn is_empty(&self) -> bool {
+        self.anchor.is_none() && self.office.is_none() && self.lifted.is_empty() && self.failed.is_empty()
+    }
+
+    /// A lift's error `why`, followed by what went through all the same — it is not undone — the cells
+    /// re-signed onto the remote, and the meta pallets that failed.
+    fn told(&self, why: String) -> String {
+        let why = with_landed(why, landed_sentence(&landed_parts(self.anchor, self.office, &self.lifted)));
+
+        lower::with_meta_failures(with_resigned(why, &self.resigned), &self.failed)
+    }
 }
 
 /// Lift one meta pallet other than the office, recording the outcome. `@haul` lifts after the
@@ -301,7 +408,7 @@ async fn lift_meta(client: &RemoteClient,
                    info: &forklift_core::model::remote::WarehouseInfo,
                    name: &str,
                    landed: Option<(&str, &str)>,
-                   meta: &mut MetaLifts) {
+                   meta: &mut Landed) {
     let wire = pallet_utils::PalletRef::meta(name).to_wire();
     let remote_head = info.pallets.get(&wire).map(String::as_str);
 
@@ -344,7 +451,7 @@ async fn lift_meta(client: &RemoteClient,
     };
 
     match lifted {
-        Ok(true) => meta.lifted.push(wire),
+        Ok(true) => meta.lifted(wire),
         Ok(false) => {}
         Err(why) => {
             let error = if replaying { why } else { with_drop_hint(why, info, &wire) };
@@ -638,4 +745,35 @@ pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
     vec![
         crate::docgen::OutputSchema::of::<LiftReport>(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Attempts merge into one account: the first anchor sent stands, the office's parcels add up,
+    /// and a meta pallet lifted twice is named once.
+    // Revert: let a later anchor replace the first → First stays expected.
+    // Revert: let the office count be replaced, not added → 3 expected.
+    // Revert: push a lifted pallet unconditionally → named twice.
+    #[test]
+    fn landed_carries_every_attempt() {
+        let mut landed = Landed::default();
+        assert!(landed.is_empty());
+
+        landed.anchor(Some(AnchorSent::First));
+        landed.anchor(None);
+        landed.anchor(Some(AnchorSent::Reset));
+        assert_eq!(landed.anchor, Some(AnchorSent::First));
+
+        landed.office(1);
+        landed.office(2);
+        assert_eq!(landed.office, Some(3));
+
+        landed.lifted("@tags".to_string());
+        landed.lifted("@manifest".to_string());
+        landed.lifted("@tags".to_string());
+        assert_eq!(landed.lifted, ["@tags", "@manifest"]);
+        assert!(!landed.is_empty());
+    }
 }

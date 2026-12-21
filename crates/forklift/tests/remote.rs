@@ -5202,6 +5202,94 @@ fn a_refused_lift_names_the_office_it_lifted_first() {
     assert!(message.ends_with(" This lift still lifted the office pallet (1 new parcel(s))."), "{}", message);
 }
 
+/// A lift that auto-merges goes round again, and the second attempt finds the office and the meta
+/// pallets the first lifted already on the remote. The report still names them: in the success
+/// report, human and --json, and in a later attempt's error.
+// Revert: start each attempt with an empty `Landed` → the office and @tags go unsaid.
+#[test]
+fn an_auto_merged_lift_names_what_its_first_attempt_lifted() {
+    for ending in ["lifted", "refused"] {
+        let area = TestArea::new(&format!("auto-merged-landed-{}", ending));
+        let server = enrolled_over_a_remote(&area, "in sync");
+        let base = pallet_head(&area, "a", "main");
+        assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "root"]));
+        stack_file(&area, "b", "from_b.txt", "b\n");
+        assert_success(&area.forklift("b", &["lift"]));
+
+        let args = keygen_admit_args(&area, "first@forklift");
+        assert_success(&area.forklift("a", &["office", "admit", &args[0], &args[1], &args[2]]));
+        assert_success(&area.forklift("a", &["tag", "create", "v1.0", &base]));
+        stack_file(&area, "a", "from_a.txt", "a\n");
+
+        if ending == "lifted" {
+            let lifted = area.forklift("a", &["--json", "lift"]);
+            assert_success(&lifted);
+            let data = &json_of(&lifted)["data"];
+            assert_eq!(data["auto_merged"], 1, "{}", data);
+            assert_eq!(data["office_new_parcels"], 1, "{}", data);
+            assert_eq!(data["meta_pallets"], serde_json::json!(["@tags"]), "{}", data);
+            continue;
+        }
+
+        // The second attempt's lift of the merge parcel is refused: the remote moved again.
+        let moved = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let once = std::sync::Arc::clone(&moved);
+        let proxy = InterceptingProxy::start_seeing(&server.url, move |path, head| {
+            (head.starts_with("POST") && path == "/v1/pallets/main"
+                && !once.swap(true, std::sync::atomic::Ordering::SeqCst))
+                .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+        });
+        assert_success(&area.forklift("a", &["config", "set", "remote.url", &proxy.url]));
+        let refused = area.forklift("a", &["lift"]);
+        assert!(!refused.status.success(), "{}", stdout(&refused));
+        assert!(stdout(&refused).contains("Lifted the office pallet: 1 new parcel(s).\nLifted the @tags pallet.\n"), "{}", stdout(&refused));
+        assert!(moved.load(std::sync::atomic::Ordering::SeqCst));
+    }
+}
+
+/// The office lift that follows an anchor can fail. The anchor stays on the remote, and the error
+/// says so: a first anchor, and a reset whose adopted office history moved the remote's office
+/// before the anchor's own upload failed.
+// Revert: drop `anchor: sent` from the office lift's failure in `push_local_trust` → the anchor goes unsaid.
+// Revert: drop `office: office_moved` from the reset's upload failure → the moved office goes unsaid.
+#[test]
+fn a_lift_whose_office_fails_after_the_anchor_says_the_anchor_landed() {
+    let area = TestArea::new("office-fails-after-anchor");
+    let server = enrolled_over_a_remote(&area, "empty");
+    let proxy = InterceptingProxy::start_seeing(&server.url, |path, head| {
+        (head.starts_with("POST") && path.starts_with("/v1/pallets/") && path.contains("office"))
+            .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+    });
+    assert_success(&area.forklift("a", &["config", "set", "remote.url", &proxy.url]));
+
+    let refused = area.forklift("a", &["--json", "lift"]);
+    assert!(!refused.status.success(), "{}", stdout(&refused));
+    let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.ends_with(" This lift still sent the remote this warehouse's trust anchor."), "{}", message);
+    assert!(served_trust(&area).0.is_some(), "the anchor landed");
+    drop(server);
+
+    // A reset over a remote whose office is behind lifts the adopted history first, then offers the
+    // anchor again; that second upload fails here.
+    let area = TestArea::new("reset-upload-fails-after-office");
+    let server = regenesis_over_a_remote(&area, "behind");
+    assert_success(&area.forklift("a", &["office", "regenesis", "--confirm"]));
+    let offers = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&offers);
+    let proxy = InterceptingProxy::start_seeing(&server.url, move |path, head| {
+        (head.starts_with("PUT") && path == "/v1/trust"
+            && counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1)
+            .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+    });
+    assert_success(&area.forklift("a", &["config", "set", "remote.url", &proxy.url]));
+
+    let refused = area.forklift("a", &["--json", "lift"]);
+    assert!(!refused.status.success(), "{}", stdout(&refused));
+    let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.ends_with(" This lift still lifted the office pallet (1 new parcel(s))."), "{}", message);
+    assert_eq!(offers.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
 /// A re-genesis that stopped after its trust file and before its office holds an anchor that does
 /// not verify the office beside it. No remote is given that pair: the lift is refused with the
 /// remote as it was. Heal, the step it names, undoes the half, and the re-genesis made again lifts.
@@ -13705,6 +13793,49 @@ fn a_lift_that_fails_after_re_signing_names_the_cells_that_landed() {
         let printed = stdout(&failed).contains("Re-signed @kv ");
         assert!(if json || !diverged { named && !printed } else { printed && !named }, "{}: {}", diverged, said);
         assert_eq!(remote_pallet_head(&server, "@kv"), Some(area.read_file("b/.forklift/meta/kv").trim().to_string()));
+    }
+}
+
+/// A lift whose working pallet went through but whose other meta pallet failed names, under --json,
+/// the cells the remote now holds re-signed beside what it lifted, as a human report prints them.
+// Revert: drop `with_resigned` from the meta failure's --json exit → the re-signed @kv goes unsaid.
+#[test]
+fn a_lift_whose_meta_pallet_fails_after_re_signing_names_the_cells_that_landed() {
+    for json in [true, false] {
+        let area = TestArea::new(&format!("unsigned-meta-resign-then-meta-fails-{}", json));
+        let server = Server::start(&area, None);
+
+        prepare_warehouse(&area, "a", &server.url);
+        area.write_file("a/code.txt", "v1\n");
+        assert_success(&area.forklift("a", &["load", "."]));
+        assert_success(&area.forklift("a", &["stack", "-m", "base"]));
+        assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "green"]));
+        assert_success(&area.forklift("a", &["lift"]));
+
+        assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
+        assert_success(&area.forklift("b", &["manifest", "set", "main", "ci", "blue"]));
+        assert_success(&area.forklift(".", &["clone", &server.url, "c"]));
+        assert_success(&area.forklift("c", &["office", "enroll"]));
+        assert_success(&area.forklift("c", &["lift"]));
+        assert_success(&area.forklift("b", &["lower"]));
+        stack_file(&area, "b", "code.txt", "v2\n");
+        assert_success(&area.forklift("b", &["tag", "create", "v1.0", "main"]));
+
+        let proxy = InterceptingProxy::start_seeing(&server.url, |path, head| {
+            (head.starts_with("POST") && path == "/v1/pallets/%40tags")
+                .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+        });
+        assert_success(&area.forklift("b", &["config", "set", "remote.url", &proxy.url]));
+
+        let args: &[&str] = if json { &["--json", "lift"] } else { &["lift"] };
+        let failed = area.forklift("b", args);
+        assert!(!failed.status.success(), "{}", stdout(&failed));
+        let said = format!("{}{}", stdout(&failed), stderr(&failed));
+        assert!(said.contains("Could not sync 1 meta pallet(s). @tags: "), "{}", said);
+        let named = said.contains("Also: the remote now holds @kv ") && said.contains("re-signed under your current key");
+        let printed = stdout(&failed).contains("Re-signed @kv ");
+        assert!(if json { named && !printed } else { printed && !named }, "{}", said);
+        assert_eq!(remote_pallet_head(&server, "main"), Some(pallet_head(&area, "b", "main")));
     }
 }
 
