@@ -339,9 +339,10 @@ fn join_parts(parts: &[String]) -> String {
 }
 
 /// What a lift has put on the remote beside the working pallet, over every attempt so far, and the
-/// meta pallets that failed in the last one.
+/// meta pallets that failed in the last one. Lower's replays write into a scratch one of these too,
+/// so a replay records what it put on the remote at the write itself.
 #[derive(Default)]
-struct Landed {
+pub(crate) struct Landed {
     /// The trust anchor sent: the first one an attempt sent, as a later one finds it on the remote.
     anchor: Option<AnchorSent>,
 
@@ -370,6 +371,18 @@ impl Landed {
         if !self.lifted.contains(&pallet) {
             self.lifted.push(pallet);
         }
+    }
+
+    /// A meta pallet's replay that the remote accepted, with the cells it re-signed: recorded
+    /// before the local head moves, since that move can still fail and the remote keeps the replay.
+    pub(crate) fn replayed(&mut self, pallet: String, resigned: Vec<String>) {
+        self.lifted(pallet);
+        self.resigned.extend(resigned);
+    }
+
+    /// The cells re-signed under the current key, recorded so far.
+    pub(crate) fn resigned(&self) -> &[String] {
+        &self.resigned
     }
 
     /// Whether nothing went onto the remote beside the working pallet, and nothing failed to.
@@ -410,7 +423,7 @@ async fn lift_meta(client: &RemoteClient,
         Ok(Some(rules)) => {
             replaying = true;
             let replayed = lower::replay(
-                client, info, name, rules, remote_head, landed, "lift", &Default::default(), &mut meta.resigned,
+                client, info, name, rules, remote_head, landed, "lift", &Default::default(), meta,
             ).await;
 
             match replayed {
@@ -581,7 +594,8 @@ pub(crate) struct LiftReport {
     office_new_parcels: Option<usize>,
 
     /// The meta pallets (e.g. `@manifest`) lifted with new parcels, in any attempt of an
-    /// auto-merged lift.
+    /// auto-merged lift. A pallet replayed under the current key is named once the remote accepts
+    /// the replay, even when its local head then failed to move.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     meta_pallets: Vec<String>,
 

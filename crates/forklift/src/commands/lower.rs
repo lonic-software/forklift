@@ -5,7 +5,7 @@ use forklift_core::model::operator::Operator;
 use forklift_core::util::meta_tree::{self, CellRead, Entry, KeepSide, MetaConflict, MetaSigner, MetaWriter, PalletRules, ReplayError, Stamp};
 use forklift_core::util::office_utils::TrustReadMode;
 use forklift_core::util::progress_utils::Progress;
-use forklift_core::util::remote_utils::{BatchLaneClosure, RemoteClient};
+use forklift_core::util::remote_utils::{BatchLaneClosure, LiftResult, RemoteClient};
 use forklift_core::util::{
     alias_utils, audit_utils, bay_utils, config_utils, file_utils, haul_utils, held_heads, kv_utils, merge_utils, object_utils,
     operation_utils, pallet_utils, redaction_utils, remote_utils, repair_utils, scope_utils, shift_utils, take_utils, trust_utils,
@@ -13,6 +13,7 @@ use forklift_core::util::{
 use forklift_core::util::take_utils::{FetchAt, TakeTrust};
 use forklift_core::util::operation_utils::{Operation, OperationKind};
 use crate::commands::consolidate::{self, MergeStatus};
+use crate::commands::lift::Landed;
 use crate::commands::{merge_abort, office, redact, shift};
 use crate::events;
 use crate::output::{self, CommandOutput};
@@ -1364,7 +1365,12 @@ async fn sync_meta(client: &RemoteClient,
 
         let reconciled = match meta_tree::meta_rules(name) {
             Some(rules) => {
-                replay(client, info, name, rules, *remote_head, None, "lower", keep, &mut sync.restamped).await
+                // Lower names its replays only once the local head moved, but the cells a replay
+                // re-signed onto the remote are named however the local write went after it.
+                let mut landed = Landed::default();
+                let reconciled = replay(client, info, name, rules, *remote_head, None, "lower", keep, &mut landed).await;
+                sync.restamped.extend_from_slice(landed.resigned());
+                reconciled
             }
             None => Err(format!("The @{} pallet diverged from the remote and has no rules to replay it.", name)),
         };
@@ -1408,7 +1414,9 @@ async fn sync_meta(client: &RemoteClient,
 /// verified when they were adopted. The local head moves only once the remote has accepted the
 /// replayed parcel. `landed` is `(pallet, head)` for a working pallet lifted just before, which
 /// stands in for the handshake's head of it when a `@haul` merge record waits for it;
-/// `command` is the one to run again once such a record can go.
+/// `command` is the one to run again once such a record can go. The pallet and the cells it
+/// re-signed go into `record` as soon as the remote accepts the replay, before the local head
+/// moves.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn replay(client: &RemoteClient,
                            info: &forklift_core::model::remote::WarehouseInfo,
@@ -1418,7 +1426,7 @@ pub(crate) async fn replay(client: &RemoteClient,
                            landed: Option<(&str, &str)>,
                            command: &str,
                            keep: &BTreeMap<String, KeepSide>,
-                           restamped: &mut Vec<String>) -> Result<Reconciled, String> {
+                           record: &mut Landed) -> Result<Reconciled, String> {
     let wire = pallet_utils::PalletRef::meta(name).to_wire();
     let local = pallet_utils::get_meta_pallet_head(name)?
         .ok_or(format!("{} has no local head to replay.", wire))?;
@@ -1532,12 +1540,12 @@ pub(crate) async fn replay(client: &RemoteClient,
         }
     }
 
-    remote_utils::lift_pallet(client, &wire, &parcel, remote_head, None, info, &Progress::NONE).await?;
-
-    // The remote now holds the re-signed cells, so they are the caller's to name even when a
-    // refusal below fails this pallet: a caller that tries again would otherwise lose them with
-    // the refusal.
-    restamped.extend(resigned);
+    // The remote now holds the replay and its re-signed cells, so they are the caller's to name even
+    // when a refusal below fails this pallet: a caller that tries again would otherwise lose them
+    // with the refusal.
+    if let LiftResult::Lifted(_) = remote_utils::lift_pallet(client, &wire, &parcel, remote_head, None, info, &Progress::NONE).await? {
+        record.replayed(wire.clone(), resigned);
+    }
 
     // Conditioned on the trust state the replay was written and checked under, as every meta
     // write is. The remote already holds the replay, so a refusal says so rather than "nothing was

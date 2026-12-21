@@ -13771,12 +13771,14 @@ fn a_re_signed_lift_whose_local_head_did_not_move_catches_up_without_a_conflict(
 
 /// A re-signing replay can land on the remote and then fail to move the local head. Those cells
 /// stay named by a lift that auto-merges and goes again, whose second attempt finds the replay on
-/// the remote and re-signs nothing, and by a lower's --json error.
+/// the remote and re-signs nothing, and by a lower's --json error. The lift names the pallet as
+/// lifted too, in its --json error and in a human's report lines.
 // Revert: let the replay report its re-signed cells only once the local head moved → both go unsaid.
+// Revert: record the replayed pallet only once the local head moved → the lift's two go unsaid.
 #[test]
 fn a_replay_that_landed_and_then_failed_names_its_re_signed_cells() {
-    for command in ["lift", "lower"] {
-        let area = TestArea::new(&format!("resign-landed-then-failed-{}", command));
+    for (command, json) in [("lift", true), ("lift", false), ("lower", true)] {
+        let area = TestArea::new(&format!("resign-landed-then-failed-{}-{}", command, json));
         let server = Server::start(&area, None);
 
         prepare_warehouse(&area, "a", &server.url);
@@ -13819,11 +13821,21 @@ fn a_replay_that_landed_and_then_failed_names_its_re_signed_cells() {
         });
         assert_success(&area.forklift("b", &["config", "set", "remote.url", &proxy.url]));
 
-        let failed = area.forklift("b", &["--json", command]);
+        let args: &[&str] = if json { &["--json", command] } else { &[command] };
+        let failed = area.forklift("b", args);
         assert!(!failed.status.success(), "{}{}", stdout(&failed), stderr(&failed));
-        let message = json_of(&failed)["error"]["message"].as_str().unwrap().to_string();
-        assert!(message.contains("Also: the remote now holds @kv ") && message.contains("re-signed under your current key"), "{}: {}", command, message);
-        assert_eq!(message.matches("re-signed under your current key").count(), 1, "{}: {}", command, message);
+        if json {
+            let message = json_of(&failed)["error"]["message"].as_str().unwrap().to_string();
+            assert!(message.contains("Also: the remote now holds @kv ") && message.contains("re-signed under your current key"), "{}: {}", command, message);
+            assert_eq!(message.matches("re-signed under your current key").count(), 1, "{}: {}", command, message);
+            if command == "lift" {
+                assert_eq!(message.matches("lifted the @kv pallet").count(), 1, "{}", message);
+            }
+        } else {
+            let printed = stdout(&failed);
+            assert_eq!(printed.matches("Lifted the @kv pallet.").count(), 1, "{}{}", printed, stderr(&failed));
+            assert!(printed.contains("Re-signed @kv "), "{}{}", printed, stderr(&failed));
+        }
         if command == "lift" {
             // Only an auto-merge moves the local head in a lift.
             assert_ne!(pallet_head(&area, "b", "main"), stacked);
@@ -13883,11 +13895,15 @@ fn a_lift_that_fails_after_re_signing_names_the_cells_that_landed() {
 
 /// A lift whose working pallet went through but whose other meta pallet failed names, under --json,
 /// the cells the remote now holds re-signed beside what it lifted, as a human report prints them.
+/// When the remote refuses the re-signing replay itself, neither the pallet nor its cells landed,
+/// and neither is named.
 // Revert: drop `with_resigned` from the meta failure's --json exit → the re-signed @kv goes unsaid.
+// Revert: record the replay before the remote accepts it, or on any replay failure → the refused
+// @kv is named.
 #[test]
 fn a_lift_whose_meta_pallet_fails_after_re_signing_names_the_cells_that_landed() {
-    for json in [true, false] {
-        let area = TestArea::new(&format!("unsigned-meta-resign-then-meta-fails-{}", json));
+    for (json, refused) in [(true, "tags"), (false, "tags"), (true, "kv"), (false, "kv")] {
+        let area = TestArea::new(&format!("unsigned-meta-resign-then-meta-fails-{}-{}", json, refused));
         let server = Server::start(&area, None);
 
         prepare_warehouse(&area, "a", &server.url);
@@ -13906,20 +13922,29 @@ fn a_lift_whose_meta_pallet_fails_after_re_signing_names_the_cells_that_landed()
         stack_file(&area, "b", "code.txt", "v2\n");
         assert_success(&area.forklift("b", &["tag", "create", "v1.0", "main"]));
 
-        let proxy = InterceptingProxy::start_seeing(&server.url, |path, head| {
-            (head.starts_with("POST") && path == "/v1/pallets/%40tags")
+        let refused_path = format!("/v1/pallets/%40{}", refused);
+        let proxy = InterceptingProxy::start_seeing(&server.url, move |path, head| {
+            (head.starts_with("POST") && path == refused_path)
                 .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
         });
         assert_success(&area.forklift("b", &["config", "set", "remote.url", &proxy.url]));
+        let kv_before = remote_pallet_head(&server, "@kv");
 
         let args: &[&str] = if json { &["--json", "lift"] } else { &["lift"] };
         let failed = area.forklift("b", args);
         assert!(!failed.status.success(), "{}", stdout(&failed));
         let said = format!("{}{}", stdout(&failed), stderr(&failed));
-        assert!(said.contains("Could not sync 1 meta pallet(s). @tags: "), "{}", said);
+        assert!(said.contains(&format!("Could not sync 1 meta pallet(s). @{}: ", refused)), "{}", said);
         let named = said.contains("Also: the remote now holds @kv ") && said.contains("re-signed under your current key");
         let printed = stdout(&failed).contains("Re-signed @kv ");
-        assert!(if json { named && !printed } else { printed && !named }, "{}", said);
+        let lifted = said.contains(if json { "lifted the @kv pallet" } else { "Lifted the @kv pallet." });
+        if refused == "kv" {
+            assert!(!named && !printed && !lifted, "{}", said);
+            assert_eq!(remote_pallet_head(&server, "@kv"), kv_before);
+        } else {
+            assert!(if json { named && !printed } else { printed && !named }, "{}", said);
+            assert!(lifted, "{}", said);
+        }
         assert_eq!(remote_pallet_head(&server, "main"), Some(pallet_head(&area, "b", "main")));
     }
 }

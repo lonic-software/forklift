@@ -3700,7 +3700,7 @@ A command not listed here either reports only the generic human-message shape `{
       "type": "array"
     },
     "meta_pallets": {
-      "description": "The meta pallets (e.g. `@manifest`) lifted with new parcels, in any attempt of an\nauto-merged lift.",
+      "description": "The meta pallets (e.g. `@manifest`) lifted with new parcels, in any attempt of an\nauto-merged lift. A pallet replayed under the current key is named once the remote accepts\nthe replay, even when its local head then failed to move.",
       "items": {
         "type": "string"
       },
