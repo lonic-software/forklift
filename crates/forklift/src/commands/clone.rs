@@ -852,33 +852,43 @@ fn resolve_pallet(info: &WarehouseInfo, pallet: Option<String>) -> Result<Pallet
         .filter(|name| pallet_utils::validate_pallet_name(name).is_ok())
         .map(|name| name.as_str())
         .collect::<Vec<_>>();
-    let offered = if checkable.is_empty() {
-        "none this version can check out".to_string()
+    // What a refusal offers instead: the pallets this build can check out, or, when the remote
+    // lists none, that this build cannot clone it by any name.
+    let way_out = if checkable.is_empty() {
+        "The remote lists no pallet this version can check out, so this version cannot clone it.".to_string()
     } else {
-        checkable.join(", ")
+        format!("Name one to check out with --pallet: {}.", checkable.join(", "))
     };
 
-    // A name this build cannot check out would otherwise be found only when its ref is written,
-    // after the whole history was downloaded. The remote's default may follow naming rules this
-    // build does not (the handshake lets such a name through), so its way out is to name one.
+    // A meta pallet holds tracked metadata, never a line of work, whatever follows the qualifier.
     if pallet_name.starts_with(pallet_utils::META_QUALIFIER) && explicitly_requested {
         return Err(format!(
-            "\"{}\" is a meta pallet: it holds tracked metadata and is never checked out as the \
+            "\"{}\" names a meta pallet (a leading \"@\"), which is never checked out as the \
             working pallet.",
             pallet_name
         ));
     }
 
+    // A name this build cannot check out would otherwise be found only when its ref is written,
+    // after the whole history was downloaded. A name the remote lists, its default included, may
+    // follow naming rules this build does not (the handshake lets such a name through), so the
+    // refusal offers what can be checked out; a name only the user typed is told what is wrong.
     if let Err(problem) = pallet_utils::validate_pallet_name(&pallet_name) {
-        if explicitly_requested {
-            return Err(problem);
+        if !explicitly_requested {
+            return Err(format!(
+                "The remote's default pallet \"{}\" is not a name this version can check out. {}",
+                pallet_name, way_out
+            ));
         }
 
-        return Err(format!(
-            "The remote's default pallet \"{}\" is not a name this version can check out. Name \
-            the pallet to check out with --pallet (the remote has: {}).",
-            pallet_name, offered
-        ));
+        if info.pallets.contains_key(&pallet_name) {
+            return Err(format!(
+                "The remote's pallet \"{}\" is not a name this version can check out. {}",
+                pallet_name, way_out
+            ));
+        }
+
+        return Err(problem);
     }
 
     if let Some(remote_head) = info.pallets.get(&pallet_name) {
@@ -890,7 +900,14 @@ fn resolve_pallet(info: &WarehouseInfo, pallet: Option<String>) -> Result<Pallet
     // nothing stacked while others do); a pallet the user asked for by name gets typo
     // protection instead, unless nothing is stacked at all.
     if explicitly_requested && !is_fresh {
-        return Err(format!("The remote has no pallet \"{}\" (it has: {}).", pallet_name, offered));
+        if checkable.is_empty() {
+            return Err(format!(
+                "The remote has no pallet \"{}\", and lists none this version can check out.",
+                pallet_name
+            ));
+        }
+
+        return Err(format!("The remote has no pallet \"{}\" (it has: {}).", pallet_name, checkable.join(", ")));
     }
 
     Ok(PalletResolution { pallet_name, remote_head: None })
@@ -1101,41 +1118,58 @@ mod tests {
     /// anything is fetched: it used to fail only at the ref write, after the whole download. The
     /// remote's own default is told to name a pallet with --pallet; a --pallet the user typed is
     /// told only what is wrong with it.
-    /// Revert: drop the check → the unparseable rows resolve; drop the default's sentence → its
-    /// row's "--pallet" assertion fails.
+    /// A refusal offers only pallets this build can check out, or says that none can be.
+    /// Revert: drop the check → the unparseable rows resolve; offer every listed pallet, or repeat
+    /// the validator's lowercase hint → the "offered" rows fail.
     #[test]
     fn a_pallet_name_this_build_cannot_check_out_is_refused_before_any_fetch() {
         let hash = "ab".repeat(32);
-        let info = |default_pallet: &str| -> WarehouseInfo {
+        let info = |default_pallet: &str, pallets: &[&str]| -> WarehouseInfo {
+            let pallets: serde_json::Map<String, serde_json::Value> = pallets.iter()
+                .map(|name| (name.to_string(), serde_json::Value::from(hash.clone())))
+                .collect();
             serde_json::from_value(serde_json::json!({
                 "protocol": forklift_core::model::remote::PROTOCOL_VERSION,
                 "default_pallet": default_pallet,
-                "pallets": { "main": hash, "Trunk": hash, "@office": hash },
+                "pallets": pallets,
                 "trust": null,
             })).unwrap()
         };
+        let mixed = |default_pallet: &str| info(default_pallet, &["main", "Trunk", "@office"]);
+        let foreign = |default_pallet: &str| info(default_pallet, &["Trunk", "Feature", "@office"]);
 
-        let resolved = resolve_pallet(&info("main"), None).unwrap();
+        let resolved = resolve_pallet(&mixed("main"), None).unwrap();
         assert_eq!((resolved.pallet_name.as_str(), resolved.remote_head.as_deref()), ("main", Some(hash.as_str())));
-        let resolved = resolve_pallet(&info("Trunk"), Some("main".to_string())).unwrap();
+        let resolved = resolve_pallet(&mixed("Trunk"), Some("main".to_string())).unwrap();
         assert_eq!(resolved.pallet_name, "main", "a pallet named by the user replaces a default this build cannot use");
 
-        let error = resolve_pallet(&info("Trunk"), None).err().expect("an unparseable default must be refused");
+        let error = resolve_pallet(&mixed("Trunk"), None).err().expect("an unparseable default must be refused");
         assert!(error.contains("default pallet \"Trunk\" is not a name this version can check out"), "{}", error);
-        assert!(error.contains("--pallet"), "the default's way out is to name a pallet: {}", error);
-        assert!(error.contains("(the remote has: main)"), "only a pallet this build can check out is offered: {}", error);
+        assert!(error.contains("Name one to check out with --pallet: main."), "the default's way out offers only checkable pallets: {}", error);
         assert!(!error.contains("\"trunk\""), "no lowercase name the remote lacks is offered: {}", error);
 
-        let error = resolve_pallet(&info("main"), Some("mian".to_string())).err().expect("a typo must be refused");
+        let error = resolve_pallet(&foreign("Trunk"), None).err().expect("an unparseable default must be refused");
+        assert!(error.contains("lists no pallet this version can check out, so this version cannot clone it"), "{}", error);
+        assert!(!error.contains("--pallet"), "no --pallet is offered when none can work: {}", error);
+
+        let error = resolve_pallet(&mixed("main"), Some("mian".to_string())).err().expect("a typo must be refused");
         assert!(error.contains("(it has: main)"), "a typo is offered only pallets this build can check out: {}", error);
+        let error = resolve_pallet(&foreign("main"), Some("mian".to_string())).err().expect("a typo must be refused");
+        assert!(error.contains("lists none this version can check out"), "{}", error);
 
-        let error = resolve_pallet(&info("main"), Some("Trunk".to_string())).err()
+        let error = resolve_pallet(&mixed("main"), Some("Trunk".to_string())).err()
             .expect("an unparseable --pallet must be refused, even one the remote lists");
-        assert!(error.contains("not a valid pallet name"), "{}", error);
+        assert!(error.contains("pallet \"Trunk\" is not a name this version can check out"), "{}", error);
+        assert!(error.contains("--pallet: main."), "a listed name is offered what can be checked out: {}", error);
+        assert!(!error.contains("\"trunk\""), "no lowercase name the remote lacks is offered: {}", error);
 
-        let error = resolve_pallet(&info("main"), Some("@office".to_string())).err()
+        let error = resolve_pallet(&mixed("main"), Some("My Pallet".to_string())).err()
+            .expect("an invalid --pallet the remote does not list must be refused");
+        assert!(error.contains("\"My Pallet\" is not a valid pallet name"), "a typed name is told what is wrong: {}", error);
+
+        let error = resolve_pallet(&mixed("main"), Some("@ofice".to_string())).err()
             .expect("a meta pallet is not checked out as the working pallet");
-        assert!(error.contains("is a meta pallet"), "{}", error);
+        assert!(error.contains("names a meta pallet (a leading \"@\")"), "{}", error);
     }
 
     #[test]
