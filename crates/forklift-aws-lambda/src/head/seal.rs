@@ -234,6 +234,25 @@ mod tests {
         }
     }
 
+    /// Only no item or a lifted seal reads open; a sealed one does, live or past its lease.
+    ///
+    /// Revert: read every seal that is not live as open → red on the expired one.
+    #[test]
+    fn only_a_missing_or_lifted_seal_reads_open() {
+        let store = |state: Option<String>| {
+            let mut items = vec![("format".to_string(), "state".to_string(), crate::format::AWS_FORMAT.to_string())];
+            items.extend(state.map(|state| ("trust-seal".to_string(), "state".to_string(), state)));
+            crate::memory::MemoryRefStore::from_items(&items).unwrap()
+        };
+        let sealed = |until: u64| format!(r#"{{"version":1,"state":"sealed","token":"t","sealed_until":{}}}"#, until);
+
+        assert!(reads_open(&store(None)).unwrap());
+        assert!(reads_open(&store(Some(fixture_item("t").unwrap()))).unwrap());
+        assert!(!reads_open(&store(Some(sealed(1)))).unwrap());
+        assert!(!reads_open(&store(Some(sealed(u64::MAX)))).unwrap());
+        assert!(reads_open(&store(Some(r#"{"version":2,"state":"lifted","token":"t"}"#.to_string()))).is_err());
+    }
+
     #[test]
     fn each_lifted_seal_carries_a_fresh_token() {
         assert_ne!(lifted().unwrap(), lifted().unwrap());
