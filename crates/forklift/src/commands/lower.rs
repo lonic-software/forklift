@@ -1346,7 +1346,7 @@ pub(crate) enum ReplayRefusal {
 
     /// Held or refused with a way out that drops local changes, which a lower that fails on
     /// several meta pallets offers as one command for all of them ([`drop_all`]).
-    Held(HeldDrop),
+    Held(Box<HeldDrop>),
 }
 
 impl From<String> for ReplayRefusal {
@@ -1460,7 +1460,7 @@ async fn sync_meta(client: &RemoteClient,
     // The pallets whose replay the remote took or that adopted its head, so the next lower holds
     // nothing for their resolutions; and those held with a drop, by their place in `failed`.
     let mut settled: Vec<&str> = Vec::new();
-    let mut held: Vec<(usize, HeldDrop)> = Vec::new();
+    let mut held: Vec<(usize, Box<HeldDrop>)> = Vec::new();
 
     for (name, remote_head) in &replays {
         let wire = pallet_utils::PalletRef::meta(name).to_wire();
@@ -1519,7 +1519,7 @@ async fn sync_meta(client: &RemoteClient,
     // Each held pallet's own drop repeats only its own resolutions. When another pallet is held
     // too, or another pallet's resolutions are still to be repeated, that drop would bring back
     // what the other holds or settled: one command for all of them is printed instead.
-    let drops: Vec<&HeldDrop> = held.iter().map(|(_, drop)| drop).collect();
+    let drops: Vec<&HeldDrop> = held.iter().map(|(_, drop)| &**drop).collect();
     sync.drop_all = drop_all(&drops, keeps, &settled);
 
     for (at, drop) in held {
@@ -1644,7 +1644,7 @@ pub(crate) async fn replay(client: &RemoteClient,
             targets.sort();
             targets.dedup();
 
-            return Err(ReplayRefusal::Held(HeldDrop {
+            return Err(ReplayRefusal::Held(Box::new(HeldDrop {
                 why: None,
                 fact: format!(
                     "{}. Once the remote's target holds the parcel (an operator who may write it lifts it \
@@ -1660,7 +1660,7 @@ pub(crate) async fn replay(client: &RemoteClient,
                 what: haul_utils::drop_what(&held),
                 also: haul_utils::fresh_note(&held).into_iter().collect(),
                 widens: true,
-            }));
+            })));
         }
     }
 
@@ -1670,7 +1670,7 @@ pub(crate) async fn replay(client: &RemoteClient,
         let held = remote_utils::held_tags(client, info, landed, published).await;
 
         if !held.is_empty() {
-            return Err(ReplayRefusal::Held(HeldDrop {
+            return Err(ReplayRefusal::Held(Box::new(HeldDrop {
                 why: None,
                 fact: format!(
                     "{}. Once a pallet of the remote holds the parcel (\"forklift lift\" from a pallet whose \
@@ -1685,7 +1685,7 @@ pub(crate) async fn replay(client: &RemoteClient,
                 what: tag_utils::drop_what(&held),
                 also: Vec::new(),
                 widens: true,
-            }));
+            })));
         }
     }
 
@@ -1835,7 +1835,7 @@ fn no_key_refusal(why: String,
     let dropped: Vec<String> = plan.changes().iter().map(|change| change.path.clone()).collect();
     let keeps = meta_tree::drop_keeps(name, rules, keep, &dropped);
 
-    ReplayRefusal::Held(HeldDrop {
+    ReplayRefusal::Held(Box::new(HeldDrop {
         why: Some(why),
         fact,
         drop: format!("the local changes with \"forklift lower {} --confirm\"", keeps.args()),
@@ -1846,7 +1846,7 @@ fn no_key_refusal(why: String,
         what: "the local changes",
         also: Vec::new(),
         widens: false,
-    })
+    }))
 }
 
 /// Who writes a meta pallet here, by the warehouse's trust state: under trust, the verified office
