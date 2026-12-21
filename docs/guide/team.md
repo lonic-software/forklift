@@ -92,6 +92,7 @@ $ cd project
 $ forklift config set remote.url http://127.0.0.1:7171
 $ forklift config set remote.token ada-secret
 $ forklift lift
+Sent the remote this warehouse's trust anchor.
 Lifted the office pallet: 1 new parcel(s).
 Lifted pallet "main" to …: 1 new parcel(s), … object(s) and 1 signature(s) uploaded.
 ```

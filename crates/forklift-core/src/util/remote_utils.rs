@@ -483,6 +483,22 @@ pub struct LiftStats {
     pub unrecorded: Option<String>,
 }
 
+/// Which trust anchor a lift sent the remote, when it sent one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorSent {
+    /// This warehouse's anchor, to a remote that served none.
+    First,
+
+    /// This warehouse's re-genesis, replacing the anchor the remote held.
+    Reset,
+}
+
+/// What [`push_local_trust`] lifted: the anchor it sent, if any, and the office lift's outcome.
+pub struct TrustLift {
+    pub anchor: Option<AnchorSent>,
+    pub office: LiftResult,
+}
+
 /// The outcome of lifting one pallet.
 pub enum LiftResult {
     /// The remote already has the local head.
@@ -9181,12 +9197,13 @@ fn check_drop_office(lost: Option<&str>, drop_office: Option<&str>, confirmed: &
 /// * `info`   - The remote's handshake.
 ///
 /// # Returns
-/// * `Ok(Some(LiftResult))` - Trust is established locally; the office lift's outcome.
-/// * `Ok(None)`             - This warehouse has no trust; nothing to push.
-/// * `Err(String)`          - On anchor mismatch, a remote that is ahead, or a failed
-///                            transfer.
+/// * `Ok(Some(TrustLift))` - Trust is established locally; the anchor sent, if any, and the office
+///                          lift's outcome.
+/// * `Ok(None)`            - This warehouse has no trust; nothing to push.
+/// * `Err(String)`         - On anchor mismatch, a remote that is ahead, or a failed
+///                           transfer.
 pub async fn push_local_trust(client: &RemoteClient,
-                              info: &WarehouseInfo) -> Result<Option<LiftResult>, String> {
+                              info: &WarehouseInfo) -> Result<Option<TrustLift>, String> {
     let local = office_utils::read_trust_anchor()?;
 
     // A stripped remote is refused here as it is on lower: uploading an anchor over an office
@@ -9247,6 +9264,7 @@ pub async fn push_local_trust(client: &RemoteClient,
     let office_key = office_utils::office_wire_key();
     let mut remote_office_head = info.pallets.get(&office_key).cloned();
     let mut adopted_parcels = 0;
+    let mut sent = None;
 
     if let Some(remote_trust) = &info.trust {
         if remote_trust.genesis != local.genesis {
@@ -9282,6 +9300,8 @@ pub async fn push_local_trust(client: &RemoteClient,
                 client.put_trust(&anchor).await?;
             }
 
+            sent = Some(AnchorSent::Reset);
+
             // The remote took the anchor, so its office stood at `adopts`, wherever the handshake
             // or another lift of this re-genesis found it.
             remote_office_head = anchor.adopts.clone();
@@ -9298,6 +9318,7 @@ pub async fn push_local_trust(client: &RemoteClient,
             adopted_parcels = upload_history(client, adopts, None, &[], info, &Progress::NONE).await?.new_parcels;
         }
         client.put_trust(&anchor).await?;
+        sent = Some(AnchorSent::First);
     }
 
     // Right after a re-genesis the office lift replaces the remote's chain instead of
@@ -9320,7 +9341,7 @@ pub async fn push_local_trust(client: &RemoteClient,
         stats.new_parcels += adopted_parcels;
     }
 
-    Ok(Some(result))
+    Ok(Some(TrustLift { anchor: sent, office: result }))
 }
 
 /// The pallet heads `info` shows that `anchor`'s boundary reaches without listing them, for the anchor

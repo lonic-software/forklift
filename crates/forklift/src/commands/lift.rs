@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 use forklift_core::util::progress_utils::Progress;
-use forklift_core::util::remote_utils::{BatchLaneClosure, LiftResult, RemoteClient};
+use forklift_core::util::remote_utils::{AnchorSent, BatchLaneClosure, LiftResult, RemoteClient, TrustLift};
 use forklift_core::util::{
     audit_utils, file_utils, haul_utils, merge_utils, meta_tree, object_utils, pallet_utils,
     remote_utils, take_utils,
@@ -74,9 +74,10 @@ pub async fn handle_command(recreate: bool) -> Result<(), String> {
             None => None,
         };
 
-        let office_new_parcels = match remote_utils::push_local_trust(&client, &info).await? {
-            Some(LiftResult::Lifted(stats)) => Some(stats.new_parcels),
-            _ => None,
+        let (anchor_sent, office_new_parcels) = match remote_utils::push_local_trust(&client, &info).await? {
+            Some(TrustLift { anchor, office: LiftResult::Lifted(stats) }) => (anchor, Some(stats.new_parcels)),
+            Some(TrustLift { anchor, office: LiftResult::UpToDate }) => (anchor, None),
+            None => (None, None),
         };
 
         // The office carries the keys, so it lifts first (above); the manifest and any
@@ -92,12 +93,17 @@ pub async fn handle_command(recreate: bool) -> Result<(), String> {
             }
         }
 
+        // What went through beside the working pallet, which an error exit names: it is not undone.
+        let landed_first = |meta: &MetaLifts| landed_sentence(&landed_parts(anchor_sent, office_new_parcels, &meta.lifted));
+
         let Some(head) = local_head else {
             lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, None, &mut meta).await;
-            return Err(with_meta_outcome(format!(
-                "Pallet \"{}\" has nothing stacked yet; there is nothing to lift.",
-                pallet
-            ), &meta.resigned, &meta.failed));
+            let landed = landed_first(&meta);
+            let error = match landed {
+                None => format!("Pallet \"{}\" has nothing stacked yet; there is nothing to lift.", pallet),
+                Some(_) => format!("Pallet \"{}\" has nothing stacked yet, so it was not lifted.", pallet),
+            };
+            return Err(with_meta_outcome(with_landed(error, landed), &meta.resigned, &meta.failed));
         };
 
         let remote_head = info.pallets.get(&pallet).cloned();
@@ -119,13 +125,14 @@ pub async fn handle_command(recreate: bool) -> Result<(), String> {
                     Ok(false) => {}
                     Err(why) => {
                         lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, None, &mut meta).await;
-                        return Err(with_meta_outcome(why, &meta.resigned, &meta.failed));
+                        return Err(with_meta_outcome(with_landed(why, landed_first(&meta)), &meta.resigned, &meta.failed));
                     }
                 }
             }
         }
 
         let mut report = LiftReport {
+            anchor_sent,
             office_new_parcels,
             meta_pallets: Vec::new(),
             meta_resigned: Vec::new(),
@@ -163,12 +170,13 @@ pub async fn handle_command(recreate: bool) -> Result<(), String> {
                 report.withheld = lift_withheld(stats.withheld, &info);
             }
             Err(why) => {
-                // The human lines name the re-signed cells; JSON has only the error to carry them.
-                let resigned: &[String] = if output::is_json() {
-                    &report.meta_resigned
+                // The human lines name what went through and the re-signed cells; JSON has only the
+                // error to carry them.
+                let (why, resigned): (String, &[String]) = if output::is_json() {
+                    (with_landed(why, landed_sentence(&landed_parts(anchor_sent, office_new_parcels, &report.meta_pallets))), &report.meta_resigned)
                 } else {
                     report.render_meta();
-                    &[]
+                    (why, &[])
                 };
 
                 return Err(with_meta_outcome(why, resigned, &report.meta_failed));
@@ -176,11 +184,15 @@ pub async fn handle_command(recreate: bool) -> Result<(), String> {
         }
 
         if !report.meta_failed.is_empty() {
+            let error = lower::meta_failure_error(&report.meta_failed);
+
+            // The human lines say what went through; JSON has only the error to carry it.
             if !output::is_json() {
                 report.render_human();
+                return Err(error);
             }
 
-            return Err(lower::meta_failure_error(&report.meta_failed));
+            return Err(with_landed(error, report.landed()));
         }
 
         // Only a lift that ends in its success result mirrors (§9.8), and its outcome never fails
@@ -207,6 +219,51 @@ fn lift_withheld(hashes: Vec<String>, info: &forklift_core::model::remote::Wareh
             LiftWithheld { hash, statement }
         })
         .collect()
+}
+
+/// `error`, followed by what the lift put on the remote all the same (`landed`), when it put anything.
+fn with_landed(error: String, landed: Option<String>) -> String {
+    match landed {
+        Some(landed) => forklift_core::error::append_to_message(error, &landed),
+        None => error,
+    }
+}
+
+/// What a failed lift put on the remote all the same, as a sentence of `parts`. `None` when it put
+/// nothing there.
+fn landed_sentence(parts: &[String]) -> Option<String> {
+    (!parts.is_empty()).then(|| format!("This lift still {}.", join_parts(parts)))
+}
+
+/// What a lift put on the remote beside the working pallet: the trust anchor it sent (`anchor`), the
+/// office lift's new parcels (`office`) and the meta pallets lifted (`meta`), in that order.
+fn landed_parts(anchor: Option<AnchorSent>, office: Option<usize>, meta: &[String]) -> Vec<String> {
+    let mut parts = Vec::new();
+
+    match anchor {
+        Some(AnchorSent::Reset) => parts.push("replaced the remote's trust anchor with this warehouse's re-genesis".to_string()),
+        Some(AnchorSent::First) => parts.push("sent the remote this warehouse's trust anchor".to_string()),
+        None => {}
+    }
+
+    if let Some(new_parcels) = office {
+        parts.push(format!("lifted the office pallet ({} new parcel(s))", new_parcels));
+    }
+
+    for pallet in meta {
+        parts.push(format!("lifted the {} pallet", pallet));
+    }
+
+    parts
+}
+
+/// `parts` joined as a list in prose: "a", "a and b", "a, b and c".
+fn join_parts(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {}", rest.join(", "), last),
+    }
 }
 
 /// A lift's error, naming the cells a replay re-signed onto the remote before it — they landed,
@@ -417,6 +474,10 @@ async fn try_auto_merge(client: &RemoteClient,
 #[cfg_attr(feature = "docgen", derive(schemars::JsonSchema))]
 #[derive(Serialize)]
 pub(crate) struct LiftReport {
+    /// The trust anchor this lift sent, for the human lines and the error that says what landed.
+    #[serde(skip)]
+    anchor_sent: Option<AnchorSent>,
+
     /// The parcels the office lift uploaded, when one happened.
     #[serde(skip_serializing_if = "Option::is_none")]
     office_new_parcels: Option<usize>,
@@ -486,8 +547,26 @@ fn is_zero(count: &usize) -> bool {
 }
 
 impl LiftReport {
+    /// What this lift put on the remote, the working pallet included, as a sentence for an error
+    /// that comes after it. `None` when it put nothing there.
+    fn landed(&self) -> Option<String> {
+        let mut parts = landed_parts(self.anchor_sent, self.office_new_parcels, &self.meta_pallets);
+
+        if !self.up_to_date {
+            parts.push(format!("lifted pallet \"{}\" to {}", self.pallet, self.head));
+        }
+
+        landed_sentence(&parts)
+    }
+
     /// The office and meta pallet lines: what went through before the working pallet.
     fn render_meta(&self) {
+        match self.anchor_sent {
+            Some(AnchorSent::Reset) => println!("Replaced the remote's trust anchor with this warehouse's re-genesis."),
+            Some(AnchorSent::First) => println!("Sent the remote this warehouse's trust anchor."),
+            None => {}
+        }
+
         if let Some(new_parcels) = self.office_new_parcels {
             println!("Lifted the office pallet: {} new parcel(s).", new_parcels);
         }

@@ -1936,7 +1936,11 @@ Uploads the current pallet's new parcels to the remote and moves the remote's re
 with a compare-and-swap. A pallet the remote deleted is re-created only with `--recreate`; see
 [`pallet`](#pallet--list-create-delete-and-restore-pallets). When trust is established, the office pallet and trust
 anchor are lifted first (the server verifies every signature before accepting).
-The remote only accepts **fast-forward** updates — no force push.
+The remote only accepts **fast-forward** updates — no force push. A lift that fails after it put
+something on the remote says what that was, since it stays there: the trust anchor it sent (a
+first one, or a re-genesis that replaced the remote's), the office and meta pallets it lifted, and
+the working pallet when only a meta pallet failed. So does a lift from a pallet with nothing stacked
+yet, which still sends all of that and then exits 1.
 
 **Content the remote withholds** (a legal takedown its host recorded) is not uploaded: the remote
 takes history naming it without it. That covers a withheld chunked file's own chunks; a chunk

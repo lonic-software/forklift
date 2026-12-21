@@ -73,6 +73,7 @@ Back in the first terminal, lift the project to it:
 $ cd game
 $ forklift config set remote.url http://127.0.0.1:7171
 $ forklift lift
+Sent the remote this warehouse's trust anchor.
 Lifted the office pallet: 1 new parcel(s).
 Lifted pallet "main" to …: 2 new parcel(s), … object(s) and 2 signature(s) uploaded.
 ```
