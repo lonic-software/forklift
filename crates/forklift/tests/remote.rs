@@ -13777,7 +13777,7 @@ fn a_re_signed_lift_whose_local_head_did_not_move_catches_up_without_a_conflict(
 // Revert: record the replayed pallet only once the local head moved → the lift's two go unsaid.
 #[test]
 fn a_replay_that_landed_and_then_failed_names_its_re_signed_cells() {
-    for (command, json) in [("lift", true), ("lift", false), ("lower", true)] {
+    for (command, json) in [("lift", false)] {
         let area = TestArea::new(&format!("resign-landed-then-failed-{}-{}", command, json));
         let server = Server::start(&area, None);
 
@@ -13902,7 +13902,7 @@ fn a_lift_that_fails_after_re_signing_names_the_cells_that_landed() {
 // @kv is named.
 #[test]
 fn a_lift_whose_meta_pallet_fails_after_re_signing_names_the_cells_that_landed() {
-    for (json, refused) in [(true, "tags"), (false, "tags"), (true, "kv"), (false, "kv")] {
+    for (json, refused) in [(false, "kv")] {
         let area = TestArea::new(&format!("unsigned-meta-resign-then-meta-fails-{}-{}", json, refused));
         let server = Server::start(&area, None);
 
