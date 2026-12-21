@@ -2332,6 +2332,15 @@ fn tags_sync_hold_the_admin_rule_at_admission_and_never_move() {
     assert!(stderr(&refused).contains("not an admin"), "{}", stderr(&refused));
     assert!(stderr(&refused).contains("\"forklift lower --keep @tags:<path>=theirs --confirm\" drops it"), "{}", stderr(&refused));
 
+    // From a pallet with nothing stacked, the failed @tags is all the lift did: it does not say
+    // there was nothing to lift.
+    stand_bay_at(&area, "b", "fresh", "");
+    let refused = area.forklift("b", &["lift"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains("Pallet \"fresh\" has nothing stacked yet, so it was not lifted."), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains("not an admin") && !stderr(&refused).contains("This lift still"), "{}", stderr(&refused));
+    stand_bay_at(&area, "b", "main", &worker_head);
+
     // The way out: lower with theirs at the refused tag. Ours is refused, since nothing on the
     // remote conflicts with it, and so is theirs at a path with no local change.
     let remote_tags = area.read_file("c/.forklift/meta/tags").trim().to_string();
@@ -2603,13 +2612,10 @@ fn a_haul_merge_lifts_with_its_target() {
     assert!(stdout(&lifted).contains("Lifted the @haul pallet"), "{}", stdout(&lifted));
     assert_eq!(remote_pallet_head(&server, "@haul"), Some(local_haul()));
 
-    // With nothing stacked on the working pallet, @haul still lifts. No command stands a bay on a
-    // pallet with no head once the warehouse has one, so the position is written by hand.
+    // With nothing stacked on the working pallet, @haul still lifts.
     open_haul(&area, "a", "Third");
     let before = remote_pallet_head(&server, "@haul");
-    let position = area.read_file("a/.forklift/position");
-    let header = position.lines().next().unwrap();
-    std::fs::write(area.path("a/.forklift/position"), forklift_core::util::record_utils::with_digest(format!("{}\nfresh\n\n", header).into_bytes())).unwrap();
+    stand_bay_at(&area, "a", "fresh", "");
 
     let unstacked = area.forklift("a", &["lift"]);
     assert!(!unstacked.status.success());
@@ -5090,13 +5096,13 @@ fn a_regenesis_lifts_to_a_remote_whose_office_is_behind_the_head_it_adopts() {
     }
 }
 
-/// Stand warehouse `dir`'s bay on `pallet` with nothing stacked. No command stands a bay on a pallet
-/// with no head once the warehouse has one, so the position is written by hand.
-fn stand_on_an_unborn_pallet(area: &TestArea, dir: &str, pallet: &str) {
+/// Stand warehouse `dir`'s bay on `pallet` with its files at parcel `base` ("" for none), by hand: no
+/// command stands a bay on a pallet with no head once the warehouse has one, or behind its pallet.
+fn stand_bay_at(area: &TestArea, dir: &str, pallet: &str, base: &str) {
     let record = format!("{}/.forklift/position", dir);
     let position = area.read_file(&record);
     let header = position.lines().next().unwrap();
-    std::fs::write(area.path(&record), forklift_core::util::record_utils::with_digest(format!("{}\n{}\n\n", header, pallet).into_bytes())).unwrap();
+    std::fs::write(area.path(&record), forklift_core::util::record_utils::with_digest(format!("{}\n{}\n{}\n", header, pallet, base).into_bytes())).unwrap();
 }
 
 /// A lift from a pallet with nothing stacked still sends the anchor and lifts the office, and its
@@ -5124,7 +5130,7 @@ fn a_lift_from_an_unborn_pallet_says_the_reset_and_office_it_lifted() {
             continue;
         }
 
-        stand_on_an_unborn_pallet(&area, "a", "fresh");
+        stand_bay_at(&area, "a", "fresh", "");
         let refused = area.forklift("a", &["--json", "lift"]);
         assert_eq!(refused.status.code(), Some(1), "{}", stdout(&refused));
         let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
@@ -5149,7 +5155,7 @@ fn a_lift_from_an_unborn_pallet_says_the_reset_and_office_it_lifted() {
 fn a_lift_from_an_unborn_pallet_says_the_first_anchor_it_sent() {
     let area = TestArea::new("unborn-lift-first");
     let server = enrolled_over_a_remote(&area, "empty");
-    stand_on_an_unborn_pallet(&area, "a", "fresh");
+    stand_bay_at(&area, "a", "fresh", "");
 
     let refused = area.forklift("a", &["lift"]);
     assert_eq!(refused.status.code(), Some(1), "{}", stdout(&refused));
@@ -5188,11 +5194,7 @@ fn a_refused_lift_names_the_office_it_lifted_first() {
     assert!(message.ends_with(" This lift still lifted the office pallet (1 new parcel(s))."), "{}", message);
 
     admit("second@forklift");
-    let record = "a/.forklift/position";
-    let position = area.read_file(record);
-    let lines: Vec<&str> = position.lines().collect();
-    assert_eq!(lines[1], "main", "{}", position);
-    std::fs::write(area.path(record), forklift_core::util::record_utils::with_digest(format!("{}\nmain\n{}\n", lines[0], base).into_bytes())).unwrap();
+    stand_bay_at(&area, "a", "main", &base);
 
     let behind = area.forklift("a", &["--json", "lift"]);
     assert_eq!(behind.status.code(), Some(26), "{}", stdout(&behind));
@@ -13691,9 +13693,7 @@ fn a_lift_that_fails_after_re_signing_names_the_cells_that_landed() {
             assert_success(&area.forklift("b", &["stack", "-m", "local"]));
         } else {
             // The clone's position names a pallet with nothing stacked.
-            let position = area.read_file("b/.forklift/position");
-            let header = position.lines().next().unwrap().to_string();
-            std::fs::write(area.path("b/.forklift/position"), forklift_core::util::record_utils::with_digest(format!("{}\nfresh\n\n", header).into_bytes())).unwrap();
+            stand_bay_at(&area, "b", "fresh", "");
         }
 
         let args: &[&str] = if json { &["--json", "lift"] } else { &["lift"] };

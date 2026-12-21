@@ -99,9 +99,10 @@ pub async fn handle_command(recreate: bool) -> Result<(), String> {
         let Some(head) = local_head else {
             lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, None, &mut meta).await;
             let landed = landed_first(&meta);
-            let error = match landed {
-                None => format!("Pallet \"{}\" has nothing stacked yet; there is nothing to lift.", pallet),
-                Some(_) => format!("Pallet \"{}\" has nothing stacked yet, so it was not lifted.", pallet),
+            // "Nothing to lift" only where nothing else went through or failed to.
+            let error = match landed.is_none() && meta.failed.is_empty() {
+                true => format!("Pallet \"{}\" has nothing stacked yet; there is nothing to lift.", pallet),
+                false => format!("Pallet \"{}\" has nothing stacked yet, so it was not lifted.", pallet),
             };
             return Err(with_meta_outcome(with_landed(error, landed), &meta.resigned, &meta.failed));
         };
