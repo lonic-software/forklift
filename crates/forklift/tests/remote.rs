@@ -2825,10 +2825,12 @@ fn a_haul_merge_waits_while_the_remote_target_lacks_its_parcel() {
     assert!(!area.forklift("a", &["tag", "show", "v1.0"]).status.success(), "v1.0 was dropped");
 }
 
-/// A held merge record names a way out for an operator who cannot lift the target: followed as
-/// printed, it drops only the record, and the rest of @haul (a comment) replays and lifts.
+/// Held merge records name a way out for an operator who cannot lift the target: one command,
+/// followed as printed, drops every record (one the remote holds a state of, one it does not hold
+/// at all), and the rest of @haul (a comment) replays and lifts.
+// Revert: print one command per record → the first, run alone, is still held by the other.
 #[test]
-fn a_held_haul_merge_names_a_drop_that_keeps_the_rest_of_the_haul() {
+fn held_haul_merges_name_one_drop_that_keeps_the_rest_of_the_haul() {
     let area = TestArea::new("haul-held-drop");
     let server = Server::start(&area, None);
     haul_warehouse(&area, &server);
@@ -2837,15 +2839,27 @@ fn a_held_haul_merge_names_a_drop_that_keeps_the_rest_of_the_haul() {
     assert_success(&area.forklift("a", &["lift"]));
     assert_success(&area.forklift("a", &["haul", "comment", &id, "-m", "kept"]));
     assert_success(&area.forklift("a", &["haul", "consolidate", &id]));
+
+    assert_success(&area.forklift("a", &["shift", "feat"]));
+    stack_file(&area, "a", "feat2.txt", "y\n");
+    assert_success(&area.forklift("a", &["shift", "main"]));
+    let second = open_haul(&area, "a", "Second");
+    assert_success(&area.forklift("a", &["haul", "consolidate", &second]));
     assert_success(&area.forklift("a", &["shift", "feat"]));
 
     let held = area.forklift("a", &["lift"]);
     assert!(!held.status.success(), "{}", stdout(&held));
     let why = stderr(&held);
-    let printed = format!("\"forklift lower --keep @haul:{}/state=theirs --confirm\"", id);
-    assert!(why.contains(&printed), "{}", why);
+    assert!(why.contains(&format!("haul {} merged as", &id[..12])), "{}", why);
+    assert!(why.contains(&format!("haul {} merged as", &second[..12])), "{}", why);
+    // The records come in @haul's path order, that is by haul id.
+    let mut keeps = vec![format!("--keep @haul:{}/state=theirs", id), format!("--keep @haul:{}=theirs", second)];
+    keeps.sort();
+    let printed = format!("forklift lower {} --confirm", keeps.join(" "));
+    assert!(why.contains(&format!("or drop the records with \"{}\" (which drops haul {}, not on the remote yet).", printed, &second[..12])),
+            "{}", why);
 
-    let command: Vec<&str> = printed.trim_matches('"').split(' ').skip(1).collect();
+    let command: Vec<&str> = printed.split(' ').skip(1).collect();
     let dropped = area.forklift("a", &command);
     assert_success(&dropped);
     assert!(stdout(&dropped).contains("Replayed the local @haul"), "{}", stdout(&dropped));
@@ -2853,6 +2867,7 @@ fn a_held_haul_merge_names_a_drop_that_keeps_the_rest_of_the_haul() {
     let shown: serde_json::Value = serde_json::from_str(&stdout(&area.forklift("a", &["--json", "haul", "show", &id]))).unwrap();
     assert_eq!(shown["data"]["status"], "open", "the merge record is dropped");
     assert!(stdout(&area.forklift("a", &["haul", "show", &id])).contains("kept"), "the comment stays");
+    assert!(!area.forklift("a", &["haul", "show", &second]).status.success(), "the haul the remote lacked is dropped");
     assert_eq!(remote_pallet_head(&server, "@haul"), Some(area.read_file("a/.forklift/meta/haul").trim().to_string()));
 }
 

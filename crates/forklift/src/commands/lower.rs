@@ -1490,7 +1490,7 @@ pub(crate) async fn replay(client: &RemoteClient,
             return Err(format!(
                 "{}. Once the remote's target holds the parcel (an operator who may write it lifts it \
                 there) and this warehouse holds that head ({} fetches it), run \"forklift {}\" \
-                again; or drop the record with {}.",
+                again; or drop {}.",
                 haul_utils::describe_held(&held), targets.join(" and "), command, haul_utils::drop_held(&held)
             ));
         }

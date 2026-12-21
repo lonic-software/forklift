@@ -9567,7 +9567,7 @@ pub async fn lift_haul_pallet(client: &RemoteClient,
         Ok(held) if !held.is_empty() => Err(format!(
             "{}. It goes once the remote's target holds the parcel: an operator who may write the target \
              lifts it (lowering it first when the remote's head is not held here), then lift again; or \
-             drop the record with {}.",
+             drop {}.",
             haul_utils::describe_held(&held), haul_utils::drop_held(&held))),
         Ok(_) => lift_pallet(client, &wire, &local_head, remote_head, None, info, &Progress::NONE).await,
     };

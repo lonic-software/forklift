@@ -904,20 +904,31 @@ pub fn describe_held(held: &[HeldMerge]) -> String {
     )
 }
 
-/// The commands that drop each held merge record by keeping the remote's side of it: its state
-/// when the remote holds one, else the haul, which the remote does not hold yet. Each takes a
-/// replay without the record, so the record is no longer held; a replay with nothing else to
-/// publish is empty, and needs no signature.
+/// "The record(s) with" the one command that drops every held merge record by keeping the
+/// remote's side of it: its state when the remote holds one, else the haul, which the remote does
+/// not hold yet. One command, since a replay that drops only some records is still held by the
+/// rest. It takes a replay without them; a replay with nothing else to publish is empty, and needs
+/// no signature.
 pub fn drop_held(held: &[HeldMerge]) -> String {
-    let drops: Vec<String> = held.iter().map(|merge| match merge.on_remote {
-        true => format!("\"forklift lower --keep @{}:{}/state=theirs --confirm\"", HAUL_PALLET_NAME, merge.haul),
-        false => format!(
-            "\"forklift lower --keep @{}:{}=theirs --confirm\" (which drops the haul, not on the remote yet)",
-            HAUL_PALLET_NAME, merge.haul
-        ),
+    let keeps: Vec<String> = held.iter().map(|merge| match merge.on_remote {
+        true => format!("--keep @{}:{}/state=theirs", HAUL_PALLET_NAME, merge.haul),
+        false => format!("--keep @{}:{}=theirs", HAUL_PALLET_NAME, merge.haul),
     }).collect();
 
-    drops.join(" and ")
+    let what = match held.len() {
+        1 => "the record",
+        _ => "the records",
+    };
+
+    let fresh: Vec<String> = held.iter().filter(|merge| !merge.on_remote).map(|merge| short(&merge.haul)).collect();
+    let note = match (held.len(), fresh.len()) {
+        (_, 0) => String::new(),
+        (1, _) => " (which drops the haul, not on the remote yet)".to_string(),
+        (_, 1) => format!(" (which drops haul {}, not on the remote yet)", fresh[0]),
+        _ => format!(" (which drops hauls {}, not on the remote yet)", fresh.join(" and ")),
+    };
+
+    format!("{} with \"forklift lower {} --confirm\"{}", what, keeps.join(" "), note)
 }
 
 /// Stack edits to the local `@haul` head as one parcel by `writer`. `None` when they changed

@@ -1016,6 +1016,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   listed a tag nobody could fetch. `@tags` now lifts after the working pallet, and a lift, or a
   `lower` replaying a diverged `@tags`, holds it back while a new tag's parcel is not on the
   remote, naming the tag and the `lower --keep @tags:<name>=theirs --confirm` that drops it.
+- **Held `@haul` merge records are dropped with one command.** When a lift or `lower` held back
+  several merge records, it printed one `lower --keep @haul:...` per record, and none of them
+  worked on its own: the replay was still held by the records it kept. It now prints one `lower`
+  with a `--keep` for every held record.
 - **A remote that defaults to or deletes a meta pallet is refused.** A remote whose handshake
   names a meta pallet (such as `@office`) as its default pallet or as a deleted pallet is now
   refused as `remote_protocol_violation` before anything is synced. Before, `clone` downloaded the
