@@ -344,6 +344,13 @@ fn serve_options(root: Option<String>,
         .transpose()
         .map_err(|e| format!("The --token-sha256 value is invalid: {}.", e))?;
 
+    let config_places = server::ConfigPlaces {
+        root: root.is_none() && file.root.is_some(),
+        warehouses: warehouses.is_none() && file.warehouses.is_some(),
+        addr: addr.is_none() && file.addr.is_some(),
+        tokens: tokens.is_none() && file.tokens.is_some(),
+    };
+
     let options = server::ServeOptions {
         root: root.or(file.root),
         warehouses: warehouses.or(file.warehouses),
@@ -367,6 +374,7 @@ fn serve_options(root: Option<String>,
         // "a flag can supply a value", never "a flag can unset one") — remove it from the
         // file to close that hole.
         open: open || file.open.unwrap_or(false),
+        config_places,
     };
 
     Ok(options)
@@ -714,6 +722,20 @@ fn parse_config(path: &str) -> Result<ConfigFile, String> {
 
         let url = optional_string(hooks.get(&format!("{}_url", name)), path, &url_key)?;
         let secret = optional_string(hooks.get(&format!("{}_secret", name)), path, &secret_key)?;
+
+        // Refused here by its key, never by its value: the URL and secret keys sit side by side,
+        // and a swapped pair would put the secret in the URL's place. A blank URL is left to
+        // `server::serve`'s blank check, which names that rule. `server::hook_url_problem` is
+        // the check `serve` runs too, and its reason quotes nothing of the URL.
+        if let Some(url) = url.as_deref().filter(|url| !url.trim().is_empty()) {
+            if let Some(problem) = server::hook_url_problem(url) {
+                return Err(format!(
+                    "The config file \"{}\" has a \"{}\" entry that is not an http or https URL \
+                    with a host ({}): hook requests are sent to it directly.",
+                    path, url_key, problem
+                ));
+            }
+        }
 
         match (url, secret) {
             (None, None) => Ok(None),
@@ -1578,14 +1600,18 @@ mod tests {
         }
     }
 
-    /// No refusal `parse_config` returns quotes what the file holds. The rows are generated from
-    /// [`CONFIG_TOP_LEVEL_KEYS`] and [`HOOKS_KEYS`], so a key added to the vocabulary is in the
-    /// grid without an edit here: each key is given a marker as a string, inside an array and an
-    /// inline table, and as an integer of each sign, and a marker key is written at every place
-    /// a key can stand. A refusal of an unrecognized key names its line. A value that is a place
-    /// (`root`, `tokens`, a hook's URL) is accepted here and checked later, at startup.
-    #[test]
-    fn no_config_refusal_quotes_the_file() {
+    /// No refusal of a config file, by `parse_config` or at startup, quotes what the file holds.
+    /// The rows are generated from [`CONFIG_TOP_LEVEL_KEYS`] and [`HOOKS_KEYS`], so a key added to
+    /// the vocabulary is in the grid without an edit here: each key is given a marker as a
+    /// string, inside an array and an inline table, and as an integer of each sign, and a marker
+    /// key is written at every place a key can stand. A refusal of an unrecognized key names its
+    /// line. A row `parse_config` accepts is then started, over a config that is otherwise
+    /// complete (`open`, a `root` prepared for that row alone and a free `addr`, less the row's
+    /// own key), so a value that is a place (`root`, `warehouses`, `addr`, `tokens`) is refused
+    /// where it is first used. A start refused late can leave its warehouse held until the test
+    /// ends, so no two rows share one.
+    #[tokio::test]
+    async fn no_config_refusal_quotes_the_file() {
         const MARK: &str = "CANARY-7f3a";
         const NUMBER: &str = "4294967296123";
         let shapes = |key: &str| [
@@ -1596,12 +1622,29 @@ mod tests {
             format!("{key} = -{NUMBER}"),
         ];
 
-        let mut cases: Vec<String> = Vec::new();
+        const ROOT: &str = "@ROOT@";
+        // Everything a start needs but the row's own key: `warehouses` and `root` exclude each
+        // other.
+        let base = |key: &str| {
+            let mut lines = String::new();
+            if key != "open" {
+                lines.push_str("open = true\n");
+            }
+            if key != "root" && key != "warehouses" {
+                lines.push_str(&format!("root = '{ROOT}'\n"));
+            }
+            if key != "addr" {
+                lines.push_str("addr = \"127.0.0.1:0\"\n");
+            }
+            lines
+        };
+
+        let mut cases: Vec<(String, &str)> = Vec::new();
         for key in CONFIG_TOP_LEVEL_KEYS {
-            cases.extend(shapes(key).into_iter().map(|line| format!("{line}\n")));
+            cases.extend(shapes(key).into_iter().map(|line| (format!("{}{line}\n", base(key)), key)));
         }
         for key in HOOKS_KEYS {
-            cases.extend(shapes(key).into_iter().map(|line| format!("[hooks]\n{line}\n")));
+            cases.extend(shapes(key).into_iter().map(|line| (format!("{}[hooks]\n{line}\n", base("")), key)));
         }
 
         let unknown = "an unrecognized key in the top-level config (line 2).";
@@ -1618,12 +1661,43 @@ mod tests {
             (format!("hooks.{MARK} = 1\n"), unknown_hooks),
         ];
 
+        let generated = cases.len();
         let mut refused = 0;
-        for contents in cases.iter().cloned().map(|c| (c, None)).chain(keyed.into_iter().map(|(c, e)| (c, Some(e)))) {
-            let (contents, expected) = contents;
+        let mut refused_at_startup: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        let mut started: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        let rows = cases.into_iter().map(|(c, key)| (c, None, Some(key)))
+            .chain(keyed.into_iter().map(|(c, e)| (c, Some(e), None)));
+        let roots = scratch_root("generated-canary-roots");
+        for (row, (contents, expected, key)) in rows.enumerate() {
+            let root = roots.join(row.to_string());
+            let contents = contents.replace(ROOT, root.to_str().unwrap());
             let path = scratch_config("generated-canary", &contents);
             assert!(!path.to_str().unwrap().contains(MARK));
-            let result = parse_config(path.to_str().unwrap());
+            let config = path.to_str().unwrap().to_string();
+            let result = match parse_config(&config) {
+                Err(error) => Err(error),
+                Ok(_) => {
+                    prepare(root.to_str().unwrap()).unwrap();
+                    let options = serve_options(
+                        None, None, None, None, None, None, None, None, RequestLimitFlags::default(), false,
+                        Some(config.clone()),
+                    ).unwrap();
+                    match tokio::time::timeout(std::time::Duration::from_secs(5), server::serve(options)).await {
+                        Ok(Err(error)) => {
+                            refused_at_startup.extend(key);
+                            Err(error)
+                        }
+                        // It stopped with no error, or was still serving after 5 s: either way it
+                        // quoted nothing so far. A place key's row must not get here (below),
+                        // since a refusal that came late would go unread.
+                        Ok(Ok(())) => Ok(()),
+                        Err(_) => {
+                            started.extend(key);
+                            Ok(())
+                        }
+                    }
+                }
+            };
             let _ = forklift_core::util::file_utils::remove_file(&path);
 
             match (result, expected) {
@@ -1639,9 +1713,97 @@ mod tests {
                 (Ok(_), Some(_)) => panic!("{:?}: a marker key was accepted", contents),
             }
         }
+        let _ = forklift_core::util::file_utils::remove_dir_all(&roots);
 
-        // The domain is not empty: most values of the wrong shape are refused.
-        assert!(refused > cases.len() / 2, "only {} of {} refused", refused, cases.len());
+        // The domain is not empty: most values of the wrong shape are refused, and each place
+        // a value names reaches startup and is refused there.
+        assert!(refused > generated / 2, "only {} of {} refused", refused, generated);
+        for key in ["root", "warehouses", "addr", "tokens"] {
+            assert!(refused_at_startup.contains(key), "{} was never refused at startup: {:?}", key, refused_at_startup);
+            assert!(!started.contains(key), "a {} row started rather than being refused: {:?}", key, started);
+        }
+    }
+
+    /// A refusal of a place the config file gives names it by its key, and one a flag gives
+    /// quotes it: a flag's value was typed on the command line, a config file's may be a secret
+    /// put under the wrong key. Each row gives the place an unusable value from one source, with
+    /// a start otherwise complete; the other source is left unset.
+    #[tokio::test]
+    async fn a_config_place_is_refused_by_its_key_and_a_flag_by_its_value() {
+        // A start refused at bind can leave its warehouse held until the test ends, so each row
+        // that opens one gets its own.
+        let roots = scratch_root("place-origin-roots");
+        let root_line = format!("root = '{}'\n", "@ROOT@");
+        let missing = roots.join("missing-7f3a").to_str().unwrap().to_string();
+        let bad_addr = "no-port-7f3a".to_string();
+
+        // (key, the config file, the flags as (root, warehouses, addr, tokens), expected)
+        type Flags = (Option<String>, Option<String>, Option<String>, Option<String>);
+        let none: Flags = (None, None, None, None);
+        let rows: Vec<(&str, String, Flags, String)> = vec![
+            ("root", format!("root = '{missing}'\n"), none.clone(),
+             "Error while resolving the folder named by \"root\" in the config file: ".to_string()),
+            ("root", String::new(), (Some(missing.clone()), None, None, None),
+             format!("Error while resolving \"{missing}\": ")),
+            ("warehouses", format!("warehouses = '{missing}'\n"), none.clone(),
+             "Error while resolving the folder named by \"warehouses\" in the config file: ".to_string()),
+            ("warehouses", String::new(), (None, Some(missing.clone()), None, None),
+             format!("Error while resolving \"{missing}\": ")),
+            ("addr", format!("{root_line}addr = \"{bad_addr}\"\n"), none.clone(),
+             "Error while binding the address named by \"addr\" in the config file: ".to_string()),
+            ("addr", root_line.clone(), (None, None, Some(bad_addr.clone()), None),
+             format!("Error while binding \"{bad_addr}\": ")),
+            ("tokens", format!("{root_line}tokens = '{missing}'\n"), none.clone(),
+             "Error while reading the token file named by \"tokens\" in the config file: ".to_string()),
+            ("tokens", root_line.clone(), (None, None, None, Some(missing.clone())),
+             format!("Error while reading the token file \"{missing}\": ")),
+        ];
+
+        for (row, (key, contents, (root_flag, warehouses_flag, addr_flag, tokens_flag), expected)) in rows.into_iter().enumerate() {
+            let from_config = contents.contains(&missing) || contents.contains(&bad_addr);
+            let root = roots.join(row.to_string());
+            prepare(root.to_str().unwrap()).unwrap();
+            let contents = contents.replace("@ROOT@", root.to_str().unwrap());
+            let path = scratch_config("place-origin", &format!("open = true\n{contents}"));
+            let options = serve_options(
+                root_flag, warehouses_flag, addr_flag, None, tokens_flag, None, None, None, RequestLimitFlags::default(),
+                false, Some(path.to_str().unwrap().to_string()),
+            ).unwrap();
+            let error = tokio::time::timeout(std::time::Duration::from_secs(30), server::serve(options)).await
+                .unwrap_or_else(|_| panic!("{} (from the config file: {}): started rather than being refused", key, from_config))
+                .unwrap_err();
+            let _ = forklift_core::util::file_utils::remove_file(&path);
+
+            assert!(error.starts_with(&expected), "{} (from the config file: {}): {}", key, from_config, error);
+            if from_config {
+                assert!(!error.contains("7f3a"), "{}: the refusal quotes the config file: {}", key, error);
+            }
+        }
+        let _ = forklift_core::util::file_utils::remove_dir_all(&roots);
+    }
+
+    /// A hook's URL that is not an http or https URL with a host is refused by `parse_config` by
+    /// its key, not its value:
+    /// the URL and secret keys sit side by side, and a swapped pair puts the secret in the URL's
+    /// place.
+    #[test]
+    fn a_swapped_hook_url_and_secret_is_refused_by_the_url_key() {
+        // Each "URL" is a secret put in the URL's place: one that does not parse, and one of the
+        // form `name:value`, which parses as a URL of scheme `name` with no host.
+        for (url, reason) in [
+            ("s3cr3t-7f3a", "relative URL without a base"),
+            ("svc-user:hunter2-7f3a", "not http or https"),
+        ] {
+            let path = scratch_config("hook-swap", &format!(
+                "[hooks]\nauthentication_url = \"{}\"\nauthentication_secret = \"https://hooks.example/auth\"\n", url));
+            let error = parse_config(path.to_str().unwrap()).unwrap_err();
+            let _ = forklift_core::util::file_utils::remove_file(&path);
+
+            let expected = format!("has a \"hooks.authentication_url\" entry that is not an http or https URL \
+                with a host ({}): hook requests are sent to it directly.", reason);
+            assert!(error.contains(&expected), "{}: {}", url, error);
+            assert!(!error.contains("7f3a") && !error.contains("svc-user"), "{}: {}", url, error);
+        }
     }
 
     /// A config file still setting the plaintext `token` is refused, naming what replaced it,

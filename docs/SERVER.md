@@ -214,9 +214,14 @@ A refusal of the tokens file, of `FORKLIFT_OPERATOR_TOKENS`, or of the config fi
 or value types and ranges names the file (or the variable) and, where it can, the key from the
 server's own vocabulary or the line of the fault. It never quotes a key, table name, value or
 parser message found there, since any of them may be a token or a hook secret put in the wrong
-place: an unrecognized key is named by its table and line only. Not yet covered: a refusal at
-startup of a value that names a place, such as `root`, `addr`, `tokens` or a hook's URL, quotes
-that value, and a hook request's failure quotes the hook's URL.
+place: an unrecognized key is named by its table and line only. A config value that names a place
+is refused by its key where it is first used: a `root` or `warehouses` folder that cannot be
+resolved, an `addr` that cannot be bound, a `tokens` file that cannot be read or is malformed, and
+a hook URL that is not an http or https URL with a host, which is refused when the file is read.
+The same value given as a flag is quoted, since it was typed on the command line. Once a folder
+resolves, a later refusal of it, such as one that is not a warehouse, quotes the resolved path. A hook request that fails, or whose answer
+cannot be read, is logged with the hook URL's scheme, host and port only, never its userinfo, path
+or query.
 
 ## Per-operator tokens (FORK-10)
 

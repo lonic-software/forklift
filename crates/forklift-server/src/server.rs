@@ -761,9 +761,78 @@ pub struct HookEndpoint {
 impl std::fmt::Debug for HookEndpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HookEndpoint")
-            .field("url", &self.url)
+            .field("url", &hook_url_shown(&self.url))
             .field("secret", &"<redacted>")
             .finish()
+    }
+}
+
+/// A hook's URL as logs and `Debug` print it: scheme, host and port of an http or https URL
+/// only. A URL's userinfo, path or query may carry a credential, and a secret put under the URL's
+/// key would otherwise be printed whole: `user:secret` parses as a URL of scheme `user`, so
+/// nothing of a URL that is not http or https with a host is printed.
+pub(crate) fn hook_url_shown(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(parsed) if hook_url_problem(url).is_none() => match (parsed.host_str(), parsed.port()) {
+            (Some(host), Some(port)) => format!("{}://{}:{}", parsed.scheme(), host, port),
+            (Some(host), None) => format!("{}://{}", parsed.scheme(), host),
+            (None, _) => "a URL with no host".to_string(),
+        },
+        Ok(_) => "a URL that is not http or https with a host".to_string(),
+        Err(_) => "an unparseable URL".to_string(),
+    }
+}
+
+/// Why `url` cannot be a hook's URL, in fixed text that quotes nothing of it, or `None` when it
+/// can: an http or https URL with a host, the only kind a hook request is sent to. Both
+/// `main.rs::parse_config` and [`serve`] refuse with it. `url::ParseError`'s own text is a fixed
+/// list (url 2.5.8, `simple_enum_error!` in `src/parser.rs`) and is kept as the reason.
+pub(crate) fn hook_url_problem(url: &str) -> Option<String> {
+    match reqwest::Url::parse(url) {
+        Err(e) => Some(e.to_string()),
+        Ok(parsed) if parsed.scheme() != "http" && parsed.scheme() != "https" => Some("not http or https".to_string()),
+        Ok(parsed) if parsed.host_str().is_none_or(str::is_empty) => Some("no host".to_string()),
+        Ok(_) => None,
+    }
+}
+
+/// `error`'s text followed by each of its sources', as `: `-joined text. `reqwest::Error`'s own
+/// text names only the kind of failure (and, unless `without_url`, the URL); the cause, a timeout
+/// or a reset, is in its sources.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+/// Which place-valued settings of [`ServeOptions`] came from the config file rather than a flag.
+/// A refusal names a flag's value, which was typed on the command line, by quoting it, and a
+/// config file's by its key ([`config_place`]): a token or a hook secret put under the wrong key
+/// would otherwise reach the log.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConfigPlaces {
+    pub root: bool,
+    pub warehouses: bool,
+    pub addr: bool,
+    pub tokens: bool,
+}
+
+/// How a refusal names the `noun` that config-file key `key` gives.
+fn config_place(noun: &str, key: &str) -> String {
+    format!("the {} named by \"{}\" in the config file", noun, key)
+}
+
+/// `text` with its first letter in upper case, for a name that starts a sentence.
+fn sentence_start(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
@@ -834,6 +903,9 @@ pub struct ServeOptions {
     /// (`FORKLIFT_OPEN_ACCESS=1`): the explicit local/LocalStack opt-out, never inferred from
     /// an absent or malformed setting.
     pub open: bool,
+
+    /// Which of `root`, `warehouses`, `addr` and `tokens` the config file gave.
+    pub config_places: ConfigPlaces,
 }
 
 /// The flat request timeout this head arms on the `reqwest::Client` it calls every hook
@@ -1006,7 +1078,14 @@ pub async fn serve(options: ServeOptions) -> Result<(), String> {
     let tokens_supplied = options.tokens.is_some();
 
     let operator_tokens = match options.tokens {
-        Some(path) => parse_operator_tokens(&path)?,
+        Some(path) => {
+            let name = if options.config_places.tokens {
+                config_place("token file", "tokens")
+            } else {
+                format!("the token file \"{}\"", path)
+            };
+            parse_operator_tokens(&path, &name)?
+        }
         None => Vec::new(),
     };
 
@@ -1051,7 +1130,12 @@ pub async fn serve(options: ServeOptions) -> Result<(), String> {
         (Some(root), None) => {
             // Anything there but a warehouse is refused before any lock is taken.
             // Its lease is kept until the handle holds its own, so no upgrade starts in between.
-            let opened = open_root(&root)?;
+            let name = if options.config_places.root {
+                config_place("folder", "root")
+            } else {
+                format!("\"{}\"", root)
+            };
+            let opened = open_root_as(&root, &name)?;
             let root = opened.root.clone();
 
             // Hold the serve lock for the served root for the process lifetime: a second
@@ -1062,8 +1146,12 @@ pub async fn serve(options: ServeOptions) -> Result<(), String> {
             ServeMode::Single(Arc::new(handle))
         }
         (None, Some(base)) => {
-            let base = std::fs::canonicalize(&base)
-                .map_err(|e| format!("Error while resolving \"{}\": {}", base, e))?;
+            let name = if options.config_places.warehouses {
+                config_place("folder", "warehouses")
+            } else {
+                format!("\"{}\"", base)
+            };
+            let base = canonical_root_as(&base, &name)?;
 
             if !base.is_dir() {
                 return Err(format!("\"{}\" is not a folder.", base.to_string_lossy()));
@@ -1115,19 +1203,16 @@ pub async fn serve(options: ServeOptions) -> Result<(), String> {
                 ));
             }
 
-            // PR #124 round 5, F2: a non-blank but non-absolute URL (scheme omitted, e.g.
-            // "provider.example/hooks/auth" — far likelier in practice than an all-whitespace
-            // one) passes the check above yet produces exactly the failure this whole loop
-            // exists to catch at startup rather than at request time: `post_hook` dials the URL
-            // via `state.http.post(&hook.url)`, whose `IntoUrl` impl parses it with
-            // `Url::parse` and fails the request (surfaced as a 503 on every call) when that
-            // parse fails. Re-running the identical parser here means a startup refusal and a
-            // request-time failure can never disagree about which URLs are dialable.
-            if let Err(e) = reqwest::Url::parse(&hook.url) {
+            // A non-blank URL that is not an http or https URL with a host (scheme omitted, as
+            // in "provider.example/hooks/auth", or a secret of the form `user:value`) passes the
+            // check above, yet `post_hook` cannot send to it, and every request would fail with a
+            // 503. `main.rs::parse_config` refuses the same URL first, by its key; this check is
+            // for a `ServeOptions` built directly. The URL is never quoted.
+            if let Some(problem) = hook_url_problem(&hook.url) {
                 return Err(format!(
-                    "The {} hook's URL \"{}\" is not a valid absolute URL ({}): hook requests \
-                    are sent to it directly, and a URL that cannot be parsed cannot be dialed.",
-                    name, hook.url, e
+                    "The {} hook's URL is not an http or https URL with a host ({}): hook \
+                    requests are sent to it directly.",
+                    name, problem
                 ));
             }
         }
@@ -1178,7 +1263,14 @@ pub async fn serve(options: ServeOptions) -> Result<(), String> {
 
     let listener = tokio::net::TcpListener::bind(&options.addr)
         .await
-        .map_err(|e| format!("Error while binding \"{}\": {}", options.addr, e))?;
+        .map_err(|e| {
+            let name = if options.config_places.addr {
+                config_place("address", "addr")
+            } else {
+                format!("\"{}\"", options.addr)
+            };
+            format!("Error while binding {}: {}", name, e)
+        })?;
 
     let bound = listener.local_addr()
         .map_err(|e| format!("Error while reading the bound address: {}", e))?;
@@ -1615,40 +1707,41 @@ async fn shutdown_signal() {
 /// than ignored, and so is anything else outside the `[operators_sha256]` table: a token in the
 /// wrong place is never read as no token.
 ///
-/// Every refusal here is built from fixed text, the file's path and a line number, and never
-/// from the file's content: no key, table name, value or parser message, since any of them may
-/// be a token in the wrong place. The `the_token_file_never_echoes_its_content` canary grid pins
-/// it.
-fn parse_operator_tokens(path: &str) -> Result<Vec<(TokenDigest, String)>, String> {
+/// Every refusal here is built from fixed text, `name` (how the file is named: by its quoted
+/// path, or by the config key that gave it) and a line number, and never from the file's
+/// content: no key, table name, value or parser message, since any of them may be a token in
+/// the wrong place. The `the_token_file_never_echoes_its_content` canary grid pins it.
+fn parse_operator_tokens(path: &str, name: &str) -> Result<Vec<(TokenDigest, String)>, String> {
+    let named = sentence_start(name);
     let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("Error while reading the token file \"{}\": {}", path, e))?;
+        .map_err(|e| format!("Error while reading {}: {}", name, e))?;
 
     let doc: toml_edit::DocumentMut = content.parse()
-        .map_err(|e| format!("The token file \"{}\" is not valid TOML{}.", path, toml_error_line(&content, &e)))?;
+        .map_err(|e| format!("{} is not valid TOML{}.", named, toml_error_line(&content, &e)))?;
 
     if doc.contains_key("operators") {
         return Err(format!(
-            "The token file \"{}\" has an [operators] table of plaintext tokens, but \
+            "{} has an [operators] table of plaintext tokens, but \
             forklift-server holds no plaintext credential: move each entry to an \
             [operators_sha256] table, keyed by the token's SHA-256 digest (64 lowercase hex \
             characters).",
-            path
+            named
         ));
     }
 
     if doc.as_table().iter().any(|(key, _)| key != "operators_sha256") {
         return Err(format!(
-            "The token file \"{}\" holds something other than an [operators_sha256] table, \
-            which is all it may hold.",
-            path
+            "{} holds something other than an [operators_sha256] table, which is all it may \
+            hold.",
+            named
         ));
     }
 
     let Some(operators) = doc.get("operators_sha256").and_then(|item| item.as_table()) else {
         return Err(format!(
-            "The token file \"{}\" has no [operators_sha256] table (\"<SHA-256 of the token>\" = \
+            "{} has no [operators_sha256] table (\"<SHA-256 of the token>\" = \
             \"<identifier>\").",
-            path
+            named
         ));
     };
 
@@ -1656,12 +1749,12 @@ fn parse_operator_tokens(path: &str) -> Result<Vec<(TokenDigest, String)>, Strin
 
     for (digest, identifier) in operators.iter() {
         let digest = TokenDigest::parse_hex(digest)
-            .map_err(|e| format!("The token file \"{}\" has an invalid key: {}.", path, e))?;
+            .map_err(|e| format!("{} has an invalid key: {}.", named, e))?;
 
         // An identifier is kept untrimmed: `authority_utils::office_user_of` matches it by exact
         // equality against the office roster, so a trimmed one could never match again.
         let identifier = identifier.as_str().ok_or(format!(
-            "The token file \"{}\" maps a token digest to a non-string value.", path
+            "{} maps a token digest to a non-string value.", named
         ))?;
 
         tokens.push((digest, identifier.to_string()));
@@ -1823,7 +1916,12 @@ fn anchor_moved() -> HandlerError {
 /// Resolve a root the command line names to an absolute path, for entering it as a storage-root
 /// scope. It judges nothing: [`open_root`] does, and prepare asks core's own check.
 pub(crate) fn canonical_root(root: &str) -> Result<PathBuf, String> {
-    std::fs::canonicalize(root).map_err(|e| format!("Error while resolving \"{}\": {}", root, e))
+    canonical_root_as(root, &format!("\"{}\"", root))
+}
+
+/// [`canonical_root`], naming `root` in its refusal as `name`.
+fn canonical_root_as(root: &str, name: &str) -> Result<PathBuf, String> {
+    std::fs::canonicalize(root).map_err(|e| format!("Error while resolving {}: {}", name, e))
 }
 
 /// Open the warehouse at `root`, the one way `serve --root`, `bundle` and `gc` take their root:
@@ -1831,7 +1929,13 @@ pub(crate) fn canonical_root(root: &str) -> Result<PathBuf, String> {
 /// or locked, so anything there but a warehouse is refused with a next step for this server. The
 /// caller holds the result for as long as it works there.
 pub(crate) fn open_root(root: &str) -> Result<warehouse_utils::OpenedWarehouse, String> {
-    let resolved = canonical_root(root)?;
+    open_root_as(root, &format!("\"{}\"", root))
+}
+
+/// [`open_root`], naming `root` as `name` where it does not resolve. Past that, it is a real
+/// path, and the refusals quote the path it resolved to.
+fn open_root_as(root: &str, name: &str) -> Result<warehouse_utils::OpenedWarehouse, String> {
+    let resolved = canonical_root_as(root, name)?;
     Ok(warehouse_utils::open_warehouse_root(&resolved, warehouse_utils::Head::Server)?)
 }
 
@@ -2357,7 +2461,7 @@ async fn authenticate_via_hook(state: &AppState,
     let answer: AuthenticationHookResponse = body_utils::read_json_capped(
         response, body_utils::SMALL_BODY_CAP
     ).await.map_err(|e| {
-        tracing::warn!(error = ?e, "the authentication hook's answer is unreadable, oversized or malformed");
+        tracing::warn!(hook = %hook_url_shown(&hook.url), error = %hook_answer_error(e), "the authentication hook's answer is unreadable, oversized or malformed");
 
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2414,8 +2518,29 @@ async fn post_hook<T: serde::Serialize>(state: &AppState,
         request = request.header(name, value);
     }
 
-    request.send().await
-        .map_err(|e| format!("The {} hook at \"{}\" failed: {}", kind, hook.url, e))
+    request.send().await.map_err(|e| hook_failure(kind, &hook.url, e))
+}
+
+/// Why a hook request failed, for the log: the hook's URL as [`hook_url_shown`] prints it, and
+/// the transport error's text without the URL it carries.
+fn hook_failure(kind: &str, url: &str, error: reqwest::Error) -> String {
+    format!("The {} hook at {} failed: {}", kind, hook_url_shown(url), error_chain(&error.without_url()))
+}
+
+/// Why a hook's answer could not be read, for the log: a transport error's text and causes
+/// without the URL it carries (`reqwest::Error`'s `Debug` and `Display` both print it), and of a
+/// JSON error only its category and place, since its text can quote the answer's values.
+fn hook_answer_error(error: body_utils::JsonReadError) -> String {
+    use body_utils::{BodyReadError, JsonReadError};
+
+    match error {
+        JsonReadError::Body(BodyReadError::Transport(e)) => error_chain(&e.without_url()),
+        JsonReadError::Body(BodyReadError::OverCap { cap }) => format!("the answer is over {} bytes", cap),
+        JsonReadError::Parse(e) => format!(
+            "the answer is not the expected JSON ({:?} error at line {}, column {})",
+            e.classify(), e.line(), e.column()
+        ),
+    }
 }
 
 /// Ask the admission hook whether a write may proceed (soft policy: quotas, plan limits,
@@ -2490,7 +2615,7 @@ async fn ask_admission(state: &AppState,
     let verdict: AdmissionHookResponse = body_utils::read_json_capped(
         response, body_utils::SMALL_BODY_CAP
     ).await.map_err(|e| {
-        tracing::warn!(error = ?e, "the admission hook's answer is unreadable, oversized or malformed");
+        tracing::warn!(hook = %hook_url_shown(&hook.url), error = %hook_answer_error(e), "the admission hook's answer is unreadable, oversized or malformed");
 
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -6003,7 +6128,7 @@ async fn post_resolve(State(state): State<Arc<AppState>>,
                 Ok(answer) => answer.names.into_iter()
                     .filter(|(id, _)| hook_request.identifiers.binary_search(id).is_ok()).collect(),
                 Err(e) => {
-                    tracing::warn!(error = ?e,
+                    tracing::warn!(hook = %hook_url_shown(&hook.url), error = %hook_answer_error(e),
                         "the resolution hook's answer is unreadable, oversized or malformed; showing pseudonyms");
                     BTreeMap::new()
                 }
@@ -6477,12 +6602,65 @@ mod tests {
     /// edit cannot "fix" the struct literal without noticing the field name is still there too.
     #[test]
     fn hook_endpoint_debug_never_prints_the_secret() {
-        let hook = HookEndpoint { url: "https://provider.example/hook".to_string(), secret: "s3cr3t-value".to_string() };
+        let hook = HookEndpoint {
+            url: "https://user:url-pass@provider.example/hook-path?key=url-query".to_string(),
+            secret: "s3cr3t-value".to_string(),
+        };
         let formatted = format!("{:?}", hook);
 
         assert!(!formatted.contains("s3cr3t-value"), "{}", formatted);
-        assert!(formatted.contains("https://provider.example/hook"), "{}", formatted);
         assert!(formatted.contains("redacted"), "{}", formatted);
+        assert!(formatted.contains("url: \"https://provider.example\""), "{}", formatted);
+    }
+
+    /// A hook's URL is shown by scheme, host and port only: userinfo, path and query, each a place
+    /// a credential can sit, are never printed, and a value that is no URL at all (a secret put
+    /// under the URL's key) is never printed either.
+    #[test]
+    fn a_hook_url_is_shown_by_scheme_host_and_port() {
+        for (url, shown) in [
+            ("https://user:pw-7f3a@hooks.example:8443/path-7f3a?key=q-7f3a#f-7f3a", "https://hooks.example:8443"),
+            ("http://hooks.example/path-7f3a", "http://hooks.example"),
+            ("https://hooks.example:443/", "https://hooks.example"),
+            ("unix:/run/secret-7f3a", "a URL that is not http or https with a host"),
+            ("svc-user:hunter2-7f3a", "a URL that is not http or https with a host"),
+            ("ftp://files.example/x-7f3a", "a URL that is not http or https with a host"),
+            ("s3cr3t-7f3a", "an unparseable URL"),
+        ] {
+            assert_eq!(hook_url_shown(url), shown, "{}", url);
+        }
+    }
+
+    /// The log line of a failed hook request, and of a hook answer that could not be read, names
+    /// the hook's URL only as [`hook_url_shown`] does, though `reqwest::Error` carries the whole
+    /// URL in both its `Display` and its `Debug`.
+    #[tokio::test]
+    async fn a_failed_hook_request_logs_no_part_of_the_url_but_its_host() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let url = format!("http://user:pw-7f3a@127.0.0.1:{}/path-7f3a?key=q-7f3a", port);
+
+        let error = reqwest::Client::new().post(&url).send().await.unwrap_err();
+        assert!(format!("{}", error).contains("path-7f3a"), "the fixture's error carries the URL: {}", error);
+        let failure = hook_failure("admission", &url, error);
+        assert!(failure.starts_with(&format!("The admission hook at http://127.0.0.1:{} failed: ", port)), "{}", failure);
+        assert!(!failure.contains("7f3a"), "{}", failure);
+
+        assert!(failure.contains("error sending request: "), "the cause follows the kind: {}", failure);
+
+        let error = reqwest::Client::new().post(&url).send().await.unwrap_err();
+        let answer = hook_answer_error(body_utils::JsonReadError::Body(body_utils::BodyReadError::Transport(error)));
+        assert!(answer.starts_with("error sending request: "), "{}", answer);
+        assert!(!answer.contains("7f3a"), "{}", answer);
+
+        // A JSON error's text can quote the answer's values; only its category and place are kept.
+        let Err(parse) = serde_json::from_str::<AuthenticationHookResponse>("\"7f3a\"") else {
+            panic!("a JSON string is not an authentication answer");
+        };
+        assert!(parse.to_string().contains("7f3a"), "the fixture's error quotes the answer: {}", parse);
+        let answer = hook_answer_error(body_utils::JsonReadError::Parse(parse));
+        assert_eq!(answer, "the answer is not the expected JSON (Data error at line 1, column 6)");
     }
 
     /// A classified refusal a core operation raised reaches this head as a sentinel-framed message;
@@ -8943,7 +9121,7 @@ mod tests {
             (format!("[operators_sha256]\n\"{MARK}\" = \"a\"\n\"{MARK}\" = \"b\"\n"), "is not valid TOML (line 3)."),
         ] {
             std::fs::write(&path, &content).unwrap();
-            let error = parse_operator_tokens(path.to_str().unwrap()).unwrap_err();
+            let error = parse_operator_tokens(path.to_str().unwrap(), "the token file").unwrap_err();
             assert!(error.contains(expected), "{:?}: {}", content, error);
             assert!(!error.contains(MARK), "{:?}: the refusal quotes the file: {}", content, error);
         }
@@ -8957,7 +9135,7 @@ mod tests {
         let path = dir.join("tokens.toml");
         let parse = |content: &str| {
             std::fs::write(&path, content).unwrap();
-            parse_operator_tokens(path.to_str().unwrap())
+            parse_operator_tokens(path.to_str().unwrap(), &format!("the token file \"{}\"", path.to_str().unwrap()))
         };
         let alice = hex_digest("tok-a");
         let bob = hex_digest("tok-b");
@@ -8990,8 +9168,22 @@ mod tests {
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&dir);
 
-        let missing = parse_operator_tokens(dir.join("missing.toml").to_str().unwrap()).unwrap_err();
-        assert!(missing.contains("Error while reading the token file"), "{}", missing);
+        let missing = parse_operator_tokens(dir.join("missing.toml").to_str().unwrap(), "the token file \"t\"").unwrap_err();
+        assert!(missing.starts_with("Error while reading the token file \"t\": "), "{}", missing);
+    }
+
+    /// A refusal of the token file's content names it as its caller does, starting a sentence:
+    /// by its key when the config file gave it, so a path that is a token put under the wrong key
+    /// is never printed.
+    #[test]
+    fn a_token_file_refusal_names_the_file_as_given() {
+        let dir = scratch_dir("tokens-file-named");
+        let path = dir.join("tokens.toml");
+        std::fs::write(&path, "").unwrap();
+        let error = parse_operator_tokens(path.to_str().unwrap(), &config_place("token file", "tokens")).unwrap_err();
+        let _ = forklift_core::util::file_utils::remove_dir_all(&dir);
+
+        assert!(error.starts_with("The token file named by \"tokens\" in the config file has no [operators_sha256] table"), "{}", error);
     }
 
     // ---------------------------------------------------------------------------------
@@ -13575,6 +13767,7 @@ mod tests {
             light_requests_per_minute: None,
             heavy_requests_per_minute: None,
             open: false,
+            config_places: ConfigPlaces::default(),
         }
     }
 
@@ -13763,8 +13956,8 @@ mod tests {
                 has regressed and serve is binding and running the axum server loop instead"
             ))
             .unwrap_err();
-        assert!(error.contains("is not a valid absolute URL"), "{}", error);
-        assert!(error.contains("provider.example/hooks/auth"), "{}", error);
+        assert!(error.contains("The authentication hook's URL is not an http or https URL with a host (relative URL without a base)"), "{}", error);
+        assert!(!error.contains("provider.example"), "the refusal quotes the URL: {}", error);
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }

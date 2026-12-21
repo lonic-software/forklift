@@ -243,7 +243,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   tokens file, `FORKLIFT_OPERATOR_TOKENS`, or the config file's syntax, keys and value types no
   longer quotes the key, value or parser message found there, so a token or hook secret written in
   the wrong place there does not reach the log. An unrecognized config key is named by its table
-  and line.
+  and line. The same holds for a config value that names a place: a `root` or `warehouses` from
+  the config file that cannot be resolved, an `addr` that cannot be bound and a `tokens` file that
+  cannot be read or is malformed are refused by their key, and a hook URL that is not an http or
+  https URL with a host is refused by its key when the file is read. A hook that fails or answers
+  unreadably is logged with its URL's scheme, host and port only.
 
 - **While a durability taint stands, a refused write leaves the file as it was.** A write that
   starts while a durability taint stands is now refused before it replaces or removes anything,
