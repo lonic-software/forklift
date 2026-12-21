@@ -253,8 +253,8 @@ damaged. That list keeps the deleted pallets' history from gc, since clones may 
 against it, so nothing that frees history runs until it is repaired. Nothing was changed.
 
 On the AWS head the same code means a pallet's item in the head's table does not read as one head
-or one tombstone, or is a tombstone of a meta pallet, and the round of chunk deletion waits for it
-the same way.
+or one tombstone, or is a tombstone of a meta pallet, and the round of chunk deletion takes no new
+census until it is mended.
 
 `heal` and the commands that read the trust file say the same where both the list and the mark
 are gone and the trust file and its copy hold a server's re-genesis of the office pallet as it

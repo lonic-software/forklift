@@ -1013,8 +1013,8 @@ fn damaged_pallet_item_refusal() -> String {
         forklift_core::error::RefusalCode::TombstonesDamaged,
         "A pallet's item in the warehouse's table does not read as one head or one tombstone, so \
          whether that pallet is live or deleted, and which history the warehouse keeps for it, cannot be \
-         told, and the request went no further. If an earlier attempt of it timed out, that attempt may \
-         still have been applied.",
+         told, and the request went no further. If it was a write whose earlier attempt did not finish, \
+         that attempt may still have been applied.",
         "",
     )
     .into()

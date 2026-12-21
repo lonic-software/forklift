@@ -433,10 +433,12 @@ impl Partition<'_> {
         let builder = match write {
             // The pallet must currently be live at exactly `old`. A missing item or a tombstone
             // fails this too (there is no `head` to equal `old`), reported as a conflict carrying
-            // what the item does hold.
+            // what the item does hold. So does an item damaged since `old` was read, carrying a
+            // tombstone beside it: the conflict reads it, and refuses it as damaged.
             PalletWrite::Set { expected: ExpectedHead::At(old), new } => builder
                 .update_expression("SET #h = :new")
-                .condition_expression("#h = :old")
+                .condition_expression("#h = :old AND attribute_not_exists(#d)")
+                .expression_attribute_names("#d", ATTR_DELETED_HEAD)
                 .expression_attribute_values(":new", s(new))
                 .expression_attribute_values(":old", s(old)),
             // The pallet must have no item at all: neither a head nor a tombstone.
@@ -453,10 +455,11 @@ impl Partition<'_> {
                 .expression_attribute_names("#d", ATTR_DELETED_HEAD)
                 .expression_attribute_values(":new", s(new))
                 .expression_attribute_values(":t", s(tombstone)),
-            // The pallet must be live at exactly `old`; it becomes a tombstone of `old`.
+            // The pallet must be live at exactly `old`, with no tombstone beside it; it becomes a
+            // tombstone of `old`.
             PalletWrite::Delete { old } => builder
                 .update_expression("SET #d = :old REMOVE #h")
-                .condition_expression("#h = :old")
+                .condition_expression("#h = :old AND attribute_not_exists(#d)")
                 .expression_attribute_names("#d", ATTR_DELETED_HEAD)
                 .expression_attribute_values(":old", s(old)),
         };
@@ -492,18 +495,20 @@ impl Partition<'_> {
             .table_name(self.table)
             .return_values_on_condition_check_failure(ReturnValuesOnConditionCheckFailure::AllOld);
 
+        // A meta pallet never holds a tombstone, so one beside the head, or in place of an unborn
+        // one, is damage since the head was read and fails the check either way. An item carrying
+        // a head that is not a string also fails `#h = :h`. The heads callers pass here are read
+        // with `get_head`, which refuses a damaged item (`ref_head_of`) before any commit is built.
         builder = match head {
             Some(head) => builder
-                .condition_expression("#h = :h")
+                .condition_expression("#h = :h AND attribute_not_exists(#d)")
                 .expression_attribute_names("#h", ATTR_HEAD)
+                .expression_attribute_names("#d", ATTR_DELETED_HEAD)
                 .expression_attribute_values(":h", s(head)),
-            // `attribute_not_exists(#h)` names the *head attribute*, not the item: a tombstone
-            // passes it as a missing item does. An item carrying a head that is not a string also
-            // fails `#h = :h`. The heads callers pass here are read with `get_head`, which refuses
-            // a damaged item (`ref_head_of`) before any commit is built.
             None => builder
-                .condition_expression("attribute_not_exists(#h)")
-                .expression_attribute_names("#h", ATTR_HEAD),
+                .condition_expression("attribute_not_exists(#h) AND attribute_not_exists(#d)")
+                .expression_attribute_names("#h", ATTR_HEAD)
+                .expression_attribute_names("#d", ATTR_DELETED_HEAD),
         };
 
         TransactWriteItem::builder()

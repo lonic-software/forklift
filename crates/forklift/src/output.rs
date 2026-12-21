@@ -960,7 +960,7 @@ impl ErrorCode {
             ErrorCode::FetchScopeDamaged =>
                 "A sparse warehouse's fetch scope is lost or damaged, and heal could not rebuild it from the checkouts' scopes alone. Nothing was changed; heal --fetch-scope sets it, fetching what the history there lacks",
             ErrorCode::TombstonesDamaged =>
-                "A served warehouse's record of its deleted pallets is lost or damaged (forklift-server's tombstone list or served mark, or a pallet item in an AWS head's table), so which deleted pallets' heads it keeps cannot be told. Nothing was changed, and nothing that frees history runs there; its operator repairs it: with forklift-server tombstone repair while it is not served, or by restoring the item on the AWS head",
+                "A served warehouse's record of its deleted pallets is lost or damaged (forklift-server's tombstone list or served mark, or a pallet item in an AWS head's table), so which deleted pallets' heads it keeps cannot be told. Nothing was changed, and no sweep that frees history starts there; its operator repairs it: with forklift-server tombstone repair while it is not served, or by restoring the item on the AWS head",
             ErrorCode::WithheldDamaged =>
                 "A served warehouse's record of withheld content is lost or damaged, so what its head withholds cannot be told. Nothing was served or changed; its operator repairs it with forklift-server withhold repair while it is not served",
             ErrorCode::ObjectUnreadable =>
