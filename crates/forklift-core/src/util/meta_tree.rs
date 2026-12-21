@@ -2206,6 +2206,50 @@ pub fn plan_net_changes(base: Option<&str>,
     Ok(changes)
 }
 
+/// The `--keep` flags of the one `forklift lower` that drops the local changes at the cell paths
+/// `dropped` of the meta pallet `name` and repeats this run's other resolutions (`keep`), in that
+/// order. Every drop a command prints is built here: run without one of the resolutions, it would
+/// bring back the conflict that resolution settled.
+///
+/// A resolution is given once per path and never again beneath it ([`plan_net_changes`]), so a
+/// drop beneath a resolution becomes "theirs" at the resolution's own path: under "ours", keeping
+/// ours there would keep the dropped change. A resolution at or beneath a drop is replaced by it.
+pub fn drop_keeps(name: &str,
+                  rules: &dyn PalletRules,
+                  keep: &BTreeMap<String, KeepSide>,
+                  dropped: &[String]) -> Vec<String> {
+    let mut drops: Vec<String> = Vec::new();
+
+    for path in dropped {
+        let path = keep.keys().find(|resolved| at_or_under(path, resolved)).unwrap_or(path);
+
+        if !drops.contains(path) {
+            drops.push(path.clone());
+        }
+    }
+
+    // A drop beneath another one is part of it, and would overlap it.
+    let covered = |path: &str| drops.iter().any(|other| other != path && at_or_under(path, other));
+    let drops: Vec<&String> = drops.iter().filter(|path| !covered(path)).collect();
+
+    let flag = |path: &str, side: KeepSide| format!(
+        "--keep @{}:{}={}",
+        name,
+        rules.display_path(path),
+        match side {
+            KeepSide::Ours => "ours",
+            KeepSide::Theirs => "theirs",
+        }
+    );
+
+    drops.iter()
+        .map(|path| flag(path, KeepSide::Theirs))
+        .chain(keep.iter()
+            .filter(|(path, _)| !drops.iter().any(|drop| at_or_under(path, drop)))
+            .map(|(path, side)| flag(path, *side)))
+        .collect()
+}
+
 /// Turn planned changes into edits stamped by `writer` for `actor`, re-stamping each replayed
 /// cell. A cell already carrying the writer's stamp is replayed as it is. A signed writer
 /// re-signs any other stamp only when it resolves, in this office, to the signer's own operator:
@@ -4848,21 +4892,58 @@ mod tests {
                    fresh, "the remote holds no @haul, though the ancestor held the haul");
 
         // Dropping keeps the remote's state where it holds the haul, else drops the haul it lacks.
-        assert_eq!(haul_utils::drop_held(&waiting, &[]), format!("the record with \"forklift lower --keep @haul:{}/state=theirs --confirm\"", id));
-        assert_eq!(haul_utils::drop_held(&fresh, &[]),
+        let none = BTreeMap::new();
+        assert_eq!(haul_utils::drop_held(&waiting, &none).unwrap(), format!("the record with \"forklift lower --keep @haul:{}/state=theirs --confirm\"", id));
+        assert_eq!(haul_utils::drop_held(&fresh, &none).unwrap(),
                    format!("the record with \"forklift lower --keep @haul:{}=theirs --confirm\" (which drops the haul, not on the remote yet)", id));
 
         // Several records drop in one command, since a replay keeping any of them is still held.
         let other = HeldMerge { haul: "ef".repeat(32), on_remote: false, ..waiting[0].clone() };
         let third = HeldMerge { haul: "12".repeat(32), ..other.clone() };
-        assert_eq!(haul_utils::drop_held(&[waiting[0].clone(), other.clone()], &[]),
+        assert_eq!(haul_utils::drop_held(&[waiting[0].clone(), other.clone()], &none).unwrap(),
                    format!("the records with \"forklift lower --keep @haul:{}/state=theirs --keep @haul:{}=theirs --confirm\" \
                             (which drops haul efefefefefef, not on the remote yet)", id, "ef".repeat(32)));
         let fourth = HeldMerge { haul: "34".repeat(32), ..other.clone() };
-        assert_eq!(haul_utils::drop_held(&[other, third, fourth], &["--keep @haul:carried=ours".to_string()]),
+        let resolved = BTreeMap::from([(format!("56/{}/state", "56".repeat(32)), KeepSide::Ours)]);
+        assert_eq!(haul_utils::drop_held(&[other, third, fourth], &resolved).unwrap(),
                    format!("the records with \"forklift lower --keep @haul:{}=theirs --keep @haul:{}=theirs --keep @haul:{}=theirs \
-                            --keep @haul:carried=ours --confirm\" (which drops hauls efefefefefef, 121212121212 and 343434343434, \
-                            not on the remote yet)", "ef".repeat(32), "12".repeat(32), "34".repeat(32)));
+                            --keep @haul:{}/state=ours --confirm\" (which drops hauls efefefefefef, 121212121212 and 343434343434, \
+                            not on the remote yet)", "ef".repeat(32), "12".repeat(32), "34".repeat(32), "56".repeat(32)));
+    }
+
+    /// A printed drop repeats every other resolution of the run, and never resolves a path twice:
+    /// a resolution a drop covers is replaced by it, and a drop beneath a resolution moves up to
+    /// the resolution's path.
+    #[test]
+    fn a_drop_repeats_the_other_resolutions_and_resolves_each_path_once() {
+        let rules = &haul_utils::HaulRules;
+        let (a, b, c) = ("aa".repeat(32), "bb".repeat(32), "cc".repeat(32));
+        let path = |haul: &str, rest: &str| format!("{}/{}{}", &haul[..2], haul, rest);
+        let drops = |keep: &[(String, KeepSide)], dropped: &[String]| {
+            drop_keeps("haul", rules, &keep.iter().cloned().collect(), dropped)
+        };
+
+        // Revert: leave the run's resolutions out → the drop brings their conflicts back.
+        assert_eq!(drops(&[(path(&b, "/state"), KeepSide::Ours), (path(&c, ""), KeepSide::Theirs)], &[path(&a, "/state")]),
+                   [format!("--keep @haul:{}/state=theirs", a), format!("--keep @haul:{}/state=ours", b), format!("--keep @haul:{}=theirs", c)],
+                   "a resolution elsewhere is carried");
+
+        // Revert: carry a resolution at the dropped path → that path is resolved twice.
+        assert_eq!(drops(&[(path(&a, "/state"), KeepSide::Ours)], &[path(&a, "/state")]),
+                   [format!("--keep @haul:{}/state=theirs", a)], "a resolution at the drop is replaced");
+
+        // Revert: carry a resolution beneath the drop → the two overlap.
+        assert_eq!(drops(&[(path(&a, "/state"), KeepSide::Ours)], &[path(&a, "")]),
+                   [format!("--keep @haul:{}=theirs", a)], "a resolution beneath the drop is replaced");
+
+        // Revert: keep the drop at its own path beneath "ours" → that resolution is lost, or both
+        // overlap, and the conflict it resolved comes back.
+        assert_eq!(drops(&[(path(&a, ""), KeepSide::Ours)], &[path(&a, "/state"), path(&a, "/opened")]),
+                   [format!("--keep @haul:{}=theirs", a)], "a drop beneath a resolution moves up to its path, once");
+
+        // Revert: keep a drop beneath another drop → the two overlap.
+        assert_eq!(drops(&[], &[path(&a, "/state"), path(&a, "")]),
+                   [format!("--keep @haul:{}=theirs", a)], "a drop beneath another is part of it");
     }
 
     #[test]

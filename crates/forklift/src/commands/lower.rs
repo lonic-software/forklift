@@ -1420,32 +1420,6 @@ async fn sync_meta(client: &RemoteClient,
     sync
 }
 
-/// The `--keep` flags of this lower's resolutions on `name` that a drop of the paths `dropped`
-/// (as the operator spells them) must repeat: run without them, the printed drop would bring
-/// back the conflicts they resolved. A resolution at, beneath or above a dropped path is replaced
-/// by the drop.
-fn carried_keeps(name: &str,
-                 rules: &dyn PalletRules,
-                 keep: &BTreeMap<String, KeepSide>,
-                 dropped: &[String]) -> Result<Vec<String>, String> {
-    let dropped: Vec<String> = dropped.iter().map(|path| rules.resolution_path(path)).collect::<Result<_, _>>()?;
-    let nested = |inner: &str, outer: &str| inner.strip_prefix(outer).is_some_and(|rest| rest.starts_with('/'));
-    let overlaps = |path: &str| dropped.iter().any(|drop| path == drop || nested(path, drop) || nested(drop, path));
-
-    Ok(keep.iter()
-        .filter(|(path, _)| !overlaps(path))
-        .map(|(path, side)| format!(
-            "--keep @{}:{}={}",
-            name,
-            rules.display_path(path),
-            match side {
-                KeepSide::Ours => "ours",
-                KeepSide::Theirs => "theirs",
-            }
-        ))
-        .collect())
-}
-
 /// Replay a meta pallet's local net change onto the remote head — or, when the remote holds no
 /// head (`None`), as a root parcel — and lift the result. The remote's new parcels were
 /// verified when they were adopted. The local head moves only once the remote has accepted the
@@ -1509,9 +1483,6 @@ pub(crate) async fn replay(client: &RemoteClient,
         let held = haul_utils::held_merges(plan.changes(), local_cells.as_deref(), plan.theirs_cells(), &remote_target_head)?;
 
         if !held.is_empty() {
-            let dropped: Vec<String> = held.iter().map(haul_utils::drop_path).collect();
-            let carried = carried_keeps(name, rules, keep, &dropped)?;
-
             let mut targets: Vec<String> = held.iter().map(|merge| format!("\"forklift lower {}\"", merge.target)).collect();
             targets.sort();
             targets.dedup();
@@ -1520,7 +1491,7 @@ pub(crate) async fn replay(client: &RemoteClient,
                 "{}. Once the remote's target holds the parcel (an operator who may write it lifts it \
                 there) and this warehouse holds that head ({} fetches it), run \"forklift {}\" \
                 again; or drop {}.",
-                haul_utils::describe_held(&held), targets.join(" and "), command, haul_utils::drop_held(&held, &carried)
+                haul_utils::describe_held(&held), targets.join(" and "), command, haul_utils::drop_held(&held, keep)?
             ));
         }
     }
@@ -1531,14 +1502,11 @@ pub(crate) async fn replay(client: &RemoteClient,
         let held = remote_utils::held_tags(client, info, landed, published).await;
 
         if !held.is_empty() {
-            let dropped: Vec<String> = held.iter().map(|tag| tag.name.clone()).collect();
-            let carried = carried_keeps(name, rules, keep, &dropped)?;
-
             return Err(format!(
                 "{}. Once a pallet of the remote holds the parcel (\"forklift lift\" from a pallet whose \
                 history holds it here, if one does, sends it), run \"forklift {}\" again; or drop \
                 {}.",
-                tag_utils::describe_held(&held), command, tag_utils::drop_held(&held, &carried)
+                tag_utils::describe_held(&held), command, tag_utils::drop_held(&held, keep)?
             ));
         }
     }
@@ -1548,7 +1516,7 @@ pub(crate) async fn replay(client: &RemoteClient,
         None => MetaWriter::Unsigned,
         Some(office) => {
             let (_, signing_key_id) = office::signing_key_in(&office, &actor)
-                .map_err(|why| no_key_refusal(why, &wire, rules, &plan, remote_head.is_some()))?;
+                .map_err(|why| no_key_refusal(why, name, rules, &plan, keep, remote_head.is_some()))?;
 
             MetaWriter::Signed { office, signer: MetaSigner::local(&signing_key_id) }
         }
@@ -1665,12 +1633,15 @@ pub(crate) async fn replay(client: &RemoteClient,
 }
 
 /// A replay that needs a signing key the operator does not have: the way to get one, and — when
-/// the remote has a head to keep — the resolutions that drop each local change instead.
+/// the remote has a head to keep — the one command that drops each local change instead and
+/// repeats the run's resolutions `keep`.
 fn no_key_refusal(why: String,
-                  wire: &str,
+                  name: &str,
                   rules: &dyn PalletRules,
                   plan: &meta_tree::ReplayPlan,
+                  keep: &BTreeMap<String, KeepSide>,
                   remote_has_head: bool) -> String {
+    let wire = pallet_utils::PalletRef::meta(name).to_wire();
     let mut next = format!(
         "Replaying the local {} needs a signing key: create one with \"forklift profile keygen\", \
         and have an admin run the \"forklift office admit\" it prints",
@@ -1678,9 +1649,8 @@ fn no_key_refusal(why: String,
     );
 
     if remote_has_head {
-        let keeps: Vec<String> = plan.changes().iter()
-            .map(|change| format!("--keep {}:{}=theirs", wire, rules.display_path(&change.path)))
-            .collect();
+        let dropped: Vec<String> = plan.changes().iter().map(|change| change.path.clone()).collect();
+        let keeps = meta_tree::drop_keeps(name, rules, keep, &dropped);
         next.push_str(&format!(
             "; or drop the local changes with \"forklift lower {} --confirm\"", keeps.join(" ")
         ));

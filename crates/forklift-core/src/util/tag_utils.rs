@@ -15,11 +15,12 @@
 //! leaves the role, like every office privilege, as the remote enforces it. Without an office
 //! there are no roles, so an unsigned tag is checked for none.
 
+use std::collections::BTreeMap;
 use toml_edit::{value, Table};
 use crate::model::operator::Operator;
 use crate::util::meta_tree::{
     MetaCheckError, broken,
-    self, CellChange, CellEnvelope, CellRead, MetaKind, MetaWriter, PalletRules, ParcelChange,
+    self, CellChange, CellEnvelope, CellRead, KeepSide, MetaKind, MetaWriter, PalletRules, ParcelChange,
 };
 use crate::util::office_utils::{self, OfficeState, Role};
 use crate::util::{file_utils, merge_utils, object_utils};
@@ -359,22 +360,21 @@ pub fn describe_held(held: &[PublishedTag]) -> String {
     )
 }
 
-/// "The tag(s) with" the one command that drops every held tag, followed by the `carried`
-/// resolutions (`--keep` flags) the command must repeat: keeping the remote's side of each path
-/// takes a replay without them. One command, since a replay that drops only some is still held by
-/// the rest.
-pub fn drop_held(held: &[PublishedTag], carried: &[String]) -> String {
-    let keeps: Vec<String> = held.iter()
-        .map(|tag| format!("--keep @{}:{}=theirs", TAGS_PALLET_NAME, tag.name))
-        .chain(carried.iter().cloned())
-        .collect();
+/// "The tag(s) with" the one command that drops every held tag and repeats the run's resolutions
+/// `keep` ([`meta_tree::drop_keeps`]): keeping the remote's side of each path takes a replay
+/// without them. One command, since a replay that drops only some is still held by the rest.
+pub fn drop_held(held: &[PublishedTag], keep: &BTreeMap<String, KeepSide>) -> Result<String, String> {
+    let dropped: Vec<String> = held.iter()
+        .map(|tag| TagsRules.resolution_path(&tag.name))
+        .collect::<Result<_, _>>()?;
+    let keeps = meta_tree::drop_keeps(TAGS_PALLET_NAME, &TagsRules, keep, &dropped);
 
     let what = match held.len() {
         1 => "the tag",
         _ => "the tags",
     };
 
-    format!("{} with \"forklift lower {} --confirm\"", what, keeps.join(" "))
+    Ok(format!("{} with \"forklift lower {} --confirm\"", what, keeps.join(" ")))
 }
 
 #[cfg(test)]
