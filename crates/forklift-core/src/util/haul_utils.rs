@@ -917,30 +917,41 @@ pub fn drop_path(merge: &HeldMerge) -> String {
     }
 }
 
-/// "The record(s) with" the one command that drops every held merge record ([`drop_path`]) and
+/// The cell paths that drop every held merge record ([`drop_path`]), in the order of `held`.
+pub fn drop_paths(held: &[HeldMerge]) -> Result<Vec<String>, String> {
+    held.iter().map(|merge| HaulRules.resolution_path(&drop_path(merge))).collect()
+}
+
+/// "the record" or "the records", as a drop of `held` names them.
+pub fn drop_what(held: &[HeldMerge]) -> &'static str {
+    match held.len() {
+        1 => "the record",
+        _ => "the records",
+    }
+}
+
+/// What dropping `held` takes beyond the records, for a drop's note ([`meta_tree::drop_note`]):
+/// the hauls the remote does not hold yet, dropped whole. `None` when the remote holds every one.
+pub fn fresh_note(held: &[HeldMerge]) -> Option<String> {
+    let fresh: Vec<String> = held.iter().filter(|merge| !merge.on_remote).map(|merge| short(&merge.haul)).collect();
+
+    match (held.len(), fresh.as_slice()) {
+        (_, []) => None,
+        (1, _) => Some("drops the haul, not on the remote yet".to_string()),
+        (_, [one]) => Some(format!("drops haul {}, not on the remote yet", one)),
+        (_, [rest @ .., last]) => Some(format!("drops hauls {} and {}, not on the remote yet", rest.join(", "), last)),
+    }
+}
+
+/// "The record(s) with" the one command that drops every held merge record ([`drop_paths`]) and
 /// repeats the run's resolutions `keep` ([`meta_tree::drop_keeps`]). One command, since a replay
 /// that drops only some records is still held by the rest. It takes a replay without them; a
 /// replay with nothing else to publish is empty, and needs no signature.
 pub fn drop_held(held: &[HeldMerge], keep: &BTreeMap<String, KeepSide>) -> Result<String, String> {
-    let dropped: Vec<String> = held.iter()
-        .map(|merge| HaulRules.resolution_path(&drop_path(merge)))
-        .collect::<Result<_, _>>()?;
-    let keeps = meta_tree::drop_keeps(HAUL_PALLET_NAME, &HaulRules, keep, &dropped);
+    let keeps = meta_tree::drop_keeps(HAUL_PALLET_NAME, &HaulRules, keep, &drop_paths(held)?);
+    let also: Vec<String> = fresh_note(held).into_iter().collect();
 
-    let what = match held.len() {
-        1 => "the record",
-        _ => "the records",
-    };
-
-    let fresh: Vec<String> = held.iter().filter(|merge| !merge.on_remote).map(|merge| short(&merge.haul)).collect();
-    let note = match (held.len(), fresh.as_slice()) {
-        (_, []) => String::new(),
-        (1, _) => " (which drops the haul, not on the remote yet)".to_string(),
-        (_, [one]) => format!(" (which drops haul {}, not on the remote yet)", one),
-        (_, [rest @ .., last]) => format!(" (which drops hauls {} and {}, not on the remote yet)", rest.join(", "), last),
-    };
-
-    Ok(format!("{} with \"forklift lower {} --confirm\"{}{}", what, keeps.args(), note, keeps.widened_note()))
+    Ok(format!("{} with \"forklift lower {} --confirm\"{}", drop_what(held), keeps.args(), keeps.note(&also)))
 }
 
 /// Stack edits to the local `@haul` head as one parcel by `writer`. `None` when they changed

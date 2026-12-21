@@ -175,7 +175,7 @@ async fn lower(pallet: Option<String>,
     // Meta pallets (the manifest, …) sync alongside trust — fast-forwarded, never
     // materialized; diverged ones are reconciled by their pallet's policy.
     let meta = sync_meta(&client, &info, &keeps, landed).await;
-    landed.unlanded(meta.failed, meta.conflicts);
+    landed.unlanded(meta.failed, meta.conflicts, meta.drop_all);
 
     // Before any pallet's history is fetched: what this applies, the fetch leaves out, as the
     // remote no longer serves it; nothing else is left out, so a head write here never meets
@@ -232,7 +232,7 @@ async fn lower(pallet: Option<String>,
 
     if !report.meta_failed.is_empty() || !report.meta_conflicts.is_empty() {
         let error = match report.meta_failed.is_empty() {
-            false => meta_failure_error(&report.meta_failed),
+            false => with_meta_conflicts(meta_failure_error(&report.meta_failed, landed.drop_all()), &report.meta_conflicts),
             true => meta_conflict_refusal(&report.meta_conflicts, &report.pallet, &report.head),
         };
 
@@ -1321,6 +1321,10 @@ struct MetaSync {
     adopted: Vec<String>,
     conflicts: Vec<MetaPalletConflicts>,
     failed: Vec<MetaPalletFailure>,
+
+    /// The one command that drops what holds every held pallet, when no pallet's own drop does
+    /// ([`drop_all`]).
+    drop_all: Option<String>,
 }
 
 /// How one diverged meta pallet was reconciled.
@@ -1333,6 +1337,83 @@ pub(crate) enum Reconciled {
 
     /// Both sides changed some paths differently. Nothing moved.
     Conflicts(MetaPalletConflicts),
+}
+
+/// Why a replay did not go through.
+pub(crate) enum ReplayRefusal {
+    /// Refused, with every way out in the message.
+    Refused(String),
+
+    /// Held or refused with a way out that drops local changes, which a lower that fails on
+    /// several meta pallets offers as one command for all of them ([`drop_all`]).
+    Held(Box<HeldDrop>),
+}
+
+impl From<String> for ReplayRefusal {
+    fn from(why: String) -> Self {
+        ReplayRefusal::Refused(why)
+    }
+}
+
+impl From<pallet_utils::RefUpdateError> for ReplayRefusal {
+    fn from(refused: pallet_utils::RefUpdateError) -> Self {
+        ReplayRefusal::Refused(refused.into())
+    }
+}
+
+impl ReplayRefusal {
+    /// The refusal with its own drop: a command for this pallet alone.
+    pub(crate) fn alone(self) -> String {
+        match self {
+            ReplayRefusal::Refused(why) => why,
+            ReplayRefusal::Held(held) => held.told(&format!("; or drop {}", held.drop)),
+        }
+    }
+}
+
+/// A replay's refusal whose way out includes dropping the local changes at `dropped`, and what a
+/// command that drops them, alone or with other pallets' drops, is built from.
+pub(crate) struct HeldDrop {
+    /// A framed refusal the rest is appended to, keeping its code; `None` when `fact` is the whole.
+    why: Option<String>,
+
+    /// What holds the pallet, and any way out other than the drop, as one unfinished sentence.
+    fact: String,
+
+    /// "<what> with" the command that drops them for this pallet alone, and its note.
+    drop: String,
+
+    /// The pallet's bare name and rules.
+    name: String,
+    rules: &'static dyn PalletRules,
+
+    /// The run's resolutions for this pallet, which a drop repeats.
+    keep: BTreeMap<String, KeepSide>,
+
+    /// The cell paths to drop.
+    dropped: Vec<String>,
+
+    /// What the drop takes, as "the tag", "the records", "the local changes".
+    what: &'static str,
+
+    /// What the drop takes beyond its paths, for the note ([`meta_tree::drop_note`]).
+    also: Vec<String>,
+
+    /// Whether the note names the resolved paths a drop moved up to: not when `what` already says
+    /// every local change goes.
+    widens: bool,
+}
+
+impl HeldDrop {
+    /// `fact`, finished with `tail` and a period, and appended to `why` when there is one.
+    fn told(&self, tail: &str) -> String {
+        let text = format!("{}{}.", self.fact, tail);
+
+        match &self.why {
+            Some(why) => forklift_core::error::append_to_message(why.clone(), &text),
+            None => text,
+        }
+    }
 }
 
 /// Adopt the remote's non-office meta pallets and reconcile any that diverged, each on its own,
@@ -1376,21 +1457,34 @@ async fn sync_meta(client: &RemoteClient,
         .collect();
     let no_keeps = BTreeMap::new();
 
+    // The pallets that conflicted, whose resolutions were checked against their conflicts and are
+    // still to be resolved; and those held with a drop, by their place in `failed`.
+    let mut conflicted: Vec<(&str, &'static dyn PalletRules)> = Vec::new();
+    let mut held: Vec<(usize, Box<HeldDrop>)> = Vec::new();
+
     for (name, remote_head) in &replays {
         let wire = pallet_utils::PalletRef::meta(name).to_wire();
         let keep = keeps.get(name).unwrap_or(&no_keeps);
 
-        let reconciled = match meta_tree::meta_rules(name) {
-            Some(rules) => replay(client, info, name, rules, *remote_head, None, "lower", keep, landed).await,
-            None => Err(format!("The @{} pallet diverged from the remote and has no rules to replay it.", name)),
+        let Some(rules) = meta_tree::meta_rules(name) else {
+            let error = format!("The @{} pallet diverged from the remote and has no rules to replay it.", name);
+            sync.failed.push(MetaPalletFailure::new(wire, error));
+            continue;
         };
 
-        match reconciled {
+        match replay(client, info, name, rules, *remote_head, None, "lower", keep, landed).await {
             // Recorded at the remote write, only when the remote took the replay.
             Ok(Reconciled::Replayed) => {}
             Ok(Reconciled::Adopted) => sync.adopted.push(wire),
-            Ok(Reconciled::Conflicts(conflicts)) => sync.conflicts.push(conflicts),
-            Err(error) => sync.failed.push(MetaPalletFailure::new(wire, error)),
+            Ok(Reconciled::Conflicts(conflicts)) => {
+                conflicted.push((name, rules));
+                sync.conflicts.push(conflicts);
+            }
+            Err(ReplayRefusal::Refused(error)) => sync.failed.push(MetaPalletFailure::new(wire, error)),
+            Err(ReplayRefusal::Held(drop)) => {
+                held.push((sync.failed.len(), drop));
+                sync.failed.push(MetaPalletFailure::new(wire, String::new()));
+            }
         }
     }
 
@@ -1407,17 +1501,79 @@ async fn sync_meta(client: &RemoteClient,
 
         let error = match pallet_utils::get_meta_pallet_head(pallet) {
             Err(error) => error,
-            Ok(_) => format!(
-                "{} holds no local change the remote lacks, so there is nothing for --keep to \
-                resolve.",
-                wire
-            ),
+            Ok(_) => {
+                format!(
+                    "{} holds no local change the remote lacks, so there is nothing for --keep to \
+                    resolve.",
+                    wire
+                )
+            }
         };
 
         sync.failed.push(MetaPalletFailure::new(wire, error));
     }
 
+    // Each held pallet's own drop repeats only its own resolutions. When another pallet is held
+    // too, or one that conflicted has resolutions given, that drop would bring back what the other
+    // holds or resolves: one command for all of them is printed instead.
+    let drops: Vec<&HeldDrop> = held.iter().map(|(_, drop)| &**drop).collect();
+    sync.drop_all = drop_all(&drops, keeps, &conflicted);
+
+    for (at, drop) in held {
+        let error = match sync.drop_all {
+            Some(_) => drop.told(""),
+            None => ReplayRefusal::Held(drop).alone(),
+        };
+
+        sync.failed[at] = MetaPalletFailure::new(sync.failed[at].pallet.clone(), error);
+    }
+
     sync
+}
+
+/// The one `forklift lower` that drops what holds every pallet in `held` and repeats the
+/// resolutions in `keeps` still to be resolved: each held pallet's own ([`meta_tree::drop_keeps`]),
+/// then those of each `conflicted` pallet, which were checked against its conflicts. Any other
+/// pallet's are left out: one that went through holds nothing for them to resolve, and one refused
+/// may have been refused for them, so repeated they could stop the command, where left out the
+/// worst is a conflict listed again. As "Or drop <what> of <pallet> and … at once with \"…\"
+/// (note)." `None` when a pallet's own drop is that command already: one held pallet and no other
+/// resolution to repeat.
+fn drop_all(held: &[&HeldDrop], keeps: &Keeps, conflicted: &[(&str, &'static dyn PalletRules)]) -> Option<String> {
+    let pending: Vec<(&str, &'static dyn PalletRules, &BTreeMap<String, KeepSide>)> = conflicted.iter()
+        .filter_map(|(name, rules)| keeps.get(*name).map(|keep| (*name, *rules, keep)))
+        .collect();
+
+    if held.is_empty() || (held.len() == 1 && pending.is_empty()) {
+        return None;
+    }
+
+    let mut flags = Vec::new();
+    let mut also = Vec::new();
+    let mut widened = Vec::new();
+
+    for drop in held {
+        let keeps = meta_tree::drop_keeps(&drop.name, drop.rules, &drop.keep, &drop.dropped);
+        flags.extend(keeps.flags);
+        also.extend(drop.also.iter().cloned());
+
+        if drop.widens {
+            widened.extend(keeps.widened);
+        }
+    }
+
+    for (name, rules, keep) in pending {
+        flags.extend(meta_tree::drop_keeps(name, rules, keep, &[]).flags);
+    }
+
+    let what: Vec<String> = held.iter()
+        .map(|drop| format!("{} of {}", drop.what, pallet_utils::PalletRef::meta(&drop.name).to_wire()))
+        .collect();
+
+    Some(format!(
+        "Or drop {} at once with \"forklift lower {} --confirm\"{}.",
+        landed::join_parts(&what), flags.join(" "), meta_tree::drop_note(&also, &widened)
+    ))
 }
 
 /// Replay a meta pallet's local net change onto the remote head — or, when the remote holds no
@@ -1438,7 +1594,7 @@ pub(crate) async fn replay(client: &RemoteClient,
                            landed: Option<(&str, &str)>,
                            command: &str,
                            keep: &BTreeMap<String, KeepSide>,
-                           record: &mut Landed) -> Result<Reconciled, String> {
+                           record: &mut Landed) -> Result<Reconciled, ReplayRefusal> {
     let wire = pallet_utils::PalletRef::meta(name).to_wire();
     let local = pallet_utils::get_meta_pallet_head(name)?
         .ok_or(format!("{} has no local head to replay.", wire))?;
@@ -1460,7 +1616,7 @@ pub(crate) async fn replay(client: &RemoteClient,
         Err(ReplayError::Conflicts(conflicts)) => {
             return Ok(Reconciled::Conflicts(describe_conflicts(&wire, rules, &conflicts)?));
         }
-        Err(ReplayError::Refused(why)) => return Err(why),
+        Err(ReplayError::Refused(why)) => return Err(why.into()),
     };
 
     // Every local change is on the remote already or dropped by a resolution. Nothing is signed,
@@ -1487,12 +1643,23 @@ pub(crate) async fn replay(client: &RemoteClient,
             targets.sort();
             targets.dedup();
 
-            return Err(format!(
-                "{}. Once the remote's target holds the parcel (an operator who may write it lifts it \
-                there) and this warehouse holds that head ({} fetches it), run \"forklift {}\" \
-                again; or drop {}.",
-                haul_utils::describe_held(&held), targets.join(" and "), command, haul_utils::drop_held(&held, keep)?
-            ));
+            return Err(ReplayRefusal::Held(Box::new(HeldDrop {
+                why: None,
+                fact: format!(
+                    "{}. Once the remote's target holds the parcel (an operator who may write it lifts it \
+                    there) and this warehouse holds that head ({} fetches it), run \"forklift {}\" \
+                    again",
+                    haul_utils::describe_held(&held), targets.join(" and "), command
+                ),
+                drop: haul_utils::drop_held(&held, keep)?,
+                name: name.to_string(),
+                rules,
+                keep: keep.clone(),
+                dropped: haul_utils::drop_paths(&held)?,
+                what: haul_utils::drop_what(&held),
+                also: haul_utils::fresh_note(&held).into_iter().collect(),
+                widens: true,
+            })));
         }
     }
 
@@ -1502,12 +1669,22 @@ pub(crate) async fn replay(client: &RemoteClient,
         let held = remote_utils::held_tags(client, info, landed, published).await;
 
         if !held.is_empty() {
-            return Err(format!(
-                "{}. Once a pallet of the remote holds the parcel (\"forklift lift\" from a pallet whose \
-                history holds it here, if one does, sends it), run \"forklift {}\" again; or drop \
-                {}.",
-                tag_utils::describe_held(&held), command, tag_utils::drop_held(&held, keep)?
-            ));
+            return Err(ReplayRefusal::Held(Box::new(HeldDrop {
+                why: None,
+                fact: format!(
+                    "{}. Once a pallet of the remote holds the parcel (\"forklift lift\" from a pallet whose \
+                    history holds it here, if one does, sends it), run \"forklift {}\" again",
+                    tag_utils::describe_held(&held), command
+                ),
+                drop: tag_utils::drop_held(&held, keep)?,
+                name: name.to_string(),
+                rules,
+                keep: keep.clone(),
+                dropped: tag_utils::drop_paths(&held)?,
+                what: tag_utils::drop_what(&held),
+                also: Vec::new(),
+                widens: true,
+            })));
         }
     }
 
@@ -1538,7 +1715,7 @@ pub(crate) async fn replay(client: &RemoteClient,
         Err(ReplayError::Conflicts(conflicts)) => {
             return Ok(Reconciled::Conflicts(describe_conflicts(&wire, rules, &conflicts)?));
         }
-        Err(ReplayError::Refused(why)) => return Err(why),
+        Err(ReplayError::Refused(why)) => return Err(why.into()),
     };
 
     // The cells the replay re-signed: in the replayed parcel under the current key, stamped
@@ -1596,14 +1773,14 @@ pub(crate) async fn replay(client: &RemoteClient,
                 // where it is.
                 Failed(why) => {
                     let context = replay_failure_context(&wire, &parcel, pallet_utils::get_meta_pallet_head(name));
-                    return Err(forklift_core::error::prefix_message(&context, why.clone()));
+                    return Err(forklift_core::error::prefix_message(&context, why.clone()).into());
                 }
                 // Refused however often it runs; framed, so it keeps its code.
                 Redacted { .. } => {
                     return Err(forklift_core::error::prefix_message(
                         &format!("{} was lifted to the remote, but this warehouse refused to move its local head there", wire),
                         refused.reported_with(REMOTE_ONLY),
-                    ));
+                    ).into());
                 }
                 Moved(_) => "another bay or process moved it here meanwhile",
                 OfficeMoved { .. } | AnchorMoved | PalletsMoved { .. } | WitnessMoved { .. } => {
@@ -1617,7 +1794,7 @@ pub(crate) async fn replay(client: &RemoteClient,
                         "{} was lifted to the remote, but this warehouse refused to move its local \
                         head there. {}",
                         wire, refused.reported_with(REMOTE_ONLY)
-                    ));
+                    ).into());
                 }
             };
 
@@ -1625,7 +1802,7 @@ pub(crate) async fn replay(client: &RemoteClient,
                 "{} was lifted to the remote, but its local head was not moved: {}. Run \"forklift \
                 lower\" again to catch up.",
                 wire, why
-            ));
+            ).into());
         }
     }
 
@@ -1633,30 +1810,42 @@ pub(crate) async fn replay(client: &RemoteClient,
 }
 
 /// A replay that needs a signing key the operator does not have: the way to get one, and — when
-/// the remote has a head to keep — the one command that drops each local change instead and
-/// repeats the run's resolutions `keep`.
+/// the remote has a head to keep — the drop of every local change instead, which repeats the run's
+/// resolutions `keep`.
 fn no_key_refusal(why: String,
                   name: &str,
-                  rules: &dyn PalletRules,
+                  rules: &'static dyn PalletRules,
                   plan: &meta_tree::ReplayPlan,
                   keep: &BTreeMap<String, KeepSide>,
-                  remote_has_head: bool) -> String {
+                  remote_has_head: bool) -> ReplayRefusal {
     let wire = pallet_utils::PalletRef::meta(name).to_wire();
-    let mut next = format!(
+    let fact = format!(
         "Replaying the local {} needs a signing key: create one with \"forklift profile keygen\", \
         and have an admin run the \"forklift office admit\" it prints",
         wire
     );
 
-    if remote_has_head {
-        let dropped: Vec<String> = plan.changes().iter().map(|change| change.path.clone()).collect();
-        let keeps = meta_tree::drop_keeps(name, rules, keep, &dropped);
-        next.push_str(&format!(
-            "; or drop the local changes with \"forklift lower {} --confirm\"{}", keeps.args(), keeps.widened_note()
-        ));
+    if !remote_has_head {
+        return ReplayRefusal::Refused(forklift_core::error::append_to_message(why, &format!("{}.", fact)));
     }
 
-    forklift_core::error::append_to_message(why, &format!("{}.", next))
+    // "The local changes" are every one, so a drop that moved up to a resolved path takes no more
+    // than they say, and needs no note.
+    let dropped: Vec<String> = plan.changes().iter().map(|change| change.path.clone()).collect();
+    let keeps = meta_tree::drop_keeps(name, rules, keep, &dropped);
+
+    ReplayRefusal::Held(Box::new(HeldDrop {
+        why: Some(why),
+        fact,
+        drop: format!("the local changes with \"forklift lower {} --confirm\"", keeps.args()),
+        name: name.to_string(),
+        rules,
+        keep: keep.clone(),
+        dropped,
+        what: "the local changes",
+        also: Vec::new(),
+        widens: false,
+    }))
 }
 
 /// Who writes a meta pallet here, by the warehouse's trust state: under trust, the verified office
@@ -1791,10 +1980,12 @@ fn theirs_unconfirmed(specs: &[String]) -> Result<(), CoreError> {
     ))
 }
 
-/// The error for meta pallets that failed to sync, naming each.
-pub(crate) fn meta_failure_error(failed: &[MetaPalletFailure]) -> String {
+/// The error for meta pallets that failed to sync, naming each, then the one command that drops
+/// what holds them all (`drop_all`), when their own messages leave it out.
+pub(crate) fn meta_failure_error(failed: &[MetaPalletFailure], drop_all: Option<&str>) -> String {
     let parts: Vec<String> = failed.iter()
         .map(|failure| format!("{}: {}", failure.pallet, failure.error))
+        .chain(drop_all.map(str::to_string))
         .collect();
 
     format!("Could not sync {} meta pallet(s). {}", failed.len(), parts.join(" "))
@@ -1826,13 +2017,14 @@ pub(crate) fn with_replayed(error: String, replayed: &[String]) -> String {
     ))
 }
 
-/// A working pallet's error, with any meta pallet failures appended.
-pub(crate) fn with_meta_failures(error: String, failed: &[MetaPalletFailure]) -> String {
+/// A working pallet's error, with any meta pallet failures appended, and the one drop for all of
+/// them (`drop_all`).
+pub(crate) fn with_meta_failures(error: String, failed: &[MetaPalletFailure], drop_all: Option<&str>) -> String {
     if failed.is_empty() {
         return error;
     }
 
-    forklift_core::error::append_to_message(error, &format!("Also: {}", meta_failure_error(failed)))
+    forklift_core::error::append_to_message(error, &format!("Also: {}", meta_failure_error(failed, drop_all)))
 }
 
 /// A working pallet's error, with any meta pallet conflicts named, so they are not first heard
@@ -1862,7 +2054,71 @@ pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
 
 #[cfg(test)]
 mod tests {
-    use super::{listed_paths, parse_keeps, replay_failure_context, LISTED_PATHS};
+    use super::{drop_all, listed_paths, parse_keeps, replay_failure_context, HeldDrop, LISTED_PATHS};
+    use forklift_core::util::meta_tree;
+
+    /// A held pallet's drop, as `replay` builds it, of the cells spelled `dropped`, with the run's
+    /// resolutions `keep` given as `--keep` values of this pallet.
+    fn held(name: &str, keep: &[&str], dropped: &[&str], what: &'static str, also: &[&str], widens: bool) -> HeldDrop {
+        let rules = meta_tree::meta_rules(name).unwrap();
+        let specs: Vec<String> = keep.iter().map(|spec| format!("@{}:{}", name, spec)).collect();
+
+        HeldDrop {
+            why: None,
+            fact: String::new(),
+            drop: String::new(),
+            name: name.to_string(),
+            rules,
+            keep: parse_keeps(&specs).unwrap().remove(name).unwrap_or_default(),
+            dropped: dropped.iter().map(|spelled| rules.resolution_path(spelled).unwrap()).collect(),
+            what,
+            also: also.iter().map(|note| note.to_string()).collect(),
+            widens,
+        }
+    }
+
+    /// One command drops what holds every held pallet and repeats every resolution still to be
+    /// resolved: each held pallet's own, and a pallet's that conflicted, never another's; with one
+    /// note.
+    #[test]
+    fn one_drop_covers_every_held_pallet_and_every_pending_resolution() {
+        let (a, h) = ("a".repeat(64), "b".repeat(64));
+        let kv = format!("{}/ci", a);
+        let keeps = parse_keeps(&[
+            "@tags:c=theirs".to_string(), format!("@kv:{}=ours", kv), format!("@haul:{}=ours", h),
+        ]).unwrap();
+        let tags = held("tags", &["c=theirs"], &["v2"], "the tag", &[], true);
+        let haul = held("haul", &[&format!("{}=ours", h)], &[&format!("{}/state", h)], "the record",
+                        &["drops the haul, not on the remote yet"], true);
+        // Its "what" says every local change goes: no note of the resolved path it moved up to.
+        let keyless = held("kv", &[&format!("{}=ours", a)], &[&kv], "the local changes", &[], false);
+        let rules = |name: &'static str| (name, meta_tree::meta_rules(name).unwrap());
+
+        // Revert: compose for one held pallet with nothing else to repeat → its own drop is printed twice.
+        assert_eq!(drop_all(&[&tags], &keeps, &[]), None, "one held pallet's own drop is the command");
+        assert_eq!(drop_all(&[], &keeps, &[]), None, "nothing held, nothing to drop");
+
+        // Revert: leave out a conflicted pallet's resolution → run as printed, it brings that
+        // conflict back.
+        assert_eq!(
+            drop_all(&[&tags], &keeps, &[rules("haul")]).unwrap(),
+            format!("Or drop the tag of @tags at once with \"forklift lower --keep @tags:v2=theirs --keep @tags:c=theirs \
+                     --keep @haul:{}=ours --confirm\".", h),
+            "a conflicted pallet's resolution is repeated",
+        );
+
+        // Revert: name a widened path for a drop of every local change, or write a note per pallet.
+        assert_eq!(
+            drop_all(&[&haul, &tags, &keyless], &keeps, &[]).unwrap(),
+            format!("Or drop the record of @haul, the tag of @tags and the local changes of @kv at once with \"forklift lower \
+                     --keep @haul:{h}=theirs --keep @tags:v2=theirs --keep @tags:c=theirs --keep @kv:{a}=theirs --confirm\" \
+                     (which drops the haul, not on the remote yet, and also drops every local change at @haul:{h}).", h = h, a = a),
+            "every held pallet's drop, each with its own resolutions, under one note",
+        );
+        // Revert: repeat the resolutions of a pallet that did not conflict → one that went through,
+        // or was refused for them, refuses them again and stops the command.
+        assert!(!drop_all(&[&tags, &haul], &keeps, &[]).unwrap().contains("@kv:"), "a pallet's that did not conflict is left out");
+    }
 
     // Revert: swap the landed and unmoved wording, or compare the read-back with anything but the
     // replayed parcel → a failed write that landed reads as unmoved, or the reverse.

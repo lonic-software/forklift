@@ -226,7 +226,7 @@ impl Lift {
         }
 
         if !self.landed.failures().is_empty() {
-            let error = lower::meta_failure_error(self.landed.failures());
+            let error = lower::meta_failure_error(self.landed.failures(), self.landed.drop_all());
 
             return Err(self.landed.meta_stopped(error, |landed| {
                 let shown = landed.lines();
@@ -309,7 +309,7 @@ async fn lift_meta(client: &RemoteClient,
                 Ok(lower::Reconciled::Conflicts(_)) => Err(format!(
                     "{} changed differently here and on the remote; run \"forklift lower\" first.", wire
                 )),
-                Err(why) => Err(why),
+                Err(refusal) => Err(refusal.alone()),
             }
         }
         Ok(None) if name == haul_utils::HAUL_PALLET_NAME => {

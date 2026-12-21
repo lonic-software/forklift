@@ -2279,12 +2279,26 @@ impl DropKeeps {
         self.flags.join(" ")
     }
 
-    /// " (which also drops every local change at …)" when a drop moved up, else nothing.
-    pub fn widened_note(&self) -> String {
-        match self.widened.as_slice() {
-            [] => String::new(),
-            paths => format!(" (which also drops every local change at {})", paths.join(" and ")),
-        }
+    /// The drop's one parenthetical ([`drop_note`]): what it drops beyond the paths asked for,
+    /// `also` and then the paths it moved up to.
+    pub fn note(&self, also: &[String]) -> String {
+        drop_note(also, &self.widened)
+    }
+}
+
+/// " (which <also>, and also drops every local change at <widened>)" for a printed drop, with
+/// either part alone when the other is empty, and nothing when both are: one parenthetical, however
+/// many things a drop takes beyond the paths it names.
+pub fn drop_note(also: &[String], widened: &[String]) -> String {
+    let mut parts: Vec<String> = also.to_vec();
+
+    if !widened.is_empty() {
+        parts.push(format!("also drops every local change at {}", widened.join(" and ")));
+    }
+
+    match parts.is_empty() {
+        true => String::new(),
+        false => format!(" (which {})", parts.join(", and ")),
     }
 }
 
@@ -4973,7 +4987,7 @@ mod tests {
         assert_eq!(drops(&[(path(&a, "/state"), KeepSide::Ours)], &[path(&a, "/state")]),
                    [format!("--keep @haul:{}/state=theirs", a)], "a resolution at the drop is replaced");
         // Revert: count a drop at the resolution's own path as moved up → it names a widening there is not.
-        assert_eq!(widened(&[(path(&a, "/state"), KeepSide::Ours)], &[path(&a, "/state")]).widened_note(), "",
+        assert_eq!(widened(&[(path(&a, "/state"), KeepSide::Ours)], &[path(&a, "/state")]).note(&[]), "",
                    "a drop at a resolution's path takes no more than asked");
 
         // Revert: carry a resolution beneath the drop → the two overlap.
@@ -4985,8 +4999,14 @@ mod tests {
         assert_eq!(drops(&[(path(&a, ""), KeepSide::Ours)], &[path(&a, "/state"), path(&a, "/opened")]),
                    [format!("--keep @haul:{}=theirs", a)], "a drop beneath a resolution moves up to its path, once");
         // Revert: say nothing of a drop that moved up → the command drops more than its message names.
-        assert_eq!(widened(&[(path(&a, ""), KeepSide::Ours)], &[path(&a, "/state"), path(&a, "/opened")]).widened_note(),
+        assert_eq!(widened(&[(path(&a, ""), KeepSide::Ours)], &[path(&a, "/state"), path(&a, "/opened")]).note(&[]),
                    format!(" (which also drops every local change at @haul:{})", a), "a drop that moved up is named, once");
+
+        // Revert: write a parenthetical per part → a drop that also takes a fresh haul prints two.
+        assert_eq!(drop_note(&["drops the haul, not on the remote yet".to_string()], &[format!("@haul:{}", a)]),
+                   format!(" (which drops the haul, not on the remote yet, and also drops every local change at @haul:{})", a),
+                   "one parenthetical for every part");
+        assert_eq!(drop_note(&[], &[]), "", "nothing beyond the paths, no note");
 
         // Revert: keep a drop beneath another drop → the two overlap.
         assert_eq!(drops(&[], &[path(&a, "/state"), path(&a, "")]),

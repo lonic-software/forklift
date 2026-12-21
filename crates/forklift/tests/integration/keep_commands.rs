@@ -15,17 +15,20 @@ const SITES: &[(&str, &str, &str)] = &[
     ("crates/forklift/src/commands/lift.rs", "with_drop_hint", "a template"),
     // An example naming one of the conflicts, to be repeated "for each named path".
     ("crates/forklift/src/commands/lower.rs", "meta_conflict_refusal", "an example"),
+    // The user's own --keep value, respelled with the "@" it lacked.
+    ("crates/forklift/src/commands/lower.rs", "parse_keeps", "the user's value"),
 ];
 
 /// How many `--keep` flags a line formats: a `--keep ` followed by a word that holds a
-/// placeholder (`{}`, `{name}`, `{:?}`) and a side (`=`), or by a string continued on the next
-/// line (`\`), which is counted unread. A quoted `--keep` value in a refusal (`"--keep {}"`) has
-/// no side.
+/// placeholder (`{}`, `{name}`, `{:?}`), or by a string continued on the next line (`\`), which is
+/// counted unread. A quoted `--keep` value in a refusal (`\"--keep {}\"`: an escaped quote just
+/// before it, and no side in the word) is not a flag.
 fn formatted_keeps(line: &str) -> usize {
     line.match_indices("--keep ")
         .filter(|(at, flag)| {
             let word = line[at + flag.len()..].split_whitespace().next().unwrap_or_default();
-            (word.contains('{') && word.contains('=')) || word == "\\"
+            let quoted = line[..*at].ends_with("\\\"") && !word.contains('=');
+            (word.contains('{') && !quoted) || word == "\\"
         })
         .count()
 }
@@ -49,6 +52,9 @@ fn the_scan_finds_a_formatted_keep_flag() {
     assert_eq!(formatted_keeps(r#""forklift lower --keep @kv:a=theirs --confirm""#), 0);
     assert_eq!(formatted_keeps(r#"format!("lower --keep @haul:{path}=theirs --keep @{name}:{:?}=ours")"#), 2);
     assert_eq!(formatted_keeps(r#""forklift lower --keep \"#), 1);
+    // A flag whose side arrives through its argument.
+    assert_eq!(formatted_keeps(r#"format!("lower --keep {} --confirm", spec)"#), 1);
+    assert_eq!(formatted_keeps(r#"format!("--keep {}", spec)"#), 1);
 }
 
 /// The production functions that format a `--keep` flag are exactly the listed ones. Revert:
