@@ -2948,11 +2948,11 @@ fn a_held_haul_replay_names_one_drop_that_repeats_its_resolutions() {
 
 /// Two meta pallets held in one lower name one drop for both, after facts that name neither's own:
 /// run as printed, it drops what holds each (records, one of a haul the remote lacks, and a tag),
-/// repeats each one's resolution, and leaves out those of a pallet that landed and of one with
-/// nothing to resolve.
+/// repeats each one's resolution and the one given for a pallet that conflicted, and leaves out
+/// that of a pallet with nothing to resolve. The conflict still open is named beside it.
 // Revert: print each held pallet's own drop → no single printed command clears both.
-// Revert: repeat a landed pallet's resolution, or one with nothing to resolve → run as printed, it
-// is refused as nothing to resolve.
+// Revert: repeat the resolution of a pallet that did not conflict → run as printed, it is refused
+// as nothing to resolve.
 #[test]
 fn meta_pallets_held_in_one_lower_name_one_drop_for_all() {
     let area = TestArea::new("held-pallets-one-drop");
@@ -2966,15 +2966,17 @@ fn meta_pallets_held_in_one_lower_name_one_drop_for_all() {
     assert_success(&area.forklift("a", &["lift"]));
     let subject = pallet_head(&area, "a", "main");
 
-    // B closes K, cuts tag c and sets ci; A changes all three its own way: conflicts on @haul,
-    // @tags and @kv, each of which A resolves.
+    // B closes K, cuts tag c and sets ci and env; A changes all four its own way: conflicts on
+    // @haul, @tags and @kv, of which A resolves all but env.
     assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
     assert_success(&area.forklift("b", &["haul", "close", &k]));
     assert_success(&area.forklift("b", &["tag", "create", "c", "main"]));
     assert_success(&area.forklift("b", &["manifest", "set", "main", "ci", "red"]));
+    assert_success(&area.forklift("b", &["manifest", "set", "main", "env", "prod"]));
     assert_success(&area.forklift("b", &["lift"]));
 
     assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "blue"]));
+    assert_success(&area.forklift("a", &["manifest", "set", "main", "env", "dev"]));
     assert_success(&area.forklift("a", &["tag", "create", "c", &feat]));
     assert_success(&area.forklift("a", &["shift", "feat"]));
     stack_file(&area, "a", "feat2.txt", "y\n");
@@ -3004,12 +3006,20 @@ fn meta_pallets_held_in_one_lower_name_one_drop_for_all() {
     let at = why.find(lead).unwrap_or_else(|| panic!("one drop for both: {}", why)) + lead.len();
     let printed = &why[at..at + why[at..].find('"').unwrap()];
     assert!(why[at + printed.len()..].starts_with(&format!("\" (which drops haul {}, not on the remote yet).", &h2[..12])), "{}", why);
-    assert!(!printed.contains("@kv:"), "the landed resolution is left out: {}", printed);
+    assert!(printed.contains(&format!("--keep @kv:{}/ci=theirs", subject)), "the conflicted pallet's resolution is repeated: {}", printed);
     assert!(!printed.contains("@manifest:"), "the resolution with nothing to resolve is left out: {}", printed);
+    assert!(why.contains("Also: @kv conflicted with the remote"), "the open conflict is named: {}", why);
 
+    // Run as printed, it drops what held both; only the open conflict is left, and resolving it
+    // finishes the lower.
     let command: Vec<&str> = printed.split(' ').skip(1).collect();
     let dropped = area.forklift("a", &command);
-    assert_success(&dropped);
+    assert!(!dropped.status.success(), "{}", stdout(&dropped));
+    assert!(!stderr(&dropped).contains("Could not sync"), "nothing held: {}", stderr(&dropped));
+    assert!(stdout(&dropped).contains("@kv changed differently on both sides"), "{}", stdout(&dropped));
+    assert_success(&area.forklift("a", &[
+        "lower", "--keep", &format!("@kv:{}/ci=theirs", subject), "--keep", &format!("@kv:{}/env=theirs", subject), "--confirm",
+    ]));
 
     let status = |id: &str| serde_json::from_str::<serde_json::Value>(&stdout(&area.forklift("a", &["--json", "haul", "show", id])))
         .unwrap()["data"]["status"].clone();

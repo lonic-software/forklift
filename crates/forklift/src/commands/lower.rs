@@ -232,7 +232,7 @@ async fn lower(pallet: Option<String>,
 
     if !report.meta_failed.is_empty() || !report.meta_conflicts.is_empty() {
         let error = match report.meta_failed.is_empty() {
-            false => meta_failure_error(&report.meta_failed, landed.drop_all()),
+            false => with_meta_conflicts(meta_failure_error(&report.meta_failed, landed.drop_all()), &report.meta_conflicts),
             true => meta_conflict_refusal(&report.meta_conflicts, &report.pallet, &report.head),
         };
 
@@ -1457,29 +1457,28 @@ async fn sync_meta(client: &RemoteClient,
         .collect();
     let no_keeps = BTreeMap::new();
 
-    // The pallets whose replay the remote took or that adopted its head, so the next lower holds
-    // nothing for their resolutions; and those held with a drop, by their place in `failed`.
-    let mut settled: Vec<&str> = Vec::new();
+    // The pallets that conflicted, whose resolutions were checked against their conflicts and are
+    // still to be resolved; and those held with a drop, by their place in `failed`.
+    let mut conflicted: Vec<(&str, &'static dyn PalletRules)> = Vec::new();
     let mut held: Vec<(usize, Box<HeldDrop>)> = Vec::new();
 
     for (name, remote_head) in &replays {
         let wire = pallet_utils::PalletRef::meta(name).to_wire();
         let keep = keeps.get(name).unwrap_or(&no_keeps);
 
-        let reconciled = match meta_tree::meta_rules(name) {
-            Some(rules) => replay(client, info, name, rules, *remote_head, None, "lower", keep, landed).await,
-            None => Err(format!("The @{} pallet diverged from the remote and has no rules to replay it.", name).into()),
+        let Some(rules) = meta_tree::meta_rules(name) else {
+            let error = format!("The @{} pallet diverged from the remote and has no rules to replay it.", name);
+            sync.failed.push(MetaPalletFailure::new(wire, error));
+            continue;
         };
 
-        match reconciled {
+        match replay(client, info, name, rules, *remote_head, None, "lower", keep, landed).await {
             // Recorded at the remote write, only when the remote took the replay.
-            Ok(Reconciled::Conflicts(conflicts)) => sync.conflicts.push(conflicts),
-            Ok(reconciled) => {
-                settled.push(name);
-
-                if let Reconciled::Adopted = reconciled {
-                    sync.adopted.push(wire);
-                }
+            Ok(Reconciled::Replayed) => {}
+            Ok(Reconciled::Adopted) => sync.adopted.push(wire),
+            Ok(Reconciled::Conflicts(conflicts)) => {
+                conflicted.push((name, rules));
+                sync.conflicts.push(conflicts);
             }
             Err(ReplayRefusal::Refused(error)) => sync.failed.push(MetaPalletFailure::new(wire, error)),
             Err(ReplayRefusal::Held(drop)) => {
@@ -1503,8 +1502,6 @@ async fn sync_meta(client: &RemoteClient,
         let error = match pallet_utils::get_meta_pallet_head(pallet) {
             Err(error) => error,
             Ok(_) => {
-                // Refused the same way when repeated.
-                settled.push(pallet);
                 format!(
                     "{} holds no local change the remote lacks, so there is nothing for --keep to \
                     resolve.",
@@ -1517,10 +1514,10 @@ async fn sync_meta(client: &RemoteClient,
     }
 
     // Each held pallet's own drop repeats only its own resolutions. When another pallet is held
-    // too, or another pallet's resolutions are still to be repeated, that drop would bring back
-    // what the other holds or settled: one command for all of them is printed instead.
+    // too, or one that conflicted has resolutions given, that drop would bring back what the other
+    // holds or resolves: one command for all of them is printed instead.
     let drops: Vec<&HeldDrop> = held.iter().map(|(_, drop)| &**drop).collect();
-    sync.drop_all = drop_all(&drops, keeps, &settled);
+    sync.drop_all = drop_all(&drops, keeps, &conflicted);
 
     for (at, drop) in held {
         let error = match sync.drop_all {
@@ -1534,14 +1531,17 @@ async fn sync_meta(client: &RemoteClient,
     sync
 }
 
-/// The one `forklift lower` that drops what holds every pallet in `held` and repeats every
-/// resolution in `keeps` still to be resolved: each held pallet's own ([`meta_tree::drop_keeps`]),
-/// then those of every other pallet but the `settled` ones, whose next lower holds nothing for them
-/// to resolve. As "Or drop <what> of <pallet> and … at once with \"…\" (note)." `None` when a pallet's own
-/// drop is that command already: one held pallet and no other resolution to repeat.
-fn drop_all(held: &[&HeldDrop], keeps: &Keeps, settled: &[&str]) -> Option<String> {
-    let pending: Vec<&String> = keeps.keys()
-        .filter(|name| !settled.contains(&name.as_str()) && !held.iter().any(|drop| &drop.name == *name))
+/// The one `forklift lower` that drops what holds every pallet in `held` and repeats the
+/// resolutions in `keeps` still to be resolved: each held pallet's own ([`meta_tree::drop_keeps`]),
+/// then those of each `conflicted` pallet, which were checked against its conflicts. Any other
+/// pallet's are left out: one that went through holds nothing for them to resolve, and one refused
+/// may have been refused for them, so repeated they could stop the command, where left out the
+/// worst is a conflict listed again. As "Or drop <what> of <pallet> and … at once with \"…\"
+/// (note)." `None` when a pallet's own drop is that command already: one held pallet and no other
+/// resolution to repeat.
+fn drop_all(held: &[&HeldDrop], keeps: &Keeps, conflicted: &[(&str, &'static dyn PalletRules)]) -> Option<String> {
+    let pending: Vec<(&str, &'static dyn PalletRules, &BTreeMap<String, KeepSide>)> = conflicted.iter()
+        .filter_map(|(name, rules)| keeps.get(*name).map(|keep| (*name, *rules, keep)))
         .collect();
 
     if held.is_empty() || (held.len() == 1 && pending.is_empty()) {
@@ -1562,9 +1562,8 @@ fn drop_all(held: &[&HeldDrop], keeps: &Keeps, settled: &[&str]) -> Option<Strin
         }
     }
 
-    // A resolution names only a pallet with rules, so each has them.
-    for name in pending {
-        flags.extend(meta_tree::drop_keeps(name, meta_tree::meta_rules(name)?, &keeps[name], &[]).flags);
+    for (name, rules, keep) in pending {
+        flags.extend(meta_tree::drop_keeps(name, rules, keep, &[]).flags);
     }
 
     let what: Vec<String> = held.iter()
@@ -2079,7 +2078,8 @@ mod tests {
     }
 
     /// One command drops what holds every held pallet and repeats every resolution still to be
-    /// resolved: each held pallet's own, and another pallet's unless it settled; with one note.
+    /// resolved: each held pallet's own, and a pallet's that conflicted, never another's; with one
+    /// note.
     #[test]
     fn one_drop_covers_every_held_pallet_and_every_pending_resolution() {
         let (a, h) = ("a".repeat(64), "b".repeat(64));
@@ -2092,21 +2092,21 @@ mod tests {
                         &["drops the haul, not on the remote yet"], true);
         // Its "what" says every local change goes: no note of the resolved path it moved up to.
         let keyless = held("kv", &[&format!("{}=ours", a)], &[&kv], "the local changes", &[], false);
+        let rules = |name: &'static str| (name, meta_tree::meta_rules(name).unwrap());
 
         // Revert: compose for one held pallet with nothing else to repeat → its own drop is printed twice.
-        assert_eq!(drop_all(&[&tags], &keeps, &["kv", "haul"]), None, "one held pallet's own drop is the command");
+        assert_eq!(drop_all(&[&tags], &keeps, &[]), None, "one held pallet's own drop is the command");
         assert_eq!(drop_all(&[], &keeps, &[]), None, "nothing held, nothing to drop");
 
-        // Revert: leave out another pallet's pending resolution → run as printed, it brings that
+        // Revert: leave out a conflicted pallet's resolution → run as printed, it brings that
         // conflict back.
         assert_eq!(
-            drop_all(&[&tags], &keeps, &["kv"]).unwrap(),
+            drop_all(&[&tags], &keeps, &[rules("haul")]).unwrap(),
             format!("Or drop the tag of @tags at once with \"forklift lower --keep @tags:v2=theirs --keep @tags:c=theirs \
                      --keep @haul:{}=ours --confirm\".", h),
-            "a pending resolution of another pallet is repeated",
+            "a conflicted pallet's resolution is repeated",
         );
 
-        // Revert: repeat a settled pallet's resolution → run as printed, it is refused as nothing to resolve.
         // Revert: name a widened path for a drop of every local change, or write a note per pallet.
         assert_eq!(
             drop_all(&[&haul, &tags, &keyless], &keeps, &[]).unwrap(),
@@ -2115,7 +2115,9 @@ mod tests {
                      (which drops the haul, not on the remote yet, and also drops every local change at @haul:{h}).", h = h, a = a),
             "every held pallet's drop, each with its own resolutions, under one note",
         );
-        assert!(!drop_all(&[&tags, &haul], &keeps, &["kv"]).unwrap().contains("@kv:"), "a settled pallet's resolution is left out");
+        // Revert: repeat the resolutions of a pallet that did not conflict → one that went through,
+        // or was refused for them, refuses them again and stops the command.
+        assert!(!drop_all(&[&tags, &haul], &keeps, &[]).unwrap().contains("@kv:"), "a pallet's that did not conflict is left out");
     }
 
     // Revert: swap the landed and unmoved wording, or compare the read-back with anything but the

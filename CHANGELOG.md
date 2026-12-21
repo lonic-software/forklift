@@ -1014,8 +1014,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   than one meta pallet at once (say a merge record on `@haul` and a tag on `@tags`), each pallet's
   message printed a drop for that pallet alone, so no single printed command cleared them all.
   The `lower` now prints one `forklift lower ... --confirm` that drops what holds every one of
-  them, repeats the resolutions still to be resolved, and leaves out those of pallets that went
-  through, which a second run would refuse.
+  them and repeats the resolutions still to be resolved: each held pallet's own, and those given
+  for a pallet that conflicted. Other pallets' resolutions are left out, since a second run could
+  refuse them. When a meta pallet also failed, the error now names any pallet that conflicted
+  too.
 
 - **A `lower --keep` drop that `lower` prints works as printed.** When `lower` was refused for want
   of a signing key, the command it printed to drop the local changes instead left out the
