@@ -837,8 +837,9 @@ first response, before anything is fetched or created.
 ### A misbehaving remote: `remote_protocol_violation`
 
 A remote that answers with something the protocol never produces — today, a handshake naming a
-pallet head that is not an object hash in its canonical spelling (64 lowercase hex characters) —
-is refused with `remote_protocol_violation` (exit 23). It is not a transport failure: retrying
+pallet head that is not an object hash in its canonical spelling (64 lowercase hex characters), or
+naming a pallet, a deleted pallet or the default pallet by a name no valid pallet can have — is
+refused with `remote_protocol_violation` (exit 23). It is not a transport failure: retrying
 gets the same answer, so an agent stops and reports it instead. The message does not repeat the
 remote's value.
 
