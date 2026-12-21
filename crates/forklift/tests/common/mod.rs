@@ -25,6 +25,8 @@ pub fn forklift_command() -> Command {
 pub fn test_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     command.env("FORKLIFT_FSYNC", "0");
+    // A token in the developer's or CI's own environment would outrank every token a test sets.
+    command.env_remove("FORKLIFT_REMOTE_TOKEN");
     command
 }
 

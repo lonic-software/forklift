@@ -3181,7 +3181,7 @@ value. Known keys:
 | `operator.identifier` | Your on-chain operator id (opaque; a UUID is minted if unset). |
 | `operator.profile` | The named profile this warehouse acts under (see `profile`). |
 | `remote.url` | The remote warehouse URL (for `lift`/`lower`). Can be a Tor `.onion` — see [Reaching a remote over Tor](#reaching-a-remote-over-tor). |
-| `remote.token` | The bearer token, when the remote requires one. |
+| `remote.token` | The bearer token, when the remote requires one. `FORKLIFT_REMOTE_TOKEN` outranks it (see below). |
 | `remote.tor` | Reach the remote over Tor: `auto` (default — only `.onion` remotes), `on` (every remote), `off` (never). |
 | `remote.torProxy` | The Tor SOCKS proxy (default `socks5h://127.0.0.1:9050`). |
 | `maintenance.auto` | Auto-compact after mutating commands: `true`/`1`/`on`/`yes` or `false`/`0`/`off`/`no` (default on). |
@@ -3220,9 +3220,14 @@ empty and is left in place; deleting it while no command is running is harmless.
 lock. A configuration file that is a symbolic link is written *through* the link: the link stays,
 its target is replaced, and the lock is taken beside the target. A link whose target does not
 exist — to the file, or to a folder above it — is refused, rather than replaced with a plain file.
-On Unix the replacement keeps the old file's permission bits, so a `chmod 600` on a file holding
-`remote.token` survives every edit; its owner, extended attributes and any hard links do not,
-since the file is replaced rather than rewritten.
+On Unix the replacement keeps the old file's permission bits, so a `chmod 600` survives every
+edit; its owner, extended attributes and any hard links do not, since the file is replaced rather
+than rewritten. A write that leaves `remote.token` in the file also clears its group and other
+bits, and a new file holding one is created `0600`, so a file holding the token is readable by its
+owner alone whatever the umask. The same holds for an unfinished clone's record holding a
+`--token`, and for the damaged copy `heal --config` sets aside. On Windows no permission is set:
+the file takes its folder's inherited access, so keep a token-holding configuration in a folder
+only you can read, or use `FORKLIFT_REMOTE_TOKEN`.
 
 Refused, in either file:
 
@@ -3265,6 +3270,14 @@ relocate the global config file and the private-key directory (used by tests and
 for isolating identities). `FORKLIFT_KEY_PASSPHRASE` supplies a protected key's
 passphrase non-interactively (an automation escape hatch — see
 [`trust-and-identity.md`](trust-and-identity.md#6-passphrase-protected-keys)).
+
+`FORKLIFT_REMOTE_TOKEN` supplies the remote's bearer token, so a CI job or a script can
+authenticate without the token on a command line, in shell history or in a file. It outranks
+`remote.token` in either configuration file, and a `--token` given to `clone` or `remote move`
+outranks it. It is never written anywhere: `clone` and `remote move` remember only a `--token`,
+and `config get remote.token` still shows only what the files hold. Set but empty (or not valid
+Unicode), it is refused by name rather than read as unset, so a missing CI secret is not quietly
+replaced by a configured token.
 
 `FORKLIFT_FSYNC` controls write durability. By default every object, ref and pack
 write is fsynced (file **and** its directory) so an interruption — including power

@@ -408,8 +408,13 @@ pub fn read(forklift: &Path) -> Result<Option<FranchiseRecord>, MarkerError> {
 
 /// Write the record in `forklift`, replacing any: atomically, and synced with its folder.
 pub fn write(forklift: &Path, record: &FranchiseRecord) -> Result<(), String> {
-    file_utils::replace_file_atomically(&record_path(forklift), &record.to_bytes())
-        .map_err(|e| format!("Error while recording the clone in progress: {}", e))
+    let path = record_path(forklift);
+    // A record holding the token is readable by its owner alone.
+    let written = match record.token {
+        Some(_) => file_utils::replace_secret_file_atomically(&path, &record.to_bytes(), &path),
+        None => file_utils::replace_file_atomically(&path, &record.to_bytes()),
+    };
+    written.map_err(|e| format!("Error while recording the clone in progress: {}", e))
 }
 
 /// Remove the record in `forklift`, with any temp file a replacement left behind, and sync the
@@ -1125,6 +1130,24 @@ mod tests {
         assert!(message(RefusalCode::DurabilityTaint, "forklift heal").contains("(Next step: forklift heal)"));
         let repair = message(RefusalCode::HeadNotMaterializable, "forklift clone x dir --repair");
         assert!(repair.starts_with("The cause. The clone did not finish"), "{}", repair);
+    }
+
+    /// A record holding the token is readable by its owner alone, even over a wider earlier record.
+    /// Revert: write it with replace_file_atomically → the record over a 0644 one stays 0644 → red.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_holding_the_token_is_readable_by_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let forklift = temp_dir("record-mode");
+        let path = record_path(&forklift);
+        let bare = FranchiseRecord { token: None, ..record() };
+        write(&forklift, &bare).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        write(&forklift, &record()).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        file_utils::remove_dir_all(&forklift).unwrap();
     }
 
     #[test]

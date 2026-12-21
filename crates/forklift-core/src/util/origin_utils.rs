@@ -91,7 +91,8 @@ pub fn write_for_tests(url: &str) {
 }
 
 /// The remote this warehouse may talk to, as its URL and token: the configured `remote.url` and
-/// `remote.token`, and in a partial warehouse only when that URL is the recorded origin.
+/// the token [`config_utils::remote_token`] gives, and in a partial warehouse only when that URL
+/// is the recorded origin.
 ///
 /// # Returns
 /// * `Ok((url, token))` - The remote to dial.
@@ -140,7 +141,7 @@ fn checked_remote_for(partial: impl FnOnce() -> Result<bool, String>) -> Result<
         }
     }
 
-    let token = config_utils::get_effective_value(config_utils::KEY_REMOTE_TOKEN)?.map(|(value, _)| value);
+    let token = config_utils::remote_token()?;
 
     Ok((url, token))
 }

@@ -1290,6 +1290,10 @@ Example session:
   [Progress events](#progress-events)).
 * Human output is untouched by all of this — the same commands print prose without
   `--json`, byte-for-byte as before.
+* A program that dials a remote can pass its bearer token in `FORKLIFT_REMOTE_TOKEN` rather than
+  in argv (`clone --token`) or a configuration file. It outranks `remote.token`, a `--token`
+  outranks it, and nothing writes it down. Set but blank, or not valid Unicode, it is refused with
+  the generic `error` code (exit 1) naming the variable.
 * A mutating command that triggers background auto-maintenance (git's `gc --auto`
   equivalent — see `maintenance.auto`) can leave a durability taint standing if that
   maintenance's own directory sync fails, even though the command's own work already

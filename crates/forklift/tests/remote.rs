@@ -3600,6 +3600,54 @@ fn a_token_protected_remote_requires_the_token() {
     assert!(stdout(&token_value).contains("sesame"));
 }
 
+/// FORKLIFT_REMOTE_TOKEN is dialed with, ahead of a configured token and behind a --token, and is
+/// never written into a configuration file or a clone's record.
+/// Revert: read the token from the configuration alone in remote_token → the lift with only the
+/// variable is refused 401 → red. Revert: let the variable outrank --token in clone → the clone
+/// with a wrong variable and the right flag is refused → red. Revert: record the dial token in
+/// clone → b's configuration holds "sesame" → red.
+#[test]
+fn the_environment_token_is_dialed_with_and_never_remembered() {
+    let area = TestArea::new("env-token");
+    let server = Server::start(&area, Some("sesame"));
+    let with_token = |dir: &str, token: &str, args: &[&str]| forklift_command()
+        .args(args)
+        .current_dir(area.path(dir))
+        .env("FORKLIFT_GLOBAL_CONFIG", area.path("area-global.toml"))
+        .env("FORKLIFT_KEYS_DIR", area.path("shared-keys"))
+        .env("FORKLIFT_REMOTE_TOKEN", token)
+        .output()
+        .unwrap();
+
+    prepare_warehouse(&area, "a", &server.url);
+    area.write_file("a/secret.txt", "locked\n");
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "guarded parcel"]));
+
+    // The variable alone authenticates.
+    assert_success(&with_token("a", "sesame", &["lift"]));
+
+    // It outranks a configured token: a wrong variable is refused over a right configuration.
+    assert_success(&area.forklift("a", &["config", "set", "remote.token", "sesame"]));
+    let outranked = with_token("a", "wrong", &["lower"]);
+    assert!(stderr(&outranked).contains("401"), "{}", stderr(&outranked));
+
+    // A blank variable is refused by name, not read as unset.
+    let blank = with_token("a", " ", &["lower"]);
+    assert!(stderr(&blank).contains("FORKLIFT_REMOTE_TOKEN is set but empty"), "{}", stderr(&blank));
+
+    // Clone dials with it and remembers nothing.
+    assert_success(&with_token(".", "sesame", &["clone", &server.url, "b"]));
+    assert_eq!(area.read_file("b/secret.txt"), "locked\n");
+    let remembered = area.forklift("b", &["config", "get", "remote.token"]);
+    assert!(!stdout(&remembered).contains("sesame"), "{}", stdout(&remembered));
+
+    // A --token outranks it, and only the flag's token is remembered.
+    assert_success(&with_token(".", "wrong", &["clone", &server.url, "c", "--token", "sesame"]));
+    let remembered = area.forklift("c", &["config", "get", "remote.token"]);
+    assert!(stdout(&remembered).contains("sesame"), "{}", stdout(&remembered));
+}
+
 #[test]
 fn enroll_covers_the_remote_history_in_the_trust_boundary() {
     let area = TestArea::new("enroll-boundary");

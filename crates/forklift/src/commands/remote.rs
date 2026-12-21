@@ -119,7 +119,7 @@ async fn check_and_rewrite(target: &str,
     // Its own client: the origin-checked one refuses while the move stands.
     let dial_token = match &token {
         Some(token) => Some(token.clone()),
-        None => config_utils::get_effective_value(config_utils::KEY_REMOTE_TOKEN)?.map(|(value, _)| value),
+        None => config_utils::remote_token()?,
     };
     let client = RemoteClient::new(target, dial_token)?;
     let info = client.fetch_info().await?;
@@ -129,7 +129,7 @@ async fn check_and_rewrite(target: &str,
     let checked = origin_check::check_new_origin(&client, &info, store_access, &events::progress()).await?;
 
     // The previous origin is dialed with the token configured for it, whatever the new one's is.
-    let previous_token = config_utils::get_effective_value(config_utils::KEY_REMOTE_TOKEN)?.map(|(value, _)| value);
+    let previous_token = config_utils::remote_token()?;
     let judged = origin_check::judge_withheld(&checked.withheld, previous, target, previous_token).await?;
 
     let lock = RefLock::acquire()?;
