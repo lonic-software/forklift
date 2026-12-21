@@ -15,8 +15,14 @@ const SITES: &[(&str, &str, &str)] = &[
     ("crates/forklift/src/commands/lift.rs", "with_drop_hint", "a template"),
     // An example naming one of the conflicts, to be repeated "for each named path".
     ("crates/forklift/src/commands/lower.rs", "meta_conflict_refusal", "an example"),
-    // The user's own --keep value: respelled with the "@" it lacked, and quoted in its refusals.
+    // The user's own --keep value, respelled with the "@" it lacked.
     ("crates/forklift/src/commands/lower.rs", "parse_keeps", "the user's value"),
+    // The user's own --keep value, quoted in each of its five refusals.
+    ("crates/forklift/src/commands/lower.rs", "parse_keeps", "the user's value, quoted"),
+    ("crates/forklift/src/commands/lower.rs", "parse_keeps", "the user's value, quoted"),
+    ("crates/forklift/src/commands/lower.rs", "parse_keeps", "the user's value, quoted"),
+    ("crates/forklift/src/commands/lower.rs", "parse_keeps", "the user's value, quoted"),
+    ("crates/forklift/src/commands/lower.rs", "parse_keeps", "the user's value, quoted"),
 ];
 
 /// How many `--keep` flags a line formats: a `--keep ` followed by a word that holds a
