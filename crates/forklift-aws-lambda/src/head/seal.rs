@@ -4,8 +4,8 @@
 //! A ref update reads the seal before its audit and conditions its commit on the bytes it read, as
 //! it does the chunk fence. A live seal refuses it with a `503` carrying `Retry-After`; one past its
 //! lease is broken with a write of `Lifted`, so a crashed installer holds nothing for long, and so is
-//! one whose lease ends further ahead than any install writes, so a fast clock holds nothing for
-//! longer than a lease either. Safety
+//! one whose lease ends further ahead than a lease plus a skew allowance, so an installing instance
+//! whose clock runs fast holds nothing for longer than that either. Safety
 //! rests on the byte conditions alone: every write of the item carries a fresh token and is
 //! conditioned on the bytes it replaces, so an installer whose seal was broken finds its anchor
 //! write refused. The clocks decide only who waits.
@@ -31,18 +31,19 @@ const SEAL_VERSION: u64 = 1;
 // warehouse upgraded to it. So this build refuses to compile the seal's writer below that format.
 const _: () = assert!(AWS_FORMAT >= 4, "the trust seal's writer needs a format that only seal-reading builds serve");
 
-/// The longest lease a seal may carry, in seconds. With the refusal's `Retry-After` it stays under
-/// how long a client keeps retrying such a refusal, so a client held off by a crashed installer's
-/// seal meets it expired, breaks it and commits within the one command.
+/// The longest lease a seal may carry, in seconds. With [`SEAL_CLOCK_SKEW_SECONDS`] and the
+/// refusal's `Retry-After` it stays under how long a client keeps retrying such a refusal, so a
+/// client held off by a crashed installer's seal meets it expired, breaks it and commits within the
+/// one command.
 pub const TRUST_SEAL_LEASE_SECONDS: u64 = 60;
 
-/// How far this server's clock may run behind an installer's before a seal it wrote reads as
-/// implausible, in seconds. A seal whose lease ends more than [`TRUST_SEAL_LEASE_SECONDS`] plus this
-/// past `now` was written by a clock running ahead, or by a bug, and is broken as an expired one is,
-/// so no such seal holds ref updates off for longer than a lease. A reader running more than this
-/// behind breaks an honest seal, which costs that install only a `503`: soundness rests on the byte
-/// conditions, not the clocks.
-pub const SEAL_CLOCK_SKEW_SECONDS: u64 = 30;
+/// How far the clock of the instance reading a seal may run behind the clock of the instance that
+/// wrote it, in seconds. A seal whose lease ends more than [`TRUST_SEAL_LEASE_SECONDS`] plus this past
+/// `now` was written by a clock running further ahead, or by a bug, and is broken as an expired one
+/// is, so no seal holds ref updates off for longer than the lease plus this. While a reader runs
+/// further behind than this, it breaks every honest seal it meets, so installs answer `503` for as
+/// long as the skew lasts; soundness rests on the byte conditions, not the clocks.
+pub const SEAL_CLOCK_SKEW_SECONDS: u64 = 20;
 
 /// What an install keeps of its invocation for lifting its seal: one attempt of the lift's
 /// transaction (`TRANSACTION_ATTEMPT_TIMEOUT`, one second) and the gate read its format fence
@@ -185,8 +186,9 @@ pub fn fixture_item(token: &str) -> Result<String, String> {
     lifted_under(token)
 }
 
-/// Whether the seal item reads lifted now: no item, or a lifted seal. A sealed one is `false`, live
-/// or past its lease, although a ref update breaks one past its lease and goes on.
+/// Whether the seal item reads lifted now: no item, or a lifted seal. A sealed one is `false`, live,
+/// past its lease or with a lease ending implausibly far ahead, although a ref update breaks either
+/// of the last two and goes on.
 ///
 /// # Returns
 /// * `Err(String)` - The item could not be read, or is of a version or shape this build does not
@@ -401,13 +403,14 @@ pub(super) enum SealWrite {
 mod tests {
     use super::*;
 
-    /// A client held off by a crashed installer's seal meets it expired within its patience: a lease
-    /// plus one wait between tries stays under how long it retries.
+    /// A client held off by a crashed installer's seal meets it expired within its patience: the
+    /// longest a seal reads live (a lease plus the skew allowance) and one wait between tries stay
+    /// under how long it retries.
     #[test]
     fn a_lease_and_a_wait_fit_the_clients_patience() {
         let patience = forklift_core::util::remote_utils::UNAVAILABLE_PATIENCE.as_secs();
 
-        assert!(TRUST_SEAL_LEASE_SECONDS + u64::from(TRUST_SEAL_RETRY_AFTER_SECONDS) < patience);
+        assert!(TRUST_SEAL_LEASE_SECONDS + SEAL_CLOCK_SKEW_SECONDS + u64::from(TRUST_SEAL_RETRY_AFTER_SECONDS) < patience);
     }
 
     #[test]
@@ -419,9 +422,9 @@ mod tests {
         assert_eq!(read(Some(&sealed(101)), 100), Ok(Read::Live));
         assert_eq!(read(Some(&sealed(100)), 100), Ok(Read::Expired));
 
-        // A lease may end up to a lease plus the skew allowance (60 + 30 s) past now, and no further.
-        assert_eq!(read(Some(&sealed(190)), 100), Ok(Read::Live));
-        assert_eq!(read(Some(&sealed(191)), 100), Ok(Read::FarAhead { until: 191 }));
+        // A lease may end up to a lease plus the skew allowance (60 + 20 s) past now, and no further.
+        assert_eq!(read(Some(&sealed(180)), 100), Ok(Read::Live));
+        assert_eq!(read(Some(&sealed(181)), 100), Ok(Read::FarAhead { until: 181 }));
         assert_eq!(read(Some(&sealed(u64::MAX)), 100), Ok(Read::FarAhead { until: u64::MAX }));
     }
 

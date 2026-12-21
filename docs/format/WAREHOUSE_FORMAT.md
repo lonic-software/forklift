@@ -203,8 +203,8 @@ trust anchor holds every ref update off (sealed, with when that lease ends) or n
 (lifted), and a token fresh on every write. Every ref update reads it before its audit and commits
 only while it still holds the bytes read. A sealed seal whose lease runs answers the update `503`
 with `Retry-After`; one past its lease is written over with a lifted one, and so is one whose lease
-ends more than 90 s (the 60 s lease and 30 s for clock skew) past the reader's clock, which no
-install writes. A pallet delete does not
+ends more than 80 s (the 60 s lease and 20 s for clock skew between instances) past the reader's
+clock. A pallet delete does not
 read it. An install of a trust anchor seals it, then lists the pallet heads, and lifts it in the
 transaction that writes the anchor; an install that ends any other way after sealing tries to
 lift it with a write of its own, and a seal that write leaves sealed holds until its lease ends.

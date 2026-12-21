@@ -77,7 +77,7 @@ pub use chunks::{fixture_items as chunk_fixture_items, items_read as chunk_items
 pub use redaction::{delete_if_applied as delete_if_redaction_applied, AppliedCopies, is_applied as redaction_applied, record_state as redaction_record};
 pub use seal::{
     fixture_item as trust_seal_fixture_item, reads_lifted as trust_seal_reads_lifted, sealed_item as trust_seal_sealed_item,
-    SEAL_INSTALL_RESERVE, SEAL_LIFT_RESERVE, TRUST_SEAL_LEASE_SECONDS,
+    SEAL_CLOCK_SKEW_SECONDS, SEAL_INSTALL_RESERVE, SEAL_LIFT_RESERVE, TRUST_SEAL_LEASE_SECONDS,
 };
 
 /// The `genesis` of a stored anchor's bytes.

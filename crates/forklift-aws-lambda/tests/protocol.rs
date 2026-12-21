@@ -7557,9 +7557,10 @@ fn epoch_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock after the epoch").as_secs()
 }
 
-/// The lease end of a seal an install writes now: one lease ahead, which no test outlives.
+/// The furthest lease end a seal may carry and still read live: a lease plus the skew allowance
+/// ahead, which no test outlives.
 fn live_lease_end() -> u64 {
-    epoch_now() + forklift_aws_lambda::head::TRUST_SEAL_LEASE_SECONDS
+    epoch_now() + forklift_aws_lambda::head::TRUST_SEAL_LEASE_SECONDS + forklift_aws_lambda::head::SEAL_CLOCK_SKEW_SECONDS
 }
 
 /// A lease end an hour ahead: further than any install writes one, so it is broken as an expired
@@ -7606,10 +7607,13 @@ fn a_ref_update_waits_out_a_live_trust_seal() {
 
 /// Forwards every call to a shared [`MemoryRefStore`]; on the first user-pallet commit while
 /// `seal` holds a state, writes it into the trust-seal item first, as an install sealing between
-/// a ref update's seal read and its commit would.
+/// a ref update's seal read and its commit would. On the first item write while `seal_before_write`
+/// holds a state, writes that over the trust-seal item first, as another install sealing between a
+/// ref update's seal read and its break of that seal would.
 struct SealsBeforeTheCommit {
     inner: Arc<MemoryRefStore>,
     seal: RefCell<Option<String>>,
+    seal_before_write: RefCell<Option<String>>,
 }
 
 impl RefStore for SealsBeforeTheCommit {
@@ -7704,6 +7708,11 @@ impl RefStore for SealsBeforeTheCommit {
     }
 
     fn put_items(&self, writes: &[ItemWrite<'_>], format: &forklift_aws_lambda::FormatFence) -> Result<RedactionWrite, String> {
+        if let Some(state) = self.seal_before_write.borrow_mut().take() {
+            let stored = self.inner.get_item(ItemKey::TrustSeal)?;
+            write_seal(&*self.inner, &state, stored.as_deref());
+        }
+
         self.inner.put_items(writes, format)
     }
 }
@@ -7717,6 +7726,7 @@ fn a_seal_written_after_the_read_refuses_the_commit() {
     let refs = SealsBeforeTheCommit {
         inner: inner.clone(),
         seal: RefCell::new(Some(sealed_state("installer", live_lease_end()))),
+        seal_before_write: RefCell::new(None),
     };
     let head = Head::new(MemoryObjectStore::new(), refs);
 
@@ -7748,6 +7758,28 @@ fn a_ref_update_breaks_an_expired_trust_seal_and_lands() {
         let (state, token) = seal_of(&head.refs);
         assert_eq!(state, "lifted", "{case}");
         assert_ne!(token, "installer", "{case}");
+    }
+}
+
+/// A break that finds the seal moved reads it once more, and a sealed seal there, live, expired or
+/// far ahead, answers the update `503` with `Retry-After` and leaves that seal as it is.
+// Revert: read a far-ahead seal as open in the re-read → the update lands → red on "far ahead".
+#[test]
+fn a_break_that_finds_the_seal_moved_answers_503_on_any_sealed_seal() {
+    for (case, until) in [("live", live_lease_end()), ("expired", 2), ("far ahead", far_ahead_lease_end())] {
+        let inner = Arc::new(MemoryRefStore::new());
+        write_seal(&*inner, &sealed_state("first", 1), None);
+        let second = sealed_state("second", until);
+        let refs = SealsBeforeTheCommit { inner: inner.clone(), seal: RefCell::new(None), seal_before_write: RefCell::new(Some(second.clone())) };
+        let head = Head::new(MemoryObjectStore::new(), refs);
+
+        let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
+        let request = RefUpdateRequest { old_head: None, new_head: main, tombstone: None };
+        let err = head.ref_update(&Principal::Static, "main", &request).expect_err(case);
+
+        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{case}: {}", err.message);
+        assert_eq!(inner.get_item(ItemKey::TrustSeal).unwrap(), Some(second), "{case}");
+        assert_eq!(inner.get_head(pallet_utils::PalletNamespace::User, "main").unwrap(), RefHead::Absent, "{case}");
     }
 }
 
