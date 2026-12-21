@@ -124,13 +124,13 @@ pub fn fixture_item(token: &str) -> Result<String, String> {
     lifted_under(token)
 }
 
-/// Whether the seal item lets ref updates through now: no item, or a lifted seal. A sealed one,
-/// live or past its lease, is `false`.
+/// Whether the seal item reads lifted now: no item, or a lifted seal. A sealed one is `false`, live
+/// or past its lease, although a ref update breaks one past its lease and goes on.
 ///
 /// # Returns
 /// * `Err(String)` - The item could not be read, or is of a version or shape this build does not
 ///                   read.
-pub fn reads_open<R: RefStore + ?Sized>(refs: &R) -> Result<bool, String> {
+pub fn reads_lifted<R: RefStore + ?Sized>(refs: &R) -> Result<bool, String> {
     let stored = refs.get_item(ItemKey::TrustSeal)?;
 
     Ok(read(stored.as_deref(), epoch_seconds(SystemTime::now()))? == Read::Open)
@@ -234,11 +234,11 @@ mod tests {
         }
     }
 
-    /// Only no item or a lifted seal reads open; a sealed one does, live or past its lease.
+    /// Only no item or a lifted seal reads lifted; a sealed one does not, live or past its lease.
     ///
-    /// Revert: read every seal that is not live as open → red on the expired one.
+    /// Revert: read every seal that is not live as lifted → red on the expired one.
     #[test]
-    fn only_a_missing_or_lifted_seal_reads_open() {
+    fn only_a_missing_or_lifted_seal_reads_lifted() {
         let store = |state: Option<String>| {
             let mut items = vec![("format".to_string(), "state".to_string(), crate::format::AWS_FORMAT.to_string())];
             items.extend(state.map(|state| ("trust-seal".to_string(), "state".to_string(), state)));
@@ -246,11 +246,11 @@ mod tests {
         };
         let sealed = |until: u64| format!(r#"{{"version":1,"state":"sealed","token":"t","sealed_until":{}}}"#, until);
 
-        assert!(reads_open(&store(None)).unwrap());
-        assert!(reads_open(&store(Some(fixture_item("t").unwrap()))).unwrap());
-        assert!(!reads_open(&store(Some(sealed(1)))).unwrap());
-        assert!(!reads_open(&store(Some(sealed(u64::MAX)))).unwrap());
-        assert!(reads_open(&store(Some(r#"{"version":2,"state":"lifted","token":"t"}"#.to_string()))).is_err());
+        assert!(reads_lifted(&store(None)).unwrap());
+        assert!(reads_lifted(&store(Some(fixture_item("t").unwrap()))).unwrap());
+        assert!(!reads_lifted(&store(Some(sealed(1)))).unwrap());
+        assert!(!reads_lifted(&store(Some(sealed(u64::MAX)))).unwrap());
+        assert!(reads_lifted(&store(Some(r#"{"version":2,"state":"lifted","token":"t"}"#.to_string()))).is_err());
     }
 
     #[test]
