@@ -1263,7 +1263,7 @@ fn refuse_carried_overlaps(carried: &[shift_utils::CarriedEntry], ops: &[shift_u
 }
 
 /// Conflict resolutions, by bare pallet name, then cell path.
-type Keeps = BTreeMap<String, BTreeMap<String, KeepSide>>;
+pub(crate) type Keeps = BTreeMap<String, BTreeMap<String, KeepSide>>;
 
 /// Parse `--keep` values (`@<pallet>:<path>=ours|theirs`) into cell paths, before anything is
 /// fetched. Only a meta pallet takes resolutions, and it is spelled with its `@` as everywhere
@@ -1344,8 +1344,8 @@ pub(crate) enum ReplayRefusal {
     /// Refused, with every way out in the message.
     Refused(String),
 
-    /// Held or refused with a way out that drops local changes, which a lower that fails on
-    /// several meta pallets offers as one command for all of them ([`drop_all`]).
+    /// Held or refused with a way out that drops local changes, which a lift or a lower that
+    /// holds several meta pallets offers as one command for all of them ([`drop_all`]).
     Held(Box<HeldDrop>),
 }
 
@@ -1366,7 +1366,7 @@ impl ReplayRefusal {
     pub(crate) fn alone(self) -> String {
         match self {
             ReplayRefusal::Refused(why) => why,
-            ReplayRefusal::Held(held) => held.told(&format!("; or drop {}", held.drop)),
+            ReplayRefusal::Held(held) => held.own(),
         }
     }
 }
@@ -1402,16 +1402,76 @@ pub(crate) struct HeldDrop {
     /// Whether the note names the resolved paths a drop moved up to: not when `what` already says
     /// every local change goes.
     widens: bool,
+
+    /// A sentence told after the fact and its drop, as a lift's hint at a refused change.
+    then: Option<String>,
 }
 
 impl HeldDrop {
-    /// `fact`, finished with `tail` and a period, and appended to `why` when there is one.
+    /// Held `@haul` merge records: `fact` says what holds them and how they go, and the drop keeps
+    /// the remote's side of each record and repeats the run's resolutions `keep`.
+    pub(crate) fn haul(fact: String,
+                       held: &[haul_utils::HeldMerge],
+                       keep: &BTreeMap<String, KeepSide>) -> Result<Box<HeldDrop>, String> {
+        Ok(Box::new(HeldDrop {
+            why: None,
+            fact,
+            drop: haul_utils::drop_held(held, keep)?,
+            name: haul_utils::HAUL_PALLET_NAME.to_string(),
+            rules: &haul_utils::HaulRules,
+            keep: keep.clone(),
+            dropped: haul_utils::drop_paths(held)?,
+            what: haul_utils::drop_what(held),
+            also: haul_utils::fresh_note(held).into_iter().collect(),
+            widens: true,
+            then: None,
+        }))
+    }
+
+    /// Held `@tags` tags: `fact` says what holds them and how they go, and the drop keeps the
+    /// remote's side of each tag and repeats the run's resolutions `keep`.
+    pub(crate) fn tags(fact: String,
+                       held: &[tag_utils::PublishedTag],
+                       keep: &BTreeMap<String, KeepSide>) -> Result<Box<HeldDrop>, String> {
+        Ok(Box::new(HeldDrop {
+            why: None,
+            fact,
+            drop: tag_utils::drop_held(held, keep)?,
+            name: tag_utils::TAGS_PALLET_NAME.to_string(),
+            rules: &tag_utils::TagsRules,
+            keep: keep.clone(),
+            dropped: tag_utils::drop_paths(held)?,
+            what: tag_utils::drop_what(held),
+            also: Vec::new(),
+            widens: true,
+            then: None,
+        }))
+    }
+
+    /// The same hold, with `then` told after its fact and drop.
+    pub(crate) fn then(mut self: Box<Self>, then: Option<String>) -> Box<HeldDrop> {
+        self.then = then;
+        self
+    }
+
+    /// The refusal with its own drop: a command for this pallet alone.
+    pub(crate) fn own(&self) -> String {
+        self.told(&format!("; or drop {}", self.drop))
+    }
+
+    /// `fact`, finished with `tail` and a period, and appended to `why` when there is one; then
+    /// `then`.
     fn told(&self, tail: &str) -> String {
         let text = format!("{}{}.", self.fact, tail);
 
-        match &self.why {
+        let told = match &self.why {
             Some(why) => forklift_core::error::append_to_message(why.clone(), &text),
             None => text,
+        };
+
+        match &self.then {
+            Some(then) => forklift_core::error::append_to_message(told, then),
+            None => told,
         }
     }
 }
@@ -1513,32 +1573,45 @@ async fn sync_meta(client: &RemoteClient,
         sync.failed.push(MetaPalletFailure::new(wire, error));
     }
 
-    // Each held pallet's own drop repeats only its own resolutions. When another pallet is held
-    // too, or one that conflicted has resolutions given, that drop would bring back what the other
-    // holds or resolves: one command for all of them is printed instead.
+    sync.drop_all = settle_held(&mut sync.failed, held, keeps, &conflicted);
+
+    sync
+}
+
+/// Write each held pallet's refusal into its place in `failed` (`held` gives the place), and return
+/// the one command that drops what holds them all ([`drop_all`]), when no pallet's own drop is it.
+/// Each held pallet's own drop repeats only its own resolutions. When another pallet is held too,
+/// or one that conflicted has resolutions given, that drop would bring back what the other holds or
+/// resolves: each refusal then leaves its drop out, and the one command is printed after them.
+pub(crate) fn settle_held(failed: &mut [MetaPalletFailure],
+                          held: Vec<(usize, Box<HeldDrop>)>,
+                          keeps: &Keeps,
+                          conflicted: &[(&str, &'static dyn PalletRules)]) -> Option<String> {
     let drops: Vec<&HeldDrop> = held.iter().map(|(_, drop)| &**drop).collect();
-    sync.drop_all = drop_all(&drops, keeps, &conflicted);
+    let drop_all = drop_all(&drops, keeps, conflicted);
 
     for (at, drop) in held {
-        let error = match sync.drop_all {
+        let error = match drop_all {
             Some(_) => drop.told(""),
             None => ReplayRefusal::Held(drop).alone(),
         };
 
-        sync.failed[at] = MetaPalletFailure::new(sync.failed[at].pallet.clone(), error);
+        failed[at] = MetaPalletFailure::new(failed[at].pallet.clone(), error);
     }
 
-    sync
+    drop_all
 }
 
 /// The one `forklift lower` that drops what holds every pallet in `held` and repeats the
 /// resolutions in `keeps` still to be resolved: each held pallet's own ([`meta_tree::drop_keeps`]),
 /// then those of each `conflicted` pallet, which were checked against its conflicts. Any other
 /// pallet's are left out: one that went through holds nothing for them to resolve, and one refused
-/// may have been refused for them, so repeated they could stop the command, where left out the
-/// worst is a conflict listed again. As "Or drop <what> of <pallet> and … at once with \"…\"
-/// (note)." `None` when a pallet's own drop is that command already: one held pallet and no other
-/// resolution to repeat.
+/// may have been refused for them, so repeated they could stop the command. Left out, the command
+/// does not resolve them: a pallet that diverged lists its conflict again, and one replayed only
+/// because a resolution named it (one only this side moved, or one the remote lacks) is not
+/// replayed at all, its refusal printed beside the command. As "Or drop <what> of <pallet> and …
+/// at once with \"…\" (note)." `None` when a pallet's own drop is that command already: one held
+/// pallet and no other resolution to repeat.
 fn drop_all(held: &[&HeldDrop], keeps: &Keeps, conflicted: &[(&str, &'static dyn PalletRules)]) -> Option<String> {
     let pending: Vec<(&str, &'static dyn PalletRules, &BTreeMap<String, KeepSide>)> = conflicted.iter()
         .filter_map(|(name, rules)| keeps.get(*name).map(|keep| (*name, *rules, keep)))
@@ -1643,23 +1716,14 @@ pub(crate) async fn replay(client: &RemoteClient,
             targets.sort();
             targets.dedup();
 
-            return Err(ReplayRefusal::Held(Box::new(HeldDrop {
-                why: None,
-                fact: format!(
-                    "{}. Once the remote's target holds the parcel (an operator who may write it lifts it \
-                    there) and this warehouse holds that head ({} fetches it), run \"forklift {}\" \
-                    again",
-                    haul_utils::describe_held(&held), targets.join(" and "), command
-                ),
-                drop: haul_utils::drop_held(&held, keep)?,
-                name: name.to_string(),
-                rules,
-                keep: keep.clone(),
-                dropped: haul_utils::drop_paths(&held)?,
-                what: haul_utils::drop_what(&held),
-                also: haul_utils::fresh_note(&held).into_iter().collect(),
-                widens: true,
-            })));
+            let fact = format!(
+                "{}. Once the remote's target holds the parcel (an operator who may write it lifts it \
+                there) and this warehouse holds that head ({} fetches it), run \"forklift {}\" \
+                again",
+                haul_utils::describe_held(&held), targets.join(" and "), command
+            );
+
+            return Err(ReplayRefusal::Held(HeldDrop::haul(fact, &held, keep)?));
         }
     }
 
@@ -1669,22 +1733,13 @@ pub(crate) async fn replay(client: &RemoteClient,
         let held = remote_utils::held_tags(client, info, landed, published).await;
 
         if !held.is_empty() {
-            return Err(ReplayRefusal::Held(Box::new(HeldDrop {
-                why: None,
-                fact: format!(
-                    "{}. Once a pallet of the remote holds the parcel (\"forklift lift\" from a pallet whose \
-                    history holds it here, if one does, sends it), run \"forklift {}\" again",
-                    tag_utils::describe_held(&held), command
-                ),
-                drop: tag_utils::drop_held(&held, keep)?,
-                name: name.to_string(),
-                rules,
-                keep: keep.clone(),
-                dropped: tag_utils::drop_paths(&held)?,
-                what: tag_utils::drop_what(&held),
-                also: Vec::new(),
-                widens: true,
-            })));
+            let fact = format!(
+                "{}. Once a pallet of the remote holds the parcel (\"forklift lift\" from a pallet whose \
+                history holds it here, if one does, sends it), run \"forklift {}\" again",
+                tag_utils::describe_held(&held), command
+            );
+
+            return Err(ReplayRefusal::Held(HeldDrop::tags(fact, &held, keep)?));
         }
     }
 
@@ -1845,6 +1900,7 @@ fn no_key_refusal(why: String,
         what: "the local changes",
         also: Vec::new(),
         widens: false,
+        then: None,
     }))
 }
 
@@ -2074,6 +2130,7 @@ mod tests {
             what,
             also: also.iter().map(|note| note.to_string()).collect(),
             widens,
+            then: None,
         }
     }
 

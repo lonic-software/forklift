@@ -9,7 +9,7 @@
 //! `told`, and one that claims the set was said without building it here.
 
 use forklift_core::util::remote_utils::AnchorSent;
-use crate::commands::lower::{self, MetaPalletConflicts, MetaPalletFailure};
+use crate::commands::lower::{self, HeldDrop, MetaPalletConflicts, MetaPalletFailure};
 use crate::output;
 
 /// Which command's words the landed set is told in.
@@ -46,6 +46,10 @@ pub(crate) struct Landed {
     /// The one command that drops what holds every failed meta pallet, when their own messages
     /// leave it out.
     drop_all: Option<String>,
+
+    /// A lift's meta pallets held with a drop in this attempt, by their place in `failed`, whose
+    /// refusals [`Landed::settle_held`] writes there once every meta pallet was tried.
+    held: Vec<(usize, Box<HeldDrop>)>,
 }
 
 /// How an attempt failed. Its error is read out only by [`Landed::told`].
@@ -95,6 +99,7 @@ impl Landed {
             failed: Vec::new(),
             conflicts: Vec::new(),
             drop_all: None,
+            held: Vec::new(),
         }
     }
 
@@ -130,10 +135,28 @@ impl Landed {
         self.failed.push(failure);
     }
 
+    /// A meta pallet held in this attempt with a way out that drops local changes, which
+    /// [`Landed::settle_held`] tells, alone or with the other held pallets' drops. Until then it
+    /// reads with its own drop, so an attempt that stops before settling still says how it goes.
+    pub(crate) fn held(&mut self, pallet: String, drop: Box<HeldDrop>) {
+        let own = drop.own();
+        self.held.push((self.failed.len(), drop));
+        self.failed.push(MetaPalletFailure::new(pallet, own));
+    }
+
+    /// Write the refusals of the pallets held in this attempt, and the one command that drops what
+    /// holds them all when no pallet's own drop is it ([`lower::settle_held`]). A lift resolves
+    /// nothing, so the command repeats no resolution of its own.
+    pub(crate) fn settle_held(&mut self) {
+        let held = std::mem::take(&mut self.held);
+        self.drop_all = lower::settle_held(&mut self.failed, held, &lower::Keeps::new(), &[]);
+    }
+
     /// Forget the failures of an earlier attempt, which this one tries again.
     pub(crate) fn clear_failed(&mut self) {
         self.failed.clear();
         self.drop_all = None;
+        self.held.clear();
     }
 
     /// The meta pallets that failed and conflicted while a lower synced them, and the one command
@@ -340,7 +363,39 @@ pub(crate) fn join_parts(parts: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use forklift_core::util::tag_utils;
+
     use super::*;
+
+    /// A held pallet reads with its own drop until the attempt settles, so an attempt that stops
+    /// first still says how it goes; settled with a second, the one command replaces both drops.
+    // Revert: record a held pallet with an empty refusal → its own drop is missing.
+    // Revert: settle each held pallet alone → no one command.
+    #[test]
+    fn a_held_pallet_reads_its_own_drop_until_settled() {
+        let tag = |name: &str| HeldDrop::tags(
+            format!("{} is held", name),
+            &[tag_utils::PublishedTag { name: name.to_string(), subject: "ab".repeat(32) }],
+            &BTreeMap::new(),
+        ).unwrap();
+
+        let mut landed = Landed::lift();
+        landed.held("@tags".to_string(), tag("v1"));
+        assert_eq!(
+            landed.failures()[0].error,
+            "v1 is held; or drop the tag with \"forklift lower --keep @tags:v1=theirs --confirm\".",
+            "unsettled"
+        );
+
+        landed.held("@tags".to_string(), tag("v2"));
+        landed.settle_held();
+        assert_eq!(landed.failures()[0].error, "v1 is held.", "settled with another");
+        assert_eq!(landed.failures()[1].error, "v2 is held.", "settled with another");
+        assert!(landed.drop_all.as_deref().is_some_and(|all| all.contains("--keep @tags:v1=theirs --keep @tags:v2=theirs")),
+                "{:?}", landed.drop_all);
+    }
 
     /// Attempts merge into one account: the first anchor sent stands, the office's parcels add up,
     /// and a meta pallet lifted twice is named once.

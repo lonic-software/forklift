@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 use forklift_core::util::progress_utils::Progress;
@@ -11,7 +11,7 @@ use forklift_core::util::office_utils::OFFICE_PALLET_NAME;
 use forklift_core::util::take_utils::{FetchAt, TakeTrust};
 use crate::commands::consolidate::{self, MergeStatus};
 use crate::commands::landed::{self, Exit, Landed};
-use crate::commands::lower::{self, MetaPalletFailure};
+use crate::commands::lower::{self, HeldDrop, MetaPalletFailure, ReplayRefusal};
 use crate::commands::mirror::{self, LiftMirror};
 use crate::commands::shift;
 use crate::events;
@@ -265,7 +265,9 @@ fn lift_withheld(hashes: Vec<String>, info: &forklift_core::model::remote::Wareh
 /// record of a parcel that waits for that pallet's lift — a tag's subject, a merge's parcel.
 const LATE_META_PALLETS: [&str; 2] = [tag_utils::TAGS_PALLET_NAME, haul_utils::HAUL_PALLET_NAME];
 
-/// Lift the [`LATE_META_PALLETS`], `landed` when the working pallet's lift went through.
+/// Lift the [`LATE_META_PALLETS`], `landed` when the working pallet's lift went through. They are
+/// the last meta pallets an attempt tries, so the refusals of every pallet held in it are told
+/// here: one drop for all of them when more than one is held ([`Landed::settle_held`]).
 async fn lift_late_meta(client: &RemoteClient,
                         info: &forklift_core::model::remote::WarehouseInfo,
                         landed: Option<(&str, &str)>,
@@ -273,6 +275,8 @@ async fn lift_late_meta(client: &RemoteClient,
     for name in LATE_META_PALLETS {
         lift_meta(client, info, name, landed, meta).await;
     }
+
+    meta.settle_held();
 }
 
 /// Lift one meta pallet other than the office, recording the outcome. `landed` is the working
@@ -309,28 +313,24 @@ async fn lift_meta(client: &RemoteClient,
                 Ok(lower::Reconciled::Conflicts(_)) => Err(format!(
                     "{} changed differently here and on the remote; run \"forklift lower\" first.", wire
                 )),
-                Err(refusal) => Err(refusal.alone()),
-            }
-        }
-        Ok(None) if name == haul_utils::HAUL_PALLET_NAME => {
-            match remote_utils::lift_haul_pallet(client, info, landed).await {
-                None => return,
-                Some(lift) => lift.result.map(|result| matches!(result, LiftResult::Lifted(_))),
-            }
-        }
-        Ok(None) if name == tag_utils::TAGS_PALLET_NAME => {
-            match remote_utils::lift_tags_pallet(client, info, landed).await {
-                None => return,
-                Some(lift) => lift.result.map(|result| matches!(result, LiftResult::Lifted(_))),
+                Err(ReplayRefusal::Refused(why)) => Err(why),
+                Err(ReplayRefusal::Held(drop)) => return meta.held(wire, drop),
             }
         }
         Ok(None) => match pallet_utils::get_meta_pallet_head(name) {
             Err(why) => Err(why),
             Ok(None) => return,
-            // The handshake also says whether chunked files are taken, which never gates a meta pallet.
-            Ok(Some(local_head)) => remote_utils::lift_pallet(client, &wire, &local_head, remote_head, None, info, &Progress::NONE)
-                .await
-                .map(|result| matches!(result, LiftResult::Lifted(_))),
+            Ok(Some(local_head)) => match held_back(client, info, name, &local_head, remote_head, landed).await {
+                Err(why) => Err(why),
+                Ok(Some(drop)) => {
+                    let hint = drop_hint(info, &wire);
+                    return meta.held(wire, drop.then(hint));
+                }
+                // The handshake also says whether chunked files are taken, which never gates a meta pallet.
+                Ok(None) => remote_utils::lift_pallet(client, &wire, &local_head, remote_head, None, info, &Progress::NONE)
+                    .await
+                    .map(|result| matches!(result, LiftResult::Lifted(_))),
+            },
         },
     };
 
@@ -338,10 +338,67 @@ async fn lift_meta(client: &RemoteClient,
         Ok(true) => meta.lifted(wire),
         Ok(false) => {}
         Err(why) => {
-            let error = if replaying { why } else { with_drop_hint(why, info, &wire) };
+            let error = match (replaying, drop_hint(info, &wire)) {
+                (false, Some(hint)) => forklift_core::error::append_to_message(why, &hint),
+                _ => why,
+            };
             meta.failed(MetaPalletFailure::new(wire, error));
         }
     }
+}
+
+/// What holds back a lift of the local head `local_head` of meta pallet `name` over the remote's
+/// `remote_head`, with its way out and its drop: for `@haul`, merge records whose parcel the remote's
+/// target is not known to hold ([`haul_utils::held_by_lift`]); for `@tags`, tags whose parcel the
+/// remote is not known to hold ([`remote_utils::held_tags`]). `landed` is `(pallet, head)` when the
+/// working pallet's lift went through, and stands in for the handshake's head of that pallet.
+/// `None` when nothing holds the lift back, as for every other meta pallet.
+async fn held_back(client: &RemoteClient,
+                   info: &forklift_core::model::remote::WarehouseInfo,
+                   name: &str,
+                   local_head: &str,
+                   remote_head: Option<&str>,
+                   landed: Option<(&str, &str)>) -> Result<Option<Box<HeldDrop>>, String> {
+    let no_keeps = BTreeMap::new();
+
+    if name == haul_utils::HAUL_PALLET_NAME {
+        let remote_target_head = |target: &str| match landed {
+            Some((pallet, head)) if pallet == target => Some(head.to_string()),
+            _ => info.pallets.get(target).cloned(),
+        };
+        let held = haul_utils::held_by_lift(local_head, remote_head, &remote_target_head)?;
+
+        if held.is_empty() {
+            return Ok(None);
+        }
+
+        let fact = format!(
+            "{}. It goes once the remote's target holds the parcel: an operator who may write the target \
+             lifts it (lowering it first when the remote's head is not held here), then lift again",
+            haul_utils::describe_held(&held)
+        );
+
+        return HeldDrop::haul(fact, &held, &no_keeps).map(Some);
+    }
+
+    if name == tag_utils::TAGS_PALLET_NAME {
+        let published = tag_utils::published_by_lift(local_head, remote_head)?;
+        let held = remote_utils::held_tags(client, info, landed, published).await;
+
+        if held.is_empty() {
+            return Ok(None);
+        }
+
+        let fact = format!(
+            "{}. It goes once a pallet of the remote holds the parcel: lift a pallet whose history holds it \
+             here, if one does, and it goes with that lift",
+            tag_utils::describe_held(&held)
+        );
+
+        return HeldDrop::tags(fact, &held, &no_keeps).map(Some);
+    }
+
+    Ok(None)
 }
 
 /// The rules to replay a meta pallet's lift by, when it must be re-signed to lift: trust is held
@@ -367,18 +424,18 @@ fn needs_re_signing(name: &str, remote_head: Option<&str>) -> Result<Option<&'st
     }
 }
 
-/// A meta pallet's lift failure, naming the way out when the remote refuses a local change in it
-/// (a tag whose tagger was demoted before lifting it): lowering with "theirs" at its path drops
-/// the change. Only a failure the local office would refuse too gets the hint — a lost race or a
-/// transport error is not one, and a diverged pallet's failure already says to lower.
-fn with_drop_hint(error: String, info: &forklift_core::model::remote::WarehouseInfo, wire: &str) -> String {
+/// The way out of a meta pallet's lift when the remote refuses a local change in it (a tag whose
+/// tagger was demoted before lifting it): lowering with "theirs" at its path drops the change.
+/// Told after a lift's failure or hold. Only where the local office would refuse it too — a lost
+/// race or a transport error is not one, and a diverged pallet's failure already says to lower.
+fn drop_hint(info: &forklift_core::model::remote::WarehouseInfo, wire: &str) -> Option<String> {
     let name = wire.strip_prefix(pallet_utils::META_QUALIFIER).unwrap_or(wire);
 
     if !remote_utils::lift_refused_by_content(name, info.pallets.get(wire).map(String::as_str)) {
-        return error;
+        return None;
     }
 
-    forklift_core::error::append_to_message(error, &format!(
+    Some(format!(
         "If the remote refuses a local change, \"forklift lower --keep {}:<path>=theirs --confirm\" drops it.", wire
     ))
 }
