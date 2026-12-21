@@ -1652,7 +1652,7 @@ fn no_key_refusal(why: String,
         let dropped: Vec<String> = plan.changes().iter().map(|change| change.path.clone()).collect();
         let keeps = meta_tree::drop_keeps(name, rules, keep, &dropped);
         next.push_str(&format!(
-            "; or drop the local changes with \"forklift lower {} --confirm\"", keeps.join(" ")
+            "; or drop the local changes with \"forklift lower {} --confirm\"{}", keeps.args(), keeps.widened_note()
         ));
     }
 
@@ -1758,7 +1758,7 @@ fn meta_conflict_refusal(conflicts: &[MetaPalletConflicts], pallet: &str, head: 
         ),
         format!(
             "Rerun lower with --keep @<pallet>:<path>=ours|theirs for each named path (\"theirs\" \
-            also needs --confirm), e.g. --keep {}=theirs --confirm.",
+            also needs --confirm), repeating any --keep already given, e.g. --keep {}=theirs --confirm.",
             example
         ),
         serde_json::json!({ "pallets": conflicts, "lowered": { "pallet": pallet, "head": head } }),

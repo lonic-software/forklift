@@ -374,7 +374,7 @@ pub fn drop_held(held: &[PublishedTag], keep: &BTreeMap<String, KeepSide>) -> Re
         _ => "the tags",
     };
 
-    Ok(format!("{} with \"forklift lower {} --confirm\"", what, keeps.join(" ")))
+    Ok(format!("{} with \"forklift lower {} --confirm\"{}", what, keeps.args(), keeps.widened_note()))
 }
 
 #[cfg(test)]

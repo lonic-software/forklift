@@ -17,13 +17,15 @@ const SITES: &[(&str, &str, &str)] = &[
     ("crates/forklift/src/commands/lower.rs", "meta_conflict_refusal", "an example"),
 ];
 
-/// How many `--keep` flags a line formats: a `--keep ` followed by a word that holds a `{}`
-/// placeholder and a side (`=`). A quoted `--keep` value in a refusal (`"--keep {}"`) has no side.
+/// How many `--keep` flags a line formats: a `--keep ` followed by a word that holds a
+/// placeholder (`{}`, `{name}`, `{:?}`) and a side (`=`), or by a string continued on the next
+/// line (`\`), which is counted unread. A quoted `--keep` value in a refusal (`"--keep {}"`) has
+/// no side.
 fn formatted_keeps(line: &str) -> usize {
     line.match_indices("--keep ")
         .filter(|(at, flag)| {
             let word = line[at + flag.len()..].split_whitespace().next().unwrap_or_default();
-            word.contains("{}") && word.contains('=')
+            (word.contains('{') && word.contains('=')) || word == "\\"
         })
         .count()
 }
@@ -45,6 +47,8 @@ fn the_scan_finds_a_formatted_keep_flag() {
     assert_eq!(formatted_keeps(r#"format!("lower --keep @haul:{}=theirs --keep {}=ours", a, b)"#), 2);
     assert_eq!(formatted_keeps(r#"format!("\"--keep {}\" is not of the form", spec)"#), 0);
     assert_eq!(formatted_keeps(r#""forklift lower --keep @kv:a=theirs --confirm""#), 0);
+    assert_eq!(formatted_keeps(r#"format!("lower --keep @haul:{path}=theirs --keep @{name}:{:?}=ours")"#), 2);
+    assert_eq!(formatted_keeps(r#""forklift lower --keep \"#), 1);
 }
 
 /// The production functions that format a `--keep` flag are exactly the listed ones. Revert:

@@ -940,7 +940,7 @@ pub fn drop_held(held: &[HeldMerge], keep: &BTreeMap<String, KeepSide>) -> Resul
         (_, [rest @ .., last]) => format!(" (which drops hauls {} and {}, not on the remote yet)", rest.join(", "), last),
     };
 
-    Ok(format!("{} with \"forklift lower {} --confirm\"{}", what, keeps.join(" "), note))
+    Ok(format!("{} with \"forklift lower {} --confirm\"{}{}", what, keeps.args(), note, keeps.widened_note()))
 }
 
 /// Stack edits to the local `@haul` head as one parcel by `writer`. `None` when they changed

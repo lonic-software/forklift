@@ -2213,15 +2213,25 @@ pub fn plan_net_changes(base: Option<&str>,
 ///
 /// A resolution is given once per path and never again beneath it ([`plan_net_changes`]), so a
 /// drop beneath a resolution becomes "theirs" at the resolution's own path: under "ours", keeping
-/// ours there would keep the dropped change. A resolution at or beneath a drop is replaced by it.
+/// ours there would keep the dropped change. That drops every local change there, which
+/// [`DropKeeps::widened`] names. A resolution at or beneath a drop is replaced by it.
 pub fn drop_keeps(name: &str,
                   rules: &dyn PalletRules,
                   keep: &BTreeMap<String, KeepSide>,
-                  dropped: &[String]) -> Vec<String> {
+                  dropped: &[String]) -> DropKeeps {
     let mut drops: Vec<String> = Vec::new();
+    let mut widened: Vec<String> = Vec::new();
 
-    for path in dropped {
-        let path = keep.keys().find(|resolved| at_or_under(path, resolved)).unwrap_or(path);
+    for asked in dropped {
+        let path = keep.keys().find(|resolved| at_or_under(asked, resolved)).unwrap_or(asked);
+
+        if path != asked {
+            let spelled = format!("@{}:{}", name, rules.display_path(path));
+
+            if !widened.contains(&spelled) {
+                widened.push(spelled);
+            }
+        }
 
         if !drops.contains(path) {
             drops.push(path.clone());
@@ -2242,12 +2252,40 @@ pub fn drop_keeps(name: &str,
         }
     );
 
-    drops.iter()
+    let flags = drops.iter()
         .map(|path| flag(path, KeepSide::Theirs))
         .chain(keep.iter()
             .filter(|(path, _)| !drops.iter().any(|drop| at_or_under(path, drop)))
             .map(|(path, side)| flag(path, *side)))
-        .collect()
+        .collect();
+
+    DropKeeps { flags, widened }
+}
+
+/// A printed drop ([`drop_keeps`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct DropKeeps {
+    /// The `--keep` flags of the one `forklift lower` that drops.
+    pub flags: Vec<String>,
+
+    /// The resolved paths, as `@<pallet>:<path>`, that a drop beneath them moved up to: the drop
+    /// takes every local change there, not only the one asked for.
+    pub widened: Vec<String>,
+}
+
+impl DropKeeps {
+    /// The flags, as one argument string.
+    pub fn args(&self) -> String {
+        self.flags.join(" ")
+    }
+
+    /// " (which also drops every local change at …)" when a drop moved up, else nothing.
+    pub fn widened_note(&self) -> String {
+        match self.widened.as_slice() {
+            [] => String::new(),
+            paths => format!(" (which also drops every local change at {})", paths.join(" and ")),
+        }
+    }
 }
 
 /// Turn planned changes into edits stamped by `writer` for `actor`, re-stamping each replayed
@@ -4913,13 +4951,16 @@ mod tests {
 
     /// A printed drop repeats every other resolution of the run, and never resolves a path twice:
     /// a resolution a drop covers is replaced by it, and a drop beneath a resolution moves up to
-    /// the resolution's path.
+    /// the resolution's path, which the drop then names.
     #[test]
     fn a_drop_repeats_the_other_resolutions_and_resolves_each_path_once() {
         let rules = &haul_utils::HaulRules;
         let (a, b, c) = ("aa".repeat(32), "bb".repeat(32), "cc".repeat(32));
         let path = |haul: &str, rest: &str| format!("{}/{}{}", &haul[..2], haul, rest);
         let drops = |keep: &[(String, KeepSide)], dropped: &[String]| {
+            drop_keeps("haul", rules, &keep.iter().cloned().collect(), dropped).flags
+        };
+        let widened = |keep: &[(String, KeepSide)], dropped: &[String]| {
             drop_keeps("haul", rules, &keep.iter().cloned().collect(), dropped)
         };
 
@@ -4931,6 +4972,9 @@ mod tests {
         // Revert: carry a resolution at the dropped path → that path is resolved twice.
         assert_eq!(drops(&[(path(&a, "/state"), KeepSide::Ours)], &[path(&a, "/state")]),
                    [format!("--keep @haul:{}/state=theirs", a)], "a resolution at the drop is replaced");
+        // Revert: count a drop at the resolution's own path as moved up → it names a widening there is not.
+        assert_eq!(widened(&[(path(&a, "/state"), KeepSide::Ours)], &[path(&a, "/state")]).widened_note(), "",
+                   "a drop at a resolution's path takes no more than asked");
 
         // Revert: carry a resolution beneath the drop → the two overlap.
         assert_eq!(drops(&[(path(&a, "/state"), KeepSide::Ours)], &[path(&a, "")]),
@@ -4940,6 +4984,9 @@ mod tests {
         // overlap, and the conflict it resolved comes back.
         assert_eq!(drops(&[(path(&a, ""), KeepSide::Ours)], &[path(&a, "/state"), path(&a, "/opened")]),
                    [format!("--keep @haul:{}=theirs", a)], "a drop beneath a resolution moves up to its path, once");
+        // Revert: say nothing of a drop that moved up → the command drops more than its message names.
+        assert_eq!(widened(&[(path(&a, ""), KeepSide::Ours)], &[path(&a, "/state"), path(&a, "/opened")]).widened_note(),
+                   format!(" (which also drops every local change at @haul:{})", a), "a drop that moved up is named, once");
 
         // Revert: keep a drop beneath another drop → the two overlap.
         assert_eq!(drops(&[], &[path(&a, "/state"), path(&a, "")]),
