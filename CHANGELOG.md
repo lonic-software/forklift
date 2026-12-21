@@ -1027,6 +1027,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A lift stops at once when the remote reports its own damage while committing.** On a
+  serverless remote, a lift commit answered with damage only the remote's operator can repair (a
+  `503` with no `Retry-After`, coded for example `tombstones_damaged`) used to be retried until
+  the commit's deadline, then reported as a timeout that running the lift again might clear. It now
+  fails on that first answer with the remote's code, and names the remote's operator as the one
+  to repair it. Any other `503` is still retried.
+
 - **The AWS head refuses a damaged pallet item instead of reading past it.** An item in its
   table that held both a head and a tombstone, neither, or a value that is not a hash was read as
   live or as missing, and a meta pallet's tombstone as unborn. A pallet read as missing dropped
