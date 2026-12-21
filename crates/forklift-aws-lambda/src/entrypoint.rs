@@ -899,13 +899,13 @@ const COMMIT_NOT_READY_RETRY_AFTER_SECONDS: &str = "1";
 /// body) and stays as-is — it is meant to be read. A classified refusal (§7.4) is decoded
 /// regardless of status — see [`error_body`].
 fn error_response(error: HeadError) -> Response<Vec<u8>> {
-    // A damaged pallet item, wherever its refusal was wrapped, is the operator's to mend and ends
-    // no other way: a `503` with no `Retry-After`, at whatever status the reader's caller chose.
-    // Its message names the item, so a pallet a caller may not see; it is logged, and the client
-    // gets the fixed text.
-    if names_damaged_pallet_item(&error.message) {
+    // A damaged pallet or withheld item, wherever its refusal was wrapped, is the operator's to
+    // mend and ends no other way: a `503` with no `Retry-After`, at whatever status the reader's
+    // caller chose. Its message names the item, so a pallet a caller may not see; it is logged,
+    // and the client gets the fixed text.
+    if let Some(refusal) = damaged_item_refusal(&error.message) {
         eprintln!("forklift-aws-lambda: {}", error.message);
-        let body = serde_json::to_vec(&error_body(StatusCode::SERVICE_UNAVAILABLE, damaged_pallet_item_refusal()))
+        let body = serde_json::to_vec(&error_body(StatusCode::SERVICE_UNAVAILABLE, refusal))
             .unwrap_or_else(|_| b"{\"error\":\"internal error\"}".to_vec());
 
         return Response::builder()
@@ -1000,24 +1000,44 @@ fn error_body(status: StatusCode, message: String) -> ErrorResponse {
     ErrorResponse { error: message, code: None, next_step: None }
 }
 
-/// Whether `message` carries a `tombstones_damaged` refusal frame, at its start or wrapped inside
-/// it. This head's own code frames it for a damaged pallet item alone (`aws::dynamo::damaged_pallet_item`).
-fn names_damaged_pallet_item(message: &str) -> bool {
-    forklift_core::error::frames_code(message, forklift_core::error::RefusalCode::TombstonesDamaged)
-}
+/// What a client is told of a damaged item, when `message` carries the refusal frame of one, at
+/// its start or wrapped inside it: a fixed text per code, never the reader's message, which names
+/// the item. This head's own code frames `tombstones_damaged` for a damaged pallet item alone
+/// (`aws::dynamo::damaged_pallet_item`), and `withheld_damaged` for a damaged withheld item alone
+/// (`withheld::damaged`). No step: what mends either is an edit of the table, which only its
+/// operator can make.
+fn damaged_item_refusal(message: &str) -> Option<String> {
+    use forklift_core::error::{frames_code, CoreError, RefusalCode};
 
-/// What a client is told of a damaged pallet item: a fixed text, never the reader's message, which
-/// names the item. No step: what mends it is an edit of the table, which only its operator can make.
-fn damaged_pallet_item_refusal() -> String {
-    forklift_core::error::CoreError::refusal(
-        forklift_core::error::RefusalCode::TombstonesDamaged,
-        "A pallet's item in the warehouse's table does not read as one head or one tombstone, so \
-         whether that pallet is live or deleted, and which history the warehouse keeps for it, cannot be \
-         told, and the request went no further. If it was a write whose earlier attempt did not finish, \
-         that attempt may still have been applied.",
-        "",
+    let (code, what) = if frames_code(message, RefusalCode::TombstonesDamaged) {
+        (
+            RefusalCode::TombstonesDamaged,
+            "A pallet's item in the warehouse's table does not read as one head or one tombstone, so \
+             whether that pallet is live or deleted, and which history the warehouse keeps for it, cannot be \
+             told",
+        )
+    } else if frames_code(message, RefusalCode::WithheldDamaged) {
+        (
+            RefusalCode::WithheldDamaged,
+            "An item in the warehouse's table that records content its host withholds does not read, so \
+             what may be served cannot be told",
+        )
+    } else {
+        return None;
+    };
+
+    Some(
+        CoreError::refusal(
+            code,
+            format!(
+                "{}, and the request went no further. If it was a write whose earlier attempt did not \
+                 finish, that attempt may still have been applied.",
+                what
+            ),
+            "",
+        )
+        .into(),
     )
-    .into()
 }
 
 /// Whether `message` carries an `object_unreadable` refusal frame, at its start or wrapped inside
@@ -1047,30 +1067,47 @@ mod tests {
         assert!(response.headers().get(header::RETRY_AFTER).is_none());
     }
 
-    /// FORK-483: a damaged pallet item's refusal, framed at the start or wrapped, at any status
-    /// and from a 503 that carried `Retry-After`, is a `503` with no `Retry-After`, coded
-    /// `tombstones_damaged`, with no step, whose text names no pallet. Mutations: answer it at the
-    /// status it came with, or keep its `Retry-After`, or pass the reader's message → red.
+    /// FORK-483, FORK-486: a damaged pallet or withheld item's refusal, framed at the start or
+    /// wrapped, at any status and from a 503 that carried `Retry-After`, is a `503` with no
+    /// `Retry-After`, coded `tombstones_damaged` or `withheld_damaged`, with no step, whose text
+    /// names no item. Mutations: answer it at the status it came with, or keep its `Retry-After`,
+    /// or pass the reader's message, or leave a withheld item's damage the hidden 500 → red.
     #[test]
-    fn a_damaged_pallet_item_is_a_coded_503_that_is_never_retried_and_names_no_pallet() {
-        let framed = crate::aws::dynamo::damaged_pallet_item("pallet#secret-plans", "it carries neither a head nor a tombstone");
-        let wrapped = format!("The warehouse's pallets could not be listed: {}", framed);
+    fn a_damaged_item_is_a_coded_503_that_is_never_retried_and_names_no_item() {
+        let rows = [
+            (
+                crate::aws::dynamo::damaged_pallet_item("pallet#secret-plans", "it carries neither a head nor a tombstone"),
+                "secret-plans",
+                "tombstones_damaged",
+                "A pallet's item in the warehouse's table does not read",
+            ),
+            (
+                crate::withheld::damaged(format!("The withheld item for {} cannot be read (eof).", "c".repeat(64))),
+                "cccccccc",
+                "withheld_damaged",
+                "An item in the warehouse's table that records content its host withholds does not read",
+            ),
+        ];
 
-        for message in [framed, wrapped] {
-            for error in [
-                HeadError::internal(message.clone()),
-                HeadError::conflict(message.clone()),
-                HeadError::retry_after(message.clone(), 30),
-            ] {
-                let response = error_response(error);
-                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "status: {}", message);
-                assert!(response.headers().get(header::RETRY_AFTER).is_none(), "Retry-After: {}", message);
+        for (framed, secret, code, says) in rows {
+            let wrapped = format!("The warehouse's items could not be listed: {}", framed);
 
-                let body: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
-                assert_eq!(body["code"], "tombstones_damaged", "code: {}", body);
-                assert_eq!(body["next_step"], "", "step: {}", body);
-                assert!(!body.to_string().contains("secret-plans"), "pallet named: {}", body);
-                assert!(body["error"].as_str().unwrap().starts_with("A pallet's item in the warehouse's table does not read"), "{}", body);
+            for message in [framed, wrapped] {
+                for error in [
+                    HeadError::internal(message.clone()),
+                    HeadError::conflict(message.clone()),
+                    HeadError::retry_after(message.clone(), 30),
+                ] {
+                    let response = error_response(error);
+                    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "status: {}", message);
+                    assert!(response.headers().get(header::RETRY_AFTER).is_none(), "Retry-After: {}", message);
+
+                    let body: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+                    assert_eq!(body["code"], code, "code: {}", body);
+                    assert_eq!(body["next_step"], "", "step: {}", body);
+                    assert!(!body.to_string().contains(secret), "item named: {}", body);
+                    assert!(body["error"].as_str().unwrap().starts_with(says), "{}", body);
+                }
             }
         }
 

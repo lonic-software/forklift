@@ -784,6 +784,31 @@ it records the digest of the file's chunk list on the item, from its own copy of
 then deletes the chunks only that file names, and then the recipe. A plain file's staged copies go
 at once, and its stored copy once the late sweep is due, unless metadata or adopted history names it.
 
+A withheld item is damaged when its `state` is missing or is not a string, is of a version this
+build does not read, does not parse, holds a chunk-list digest that is not one, or when its sort key
+does not read as `withheld#` and an object hash. What the host withholds then cannot be told, so
+every request that reads the items (one that serves or takes objects, the handshake, the upload
+negotiation, and the refusals that name withheld content) is answered with a `503` coded
+`withheld_damaged`, no `Retry-After` and no step, and the function logs the item. Nothing is written
+over it: `add` and `list` refuse it too. One edit mends it:
+
+- **Write back the item's `state` exactly as it stood when it was damaged.** Point-in-time recovery
+  restores into a new table: restore one to the latest time before the damage, read the item there,
+  and copy its `state` back by hand. Do not write a fresh record with the statement in its place:
+  it drops what the head recorded of the withholding, such as a recipe's chunk-list digest, which
+  cannot be taken again once the recipe is deleted.
+- An item of a version this build does not read was written by a newer build: deploy that build,
+  or one that reads it.
+- An item whose sort key holds no object hash names no content, so deleting it is the fix.
+
+Where no copy from that moment exists, leave the item: the head stays refused.
+
+A **lost** withheld item cannot be told from one never added. The head never deletes one, but an
+item deleted by an edit of the table, or every item added after the point a deployment's table was
+restored to, reads as never withheld: the head serves and takes that content again, with no word
+of it. After repointing a deployment at a restored table, add each takedown made since that point
+again.
+
 ### `s3:ListBucket` on both roles is unconditional, and has to be
 
 This is a non-obvious operational fact, found against a real AWS account, not derived from the SDK

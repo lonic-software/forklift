@@ -1042,6 +1042,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   coded `tombstones_damaged` and no `Retry-After`; no push or delete moves it; and chunk deletion
   takes no new census until the operator restores the item.
 
+- **The AWS head refuses a damaged withheld item with its own code.** An item in its table that
+  records a takedown and does not read (a missing state, another version, a record that does not
+  parse) refused every request that reads what the host withholds with an uncoded `500`, which a
+  client takes for a failure that retrying may get past. It now answers a `503` coded
+  `withheld_damaged` with no `Retry-After`, as `forklift-server` does for a damaged withheld record,
+  and the function logs the item. A withheld item deleted from the table still reads as never
+  withheld; `docs/DEPLOYMENT.md` says what to do after restoring the table.
+
 - **One command clears every meta pallet held in one `lower` or `lift`.** When a `lower` or a
   `lift` was held on more than one meta pallet at once (say a merge record on `@haul` and a tag on
   `@tags`), each pallet's message printed a drop for that pallet alone, so no single printed

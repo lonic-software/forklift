@@ -1648,6 +1648,56 @@ async fn dynamo_ref_store_writes_the_chunk_items_whole_and_fences_head_commits_o
 mod aws_items;
 use aws_items::seals;
 
+/// FORK-486: a withheld item over real DynamoDB whose `state` is missing or not a string refuses
+/// the listing and a read of that item as `withheld_damaged`, never listed or read as absent,
+/// which would serve content its host withholds.
+/// Mutation: read such an item as absent in `get_item`, or leave `list_withheld`'s refusal
+/// unframed → red.
+#[tokio::test(flavor = "multi_thread")]
+async fn dynamo_ref_store_refuses_a_withheld_item_with_no_readable_state() {
+    use aws_sdk_dynamodb::types::AttributeValue;
+
+    let Some(endpoint) = endpoint() else {
+        eprintln!("skipping: FORKLIFT_AWS_TEST_ENDPOINT is unset");
+        return;
+    };
+
+    let config = test_config(&endpoint);
+    provision(&config).await;
+    let (_raw_s3, raw_dynamo) = raw_clients(&config).await;
+    let bridge = AsyncBridge::current().expect("a multi-thread runtime");
+    let (_s3, dynamo) = build_clients(&config).await.expect("clients");
+    let hash = "2".repeat(64);
+
+    for (shape, state) in [("no state", None), ("a number state", Some(AttributeValue::N("1".to_string())))] {
+        let warehouse = unique("withheld-damaged");
+        let mut put = raw_dynamo
+            .put_item()
+            .table_name(&config.table)
+            .item("wh", AttributeValue::S(warehouse.clone()))
+            .item("entity", AttributeValue::S(format!("withheld#{}", hash)));
+        if let Some(state) = state {
+            put = put.item("state", state);
+        }
+        put.send().await.expect("plant a damaged withheld item");
+
+        let refs = DynamoRefStore::new(dynamo.clone(), config.table.clone(), warehouse.clone(), "main".to_string(), bridge.clone());
+        let hash = hash.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let damaged = |refused: &str| forklift_core::error::frames_code(refused, forklift_core::error::RefusalCode::WithheldDamaged);
+
+            let listed = refs.list_withheld().expect_err(shape);
+            assert!(damaged(&listed), "list, {}: {}", shape, listed);
+
+            let read = refs.get_item(ItemKey::Withheld(&hash)).expect_err(shape);
+            assert!(damaged(&read), "get, {}: {}", shape, read);
+        })
+        .await
+        .expect("the reads");
+    }
+}
+
 /// FORK-483: a pallet item over real DynamoDB that carries neither attribute, both, or a value
 /// that is not a string holding an object hash refuses every read of it as `tombstones_damaged`:
 /// `get_head` of that pallet and the listing of all of them, never live, absent or left out.

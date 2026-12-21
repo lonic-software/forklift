@@ -19,6 +19,7 @@
 
 use std::time::SystemTime;
 
+use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::util::{object_utils, withholding};
 use serde::{Deserialize, Serialize};
 
@@ -149,31 +150,39 @@ pub struct Listed {
     pub item: WithheldItem,
 }
 
+/// The refusal for a damaged withheld item, `detail` naming it and saying what is wrong: a
+/// `withheld_damaged` framed refusal. The entrypoint logs it and answers a fixed text in its
+/// place. No step: what mends an item is an edit of the table, which only its operator can make.
+pub(crate) fn damaged(detail: String) -> String {
+    CoreError::refusal(RefusalCode::WithheldDamaged, detail, "").into()
+}
+
 /// The record `stored` holds, for the withheld item of `hash`.
 ///
 /// # Returns
 /// * `Ok(WithheldItem)` - The record.
-/// * `Err(String)`      - The record is of a version this build does not read, or does not parse.
+/// * `Err(String)`      - A `withheld_damaged` refusal ([`damaged`]): the record is of a version
+///                        this build does not read, or does not parse.
 pub fn decode(hash: &str, stored: &str) -> Result<WithheldItem, String> {
     let version = serde_json::from_str::<serde_json::Value>(stored)
         .ok()
         .and_then(|value| value.get("version").and_then(serde_json::Value::as_u64));
 
     if version != Some(ITEM_VERSION) {
-        return Err(format!(
+        return Err(damaged(format!(
             "The withheld item for {} is of a version this build does not read ({}), so what this \
             warehouse's host withholds cannot be told. Update the deployment to a build that reads \
             it; nothing was written over it.",
             hash,
             version.map_or("none".to_string(), |version| version.to_string())
-        ));
+        )));
     }
 
-    let unreadable = |error: &dyn std::fmt::Display| format!(
+    let unreadable = |error: &dyn std::fmt::Display| damaged(format!(
         "The withheld item for {} cannot be read ({}), so what this warehouse's host withholds \
         cannot be told. Nothing was written over it.",
         hash, error
-    );
+    ));
 
     let item: WithheldItem = serde_json::from_str(stored).map_err(|error| unreadable(&error))?;
 
@@ -216,11 +225,11 @@ pub fn list<R: RefStore + ?Sized>(refs: &R) -> Result<Vec<Listed>, String> {
 
     for (hash, stored) in refs.list_withheld()? {
         if !object_utils::is_object_hash(&hash) {
-            return Err(format!(
+            return Err(damaged(format!(
                 "A withheld item is keyed by \"{}\", which is not an object hash, so what this \
                 warehouse's host withholds cannot be told. Nothing was written over it.",
                 hash.escape_debug()
-            ));
+            )));
         }
 
         let item = decode(&hash, &stored)?;
@@ -566,6 +575,47 @@ mod tests {
         let readable = with(r#"{"version":1,"statement":"s","withheld_at":1}"#);
         assert_eq!(list(&readable).unwrap()[0].item, WithheldItem::new("s", 1));
         assert_eq!(list(&readable).unwrap()[0].item.digest(), withholding::ChunkDigest::Unknown);
+    }
+
+    /// FORK-486: every withheld item that does not read, and an item keyed by no object hash, is a
+    /// `withheld_damaged` refusal (which the entrypoint answers as a `503` the client never
+    /// retries), from `list` and from `applies` alike, never a bare message that answers `500`.
+    /// Mutations: leave the version's, the parse's, the digest's or the key's refusal unframed →
+    /// red on that row.
+    #[test]
+    fn every_withheld_item_that_does_not_read_is_withheld_damaged() {
+        let hash = "d".repeat(64);
+        let with = |key: &str, state: &str| {
+            let items = [
+                ("format".to_string(), "state".to_string(), format::AWS_FORMAT.to_string()),
+                (format!("withheld#{}", key), "state".to_string(), state.to_string()),
+            ];
+            MemoryRefStore::from_items(&items).expect("a store")
+        };
+        let damaged = |refused: &str| forklift_core::error::frames_code(refused, RefusalCode::WithheldDamaged);
+
+        let rows: [(&str, &str, &str); 4] = [
+            ("a version this build does not read", &hash, r#"{"version":2,"statement":"s","withheld_at":1}"#),
+            ("a record that does not parse", &hash, r#"{"version":1,"statement":"s","withheld_at":1,"later":true}"#),
+            ("a digest that is not one", &hash, r#"{"version":1,"statement":"s","withheld_at":1,"chunks":"ABC"}"#),
+            ("a key that is no object hash", "not-a-hash", r#"{"version":1,"statement":"s","withheld_at":1}"#),
+        ];
+
+        for (shape, key, state) in rows {
+            let store = with(key, state);
+            let listed = list(&store).expect_err(shape);
+            assert!(damaged(&listed), "list, {}: {}", shape, listed);
+
+            if key == hash {
+                let applied = applies(&store, key).expect_err(shape);
+                assert!(damaged(&applied), "applies, {}: {}", shape, applied);
+            }
+        }
+
+        // A readable item is no damage, and no item applies as nothing withheld.
+        let readable = with(&hash, r#"{"version":1,"statement":"s","withheld_at":1}"#);
+        assert_eq!(list(&readable).map(|listed| listed.len()), Ok(1));
+        assert_eq!(applies(&readable, &"e".repeat(64)), Ok(false));
     }
 
     // Revert: drop the digest's form check from `decode` → the malformed digest is listed → red.

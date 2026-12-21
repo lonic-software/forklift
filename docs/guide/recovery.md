@@ -289,6 +289,9 @@ they have.
 The record of content a server withholds (`.forklift/withheld`, its legal takedowns) is lost or
 damaged, so what it must not serve cannot be told. Nothing was served or changed.
 
+On the AWS head the same code means an item in the head's table that records a withheld hash does
+not read.
+
 **If you run the server**, stop it, then run the next step the message names:
 
 ```sh
@@ -315,6 +318,10 @@ leaves it for that version. A record that does not match its digest may hold an 
 whole but was altered, such as a digit of its hash, so the repair says so: check the kept entries
 against your own record of takedowns. A lost entry whose content is still stored cannot be found,
 so withhold anything you know of again before serving.
+
+**If you run the AWS head**, there is no step to run and nothing to stop: the message names no
+item, and the function's log names it. Mend it in the table as `docs/DEPLOYMENT.md` says under
+"`forklift-aws-withhold`", while the head serves.
 
 **If a remote refused**, only its operator can repair it. Your warehouse is unchanged. Try again once
 they have.
