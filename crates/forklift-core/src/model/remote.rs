@@ -34,9 +34,11 @@ pub const MAX_UPLOAD_TARGETS_BATCH: usize = 1_000;
 /// `503` it answers a lift commit while a blob the batch names is still staged and not yet promoted
 /// (the staging verifier has not caught up). It is the remote's own word that retrying can help,
 /// and it lives in the header section rather than the body so that a body cut short or rewritten
-/// in transit cannot turn a retriable answer into a terminal one. A client classifies a commit from
-/// the status line and headers alone: a `503` without this header is still retried, but as an
-/// answer of undetermined meaning. Header names are case-insensitive; this is the lower-case form.
+/// in transit cannot turn a not-ready answer into a terminal one. A client classifies a commit from
+/// the status line and headers: a `503` without this header is still retried, but as an answer of
+/// undetermined meaning, unless it also lacks `Retry-After` and its body, arriving whole, is coded
+/// as the remote's damage. Such a body ends the commit, so on that `503` alone a body rewritten in
+/// transit can turn a retried answer into a terminal one. Header names are case-insensitive; this is the lower-case form.
 pub const LIFT_COMMIT_HEADER: &str = "forklift-commit";
 
 /// The value of [`LIFT_COMMIT_HEADER`] meaning "a staged copy exists and is not promoted yet". It

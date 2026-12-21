@@ -263,8 +263,10 @@ const _: () = assert!(
 const MIN_COMMIT_ATTEMPT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// One lift-commit attempt that did not fail terminally, classified from the status line and
-/// headers alone — never the body, which a reset or a slow link can cut short and so cannot be
-/// what decides whether to retry. Everything but `Committed` is retried until the deadline.
+/// headers: a body, which a reset or a slow link can cut short, never decides that an attempt is
+/// retried. It can only end the commit, when a `503` without `Retry-After` arrives whole with the
+/// code of the remote's damage ([`RemoteClient::commit_lift`]). Everything but `Committed` is
+/// retried until the deadline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CommitAttempt {
     /// The session's objects are verified and promoted; the ref update may proceed.
@@ -279,9 +281,10 @@ enum CommitAttempt {
     Throttled { retry_after: Option<std::time::Duration> },
 
     /// A `5xx` without the not-ready header: a gateway timeout, a crash, a bug, or a `503` refusing
-    /// the commit for now. The commit is idempotent and promotion resumes where it stopped, so a
-    /// retry is safe and may finish it. `retry_after` is a `503`'s `Retry-After` in delta-seconds,
-    /// when it sent a readable one.
+    /// the commit for now; never a `503` coded as the remote's damage, which is terminal. The
+    /// commit is idempotent and promotion resumes where it stopped, so a retry is safe and may
+    /// finish it. `retry_after` is a `503`'s `Retry-After` in delta-seconds, when it sent a
+    /// readable one.
     Undetermined { status: u16, retry_after: Option<std::time::Duration> },
 
     /// The connection could not be made, so nothing was sent.
@@ -4675,7 +4678,7 @@ impl RemoteClient {
 
     /// One `POST /v1/lift/{session}/commit` attempt: ask a storage-backed head to verify and
     /// promote the session's staged control-plane objects and presence-check its blobs, before the
-    /// ref update. Classified from the status line and headers alone (see [`CommitAttempt`]):
+    /// ref update. Classified from the status line and headers (see [`CommitAttempt`]):
     ///
     /// - `2xx` → `Committed`;
     /// - the [`LIFT_COMMIT_HEADER`] not-ready header, whatever the status → `NotReady`;
@@ -4686,7 +4689,15 @@ impl RemoteClient {
     /// - `429` → `Throttled`, with its `Retry-After`;
     /// - any other `4xx` → a terminal refusal (auth, an absent endpoint, a corrupt, missing or
     ///   discarded object), its body read under the error-body budget only to word it;
-    /// - `5xx` without the header → `Undetermined`, with a `503`'s `Retry-After`;
+    /// - a `503` without the header or `Retry-After` whose body, read whole within this attempt's
+    ///   `budget` and the error-body budget, carries a code of
+    ///   [`SERVED_DAMAGE`](crate::error::SERVED_DAMAGE) → a terminal refusal naming the remote's
+    ///   operator: damage a retry reads no better. The serverless head, the one serving this
+    ///   endpoint, answers a damaged pallet item so (`tombstones_damaged`), as forklift-server
+    ///   answers its own damage on every route;
+    /// - any other `5xx` without the header → `Undetermined`, with a `503`'s `Retry-After`. A
+    ///   `503` body that is uncoded, carries another code, or does not arrive whole in time is
+    ///   one;
     /// - a transport failure → `NotSent` when the connection could not be made (unless the TLS
     ///   handshake was rejected), `Lost` when it was reset or cut off after sending, and a
     ///   terminal error for anything else (a rejected TLS handshake, an answer that is not HTTP).
@@ -4699,6 +4710,7 @@ impl RemoteClient {
                          blobs: &[String],
                          more: bool,
                          budget: std::time::Duration) -> Result<CommitAttempt, String> {
+        let started = tokio::time::Instant::now();
         let body = CommitLiftRequest {
             control_plane: control_plane.to_vec(),
             blobs: blobs.to_vec(),
@@ -4706,9 +4718,9 @@ impl RemoteClient {
         };
 
         // A head-wait bound, not a total one: `budget` covers connect, the request and the wait
-        // for the status line, which is all a retried attempt ever waits on. Only a terminal `4xx`
-        // reads a body, under the error-body budget of its own, so an attempt that starts late in
-        // the deadline still reads the refusal's code whole.
+        // for the status line. A terminal `4xx` reads its body under the error-body budget of its
+        // own, so an attempt that starts late in the deadline still reads the refusal's code
+        // whole; a `503` without `Retry-After` reads its body within what `budget` has left.
         let outcome = self.send_on(
             Posture::HeadDeadlineNoRedirect { head: budget },
             reqwest::Method::POST, &format!("/v1/lift/{}/commit", session),
@@ -4747,7 +4759,22 @@ impl RemoteClient {
         // A `408` is an intermediary giving up on the request before the remote answered it: no
         // more an answer about the session than a `5xx` is.
         if status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT {
-            let retry_after = if status == reqwest::StatusCode::SERVICE_UNAVAILABLE { retry_after_seconds(&response) } else { None };
+            let unavailable = status == reqwest::StatusCode::SERVICE_UNAVAILABLE;
+            let retry_after = if unavailable { retry_after_seconds(&response) } else { None };
+
+            // A `503` without `Retry-After` is how a head answers its own damage, which only its
+            // operator mends. Its body is read under what this attempt has left, so a retried
+            // attempt still ends within its budget; one that does not arrive whole is retried.
+            if unavailable && !response.headers().contains_key(reqwest::header::RETRY_AFTER) {
+                let left = budget.saturating_sub(started.elapsed()).min(self.error_body_budget());
+                let body = read_error_body(response, left).await;
+                let damaged = body.code.as_deref().and_then(RefusalCode::from_code)
+                    .is_some_and(|code| crate::error::SERVED_DAMAGE.contains(&code));
+
+                if damaged {
+                    return Err(classify_remote_error(status.as_u16(), "the lift commit", body.error, body.code, body.next_step));
+                }
+            }
 
             return Ok(CommitAttempt::Undetermined { status: status.as_u16(), retry_after });
         }
@@ -18091,6 +18118,103 @@ mod tests {
         assert_eq!(outcome, Ok(()));
         assert!(elapsed >= std::time::Duration::from_secs(1), "the Retry-After was not waited ({:?})", elapsed);
         assert_eq!(remote.connections(), 2);
+    }
+
+    /// A `503` answer whose whole body is `body`, with `headers` beside the status line, then
+    /// closed: leaked, since the scripted remote takes `'static` text.
+    fn unavailable_with(headers: &str, body: &str) -> &'static str {
+        Box::leak(format!(
+            "HTTP/1.1 503 Service Unavailable\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\n\
+            Connection: close\r\n\r\n{}", headers, body.len(), body
+        ).into_boxed_str())
+    }
+
+    /// A `503` without `Retry-After` coded as the remote's damage ends the commit on its first
+    /// answer, for every code of `SERVED_DAMAGE`, keeping its code and naming the remote's
+    /// operator; every other `503` or `5xx` is still retried, and the batch commits on the answer
+    /// after it. Each row's remote commits on its second connection, so a damage answer that were
+    /// retried would commit instead of failing.
+    #[test]
+    fn a_damaged_remote_ends_the_commit_and_any_other_unavailable_answer_is_retried() {
+        let damage = |code: RefusalCode| format!(
+            r#"{{"error":"A record is damaged.","code":"{}","next_step":"forklift heal"}}"#, code.as_str()
+        );
+        let mut rows: Vec<(String, &'static str, Option<RefusalCode>)> = crate::error::SERVED_DAMAGE.iter()
+            .map(|code| (format!("damage {}", code.as_str()), unavailable_with("", &damage(*code)), Some(*code)))
+            .collect();
+        rows.extend([
+            ("uncoded".to_string(), unavailable_with("", r#"{"error":"Try later."}"#), None),
+            ("a code that is not damage".to_string(),
+             unavailable_with("", r#"{"error":"Blob x is gone.","code":"staged_upload_discarded"}"#), None),
+            ("damage with Retry-After".to_string(),
+             unavailable_with("Retry-After: 0\r\n", &damage(RefusalCode::TombstonesDamaged)), None),
+            ("damage with an HTTP-date Retry-After".to_string(),
+             unavailable_with("Retry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\n", &damage(RefusalCode::TombstonesDamaged)), None),
+            ("damage cut off".to_string(), Box::leak(format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 400\r\n\r\n{}",
+                &damage(RefusalCode::TombstonesDamaged)[..30]
+            ).into_boxed_str()), None),
+            ("damage on a 500".to_string(), Box::leak(unavailable_with("", &damage(RefusalCode::TombstonesDamaged))
+                .replacen("503 Service Unavailable", "500 Internal Server Error", 1).into_boxed_str()), None),
+        ]);
+
+        for (row, answer, damaged) in rows {
+            let remote = CommitRemote::start(vec![CommitAnswer::CutOff(answer), CommitAnswer::Reply(COMMITTED)]);
+
+            let (outcome, _) = commit_batch(&remote.url, commit_budgets(5_230));
+
+            let Some(expected) = damaged else {
+                assert_eq!(outcome, Ok(()), "{}: retried until it commits", row);
+                assert_eq!(remote.connections(), 2, "{}", row);
+                continue;
+            };
+            let message = outcome.expect_err(&format!("{}: the damage ends the commit", row));
+            assert_eq!(remote.connections(), 1, "{}: the damage was retried", row);
+            assert!(!is_transient_failure(&message), "{}: {}", row, message);
+            match CoreError::from(message.clone()) {
+                CoreError::Refusal { code, next_step, .. } => {
+                    assert_eq!(code, expected, "{}", row);
+                    assert!(next_step.starts_with("Ask the remote's operator"), "{}: {}", row, next_step);
+                }
+                CoreError::Other(_) => panic!("{}: the code was lost: {}", row, message),
+            }
+        }
+    }
+
+    /// A damage `503` whose body never arrives is retried within both bounds of its read: what the
+    /// attempt's `budget` has left once the status line is in, and the error-body budget. Each row
+    /// makes the other bound the loose one, so a read under either bound alone outlasts the
+    /// row's ceiling: row one's status line lands 2 s into a 3 s attempt with an error-body budget
+    /// of connect + 4 s (a read under the whole `budget` ends at 5 s), and row two's lands at once
+    /// with an error-body budget of connect + 730 ms (a read under `budget` alone ends at 3 s).
+    #[test]
+    fn a_damage_answer_whose_body_never_arrives_is_read_within_both_bounds() {
+        let budget = std::time::Duration::from_millis(3_000);
+        let rows = [
+            ("late status line", 2_000, 4_000, 3_700),
+            ("short error-body budget", 0, 730, 2_000),
+        ];
+
+        for (row, head_after, error_body_read, ceiling) in rows {
+            let remote = CommitRemote::start(vec![CommitAnswer::Slow {
+                head: "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json",
+                head_after: std::time::Duration::from_millis(head_after),
+                body: r#"{"error":"A record is damaged.","code":"tombstones_damaged"}"#,
+                body_after: std::time::Duration::from_secs(20),
+            }]);
+            let budgets = Budgets { error_body_read: std::time::Duration::from_millis(error_body_read), ..FAST };
+            let client = RemoteClient::new_test_with_budgets(&remote.url, budgets);
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let started = std::time::Instant::now();
+
+            let attempt = runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(15), client.commit_lift("session", &[], &[], false, budget)).await
+            }).unwrap_or_else(|_| panic!("{}: the attempt never ended", row));
+
+            let elapsed = started.elapsed();
+            assert_eq!(attempt, Ok(CommitAttempt::Undetermined { status: 503, retry_after: None }), "{}", row);
+            assert!(elapsed < std::time::Duration::from_millis(ceiling), "{}: the body read took {:?}", row, elapsed);
+        }
     }
 
     /// A `Retry-After` longer than the deadline leaves is not waited: the batch fails at once,
