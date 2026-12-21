@@ -91,6 +91,13 @@ pub async fn handle_command(url: &str,
         );
     }
 
+    // Dialed with, never remembered: the record and the configuration keep only a --token. A
+    // --token outranks it, so with one given the variable is not read at all.
+    let environment_token = match token {
+        Some(_) => None,
+        None => config_utils::environment_token(std::env::var_os(config_utils::ENV_REMOTE_TOKEN))?,
+    };
+
     let target = Path::new(directory);
 
     // The first of two admissions: before the handshake, because an unfinished clone's record
@@ -108,6 +115,9 @@ pub async fn handle_command(url: &str,
         check_resume(directory, record, url, expect.as_deref())?;
     }
 
+    // A --token wins, then the environment's, then the one an unfinished attempt recorded.
+    let dial_token = token.clone().or(environment_token)
+        .or_else(|| recorded.as_ref().and_then(|record| record.token.clone()));
     let token = token.or_else(|| recorded.as_ref().and_then(|record| record.token.clone()));
     let recorded_pin = recorded.as_ref().and_then(|record| record.genesis.clone());
     let implicit_pin = expect.is_none() && recorded_pin.is_some();
@@ -124,7 +134,7 @@ pub async fn handle_command(url: &str,
     // cascade would silently make a brand-new clone's Tor routing depend on whatever unrelated
     // warehouse the caller happened to be standing in — a cwd-dependent, security-relevant
     // surprise.
-    let client = RemoteClient::new_with_tor(url, token.clone(), TorSettings::from_global_config()?)?;
+    let client = RemoteClient::new_with_tor(url, dial_token, TorSettings::from_global_config()?)?;
     // The handshake sets the client to leave out of every content walk the content the remote's
     // host withholds, recorded unavailable, so a head naming it is checked out without it rather
     // than refused.

@@ -8,6 +8,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use crate::common;
 use common::forklift_command;
@@ -267,18 +269,49 @@ fn an_unended_last_line_names_both_readings() {
     assert_eq!(std::fs::read(area.config()).unwrap(), bytes);
 }
 
-/// The set-aside copy can hold the token, so it is never wider than the file it copies, not even
-/// for a moment. Revert: write it with replace_file_atomically (the umask's mode) → 0644 → red.
+/// The set-aside copy can hold the token, so it takes the file's permissions narrowed to its
+/// owner, not even for a moment wider. Revert: write it keeping the file's mode
+/// (`Access::Kept`) → 0640 → red.
 #[cfg(unix)]
 #[test]
-fn the_damaged_copy_keeps_the_files_permissions() {
-    use std::os::unix::fs::PermissionsExt;
-
+fn the_damaged_copy_is_readable_by_its_owner_alone() {
     let area = Area::new("mode");
-    std::fs::set_permissions(area.config(), std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(area.config(), std::fs::Permissions::from_mode(0o640)).unwrap();
     flip(&area.config(), TOKEN);
     area.run_ok(&["heal", "--config"]);
-    assert_eq!(std::fs::metadata(area.aside()).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(mode(&area.aside()), 0o600);
+}
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// A configuration file is readable by its owner alone once a write leaves remote.token in it,
+/// whatever its mode was; a write that leaves no token keeps the mode the owner chose.
+/// Revert: write_validated always keeps the mode (`replace_file_atomically`) → the token set
+/// over the template's 0644 leaves 0644 → red (first assertion).
+#[cfg(unix)]
+#[test]
+fn a_file_holding_the_token_is_readable_by_its_owner_alone() {
+    let area = Area::new("token-mode");
+    // Widened by hand first, so the narrowing is the write's and not a strict umask's.
+    area.run_ok(&["config", "unset", "remote.token"]);
+    std::fs::set_permissions(area.config(), std::fs::Permissions::from_mode(0o644)).unwrap();
+    area.run_ok(&["config", "set", "remote.token", TOKEN]);
+    assert_eq!(mode(&area.config()), 0o600, "setting the token narrows the warehouse file");
+
+    std::fs::set_permissions(area.config(), std::fs::Permissions::from_mode(0o640)).unwrap();
+    area.run_ok(&["config", "set", "mirror.pallets", "dev"]);
+    assert_eq!(mode(&area.config()), 0o600, "a later write narrows it again while the token stays");
+
+    area.run_ok(&["config", "unset", "remote.token"]);
+    std::fs::set_permissions(area.config(), std::fs::Permissions::from_mode(0o644)).unwrap();
+    area.run_ok(&["config", "set", "mirror.pallets", "main"]);
+    assert_eq!(mode(&area.config()), 0o644, "with no token the owner's mode is kept");
+
+    area.run_ok(&["config", "set", "--global", "remote.token", TOKEN]);
+    assert_eq!(mode(&area.global()), 0o600, "the global file narrows the same way");
 }
 
 /// A file that cannot be read at all may be sound: heal leaves it as it is, and is not stopped.

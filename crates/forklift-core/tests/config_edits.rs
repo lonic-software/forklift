@@ -243,12 +243,13 @@ fn a_dangling_symlinked_config_folder_is_refused_before_anything_is_created(root
 #[cfg(not(unix))]
 fn a_dangling_symlinked_config_folder_is_refused_before_anything_is_created(_root: &Path) {}
 
-/// The replacement is a new file; it must not come back more readable than the file it replaced.
+/// The replacement is a new file; it must not come back more readable than the file it replaced,
+/// and once it holds the token it is narrowed to its owner, keeping the owner's own bits.
 #[cfg(unix)]
 fn a_replaced_config_keeps_its_permissions(root: &Path) {
     use std::os::unix::fs::PermissionsExt;
 
-    let config = fresh_global(root, "t10", Some("[remote]\ntoken = \"secret\"\n"));
+    let config = fresh_global(root, "t10", Some("[remote]\nurl = \"https://remote.example\"\n"));
     // 0o604 is a mode no umask produces from a fresh file's 0o666, so a replacement that kept
     // nothing cannot match it by accident, whatever umask the test runs under.
     std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o604)).unwrap();
@@ -257,6 +258,13 @@ fn a_replaced_config_keeps_its_permissions(root: &Path) {
 
     let mode = std::fs::metadata(&config).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o604, "an edit must keep the file's permissions, got {mode:o}");
+
+    // 0o504: the owner's bits are not 0o600's, so a narrowing that reset them to 0o600 shows.
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o504)).unwrap();
+    config_utils::set_value("remote.token", "secret", ConfigScope::Global).unwrap();
+
+    let mode = std::fs::metadata(&config).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o500, "a file holding the token keeps only its owner's bits, got {mode:o}");
 }
 
 #[cfg(not(unix))]

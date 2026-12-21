@@ -2383,8 +2383,8 @@ A sparse or cache warehouse talks only to its origin (above), because it never v
 it lacks anywhere else. `remote move` is the one way to change that origin, for example when a
 warehouse has been copied to a new server: it checks that the new server holds every tree, file and
 chunk that something here references and this warehouse does not hold, and only then rewrites the
-origin record and `remote.url` (and `remote.token`, given `--token`; without it the current token is
-used to talk to the new server). The URL is recorded as given, less a trailing `/`. A full warehouse
+origin record and `remote.url` (and `remote.token`, given `--token`; without it the new server is dialed with
+`FORKLIFT_REMOTE_TOKEN`, else the current `remote.token`). The URL is recorded as given, less a trailing `/`. A full warehouse
 has no origin to move and is refused: point it at another remote with
 `forklift config set remote.url <url>`.
 
@@ -2404,7 +2404,8 @@ rather than trust it.
 
 Content the new server's host withholds (a legal takedown) is not held there, though its history
 names it. When this warehouse lacks such content and relies on its origin for it, the move asks the
-previous origin, dialed with the configured `remote.token`. While that origin answers and does not
+previous origin, dialed with the configured `remote.token` (never with `FORKLIFT_REMOTE_TOKEN`,
+which goes only to the new server). While that origin answers and does not
 withhold the content, the move is refused with `origin_move_incomplete`, naming it in
 `details.withheld` (each `hash` with the host's `statement`). When the previous origin withholds it
 too, no previous origin is recorded (or the record already names the new server, as after a move
@@ -3181,7 +3182,7 @@ value. Known keys:
 | `operator.identifier` | Your on-chain operator id (opaque; a UUID is minted if unset). |
 | `operator.profile` | The named profile this warehouse acts under (see `profile`). |
 | `remote.url` | The remote warehouse URL (for `lift`/`lower`). Can be a Tor `.onion` — see [Reaching a remote over Tor](#reaching-a-remote-over-tor). |
-| `remote.token` | The bearer token, when the remote requires one. |
+| `remote.token` | The bearer token, when the remote requires one. `FORKLIFT_REMOTE_TOKEN` outranks it (see below). |
 | `remote.tor` | Reach the remote over Tor: `auto` (default — only `.onion` remotes), `on` (every remote), `off` (never). |
 | `remote.torProxy` | The Tor SOCKS proxy (default `socks5h://127.0.0.1:9050`). |
 | `maintenance.auto` | Auto-compact after mutating commands: `true`/`1`/`on`/`yes` or `false`/`0`/`off`/`no` (default on). |
@@ -3220,9 +3221,15 @@ empty and is left in place; deleting it while no command is running is harmless.
 lock. A configuration file that is a symbolic link is written *through* the link: the link stays,
 its target is replaced, and the lock is taken beside the target. A link whose target does not
 exist — to the file, or to a folder above it — is refused, rather than replaced with a plain file.
-On Unix the replacement keeps the old file's permission bits, so a `chmod 600` on a file holding
-`remote.token` survives every edit; its owner, extended attributes and any hard links do not,
-since the file is replaced rather than rewritten.
+On Unix the replacement keeps the old file's permission bits, so a `chmod 600` survives every
+edit; its owner, extended attributes and any hard links do not, since the file is replaced rather
+than rewritten. A write that leaves `remote.token` in the file also clears its group and other
+bits, and a new file holding one is created `0600`, so a file holding the token is readable by its
+owner alone whatever the umask; a file that already holds one keeps its mode until Forklift next
+writes it. The same holds for an unfinished clone's record holding a
+`--token`, and for the damaged copy `heal --config` sets aside. On Windows no permission is set:
+the file takes its folder's inherited access, so keep a token-holding configuration in a folder
+only you can read, or use `FORKLIFT_REMOTE_TOKEN`.
 
 Refused, in either file:
 
@@ -3265,6 +3272,17 @@ relocate the global config file and the private-key directory (used by tests and
 for isolating identities). `FORKLIFT_KEY_PASSPHRASE` supplies a protected key's
 passphrase non-interactively (an automation escape hatch — see
 [`trust-and-identity.md`](trust-and-identity.md#6-passphrase-protected-keys)).
+
+`FORKLIFT_REMOTE_TOKEN` supplies the remote's bearer token, so a CI job or a script can
+authenticate without the token on a command line, in shell history or in a file. It outranks
+`remote.token` in either configuration file, and a `--token` given to `clone` or `remote move`
+outranks it. It is never written anywhere: `clone` and `remote move` remember only a `--token`,
+and `config get remote.token` still shows only what the files hold. `remote move` dials only the new
+server with it; the previous origin gets the configured `remote.token`. Set but empty, holding a
+control character (a trailing newline from a secret file, say), or not valid Unicode, it is refused
+by name rather than read as unset or sent, so a missing CI secret is not quietly replaced by a
+configured token. With a `--token` given to `clone` or `remote move`, the variable is not read
+at all.
 
 `FORKLIFT_FSYNC` controls write durability. By default every object, ref and pack
 write is fsynced (file **and** its directory) so an interruption — including power

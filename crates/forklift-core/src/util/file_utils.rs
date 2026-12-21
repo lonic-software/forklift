@@ -1619,11 +1619,25 @@ pub(crate) fn staged_temp_base(file_name: &str) -> Option<&str> {
 /// cleans it up. Retrying on `AlreadyExists`, rather than checking first, costs nothing when
 /// nothing collides and leaves no window between the check and the create. Any other error
 /// returns.
-fn create_fresh_temp(file_path: &Path,
+///
+/// For [`Access::OwnerOnly`] the file is created `0600` on Unix (the umask can only narrow it), so
+/// it is never open to anyone else, not even empty: a descriptor another user opened while it was
+/// wider would read whatever is written to it later.
+fn create_fresh_temp(file_path: &Path, access: Access,
                      mut next_name: impl FnMut(&Path) -> Result<PathBuf, String>) -> Result<(PathBuf, std::fs::File), String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    if access == Access::OwnerOnly {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = access;
+
     loop {
         let path = next_name(file_path)?;
-        match std::fs::File::create_new(&path) {
+        match options.open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("Error while writing file \"{}\": {}", path.to_string_lossy(), e)),
@@ -1827,14 +1841,31 @@ fn write_file_atomically_as(durable: &DurablePath, content: &[u8], compensating:
 ///                   before; or the folder sync after the rename failed, and `file_path` holds
 ///                   `content` with the durability of its new name unproven.
 pub(crate) fn replace_file_atomically(file_path: &Path, content: &[u8]) -> Result<(), String> {
-    replace_file_atomically_with_mode_of(file_path, content, file_path)
+    replace_file_atomically_as(file_path, content, file_path, Access::Kept)
 }
 
-/// [`replace_file_atomically`], with the replacement given `mode_of`'s permission bits on Unix
-/// rather than `file_path`'s own: for a new file that must start as narrow as the one it copies.
-/// When `mode_of` is absent, the replacement gets the umask's default.
-pub(crate) fn replace_file_atomically_with_mode_of(file_path: &Path, content: &[u8], mode_of: &Path) -> Result<(), String> {
-    publish_replacement(file_path, content, true, mode_of)?;
+/// [`replace_file_atomically`] for content that holds a secret (a remote token), with the
+/// replacement's permissions taken from `mode_of` rather than `file_path` (for a new copy that
+/// must start as narrow as the file it copies). On Unix the replacement gets `mode_of`'s
+/// permission bits with every group and other bit cleared, or `0600` when `mode_of` is absent,
+/// before any content is written: a file is never left readable beyond its owner once it holds the
+/// secret, whatever the umask or its earlier mode. Elsewhere no permission is set: on Windows the
+/// new file takes the folder's inherited ACL.
+pub(crate) fn replace_secret_file_atomically(file_path: &Path, content: &[u8], mode_of: &Path) -> Result<(), String> {
+    replace_file_atomically_as(file_path, content, mode_of, Access::OwnerOnly)
+}
+
+/// Who may read a replacement, relative to the file whose mode it takes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Access {
+    /// The same permission bits.
+    Kept,
+    /// The same bits without any group or other bit, or `0600` for an absent file.
+    OwnerOnly,
+}
+
+fn replace_file_atomically_as(file_path: &Path, content: &[u8], mode_of: &Path, access: Access) -> Result<(), String> {
+    publish_replacement(file_path, content, true, mode_of, access)?;
 
     match file_path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => sync_dir(parent),
@@ -1871,18 +1902,18 @@ pub(crate) fn replace_file_atomically_with_mode_of(file_path: &Path, content: &[
 /// * `Err(String)` - The write or the rename failed, and `file_path` still holds whatever it held
 ///                   before.
 pub(crate) fn replace_file_unsynced(file_path: &Path, content: &[u8]) -> Result<(), String> {
-    publish_replacement(file_path, content, false, file_path)
+    publish_replacement(file_path, content, false, file_path, Access::Kept)
 }
 
 /// Write a replacement into a fresh temporary file ([`create_fresh_temp`], then
 /// [`write_replacement`]) and rename it over `file_path`, removing the temporary file if either
 /// step fails. `sync` says whether the replacement's bytes are fsynced before the rename; the
 /// folder sync, if any, is the caller's. The replacement takes `mode_of`'s permissions.
-fn publish_replacement(file_path: &Path, content: &[u8], sync: bool, mode_of: &Path) -> Result<(), String> {
-    let (temporary_file_path, file) = create_fresh_temp(file_path, temp_path_for)?;
+fn publish_replacement(file_path: &Path, content: &[u8], sync: bool, mode_of: &Path, access: Access) -> Result<(), String> {
+    let (temporary_file_path, file) = create_fresh_temp(file_path, access, temp_path_for)?;
     let temporary_file_path = temporary_file_path.as_path();
 
-    let written = write_replacement(file, temporary_file_path, mode_of, content, sync).and_then(|()|
+    let written = write_replacement(file, temporary_file_path, mode_of, access, content, sync).and_then(|()|
         rename(temporary_file_path, file_path).map_err(|e| format!(
             "Error while moving file into place at \"{}\": {}", file_path.to_string_lossy(), e
         ))
@@ -1899,12 +1930,12 @@ fn publish_replacement(file_path: &Path, content: &[u8], sync: bool, mode_of: &P
 
 /// Fill the temporary file `file`, open at `path`, for [`replace_file_atomically`] (`sync` set) or
 /// [`replace_file_unsynced`] (`sync` clear): already created fresh, given `replaced`'s
-/// permission bits on Unix (when `replaced` exists) while still empty, then filled and — when
-/// `sync` is set — fsynced through its own write handle.
+/// permission bits on Unix (when `replaced` exists; narrowed as `access` says) while still empty,
+/// then filled and — when `sync` is set — fsynced through its own write handle.
 ///
 /// The permissions are set on the open handle rather than requested at creation, because a
 /// creation mode is filtered through the umask and would turn a `0664` file into `0644`.
-fn write_replacement(mut file: std::fs::File, path: &Path, replaced: &Path, content: &[u8], sync: bool) -> Result<(), String> {
+fn write_replacement(mut file: std::fs::File, path: &Path, replaced: &Path, access: Access, content: &[u8], sync: bool) -> Result<(), String> {
     use std::io::Write;
 
     let error = |e: std::io::Error| format!("Error while writing file \"{}\": {}", path.to_string_lossy(), e);
@@ -1912,15 +1943,22 @@ fn write_replacement(mut file: std::fs::File, path: &Path, replaced: &Path, cont
     // Only a file that is truly absent has no mode to keep; any other failure to read it would
     // quietly widen the replacement to the umask's default, so it refuses instead.
     #[cfg(unix)]
-    match std::fs::metadata(replaced) {
-        Ok(existing) => file.set_permissions(existing.permissions()).map_err(error)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e) => return Err(format!(
-            "Error while reading the permissions of \"{}\": {}", replaced.to_string_lossy(), e
-        )),
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let existing = match std::fs::metadata(replaced) {
+            Ok(existing) => Some(existing.permissions().mode()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!(
+                "Error while reading the permissions of \"{}\": {}", replaced.to_string_lossy(), e
+            )),
+        };
+        if let Some(mode) = replacement_mode(existing, access) {
+            file.set_permissions(std::fs::Permissions::from_mode(mode)).map_err(error)?;
+        }
     }
     #[cfg(not(unix))]
-    let _ = replaced;
+    let _ = (replaced, access);
 
     file.write_all(content).map_err(error)?;
 
@@ -1929,6 +1967,56 @@ fn write_replacement(mut file: std::fs::File, path: &Path, replaced: &Path, cont
             .map_err(|e| format!("Error while syncing file \"{}\": {}", path.to_string_lossy(), e))?;
     }
     Ok(())
+}
+
+/// The permission bits a replacement is given, from those of the file it takes them from
+/// (`None` when that file is absent): `None` leaves the fresh file at the umask's default.
+#[cfg(unix)]
+fn replacement_mode(existing: Option<u32>, access: Access) -> Option<u32> {
+    match (existing, access) {
+        (Some(mode), Access::Kept) => Some(mode),
+        (Some(mode), Access::OwnerOnly) => Some(mode & !0o077),
+        (None, Access::Kept) => None,
+        (None, Access::OwnerOnly) => Some(0o600),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod replacement_mode_tests {
+    use super::{create_fresh_temp, replacement_mode, Access};
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A secret's temp file is never open to anyone else, even before it is narrowed and filled.
+    /// Revert: create it without a mode (the umask's 0644) → red.
+    #[test]
+    fn a_secret_temp_is_created_owner_only() {
+        let dir = std::env::temp_dir().join(format!("forklift-secret-temp-{}", std::process::id()));
+        let _ = super::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("config.toml");
+        let temp = target.with_extension("tmp");
+
+        let (path, _file) = create_fresh_temp(&target, Access::OwnerOnly, |_| Ok(temp.clone())).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o077, 0, "the empty temp is readable beyond its owner: {:o}", mode);
+        super::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Revert: OwnerOnly keeps the mode (`Some(mode)`) → the 0644 row reads 0644 → red. Revert:
+    /// an absent file left at the umask (`None`) → the absent row reads None → red.
+    #[test]
+    fn a_secret_replacement_is_narrowed_to_its_owner() {
+        for (existing, access, expected) in [
+            (Some(0o100644), Access::OwnerOnly, Some(0o100600)),
+            (None, Access::OwnerOnly, Some(0o600)),
+            (Some(0o100750), Access::OwnerOnly, Some(0o100700)),
+            (Some(0o100400), Access::OwnerOnly, Some(0o100400)),
+            (Some(0o100644), Access::Kept, Some(0o100644)),
+            (None, Access::Kept, None),
+        ] {
+            assert_eq!(replacement_mode(existing, access), expected, "{:?} {:?}", existing.map(|m| format!("{:o}", m)), access);
+        }
+    }
 }
 
 /// A write staged into an open session's `pending` list: the bytes are written under the temp
@@ -6612,7 +6700,7 @@ pub(crate) mod tests {
         }
 
         let mut source = names.clone().into_iter();
-        let (fresh, _file) = create_fresh_temp(&target, |_| Ok(source.next().expect("asked past the last name")))
+        let (fresh, _file) = create_fresh_temp(&target, Access::Kept, |_| Ok(source.next().expect("asked past the last name")))
             .expect("a stale temp must not block the write");
         assert_eq!(fresh, names[3], "the first name that does not exist must be the one created");
         for litter in &names[..3] {
@@ -6622,7 +6710,7 @@ pub(crate) mod tests {
         // Any other failure returns rather than retrying forever.
         let missing = dir.join("absent").join("metadata.tmp~1-0");
         let mut asked = 0;
-        let result = create_fresh_temp(&target, |_| { asked += 1; Ok(missing.clone()) });
+        let result = create_fresh_temp(&target, Access::Kept, |_| { asked += 1; Ok(missing.clone()) });
         assert!(result.is_err() && asked == 1, "a missing folder must fail at once, asked {} times", asked);
         let _ = remove_dir_all(&dir);
     }

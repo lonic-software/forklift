@@ -3600,6 +3600,105 @@ fn a_token_protected_remote_requires_the_token() {
     assert!(stdout(&token_value).contains("sesame"));
 }
 
+/// FORKLIFT_REMOTE_TOKEN is dialed with, ahead of a configured token and behind a --token, and is
+/// never written into a configuration file or a clone's record.
+/// Revert: read the token from the configuration alone in remote_token → the lift with only the
+/// variable is refused 401 → red. Revert: let the variable outrank --token in clone → the clone
+/// with a wrong variable and the right flag is refused → red. Revert: record the dial token in
+/// clone → b's configuration holds "sesame" → red.
+#[test]
+fn the_environment_token_is_dialed_with_and_never_remembered() {
+    let area = TestArea::new("env-token");
+    let server = Server::start(&area, Some("sesame"));
+    let with_token = |dir: &str, token: &str, args: &[&str]| forklift_command()
+        .args(args)
+        .current_dir(area.path(dir))
+        .env("FORKLIFT_GLOBAL_CONFIG", area.path("area-global.toml"))
+        .env("FORKLIFT_KEYS_DIR", area.path("shared-keys"))
+        .env("FORKLIFT_REMOTE_TOKEN", token)
+        .output()
+        .unwrap();
+
+    prepare_warehouse(&area, "a", &server.url);
+    area.write_file("a/secret.txt", "locked\n");
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "guarded parcel"]));
+
+    // The variable alone authenticates.
+    assert_success(&with_token("a", "sesame", &["lift"]));
+
+    // It outranks a configured token: a wrong variable is refused over a right configuration.
+    assert_success(&area.forklift("a", &["config", "set", "remote.token", "sesame"]));
+    let outranked = with_token("a", "wrong", &["lower"]);
+    assert!(stderr(&outranked).contains("401"), "{}", stderr(&outranked));
+
+    // A blank variable is refused by name, not read as unset.
+    let blank = with_token("a", " ", &["lower"]);
+    assert!(stderr(&blank).contains("FORKLIFT_REMOTE_TOKEN is set but empty"), "{}", stderr(&blank));
+
+    // Clone dials with it and remembers nothing.
+    assert_success(&with_token(".", "sesame", &["clone", &server.url, "b"]));
+    assert_eq!(area.read_file("b/secret.txt"), "locked\n");
+    let remembered = area.forklift("b", &["config", "get", "remote.token"]);
+    assert!(!stdout(&remembered).contains("sesame"), "{}", stdout(&remembered));
+
+    // A --token outranks it, and only the flag's token is remembered.
+    assert_success(&with_token(".", "wrong", &["clone", &server.url, "c", "--token", "sesame"]));
+    let remembered = area.forklift("c", &["config", "get", "remote.token"]);
+    assert!(stdout(&remembered).contains("sesame"), "{}", stdout(&remembered));
+
+    // With a --token the variable is not read at all, so a blank one stops nothing.
+    assert_success(&with_token(".", "", &["clone", &server.url, "d", "--token", "sesame"]));
+}
+
+/// `remote move` dials the new server with `FORKLIFT_REMOTE_TOKEN` and the previous origin with the
+/// token configured for it, never the variable: a move is the one command that dials two servers.
+/// The new server withholds a file the cache leans on its origin for, so the move must ask the
+/// previous origin, which serves it, and the move is refused naming it.
+///
+/// Revert: dial the previous origin with the variable → it refuses the new server's token, reads
+/// as unreachable, and the move goes through.
+#[test]
+fn a_move_dials_the_previous_origin_with_its_own_token_never_the_variable() {
+    let area = TestArea::new("env-token-move");
+    let server = Server::start(&area, Some("old"));
+    prepare_warehouse(&area, "a", &server.url);
+    assert_success(&area.forklift("a", &["config", "set", "remote.token", "old"]));
+    // A draft no cache fetches, beneath two trees the cache lacks, so it leans on its origin.
+    area.write_file("a/docs/notes.txt", "a draft the host takes down\n");
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "draft"]));
+    area.write_file("a/docs/notes.txt", "notes\n");
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "notes"]));
+    assert_success(&area.forklift("a", &["lift"]));
+    let head = pallet_head(&area, "a", "main");
+    let draft_root = history_with_roots(&area, "a", &head)[1].1.clone();
+    let draft = file_of(&area, "a", &subtree_of(&area, "a", &draft_root, "docs"), "notes.txt");
+
+    assert_success(&area.forklift(".", &["clone", &server.url, "cached", "--cache", "--token", "old"]));
+
+    let copy = serve_copy_with(&area, "server-root", "copy-root", Some("new"));
+    let added = server_command()
+        .args(["withhold", "add", "--root", area.path("copy-root").to_str().unwrap(), &draft, "--statement", "court order"])
+        .output().unwrap();
+    assert_success(&added);
+
+    let moved = forklift_command()
+        .args(["--json", "remote", "move", &copy.url])
+        .current_dir(area.path("cached"))
+        .env("FORKLIFT_GLOBAL_CONFIG", area.path("area-global.toml"))
+        .env("FORKLIFT_KEYS_DIR", area.path("shared-keys"))
+        .env("FORKLIFT_REMOTE_TOKEN", "new")
+        .output()
+        .unwrap();
+    let json = json_of(&moved);
+    assert_eq!(json["error"]["code"], "origin_move_incomplete", "{}", json);
+    assert!(json["error"]["message"].as_str().unwrap().contains(&format!("current origin \"{}\" does not withhold", server.url)),
+            "the previous origin answered with its own token: {}", json);
+    assert_eq!(configured_remote(&area, "cached"), server.url);
+}
+
 #[test]
 fn enroll_covers_the_remote_history_in_the_trust_boundary() {
     let area = TestArea::new("enroll-boundary");
@@ -10377,13 +10476,19 @@ fn a_pending_move_of_the_origin_refuses_every_remote_client_and_every_writer_it_
 /// side, and serve the copy. The copied serve lock's sidecar holds no lock: a kernel lock is not
 /// copied with its file.
 fn serve_copy(area: &TestArea, from: &str, to: &str) -> Server {
+    serve_copy_with(area, from, to, None)
+}
+
+/// [`serve_copy`], serving the copy with `token`. The source's serve lock is not copied, so the
+/// source may still be serving.
+fn serve_copy_with(area: &TestArea, from: &str, to: &str, token: Option<&str>) -> Server {
     fn copy_dir(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
         for entry in std::fs::read_dir(from).unwrap() {
             let entry = entry.unwrap();
             if entry.file_type().unwrap().is_dir() {
                 copy_dir(&entry.path(), &to.join(entry.file_name()));
-            } else {
+            } else if entry.file_name() != "serve.lock" {
                 std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
             }
         }
@@ -10396,7 +10501,7 @@ fn serve_copy(area: &TestArea, from: &str, to: &str) -> Server {
         "serve".to_string(),
         "--root".to_string(), area.path(to).to_str().unwrap().to_string(),
         "--addr".to_string(), "127.0.0.1:0".to_string(),
-    ], None)
+    ], token)
 }
 
 /// The `remote.url` `directory` dials.

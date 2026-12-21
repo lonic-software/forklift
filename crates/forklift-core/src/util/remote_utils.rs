@@ -2822,7 +2822,7 @@ impl RemoteClient {
     }
 
     /// Create the client for the configured remote of the current warehouse
-    /// (`remote.url`, plus `remote.token` when set).
+    /// (`remote.url`, plus the token [`config_utils::remote_token`] gives).
     ///
     /// # Returns
     /// * `Ok(RemoteClient)` - The client.
@@ -2839,8 +2839,7 @@ impl RemoteClient {
                 config_utils::KEY_REMOTE_URL
             ))?;
 
-        let token = config_utils::get_effective_value(config_utils::KEY_REMOTE_TOKEN)?
-            .map(|(value, _)| value);
+        let token = config_utils::remote_token()?;
 
         RemoteClient::new(&url, token)
     }

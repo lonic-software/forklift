@@ -42,6 +42,11 @@ pub const KEY_REMOTE_URL: &str = "remote.url";
 /// The bearer token for remotes that require one.
 pub const KEY_REMOTE_TOKEN: &str = "remote.token";
 
+/// Supplies the remote's bearer token from the environment, ahead of [`KEY_REMOTE_TOKEN`] in
+/// either configuration file, so a CI job or a script can authenticate without the token in argv,
+/// shell history or a file. Read by [`remote_token`]; nothing writes it back.
+pub const ENV_REMOTE_TOKEN: &str = "FORKLIFT_REMOTE_TOKEN";
+
 /// Whether to reach the remote through a Tor SOCKS proxy — the peer-to-peer transport
 /// (DESIGN.html §4.7). `auto` (the default when unset) routes through Tor only when the
 /// remote is an onion service (its host ends in `.onion`), so a plain remote is untouched
@@ -855,9 +860,10 @@ fn set_damaged_bytes_aside(target: &Path, bytes: &[u8]) -> Result<PathBuf, Strin
             ).into()),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            // The copy takes the original's permissions before it holds a byte: it can hold a
-            // remote token, and a copy at the umask's default would be readable more widely.
-            file_utils::replace_file_atomically_with_mode_of(&aside, bytes, target)?;
+            // The copy can hold a remote token, so before it holds a byte it takes the original's
+            // permissions narrowed to its owner: never wider than the file it copies, and never
+            // readable beyond the owner even when the original was.
+            file_utils::replace_secret_file_atomically(&aside, bytes, target)?;
             Ok(aside)
         }
         Err(error) => Err(format!("Error while reading \"{}\": {}", aside.to_string_lossy(), error)),
@@ -1000,6 +1006,59 @@ pub fn get_effective_value(key: &str) -> Result<Option<(String, ConfigScope)>, S
     }
 
     Ok(None)
+}
+
+/// The bearer token to dial the configured remote with: [`ENV_REMOTE_TOKEN`] when it is set, else
+/// the effective [`KEY_REMOTE_TOKEN`] ([`get_effective_value`]).
+///
+/// The variable is only read, never stored, so a command that remembers a token (`clone`,
+/// `remote move`) remembers only one given on its command line.
+///
+/// # Returns
+/// * `Ok(Some(String))` - The token.
+/// * `Ok(None)`         - Neither the variable nor the key is set.
+/// * `Err(String)`      - The variable is set but empty, holds a control character, or is not
+///                        valid Unicode (refused rather than read as unset, so a missing CI
+///                        secret is not silently replaced by a token from a configuration file),
+///                        or a configuration file could not be read.
+pub fn remote_token() -> Result<Option<String>, String> {
+    match environment_token(std::env::var_os(ENV_REMOTE_TOKEN))? {
+        Some(token) => Ok(Some(token)),
+        None => Ok(get_effective_value(KEY_REMOTE_TOKEN)?.map(|(value, _)| value)),
+    }
+}
+
+/// The token [`ENV_REMOTE_TOKEN`] holds, given the variable's value (`None` when it is unset).
+///
+/// # Returns
+/// * `Ok(Some(String))` - The variable holds a token.
+/// * `Ok(None)`         - The variable is unset.
+/// * `Err(String)`      - The variable is set but blank ([`is_blank`]), holds a control character
+///                        (a newline from a secret file), or is not valid Unicode.
+pub fn environment_token(value: Option<std::ffi::OsString>) -> Result<Option<String>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+
+    match value.into_string() {
+        Ok(token) if is_blank(&token) => Err(format!(
+            "The environment variable {} is set but empty. Give it the remote's token, or unset it \
+             if no token should come from the environment.",
+            ENV_REMOTE_TOKEN
+        )),
+        Ok(token) if token.chars().any(char::is_control) => Err(format!(
+            "The environment variable {} holds a control character (a trailing newline, perhaps), \
+             which a token cannot carry. Give it the token alone, or unset it if no token should \
+             come from the environment.",
+            ENV_REMOTE_TOKEN
+        )),
+        Ok(token) => Ok(Some(token)),
+        Err(_) => Err(format!(
+            "The environment variable {} is not valid Unicode, so it cannot be sent as a token. Give \
+             it the remote's token, or unset it if no token should come from the environment.",
+            ENV_REMOTE_TOKEN
+        )),
+    }
 }
 
 /// Set the value of a configuration key in the configuration file of the given scope.
@@ -1688,10 +1747,15 @@ fn dangling_link_in(path: &Path) -> Option<PathBuf> {
 /// * `Ok(())`      - The edited document parses completely and was written.
 /// * `Err(String)` - It does not parse (naming the offending key), or the write failed.
 fn write_validated(path: &Path, document: &DocumentMut) -> Result<(), String> {
-    parse_config(document, path)?;
+    let config = parse_config(document, path)?;
 
-    file_utils::replace_file_atomically(path, document.to_string().as_bytes())
-        .map_err(|e| format!("Error while writing configuration file \"{}\": {}", path.to_string_lossy(), e))
+    // A file that holds the token is readable by its owner alone from this write on.
+    let content = document.to_string();
+    let written = match config.remote.token {
+        Some(_) => file_utils::replace_secret_file_atomically(path, content.as_bytes(), path),
+        None => file_utils::replace_file_atomically(path, content.as_bytes()),
+    };
+    written.map_err(|e| format!("Error while writing configuration file \"{}\": {}", path.to_string_lossy(), e))
 }
 
 /// Run one edit of the configuration file at `path` — its load, its decision and its write —
@@ -1836,6 +1900,29 @@ fn remove_value_from_document(document: &mut DocumentMut,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The variable's value is the token as given; unset is no token; a blank or non-Unicode value
+    /// is refused by name rather than read as unset. Revert: read a blank value as unset
+    /// (`Ok(None)`) → the blank rows are not refused → red.
+    #[test]
+    fn the_environment_token_is_taken_as_given_or_refused() {
+        assert_eq!(environment_token(None), Ok(None));
+        assert_eq!(environment_token(Some(" t0k en ".into())), Ok(Some(" t0k en ".to_string())));
+        for blank in ["", "  "] {
+            let refused = environment_token(Some(blank.into())).unwrap_err();
+            assert!(refused.contains("FORKLIFT_REMOTE_TOKEN is set but empty"), "{:?}: {}", blank, refused);
+        }
+        for controlled in ["tok\n", "t\tok"] {
+            let refused = environment_token(Some(controlled.into())).unwrap_err();
+            assert!(refused.contains("FORKLIFT_REMOTE_TOKEN holds a control character"), "{:?}: {}", controlled, refused);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let refused = environment_token(Some(std::ffi::OsString::from_vec(vec![0x66, 0xff]))).unwrap_err();
+            assert!(refused.contains("FORKLIFT_REMOTE_TOKEN is not valid Unicode"), "{}", refused);
+        }
+    }
 
     /// A lossy repair that names no dropped entry (the damage may have hidden a line) is never
     /// told as one that kept everything. Revert: choose the sentence by `dropped` and `cut` alone
