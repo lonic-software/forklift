@@ -13771,13 +13771,13 @@ fn a_re_signed_lift_whose_local_head_did_not_move_catches_up_without_a_conflict(
 
 /// A re-signing replay can land on the remote and then fail to move the local head. Those cells
 /// stay named by a lift that auto-merges and goes again, whose second attempt finds the replay on
-/// the remote and re-signs nothing, and by a lower's --json error. The lift names the pallet as
-/// lifted too, in its --json error and in a human's report lines.
+/// the remote and re-signs nothing, and by a lower's error. Both name the pallet as lifted too, in
+/// a --json error and in a human's report lines.
 // Revert: let the replay report its re-signed cells only once the local head moved → both go unsaid.
-// Revert: record the replayed pallet only once the local head moved → the lift's two go unsaid.
+// Revert: record the replayed pallet only once the local head moved → the pallet goes unsaid.
 #[test]
 fn a_replay_that_landed_and_then_failed_names_its_re_signed_cells() {
-    for (command, json) in [("lift", true), ("lift", false), ("lower", true)] {
+    for (command, json) in [("lift", true), ("lift", false), ("lower", false), ("lower", true)] {
         let area = TestArea::new(&format!("resign-landed-then-failed-{}-{}", command, json));
         let server = Server::start(&area, None);
 
@@ -13828,13 +13828,19 @@ fn a_replay_that_landed_and_then_failed_names_its_re_signed_cells() {
             let message = json_of(&failed)["error"]["message"].as_str().unwrap().to_string();
             assert!(message.contains("Also: the remote now holds @kv ") && message.contains("re-signed under your current key"), "{}: {}", command, message);
             assert_eq!(message.matches("re-signed under your current key").count(), 1, "{}: {}", command, message);
-            if command == "lift" {
-                assert_eq!(message.matches("lifted the @kv pallet").count(), 1, "{}", message);
-            }
+            let pallet = match command {
+                "lift" => "lifted the @kv pallet",
+                _ => "Also: the local @kv changes were replayed onto the remote's and lifted.",
+            };
+            assert_eq!(message.matches(pallet).count(), 1, "{}: {}", command, message);
         } else {
             let printed = stdout(&failed);
-            assert_eq!(printed.matches("Lifted the @kv pallet.").count(), 1, "{}{}", printed, stderr(&failed));
-            assert!(printed.contains("Re-signed @kv "), "{}{}", printed, stderr(&failed));
+            let pallet = match command {
+                "lift" => "Lifted the @kv pallet.",
+                _ => "Replayed the local @kv changes onto the remote's and lifted them.",
+            };
+            assert_eq!(printed.matches(pallet).count(), 1, "{}: {}{}", command, printed, stderr(&failed));
+            assert!(printed.contains("Re-signed @kv "), "{}: {}{}", command, printed, stderr(&failed));
         }
         if command == "lift" {
             // Only an auto-merge moves the local head in a lift.
@@ -13843,13 +13849,15 @@ fn a_replay_that_landed_and_then_failed_names_its_re_signed_cells() {
     }
 }
 
-/// A lower that stops only on one meta pallet's conflict still names the cells another pallet's
-/// replay re-signed onto the remote: under --json in its error, for a human in the report lines.
-// Revert: leave `with_resigned` off the conflict exit → the re-signed @tags goes unsaid under --json.
+/// A lower that stops on one meta pallet's conflict, or on its working pallet's own failure, still
+/// names another pallet's replay that it lifted and the cells that replay re-signed onto the
+/// remote: under --json in its error, for a human in the report lines.
+// Revert: leave `with_resigned` off the --json exits → the re-signed @tags goes unsaid.
+// Revert: leave `with_replayed` off the --json exits → the replayed @tags goes unsaid.
 #[test]
-fn a_conflicted_lower_names_the_cells_another_replay_re_signed() {
-    for json in [true, false] {
-        let area = TestArea::new(&format!("resign-then-conflict-{}", json));
+fn a_lower_that_stops_after_a_replay_names_what_the_replay_landed() {
+    for (json, pallet_fails) in [(true, false), (false, false), (true, true), (false, true)] {
+        let area = TestArea::new(&format!("resign-then-stop-{}-{}", json, pallet_fails));
         let server = Server::start(&area, None);
 
         prepare_warehouse(&area, "a", &server.url);
@@ -13871,20 +13879,42 @@ fn a_conflicted_lower_names_the_cells_another_replay_re_signed() {
         assert_success(&area.forklift("c", &["tag", "create", "c1", "main"]));
         assert_success(&area.forklift("c", &["lift"]));
 
+        // The working pallet's own failure: the clone's position names a pallet the remote lacks.
+        if pallet_fails {
+            stand_bay_at(&area, "b", "fresh", "");
+        }
+
         // @tags replays b's tag re-signed and lifts it; @kv conflicts on ci.
         let args: &[&str] = if json { &["--json", "lower"] } else { &["lower"] };
-        let conflicted = area.forklift("b", args);
-        assert_eq!(conflicted.status.code(), Some(24), "{}{}", stdout(&conflicted), stderr(&conflicted));
+        let stopped = area.forklift("b", args);
+        assert!(!stopped.status.success(), "{}{}", stdout(&stopped), stderr(&stopped));
+        // The working pallet's failure outranks the conflict, whose exit is 24.
+        if pallet_fails {
+            assert_ne!(stopped.status.code(), Some(24), "{}{}", stdout(&stopped), stderr(&stopped));
+            if !json {
+                assert!(stderr(&stopped).contains("The remote has no pallet \"fresh\""), "{}", stderr(&stopped));
+            }
+        } else {
+            assert_eq!(stopped.status.code(), Some(24), "{}{}", stdout(&stopped), stderr(&stopped));
+        }
         if json {
-            let value = json_of(&conflicted);
-            assert_eq!(value["error"]["code"], "meta_conflict", "{}", value);
-            assert_eq!(value["error"]["details"]["pallets"][0]["pallet"], "@kv", "{}", value);
+            let value = json_of(&stopped);
+            let code = if pallet_fails { "pallet_not_found" } else { "meta_conflict" };
+            assert_eq!(value["error"]["code"], code, "{}", value);
+            if !pallet_fails {
+                assert_eq!(value["error"]["details"]["pallets"][0]["pallet"], "@kv", "{}", value);
+            }
             let message = value["error"]["message"].as_str().unwrap();
             assert!(message.contains("Also: the remote now holds @tags "), "{}", message);
             assert_eq!(message.matches("re-signed under your current key").count(), 1, "{}", message);
+            let replayed = "Also: the local @tags changes were replayed onto the remote's and lifted.";
+            assert_eq!(message.matches(replayed).count(), 1, "{}", message);
         } else {
-            assert!(stdout(&conflicted).contains("Re-signed @tags "), "{}{}", stdout(&conflicted), stderr(&conflicted));
-            assert!(!stderr(&conflicted).contains("re-signed under your current key"), "{}", stderr(&conflicted));
+            let printed = stdout(&stopped);
+            assert!(printed.contains("Re-signed @tags "), "{}{}", printed, stderr(&stopped));
+            assert!(printed.contains("Replayed the local @tags changes onto the remote's and lifted them."), "{}{}", printed, stderr(&stopped));
+            assert!(!stderr(&stopped).contains("re-signed under your current key"), "{}", stderr(&stopped));
+            assert!(!stderr(&stopped).contains("were replayed onto the remote's"), "{}", stderr(&stopped));
         }
         assert_eq!(remote_pallet_head(&server, "@tags"), Some(area.read_file("b/.forklift/meta/tags").trim().to_string()));
     }

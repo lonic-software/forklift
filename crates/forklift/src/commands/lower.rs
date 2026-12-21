@@ -174,8 +174,8 @@ pub async fn handle_command(pallet: Option<String>,
         adopted_genesis: trust.adopted_genesis,
         office_moved: trust.office_moved,
         meta_adopted: meta.adopted,
-        meta_replayed: meta.replayed,
-        meta_restamped: meta.restamped,
+        meta_replayed: meta.landed.pallets().to_vec(),
+        meta_restamped: meta.landed.resigned().to_vec(),
         meta_conflicts: meta.conflicts,
         meta_failed: meta.failed,
         pallet: named.clone().unwrap_or(current),
@@ -211,38 +211,18 @@ pub async fn handle_command(pallet: Option<String>,
     // The most severe outcome decides the exit: the working pallet's own failure, then a meta
     // pallet that failed, then a meta conflict. The report shows what did go through.
     if let Err(why) = lowered {
-        // The human lines name the re-signed cells; a --json error has only its message.
-        let why = match output::is_json() {
-            true => with_resigned(why, &report.meta_restamped),
-            false => {
-                report.render_meta();
-                why
-            }
-        };
+        let why = report.refused(why, false);
 
         return Err(with_meta_conflicts(with_meta_failures(why, &report.meta_failed), &report.meta_conflicts));
     }
 
     if !report.meta_failed.is_empty() || !report.meta_conflicts.is_empty() {
-        if !output::is_json() {
-            report.render_human();
-        }
+        let error = match report.meta_failed.is_empty() {
+            false => meta_failure_error(&report.meta_failed),
+            true => meta_conflict_refusal(&report.meta_conflicts, &report.pallet, &report.head),
+        };
 
-        if !report.meta_failed.is_empty() {
-            let error = meta_failure_error(&report.meta_failed);
-
-            return Err(match output::is_json() {
-                true => with_resigned(error, &report.meta_restamped),
-                false => error,
-            });
-        }
-
-        let refusal = meta_conflict_refusal(&report.meta_conflicts, &report.pallet, &report.head);
-
-        return Err(match output::is_json() {
-            true => with_resigned(refusal, &report.meta_restamped),
-            false => refusal,
-        });
+        return Err(report.refused(error, true));
     }
 
     output::emit(&report);
@@ -1019,6 +999,23 @@ pub(crate) struct LowerReport {
 }
 
 impl LowerReport {
+    /// The error `why` of an exit after the meta pallets synced, said with what went onto the remote
+    /// all the same. The human lines print the report, only its trust and meta lines when the pallet
+    /// itself failed (`lowered` false); a --json error has only its message, so the replays lifted and
+    /// the cells re-signed are named there.
+    fn refused(&self, why: String, lowered: bool) -> String {
+        if output::is_json() {
+            return with_resigned(with_replayed(why, &self.meta_replayed), &self.meta_restamped);
+        }
+
+        match lowered {
+            true => self.render_human(),
+            false => self.render_meta(),
+        }
+
+        why
+    }
+
     /// The trust and meta pallet lines: what synced before the working pallet.
     fn render_meta(&self) {
         if let Some(genesis) = &self.adopted_genesis {
@@ -1308,8 +1305,10 @@ fn parse_keeps(specs: &[String]) -> Result<Keeps, String> {
 #[derive(Default)]
 struct MetaSync {
     adopted: Vec<String>,
-    replayed: Vec<String>,
-    restamped: Vec<String>,
+
+    /// The replays the remote took and the cells they re-signed, recorded at the remote write, so
+    /// a replay whose local head then failed to move is named all the same.
+    landed: Landed,
     conflicts: Vec<MetaPalletConflicts>,
     failed: Vec<MetaPalletFailure>,
 }
@@ -1369,19 +1368,13 @@ async fn sync_meta(client: &RemoteClient,
         let keep = keeps.get(name).unwrap_or(&no_keeps);
 
         let reconciled = match meta_tree::meta_rules(name) {
-            Some(rules) => {
-                // Lower names its replays only once the local head moved, but the cells a replay
-                // re-signed onto the remote are named however the local write went after it.
-                let mut landed = Landed::default();
-                let reconciled = replay(client, info, name, rules, *remote_head, None, "lower", keep, &mut landed).await;
-                sync.restamped.extend_from_slice(landed.resigned());
-                reconciled
-            }
+            Some(rules) => replay(client, info, name, rules, *remote_head, None, "lower", keep, &mut sync.landed).await,
             None => Err(format!("The @{} pallet diverged from the remote and has no rules to replay it.", name)),
         };
 
         match reconciled {
-            Ok(Reconciled::Replayed) => sync.replayed.push(wire),
+            // Recorded at the remote write, only when the remote took the replay.
+            Ok(Reconciled::Replayed) => {}
             Ok(Reconciled::Adopted) => sync.adopted.push(wire),
             Ok(Reconciled::Conflicts(conflicts)) => sync.conflicts.push(conflicts),
             Err(error) => sync.failed.push(MetaPalletFailure::new(wire, error)),
@@ -1786,6 +1779,19 @@ pub(crate) fn with_resigned(error: String, resigned: &[String]) -> String {
     forklift_core::error::append_to_message(error, &format!(
         "Also: the remote now holds {} re-signed under your current key.",
         resigned.join(", ")
+    ))
+}
+
+/// `error`, naming the meta pallets whose replay was lifted to the remote (`replayed`) for a reader
+/// with no report of them: they landed, whatever happened to their local heads after.
+fn with_replayed(error: String, replayed: &[String]) -> String {
+    if replayed.is_empty() {
+        return error;
+    }
+
+    forklift_core::error::append_to_message(error, &format!(
+        "Also: the local {} changes were replayed onto the remote's and lifted.",
+        crate::commands::lift::join_parts(replayed)
     ))
 }
 

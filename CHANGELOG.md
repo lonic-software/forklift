@@ -1025,6 +1025,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   re-signed under your current key". A replay's own refusal no longer lists them. A lift's human
   report also says when it sent the remote a trust anchor or replaced it with a re-genesis. The exit
   statuses are unchanged.
+- **A failed `lower` says which meta pallets it replayed onto the remote.** A `lower` that replays a
+  meta pallet's local changes onto the remote's and lifts them, then stops on its working pallet, on
+  another meta pallet that failed or on a conflict, now names the replayed pallets in every `--json`
+  error: "Also: the local … changes were replayed onto the remote's and lifted." Before, only a
+  successful report listed them, so a script read a replay that landed as one that never happened.
+  A replay the remote took whose local head then failed to move is now named that way too, beside
+  its failure: in a human's "Replayed the local …" lines and in the `--json` error. A replay is
+  named only when the remote took it.
 - **The AWS head refuses a trust anchor that leaves out a pallet head it holds.** Like
   `forklift-server`, it now answers `PUT /v1/trust` with a `409` when a pallet head the warehouse
   holds is outside the new anchor's boundary, `@office` aside, a first anchor's as well as a trust
