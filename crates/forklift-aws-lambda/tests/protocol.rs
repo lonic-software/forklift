@@ -6674,10 +6674,11 @@ fn withheld_content_is_refused_451_on_every_route() {
 
 /// FORK-486: a withheld item that does not read refuses every route that reads what the host
 /// withholds as `withheld_damaged`, never serving or taking anything as if nothing were withheld,
-/// and so do the refusals that read the items only to say why: a ref update whose new head was
-/// never uploaded, and a first anchor whose adopted history the store lacks.
+/// and so does a ref update whose new head was never uploaded, which reads the items only to say
+/// why. A first anchor's refusal is checked in
+/// `a_first_anchor_adopting_history_naming_withheld_content_says_so`.
 // Mutations: leave `decode`'s refusal unframed → every row is a bare error → red. Let the ref
-// update's or the anchor's refusal swallow a damaged listing → that row is the plain 422 → red.
+// update's refusal swallow a damaged listing → that row is the plain 422 → red.
 #[test]
 fn a_damaged_withheld_item_refuses_every_route_as_withheld_damaged() {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());

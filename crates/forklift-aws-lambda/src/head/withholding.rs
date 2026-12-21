@@ -307,7 +307,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     }
 
     /// The `451` for `hash`, with the statement its withheld item holds now: for an item added
-    /// after this request's listing. Its item cannot be read, or is gone, answers `500`.
+    /// after this request's listing. An item that does not read is `withheld_damaged` (`503`); one
+    /// that is gone answers `500`.
     pub(super) fn withheld_refusal(&self, hash: &str) -> HeadError {
         let item = self.refs.get_item(ItemKey::Withheld(hash))
             .and_then(|stored| stored.ok_or_else(|| format!("The withheld item for {} applies, and cannot be found.", hash)))

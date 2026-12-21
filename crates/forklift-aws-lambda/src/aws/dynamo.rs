@@ -1150,11 +1150,13 @@ impl RefStore for DynamoRefStore {
                 return Ok(None);
             };
 
-            // An item with no readable state is not one this build wrote; reading it as absent
-            // would start a redaction over as pending, or a round of chunk deletion over.
+            // A withheld item read as absent would serve what its host withholds.
             if matches!(key, ItemKey::Withheld(_)) {
                 return withheld_state(&entity, &item).map(Some);
             }
+
+            // An item with no readable state is not one this build wrote; reading it as absent
+            // would start a redaction over as pending, or a round of chunk deletion over.
 
             match item.get(ATTR_STATE).and_then(|value| value.as_s().ok()) {
                 Some(state) => Ok(Some(state.clone())),
