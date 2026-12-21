@@ -3693,21 +3693,21 @@ A command not listed here either reports only the generic human-message shape `{
       "type": "string"
     },
     "meta_failed": {
-      "description": "The meta pallets that failed to lift. Never in a successful report: a failure makes the\ncommand fail, after the rest have gone through.",
+      "description": "The meta pallets that failed to lift, in the last attempt that tried them. Never in a\nsuccessful report: a failure makes the command fail, after the rest have gone through.",
       "items": {
         "$ref": "#/$defs/MetaPalletFailure"
       },
       "type": "array"
     },
     "meta_pallets": {
-      "description": "The meta pallets (e.g. `@manifest`) lifted with new parcels.",
+      "description": "The meta pallets (e.g. `@manifest`) lifted with new parcels, in any attempt of an\nauto-merged lift.",
       "items": {
         "type": "string"
       },
       "type": "array"
     },
     "meta_resigned": {
-      "description": "The cells (`<pallet> <path>`) a meta pallet's lift re-signed under the current key: written\nhere before trust was established, and replayed under it.",
+      "description": "The cells (`<pallet> <path>`) a meta pallet's lift re-signed under the current key: written\nhere before trust was established, and replayed under it. In any attempt of an auto-merged\nlift, including one whose meta pallet then failed.",
       "items": {
         "type": "string"
       },
@@ -3730,7 +3730,7 @@ A command not listed here either reports only the generic human-message shape `{
       "type": "integer"
     },
     "office_new_parcels": {
-      "description": "The parcels the office lift uploaded, when one happened.",
+      "description": "The parcels the office lifts uploaded, when one happened, summed over every attempt of an\nauto-merged lift.",
       "format": "uint",
       "minimum": 0,
       "type": [
