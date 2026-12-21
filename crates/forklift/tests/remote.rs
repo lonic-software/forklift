@@ -4546,6 +4546,9 @@ fn a_sparse_warehouse_adopts_in_full_a_meta_parcel_its_user_head_descends_from()
     assert_success(&area.forklift("a", &["tag", "create", "v1", "main"]));
     let newer = tags_head();
 
+    // Main lifts first: a lift holds back a tag whose parcel the remote does not hold.
+    assert_success(&area.forklift("a", &["lift"]));
+
     // Stacked for real, so signed: a pallet starting at the meta head, with the bay put on it by
     // hand, since nothing would shift to a tree holding the metadata folder.
     let held = user_head(&area, "a", "main");
