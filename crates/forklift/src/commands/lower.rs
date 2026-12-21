@@ -950,8 +950,7 @@ pub(crate) struct LowerReport {
     meta_adopted: Vec<String>,
 
     /// Meta pallets (e.g. `@kv`) whose local net change was replayed onto the remote head and
-    /// lifted. A replay the remote took whose local head then failed to move is named here too, and
-    /// in `meta_failed`.
+    /// lifted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     meta_replayed: Vec<String>,
 
@@ -1374,8 +1373,8 @@ async fn sync_meta(client: &RemoteClient,
         };
 
         match reconciled {
-            // Recorded at the write already, unless the remote held the replayed parcel before it.
-            Ok(Reconciled::Replayed) => sync.landed.lifted(wire),
+            // Recorded at the remote write, only when the remote took the replay.
+            Ok(Reconciled::Replayed) => {}
             Ok(Reconciled::Adopted) => sync.adopted.push(wire),
             Ok(Reconciled::Conflicts(conflicts)) => sync.conflicts.push(conflicts),
             Err(error) => sync.failed.push(MetaPalletFailure::new(wire, error)),
@@ -1792,7 +1791,7 @@ fn with_replayed(error: String, replayed: &[String]) -> String {
 
     forklift_core::error::append_to_message(error, &format!(
         "Also: the local {} changes were replayed onto the remote's and lifted.",
-        replayed.join(", ")
+        crate::commands::lift::join_parts(replayed)
     ))
 }
 

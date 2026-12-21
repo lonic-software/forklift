@@ -324,7 +324,7 @@ fn landed_parts(anchor: Option<AnchorSent>, office: Option<usize>, meta: &[Strin
 }
 
 /// `parts` joined as a list in prose: "a", "a and b", "a, b and c".
-fn join_parts(parts: &[String]) -> String {
+pub(crate) fn join_parts(parts: &[String]) -> String {
     match parts {
         [] => String::new(),
         [only] => only.clone(),

@@ -13888,7 +13888,13 @@ fn a_lower_that_stops_after_a_replay_names_what_the_replay_landed() {
         let args: &[&str] = if json { &["--json", "lower"] } else { &["lower"] };
         let stopped = area.forklift("b", args);
         assert!(!stopped.status.success(), "{}{}", stdout(&stopped), stderr(&stopped));
-        if !pallet_fails {
+        // The working pallet's failure outranks the conflict, whose exit is 24.
+        if pallet_fails {
+            assert_ne!(stopped.status.code(), Some(24), "{}{}", stdout(&stopped), stderr(&stopped));
+            if !json {
+                assert!(stderr(&stopped).contains("The remote has no pallet \"fresh\""), "{}", stderr(&stopped));
+            }
+        } else {
             assert_eq!(stopped.status.code(), Some(24), "{}{}", stdout(&stopped), stderr(&stopped));
         }
         if json {
