@@ -13943,6 +13943,44 @@ fn unsigned_metadata_lifts_and_lowers_through_a_server_that_never_enrolled() {
     assert_eq!(audit.status.code(), Some(0), "{}{}", stdout(&audit), stderr(&audit));
 }
 
+/// An operator with no key who resolved a conflict is shown one drop that repeats the resolution:
+/// run as printed, it drops the other local change and keeps the remote's side of the conflict.
+// Revert: build the printed drop from the planned changes alone → run as printed, it brings the
+// conflict back.
+#[test]
+fn a_keyless_drop_repeats_the_resolutions_of_its_run() {
+    let area = TestArea::new("keyless-drop-carries");
+    let server = Server::start(&area, None);
+    prepare_warehouse(&area, "a", &server.url);
+    stack_file(&area, "a", "base.txt", "base\n");
+    assert_success(&area.forklift("a", &["office", "enroll"]));
+    assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "green"]));
+    assert_success(&area.forklift("a", &["lift"]));
+
+    // B changes the value A changes too, and adds one of its own.
+    assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
+    assert_success(&area.forklift("b", &["manifest", "set", "main", "ci", "red"]));
+    assert_success(&area.forklift("b", &["manifest", "set", "main", "env", "prod"]));
+    assert_success(&area.forklift("a", &["manifest", "set", "main", "ci", "blue"]));
+    assert_success(&area.forklift("a", &["lift"]));
+
+    let subject = pallet_head(&area, "b", "main");
+    let resolution = format!("@kv:{}/ci=theirs", subject);
+    assert_success(&area.forklift("b", &["config", "set", "operator.identifier", "bob@forklift"]));
+    let keyless = area.forklift("b", &["lower", "--keep", &resolution, "--confirm"]);
+    assert!(!keyless.status.success(), "{}", stdout(&keyless));
+    let said = stderr(&keyless);
+    assert!(said.contains("\"forklift profile keygen\""), "{}", said);
+    let printed = format!("forklift lower --keep @kv:{}/env=theirs --keep {} --confirm", subject, resolution);
+    assert!(said.contains(&format!("drop the local changes with \"{}\"", printed)), "{}", said);
+
+    let command: Vec<&str> = printed.split(' ').skip(1).collect();
+    assert_success(&area.forklift("b", &command));
+    assert_eq!(stdout(&area.forklift("b", &["manifest", "get", "main", "ci"])).trim(), "blue", "the remote's side is kept");
+    assert!(!area.forklift("b", &["manifest", "get", "main", "env"]).status.success(), "the local change is dropped");
+    assert_eq!(remote_pallet_head(&server, "@kv"), Some(area.read_file("b/.forklift/meta/kv").trim().to_string()));
+}
+
 /// A lift that re-signed a cell and landed it on the remote, but could not move the local head
 /// after, says which cells the remote now holds re-signed; the next lower recognises them as the
 /// local change itself rather than a conflict with it.

@@ -29,8 +29,8 @@ use crate::model::operator::Operator;
 use crate::util::manifest_utils::operator_leaf;
 use crate::util::meta_tree::{
     MetaCheckError, broken,
-    self, CellChange, CellEdit, CellEnvelope, CellRead, MetaKind, MetaState, MetaWriter, PalletRules,
-    ParcelChange, Stamp,
+    self, CellChange, CellEdit, CellEnvelope, CellRead, KeepSide, MetaKind, MetaState, MetaWriter,
+    PalletRules, ParcelChange, Stamp,
 };
 use crate::util::office_utils::{self, OfficeState};
 use crate::util::{file_utils, merge_utils, object_utils, pallet_utils};
@@ -917,15 +917,15 @@ pub fn drop_path(merge: &HeldMerge) -> String {
     }
 }
 
-/// "The record(s) with" the one command that drops every held merge record ([`drop_path`]),
-/// followed by the `carried` resolutions (`--keep` flags) the command must repeat. One command,
-/// since a replay that drops only some records is still held by the rest. It takes a replay
-/// without them; a replay with nothing else to publish is empty, and needs no signature.
-pub fn drop_held(held: &[HeldMerge], carried: &[String]) -> String {
-    let keeps: Vec<String> = held.iter()
-        .map(|merge| format!("--keep @{}:{}=theirs", HAUL_PALLET_NAME, drop_path(merge)))
-        .chain(carried.iter().cloned())
-        .collect();
+/// "The record(s) with" the one command that drops every held merge record ([`drop_path`]) and
+/// repeats the run's resolutions `keep` ([`meta_tree::drop_keeps`]). One command, since a replay
+/// that drops only some records is still held by the rest. It takes a replay without them; a
+/// replay with nothing else to publish is empty, and needs no signature.
+pub fn drop_held(held: &[HeldMerge], keep: &BTreeMap<String, KeepSide>) -> Result<String, String> {
+    let dropped: Vec<String> = held.iter()
+        .map(|merge| HaulRules.resolution_path(&drop_path(merge)))
+        .collect::<Result<_, _>>()?;
+    let keeps = meta_tree::drop_keeps(HAUL_PALLET_NAME, &HaulRules, keep, &dropped);
 
     let what = match held.len() {
         1 => "the record",
@@ -940,7 +940,7 @@ pub fn drop_held(held: &[HeldMerge], carried: &[String]) -> String {
         (_, [rest @ .., last]) => format!(" (which drops hauls {} and {}, not on the remote yet)", rest.join(", "), last),
     };
 
-    format!("{} with \"forklift lower {} --confirm\"{}", what, keeps.join(" "), note)
+    Ok(format!("{} with \"forklift lower {} --confirm\"{}{}", what, keeps.args(), note, keeps.widened_note()))
 }
 
 /// Stack edits to the local `@haul` head as one parcel by `writer`. `None` when they changed
