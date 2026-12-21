@@ -1,12 +1,12 @@
 //! What a lift or a lower put on the remote, and how each of their error exits says so.
 //!
-//! An exit is an [`Exit`], and [`Landed::told`] is the only way from one to the command's error. An
-//! [`Exit::Unsaid`] error gets the whole landed set appended there. An [`Exit::Said`] one is returned
-//! as it is, and its payload is private to this module: only [`Landed::stopped`] and
-//! [`Landed::meta_stopped`] build one, from the landed set and the output mode. Under `--json` they
-//! write the set into the error; for the human lines they print it, through a [`Shown`] that only
-//! [`Landed::lines`] makes. So no exit can skip the set: the compiler refuses a `Said` built anywhere
-//! else.
+//! An exit is an [`Exit`], opaque outside this module: a `?` or `from` makes one that has not said
+//! what landed, and [`Landed::told`] is the only way from one to the command's error, appending the
+//! whole landed set there. Only [`Landed::stopped`] and [`Landed::meta_stopped`] make one that has
+//! said it already, from the landed set and the output mode: under `--json` they write the set into
+//! the error; for the human lines they take a [`Shown`], which only [`Landed::lines`] makes, by
+//! printing a landed set's lines. So the compiler refuses an exit that reads its error out without
+//! `told`, and one that claims the set was said without building it here.
 
 use forklift_core::util::remote_utils::AnchorSent;
 use crate::commands::lower::{self, MetaPalletConflicts, MetaPalletFailure};
@@ -44,28 +44,28 @@ pub(crate) struct Landed {
     conflicts: Vec<MetaPalletConflicts>,
 }
 
-/// How an attempt failed: with an error that does not yet say what the command put on the remote
-/// (`Unsaid`), or with one that the landed set has already been told with (`Said`).
-pub(crate) enum Exit {
-    Unsaid(String),
-    Said(Said),
-}
+/// How an attempt failed. Its error is read out only by [`Landed::told`].
+pub(crate) struct Exit(Told);
 
-/// An error the landed set has been told with: built only in this module, from a [`Landed`].
-pub(crate) struct Said(String);
+/// An error that does not yet say what the command put on the remote (`Unsaid`), or one the landed
+/// set has already been told with (`Said`), built only in this module from a [`Landed`].
+enum Told {
+    Unsaid(String),
+    Said(String),
+}
 
 /// Proof that the landed set's human lines were printed: made only by [`Landed::lines`].
 pub(crate) struct Shown(());
 
 impl From<String> for Exit {
     fn from(why: String) -> Self {
-        Exit::Unsaid(why)
+        Exit(Told::Unsaid(why))
     }
 }
 
 impl From<forklift_core::error::CoreError> for Exit {
     fn from(error: forklift_core::error::CoreError) -> Self {
-        Exit::Unsaid(error.into())
+        Exit(Told::Unsaid(error.into()))
     }
 }
 
@@ -166,7 +166,8 @@ impl Landed {
         &self.failed
     }
 
-    /// Whether nothing went onto the remote beside the working pallet, and nothing failed to.
+    /// Whether nothing went onto the remote beside the working pallet, and no meta pallet failed to.
+    /// Conflicts are not counted: only a lower has them.
     pub(crate) fn is_empty(&self) -> bool {
         self.anchor.is_none() && self.office.is_none() && self.lifted.is_empty() && self.failed.is_empty()
     }
@@ -185,11 +186,11 @@ impl Landed {
     /// (it is not undone), the cells re-signed onto the remote, and the meta pallets that failed or
     /// conflicted; a `Said` error as it is.
     pub(crate) fn told(&self, exit: Exit) -> String {
-        match exit {
-            Exit::Unsaid(why) => {
+        match exit.0 {
+            Told::Unsaid(why) => {
                 lower::with_meta_conflicts(lower::with_meta_failures(self.in_words(why), &self.failed), &self.conflicts)
             }
-            Exit::Said(Said(why)) => why,
+            Told::Said(why) => why,
         }
     }
 
@@ -198,12 +199,12 @@ impl Landed {
     /// the landed set's lines, and the error names the rest.
     pub(crate) fn stopped(&self, why: String, show: impl FnOnce(&Landed) -> Shown) -> Exit {
         if output::is_json() {
-            return Exit::Unsaid(why);
+            return Exit(Told::Unsaid(why));
         }
 
         let Shown(()) = show(self);
 
-        Exit::Said(Said(lower::with_meta_conflicts(lower::with_meta_failures(why, &self.failed), &self.conflicts)))
+        Exit(Told::Said(lower::with_meta_conflicts(lower::with_meta_failures(why, &self.failed), &self.conflicts)))
     }
 
     /// A failure whose `error` is the meta pallets' own. Under `--json` it is told with what went
@@ -211,12 +212,12 @@ impl Landed {
     /// landed set's lines.
     pub(crate) fn meta_stopped(&self, error: String, show: impl FnOnce(&Landed) -> Shown) -> Exit {
         if output::is_json() {
-            return Exit::Said(Said(self.in_words(error)));
+            return Exit(Told::Said(self.in_words(error)));
         }
 
         let Shown(()) = show(self);
 
-        Exit::Said(Said(error))
+        Exit(Told::Said(error))
     }
 
     /// `why`, followed by what went onto the remote all the same, and the cells re-signed there.

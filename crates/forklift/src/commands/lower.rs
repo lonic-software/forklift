@@ -1042,7 +1042,6 @@ impl LowerReport {
         for pallet in &self.meta_adopted {
             println!("Updated the {} pallet from the remote.", pallet);
         }
-
     }
 
     /// The meta pallets that conflicted or failed: nothing was lifted for them.

@@ -129,7 +129,7 @@ impl Lift {
                     self.landed.office(new_parcels);
                 }
 
-                return Err(Exit::Unsaid(failure.why));
+                return Err(Exit::from(failure.why));
             }
         }
 
@@ -153,7 +153,7 @@ impl Lift {
             lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, None, &mut self.landed).await;
 
             // "Nothing to lift" only where nothing else went through or failed to.
-            return Err(Exit::Unsaid(match self.landed.is_empty() {
+            return Err(Exit::from(match self.landed.is_empty() {
                 true => format!("Pallet \"{}\" has nothing stacked yet; there is nothing to lift.", pallet),
                 false => format!("Pallet \"{}\" has nothing stacked yet, so it was not lifted.", pallet),
             }));
@@ -178,7 +178,7 @@ impl Lift {
                     Ok(false) => {}
                     Err(why) => {
                         lift_meta(&client, &info, haul_utils::HAUL_PALLET_NAME, None, &mut self.landed).await;
-                        return Err(Exit::Unsaid(why));
+                        return Err(Exit::from(why));
                     }
                 }
             }
