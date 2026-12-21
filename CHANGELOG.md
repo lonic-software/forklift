@@ -1010,6 +1010,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **A `lower --keep` drop that `lower` prints works as printed.** When `lower` was refused for want
+  of a signing key, the command it printed to drop the local changes instead left out the
+  resolutions you had given, so running it brought those conflicts back. Every drop `lower` or
+  `lift` prints now repeats the run's other resolutions, and a drop beneath an `=ours` resolution
+  is printed as `=theirs` at that resolution's path, since a path is resolved only once.
 - **A lift no longer publishes a tag whose parcel the remote does not hold.** `lift` sent `@tags`
   before the working pallet, so a tag on a parcel that never reached the remote (a lift refused
   on a diverged pallet, a tag on a pallet never lifted) was published anyway, and every clone
