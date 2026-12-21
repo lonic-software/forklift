@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use forklift_aws_lambda::reissue::request_token;
 use forklift_aws_lambda::error::Status;
-use forklift_aws_lambda::head::{ObjectReadResult, ObjectWriteResult, TrustResult};
+use forklift_aws_lambda::head::{ObjectReadResult, ObjectWriteResult, TrustResult, SEAL_INSTALL_RESERVE, SEAL_LIFT_RESERVE};
 use forklift_aws_lambda::memory::{MemoryObjectStore, MemoryRefStore};
 use forklift_aws_lambda::scratch::Scratch;
 use forklift_aws_lambda::store::{
@@ -44,6 +44,8 @@ static AREA_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[path = "support/cli_binary.rs"]
 mod cli_binary;
+#[path = "support/seals.rs"]
+mod seals;
 use cli_binary::forklift_binary;
 
 /// The CLI is found in the profile directory from a test executable in either toolchain's layout,
@@ -879,10 +881,11 @@ impl RefStore for RedactionsMoveBeforeTheCommit {
     fn put_trust_if_absent(
         &self,
         anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.inner.put_trust_if_absent(anchor, format, request_token)
+        self.inner.put_trust_if_absent(anchor, seal, format, request_token)
     }
 
     fn replace_trust(
@@ -890,10 +893,11 @@ impl RefStore for RedactionsMoveBeforeTheCommit {
         anchor: &office_utils::TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
-        self.inner.replace_trust(anchor, expected_anchor, office_head, format, request_token)
+        self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
     fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
@@ -1412,7 +1416,7 @@ fn a_writer_promoting_themselves_is_forbidden_and_an_admin_promoting_them_is_not
             RedactionsPrecondition::NotConsumed,
             trust.as_ref().map(|(_, raw)| raw.as_str()),
             None,
-            None,
+            forklift_aws_lambda::store::RefStore::get_item(&head.refs, forklift_aws_lambda::store::ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
             &forklift_aws_lambda::format::gate(&head.refs).expect("format gate"),
             &request_token(),
         ),
@@ -2658,10 +2662,11 @@ impl RefStore for AsyncRefStore {
     fn put_trust_if_absent(
         &self,
         anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.bridge.block_on(suspending(|| self.inner.put_trust_if_absent(anchor, format, request_token)))
+        self.bridge.block_on(suspending(|| self.inner.put_trust_if_absent(anchor, seal, format, request_token)))
     }
 
     fn replace_trust(
@@ -2669,10 +2674,11 @@ impl RefStore for AsyncRefStore {
         anchor: &office_utils::TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
-        self.bridge.block_on(suspending(|| self.inner.replace_trust(anchor, expected_anchor, office_head, format, request_token)))
+        self.bridge.block_on(suspending(|| self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)))
     }
 
     fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
@@ -2819,10 +2825,11 @@ impl RefStore for SharedMemoryRefs {
     fn put_trust_if_absent(
         &self,
         anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.0.put_trust_if_absent(anchor, format, request_token)
+        self.0.put_trust_if_absent(anchor, seal, format, request_token)
     }
 
     fn replace_trust(
@@ -2830,10 +2837,11 @@ impl RefStore for SharedMemoryRefs {
         anchor: &office_utils::TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
-        self.0.replace_trust(anchor, expected_anchor, office_head, format, request_token)
+        self.0.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
     fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
@@ -2907,7 +2915,7 @@ impl RefStore for OfficeMovesAfterTheSnapshot {
                         RedactionsPrecondition::NotConsumed,
                         anchor_bytes.as_deref(),
                         None,
-                        None,
+                        forklift_aws_lambda::store::RefStore::get_item(&*self.inner, forklift_aws_lambda::store::ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                         &forklift_aws_lambda::format::gate(&*self.inner).expect("format gate"),
                         &request_token(),
                     )
@@ -2967,10 +2975,11 @@ impl RefStore for OfficeMovesAfterTheSnapshot {
     fn put_trust_if_absent(
         &self,
         anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.inner.put_trust_if_absent(anchor, format, request_token)
+        self.inner.put_trust_if_absent(anchor, seal, format, request_token)
     }
 
     fn replace_trust(
@@ -2978,10 +2987,11 @@ impl RefStore for OfficeMovesAfterTheSnapshot {
         anchor: &office_utils::TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
-        self.inner.replace_trust(anchor, expected_anchor, office_head, format, request_token)
+        self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
     fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
@@ -3086,7 +3096,7 @@ impl RefStore for AnchorMovesAfterTheSnapshot {
 
             assert_eq!(
                 self.inner
-                    .replace_trust(&self.move_to, &expected, office_head.live(), &forklift_aws_lambda::format::gate(&*self.inner).expect("format gate"), &request_token())
+                    .replace_trust(&self.move_to, &expected, office_head.live(), seals::plant_seal(&*self.inner, &request_token()).lift(), &forklift_aws_lambda::format::gate(&*self.inner).expect("format gate"), &request_token())
                     .expect("inject the concurrent re-genesis"),
                 TrustWriteOutcome::Replaced,
                 "the injected re-genesis must actually land, or the test it feeds proves \
@@ -3100,10 +3110,11 @@ impl RefStore for AnchorMovesAfterTheSnapshot {
     fn put_trust_if_absent(
         &self,
         anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.inner.put_trust_if_absent(anchor, format, request_token)
+        self.inner.put_trust_if_absent(anchor, seal, format, request_token)
     }
 
     fn replace_trust(
@@ -3111,10 +3122,11 @@ impl RefStore for AnchorMovesAfterTheSnapshot {
         anchor: &office_utils::TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
-        self.inner.replace_trust(anchor, expected_anchor, office_head, format, request_token)
+        self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
     fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
@@ -3266,10 +3278,11 @@ impl RefStore for TransientOnCommit {
     fn put_trust_if_absent(
         &self,
         anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.inner.put_trust_if_absent(anchor, format, request_token)
+        self.inner.put_trust_if_absent(anchor, seal, format, request_token)
     }
 
     fn replace_trust(
@@ -3277,10 +3290,11 @@ impl RefStore for TransientOnCommit {
         anchor: &office_utils::TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
-        self.inner.replace_trust(anchor, expected_anchor, office_head, format, request_token)
+        self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
     fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
@@ -3884,7 +3898,7 @@ fn a_concurrently_moved_unrelated_pallet_does_not_refuse_the_commit() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&anchor_bytes),
                 None,
-                None,
+                forklift_aws_lambda::store::RefStore::get_item(&head.refs, forklift_aws_lambda::store::ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&head.refs).expect("format gate"),
                 &request_token(),
             )
@@ -3931,7 +3945,7 @@ fn seeded_trust(office_head: &str) -> (Arc<MemoryRefStore>, TrustAnchorDto, Stri
     };
 
     assert_eq!(
-        store.put_trust_if_absent(&anchor_v1.to_anchor(), &forklift_aws_lambda::format::gate(&*store).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant the incumbent anchor"),
+        store.put_trust_if_absent(&anchor_v1.to_anchor(), seals::plant_seal(&*store, &request_token()).lift(), &forklift_aws_lambda::format::gate(&*store).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant the incumbent anchor"),
         TrustOutcome::Established
     );
 
@@ -3948,7 +3962,7 @@ fn seeded_trust(office_head: &str) -> (Arc<MemoryRefStore>, TrustAnchorDto, Stri
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes),
                 None,
-                None,
+                forklift_aws_lambda::store::RefStore::get_item(&*store, forklift_aws_lambda::store::ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
                 &request_token(),
             )
@@ -4175,16 +4189,17 @@ fn a_re_genesis_lands_over_an_unborn_office_once_the_office_it_adopts_is_lifted(
     assert_eq!(head.handshake().expect("handshake").pallets.get(&office_wire), Some(&new_office));
 }
 
-/// Falsifier 4 (over-tightened direction): a pallet the anchor write never names moving
-/// concurrently must not refuse it. This transaction conditions on exactly two inputs — the
-/// incumbent anchor and the office head — never on "nothing else in the warehouse moved".
+/// Falsifier 4 (over-tightened direction): a pallet moving after the incumbent was read must not
+/// refuse the re-genesis when the anchor's boundary holds the head it moved to. The anchor write
+/// conditions on the incumbent anchor, the office head and the install's own seal, never on
+/// "nothing else in the warehouse moved".
 #[test]
 fn a_concurrently_moved_unrelated_pallet_does_not_refuse_the_re_genesis() {
     let office_head = "0".repeat(64);
     let (store, anchor_v1, bytes) = seeded_trust(&office_head);
 
-    // An ordinary pallet is lifted while the re-genesis is in flight. The anchor write names no
-    // pallet item at all, so this must be invisible to it.
+    // An ordinary pallet is lifted to a head the new anchor's boundary holds. The anchor write
+    // names no pallet item, and the boundary check passes, so the move must be invisible to it.
     assert_eq!(
         store
             .compare_and_set_head(
@@ -4196,7 +4211,7 @@ fn a_concurrently_moved_unrelated_pallet_does_not_refuse_the_re_genesis() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes),
                 None,
-                None,
+                store.get_item(ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
                 &request_token(),
             )
@@ -4204,7 +4219,7 @@ fn a_concurrently_moved_unrelated_pallet_does_not_refuse_the_re_genesis() {
         CasOutcome::Committed
     );
 
-    let mine = re_genesis(&anchor_v1, &office_head, 'c');
+    let mine = TrustAnchorDto { boundary: vec!["e".repeat(64)], ..re_genesis(&anchor_v1, &office_head, 'c') };
     let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
 
     assert_eq!(
@@ -4230,6 +4245,9 @@ struct TransientOnAnchorWrite {
     first: Option<TrustWriteOutcome>,
     /// Fail every attempt after the first with a fault instead.
     fault: bool,
+    /// When set, listing the heads returns only once this time has passed: the install lists them
+    /// under its seal, so this spends the install's time between sealing and the anchor write.
+    listed_at: Option<std::time::SystemTime>,
     tokens: std::sync::Mutex<Vec<String>>,
 }
 
@@ -4241,6 +4259,7 @@ impl TransientOnAnchorWrite {
             refusal: TrustWriteOutcome::Transient(TransientCause::Contended),
             first: None,
             fault: false,
+            listed_at: None,
             tokens: Default::default(),
         }
     }
@@ -4297,6 +4316,9 @@ impl RefStore for TransientOnAnchorWrite {
         self.inner.delete_head(namespace, name, old, office_head, anchor, format, request_token)
     }
     fn list_refs(&self) -> Result<RefListing, String> {
+        if let Some(at) = self.listed_at {
+            std::thread::sleep(at.duration_since(std::time::SystemTime::now()).unwrap_or_default());
+        }
         self.inner.list_refs()
     }
 
@@ -4311,10 +4333,11 @@ impl RefStore for TransientOnAnchorWrite {
     fn put_trust_if_absent(
         &self,
         anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.inner.put_trust_if_absent(anchor, format, request_token)
+        self.inner.put_trust_if_absent(anchor, seal, format, request_token)
     }
 
     fn replace_trust(
@@ -4322,6 +4345,7 @@ impl RefStore for TransientOnAnchorWrite {
         anchor: &office_utils::TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
@@ -4345,7 +4369,7 @@ impl RefStore for TransientOnAnchorWrite {
             return Ok(self.refusal.clone());
         }
 
-        self.inner.replace_trust(anchor, expected_anchor, office_head, format, request_token)
+        self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
     fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
@@ -4439,10 +4463,11 @@ impl RefStore for AnchorMovedOnAnchorWrite {
     fn put_trust_if_absent(
         &self,
         anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.inner.put_trust_if_absent(anchor, format, request_token)
+        self.inner.put_trust_if_absent(anchor, seal, format, request_token)
     }
 
     fn replace_trust(
@@ -4450,6 +4475,7 @@ impl RefStore for AnchorMovedOnAnchorWrite {
         _anchor: &office_utils::TrustAnchor,
         _expected_anchor: &str,
         _office_head: Option<&str>,
+        _seal: forklift_aws_lambda::store::SealLift<'_>,
         _format: &forklift_aws_lambda::FormatFence,
         _request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
@@ -4654,7 +4680,8 @@ fn an_anchor_write_refused_transiently_once_is_reissued_and_lands() {
 }
 
 /// A moved office head is the client's to act on; the anchor write answers it on the first
-/// attempt rather than re-issuing a transaction that can only be refused again.
+/// attempt rather than re-issuing a transaction that can only be refused again, and the install
+/// lifts its seal.
 #[test]
 fn a_moved_office_head_refuses_the_anchor_write_on_the_first_attempt() {
     let office_head = "0".repeat(64);
@@ -4674,17 +4701,28 @@ fn a_moved_office_head_refuses_the_anchor_write_on_the_first_attempt() {
     assert_eq!(err.status, Status::Unprocessable);
     assert!(err.message.contains("re-run the re-genesis from a warehouse in sync with this one"), "{}", err.message);
     assert_eq!(head.refs.tokens().len(), 1);
+    assert!(seal_lifted(&*head.refs.inner), "a refused anchor write lifts the seal");
 }
 
-/// The window check guards the anchor write as it does the commit.
+/// The window check guards the anchor write as it does the commit. The install seals only with
+/// `SEAL_INSTALL_RESERVE` left, so the time runs short here while it lists the heads under its seal:
+/// 1750 ms are left of the anchor write's window, which ends `SEAL_LIFT_RESERVE` before the
+/// deadline. That affords one attempt (1 s, and 500 ms to answer) but not a re-issue after an
+/// attempt still in progress, which first waits 500 ms; each side has 250 ms to spare.
 #[test]
 fn an_anchor_write_near_its_deadline_is_not_reissued() {
     let office_head = "0".repeat(64);
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
-    let head = Head::new(MemoryObjectStore::new(), TransientOnAnchorWrite::new(store, usize::MAX))
-        .with_deadline(std::time::SystemTime::now() + std::time::Duration::from_millis(500));
+    let deadline = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + std::time::Duration::from_millis(300);
+    let listed_at = deadline - SEAL_LIFT_RESERVE - std::time::Duration::from_millis(1750);
+    let head = Head::new(MemoryObjectStore::new(), TransientOnAnchorWrite {
+        refusal: TrustWriteOutcome::Transient(TransientCause::InProgress),
+        listed_at: Some(listed_at),
+        ..TransientOnAnchorWrite::new(store, usize::MAX)
+    })
+    .with_deadline(deadline);
 
     let err = head.put_trust(&Principal::Static, &mine).expect_err("transient contention");
 
@@ -5133,10 +5171,11 @@ impl RefStore for RacesTheDelete {
     fn put_trust_if_absent(
         &self,
         anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.inner.put_trust_if_absent(anchor, format, request_token)
+        self.inner.put_trust_if_absent(anchor, seal, format, request_token)
     }
 
     fn replace_trust(
@@ -5144,10 +5183,11 @@ impl RefStore for RacesTheDelete {
         anchor: &office_utils::TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
-        self.inner.replace_trust(anchor, expected_anchor, office_head, format, request_token)
+        self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
     fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
@@ -5406,7 +5446,7 @@ fn an_office_lift_in_the_bootstrap_window_refuses_a_delete_it_denies() {
                 RedactionsPrecondition::NotConsumed,
                 anchor.as_deref(),
                 None,
-                None,
+                forklift_aws_lambda::store::RefStore::get_item(&*store, forklift_aws_lambda::store::ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
                 &request_token(),
             )
@@ -5858,10 +5898,11 @@ impl RefStore for LosesEveryRescan {
     fn put_trust_if_absent(
         &self,
         anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.inner.put_trust_if_absent(anchor, format, request_token)
+        self.inner.put_trust_if_absent(anchor, seal, format, request_token)
     }
 
     fn replace_trust(
@@ -5869,10 +5910,11 @@ impl RefStore for LosesEveryRescan {
         anchor: &office_utils::TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
-        self.inner.replace_trust(anchor, expected_anchor, office_head, format, request_token)
+        self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
     fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
@@ -7213,7 +7255,8 @@ fn a_withheld_blob_meta_or_adopted_history_names_is_kept_for_good() {
         adopts: Some(adopted),
         replaced: Vec::new(),
     };
-    assert_eq!(head.refs.put_trust_if_absent(&anchor, &fence, &request_token()).expect("trust"), TrustOutcome::Established);
+    let seal = seals::plant_seal(&head.refs, &request_token());
+    assert_eq!(head.refs.put_trust_if_absent(&anchor, seal.lift(), &fence, &request_token()).expect("trust"), TrustOutcome::Established);
 
     let (cell, adopted_cell) = (blob_hash("a cell\n"), blob_hash("an adopted cell\n"));
     for hash in [&cell, &adopted_cell] {
@@ -7620,10 +7663,11 @@ impl RefStore for SealsBeforeTheCommit {
     fn put_trust_if_absent(
         &self,
         anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.inner.put_trust_if_absent(anchor, format, request_token)
+        self.inner.put_trust_if_absent(anchor, seal, format, request_token)
     }
 
     fn replace_trust(
@@ -7631,10 +7675,11 @@ impl RefStore for SealsBeforeTheCommit {
         anchor: &office_utils::TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
-        self.inner.replace_trust(anchor, expected_anchor, office_head, format, request_token)
+        self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
     fn get_item(&self, key: ItemKey<'_>) -> Result<Option<String>, String> {
@@ -7753,4 +7798,602 @@ fn a_commit_refused_on_the_anchor_and_the_seal_names_the_anchor() {
     assert_eq!(commit("absent", None, None), CasOutcome::TrustSealMoved, "read as none, the seal is there now");
     assert_eq!(commit("other", None, Some("{}")), CasOutcome::TrustSealMoved);
     assert_eq!(commit("held", None, Some(&sealed)), CasOutcome::Committed);
+}
+
+// ---------------------------------------------------------------------------------------
+// Installing a trust anchor under the seal: seal, list the heads, check the boundary, write the
+// anchor lifting the seal.
+// ---------------------------------------------------------------------------------------
+
+/// The two installs `PUT /v1/trust` makes.
+#[derive(Clone, Copy, Debug)]
+enum Install {
+    First,
+    Regenesis,
+}
+
+const BOTH_INSTALLS: [Install; 2] = [Install::First, Install::Regenesis];
+
+/// A store ready for `install`, and the anchor it installs, whose boundary is `boundary`. A first
+/// anchor goes to an empty store; a re-genesis replaces `seeded_trust`'s anchor, over its office.
+fn install_fixture(install: Install, boundary: Vec<String>) -> (Arc<MemoryRefStore>, TrustAnchorDto) {
+    match install {
+        Install::First => {
+            let anchor = TrustAnchorDto {
+                genesis: "a".repeat(64),
+                enabled_at: 1_780_000_000,
+                boundary,
+                prior_genesis: None,
+                adopts: None,
+            };
+
+            (Arc::new(MemoryRefStore::new()), anchor)
+        }
+        Install::Regenesis => {
+            let office_head = "0".repeat(64);
+            let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
+
+            (store, TrustAnchorDto { boundary, ..re_genesis(&anchor_v1, &office_head, 'c') })
+        }
+    }
+}
+
+/// Move `name` to `new` as a ref update does, under the anchor and the seal `refs` holds.
+fn plant_head(refs: &MemoryRefStore, namespace: pallet_utils::PalletNamespace, name: &str, new: &str) {
+    let anchor = refs.get_trust().expect("read trust").map(|(_, bytes)| bytes);
+    let seal = refs.get_item(ItemKey::TrustSeal).expect("read the trust seal");
+    let current = refs.get_head(namespace, name).expect("read the head");
+    let outcome = refs.compare_and_set_head(
+        namespace, name, current.live().map_or(ExpectedHead::Unborn, ExpectedHead::At), new,
+        OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, anchor.as_deref(), None, seal.as_deref(),
+        &forklift_aws_lambda::format::gate(refs).expect("format gate"), &request_token(),
+    ).expect("plant");
+    assert_eq!(outcome, CasOutcome::Committed);
+}
+
+/// The stored anchor's bytes.
+fn stored_anchor(refs: &MemoryRefStore) -> Option<String> {
+    refs.get_trust().expect("read trust").map(|(_, bytes)| bytes)
+}
+
+/// Whether the seal item reads lifted.
+fn seal_lifted<R: RefStore + ?Sized>(refs: &R) -> bool {
+    forklift_aws_lambda::head::trust_seal_reads_lifted(refs).expect("read the trust seal")
+}
+
+/// The `503` an install answers when the seal it needs moved under it.
+const INSTALL_CONTENDED: &str = "The trust anchor was not installed: another install or a pallet update changed this \
+    warehouse's trust seal while this install needed it. Try again shortly.";
+
+/// The `503` an install answers when too little of its invocation is left.
+const INSTALL_OUT_OF_TIME: &str =
+    "The trust anchor was not installed: too little of this request's time was left to install it. Try again.";
+
+/// How a seal write the install makes ends, for [`InstallHooks`]: each is answered transient.
+#[derive(Clone, Copy)]
+enum SealWriteFate {
+    /// Answered transient after it was written.
+    Landed,
+    /// Answered transient without being written.
+    Lost,
+    /// Answered transient without being written, and written just after the install reads the
+    /// seal back, as an attempt still in flight lands.
+    LandsLate,
+}
+
+/// Forwards every [`RefStore`] call to a shared [`MemoryRefStore`], with hooks into an install:
+/// `listing` runs inside `list_refs`, before the listing is read, the first time it is called. The
+/// install lists under its seal, so what the hook does lands between the seal and the anchor write.
+/// `seal_write` answers the install's seal write transient, landed or not; `anchor_write_fails`
+/// answers its anchor write with a store error. `before_seal_read` runs before each read of the
+/// seal, and `gate_delay` delays the first format read after the listing.
+struct InstallHooks {
+    inner: Arc<MemoryRefStore>,
+    listing: Box<dyn Fn(&MemoryRefStore)>,
+    listed: Cell<bool>,
+    seal_write: Option<SealWriteFate>,
+    late_seal: RefCell<Option<String>>,
+    anchor_write_fails: bool,
+    before_seal_read: Box<dyn Fn(&MemoryRefStore)>,
+    gate_delay: Cell<Option<std::time::Duration>>,
+}
+
+impl InstallHooks {
+    fn new(inner: Arc<MemoryRefStore>) -> InstallHooks {
+        InstallHooks {
+            inner,
+            listing: Box::new(|_| {}),
+            listed: Cell::new(false),
+            seal_write: None,
+            late_seal: RefCell::new(None),
+            anchor_write_fails: false,
+            before_seal_read: Box::new(|_| {}),
+            gate_delay: Cell::new(None),
+        }
+    }
+
+    fn listing(inner: Arc<MemoryRefStore>, hook: impl Fn(&MemoryRefStore) + 'static) -> InstallHooks {
+        InstallHooks { listing: Box::new(hook), ..InstallHooks::new(inner) }
+    }
+}
+
+impl RefStore for InstallHooks {
+    fn read_format(&self) -> Result<Option<String>, String> {
+        if self.listed.get() {
+            if let Some(delay) = self.gate_delay.take() {
+                std::thread::sleep(delay);
+            }
+        }
+        self.inner.read_format()
+    }
+
+    fn partition_has_items(&self) -> Result<bool, String> {
+        self.inner.partition_has_items()
+    }
+
+    fn get_head(&self, namespace: pallet_utils::PalletNamespace, name: &str) -> Result<RefHead, String> {
+        self.inner.get_head(namespace, name)
+    }
+
+    fn compare_and_set_head(
+        &self,
+        namespace: pallet_utils::PalletNamespace,
+        name: &str,
+        expected: ExpectedHead<'_>,
+        new: &str,
+        office_head: OfficePrecondition<'_>,
+        redactions: RedactionsPrecondition<'_>,
+        anchor: Option<&str>,
+        chunk_fence: Option<&str>,
+        trust_seal: Option<&str>,
+        format: &forklift_aws_lambda::FormatFence,
+        request_token: &str,
+    ) -> Result<CasOutcome, String> {
+        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+    }
+
+    fn delete_head(
+        &self,
+        namespace: pallet_utils::PalletNamespace,
+        name: &str,
+        old: &str,
+        office_head: OfficePrecondition<'_>,
+        anchor: Option<&str>,
+        format: &forklift_aws_lambda::FormatFence,
+        request_token: &str,
+    ) -> Result<CasOutcome, String> {
+        self.inner.delete_head(namespace, name, old, office_head, anchor, format, request_token)
+    }
+
+    fn list_refs(&self) -> Result<RefListing, String> {
+        if !self.listed.replace(true) {
+            (self.listing)(&self.inner);
+        }
+        self.inner.list_refs()
+    }
+
+    fn default_pallet(&self) -> Result<String, String> {
+        self.inner.default_pallet()
+    }
+
+    fn get_trust(&self) -> Result<Option<(office_utils::TrustAnchor, String)>, String> {
+        self.inner.get_trust()
+    }
+
+    fn put_trust_if_absent(
+        &self,
+        anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
+        format: &forklift_aws_lambda::FormatFence,
+        request_token: &str,
+    ) -> Result<TrustOutcome, String> {
+        if self.anchor_write_fails {
+            return Err("the store failed".to_string());
+        }
+        self.inner.put_trust_if_absent(anchor, seal, format, request_token)
+    }
+
+    fn replace_trust(
+        &self,
+        anchor: &office_utils::TrustAnchor,
+        expected_anchor: &str,
+        office_head: Option<&str>,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
+        format: &forklift_aws_lambda::FormatFence,
+        request_token: &str,
+    ) -> Result<TrustWriteOutcome, String> {
+        if self.anchor_write_fails {
+            return Err("the store failed".to_string());
+        }
+        self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
+    }
+
+    fn get_item(&self, key: ItemKey<'_>) -> Result<Option<String>, String> {
+        if key == ItemKey::TrustSeal {
+            (self.before_seal_read)(&self.inner);
+        }
+        let found = self.inner.get_item(key)?;
+
+        if key == ItemKey::TrustSeal {
+            if let Some(state) = self.late_seal.borrow_mut().take() {
+                let write = [ItemWrite { key: ItemKey::TrustSeal, state: &state, expected: found.as_deref() }];
+                let fence = forklift_aws_lambda::format::gate(&*self.inner).expect("format gate");
+                assert_eq!(self.inner.put_items(&write, &fence)?, RedactionWrite::Written, "the late seal lands");
+            }
+        }
+        Ok(found)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+        self.inner.list_withheld()
+    }
+
+    fn put_items(&self, writes: &[ItemWrite<'_>], format: &forklift_aws_lambda::FormatFence) -> Result<RedactionWrite, String> {
+        let sealing = matches!(writes, [ItemWrite { key: ItemKey::TrustSeal, state, .. }] if state.contains(r#""state":"sealed""#));
+
+        match self.seal_write.filter(|_| sealing) {
+            None => self.inner.put_items(writes, format),
+            Some(SealWriteFate::Landed) => {
+                assert_eq!(self.inner.put_items(writes, format)?, RedactionWrite::Written);
+                Ok(RedactionWrite::Transient(TransientCause::FateUnknown))
+            }
+            Some(SealWriteFate::Lost) => Ok(RedactionWrite::Transient(TransientCause::FateUnknown)),
+            Some(SealWriteFate::LandsLate) => {
+                *self.late_seal.borrow_mut() = Some(writes[0].state.to_string());
+                Ok(RedactionWrite::Transient(TransientCause::FateUnknown))
+            }
+        }
+    }
+}
+
+/// (T1) Both installs are refused `409`, in forklift-server's words, while a live head of a user
+/// pallet, or of a meta pallet other than `@office`, lies outside the anchor's boundary: the stored
+/// anchor does not change and the seal is lifted. With the head inside the boundary, the same
+/// install lands.
+// Revert: skip `require_within_boundary` → every refused row lands → red.
+#[test]
+fn an_install_leaving_a_live_head_outside_the_boundary_is_refused() {
+    let outside = "e".repeat(64);
+    let pallets = [(pallet_utils::PalletNamespace::User, "main", "main"), (pallet_utils::PalletNamespace::Meta, "tags", "@tags")];
+
+    for install in BOTH_INSTALLS {
+        for (namespace, name, wire) in pallets {
+            let (store, anchor) = install_fixture(install, vec![]);
+            plant_head(&store, namespace, name, &outside);
+            let before = stored_anchor(&store);
+            let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+
+            let err = head.put_trust(&Principal::Static, &anchor).expect_err("a head outside the boundary");
+            assert_eq!(err.status, Status::Conflict, "{:?} {}: {}", install, wire, err.message);
+            assert_eq!(
+                err.message,
+                format!(
+                    "Pallet \"{}\" here is at {}, which the trust anchor's boundary does not hold: installing the \
+                    anchor would leave that history outside trust. Nothing was written.",
+                    wire, outside
+                )
+            );
+            assert_eq!(stored_anchor(&store), before, "{:?} {}", install, wire);
+            assert!(seal_lifted(&*store), "{:?} {}: the refusal lifts the seal", install, wire);
+
+            let held = TrustAnchorDto { boundary: vec![outside.clone()], ..anchor };
+            assert_eq!(head.put_trust(&Principal::Static, &held).expect("inside the boundary"), TrustResult::Established);
+        }
+    }
+}
+
+/// (T2) `@office`'s own head, a deleted pallet and a pallet never created refuse neither install,
+/// though the boundary holds none of their heads.
+// Revert: check `@office` too → the re-genesis is refused → red. Revert: check the tombstones
+// too → both are refused → red.
+#[test]
+fn an_install_passes_the_office_a_deleted_pallet_and_one_never_created() {
+    let gone = "e".repeat(64);
+
+    for install in BOTH_INSTALLS {
+        let (store, anchor) = install_fixture(install, vec![]);
+        plant_head(&store, pallet_utils::PalletNamespace::User, "gone", &gone);
+        let deleted = store.delete_head(
+            pallet_utils::PalletNamespace::User, "gone", &gone, OfficePrecondition::NotConsumed, stored_anchor(&store).as_deref(),
+            &forklift_aws_lambda::format::gate(&*store).expect("format gate"), &request_token(),
+        ).expect("delete");
+        assert_eq!(deleted, CasOutcome::Committed);
+        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+
+        assert_eq!(head.put_trust(&Principal::Static, &anchor).expect("nothing outside"), TrustResult::Established, "{:?}", install);
+    }
+}
+
+/// (T3) The boundary is checked where forklift-server checks it: after the adopted history of a
+/// first anchor, which answers `422` first, and before a re-genesis's `adopts`, whose `422` stays
+/// last. Each refusal lifts the seal.
+// Revert: check the re-genesis's `adopts` before the boundary → 422 → red. Revert: check the
+// boundary before the first anchor's adopted history → 409 → red.
+#[test]
+fn the_boundary_is_checked_after_the_adopted_history_and_before_adopts() {
+    let outside = "e".repeat(64);
+    let unheld = "f".repeat(64);
+
+    let (store, anchor) = install_fixture(Install::First, vec![]);
+    plant_head(&store, pallet_utils::PalletNamespace::User, "main", &outside);
+    let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+    let err = head
+        .put_trust(&Principal::Static, &TrustAnchorDto { adopts: Some(unheld.clone()), ..anchor })
+        .expect_err("adopted history not held");
+    assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
+    assert!(err.message.contains(&unheld), "{}", err.message);
+
+    let (store, anchor) = install_fixture(Install::Regenesis, vec![]);
+    plant_head(&store, pallet_utils::PalletNamespace::User, "main", &outside);
+    let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+    let err = head
+        .put_trust(&Principal::Static, &TrustAnchorDto { adopts: Some(unheld.clone()), ..anchor.clone() })
+        .expect_err("outside the boundary, and adopting another office head");
+    assert_eq!(err.status, Status::Conflict, "{}", err.message);
+    assert!(err.message.contains("boundary does not hold"), "{}", err.message);
+    assert!(seal_lifted(&*store));
+
+    let held = TrustAnchorDto { boundary: vec![outside.clone()], adopts: Some(unheld.clone()), ..anchor };
+    let err = head.put_trust(&Principal::Static, &held).expect_err("adopting another office head");
+    assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
+    assert!(seal_lifted(&*store), "the 422 after the seal lifts it");
+}
+
+/// (T4, variant 1) A ref update that read the seal before the install sealed is refused on it, so
+/// no head moves between the install's listing and its anchor write, and the install lands.
+// Revert: list the heads before sealing → the update lands, the hook's assertion fails → red.
+#[test]
+fn a_ref_update_that_read_the_seal_before_the_install_cannot_land_under_it() {
+    for install in BOTH_INSTALLS {
+        let (store, anchor) = install_fixture(install, vec![]);
+        let read_before = store.get_item(ItemKey::TrustSeal).expect("read the trust seal");
+        let anchor_before = stored_anchor(&store);
+        let late = Head::new(MemoryObjectStore::new(), InstallHooks::listing(store.clone(), move |refs| {
+            let outcome = refs.compare_and_set_head(
+                pallet_utils::PalletNamespace::User, "late", ExpectedHead::Unborn, &"e".repeat(64),
+                OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, anchor_before.as_deref(), None,
+                read_before.as_deref(), &forklift_aws_lambda::format::gate(refs).expect("format gate"), &request_token(),
+            ).expect("commit");
+            assert_eq!(outcome, CasOutcome::TrustSealMoved, "a stale seal read refuses the update");
+        }));
+
+        assert_eq!(late.put_trust(&Principal::Static, &anchor).expect("the install"), TrustResult::Established, "{:?}", install);
+        assert_eq!(store.get_head(pallet_utils::PalletNamespace::User, "late").expect("read"), RefHead::Absent);
+    }
+}
+
+/// (T4, variant 2) A seal that changes between the install's seal write and its anchor write, as
+/// one past its lease that a ref update broke, refuses the anchor write: `503` with Retry-After, and
+/// no anchor stored.
+// Revert, on each path: drop the seal condition from the memory store's anchor write → the anchor
+// lands → red.
+#[test]
+fn a_seal_broken_under_an_install_refuses_its_anchor_write() {
+    for install in BOTH_INSTALLS {
+        let (store, anchor) = install_fixture(install, vec![]);
+        let before = stored_anchor(&store);
+        let head = Head::new(MemoryObjectStore::new(), InstallHooks::listing(store.clone(), |refs| {
+            let sealed = refs.get_item(ItemKey::TrustSeal).expect("read the trust seal");
+            write_seal(refs, &forklift_aws_lambda::head::trust_seal_fixture_item("breaker").expect("lifted"), sealed.as_deref());
+        }));
+
+        let err = head.put_trust(&Principal::Static, &anchor).expect_err("the seal moved");
+        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        assert_eq!(err.message, INSTALL_CONTENDED);
+        assert_eq!(stored_anchor(&store), before, "{:?}", install);
+    }
+}
+
+/// (T5) A live seal another install set is answered `503` with Retry-After, and nothing is written.
+#[test]
+fn an_install_waits_out_a_live_seal() {
+    for install in BOTH_INSTALLS {
+        let (store, anchor) = install_fixture(install, vec![]);
+        let stored = store.get_item(ItemKey::TrustSeal).expect("read the trust seal");
+        let foreign = sealed_state("another installer", SEALED_FOR_GOOD);
+        write_seal(&*store, &foreign, stored.as_deref());
+        let before = stored_anchor(&store);
+        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+
+        let err = head.put_trust(&Principal::Static, &anchor).expect_err("sealed");
+        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        assert_eq!(
+            err.message,
+            "The trust anchor was not installed: another install of a trust anchor is in progress in this warehouse. \
+            Try again shortly."
+        );
+        assert_eq!(stored_anchor(&store), before);
+        assert_eq!(store.get_item(ItemKey::TrustSeal).expect("read"), Some(foreign), "the other install's seal stays");
+    }
+}
+
+/// (T5) A seal write answered transient is read back: the install goes on when it landed, and
+/// answers `503` with Retry-After, writing nothing, when it did not.
+// Revert: answer a transient seal write without reading it back → the landed row answers 503 →
+// red.
+#[test]
+fn a_transient_seal_write_is_read_back() {
+    for install in BOTH_INSTALLS {
+        let (store, anchor) = install_fixture(install, vec![]);
+        let head = Head::new(MemoryObjectStore::new(), InstallHooks { seal_write: Some(SealWriteFate::Landed), ..InstallHooks::new(store.clone()) });
+        assert_eq!(head.put_trust(&Principal::Static, &anchor).expect("landed"), TrustResult::Established, "{:?}", install);
+
+        let (store, anchor) = install_fixture(install, vec![]);
+        let (before, seal_before) = (stored_anchor(&store), store.get_item(ItemKey::TrustSeal).expect("read"));
+        let head = Head::new(MemoryObjectStore::new(), InstallHooks { seal_write: Some(SealWriteFate::Lost), ..InstallHooks::new(store.clone()) });
+        let err = head.put_trust(&Principal::Static, &anchor).expect_err("not landed");
+        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        assert_eq!(err.message, INSTALL_CONTENDED);
+        assert_eq!((stored_anchor(&store), store.get_item(ItemKey::TrustSeal).expect("read")), (before, seal_before));
+    }
+}
+
+/// (T5) A seal write of unknown fate that lands after the install read it back, still holding the
+/// old bytes, is lifted: the install answers `503` and leaves no seal holding ref updates off.
+// Revert: answer the not-landed read-back without lifting → the late seal stays sealed → red.
+#[test]
+fn a_seal_write_landing_after_its_read_back_is_lifted() {
+    for install in BOTH_INSTALLS {
+        let (store, anchor) = install_fixture(install, vec![]);
+        let before = stored_anchor(&store);
+        let head = Head::new(MemoryObjectStore::new(), InstallHooks { seal_write: Some(SealWriteFate::LandsLate), ..InstallHooks::new(store.clone()) });
+
+        let err = head.put_trust(&Principal::Static, &anchor).expect_err("not landed when read back");
+        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        assert_eq!(err.message, INSTALL_CONTENDED);
+        assert_eq!(stored_anchor(&store), before, "{:?}", install);
+        assert!(store.get_item(ItemKey::TrustSeal).expect("read").is_some_and(|seal| seal.contains(r#""state":"lifted""#)), "{:?}: the late seal landed and was lifted", install);
+    }
+}
+
+/// An install whose anchor another install replaced between its read and its seal is answered from
+/// the anchor stored now, before the heads are judged, since that anchor need not reach them: `200`
+/// when it is this request's anchor, and otherwise the first anchor's one-way door or the
+/// re-genesis's lost race, never the boundary's `409`.
+// Revert: skip reading the anchor again under the seal → every row answers the boundary's 409 → red.
+#[test]
+fn an_install_raced_by_another_is_answered_from_the_anchor_stored_now() {
+    for install in BOTH_INSTALLS {
+        for identical in [true, false] {
+            let (store, anchor) = install_fixture(install, vec![]);
+            let theirs = if identical { anchor.clone() } else { TrustAnchorDto { enabled_at: anchor.enabled_at + 1, ..anchor.clone() } };
+            let other = store.clone();
+            // The racer finishes before this install reads the seal, so this install seals; only
+            // this install's reads pass through the hooks, and the racer runs once.
+            let raced = Cell::new(false);
+            let head = Head::new(MemoryObjectStore::new(), InstallHooks { before_seal_read: Box::new(move |_| {
+                if raced.replace(true) {
+                    return;
+                }
+                let racer = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(other.clone()));
+                assert_eq!(racer.put_trust(&Principal::Static, &theirs).expect("the other install"), TrustResult::Established);
+                plant_head(&other, pallet_utils::PalletNamespace::User, "main", &"e".repeat(64));
+            }), ..InstallHooks::new(store.clone()) });
+
+            let result = head.put_trust(&Principal::Static, &anchor);
+            match (install, identical) {
+                (_, true) => assert_eq!(result.expect("the identical anchor"), TrustResult::Unchanged, "{:?}", install),
+                (Install::First, false) => {
+                    let err = result.expect_err("another first anchor");
+                    assert_eq!(err.status, Status::Conflict, "{}", err.message);
+                    assert_eq!(err.message, "This warehouse already has a different trust anchor; trust is a one-way door and cannot be replaced.");
+                }
+                (Install::Regenesis, false) => {
+                    let err = result.expect_err("another re-genesis");
+                    assert_eq!(err.status, Status::Conflict, "{}", err.message);
+                    assert!(err.message.starts_with("Another re-genesis replaced this warehouse's trust anchor"), "{}", err.message);
+                }
+            }
+            assert!(seal_lifted(&*store), "{:?} {}", install, identical);
+        }
+    }
+}
+
+/// (T6) The anchor write's own format read comes out of the time before the lift's reserve, not out
+/// of the reserve: with 1.75 s left before the reserve once the heads are listed, enough for an
+/// attempt, and that read taking a second, the write is skipped and answered `503`, the seal lifted.
+// Revert: check the time only before the format read → the write lands → red.
+#[test]
+fn the_anchor_writes_format_read_does_not_spend_the_lifts_reserve() {
+    for install in BOTH_INSTALLS {
+        let (store, anchor) = install_fixture(install, vec![]);
+        let before = stored_anchor(&store);
+        let deadline = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + std::time::Duration::from_millis(200);
+        let listed_at = deadline - SEAL_LIFT_RESERVE - std::time::Duration::from_millis(1750);
+        let hooks = InstallHooks::listing(store.clone(), move |_| {
+            std::thread::sleep(listed_at.duration_since(std::time::SystemTime::now()).unwrap_or_default());
+        });
+        hooks.gate_delay.set(Some(std::time::Duration::from_secs(1)));
+        let head = Head::new(MemoryObjectStore::new(), hooks).with_deadline(deadline);
+
+        let err = head.put_trust(&Principal::Static, &anchor).expect_err("no time left for the anchor write");
+        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        assert_eq!(err.message, INSTALL_OUT_OF_TIME);
+        assert_eq!(stored_anchor(&store), before, "{:?}", install);
+        assert!(seal_lifted(&*store), "{:?}", install);
+    }
+}
+
+/// (T5) An anchor write that fails with a store error leaves through `?`, and still lifts the seal.
+/// (The boundary's 409 and the re-genesis's 422 are pinned lifted above.)
+// Revert: answer a refusal after the seal without lifting it → the seal stays sealed → red.
+#[test]
+fn an_install_lifts_its_seal_on_a_store_error() {
+    for install in BOTH_INSTALLS {
+        let (store, anchor) = install_fixture(install, vec![]);
+        let head = Head::new(MemoryObjectStore::new(), InstallHooks { anchor_write_fails: true, ..InstallHooks::new(store.clone()) });
+
+        let err = head.put_trust(&Principal::Static, &anchor).expect_err("the store failed");
+        assert_eq!(err.status, Status::Internal, "{:?}: {}", install, err.message);
+        assert!(seal_lifted(&*store), "{:?}: the error lifts the seal", install);
+    }
+}
+
+/// (T5) A format that moves after the install sealed refuses its anchor write, as the gate refuses
+/// it; the lift is fenced too and refused alike, so the seal is left to its lease.
+#[test]
+fn a_format_moved_under_an_install_stores_no_anchor() {
+    for install in BOTH_INSTALLS {
+        let (store, anchor) = install_fixture(install, vec![]);
+        let before = stored_anchor(&store);
+        let head = Head::new(MemoryObjectStore::new(), InstallHooks::listing(store.clone(), |refs| refs.set_format(Some("999"))));
+
+        let err = head.put_trust(&Principal::Static, &anchor).expect_err("the format moved");
+        assert_ne!(err.status, Status::Internal, "{:?}: {}", install, err.message);
+        assert_eq!(stored_anchor(&store), before, "{:?}", install);
+        assert!(!seal_lifted(&*store), "{:?}: the lift is refused on the format", install);
+    }
+}
+
+/// (T6) An install seals only with `SEAL_INSTALL_RESERVE` of its invocation left: short of it, it
+/// answers `503` with Retry-After and writes no seal; with it, it lands.
+// Revert: drop the guard before the seal write → the short row lands → red.
+#[test]
+fn an_install_seals_only_with_its_reserve_left() {
+    for install in BOTH_INSTALLS {
+        let (store, anchor) = install_fixture(install, vec![]);
+        let seal_before = store.get_item(ItemKey::TrustSeal).expect("read");
+        let short = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE - std::time::Duration::from_millis(300);
+        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone())).with_deadline(short);
+        let err = head.put_trust(&Principal::Static, &anchor).expect_err("short of the reserve");
+        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        assert_eq!(err.message, INSTALL_OUT_OF_TIME);
+        assert_eq!(store.get_item(ItemKey::TrustSeal).expect("read"), seal_before, "{:?}: no seal written", install);
+
+        let enough = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + std::time::Duration::from_millis(500);
+        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone())).with_deadline(enough);
+        assert_eq!(head.put_trust(&Principal::Static, &anchor).expect("the reserve left"), TrustResult::Established, "{:?}", install);
+    }
+}
+
+/// (T6) Every step after the seal runs against the deadline less `SEAL_LIFT_RESERVE`. With 2.5 s
+/// left once the heads are listed, the anchor write (1 s, and 500 ms to answer) fits the deadline
+/// but not the shortened one, so it is skipped: `503` with Retry-After and the seal lifted. With
+/// 4.5 s left it fits both, and lands. Each side has a second to spare.
+// Revert: hand the steps after the seal the whole deadline → the 2.5 s row lands → red.
+#[test]
+fn the_steps_after_the_seal_leave_the_lift_its_reserve() {
+    for install in BOTH_INSTALLS {
+        for (left_ms, lands) in [(2500, false), (4500, true)] {
+            let (store, anchor) = install_fixture(install, vec![]);
+            let before = stored_anchor(&store);
+            let deadline = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + std::time::Duration::from_millis(200);
+            let listed_at = deadline - std::time::Duration::from_millis(left_ms);
+            let head = Head::new(MemoryObjectStore::new(), InstallHooks::listing(store.clone(), move |_| {
+                std::thread::sleep(listed_at.duration_since(std::time::SystemTime::now()).unwrap_or_default());
+            }))
+            .with_deadline(deadline);
+
+            let result = head.put_trust(&Principal::Static, &anchor);
+            if lands {
+                assert_eq!(result.expect("time for the anchor write"), TrustResult::Established, "{:?}", install);
+            } else {
+                let err = result.expect_err("no time for the anchor write");
+                assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+                assert_eq!(err.message, INSTALL_OUT_OF_TIME);
+                assert_eq!(stored_anchor(&store), before, "{:?}", install);
+            }
+            assert!(seal_lifted(&*store), "{:?} {} ms", install, left_ms);
+        }
+    }
 }

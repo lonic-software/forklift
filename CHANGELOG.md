@@ -1010,6 +1010,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **The AWS head refuses a trust anchor that leaves out a pallet head it holds.** Like
+  `forklift-server`, it now answers `PUT /v1/trust` with a `409` when a pallet head the warehouse
+  holds is outside the new anchor's boundary, `@office` aside, a first anchor's as well as a trust
+  reset's; before, it took such an anchor, and that pallet's unsigned history could no longer be
+  lifted. While an install checks the heads, the warehouse's ref updates are held off and answered
+  `503` with `Retry-After`; `PUT /v1/trust` itself can also answer `503` with `Retry-After`, having
+  stored no anchor, while another install is checking or when too little of its request time was
+  left.
 - **A trust reset that `lift` refuses over a remote's pallet head has a refusal code and a way on.**
   When the reset does not vouch for a pallet head the remote holds that this warehouse's pallets did
   not hold when the reset was made, or this warehouse lacks a parcel of the history and cannot tell,

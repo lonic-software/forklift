@@ -623,8 +623,10 @@ loudly. An anchor with a `prior_genesis` and no `adopts` is malformed: `PUT /v1/
 declares one. A re-genesis that adopts any other head than `@office`'s is `422`, an unborn
 `@office` included. That mismatch is answered **last**: every refusal that does not depend on
 where `@office` stands (the `403`, a pallet head outside the anchor's boundary, a damaged trust
-store) comes before it. Only `forklift-server` refuses a pallet head outside the boundary today;
-the serverless head does not look. So a client replaces an anchor only when the new one's boundary
+store) comes before it. Both heads refuse a pallet head outside the boundary, `409`, a first anchor's
+as well as a re-genesis's; the serverless head lists the heads after holding ref updates off, and
+its anchor write commits only while that hold is still its own, so no ref update moves a head
+between that listing and an anchor that lands. A pallet deletion is not held off. So a client replaces an anchor only when the new one's boundary
 reaches every pallet head the handshake shows, `@office` aside, and refuses the reset itself
 otherwise. `forklift-server` compares each head with the boundary **as listed**, because it may not
 hold the parcels between a head of its own and a listed one. So in every anchor it sends, a first one
@@ -671,7 +673,11 @@ be confirmed within that budget — and since an attempt may have timed out or s
 progress, the anchor may already be the new one. A `503` therefore establishes nothing about the
 anchor either way: read the trust anchor before repeating the request (repeating it unread is
 harmless, since an identical anchor is answered `200`, but it reports nothing new). Clients do
-not retry it automatically.
+not retry it automatically. The AWS serverless head also answers `503` with `Retry-After`, having
+stored no anchor: while another install holds the warehouse's ref updates off, when that hold
+changed under its own install, or when too little of its invocation was left to install the
+anchor. While an install holds them off, a ref update there is answered `503` with `Retry-After`
+too.
 
 A client that establishes trust locally (`office enroll`) while a remote is configured
 includes the remote's pallet heads in the anchor's boundary (and refuses to enroll when

@@ -8,7 +8,7 @@
 //! conditioned on the bytes it replaces, so an installer whose seal was broken finds its anchor
 //! write refused. The clocks decide only who waits.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,18 +16,33 @@ use super::chunks::ROUND_RETRY_AFTER_SECONDS;
 use super::redaction::epoch_seconds;
 use super::Head;
 use crate::error::{HeadError, HeadResult};
-use crate::format::fenced;
+use crate::format::{fenced, AWS_FORMAT};
 use crate::reissue::request_token;
 use crate::store::{ItemKey, ItemWrite, ObjectStore, RedactionWrite, RefStore};
 
 /// The version of the seal item this build writes and reads.
 const SEAL_VERSION: u64 = 1;
 
+// An install that seals is sound only where every binary serving the warehouse honours the seal:
+// one built before the seal reader would commit a ref update straight through it. Format 4 is the
+// first that only such binaries serve, and the format gate keeps every older binary off a
+// warehouse upgraded to it. So this build refuses to compile the seal's writer below that format.
+const _: () = assert!(AWS_FORMAT >= 4, "the trust seal's writer needs a format that only seal-reading builds serve");
+
 /// The longest lease a seal may carry, in seconds. With the refusal's `Retry-After` it stays under
 /// how long a client keeps retrying such a refusal, so a client held off by a crashed installer's
 /// seal meets it expired, breaks it and commits within the one command.
-#[cfg_attr(not(test), expect(dead_code, reason = "read by the install that seals, which this build does not have yet"))]
 pub const TRUST_SEAL_LEASE_SECONDS: u64 = 60;
+
+/// What an install keeps of its invocation for lifting its seal: one attempt of the lift's
+/// transaction (`TRANSACTION_ATTEMPT_TIMEOUT`, one second) and the gate read its format fence
+/// makes. Every step after the seal runs against the deadline shortened by this much.
+pub const SEAL_LIFT_RESERVE: Duration = Duration::from_secs(2);
+
+/// What an install needs left of its invocation before it seals: the seal's own write, the listing
+/// and the reads after it, one attempt at the anchor write with time to answer, and
+/// [`SEAL_LIFT_RESERVE`]. With less, it answers `503` and writes nothing.
+pub const SEAL_INSTALL_RESERVE: Duration = Duration::from_secs(6);
 
 /// The `Retry-After` of a ref update refused by a seal, in seconds.
 pub const TRUST_SEAL_RETRY_AFTER_SECONDS: u32 = ROUND_RETRY_AFTER_SECONDS;
@@ -118,6 +133,19 @@ fn lifted_under(token: &str) -> Result<String, String> {
     serde_json::to_string(&seal).map_err(|error| format!("encoding the trust seal failed: {}", error))
 }
 
+/// A sealed seal's bytes, under `token`, holding until `until` (seconds since the Unix epoch).
+fn sealed_under(token: &str, until: u64) -> Result<String, String> {
+    let seal = Seal { version: SEAL_VERSION, state: SealState::Sealed, token: token.to_string(), sealed_until: Some(until) };
+
+    serde_json::to_string(&seal).map_err(|error| format!("encoding the trust seal failed: {}", error))
+}
+
+/// A sealed seal's state under `token`, holding until `until`, exactly as an install writes one:
+/// what a test plants before it calls an anchor writer of the store.
+pub fn sealed_item(token: &str, until: u64) -> Result<String, String> {
+    sealed_under(token, until)
+}
+
 /// A lifted seal's state under `token`, exactly as this build writes one: what the AWS format
 /// fixture freezes.
 pub fn fixture_item(token: &str) -> Result<String, String> {
@@ -134,6 +162,34 @@ pub fn reads_lifted<R: RefStore + ?Sized>(refs: &R) -> Result<bool, String> {
     let stored = refs.get_item(ItemKey::TrustSeal)?;
 
     Ok(read(stored.as_deref(), epoch_seconds(SystemTime::now()))? == Read::Open)
+}
+
+/// The `503` an install answers when the seal it needs moved under it: another install sealed, or
+/// a ref update or another install broke its seal after the lease ended.
+fn install_contended() -> HeadError {
+    HeadError::retry_after(
+        "The trust anchor was not installed: another install or a pallet update changed this \
+        warehouse's trust seal while this install needed it. Try again shortly.",
+        TRUST_SEAL_RETRY_AFTER_SECONDS,
+    )
+}
+
+/// The `503` an install answers when too little of its invocation is left to finish safely.
+fn install_out_of_time() -> HeadError {
+    HeadError::retry_after(
+        "The trust anchor was not installed: too little of this request's time was left to install \
+        it. Try again.",
+        TRUST_SEAL_RETRY_AFTER_SECONDS,
+    )
+}
+
+/// The `503` an install answers when another install's seal is live.
+fn install_sealed() -> HeadError {
+    HeadError::retry_after(
+        "The trust anchor was not installed: another install of a trust anchor is in progress in \
+        this warehouse. Try again shortly.",
+        TRUST_SEAL_RETRY_AFTER_SECONDS,
+    )
 }
 
 /// The `503` a ref update answers while a seal holds it off.
@@ -194,6 +250,116 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     pub(super) fn trust_seal_moved(&self) -> HeadError {
         sealed()
     }
+
+    /// Seal the warehouse for an install, so no pallet head moves while it lists the heads and
+    /// writes its anchor: the seal item becomes `Sealed` under a fresh token for one lease, on
+    /// condition that it still holds the bytes read here. Returns the sealed bytes, once they are
+    /// known to have landed. A live seal is answered as a ref update is; a seal that moved, or a
+    /// write of unknown fate that did not land, with [`install_contended`].
+    ///
+    /// Before it writes, the install must have [`SEAL_INSTALL_RESERVE`] of its invocation left.
+    pub(super) fn seal_for_install(&self) -> HeadResult<String> {
+        if self.deadline.is_some_and(|deadline| SystemTime::now() + SEAL_INSTALL_RESERVE > deadline) {
+            return Err(install_out_of_time());
+        }
+
+        let stored = self.refs.get_item(ItemKey::TrustSeal).map_err(HeadError::internal)?;
+        let now = epoch_seconds(SystemTime::now());
+
+        match read(stored.as_deref(), now).map_err(HeadError::internal)? {
+            Read::Live => return Err(install_sealed()),
+            Read::Open | Read::Expired => {}
+        }
+
+        let sealed_bytes = sealed_under(&request_token(), now + TRUST_SEAL_LEASE_SECONDS).map_err(HeadError::internal)?;
+        let write = [ItemWrite { key: ItemKey::TrustSeal, state: &sealed_bytes, expected: stored.as_deref() }];
+        let outcome = fenced(
+            &self.refs,
+            |fence| self.refs.put_items(&write, fence).map_err(HeadError::internal),
+            |outcome| *outcome == RedactionWrite::FormatMoved,
+        );
+
+        match outcome {
+            Ok(RedactionWrite::Written) => Ok(sealed_bytes),
+            Ok(RedactionWrite::Moved) => Err(install_contended()),
+            // It may or may not have landed: the item says which. An attempt that lands after
+            // this read holds updates off for at most its lease, and no anchor rides on it.
+            Ok(RedactionWrite::Transient(_)) => match self.refs.get_item(ItemKey::TrustSeal) {
+                Ok(Some(found)) if found == sealed_bytes => Ok(sealed_bytes),
+                // The write may still be in flight. Lifting is conditioned on its bytes, so this
+                // clears it if it has landed since and changes nothing otherwise.
+                Ok(_) => {
+                    self.lift_install_seal(&sealed_bytes, SealWrite::MayBeInFlight);
+                    Err(install_contended())
+                }
+                Err(error) => {
+                    self.lift_install_seal(&sealed_bytes, SealWrite::MayBeInFlight);
+                    Err(HeadError::internal(error))
+                }
+            },
+            Ok(RedactionWrite::FormatMoved) => unreachable!("`fenced` answers a moved format itself"),
+            // A fault may follow a write that landed: lift it in case.
+            Err(error) => {
+                self.lift_install_seal(&sealed_bytes, SealWrite::MayBeInFlight);
+                Err(error)
+            }
+        }
+    }
+
+    /// Lift an install's seal, on a best-effort basis: the seal item becomes `Lifted` under a fresh
+    /// token, on condition that it still holds `sealed_bytes`. A lift that fails, or finds the seal
+    /// moved, changes nothing, and that seal ends with its lease.
+    pub(super) fn lift_install_seal(&self, sealed_bytes: &str, seal_write: SealWrite) {
+        let Ok(lifted) = lifted() else {
+            return;
+        };
+        let write = [ItemWrite { key: ItemKey::TrustSeal, state: &lifted, expected: Some(sealed_bytes) }];
+
+        let outcome = fenced(
+            &self.refs,
+            |fence| self.refs.put_items(&write, fence).map_err(HeadError::internal),
+            |outcome| *outcome == RedactionWrite::FormatMoved,
+        );
+
+        // `Moved` means the item did not hold this install's seal when the lift was judged: a ref
+        // update broke it, another install sealed over it, an anchor write that landed lifted it,
+        // or the seal write had not landed. Only the last can still change, if that write is in
+        // flight and lands after the lift.
+        match outcome {
+            Ok(RedactionWrite::Written) => {}
+            Ok(RedactionWrite::Moved) => {
+                if seal_write == SealWrite::MayBeInFlight {
+                    eprintln!("trust: an install's seal write of unknown fate may still land and hold ref updates until its lease ends");
+                }
+            }
+            Ok(other) => eprintln!("trust: an install's seal may not have been lifted ({:?}); it would hold ref updates until its lease ends", other),
+            Err(error) => eprintln!("trust: an install's seal may not have been lifted: {}; it would hold ref updates until its lease ends", error.message),
+        }
+    }
+
+    /// The `503` an install answers when the seal it holds moved before its anchor write.
+    pub(super) fn install_seal_moved(&self) -> HeadError {
+        install_contended()
+    }
+
+    /// The `503` an install answers when too little time is left for the anchor write.
+    pub(super) fn install_out_of_time(&self) -> HeadError {
+        install_out_of_time()
+    }
+}
+
+/// A lifted seal's bytes under a fresh token, for an anchor write to lift its install's seal with.
+pub(super) fn lifted_for_install() -> HeadResult<String> {
+    lifted().map_err(HeadError::internal)
+}
+
+/// Whether the install's own seal write may still be in flight when its seal is lifted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SealWrite {
+    /// The write was answered: written, or refused.
+    Settled,
+    /// The write's fate is unknown, and it may land after the lift.
+    MayBeInFlight,
 }
 
 #[cfg(test)]
@@ -251,6 +417,18 @@ mod tests {
         assert!(!reads_lifted(&store(Some(sealed(1)))).unwrap());
         assert!(!reads_lifted(&store(Some(sealed(u64::MAX)))).unwrap());
         assert!(reads_lifted(&store(Some(r#"{"version":2,"state":"lifted","token":"t"}"#.to_string()))).is_err());
+    }
+
+    /// The sealed seal an install writes, byte for byte. The format fixture freezes only the lifted
+    /// form, so this is what pins the sealed one: a change to it is a format change.
+    #[test]
+    fn a_sealed_seal_is_written_in_its_one_shape() {
+        assert_eq!(
+            sealed_under("11f7ed00-0000-4000-8000-000000000001", 1_780_000_060).unwrap(),
+            r#"{"version":1,"state":"sealed","token":"11f7ed00-0000-4000-8000-000000000001","sealed_until":1780000060}"#
+        );
+        assert_eq!(sealed_item("t", 5).unwrap(), sealed_under("t", 5).unwrap());
+        assert_eq!(read(Some(&sealed_under("t", 101).unwrap()), 100), Ok(Read::Live));
     }
 
     #[test]

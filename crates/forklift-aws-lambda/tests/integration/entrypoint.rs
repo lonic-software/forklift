@@ -140,20 +140,22 @@ impl RefStore for SharedRefs {
     fn put_trust_if_absent(
         &self,
         anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.0.put_trust_if_absent(anchor, format, request_token)
+        self.0.put_trust_if_absent(anchor, seal, format, request_token)
     }
     fn replace_trust(
         &self,
         anchor: &office_utils::TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
-        self.0.replace_trust(anchor, expected_anchor, office_head, format, request_token)
+        self.0.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
     fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
@@ -1120,7 +1122,7 @@ fn a_shared_bearer_holder_may_move_any_pallet_including_the_office() {
                 RedactionsPrecondition::NotConsumed,
                 Some(stored_anchor.as_str()),
                 None,
-                None,
+                forklift_aws_lambda::store::RefStore::get_item(&*main_fixture.refs, forklift_aws_lambda::store::ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&*main_fixture.refs).expect("format gate"),
                 &request_token(),
             )
@@ -1840,20 +1842,22 @@ impl RefStore for MarkedMidRequest {
     fn put_trust_if_absent(
         &self,
         anchor: &office_utils::TrustAnchor,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.0.put_trust_if_absent(anchor, format, request_token)
+        self.0.put_trust_if_absent(anchor, seal, format, request_token)
     }
     fn replace_trust(
         &self,
         anchor: &office_utils::TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: forklift_aws_lambda::store::SealLift<'_>,
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
-        self.0.replace_trust(anchor, expected_anchor, office_head, format, request_token)
+        self.0.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
     fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {

@@ -77,17 +77,19 @@
 //! condition failure `ReturnValuesOnConditionCheckFailure=ALL_OLD` hands back the failed item,
 //! so the store reports which precondition moved without a second round trip.
 //! [`put_trust_if_absent`](RefStore::put_trust_if_absent) is a transaction too, of the format
-//! fence and a `Put` of the trust item conditioned on its absence: the one-way trust door.
+//! fence, a `Put` of the trust item conditioned on its absence (the one-way trust door), and a
+//! `Put` of a lifted trust seal conditioned on the sealed bytes the install wrote.
 //!
 //! # The anchor write
 //!
 //! [`replace_trust`](RefStore::replace_trust) — the one sanctioned overwrite of the anchor, a
 //! re-genesis — is the store's *second* transaction, and for the same reason: `put_trust`
 //! validates the chain of custody against values that can move before the write lands. It is a
-//! `TransactWriteItems` of the format fence and two more actions: a `Put` on the trust item conditioned on the
-//! incumbent anchor's stored bytes, and a `ConditionCheck` on the office item at the head the
-//! `adopts` test consumed. Unlike the CAS above, neither action is ever dropped — the trust item
-//! and the office item are always distinct, so the collapse-to-one-item case cannot arise. It
+//! `TransactWriteItems` of the format fence and three more actions: a `Put` on the trust item conditioned on the
+//! incumbent anchor's stored bytes, a `ConditionCheck` on the office item at the head the
+//! `adopts` test consumed, and the same lifting `Put` of the trust seal. Unlike the CAS above, no
+//! action is ever dropped — the trust, office and seal items are always distinct, so the
+//! collapse-to-one-item case cannot arise. It
 //! was a bare unconditional `PutItem` until FORK-95 slice 4, which is how two concurrent
 //! re-geneses could both pass the same `prior_genesis` test and both write.
 //!
@@ -96,7 +98,7 @@
 //! the index an action is pushed at is the index its refusal comes back at. Every transaction
 //! above depends on that, and they order their preconditions *differently* — after the format
 //! fence, the target pallet's head comes first in a ref-update commit and the trust anchor in an
-//! anchor write. Neither
+//! anchor write, whose seal lift comes last. None
 //! restates the mapping: each action is pushed together with the precondition it conditions on,
 //! and the refusal is read back off that same layout. See `ConditionedTransaction`.
 
@@ -124,7 +126,7 @@ use crate::reissue::request_token;
 use crate::store::{
     CasOutcome, ExpectedHead, FormatFence, FormatStore, ItemKey, ItemWrite, OfficePrecondition, RedactionWrite, RedactionsPrecondition,
     RefHead, RefListing,
-    RefStore, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome, TRANSACTION_ATTEMPT_TIMEOUT,
+    RefStore, SealLift, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome, TRANSACTION_ATTEMPT_TIMEOUT,
 };
 
 /// The partition-key attribute: the warehouse id.
@@ -508,6 +510,26 @@ impl Partition<'_> {
             .condition_expression("#a = :a")
             .expression_attribute_names("#a", ATTR_ANCHOR)
             .expression_attribute_values(":a", s(expected_anchor))
+            .build()
+            .expect("every required Put field is set");
+
+        TransactWriteItem::builder().put(put).build()
+    }
+
+    /// The `Put` that lifts an installer's trust seal inside its anchor write: the seal item's
+    /// state becomes `seal.lifted`, on condition that it still holds `seal.sealed`. Always the
+    /// anchor write's last action, so a refusal on the anchor or the office is the one reported.
+    fn seal_lift_put(&self, seal: SealLift<'_>) -> TransactWriteItem {
+        let mut item = self.key(ENTITY_TRUST_SEAL);
+        item.insert(ATTR_STATE.to_string(), s(seal.lifted));
+
+        let put = Put::builder()
+            .set_item(Some(item))
+            .table_name(self.table)
+            .return_values_on_condition_check_failure(ReturnValuesOnConditionCheckFailure::AllOld)
+            .condition_expression("#s = :s")
+            .expression_attribute_names("#s", ATTR_STATE)
+            .expression_attribute_values(":s", s(seal.sealed))
             .build()
             .expect("every required Put field is set");
 
@@ -1149,6 +1171,7 @@ impl RefStore for DynamoRefStore {
     fn put_trust_if_absent(
         &self,
         anchor: &TrustAnchor,
+        seal: SealLift<'_>,
         format: &FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
@@ -1174,6 +1197,7 @@ impl RefStore for DynamoRefStore {
 
             transaction.push(self.partition().format_action(format), Precondition::Format);
             transaction.push(TransactWriteItem::builder().put(put).build(), Precondition::Anchor);
+            transaction.push(self.partition().seal_lift_put(seal), Precondition::TrustSeal);
 
             let refusal = transaction.send(&self.client, "DynamoDB trust plant", request_token).await?;
 
@@ -1197,6 +1221,7 @@ impl RefStore for DynamoRefStore {
                     }
                     None => Ok(TrustOutcome::Conflict),
                 },
+                Some(Refusal::Moved(Precondition::TrustSeal, _)) => Ok(TrustOutcome::SealMoved),
                 Some(Refusal::Moved(precondition, _)) => Err(format!(
                     "DynamoDB trust plant was refused on a {:?} precondition it never built.",
                     precondition
@@ -1210,6 +1235,7 @@ impl RefStore for DynamoRefStore {
         anchor: &TrustAnchor,
         expected_anchor: &str,
         office_head: Option<&str>,
+        seal: SealLift<'_>,
         format: &FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
@@ -1219,10 +1245,11 @@ impl RefStore for DynamoRefStore {
         let office_entity = pallet_entity(PalletNamespace::Meta, OFFICE_PALLET_NAME);
 
         self.bridge.block_on(async {
-            // The format fence and two actions, and no fourth: this write conditions on the two inputs `put_trust`'s
-            // validation consumed, and on nothing else. Unlike the ref-update commit there is no
-            // case that collapses to one item — the trust item and the office item are always
-            // distinct — so the office check is never dropped here.
+            // The format fence, then the two inputs `put_trust`'s validation consumed, then the
+            // seal's lift. Unlike the ref-update commit there is no case that collapses to one
+            // item — the trust, office and seal items are always distinct — so no action is ever
+            // dropped here. The seal comes last, so a re-issue that finds its own anchor landed is
+            // classified by the anchor's refusal.
             let mut transaction = ConditionedTransaction::new();
 
             transaction.push(self.partition().format_action(format), Precondition::Format);
@@ -1231,6 +1258,7 @@ impl RefStore for DynamoRefStore {
                 self.partition().head_condition_check(&office_entity, office_head),
                 Precondition::OfficeHead,
             );
+            transaction.push(self.partition().seal_lift_put(seal), Precondition::TrustSeal);
 
             let refusal = transaction.send(&self.client, "DynamoDB anchor write", request_token).await?;
 
@@ -1267,6 +1295,7 @@ impl RefStore for DynamoRefStore {
                     TrustWriteOutcome::OfficeMoved { current: item.as_ref().and_then(head_of) }
                 }
                 Some(Refusal::Moved(Precondition::Format, _)) => TrustWriteOutcome::FormatMoved,
+                Some(Refusal::Moved(Precondition::TrustSeal, _)) => TrustWriteOutcome::SealMoved,
                 // No action of this transaction conditions on a pallet head, so `classify` cannot
                 // name one: the layout it reads is the one pushed above.
                 Some(Refusal::Moved(Precondition::PalletHead, _)) => {
@@ -1279,11 +1308,7 @@ impl RefStore for DynamoRefStore {
                         precondition it never built."
                         .to_string())
                 }
-                // The trust seal is not built here yet: the install that seals is its own change.
-                Some(Refusal::Moved(
-                    precondition @ (Precondition::Item | Precondition::ChunkFence | Precondition::TrustSeal),
-                    _,
-                )) => {
+                Some(Refusal::Moved(precondition @ (Precondition::Item | Precondition::ChunkFence), _)) => {
                     return Err(format!(
                         "DynamoDB anchor write was refused on a {:?} precondition it never built.",
                         precondition

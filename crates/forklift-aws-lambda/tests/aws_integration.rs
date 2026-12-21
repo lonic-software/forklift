@@ -41,7 +41,7 @@ use forklift_aws_lambda::aws::{build_clients, build_stores, AwsConfig, DynamoOps
 use forklift_aws_lambda::store::{
     ExpectedHead, ItemKey, ItemWrite, RedactionWrite, RefHead,
     CasOutcome, ObjectAccess, ObjectStore, OffloadedResponse, OfficePrecondition, RedactionsPrecondition, PromoteOutcome, PutOutcome,
-    PutTarget, RefStore, SignatureOutcome, TrustOutcome, TrustWriteOutcome,
+    PutTarget, RefStore, SealLift, SignatureOutcome, TrustOutcome, TrustWriteOutcome,
 };
 use forklift_aws_lambda::{
     handle, AsyncBridge, AuthConfig, DynamoRefStore, FormatFence, FormatStore, Head, HeadResult, Routing, S3ObjectStore,
@@ -1006,9 +1006,18 @@ async fn dynamo_ref_store_upholds_the_cas_and_the_trust_door() {
         .to_anchor();
 
         assert!(refs.get_trust().expect("no trust yet").is_none());
-        assert_eq!(refs.put_trust_if_absent(&anchor, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant"), TrustOutcome::Established);
+
+        // An anchor write whose seal is not the one stored is refused on it, and writes nothing.
+        let stale = SealLift { sealed: r#"{"version":1,"state":"sealed","token":"never stored","sealed_until":1}"#, lifted: "{}" };
+        assert_eq!(refs.put_trust_if_absent(&anchor, stale, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token()).expect("refused"), TrustOutcome::SealMoved);
+        assert!(refs.get_trust().expect("still no trust").is_none());
+
+        let seal = seals::plant_seal(&refs, &request_token());
+        assert_eq!(refs.put_trust_if_absent(&anchor, seal.lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant"), TrustOutcome::Established);
+        // A re-issue under a fresh token, after the first attempt landed: the anchor's condition
+        // and the seal's both fail, and the anchor's position, first, decides.
         assert_eq!(
-            refs.put_trust_if_absent(&anchor, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("idempotent"),
+            refs.put_trust_if_absent(&anchor, seal.lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("idempotent"),
             TrustOutcome::AlreadyIdentical
         );
 
@@ -1021,7 +1030,7 @@ async fn dynamo_ref_store_upholds_the_cas_and_the_trust_door() {
         }
         .to_anchor();
         assert_eq!(
-            refs.put_trust_if_absent(&different, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("conflict"),
+            refs.put_trust_if_absent(&different, seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("conflict"),
             TrustOutcome::Conflict
         );
 
@@ -1042,7 +1051,7 @@ async fn dynamo_ref_store_upholds_the_cas_and_the_trust_door() {
             .get_head(PalletNamespace::Meta, OFFICE_PALLET_NAME)
             .expect("read the office head");
         assert_eq!(
-            refs.replace_trust(&different, &read_bytes, office_head.live(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+            refs.replace_trust(&different, &read_bytes, office_head.live(), seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
                 .expect("replace"),
             TrustWriteOutcome::Replaced
         );
@@ -1118,7 +1127,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
         }
         .to_anchor();
         assert_eq!(
-            refs.put_trust_if_absent(&anchor_v1, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant trust"),
+            refs.put_trust_if_absent(&anchor_v1, seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant trust"),
             TrustOutcome::Established
         );
         let (_decoded, bytes_a1) = refs.get_trust().expect("read trust").expect("present");
@@ -1135,7 +1144,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a1),
                 None,
-                None,
+                refs.get_item(ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1165,7 +1174,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a1),
                 None,
-                None,
+                refs.get_item(ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1183,7 +1192,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a1),
                 None,
-                None,
+                refs.get_item(ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1212,7 +1221,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
             .get_head(PalletNamespace::Meta, OFFICE_PALLET_NAME)
             .expect("read the office head");
         assert_eq!(
-            refs.replace_trust(&anchor_v2, &bytes_a1, office_now.live(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+            refs.replace_trust(&anchor_v2, &bytes_a1, office_now.live(), seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
                 .expect("replace trust"),
             TrustWriteOutcome::Replaced
         );
@@ -1227,8 +1236,10 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 &main_m2,
                 OfficePrecondition::At(&office_o2), // current: matches
                 RedactionsPrecondition::NotConsumed,
-                Some(&bytes_a1),
-                None,  None,  &forklift_aws_lambda::format::gate(&refs).expect("format gate"),  // stale: the anchor was replaced just above
+                Some(&bytes_a1), // stale: the anchor was replaced just above
+                None,
+                refs.get_item(ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
             .expect("stale anchor precondition"),
@@ -1253,7 +1264,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a2),
                 None,
-                None,
+                refs.get_item(ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1270,7 +1281,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a2),
                 None,
-                None,
+                refs.get_item(ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1287,7 +1298,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a2),
                 None,
-                None,
+                refs.get_item(ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1309,7 +1320,7 @@ async fn dynamo_ref_store_attributes_a_moved_precondition_to_its_position() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a2),
                 None,
-                None,
+                refs.get_item(ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1367,7 +1378,7 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
         .to_anchor();
 
         assert_eq!(
-            refs.put_trust_if_absent(&anchor_v1, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant anchor"),
+            refs.put_trust_if_absent(&anchor_v1, seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant anchor"),
             TrustOutcome::Established
         );
         let (_decoded, bytes_a1) = refs.get_trust().expect("read trust").expect("present");
@@ -1382,7 +1393,7 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a1),
                 None,
-                None,
+                refs.get_item(ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1409,6 +1420,7 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
                 &re_genesis(&genesis_g2, &office_o1),
                 &"0".repeat(64), // never the stored bytes
                 Some(&office_o1),
+                seals::plant_seal(&refs, &request_token()).lift(),
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1427,7 +1439,9 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
             refs.replace_trust(
                 &re_genesis(&genesis_g2, &office_o2),
                 &bytes_a1,
-                Some(&office_o2), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), // stale: the office is still at o1
+                Some(&office_o2), // stale: the office is still at o1
+                seals::plant_seal(&refs, &request_token()).lift(),
+                &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
             .expect("stale office precondition"),
@@ -1439,29 +1453,42 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
         let (_still, bytes_now) = refs.get_trust().expect("re-read").expect("present");
         assert_eq!(bytes_now, bytes_a1, "a refused write must not have landed");
 
-        // 3. Both preconditions current: the re-genesis lands. Without this the two refusals
-        // above are also satisfied by a store that refuses everything.
+        // 3. Anchor and office current, the seal not the one stored: only the seal's condition,
+        // pushed last, fails, and it must be read as the seal's.
+        let stale = SealLift { sealed: r#"{"version":1,"state":"sealed","token":"never stored","sealed_until":1}"#, lifted: "{}" };
         assert_eq!(
-            refs.replace_trust(&re_genesis(&genesis_g2, &office_o1), &bytes_a1, Some(&office_o1), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
-                .expect("both preconditions current"),
+            refs.replace_trust(&re_genesis(&genesis_g2, &office_o1), &bytes_a1, Some(&office_o1), stale, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+                .expect("stale seal precondition"),
+            TrustWriteOutcome::SealMoved
+        );
+        let (_still, bytes_now) = refs.get_trust().expect("re-read").expect("present");
+        assert_eq!(bytes_now, bytes_a1, "a refused write must not have landed");
+
+        // 4. Every precondition current: the re-genesis lands. Without this the refusals above
+        // are also satisfied by a store that refuses everything.
+        let seal = seals::plant_seal(&refs, &request_token());
+        assert_eq!(
+            refs.replace_trust(&re_genesis(&genesis_g2, &office_o1), &bytes_a1, Some(&office_o1), seal.lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+                .expect("every precondition current"),
             TrustWriteOutcome::Replaced
         );
         let (decoded_v2, bytes_a2) = refs.get_trust().expect("re-read").expect("present");
         assert_eq!(decoded_v2.genesis, genesis_g2);
         assert_ne!(bytes_a2, bytes_a1, "the write actually changed the stored bytes");
 
-        // 4. Re-issuing the *same* re-genesis against the anchor it already planted is
-        // idempotent, not a conflict: the anchor precondition fails (the incumbent is no longer
-        // `bytes_a1`), but the incumbent is exactly what this call would write. Against real
-        // DynamoDB because the comparison is on the bytes DynamoDB actually stored and returned
-        // through `ALL_OLD`, which no fake can establish.
+        // 5. Re-issuing the *same* re-genesis, seal lift included, under a fresh token, against the
+        // anchor it already planted is idempotent, not a conflict: the anchor precondition fails
+        // (the incumbent is no longer `bytes_a1`) and so does the seal's (the write lifted it), but
+        // the incumbent is exactly what this call would write. Against real DynamoDB because the
+        // comparison is on the bytes DynamoDB actually stored and returned through `ALL_OLD`, which
+        // no fake can establish.
         assert_eq!(
-            refs.replace_trust(&re_genesis(&genesis_g2, &office_o1), &bytes_a1, Some(&office_o1), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+            refs.replace_trust(&re_genesis(&genesis_g2, &office_o1), &bytes_a1, Some(&office_o1), seal.lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
                 .expect("re-issue of an already-planted anchor"),
             TrustWriteOutcome::AlreadyIdentical
         );
 
-        // 5. An unrelated pallet moving must not refuse the anchor write — this transaction
+        // 6. An unrelated pallet moving must not refuse the anchor write — this transaction
         // names the trust item and the office item, and nothing else in the warehouse.
         assert_eq!(
             refs.compare_and_set_head(
@@ -1473,7 +1500,7 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a2),
                 None,
-                None,
+                refs.get_item(ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1481,7 +1508,7 @@ async fn dynamo_ref_store_attributes_the_anchor_writes_preconditions_to_their_po
             CasOutcome::Committed
         );
         assert_eq!(
-            refs.replace_trust(&re_genesis(&genesis_g3, &office_o1), &bytes_a2, Some(&office_o1), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+            refs.replace_trust(&re_genesis(&genesis_g3, &office_o1), &bytes_a2, Some(&office_o1), seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
                 .expect("an unrelated pallet's move must not refuse the anchor write"),
             TrustWriteOutcome::Replaced
         );
@@ -1619,6 +1646,7 @@ async fn dynamo_ref_store_writes_the_chunk_items_whole_and_fences_head_commits_o
 
 #[path = "support/aws_items.rs"]
 mod aws_items;
+use aws_items::seals;
 
 /// The format item over real DynamoDB: the stamp a new warehouse's first write records, the fence
 /// a mark trips, the operator's compare-and-set, and the scan `--all` lists warehouses by. The
@@ -1697,7 +1725,7 @@ async fn dynamo_ref_store_records_and_fences_the_warehouse_format() {
             adopts: None,
         }
         .to_anchor();
-        assert_eq!(refs.put_trust_if_absent(&anchor, &at, &request_token()).expect("plant"), TrustOutcome::FormatMoved);
+        assert_eq!(refs.put_trust_if_absent(&anchor, SealLift { sealed: "{}", lifted: "{}" }, &at, &request_token()).expect("plant"), TrustOutcome::FormatMoved);
         assert!(refs.get_trust().expect("trust").is_none());
         let refusal = format::gate(&refs).expect_err("a marked warehouse is refused");
         assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None));
@@ -1775,7 +1803,7 @@ async fn dynamo_ref_store_conditions_an_anchor_write_on_an_unborn_office() {
         .to_anchor();
 
         assert_eq!(
-            refs.put_trust_if_absent(&anchor_v1, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant anchor"),
+            refs.put_trust_if_absent(&anchor_v1, seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant anchor"),
             TrustOutcome::Established
         );
         let (_decoded, bytes_a1) = refs.get_trust().expect("read trust").expect("present");
@@ -1798,7 +1826,7 @@ async fn dynamo_ref_store_conditions_an_anchor_write_on_an_unborn_office() {
         // 1. Unborn office, conditioned on unborn: `attribute_not_exists` holds against an item
         // that is not there, and the re-genesis commits.
         assert_eq!(
-            refs.replace_trust(&adopting_nothing, &bytes_a1, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+            refs.replace_trust(&adopting_nothing, &bytes_a1, None, seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
                 .expect("re-genesis against an unborn office"),
             TrustWriteOutcome::Replaced
         );
@@ -1817,7 +1845,7 @@ async fn dynamo_ref_store_conditions_an_anchor_write_on_an_unborn_office() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes_a2),
                 None,
-                None,
+                refs.get_item(ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
                 &forklift_aws_lambda::format::gate(&refs).expect("format gate"),
                 &request_token(),
             )
@@ -1835,7 +1863,7 @@ async fn dynamo_ref_store_conditions_an_anchor_write_on_an_unborn_office() {
         .to_anchor();
 
         assert_eq!(
-            refs.replace_trust(&still_adopting_nothing, &bytes_a2, None, &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
+            refs.replace_trust(&still_adopting_nothing, &bytes_a2, None, seals::plant_seal(&refs, &request_token()).lift(), &forklift_aws_lambda::format::gate(&refs).expect("format gate"), &request_token())
                 .expect("the office is no longer unborn"),
             TrustWriteOutcome::OfficeMoved { current: Some(office_o1.clone()) }
         );

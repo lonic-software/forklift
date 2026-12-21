@@ -203,8 +203,11 @@ trust anchor holds every ref update off (sealed, with when that lease ends) or n
 (lifted), and a token fresh on every write. Every ref update reads it before its audit and commits
 only while it still holds the bytes read. A sealed seal whose lease runs answers the update `503`
 with `Retry-After`; one past its lease is written over with a lifted one. A pallet delete does not
-read it. Every write of it is conditioned on the exact bytes its writer read, behind the same
-format check. A seal of a version the build does not read fails every ref update with a `500`. A
+read it. An install of a trust anchor seals it, then lists the pallet heads, and lifts it in the
+transaction that writes the anchor; an install that ends any other way after sealing tries to
+lift it with a write of its own, and a seal that write leaves sealed holds until its lease ends.
+Every write of it is conditioned on the exact bytes its writer last read or wrote, behind the
+same format check. A seal of a version the build does not read fails every ref update with a `500`. A
 warehouse with no such item reads it as lifted.
 
 `forklift-aws-upgrade` upgrades a warehouse in place. It runs from an operator's machine, never from a
