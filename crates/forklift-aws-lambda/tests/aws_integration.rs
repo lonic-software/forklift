@@ -1648,6 +1648,88 @@ async fn dynamo_ref_store_writes_the_chunk_items_whole_and_fences_head_commits_o
 mod aws_items;
 use aws_items::seals;
 
+/// FORK-483: a pallet item over real DynamoDB that carries neither attribute, both, or a value
+/// that is not a string holding an object hash refuses every read of it as `tombstones_damaged`:
+/// `get_head` of that pallet and the listing of all of them, never live, absent or left out.
+/// Mutation: list such an item as absent → the listing reads → red.
+#[tokio::test(flavor = "multi_thread")]
+async fn dynamo_ref_store_refuses_a_damaged_pallet_item_on_every_read() {
+    use aws_sdk_dynamodb::types::AttributeValue;
+
+    let Some(endpoint) = endpoint() else {
+        eprintln!("skipping: FORKLIFT_AWS_TEST_ENDPOINT is unset");
+        return;
+    };
+
+    let config = test_config(&endpoint);
+    provision(&config).await;
+    let (_raw_s3, raw_dynamo) = raw_clients(&config).await;
+    let bridge = AsyncBridge::current().expect("a multi-thread runtime");
+    let (_s3, dynamo) = build_clients(&config).await.expect("clients");
+    let hash = "1".repeat(64);
+
+    let shapes: Vec<(&str, Vec<(&str, AttributeValue)>)> = vec![
+        ("neither", vec![]),
+        ("both", vec![("head", AttributeValue::S(hash.clone())), ("deleted_head", AttributeValue::S(hash.clone()))]),
+        ("a number tombstone", vec![("deleted_head", AttributeValue::N("1".to_string()))]),
+        ("a short head", vec![("head", AttributeValue::S("abc".to_string()))]),
+    ];
+
+    for (shape, attributes) in shapes {
+        let warehouse = unique("damaged");
+        let refs = DynamoRefStore::new(dynamo.clone(), config.table.clone(), warehouse.clone(), "main".to_string(), bridge.clone());
+        // Taken while the warehouse is new, so the writes below are fenced as its first.
+        let fence = tokio::task::spawn_blocking(move || format::gate(&refs).expect("a new warehouse is served"))
+            .await
+            .expect("the gate");
+        let planted = attributes.clone();
+        let mut put = raw_dynamo
+            .put_item()
+            .table_name(&config.table)
+            .item("wh", AttributeValue::S(warehouse.clone()))
+            .item("entity", AttributeValue::S("pallet#gone".to_string()));
+        for (name, value) in attributes {
+            put = put.item(name, value);
+        }
+        put.send().await.expect("plant a damaged pallet item");
+
+        let refs = DynamoRefStore::new(dynamo.clone(), config.table.clone(), warehouse.clone(), "main".to_string(), bridge.clone());
+        let shape = shape.to_string();
+        let hash = hash.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let read = refs.get_head(PalletNamespace::User, "gone").expect_err(&shape);
+            assert!(forklift_core::error::frames_code(&read, forklift_core::error::RefusalCode::TombstonesDamaged), "{}: {}", shape, read);
+
+            let listed = refs.list_refs().map(|_| ()).expect_err(&shape);
+            assert!(forklift_core::error::frames_code(&listed, forklift_core::error::RefusalCode::TombstonesDamaged), "{}: {}", shape, listed);
+
+            // An item that carries a head the caller read before the damage must not move: a
+            // move and a delete conditioned on that head are refused as the damage.
+            if shape == "both" {
+                let moved = refs.compare_and_set_head(
+                    PalletNamespace::User, "gone", ExpectedHead::At(&hash), &"2".repeat(64),
+                    OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &fence, &request_token(),
+                ).expect_err("a move over both");
+                assert!(forklift_core::error::frames_code(&moved, forklift_core::error::RefusalCode::TombstonesDamaged), "move: {}", moved);
+
+                let deleted = refs.delete_head(PalletNamespace::User, "gone", &hash, OfficePrecondition::NotConsumed, None, &fence, &request_token())
+                    .expect_err("a delete over both");
+                assert!(forklift_core::error::frames_code(&deleted, forklift_core::error::RefusalCode::TombstonesDamaged), "delete: {}", deleted);
+            }
+        })
+        .await
+        .expect("the reads");
+
+        let item = raw_dynamo.get_item().table_name(&config.table)
+            .key("wh", AttributeValue::S(warehouse.clone())).key("entity", AttributeValue::S("pallet#gone".to_string()))
+            .consistent_read(true).send().await.expect("read the item back").item.expect("the item stays");
+        for (name, value) in planted {
+            assert_eq!(item.get(name), Some(&value), "the damaged item is left as it was: {}", name);
+        }
+    }
+}
+
 /// The format item over real DynamoDB: the stamp a new warehouse's first write records, the fence
 /// a mark trips, the operator's compare-and-set, and the scan `--all` lists warehouses by. The
 /// memory fake evaluates each of these as an `Option` comparison, which says nothing about how

@@ -2295,13 +2295,16 @@ const UNCONFIRMED: &str = "an attempt timed out, failed inside the warehouse's s
 /// A re-issue that faulted, answered as the transient end it would otherwise have had when an
 /// earlier attempt under its token was of unknown fate: that attempt may still have landed, so
 /// the fault says nothing about the write and must not answer `500` as if it did. With no attempt
-/// in doubt the fault is the answer.
+/// in doubt the fault is the answer. So is a damaged pallet item, attempt in doubt or not: waiting
+/// does not mend it, and answered as transient it would be retried with no word of the damage.
 fn settled_as_transient<T>(
     uncertain: &Cell<bool>,
     error: String,
     transient: fn(TransientCause) -> T,
 ) -> Result<T, HeadError> {
-    match uncertain.get() {
+    let damaged = forklift_core::error::frames_code(&error, RefusalCode::TombstonesDamaged);
+
+    match uncertain.get() && !damaged {
         true => Ok(transient(TransientCause::FateUnknown)),
         false => Err(HeadError::internal(error)),
     }

@@ -252,6 +252,10 @@ The list of pallets deleted on a server (`.forklift/tombstones`) or its `served`
 damaged. That list keeps the deleted pallets' history from gc, since clones may have pruned
 against it, so nothing that frees history runs until it is repaired. Nothing was changed.
 
+On the AWS head the same code means a pallet's item in the head's table does not read as one head
+or one tombstone, or is a tombstone of a meta pallet, and the round of chunk deletion takes no new
+census until it is mended.
+
 `heal` and the commands that read the trust file say the same where both the list and the mark
 are gone and the trust file and its copy hold a server's re-genesis of the office pallet as it
 stands: only a served warehouse installs one, so the repair writes them again and the re-genesis
@@ -272,6 +276,10 @@ releases it. A deleted pallet whose name was not recovered can be created again 
 `--recreate`. A list that does not match its digest may hold an entry that reads whole but was
 altered, such as a digit of its head, so the repair says so: check the kept entries against the
 pallets you deleted. Then run `forklift heal` if a ref was damaged too.
+
+**If you run the AWS head**, there is no step to run and nothing to stop: the message names no
+pallet, and the function's log names the item. Restore it in the table as `docs/DEPLOYMENT.md`
+says under "The DynamoDB table", while the head serves.
 
 **If a remote refused**, only its operator can repair it. Your warehouse is unchanged. Try again once
 they have.

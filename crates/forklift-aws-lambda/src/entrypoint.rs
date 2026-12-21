@@ -899,6 +899,22 @@ const COMMIT_NOT_READY_RETRY_AFTER_SECONDS: &str = "1";
 /// body) and stays as-is — it is meant to be read. A classified refusal (§7.4) is decoded
 /// regardless of status — see [`error_body`].
 fn error_response(error: HeadError) -> Response<Vec<u8>> {
+    // A damaged pallet item, wherever its refusal was wrapped, is the operator's to mend and ends
+    // no other way: a `503` with no `Retry-After`, at whatever status the reader's caller chose.
+    // Its message names the item, so a pallet a caller may not see; it is logged, and the client
+    // gets the fixed text.
+    if names_damaged_pallet_item(&error.message) {
+        eprintln!("forklift-aws-lambda: {}", error.message);
+        let body = serde_json::to_vec(&error_body(StatusCode::SERVICE_UNAVAILABLE, damaged_pallet_item_refusal()))
+            .unwrap_or_else(|_| b"{\"error\":\"internal error\"}".to_vec());
+
+        return Response::builder()
+            .status(StatusCode::SERVICE_UNAVAILABLE)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .expect("a valid error response");
+    }
+
     // The head's [`Status`] numeric values *are* the protocol's HTTP status codes, so this is
     // the single point its taxonomy meets `http`.
     let status = match names_unreadable_object(&error.message) {
@@ -984,6 +1000,26 @@ fn error_body(status: StatusCode, message: String) -> ErrorResponse {
     ErrorResponse { error: message, code: None, next_step: None }
 }
 
+/// Whether `message` carries a `tombstones_damaged` refusal frame, at its start or wrapped inside
+/// it. This head's own code frames it for a damaged pallet item alone (`aws::dynamo::damaged_pallet_item`).
+fn names_damaged_pallet_item(message: &str) -> bool {
+    forklift_core::error::frames_code(message, forklift_core::error::RefusalCode::TombstonesDamaged)
+}
+
+/// What a client is told of a damaged pallet item: a fixed text, never the reader's message, which
+/// names the item. No step: what mends it is an edit of the table, which only its operator can make.
+fn damaged_pallet_item_refusal() -> String {
+    forklift_core::error::CoreError::refusal(
+        forklift_core::error::RefusalCode::TombstonesDamaged,
+        "A pallet's item in the warehouse's table does not read as one head or one tombstone, so \
+         whether that pallet is live or deleted, and which history the warehouse keeps for it, cannot be \
+         told, and the request went no further. If it was a write whose earlier attempt did not finish, \
+         that attempt may still have been applied.",
+        "",
+    )
+    .into()
+}
+
 /// Whether `message` carries an `object_unreadable` refusal frame, at its start or wrapped inside
 /// it (see [`error_body`]).
 fn names_unreadable_object(message: &str) -> bool {
@@ -1009,6 +1045,39 @@ mod tests {
         let response = error_response(HeadError::conflict("in another format"));
         assert_eq!(response.status(), StatusCode::CONFLICT);
         assert!(response.headers().get(header::RETRY_AFTER).is_none());
+    }
+
+    /// FORK-483: a damaged pallet item's refusal, framed at the start or wrapped, at any status
+    /// and from a 503 that carried `Retry-After`, is a `503` with no `Retry-After`, coded
+    /// `tombstones_damaged`, with no step, whose text names no pallet. Mutations: answer it at the
+    /// status it came with, or keep its `Retry-After`, or pass the reader's message → red.
+    #[test]
+    fn a_damaged_pallet_item_is_a_coded_503_that_is_never_retried_and_names_no_pallet() {
+        let framed = crate::aws::dynamo::damaged_pallet_item("pallet#secret-plans", "it carries neither a head nor a tombstone");
+        let wrapped = format!("The warehouse's pallets could not be listed: {}", framed);
+
+        for message in [framed, wrapped] {
+            for error in [
+                HeadError::internal(message.clone()),
+                HeadError::conflict(message.clone()),
+                HeadError::retry_after(message.clone(), 30),
+            ] {
+                let response = error_response(error);
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "status: {}", message);
+                assert!(response.headers().get(header::RETRY_AFTER).is_none(), "Retry-After: {}", message);
+
+                let body: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+                assert_eq!(body["code"], "tombstones_damaged", "code: {}", body);
+                assert_eq!(body["next_step"], "", "step: {}", body);
+                assert!(!body.to_string().contains("secret-plans"), "pallet named: {}", body);
+                assert!(body["error"].as_str().unwrap().starts_with("A pallet's item in the warehouse's table does not read"), "{}", body);
+            }
+        }
+
+        // Any other store failure stays the hidden 500.
+        let response = error_response(HeadError::internal("DynamoDB query failed: throttled"));
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(String::from_utf8(response.body().clone()).unwrap().contains("An internal error occurred."));
     }
 
     /// FORK-449: an `object_unreadable` refusal, framed at the start or wrapped inside another

@@ -427,6 +427,32 @@ a redaction item) are not part
 of the key schema and need no separate declaration when you create the table; DynamoDB is
 schemaless beyond the key.
 
+A pallet item holds exactly one of `head` and `deleted_head`, a string of 64 lowercase hex
+characters, and a meta pallet's (`pallet#@…`) holds `head`, since meta pallets are never deleted.
+One that holds both, neither, or any other value, or whose sort key does not read as a pallet's
+name, is damaged: whether the pallet is live or deleted, and which history the warehouse keeps for
+it, cannot be told. A request that reads that pallet, or lists every pallet (the handshake, and the
+redaction and withholding scans among them), is answered with a `503` coded `tombstones_damaged`
+and no `Retry-After`, and no move or delete of that pallet lands, since each is conditioned on the
+item holding one attribute. A round of chunk deletion cannot take a new census, so it frees no
+history it has not already judged; a round whose census was taken or saved before the damage, and
+the deletions of redacted or withheld content already due, still finish. The function logs the
+item's sort key.
+
+Nothing this deployment writes leaves such an item, so it comes from an edit of the table, and one
+edit mends it: **write back the item's attribute exactly as it stood when it was damaged**, `head`
+or `deleted_head`. Any other value reads as healthy and is a loss: an older head, or a live pallet
+turned into a tombstone, lets the next round of chunk deletion free history only the true value
+kept. Point-in-time recovery (on by default in `infra/aws-serverless`) restores into a new table:
+restore one to the latest time before the damage, since an earlier point may hold a head the
+pallet has since left, read the item there, and copy its attribute back by hand. A clone cannot
+stand in for it, since it cannot tell whether the pallet moved after it fetched, and holds no
+tombstone at all. Where no copy from that moment exists, there is no value to write: leave the item
+as it is, and the head stays refused and starts no new census. The head has no "not served" state, so
+the edit is made while it serves. **Do not delete the item to clear the refusal:** a pallet with no
+item holds no history, and the next round of chunk deletion may then delete content only that
+pallet's history reached.
+
 The format item records the warehouse's format (`docs/format/WAREHOUSE_FORMAT.md`, "The AWS head").
 Every request reads it strongly consistent before anything else and is refused unless it holds
 exactly the format the deployment reads: with a `503` and `Retry-After` while the lease of an upgrade
@@ -442,7 +468,7 @@ lets this head scale horizontally, where `forklift-server`'s compare-and-set res
 on one machine's filesystem.
 As of FORK-95 it is a `TransactWriteItems` rather than a single-item `UpdateItem`: an `Update` on the target pallet's own item (`ConditionExpression` encoding the
 item state the caller expects: no item for a creation, `head` at the old head for a move, or
-`deleted_head` at the tombstone for an acknowledged re-creation), a `ConditionCheck` on the office
+`deleted_head` at the tombstone for an acknowledged re-creation, and in each case nothing beside it), a `ConditionCheck` on the office
 pallet's item at the office head a ref update's audit consumed (skipped when the target pallet
 *is* the office pallet — the `Update` above already pins that item, and DynamoDB refuses two
 actions on one item in the same transaction), a `ConditionCheck` on the `@redactions` pallet's
@@ -465,7 +491,7 @@ before an upgrade marked the warehouse is refused once it has.
 
 A pallet delete (`delete_head`) is the same transaction. Its `Update` keeps the item and moves its
 `head` into `deleted_head` (`SET deleted_head = :old REMOVE head`), conditioned on `head` still
-being the old head. The office `ConditionCheck` is always built for it: at the office head the
+being the old head and no `deleted_head` beside it. The office `ConditionCheck` is always built for it: at the office head the
 delete's authorization read, or, when the office is unborn, on the office item having no head. It
 carries no check of the trust seal or the chunk fence. A tombstone is item state, so a creation
 conditioned on the item's absence refuses it.
