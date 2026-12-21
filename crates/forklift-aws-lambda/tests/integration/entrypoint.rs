@@ -1873,17 +1873,18 @@ impl RefStore for MarkedMidRequest {
     }
 }
 
-/// The live mark `MarkedMidRequest` writes: an upgrade this build's empty chain does not do, held
+/// The live mark `MarkedMidRequest` writes: an upgrade this build's chain does not do, held
 /// until far past any test run.
 const MARKED_MID_REQUEST: &str = "2>3 operator 0 99999999999";
 
-/// A warehouse's first write stamps its format; a warehouse an upgrade holds, live or lapsed, or one
-/// in a format this build does not read, or one holding data with no format at all, is a 409 with no
-/// Retry-After on every route, since this build's chain does no upgrade, and says nothing in it was
+/// A warehouse's first write stamps its format; a warehouse held by an upgrade this build's chain
+/// does not do, live or lapsed, or one in a format this build does not read, or one holding data
+/// with no format at all, is a 409 with no Retry-After on every route, and says nothing in it was
 /// changed; and a ref update that gated before an upgrade marked the warehouse writes nothing, and
-/// is answered the same way, except that it says it stopped before its write.
+/// is answered the same way, except that it says it stopped before its write. A live lease on the
+/// upgrade this build's chain does is a `503` with `Retry-After`.
 ///
-/// Revert: answer any of these refusals `503` → red.
+/// Revert: answer any of these refusals `503`, or the live upgrade `409` → red.
 #[test]
 fn every_request_is_gated_on_the_warehouse_format() {
     let now = forklift_aws_lambda::format::AWS_FORMAT.to_string();
@@ -1909,13 +1910,14 @@ fn every_request_is_gated_on_the_warehouse_format() {
     let live = format!("{}>{} operator 0 {}", now, AWS_FORMAT + 1, format::epoch_now() + format::MARK_LEASE);
     let lapsed = format!("{}>{} operator 0 1", now, AWS_FORMAT + 1);
     let four_fields = format!("{}>{} operator 0", now, AWS_FORMAT + 1);
-    let (next, older) = ((AWS_FORMAT + 1).to_string(), (AWS_FORMAT - 1).to_string());
+    let (next, older, oldest) = ((AWS_FORMAT + 1).to_string(), (AWS_FORMAT - 1).to_string(), (AWS_FORMAT - 2).to_string());
     for (state, says) in [
         (Some(live.as_str()), format!("being upgraded from format {} to format {} by a version", now, AWS_FORMAT + 1)),
         (Some(lapsed.as_str()), "may have stopped".to_string()),
         (Some(four_fields.as_str()), "cannot read".to_string()),
         (Some(next.as_str()), format!("newer than format {}", now)),
-        (Some(older.as_str()), "Make it again under a new id".to_string()),
+        (Some(older.as_str()), "Its operator has to upgrade it.".to_string()),
+        (Some(oldest.as_str()), "Make it again under a new id".to_string()),
         (Some("1"), "Make it again under a new id".to_string()),
         (None, "records no format".to_string()),
     ] {
@@ -1929,6 +1931,17 @@ fn every_request_is_gated_on_the_warehouse_format() {
             assert!(body["error"].as_str().unwrap().contains(&says), "{:?}: {}", state, body);
             assert!(body["error"].as_str().unwrap().ends_with("Nothing in it was changed."), "{:?}: {}", state, body);
         }
+    }
+
+    // A live lease on the upgrade this build's chain does is the one refusal a wait ends.
+    let upgrading = format!("{}>{} operator 0 {}", AWS_FORMAT - 1, now, format::epoch_now() + format::MARK_LEASE);
+    fixture.refs.set_format(Some(&upgrading));
+    for request in [get("/v1/warehouse"), post_json("/v1/pallets/feature", &lift)] {
+        let response = fixture.call(request);
+        assert_eq!(status(&response), 503);
+        assert_eq!(response.headers().get("retry-after").and_then(|v| v.to_str().ok()), Some("30"));
+        let body: serde_json::Value = body_json(&response);
+        assert!(body["error"].as_str().unwrap().contains(&format!("being upgraded from format {} to format {}. Try again", AWS_FORMAT - 1, now)), "{}", body);
     }
 
     fixture.refs.set_format(Some(&now));

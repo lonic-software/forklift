@@ -108,9 +108,32 @@ fn read(stored: Option<&str>, now: u64) -> Result<Read, String> {
 
 /// A lifted seal's bytes, under a fresh token.
 fn lifted() -> Result<String, String> {
-    let seal = Seal { version: SEAL_VERSION, state: SealState::Lifted, token: request_token(), sealed_until: None };
+    lifted_under(&request_token())
+}
+
+/// A lifted seal's bytes, under `token`.
+fn lifted_under(token: &str) -> Result<String, String> {
+    let seal = Seal { version: SEAL_VERSION, state: SealState::Lifted, token: token.to_string(), sealed_until: None };
 
     serde_json::to_string(&seal).map_err(|error| format!("encoding the trust seal failed: {}", error))
+}
+
+/// A lifted seal's state under `token`, exactly as this build writes one: what the AWS format
+/// fixture freezes.
+pub fn fixture_item(token: &str) -> Result<String, String> {
+    lifted_under(token)
+}
+
+/// Whether the seal item reads lifted now: no item, or a lifted seal. A sealed one is `false`, live
+/// or past its lease, although a ref update breaks one past its lease and goes on.
+///
+/// # Returns
+/// * `Err(String)` - The item could not be read, or is of a version or shape this build does not
+///                   read.
+pub fn reads_lifted<R: RefStore + ?Sized>(refs: &R) -> Result<bool, String> {
+    let stored = refs.get_item(ItemKey::TrustSeal)?;
+
+    Ok(read(stored.as_deref(), epoch_seconds(SystemTime::now()))? == Read::Open)
 }
 
 /// The `503` a ref update answers while a seal holds it off.
@@ -209,6 +232,25 @@ mod tests {
         ] {
             assert!(read(Some(stored), 100).is_err(), "{stored}");
         }
+    }
+
+    /// Only no item or a lifted seal reads lifted; a sealed one does not, live or past its lease.
+    ///
+    /// Revert: read every seal that is not live as lifted → red on the expired one.
+    #[test]
+    fn only_a_missing_or_lifted_seal_reads_lifted() {
+        let store = |state: Option<String>| {
+            let mut items = vec![("format".to_string(), "state".to_string(), crate::format::AWS_FORMAT.to_string())];
+            items.extend(state.map(|state| ("trust-seal".to_string(), "state".to_string(), state)));
+            crate::memory::MemoryRefStore::from_items(&items).unwrap()
+        };
+        let sealed = |until: u64| format!(r#"{{"version":1,"state":"sealed","token":"t","sealed_until":{}}}"#, until);
+
+        assert!(reads_lifted(&store(None)).unwrap());
+        assert!(reads_lifted(&store(Some(fixture_item("t").unwrap()))).unwrap());
+        assert!(!reads_lifted(&store(Some(sealed(1)))).unwrap());
+        assert!(!reads_lifted(&store(Some(sealed(u64::MAX)))).unwrap());
+        assert!(reads_lifted(&store(Some(r#"{"version":2,"state":"lifted","token":"t"}"#.to_string()))).is_err());
     }
 
     #[test]
