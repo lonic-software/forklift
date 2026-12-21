@@ -2015,7 +2015,10 @@ async fn a_trust_seal_holds_ref_updates_off_over_s3_and_dynamodb() {
         assert_eq!(err.status, forklift_aws_lambda::Status::Internal, "{}", err.message);
 
         // A live seal holds the update off, and moves nothing.
-        let live = sealed("installer", 99_999_999_999);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock after the epoch").as_secs();
+        // Five seconds inside the furthest a live seal's lease may end: room before it expires
+        // mid-test, and a clock stepped back a little does not make it far ahead.
+        let live = sealed("installer", now + forklift_aws_lambda::head::TRUST_SEAL_LEASE_SECONDS + forklift_aws_lambda::head::SEAL_CLOCK_SKEW_SECONDS - 5);
         assert_eq!(write(&live, Some(unknown)), RedactionWrite::Written);
         let err = update("main").expect_err("the seal holds it off");
         assert_eq!((err.status, err.retry_after_seconds), (forklift_aws_lambda::Status::ServiceUnavailable, Some(30)));

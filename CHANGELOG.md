@@ -1017,7 +1017,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   lifted. While an install checks the heads, the warehouse's ref updates are held off and answered
   `503` with `Retry-After`; `PUT /v1/trust` itself can also answer `503` with `Retry-After`, having
   stored no anchor, while another install is checking or when too little of its request time was
-  left.
+  left. A hold that claims to end more than 80 s ahead of the serving instance's clock, as a deployment
+  instance whose clock runs fast could write, is broken like a lapsed one rather than honoured.
 - **A trust reset that `lift` refuses over a remote's pallet head has a refusal code and a way on.**
   When the reset does not vouch for a pallet head the remote holds that this warehouse's pallets did
   not hold when the reset was made, or this warehouse lacks a parcel of the history and cannot tell,

@@ -4914,7 +4914,7 @@ fn a_delete_leaves_a_tombstone_the_handshake_and_holds_read() {
     let area = Area::new("delete");
     let (harvest, main_head, feature_v2, feature_v3) = feature_warehouse(&area);
     let head = lifted_feature(MemoryRefStore::new(), &harvest, &main_head, &feature_v2);
-    let sealed = sealed_state("installer", SEALED_FOR_GOOD);
+    let sealed = sealed_state("installer", live_lease_end());
     write_seal(&head.refs, &sealed, None);
 
     head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect("delete feature");
@@ -7552,8 +7552,23 @@ fn a_batch_refuses_a_held_object_core_does_not_take_in() {
 // The trust seal: the item an install of a trust anchor sets to hold every ref update off.
 // ---------------------------------------------------------------------------------------
 
-/// A lease end no test outlives, in seconds since the Unix epoch.
-const SEALED_FOR_GOOD: u64 = 99_999_999_999;
+/// Now, in seconds since the Unix epoch.
+fn epoch_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock after the epoch").as_secs()
+}
+
+/// A lease end that reads live, which no test outlives: five seconds inside the furthest a live
+/// seal's lease may end (a lease plus the skew allowance), so a clock stepped back a little between
+/// the fixture and the read does not make it far ahead.
+fn live_lease_end() -> u64 {
+    epoch_now() + forklift_aws_lambda::head::TRUST_SEAL_LEASE_SECONDS + forklift_aws_lambda::head::SEAL_CLOCK_SKEW_SECONDS - 5
+}
+
+/// A lease end an hour ahead: further than any install writes one, so it is broken as an expired
+/// seal is.
+fn far_ahead_lease_end() -> u64 {
+    epoch_now() + 3600
+}
 
 /// A trust-seal item's state: sealed until `until` by an installer whose token is `token`.
 fn sealed_state(token: &str, until: u64) -> String {
@@ -7580,7 +7595,7 @@ fn seal_of<R: RefStore>(refs: &R) -> (String, String) {
 #[test]
 fn a_ref_update_waits_out_a_live_trust_seal() {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
-    write_seal(&head.refs, &sealed_state("installer", SEALED_FOR_GOOD), None);
+    write_seal(&head.refs, &sealed_state("installer", live_lease_end()), None);
 
     let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
     let request = RefUpdateRequest { old_head: None, new_head: main, tombstone: None };
@@ -7593,10 +7608,13 @@ fn a_ref_update_waits_out_a_live_trust_seal() {
 
 /// Forwards every call to a shared [`MemoryRefStore`]; on the first user-pallet commit while
 /// `seal` holds a state, writes it into the trust-seal item first, as an install sealing between
-/// a ref update's seal read and its commit would.
+/// a ref update's seal read and its commit would. On the first item write while `seal_before_write`
+/// holds a state, writes that over the trust-seal item first, as another install sealing between a
+/// ref update's seal read and its break of that seal would.
 struct SealsBeforeTheCommit {
     inner: Arc<MemoryRefStore>,
     seal: RefCell<Option<String>>,
+    seal_before_write: RefCell<Option<String>>,
 }
 
 impl RefStore for SealsBeforeTheCommit {
@@ -7691,6 +7709,11 @@ impl RefStore for SealsBeforeTheCommit {
     }
 
     fn put_items(&self, writes: &[ItemWrite<'_>], format: &forklift_aws_lambda::FormatFence) -> Result<RedactionWrite, String> {
+        if let Some(state) = self.seal_before_write.borrow_mut().take() {
+            let stored = self.inner.get_item(ItemKey::TrustSeal)?;
+            write_seal(&*self.inner, &state, stored.as_deref());
+        }
+
         self.inner.put_items(writes, format)
     }
 }
@@ -7703,7 +7726,8 @@ fn a_seal_written_after_the_read_refuses_the_commit() {
     let inner = Arc::new(MemoryRefStore::new());
     let refs = SealsBeforeTheCommit {
         inner: inner.clone(),
-        seal: RefCell::new(Some(sealed_state("installer", SEALED_FOR_GOOD))),
+        seal: RefCell::new(Some(sealed_state("installer", live_lease_end()))),
+        seal_before_write: RefCell::new(None),
     };
     let head = Head::new(MemoryObjectStore::new(), refs);
 
@@ -7717,22 +7741,47 @@ fn a_seal_written_after_the_read_refuses_the_commit() {
     assert_eq!(inner.get_head(pallet_utils::PalletNamespace::User, "main").unwrap(), RefHead::Absent);
 }
 
-/// A seal past its lease is broken: the update lands, and the item then holds a lifted seal under
-/// a token of its own.
+/// A seal past its lease is broken, and so is one whose lease runs further ahead than any install
+/// writes: the update lands, and the item then holds a lifted seal under a token of its own.
 // Revert: invert the lease comparison → the expired seal reads live → 503 → red.
+// Revert: drop the far-ahead arm of the seal's read → the far-ahead seal reads live → 503 → red.
 #[test]
 fn a_ref_update_breaks_an_expired_trust_seal_and_lands() {
-    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
-    write_seal(&head.refs, &sealed_state("installer", 1), None);
+    for (case, until) in [("expired", 1), ("far ahead", far_ahead_lease_end())] {
+        let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+        write_seal(&head.refs, &sealed_state("installer", until), None);
 
-    let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
-    let request = RefUpdateRequest { old_head: None, new_head: main.clone(), tombstone: None };
-    head.ref_update(&Principal::Static, "main", &request).expect("the expired seal is broken");
+        let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
+        let request = RefUpdateRequest { old_head: None, new_head: main.clone(), tombstone: None };
+        head.ref_update(&Principal::Static, "main", &request).unwrap_or_else(|err| panic!("{case}: {}", err.message));
 
-    assert_eq!(user_head(&head, "main"), Some(main));
-    let (state, token) = seal_of(&head.refs);
-    assert_eq!(state, "lifted");
-    assert_ne!(token, "installer");
+        assert_eq!(user_head(&head, "main"), Some(main), "{case}");
+        let (state, token) = seal_of(&head.refs);
+        assert_eq!(state, "lifted", "{case}");
+        assert_ne!(token, "installer", "{case}");
+    }
+}
+
+/// A break that finds the seal moved reads it once more, and a sealed seal there, live, expired or
+/// far ahead, answers the update `503` with `Retry-After` and leaves that seal as it is.
+// Revert: read a far-ahead seal as open in the re-read → the update lands → red on "far ahead".
+#[test]
+fn a_break_that_finds_the_seal_moved_answers_503_on_any_sealed_seal() {
+    for (case, until) in [("live", live_lease_end()), ("expired", 2), ("far ahead", far_ahead_lease_end())] {
+        let inner = Arc::new(MemoryRefStore::new());
+        write_seal(&*inner, &sealed_state("first", 1), None);
+        let second = sealed_state("second", until);
+        let refs = SealsBeforeTheCommit { inner: inner.clone(), seal: RefCell::new(None), seal_before_write: RefCell::new(Some(second.clone())) };
+        let head = Head::new(MemoryObjectStore::new(), refs);
+
+        let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
+        let request = RefUpdateRequest { old_head: None, new_head: main, tombstone: None };
+        let err = head.ref_update(&Principal::Static, "main", &request).expect_err(case);
+
+        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{case}: {}", err.message);
+        assert_eq!(inner.get_item(ItemKey::TrustSeal).unwrap(), Some(second), "{case}");
+        assert_eq!(inner.get_head(pallet_utils::PalletNamespace::User, "main").unwrap(), RefHead::Absent, "{case}");
+    }
 }
 
 /// Each break writes a lifted seal of its own: an installer that read the first one finds its
@@ -7759,7 +7808,7 @@ fn no_two_breaks_of_a_trust_seal_write_the_same_bytes() {
     assert_ne!(first, second);
 
     let fence = forklift_aws_lambda::format::gate(&head.refs).expect("format gate");
-    let stale = sealed_state("stale", SEALED_FOR_GOOD);
+    let stale = sealed_state("stale", live_lease_end());
     let written = head.refs.put_items(&[ItemWrite { key: ItemKey::TrustSeal, state: &stale, expected: Some(&first) }], &fence).expect("write");
     assert_eq!(written, RedactionWrite::Moved);
 }
@@ -7791,7 +7840,7 @@ fn a_commit_refused_on_the_anchor_and_the_seal_names_the_anchor() {
         RedactionsPrecondition::NotConsumed, anchor, None, trust_seal, &fence(), &request_token(),
     ).expect("commit");
 
-    let sealed = sealed_state("installer", SEALED_FOR_GOOD);
+    let sealed = sealed_state("installer", live_lease_end());
     write_seal(&refs, &sealed, None);
 
     assert_eq!(commit("both", Some("an anchor this warehouse never had"), None), CasOutcome::AnchorMoved);
@@ -8190,7 +8239,7 @@ fn an_install_waits_out_a_live_seal() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
         let stored = store.get_item(ItemKey::TrustSeal).expect("read the trust seal");
-        let foreign = sealed_state("another installer", SEALED_FOR_GOOD);
+        let foreign = sealed_state("another installer", live_lease_end());
         write_seal(&*store, &foreign, stored.as_deref());
         let before = stored_anchor(&store);
         let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
@@ -8204,6 +8253,25 @@ fn an_install_waits_out_a_live_seal() {
         );
         assert_eq!(stored_anchor(&store), before);
         assert_eq!(store.get_item(ItemKey::TrustSeal).expect("read"), Some(foreign), "the other install's seal stays");
+    }
+}
+
+/// A seal whose lease runs further ahead than any install writes is broken by an install as an
+/// expired one is: both installs seal over it and store their anchor.
+// Revert: drop the far-ahead arm of the seal's read → the seal reads live → 503 → red.
+#[test]
+fn an_install_breaks_a_seal_whose_lease_runs_far_ahead() {
+    for install in BOTH_INSTALLS {
+        let (store, anchor) = install_fixture(install, vec![]);
+        let stored = store.get_item(ItemKey::TrustSeal).expect("read the trust seal");
+        let foreign = sealed_state("another installer", far_ahead_lease_end());
+        write_seal(&*store, &foreign, stored.as_deref());
+        let before = stored_anchor(&store);
+        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
+
+        head.put_trust(&Principal::Static, &anchor).unwrap_or_else(|err| panic!("{:?}: {}", install, err.message));
+        assert_ne!(stored_anchor(&store), before, "{:?}: the anchor is stored", install);
+        assert!(seal_lifted(&*store), "{:?}: the install lifted its own seal", install);
     }
 }
 
