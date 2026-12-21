@@ -892,10 +892,13 @@ impl WayOut {
     }
 }
 
-/// Names as a refusal lists them, each quoted, so a name holding a comma or a full stop still
-/// reads as one name.
+/// Names as a refusal lists them, each quoted with its own `"` and `\` escaped, so a name holding
+/// a comma, a full stop or a quote still reads as one name.
 fn quoted(names: &[String]) -> String {
-    names.iter().map(|name| format!("\"{}\"", name)).collect::<Vec<_>>().join(", ")
+    names.iter()
+        .map(|name| format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\"")))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// A clone's pallet refused from the handshake: what is wrong, and what can be done instead.
@@ -1376,6 +1379,10 @@ mod tests {
             "The remote has no pallet \"feature\". Leave out --pallet to check out the remote's default \
             pallet \"dev\". Pallets on the remote whose names this version cannot check out: \
             \"Release, Q3\", \"Trunk\".");
+        assert_eq!(refusal("dev", &["a\", \"b", "Back\\slash"], Some("feature")),
+            "The remote has no pallet \"feature\". Leave out --pallet to check out the remote's default \
+            pallet \"dev\". Pallets on the remote whose names this version cannot check out: \
+            \"Back\\\\slash\", \"a\\\", \\\"b\".");
         assert_eq!(refusal("Trunk", &["main", "Trunk"], None),
             "The remote's default pallet \"Trunk\" is not a name this version can check out: only lowercase \
             ASCII letters, digits, \".\", \"_\", \"-\" and \"/\" are allowed. Name one to check out with \

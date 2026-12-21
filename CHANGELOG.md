@@ -1019,9 +1019,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   default pallet has a name this version cannot use, or a `--pallet` naming one, is refused at
   once. The refusal names every pallet request this version can check out from the remote: any
   pallet on a remote with nothing stacked, the listed pallets this version can check out, or
-  leaving out `--pallet` when the remote's default can be checked out. It names the remote's other pallets this version cannot check out,
-  and says the remote cannot be cloned by this version only when nothing can. Before, the clone
-  failed only after the whole download, leaving an unfinished clone.
+  leaving out `--pallet` when the remote's default can be checked out. It names the remote's
+  other pallets this version cannot check out, and says the remote cannot be cloned by this
+  version only when nothing can. Before, the clone failed only after the whole download, leaving
+  an unfinished clone.
 - **`clone --pallet` accepts the remote's default pallet before anything is stacked on it.** On a
   remote with other pallets stacked, `--pallet` naming the remote's own default pallet, with nothing
   stacked on it yet, was refused as a typo, while a clone without `--pallet` checked it out. Both now

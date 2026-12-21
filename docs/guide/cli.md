@@ -1847,9 +1847,9 @@ host, or a pallet that does not exist all leave the target exactly as it was fou
 pallet name this version cannot check out: the remote's default may follow other naming rules.
 The refusal names every pallet request this version can check out from the remote: any pallet on
 a remote with nothing stacked yet, the pallets it lists that this version can check out, or
-leaving out `--pallet` when the remote's default can be checked out. It says this version cannot clone the remote only when none of these
-exists. A `--pallet` naming the remote's own default is checked out like a clone without one, unborn
-if nothing is stacked on it yet.
+leaving out `--pallet` when the remote's default can be checked out. It says this version cannot
+clone the remote only when none of these exists. A `--pallet` naming the remote's own default is
+checked out like a clone without one, unborn if nothing is stacked on it yet.
 
 **A clone that fails partway keeps what it fetched.** Once clone has claimed the target
 directory (created it, or found it empty, and put its `.forklift` folder there), the directory
