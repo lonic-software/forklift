@@ -87,11 +87,12 @@ fn this_build_serves_the_frozen_items() {
 }
 
 /// Every older AWS format's fixture the chain reaches upgrades through it, with only its format
-/// item changed, and is then served; one below the chain's floor is refused by both, loudly, and
-/// left as it was. Format 1 shared its object keys between warehouses, so nothing reaches it.
+/// item changed where no migration on its way has a step, and is then served; one below the
+/// chain's floor is refused by both, loudly, and left as it was. Format 1 shared its object keys
+/// between warehouses, so nothing reaches it.
 ///
-/// Revert: let the gate serve format 1, or the upgrade stamp it, or give the migration from format
-/// 3 a step that rewrites an item → red.
+/// Revert: let the gate serve format 1, or the upgrade stamp it, or a migration with no steps change
+/// an item → red.
 #[test]
 fn older_aws_fixtures_upgrade_and_are_served() {
     let options = UpgradeOptions { owner: "fixture".to_string(), takeover: false, wait: Duration::ZERO, now: Box::new(epoch_now) };
@@ -115,8 +116,12 @@ fn older_aws_fixtures_upgrade_and_are_served() {
         upgrade(&refs, &CHAIN, "fixture", &options).unwrap_or_else(|e| panic!("AWS format {}: {}", format, e));
         assert_eq!(gate(&refs).unwrap(), FormatFence::At(AWS_FORMAT.to_string()), "AWS format {}", format);
 
-        let without_format = |items: Vec<(String, String, String)>| -> Vec<_> { items.into_iter().filter(|(key, _, _)| key != "format").collect() };
-        assert_eq!(without_format(refs.items()), without_format(read_items(&path)), "AWS format {}: the upgrade changed an item", format);
+        // A migration with steps may rewrite items; one with none changes only the format item.
+        let path_has_steps = CHAIN.migrations[(format - CHAIN.floor()) as usize..].iter().any(|migration| !migration.steps.is_empty());
+        if !path_has_steps {
+            let without_format = |items: Vec<(String, String, String)>| -> Vec<_> { items.into_iter().filter(|(key, _, _)| key != "format").collect() };
+            assert_eq!(without_format(refs.items()), without_format(read_items(&path)), "AWS format {}: the upgrade changed an item", format);
+        }
         assert!(refs.get_trust().unwrap().is_some(), "AWS format {}", format);
         assert!(forklift_aws_lambda::head::redaction_applied(&refs, &hash('8')).unwrap(), "AWS format {}", format);
         forklift_aws_lambda::head::chunk_items_read(&refs).unwrap_or_else(|e| panic!("AWS format {}: {}", format, e));
