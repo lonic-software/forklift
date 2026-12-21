@@ -889,15 +889,15 @@ The answers:
 | `503` with `Forklift-Commit: not-ready` and `Retry-After` | Some blob is still staged, not yet verified. | Retry the identical request. |
 | `422` with code `staged_upload_discarded` | An object is in neither place, or a control-plane object was corrupt and has been discarded. Retrying can never succeed. | Stop; running the lift again uploads it afresh. |
 | `429` | Rate limited. | Retry after `Retry-After` (delta-seconds). |
-| `503` without `Retry-After`, coded as the head's damage (a code of a lost or damaged host record, or of an object its store cannot read, such as `tombstones_damaged`) | The head cannot read what the commit needs; only its operator's repair mends it. | Stop, and name the remote's operator. |
+| `503` without `Retry-After`, coded as the head's damage: `tombstones_damaged`, `withheld_damaged`, `object_unreadable`, `fetch_scope_stray`, `sealed_damaged`, `unavailable_damaged`, `origin_damaged`, `bay_position_damaged`, `trust_damaged` or `signature_damaged` | The head cannot read what the commit needs; only its operator's repair mends it. | Stop, and name the remote's operator. |
 | other `5xx` | Says nothing about the session. | Retry, after its `Retry-After` when a `503` carries one. |
 
 Apart from the head's damage, a refusal is always a `4xx`. A client classifies the answer from
 the **status line and headers**: the not-ready signal is the header, never the body, so a `503`
 whose body is cut off is still a not-ready answer. A terminal `4xx` body is read for its framed
 code, and so is a `503` without the header or `Retry-After`, only to stop on damage: such a `503`
-whose body is uncoded, carries another code, or does not arrive whole is retried. Promotion is idempotent, so
-every retry is safe, and the reference client bounds its retrying with one deadline per
+whose body is uncoded, carries another code, or does not arrive whole is retried. Promotion is
+idempotent, so every retry is safe, and the reference client bounds its retrying with one deadline per
 commit batch rather than a fixed attempt count. It also retries a `408` (an intermediary gave
 up before the remote answered), any connect that failed before sending anything (refused,
 unreachable, a name that did not resolve) other than a TLS handshake it rejected, and a

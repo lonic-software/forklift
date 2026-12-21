@@ -281,9 +281,10 @@ enum CommitAttempt {
     Throttled { retry_after: Option<std::time::Duration> },
 
     /// A `5xx` without the not-ready header: a gateway timeout, a crash, a bug, or a `503` refusing
-    /// the commit for now. Never a `503` coded as the remote's damage, which is terminal. The commit is idempotent and promotion resumes where it stopped, so a
-    /// retry is safe and may finish it. `retry_after` is a `503`'s `Retry-After` in delta-seconds,
-    /// when it sent a readable one.
+    /// the commit for now; never a `503` coded as the remote's damage, which is terminal. The
+    /// commit is idempotent and promotion resumes where it stopped, so a retry is safe and may
+    /// finish it. `retry_after` is a `503`'s `Retry-After` in delta-seconds, when it sent a
+    /// readable one.
     Undetermined { status: u16, retry_after: Option<std::time::Duration> },
 
     /// The connection could not be made, so nothing was sent.
@@ -4691,7 +4692,9 @@ impl RemoteClient {
     /// - a `503` without the header or `Retry-After` whose body, read whole within this attempt's
     ///   `budget` and the error-body budget, carries a code of
     ///   [`SERVED_DAMAGE`](crate::error::SERVED_DAMAGE) → a terminal refusal naming the remote's
-    ///   operator: damage a retry reads no better. Both heads answer their damage so;
+    ///   operator: damage a retry reads no better. The serverless head, the one serving this
+    ///   endpoint, answers a damaged pallet item so (`tombstones_damaged`), as forklift-server
+    ///   answers its own damage on every route;
     /// - any other `5xx` without the header → `Undetermined`, with a `503`'s `Retry-After`. A
     ///   `503` body that is uncoded, carries another code, or does not arrive whole in time is
     ///   one;
@@ -4759,8 +4762,8 @@ impl RemoteClient {
             let unavailable = status == reqwest::StatusCode::SERVICE_UNAVAILABLE;
             let retry_after = if unavailable { retry_after_seconds(&response) } else { None };
 
-            // A `503` without `Retry-After` is how both heads answer their own damage, which only
-            // their operator mends. Its body is read under what this attempt has left, so a retried
+            // A `503` without `Retry-After` is how a head answers its own damage, which only its
+            // operator mends. Its body is read under what this attempt has left, so a retried
             // attempt still ends within its budget; one that does not arrive whole is retried.
             if unavailable && !response.headers().contains_key(reqwest::header::RETRY_AFTER) {
                 let left = budget.saturating_sub(started.elapsed()).min(self.error_body_budget());
@@ -18145,6 +18148,8 @@ mod tests {
              unavailable_with("", r#"{"error":"Blob x is gone.","code":"staged_upload_discarded"}"#), None),
             ("damage with Retry-After".to_string(),
              unavailable_with("Retry-After: 0\r\n", &damage(RefusalCode::TombstonesDamaged)), None),
+            ("damage with an HTTP-date Retry-After".to_string(),
+             unavailable_with("Retry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\n", &damage(RefusalCode::TombstonesDamaged)), None),
             ("damage cut off".to_string(), Box::leak(format!(
                 "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 400\r\n\r\n{}",
                 &damage(RefusalCode::TombstonesDamaged)[..30]
@@ -18176,32 +18181,40 @@ mod tests {
         }
     }
 
-    /// A damage `503` whose body never arrives is retried within the attempt's own budget, not
-    /// the error-body budget, so the batch still ends at its deadline. The error-body budget here
-    /// (connect + 4 s) outlasts the whole window (connect + 2 s), so a body read under it alone
-    /// would hold the first attempt past the deadline.
+    /// A damage `503` whose body never arrives is retried within both bounds of its read: what the
+    /// attempt's `budget` has left once the status line is in, and the error-body budget. Each row
+    /// makes the other bound the loose one, so a read under either bound alone outlasts the
+    /// row's ceiling: row one's status line lands 2 s into a 3 s attempt with an error-body budget
+    /// of connect + 4 s (a read under the whole `budget` ends at 5 s), and row two's lands at once
+    /// with an error-body budget of connect + 730 ms (a read under `budget` alone ends at 3 s).
     #[test]
-    fn a_damage_answer_whose_body_never_arrives_ends_at_the_deadline() {
-        let remote = CommitRemote::start(vec![CommitAnswer::Slow {
-            head: "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json",
-            head_after: std::time::Duration::ZERO,
-            body: r#"{"error":"A record is damaged.","code":"tombstones_damaged"}"#,
-            body_after: std::time::Duration::from_secs(20),
-        }]);
-        let budgets = Budgets {
-            commit_deadline: std::time::Duration::from_millis(2_000),
-            error_body_read: std::time::Duration::from_millis(4_000),
-            ..FAST
-        };
-        let window = budgets.connect + budgets.commit_deadline;
-        assert!(error_body_read_budget(&budgets) > window);
+    fn a_damage_answer_whose_body_never_arrives_is_read_within_both_bounds() {
+        let budget = std::time::Duration::from_millis(3_000);
+        let rows = [
+            ("late status line", 2_000, 4_000, 3_700),
+            ("short error-body budget", 0, 730, 2_000),
+        ];
 
-        let (outcome, elapsed) = commit_batch(&remote.url, budgets);
+        for (row, head_after, error_body_read, ceiling) in rows {
+            let remote = CommitRemote::start(vec![CommitAnswer::Slow {
+                head: "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json",
+                head_after: std::time::Duration::from_millis(head_after),
+                body: r#"{"error":"A record is damaged.","code":"tombstones_damaged"}"#,
+                body_after: std::time::Duration::from_secs(20),
+            }]);
+            let budgets = Budgets { error_body_read: std::time::Duration::from_millis(error_body_read), ..FAST };
+            let client = RemoteClient::new_test_with_budgets(&remote.url, budgets);
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let started = std::time::Instant::now();
 
-        let message = outcome.expect_err("a body that never arrives never commits");
-        assert!(message.contains("the remote's last answer was 503"), "{}", message);
-        assert!(elapsed < window + std::time::Duration::from_millis(500),
-            "the body read outlived the deadline {:?}: {:?}", window, elapsed);
+            let attempt = runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(15), client.commit_lift("session", &[], &[], false, budget)).await
+            }).unwrap_or_else(|_| panic!("{}: the attempt never ended", row));
+
+            let elapsed = started.elapsed();
+            assert_eq!(attempt, Ok(CommitAttempt::Undetermined { status: 503, retry_after: None }), "{}", row);
+            assert!(elapsed < std::time::Duration::from_millis(ceiling), "{}: the body read took {:?}", row, elapsed);
+        }
     }
 
     /// A `Retry-After` longer than the deadline leaves is not waited: the batch fails at once,
