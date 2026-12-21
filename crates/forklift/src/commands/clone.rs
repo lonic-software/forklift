@@ -841,18 +841,43 @@ fn resolve_pallet(info: &WarehouseInfo, pallet: Option<String>) -> Result<Pallet
     let explicitly_requested = pallet.is_some();
     let pallet_name = pallet.unwrap_or_else(|| info.default_pallet.clone());
 
+    // Meta pallets (`@office`, …) are not working pallets: a remote with only those is still
+    // fresh, and they are never offered as a pallet to check out. Nor is a name this build cannot
+    // check out, which a remote with other naming rules may list.
+    let user_pallets: Vec<&String> = info.pallets.keys()
+        .filter(|name| !name.starts_with(pallet_utils::META_QUALIFIER))
+        .collect();
+    let is_fresh = user_pallets.is_empty();
+    let checkable = user_pallets.iter()
+        .filter(|name| pallet_utils::validate_pallet_name(name).is_ok())
+        .map(|name| name.as_str())
+        .collect::<Vec<_>>();
+    let offered = if checkable.is_empty() {
+        "none this version can check out".to_string()
+    } else {
+        checkable.join(", ")
+    };
+
     // A name this build cannot check out would otherwise be found only when its ref is written,
     // after the whole history was downloaded. The remote's default may follow naming rules this
     // build does not (the handshake lets such a name through), so its way out is to name one.
+    if pallet_name.starts_with(pallet_utils::META_QUALIFIER) && explicitly_requested {
+        return Err(format!(
+            "\"{}\" is a meta pallet: it holds tracked metadata and is never checked out as the \
+            working pallet.",
+            pallet_name
+        ));
+    }
+
     if let Err(problem) = pallet_utils::validate_pallet_name(&pallet_name) {
         if explicitly_requested {
             return Err(problem);
         }
 
         return Err(format!(
-            "The remote's default pallet cannot be checked out here: {}. Name the pallet to \
-            check out with --pallet.",
-            problem
+            "The remote's default pallet \"{}\" is not a name this version can check out. Name \
+            the pallet to check out with --pallet (the remote has: {}).",
+            pallet_name, offered
         ));
     }
 
@@ -863,20 +888,9 @@ fn resolve_pallet(info: &WarehouseInfo, pallet: Option<String>) -> Result<Pallet
     // A pallet absent from the handshake is unborn on the remote. The remote's own default
     // pallet legitimately starts unborn (a fresh remote, or one whose current pallet has
     // nothing stacked while others do); a pallet the user asked for by name gets typo
-    // protection instead, unless nothing is stacked at all. Meta pallets (`@office`, …) are
-    // not working pallets — a remote with only those is still fresh, and they never appear in
-    // the "it has: …" hint.
-    let user_pallets: Vec<&String> = info.pallets.keys()
-        .filter(|name| !name.starts_with(pallet_utils::META_QUALIFIER))
-        .collect();
-    let is_fresh = user_pallets.is_empty();
-
+    // protection instead, unless nothing is stacked at all.
     if explicitly_requested && !is_fresh {
-        return Err(format!(
-            "The remote has no pallet \"{}\" (it has: {}).",
-            pallet_name,
-            user_pallets.into_iter().cloned().collect::<Vec<_>>().join(", ")
-        ));
+        return Err(format!("The remote has no pallet \"{}\" (it has: {}).", pallet_name, offered));
     }
 
     Ok(PalletResolution { pallet_name, remote_head: None })
@@ -1107,8 +1121,13 @@ mod tests {
         assert_eq!(resolved.pallet_name, "main", "a pallet named by the user replaces a default this build cannot use");
 
         let error = resolve_pallet(&info("Trunk"), None).err().expect("an unparseable default must be refused");
-        assert!(error.contains("not a valid pallet name"), "{}", error);
+        assert!(error.contains("default pallet \"Trunk\" is not a name this version can check out"), "{}", error);
         assert!(error.contains("--pallet"), "the default's way out is to name a pallet: {}", error);
+        assert!(error.contains("(the remote has: main)"), "only a pallet this build can check out is offered: {}", error);
+        assert!(!error.contains("\"trunk\""), "no lowercase name the remote lacks is offered: {}", error);
+
+        let error = resolve_pallet(&info("main"), Some("mian".to_string())).err().expect("a typo must be refused");
+        assert!(error.contains("(it has: main)"), "a typo is offered only pallets this build can check out: {}", error);
 
         let error = resolve_pallet(&info("main"), Some("Trunk".to_string())).err()
             .expect("an unparseable --pallet must be refused, even one the remote lists");
@@ -1116,7 +1135,7 @@ mod tests {
 
         let error = resolve_pallet(&info("main"), Some("@office".to_string())).err()
             .expect("a meta pallet is not checked out as the working pallet");
-        assert!(error.contains("not a valid pallet name"), "{}", error);
+        assert!(error.contains("is a meta pallet"), "{}", error);
     }
 
     #[test]
