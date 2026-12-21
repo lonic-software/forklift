@@ -1473,12 +1473,14 @@ async fn sync_meta(client: &RemoteClient,
 
         match reconciled {
             // Recorded at the remote write, only when the remote took the replay.
-            Ok(Reconciled::Replayed) => settled.push(name),
-            Ok(Reconciled::Adopted) => {
-                settled.push(name);
-                sync.adopted.push(wire);
-            }
             Ok(Reconciled::Conflicts(conflicts)) => sync.conflicts.push(conflicts),
+            Ok(reconciled) => {
+                settled.push(name);
+
+                if let Reconciled::Adopted = reconciled {
+                    sync.adopted.push(wire);
+                }
+            }
             Err(ReplayRefusal::Refused(error)) => sync.failed.push(MetaPalletFailure::new(wire, error)),
             Err(ReplayRefusal::Held(drop)) => {
                 held.push((sync.failed.len(), drop));

@@ -2948,9 +2948,11 @@ fn a_held_haul_replay_names_one_drop_that_repeats_its_resolutions() {
 
 /// Two meta pallets held in one lower name one drop for both, after facts that name neither's own:
 /// run as printed, it drops what holds each (records, one of a haul the remote lacks, and a tag),
-/// repeats each one's resolution, and leaves out that of a third pallet, which landed.
+/// repeats each one's resolution, and leaves out those of a pallet that landed and of one with
+/// nothing to resolve.
 // Revert: print each held pallet's own drop → no single printed command clears both.
-// Revert: repeat the landed pallet's resolution → run as printed, it is refused as nothing to resolve.
+// Revert: repeat a landed pallet's resolution, or one with nothing to resolve → run as printed, it
+// is refused as nothing to resolve.
 #[test]
 fn meta_pallets_held_in_one_lower_name_one_drop_for_all() {
     let area = TestArea::new("held-pallets-one-drop");
@@ -2989,11 +2991,12 @@ fn meta_pallets_held_in_one_lower_name_one_drop_for_all() {
 
     let held = area.forklift("a", &[
         "lower", "--keep", &format!("@haul:{}/state=ours", k), "--keep", "@tags:c=theirs",
-        "--keep", &format!("@kv:{}/ci=theirs", subject), "--confirm",
+        "--keep", &format!("@kv:{}/ci=theirs", subject), "--keep", &format!("@manifest:{}=ours", subject), "--confirm",
     ]);
     assert!(!held.status.success(), "{}", stdout(&held));
     let why = stderr(&held);
-    assert!(why.contains("Could not sync 2 meta pallet(s)."), "{}", why);
+    assert!(why.contains("Could not sync 3 meta pallet(s)."), "{}", why);
+    assert!(why.contains("@manifest holds no local change the remote lacks"), "{}", why);
     assert!(why.contains(&format!("haul {} merged as", &h1[..12])) && why.contains("v2 on "), "{}", why);
     assert!(!why.contains("or drop the records") && !why.contains("or drop the tag"), "no pallet's own drop: {}", why);
 
@@ -3002,6 +3005,7 @@ fn meta_pallets_held_in_one_lower_name_one_drop_for_all() {
     let printed = &why[at..at + why[at..].find('"').unwrap()];
     assert!(why[at + printed.len()..].starts_with(&format!("\" (which drops haul {}, not on the remote yet).", &h2[..12])), "{}", why);
     assert!(!printed.contains("@kv:"), "the landed resolution is left out: {}", printed);
+    assert!(!printed.contains("@manifest:"), "the resolution with nothing to resolve is left out: {}", printed);
 
     let command: Vec<&str> = printed.split(' ').skip(1).collect();
     let dropped = area.forklift("a", &command);
