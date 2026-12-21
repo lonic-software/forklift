@@ -3558,20 +3558,23 @@ impl RemoteClient {
             ).into()));
         }
 
-        // Every command takes a pallet's name from here as given: it writes refs under it, matches
-        // it against local names, and prints it. A name a valid pallet cannot have (a control
-        // character, a path component that climbs) is refused before any of them sees it, so no
-        // caller has to judge it. The pallet need not be one this build knows: a newer head's meta
-        // pallet is still a valid reference. The name is not repeated, for the same reason as above.
+        // A pallet's name from here is printed by many commands (lower's "Could not sync" line,
+        // clone's list of what the remote has), and they print it as given. So a name holding a
+        // character a terminal acts on, or one that reorders or breaks the displayed line (what
+        // [`sanitize`](crate::error::sanitize) neutralizes), is refused here, before any of them
+        // sees it: no pallet naming rule needs one. Any other name passes, even one this build
+        // cannot parse: a remote with other naming rules may list one, and the commands that
+        // compare names report it apart rather than failing over it. The name is not repeated,
+        // for the same reason as above.
         let tombstone_names = info.tombstones.iter().flat_map(|tombstones| tombstones.keys());
         if info.pallets.keys().chain(tombstone_names).chain(std::iter::once(&info.default_pallet))
-            .any(|name| pallet_utils::PalletRef::parse(name).is_err())
+            .any(|name| crate::error::sanitize(name) != *name)
         {
             return Err(HandshakeError::Answered(CoreError::refusal(
                 RefusalCode::RemoteProtocolViolation,
                 format!(
-                    "The remote {} reports a pallet whose name is not a valid pallet name. \
-                    Refusing to sync with it.",
+                    "The remote {} reports a pallet whose name holds a control or formatting \
+                    character. Refusing to sync with it.",
                     self.base
                 ),
                 "Report it to whoever runs the remote; retrying gets the same answer.",
@@ -12992,18 +12995,20 @@ mod tests {
         let error = serve(hash.to_uppercase(), hash.clone()).err().expect("an uppercase head must be refused");
         assert!(error.contains("not an object hash"), "{}", error);
         assert!(!error.contains(&hash.to_uppercase()), "the remote's value is not repeated: {}", error);
+        assert!(error.contains("remote_protocol_violation"), "the code is the protocol's: {}", error);
 
         let error = serve(hash.clone(), hash.to_uppercase()).err().expect("an uppercase tombstone must be refused");
         assert!(error.contains("not an object hash"), "{}", error);
     }
 
-    /// A handshake naming a pallet by a name no valid pallet can have is refused before any caller
-    /// writes a ref under it, matches it or prints it: a meta pallet's key used to reach lower's
-    /// "Could not sync" line with its escape sequence intact. Each place a name arrives is checked
-    /// on its own, and an unknown meta pallet with a valid name still passes, since a newer head
-    /// may serve one. Revert: drop one place from the check → its row passes.
+    /// A handshake naming a pallet by a name that holds a character a terminal acts on, or one
+    /// that reorders the displayed line, is refused before any command prints it: a meta pallet's
+    /// key used to reach lower's "Could not sync" line with its escape sequence intact. Each place
+    /// a name arrives is checked on its own. A name this build merely cannot parse still passes, so
+    /// the commands that list names a remote with other naming rules uses keep reporting it apart.
+    /// Revert: drop one place from the check, or refuse what does not parse → its row goes red.
     #[test]
-    fn fetch_info_refuses_a_handshake_naming_a_pallet_by_an_invalid_name() {
+    fn fetch_info_refuses_a_handshake_naming_a_pallet_by_an_unsafe_name() {
         let hash = "ab".repeat(32);
         let serve = |default_pallet: &str, pallet: &str, tombstone: &str| {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -13036,23 +13041,32 @@ mod tests {
             runtime.block_on(client.fetch_info())
         };
 
-        let info = serve("main", "@future", "feature/gone").expect("valid names, an unknown meta pallet's included, pass");
-        assert!(info.pallets.contains_key("@future"), "the unknown meta pallet is kept");
+        let passing = [
+            ("an unknown meta pallet", serve("main", "@future", "feature/gone")),
+            ("a name with other naming rules", serve("Trunk", "Feature", "Gone")),
+            ("a name that climbs", serve("main", "../up", "gone")),
+        ];
+
+        for (place, answer) in passing {
+            let info = answer.unwrap_or_else(|error| panic!("{} must pass: {}", place, error));
+            assert_eq!(info.pallets.len(), 2, "{}: every pallet is kept", place);
+        }
 
         // A token no message holds, so the remote's name shows if repeated: the refusal's frame
         // neutralizes the escape itself whether or not the name is repeated.
         let escape = "\u{1b}[31mzq9";
-        let rows = [
+        let refused = [
             ("a meta pallet's key", serve("main", &format!("@k{}", escape), "gone")),
             ("a user pallet's key", serve("main", &format!("m{}", escape), "gone")),
-            ("a key that climbs", serve("main", "../zq9", "gone")),
+            ("a key that reorders the line", serve("main", "m\u{202E}zq9", "gone")),
             ("a tombstone's key", serve("main", "@kv", &format!("g{}", escape))),
             ("the default pallet", serve(&format!("d{}", escape), "@kv", "gone")),
         ];
 
-        for (place, answer) in rows {
-            let error = answer.err().unwrap_or_else(|| panic!("an invalid name as {} must be refused", place));
-            assert!(error.contains("not a valid pallet name"), "{}: {}", place, error);
+        for (place, answer) in refused {
+            let error = answer.err().unwrap_or_else(|| panic!("an unsafe name as {} must be refused", place));
+            assert!(error.contains("control or formatting character"), "{}: {}", place, error);
+            assert!(error.contains("remote_protocol_violation"), "{}: the code is the protocol's: {}", place, error);
             assert!(!error.contains("zq9"), "{}: the remote's name is not repeated: {}", place, error);
         }
     }

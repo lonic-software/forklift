@@ -1010,12 +1010,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
-- **A remote that names a pallet by an invalid name is refused.** A remote whose handshake lists a
-  pallet, a deleted pallet or a default pallet under a name no valid pallet can have (one holding a
-  terminal escape sequence, say) is now refused as `remote_protocol_violation` before anything is
-  synced, and the name is not repeated. Before, such a name could reach the terminal as written, for
-  example in `lower`'s "Could not sync" line. A meta pallet this version does not know, under a valid
-  name, is still accepted.
+- **A remote that names a pallet with a terminal control character is refused.** A remote whose
+  handshake lists a pallet, a deleted pallet or a default pallet under a name holding a control or
+  formatting character (a terminal escape sequence, say) is now refused as
+  `remote_protocol_violation` before anything is synced, and the name is not repeated. Before, such
+  a name could reach the terminal as written, for example in `lower`'s "Could not sync" line. A
+  name this version merely cannot read is still accepted and listed apart, as before.
 - **A failed `lift` says what it put on the remote anyway.** A lift sends the trust anchor, the
   office and the meta pallets before the current pallet, and they stay on the remote when the rest
   fails. A lift from a pallet with nothing stacked, a refused auto-merge, a refused pallet and a
