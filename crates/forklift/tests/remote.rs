@@ -5203,12 +5203,14 @@ fn a_refused_lift_names_the_office_it_lifted_first() {
 }
 
 /// A lift that auto-merges goes round again, and the second attempt finds the office and the meta
-/// pallets the first lifted already on the remote. The report still names them: in the success
-/// report, human and --json, and in a later attempt's error.
+/// pallets the first lifted already on the remote. The report still names them: in the --json
+/// success report, and in a later attempt's error. A meta pallet that fails in both attempts is
+/// named once, as the last attempt's failure.
 // Revert: start each attempt with an empty `Landed` → the office and @tags go unsaid.
+// Revert: keep the earlier attempts' meta failures → @tags is named twice.
 #[test]
 fn an_auto_merged_lift_names_what_its_first_attempt_lifted() {
-    for ending in ["lifted", "refused"] {
+    for ending in ["lifted", "refused", "meta failed"] {
         let area = TestArea::new(&format!("auto-merged-landed-{}", ending));
         let server = enrolled_over_a_remote(&area, "in sync");
         let base = pallet_head(&area, "a", "main");
@@ -5228,6 +5230,21 @@ fn an_auto_merged_lift_names_what_its_first_attempt_lifted() {
             assert_eq!(data["auto_merged"], 1, "{}", data);
             assert_eq!(data["office_new_parcels"], 1, "{}", data);
             assert_eq!(data["meta_pallets"], serde_json::json!(["@tags"]), "{}", data);
+            continue;
+        }
+
+        if ending == "meta failed" {
+            let proxy = InterceptingProxy::start_seeing(&server.url, |path, head| {
+                (head.starts_with("POST") && path == "/v1/pallets/%40tags")
+                    .then(|| b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec())
+            });
+            assert_success(&area.forklift("a", &["config", "set", "remote.url", &proxy.url]));
+            let failed = area.forklift("a", &["--json", "lift"]);
+            assert!(!failed.status.success(), "{}", stdout(&failed));
+            let message = json_of(&failed)["error"]["message"].as_str().unwrap().to_string();
+            assert!(message.starts_with("Could not sync 1 meta pallet(s). @tags: "), "{}", message);
+            assert_eq!(message.matches("@tags: ").count(), 1, "{}", message);
+            assert!(message.contains(" This lift still lifted the office pallet (1 new parcel(s)) and lifted pallet \"main\" to "), "{}", message);
             continue;
         }
 
