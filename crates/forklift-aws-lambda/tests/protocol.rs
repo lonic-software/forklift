@@ -7557,10 +7557,11 @@ fn epoch_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock after the epoch").as_secs()
 }
 
-/// The furthest lease end a seal may carry and still read live: a lease plus the skew allowance
-/// ahead, which no test outlives.
+/// A lease end that reads live, which no test outlives: five seconds inside the furthest a live
+/// seal's lease may end (a lease plus the skew allowance), so a clock stepped back a little between
+/// the fixture and the read does not make it far ahead.
 fn live_lease_end() -> u64 {
-    epoch_now() + forklift_aws_lambda::head::TRUST_SEAL_LEASE_SECONDS + forklift_aws_lambda::head::SEAL_CLOCK_SKEW_SECONDS
+    epoch_now() + forklift_aws_lambda::head::TRUST_SEAL_LEASE_SECONDS + forklift_aws_lambda::head::SEAL_CLOCK_SKEW_SECONDS - 5
 }
 
 /// A lease end an hour ahead: further than any install writes one, so it is broken as an expired
