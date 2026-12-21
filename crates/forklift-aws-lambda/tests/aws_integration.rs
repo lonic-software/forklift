@@ -1659,7 +1659,7 @@ async fn dynamo_ref_store_records_and_fences_the_warehouse_format() {
         let one = "1".repeat(64);
         let two = "2".repeat(64);
         let current = AWS_FORMAT.to_string();
-        // A live lease on a step this build's empty chain does not do: refused with a 409.
+        // A live lease on a step this build's chain does not do: refused with a 409.
         let mark = format!("{}>{} operator 0 {}", AWS_FORMAT, AWS_FORMAT + 1, format::epoch_now() + format::MARK_LEASE);
         let lift = |fence: &FormatFence, expected: ExpectedHead, to: &str| {
             refs.compare_and_set_head(PalletNamespace::User, "main", expected, to, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, fence, &request_token())

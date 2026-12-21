@@ -16,7 +16,7 @@ use forklift_core::util::pallet_utils::PalletNamespace;
 #[path = "../support/aws_items.rs"]
 mod aws_items;
 
-use aws_items::{fixtures_root, frozen_items, hash, items_path, populate, read_items};
+use aws_items::{fixtures_root, frozen_items, hash, items_path, populate, read_items, withheld_items};
 
 /// The fixture warehouse, on the memory store.
 fn populated() -> MemoryRefStore {
@@ -61,8 +61,8 @@ fn this_build_writes_the_frozen_items() {
 
 /// This build serves the warehouse its format's fixture froze, and reads every item back.
 ///
-/// Revert: make the gate refuse its own state, or the anchor or the redaction item fail to decode
-/// → the assertion.
+/// Revert: make the gate refuse its own state, the anchor, the redaction or a withheld item fail to
+/// decode, or the seal read as holding updates off → the assertion.
 #[test]
 fn this_build_serves_the_frozen_items() {
     let refs = MemoryRefStore::from_items(&frozen_items()).unwrap();
@@ -80,6 +80,10 @@ fn this_build_serves_the_frozen_items() {
 
     assert!(forklift_aws_lambda::head::redaction_applied(&refs, &hash('8')).unwrap(), "the redaction item reads back");
     forklift_aws_lambda::head::chunk_items_read(&refs).expect("the chunk deletion's items read back");
+    assert!(forklift_aws_lambda::head::trust_seal_reads_open(&refs).unwrap(), "the lifted seal lets ref updates through");
+
+    let listed: Vec<_> = forklift_aws_lambda::withheld::list(&refs).unwrap().into_iter().map(|listed| (listed.hash, listed.item)).collect();
+    assert_eq!(listed, withheld_items());
 }
 
 /// Every older AWS format's fixture the chain reaches upgrades through it and is then served; one

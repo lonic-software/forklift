@@ -108,9 +108,32 @@ fn read(stored: Option<&str>, now: u64) -> Result<Read, String> {
 
 /// A lifted seal's bytes, under a fresh token.
 fn lifted() -> Result<String, String> {
-    let seal = Seal { version: SEAL_VERSION, state: SealState::Lifted, token: request_token(), sealed_until: None };
+    lifted_under(&request_token())
+}
+
+/// A lifted seal's bytes, under `token`.
+fn lifted_under(token: &str) -> Result<String, String> {
+    let seal = Seal { version: SEAL_VERSION, state: SealState::Lifted, token: token.to_string(), sealed_until: None };
 
     serde_json::to_string(&seal).map_err(|error| format!("encoding the trust seal failed: {}", error))
+}
+
+/// A lifted seal's state under `token`, exactly as this build writes one: what the AWS format
+/// fixture freezes.
+pub fn fixture_item(token: &str) -> Result<String, String> {
+    lifted_under(token)
+}
+
+/// Whether the seal item lets ref updates through now: no item, or a lifted seal. A sealed one,
+/// live or past its lease, is `false`.
+///
+/// # Returns
+/// * `Err(String)` - The item could not be read, or is of a version or shape this build does not
+///                   read.
+pub fn reads_open<R: RefStore + ?Sized>(refs: &R) -> Result<bool, String> {
+    let stored = refs.get_item(ItemKey::TrustSeal)?;
+
+    Ok(read(stored.as_deref(), epoch_seconds(SystemTime::now()))? == Read::Open)
 }
 
 /// The `503` a ref update answers while a seal holds it off.

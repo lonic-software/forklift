@@ -205,7 +205,7 @@ only while it still holds the bytes read. A sealed seal whose lease runs answers
 with `Retry-After`; one past its lease is written over with a lifted one. A pallet delete does not
 read it. Every write of it is conditioned on the exact bytes its writer read, behind the same
 format check. A seal of a version the build does not read fails every ref update with a `500`. A
-warehouse with no such item reads it as lifted, so the item joined with no format bump.
+warehouse with no such item reads it as lifted.
 
 `forklift-aws-upgrade` upgrades a warehouse in place. It runs from an operator's machine, never from a
 Lambda, and takes warehouse ids or `--all`:
@@ -243,8 +243,13 @@ refused. An object with no kind recorded is refused as unreadable, never taken a
 can add the metadata to stored objects, so a format 2 warehouse is refused and made again under a
 new id.
 
-A format break on a deployment refuses every warehouse until each is upgraded. The AWS head's chain is
-empty: it reads format 3 and upgrades no older format.
+Since AWS format 4 every build that serves a warehouse reads the trust seal. Format 3 is also
+served by builds from before the seal, which commit a ref update straight through a sealed one, so
+an install that seals is sound only once no such build can serve the warehouse. Nothing stored
+changes: the upgrade from format 3 has no steps, and its mark, wait and swap are the whole of it.
+
+A format break on a deployment refuses every warehouse until each is upgraded. The AWS head's chain
+reads format 4 and upgrades format 3, and no older format.
 
 ## What a format break ships
 
@@ -398,8 +403,8 @@ skeleton's reader, which only a partial checkout's consolidation reaches.
 
 The AWS head's items are frozen the same way, against `AWS_FORMAT`:
 `crates/forklift-aws-lambda/tests/fixtures/aws-format-<N>/items` lists the DynamoDB items a warehouse
-holding a live pallet, a deleted one, the office pallet, a trust anchor, an applied redaction's
-item and a chunk round's ledger and fence is written as, on the
+holding a live pallet, a deleted one, the office pallet, a trust anchor, a lifted trust seal, an
+applied redaction's item, a chunk round's ledger and fence, and withheld items is written as, on the
 memory store. The current build must write exactly those items and serve them back, and the LocalStack
 suite writes the same warehouse through DynamoDB and requires the very same items there, so the fixture
 holds what DynamoDB stores rather than only the memory store's mapping. An older AWS format's items must

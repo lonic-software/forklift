@@ -33,10 +33,14 @@
 //! gate. An S3 layout change therefore has no in-place path.
 //!
 //! The chain is a parameter, so tests run the upgrade over chains of their own; [`CHAIN`] is this
-//! build's, and empty. Format 3 records every canonical object's kind in its S3 metadata, which no
-//! step can add, since a step is given no object store: a format 2 warehouse is refused, never
-//! upgraded, and made again under a new id. Format 2 keyed the bucket per warehouse, and format 1
-//! shared one key per object between every warehouse in the bucket, which no step could split.
+//! build's. Format 4 stores what format 3 does, and only builds that read the trust seal
+//! (`head::seal`) read it: a build from before the seal reads format 3 and refuses a format 4
+//! warehouse, so none can commit a ref update through a seal. Its migration has no steps: the
+//! mark, the wait and the swap are the whole upgrade. Format 3 records every canonical object's
+//! kind in its S3 metadata, which no step can add, since a step is given no object store: a format
+//! 2 warehouse is refused, never upgraded, and made again under a new id. Format 2 keyed the bucket
+//! per warehouse, and format 1 shared one key per object between every warehouse in the bucket,
+//! which no step could split.
 
 use std::fmt;
 use std::time::{Duration, SystemTime};
@@ -45,7 +49,7 @@ use crate::error::{HeadError, HeadResult, Status};
 use crate::store::{FormatFence, FormatStore, RefStore, SwapError};
 
 /// The format this build of the AWS head reads.
-pub const AWS_FORMAT: u32 = 3;
+pub const AWS_FORMAT: u32 = 4;
 
 /// How long, in seconds, a mark's lease runs past the write that sets it: longer than any step is
 /// expected to take, since a step longer than this reads as a run that stopped.
@@ -369,8 +373,9 @@ impl AwsUpgradeChain<'_> {
     }
 }
 
-/// This build's chain. Empty: no format before format 2 is upgraded (the module docs say why).
-pub static CHAIN: AwsUpgradeChain<'static> = AwsUpgradeChain { reads: AWS_FORMAT, migrations: &[] };
+/// This build's chain: format 3 to 4, with no steps. No format before format 3 is upgraded (the
+/// module docs say why).
+pub static CHAIN: AwsUpgradeChain<'static> = AwsUpgradeChain { reads: AWS_FORMAT, migrations: &[AwsMigration { steps: &[] }] };
 
 /// How an upgrade runs.
 pub struct UpgradeOptions {
@@ -916,17 +921,24 @@ mod tests {
         assert!(refusal.message.contains(&format!("ran out at {}", T)) && refusal.message.contains("--takeover"), "{}", refusal.message);
     }
 
-    /// Format 1 shared its object keys between warehouses, so this build's chain does not reach it.
-    /// Revert: send format 1 to the upgrade → red.
+    /// Format 1 shared its object keys between warehouses, and format 2 recorded no object's kind,
+    /// so this build's chain reaches neither, while format 3 is sent to its operator's upgrade.
+    /// Revert: send format 1 or 2 to the upgrade, or drop the migration from format 3 → red.
     #[test]
-    fn a_format_1_warehouse_is_sent_to_be_made_again_not_upgraded() {
-        let refusal = gate(&store_at(Some("1"))).unwrap_err();
+    fn formats_1_and_2_are_sent_to_be_made_again_and_format_3_to_the_upgrade() {
+        for older in ["1", "2"] {
+            let refusal = gate(&store_at(Some(older))).unwrap_err();
 
-        assert_eq!(refusal.status.as_u16(), 409);
-        assert!(refusal.message.contains("Make it again under a new id"), "{}", refusal.message);
-        assert!(refusal.message.contains("no older format is upgraded"), "{}", refusal.message);
-        assert!(!refusal.message.contains("operator has to upgrade"), "{}", refusal.message);
-        assert_eq!(CHAIN.floor(), AWS_FORMAT);
+            assert_eq!(refusal.status.as_u16(), 409, "{}", older);
+            assert!(refusal.message.contains("Make it again under a new id"), "{}", refusal.message);
+            assert!(refusal.message.contains("format 3 is the oldest one upgraded"), "{}", refusal.message);
+            assert!(!refusal.message.contains("operator has to upgrade"), "{}", refusal.message);
+        }
+
+        let refusal = gate(&store_at(Some("3"))).unwrap_err();
+        assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None));
+        assert!(refusal.message.contains("in format 3, older than format 4") && refusal.message.contains("Its operator has to upgrade it."), "{}", refusal.message);
+        assert_eq!(CHAIN.floor(), 3);
     }
 
     #[test]
@@ -1025,10 +1037,32 @@ mod tests {
         );
         assert_eq!(store.read_format().unwrap(), Some(now));
 
-        for older in ["1".to_string(), (AWS_FORMAT - 1).to_string()] {
-            let error = upgrade(&store_at(Some(&older)), &CHAIN, "w", &options("me", false)).unwrap_err();
+        for older in ["1", "2"] {
+            let store = store_at(Some(older));
+            let error = upgrade(&store, &CHAIN, "w", &options("me", false)).unwrap_err();
             assert!(error.contains("Make it again under a new id"), "{}", error);
+            assert_eq!(store.read_format().unwrap().as_deref(), Some(older));
         }
+    }
+
+    /// A format 3 warehouse is upgraded to format 4 by the mark, the wait and the swap alone: the
+    /// migration runs no step, and nothing but the format item changes.
+    ///
+    /// Revert: give the migration a step, or drop it → red.
+    #[test]
+    fn this_builds_chain_upgrades_format_3_with_no_steps() {
+        let store = store_at(Some("3"));
+        lift(&store, &FormatFence::At("3".to_string()), ExpectedHead::Unborn, HEAD_A);
+        let before = store.items();
+
+        let report = upgrade(&store, &CHAIN, "w", &options("me", false)).unwrap();
+
+        assert_eq!(report, AwsUpgradeReport { warehouse: "w".into(), from: 3, to: 4, took_over: None, steps_run: 0 });
+        assert_eq!(store.read_format().unwrap().as_deref(), Some("4"));
+        assert_eq!(gate(&store).unwrap(), FormatFence::At("4".to_string()));
+
+        let unchanged = |items: Vec<(String, String, String)>| items.into_iter().filter(|(entity, _, _)| entity != "format").collect::<Vec<_>>();
+        assert_eq!(unchanged(store.items()), unchanged(before));
     }
 
     #[test]

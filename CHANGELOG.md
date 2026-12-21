@@ -137,6 +137,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Changed
 
+- **The serverless server is AWS format 4.** Every warehouse it serves must now be served only by
+  builds that read the trust seal, so that a trust anchor's install can hold ref updates off. A
+  deployment of this version refuses each format 3 warehouse with a `409` until its operator runs
+  `forklift-aws-upgrade`, which upgrades it with no steps: it marks the warehouse, waits, and
+  records format 4. Nothing else stored changes. An older deployment refuses a format 4 warehouse.
 - **`heal` names what a lost record was, and handles a lost ref by what it is.** When a file a
   failed write left recorded is gone and heal has nothing that restores it, the refusal names its
   kind and says only that, as in `"held-heads" (the held-heads record) is gone, and heal has no

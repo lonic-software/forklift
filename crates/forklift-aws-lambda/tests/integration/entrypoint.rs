@@ -1873,13 +1873,13 @@ impl RefStore for MarkedMidRequest {
     }
 }
 
-/// The live mark `MarkedMidRequest` writes: an upgrade this build's empty chain does not do, held
+/// The live mark `MarkedMidRequest` writes: an upgrade this build's chain does not do, held
 /// until far past any test run.
 const MARKED_MID_REQUEST: &str = "2>3 operator 0 99999999999";
 
-/// A warehouse's first write stamps its format; a warehouse an upgrade holds, live or lapsed, or one
-/// in a format this build does not read, or one holding data with no format at all, is a 409 with no
-/// Retry-After on every route, since this build's chain does no upgrade, and says nothing in it was
+/// A warehouse's first write stamps its format; a warehouse held by an upgrade this build's chain
+/// does not do, live or lapsed, or one in a format this build does not read, or one holding data
+/// with no format at all, is a 409 with no Retry-After on every route, and says nothing in it was
 /// changed; and a ref update that gated before an upgrade marked the warehouse writes nothing, and
 /// is answered the same way, except that it says it stopped before its write.
 ///
@@ -1909,13 +1909,14 @@ fn every_request_is_gated_on_the_warehouse_format() {
     let live = format!("{}>{} operator 0 {}", now, AWS_FORMAT + 1, format::epoch_now() + format::MARK_LEASE);
     let lapsed = format!("{}>{} operator 0 1", now, AWS_FORMAT + 1);
     let four_fields = format!("{}>{} operator 0", now, AWS_FORMAT + 1);
-    let (next, older) = ((AWS_FORMAT + 1).to_string(), (AWS_FORMAT - 1).to_string());
+    let (next, older, oldest) = ((AWS_FORMAT + 1).to_string(), (AWS_FORMAT - 1).to_string(), (AWS_FORMAT - 2).to_string());
     for (state, says) in [
         (Some(live.as_str()), format!("being upgraded from format {} to format {} by a version", now, AWS_FORMAT + 1)),
         (Some(lapsed.as_str()), "may have stopped".to_string()),
         (Some(four_fields.as_str()), "cannot read".to_string()),
         (Some(next.as_str()), format!("newer than format {}", now)),
-        (Some(older.as_str()), "Make it again under a new id".to_string()),
+        (Some(older.as_str()), "Its operator has to upgrade it.".to_string()),
+        (Some(oldest.as_str()), "Make it again under a new id".to_string()),
         (Some("1"), "Make it again under a new id".to_string()),
         (None, "records no format".to_string()),
     ] {
