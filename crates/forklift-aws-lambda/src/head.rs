@@ -702,11 +702,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         match installed {
             Ok((result, true)) => Ok(result),
             Ok((result, false)) => {
-                self.lift_install_seal(&sealed);
+                self.lift_install_seal(&sealed, seal::SealWrite::Settled);
                 Ok(result)
             }
             Err(error) => {
-                self.lift_install_seal(&sealed);
+                self.lift_install_seal(&sealed, seal::SealWrite::Settled);
                 Err(error)
             }
         }

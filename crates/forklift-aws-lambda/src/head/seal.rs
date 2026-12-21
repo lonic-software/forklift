@@ -289,18 +289,18 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 // The write may still be in flight. Lifting is conditioned on its bytes, so this
                 // clears it if it has landed since and changes nothing otherwise.
                 Ok(_) => {
-                    self.lift_install_seal(&sealed_bytes);
+                    self.lift_install_seal(&sealed_bytes, SealWrite::MayBeInFlight);
                     Err(install_contended())
                 }
                 Err(error) => {
-                    self.lift_install_seal(&sealed_bytes);
+                    self.lift_install_seal(&sealed_bytes, SealWrite::MayBeInFlight);
                     Err(HeadError::internal(error))
                 }
             },
             Ok(RedactionWrite::FormatMoved) => unreachable!("`fenced` answers a moved format itself"),
             // A fault may follow a write that landed: lift it in case.
             Err(error) => {
-                self.lift_install_seal(&sealed_bytes);
+                self.lift_install_seal(&sealed_bytes, SealWrite::MayBeInFlight);
                 Err(error)
             }
         }
@@ -309,7 +309,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// Lift an install's seal, on a best-effort basis: the seal item becomes `Lifted` under a fresh
     /// token, on condition that it still holds `sealed_bytes`. A lift that fails, or finds the seal
     /// moved, changes nothing, and that seal ends with its lease.
-    pub(super) fn lift_install_seal(&self, sealed_bytes: &str) {
+    pub(super) fn lift_install_seal(&self, sealed_bytes: &str, seal_write: SealWrite) {
         let Ok(lifted) = lifted() else {
             return;
         };
@@ -321,12 +321,19 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             |outcome| *outcome == RedactionWrite::FormatMoved,
         );
 
-        // `Moved` means the seal is no longer this install's (a ref update broke it, or the seal
-        // write never landed): nothing of this install's holds updates off, so nothing is logged.
+        // `Moved` means the item did not hold this install's seal when the lift was judged: a ref
+        // update broke it, another install sealed over it, an anchor write that landed lifted it,
+        // or the seal write had not landed. Only the last can still change, if that write is in
+        // flight and lands after the lift.
         match outcome {
-            Ok(RedactionWrite::Written | RedactionWrite::Moved) => {}
-            Ok(other) => eprintln!("trust: an install's seal was not lifted ({:?}); it holds ref updates until its lease ends", other),
-            Err(error) => eprintln!("trust: an install's seal was not lifted: {}; it holds ref updates until its lease ends", error.message),
+            Ok(RedactionWrite::Written) => {}
+            Ok(RedactionWrite::Moved) => {
+                if seal_write == SealWrite::MayBeInFlight {
+                    eprintln!("trust: an install's seal write of unknown fate may still land and hold ref updates until its lease ends");
+                }
+            }
+            Ok(other) => eprintln!("trust: an install's seal may not have been lifted ({:?}); it would hold ref updates until its lease ends", other),
+            Err(error) => eprintln!("trust: an install's seal may not have been lifted: {}; it would hold ref updates until its lease ends", error.message),
         }
     }
 
@@ -344,6 +351,15 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 /// A lifted seal's bytes under a fresh token, for an anchor write to lift its install's seal with.
 pub(super) fn lifted_for_install() -> HeadResult<String> {
     lifted().map_err(HeadError::internal)
+}
+
+/// Whether the install's own seal write may still be in flight when its seal is lifted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SealWrite {
+    /// The write was answered: written, or refused.
+    Settled,
+    /// The write's fate is unknown, and it may land after the lift.
+    MayBeInFlight,
 }
 
 #[cfg(test)]
