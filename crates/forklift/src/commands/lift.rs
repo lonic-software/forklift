@@ -322,7 +322,10 @@ async fn lift_meta(client: &RemoteClient,
             Ok(None) => return,
             Ok(Some(local_head)) => match held_back(client, info, name, &local_head, remote_head, landed).await {
                 Err(why) => Err(why),
-                Ok(Some(drop)) => return meta.held(wire, drop),
+                Ok(Some(drop)) => {
+                    let hint = drop_hint(info, &wire);
+                    return meta.held(wire, drop.then(hint));
+                }
                 // The handshake also says whether chunked files are taken, which never gates a meta pallet.
                 Ok(None) => remote_utils::lift_pallet(client, &wire, &local_head, remote_head, None, info, &Progress::NONE)
                     .await
@@ -335,7 +338,10 @@ async fn lift_meta(client: &RemoteClient,
         Ok(true) => meta.lifted(wire),
         Ok(false) => {}
         Err(why) => {
-            let error = if replaying { why } else { with_drop_hint(why, info, &wire) };
+            let error = match (replaying, drop_hint(info, &wire)) {
+                (false, Some(hint)) => forklift_core::error::append_to_message(why, &hint),
+                _ => why,
+            };
             meta.failed(MetaPalletFailure::new(wire, error));
         }
     }
@@ -418,18 +424,18 @@ fn needs_re_signing(name: &str, remote_head: Option<&str>) -> Result<Option<&'st
     }
 }
 
-/// A meta pallet's lift failure, naming the way out when the remote refuses a local change in it
-/// (a tag whose tagger was demoted before lifting it): lowering with "theirs" at its path drops
-/// the change. Only a failure the local office would refuse too gets the hint — a lost race or a
-/// transport error is not one, and a diverged pallet's failure already says to lower.
-fn with_drop_hint(error: String, info: &forklift_core::model::remote::WarehouseInfo, wire: &str) -> String {
+/// The way out of a meta pallet's lift when the remote refuses a local change in it (a tag whose
+/// tagger was demoted before lifting it): lowering with "theirs" at its path drops the change.
+/// Told after a lift's failure or hold. Only where the local office would refuse it too — a lost
+/// race or a transport error is not one, and a diverged pallet's failure already says to lower.
+fn drop_hint(info: &forklift_core::model::remote::WarehouseInfo, wire: &str) -> Option<String> {
     let name = wire.strip_prefix(pallet_utils::META_QUALIFIER).unwrap_or(wire);
 
     if !remote_utils::lift_refused_by_content(name, info.pallets.get(wire).map(String::as_str)) {
-        return error;
+        return None;
     }
 
-    forklift_core::error::append_to_message(error, &format!(
+    Some(format!(
         "If the remote refuses a local change, \"forklift lower --keep {}:<path>=theirs --confirm\" drops it.", wire
     ))
 }

@@ -1366,7 +1366,7 @@ impl ReplayRefusal {
     pub(crate) fn alone(self) -> String {
         match self {
             ReplayRefusal::Refused(why) => why,
-            ReplayRefusal::Held(held) => held.told(&format!("; or drop {}", held.drop)),
+            ReplayRefusal::Held(held) => held.own(),
         }
     }
 }
@@ -1402,6 +1402,9 @@ pub(crate) struct HeldDrop {
     /// Whether the note names the resolved paths a drop moved up to: not when `what` already says
     /// every local change goes.
     widens: bool,
+
+    /// A sentence told after the fact and its drop, as a lift's hint at a refused change.
+    then: Option<String>,
 }
 
 impl HeldDrop {
@@ -1421,6 +1424,7 @@ impl HeldDrop {
             what: haul_utils::drop_what(held),
             also: haul_utils::fresh_note(held).into_iter().collect(),
             widens: true,
+            then: None,
         }))
     }
 
@@ -1440,16 +1444,34 @@ impl HeldDrop {
             what: tag_utils::drop_what(held),
             also: Vec::new(),
             widens: true,
+            then: None,
         }))
     }
 
-    /// `fact`, finished with `tail` and a period, and appended to `why` when there is one.
+    /// The same hold, with `then` told after its fact and drop.
+    pub(crate) fn then(mut self: Box<Self>, then: Option<String>) -> Box<HeldDrop> {
+        self.then = then;
+        self
+    }
+
+    /// The refusal with its own drop: a command for this pallet alone.
+    pub(crate) fn own(&self) -> String {
+        self.told(&format!("; or drop {}", self.drop))
+    }
+
+    /// `fact`, finished with `tail` and a period, and appended to `why` when there is one; then
+    /// `then`.
     fn told(&self, tail: &str) -> String {
         let text = format!("{}{}.", self.fact, tail);
 
-        match &self.why {
+        let told = match &self.why {
             Some(why) => forklift_core::error::append_to_message(why.clone(), &text),
             None => text,
+        };
+
+        match &self.then {
+            Some(then) => forklift_core::error::append_to_message(told, then),
+            None => told,
         }
     }
 }
@@ -1878,6 +1900,7 @@ fn no_key_refusal(why: String,
         what: "the local changes",
         also: Vec::new(),
         widens: false,
+        then: None,
     }))
 }
 
@@ -2107,6 +2130,7 @@ mod tests {
             what,
             also: also.iter().map(|note| note.to_string()).collect(),
             widens,
+            then: None,
         }
     }
 

@@ -2385,6 +2385,55 @@ fn tags_sync_hold_the_admin_rule_at_admission_and_never_move() {
 
 }
 
+/// A held tag whose tagger was demoted since is told with the hint that the remote refuses such a
+/// change, as a failed lift of it is: dropping the held tag alone would leave the lift refused.
+// Revert: hold a lift without its hint → the hint is missing.
+#[test]
+fn a_held_tag_the_remote_would_refuse_names_the_drop_hint_too() {
+    let area = TestArea::new("held-tag-hint");
+    area.write_file("tokens.toml", &operators_file(&[("w-token", "worker@forklift")]));
+    let server = Server::start_with_tokens(&area, Some("root"), "tokens.toml");
+
+    prepare_warehouse(&area, "a", &server.url);
+    assert_success(&area.forklift("a", &["config", "set", "remote.token", "root"]));
+    area.write_file("a/code.txt", "v1\n");
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "base"]));
+    assert_success(&area.forklift("a", &["office", "enroll"]));
+
+    let worker_id = "worker@forklift";
+    let worker = keygen_admit_args(&area, worker_id);
+    assert_success(&area.forklift("a", &[
+        "office", "admit", &worker[0], &worker[1], &worker[2], "--role", "admin",
+    ]));
+    assert_success(&area.forklift("a", &["lift"]));
+
+    // The worker, an admin for now, tags a parcel only its own warehouse holds.
+    assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
+    assert_success(&area.forklift("b", &["config", "set", "operator.identifier", worker_id]));
+    assert_success(&area.forklift("b", &["pallet", "create", "side"]));
+    stack_file(&area, "b", "side.txt", "side\n");
+    let side = pallet_head(&area, "b", "side");
+    assert_success(&area.forklift("b", &["tag", "create", "v1", "side"]));
+    assert_success(&area.forklift("b", &["shift", "main"]));
+
+    // The admin demotes the worker, and the worker takes the office's change.
+    assert_success(&area.forklift("a", &["office", "role", worker_id, "writer"]));
+    assert_success(&area.forklift("a", &["lift"]));
+    assert_success(&area.forklift("b", &["lower"]));
+
+    let held = area.forklift("b", &["lift"]);
+    assert!(!held.status.success(), "{}", stdout(&held));
+    let why = stderr(&held);
+    assert!(why.contains(&format!(
+        "@tags was not lifted: it adds a tag whose parcel the remote is not known to hold (v1 on {})", &side[..12]
+    )), "the tag is held: {}", why);
+    assert!(why.contains("or drop the tag with \"forklift lower --keep @tags:v1=theirs --confirm\"."), "its own drop: {}", why);
+    assert!(why.contains(
+        "If the remote refuses a local change, \"forklift lower --keep @tags:<path>=theirs --confirm\" drops it."
+    ), "the hint is told: {}", why);
+}
+
 /// A haul and its comments ride the @haul pallet across a remote: a clone carries it, a diverged
 /// lift is lowered and replayed, and a close or a merge racing an update is a conflict on the
 /// haul's state cell, never a state recorded at a head it did not reach.
@@ -14107,6 +14156,7 @@ fn a_lift_holding_a_replay_and_a_tag_names_one_drop_for_both() {
     assert_success(&area.forklift("b", &["lower"]));
     assert_success(&area.forklift("b", &["pallet", "create", "side"]));
     stack_file(&area, "b", "side.txt", "s\n");
+    let side = pallet_head(&area, "b", "side");
     assert_success(&area.forklift("b", &["tag", "create", "v1", "side"]));
     assert_success(&area.forklift("b", &["shift", "main"]));
     assert_success(&area.forklift("b", &["config", "set", "operator.identifier", "bob@forklift"]));
@@ -14116,7 +14166,11 @@ fn a_lift_holding_a_replay_and_a_tag_names_one_drop_for_both() {
     assert!(!held.status.success(), "{}", stdout(&held));
     let why = stderr(&held);
     assert!(why.contains("Replaying the local @kv needs a signing key"), "{}", why);
-    assert!(why.contains("v1 on "), "{}", why);
+    assert!(why.contains(&format!(
+        "@tags: @tags was not lifted: it adds a tag whose parcel the remote is not known to hold (v1 on {}). It goes \
+         once a pallet of the remote holds the parcel: lift a pallet whose history holds it here, if one does, and \
+         it goes with that lift.", &side[..12]
+    )), "the tag is held: {}", why);
     assert!(!why.contains("drop the local changes with") && !why.contains("or drop the tag"), "no pallet's own drop: {}", why);
     let printed = format!("forklift lower --keep @kv:{}/ci=theirs --keep @tags:v1=theirs --confirm", subject);
     assert!(why.contains(&format!("Or drop the local changes of @kv and the tag of @tags at once with \"{}\".", printed)), "{}", why);

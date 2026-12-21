@@ -12,7 +12,7 @@ use crate::source_scan::{differences, production_sites, workspace_root};
 const SITES: &[(&str, &str, &str)] = &[
     ("crates/forklift-core/src/util/meta_tree.rs", "drop_keeps", "the constructor"),
     // A template with "<path>" in it, never a command of one run.
-    ("crates/forklift/src/commands/lift.rs", "with_drop_hint", "a template"),
+    ("crates/forklift/src/commands/lift.rs", "drop_hint", "a template"),
     // An example naming one of the conflicts, to be repeated "for each named path".
     ("crates/forklift/src/commands/lower.rs", "meta_conflict_refusal", "an example"),
     // The user's own --keep value, respelled with the "@" it lacked.
