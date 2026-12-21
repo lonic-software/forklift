@@ -3581,6 +3581,25 @@ impl RemoteClient {
             ).into()));
         }
 
+        // A meta pallet is tracked metadata, never a line of work: neither head deletes one or
+        // checks one out. So a tombstone or a default pallet naming one is a remote misbehaving,
+        // not a naming rule this build lacks. Accepted, a meta default makes clone check out the
+        // office as the working pallet, and a meta tombstone is counted as a head the remote holds.
+        let mut tombstone_names = info.tombstones.iter().flat_map(|tombstones| tombstones.keys());
+        if tombstone_names.any(|name| name.starts_with(pallet_utils::META_QUALIFIER))
+            || info.default_pallet.starts_with(pallet_utils::META_QUALIFIER)
+        {
+            return Err(HandshakeError::Answered(CoreError::refusal(
+                RefusalCode::RemoteProtocolViolation,
+                format!(
+                    "The remote {} reports a meta pallet as deleted or as its default pallet. \
+                    Refusing to sync with it.",
+                    self.base
+                ),
+                "Report it to whoever runs the remote; retrying gets the same answer.",
+            ).into()));
+        }
+
         self.leave_out_withheld(&info);
         *self.served_anchor.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(info.trust.is_some());
 
@@ -13001,6 +13020,40 @@ mod tests {
         assert!(error.contains("not an object hash"), "{}", error);
     }
 
+    /// Serve one handshake naming `default_pallet`, a pallet `pallet` beside `main`, and a
+    /// tombstone `tombstone`, and return what [`RemoteClient::fetch_info`] makes of it.
+    fn serve_handshake_naming(default_pallet: &str, pallet: &str, tombstone: &str) -> Result<WarehouseInfo, String> {
+        let hash = "ab".repeat(32);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let body = serde_json::json!({
+            "protocol": PROTOCOL_VERSION,
+            "default_pallet": default_pallet,
+            "pallets": { "main": hash, pallet: hash },
+            "trust": null,
+            "tombstones": { tombstone: hash },
+        }).to_string();
+
+        std::thread::spawn(move || {
+            use std::io::Write;
+
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = read_test_request(&mut stream);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                    Connection: close\r\n\r\n{}",
+                    body.len(), body
+                );
+                let _ = stream.flush();
+            }
+        });
+
+        let client = RemoteClient::new(&url, None).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(client.fetch_info())
+    }
+
     /// A handshake naming a pallet by a name that holds a character a terminal acts on, or one
     /// that reorders the displayed line, is refused before any command prints it: a meta pallet's
     /// key used to reach lower's "Could not sync" line with its escape sequence intact. Each place
@@ -13009,37 +13062,7 @@ mod tests {
     /// Revert: drop one place from the check, or refuse what does not parse → its row goes red.
     #[test]
     fn fetch_info_refuses_a_handshake_naming_a_pallet_by_an_unsafe_name() {
-        let hash = "ab".repeat(32);
-        let serve = |default_pallet: &str, pallet: &str, tombstone: &str| {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}", listener.local_addr().unwrap());
-            let body = serde_json::json!({
-                "protocol": PROTOCOL_VERSION,
-                "default_pallet": default_pallet,
-                "pallets": { "main": hash, pallet: hash },
-                "trust": null,
-                "tombstones": { tombstone: hash },
-            }).to_string();
-
-            std::thread::spawn(move || {
-                use std::io::Write;
-
-                if let Ok((mut stream, _)) = listener.accept() {
-                    let _ = read_test_request(&mut stream);
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                        Connection: close\r\n\r\n{}",
-                        body.len(), body
-                    );
-                    let _ = stream.flush();
-                }
-            });
-
-            let client = RemoteClient::new(&url, None).unwrap();
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            runtime.block_on(client.fetch_info())
-        };
+        let serve = serve_handshake_naming;
 
         let passing = [
             ("an unknown meta pallet", serve("main", "@future", "feature/gone")),
@@ -13068,6 +13091,36 @@ mod tests {
             assert!(error.contains("control or formatting character"), "{}: {}", place, error);
             assert!(error.contains("remote_protocol_violation"), "{}: the code is the protocol's: {}", place, error);
             assert!(!error.contains("zq9"), "{}: the remote's name is not repeated: {}", place, error);
+        }
+    }
+
+    /// A handshake whose default pallet or a tombstone names a meta pallet is refused: no head
+    /// checks a meta pallet out or deletes one. Accepted, the default made clone fetch the office
+    /// as the working pallet and fail at its ref write, and the tombstone was counted as a head
+    /// the remote holds. A meta pallet among the live pallets, and a default or tombstone this
+    /// build merely cannot parse, still pass.
+    /// Revert: drop either place from the check → its row passes and goes red here.
+    #[test]
+    fn fetch_info_refuses_a_handshake_that_deletes_or_defaults_to_a_meta_pallet() {
+        let passing = [
+            ("a live meta pallet", serve_handshake_naming("main", "@office", "gone")),
+            ("an unparseable default and tombstone", serve_handshake_naming("Trunk", "@kv", "Gone")),
+        ];
+
+        for (place, answer) in passing {
+            let info = answer.unwrap_or_else(|error| panic!("{} must pass: {}", place, error));
+            assert_eq!(info.pallets.len(), 2, "{}: every pallet is kept", place);
+        }
+
+        let refused = [
+            ("a meta pallet's tombstone", serve_handshake_naming("main", "@kv", "@office")),
+            ("a meta default pallet", serve_handshake_naming("@office", "@kv", "gone")),
+        ];
+
+        for (place, answer) in refused {
+            let error = answer.err().unwrap_or_else(|| panic!("{} must be refused", place));
+            assert!(error.contains("a meta pallet as deleted or as its default pallet"), "{}: {}", place, error);
+            assert!(error.contains("remote_protocol_violation"), "{}: the code is the protocol's: {}", place, error);
         }
     }
 

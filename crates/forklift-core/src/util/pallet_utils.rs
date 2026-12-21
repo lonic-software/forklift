@@ -500,8 +500,9 @@ pub fn validate_pallet_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// The reason `name` is not a valid pallet name, if it is not (see [`validate_pallet_name`]).
-fn pallet_name_problem(name: &str) -> Option<String> {
+/// The reason `name` is not a valid pallet name, if it is not (see [`validate_pallet_name`]),
+/// without the lowercase hint that function adds.
+pub fn pallet_name_problem(name: &str) -> Option<String> {
     if name.is_empty() {
         return Some("it is empty".to_string());
     }
