@@ -725,14 +725,14 @@ fn parse_config(path: &str) -> Result<ConfigFile, String> {
 
         // Refused here by its key, never by its value: the URL and secret keys sit side by side,
         // and a swapped pair would put the secret in the URL's place. A blank URL is left to
-        // `server::serve`'s blank check, which names that rule. `url::ParseError`'s text is
-        // fixed and quotes nothing, so the reason is kept.
+        // `server::serve`'s blank check, which names that rule. `server::hook_url_problem` is
+        // the check `serve` runs too, and its reason quotes nothing of the URL.
         if let Some(url) = url.as_deref().filter(|url| !url.trim().is_empty()) {
-            if let Err(e) = reqwest::Url::parse(url) {
+            if let Some(problem) = server::hook_url_problem(url) {
                 return Err(format!(
-                    "The config file \"{}\" has a \"{}\" entry that is not a valid absolute URL \
-                    ({}): hook requests are sent to it directly.",
-                    path, url_key, e
+                    "The config file \"{}\" has a \"{}\" entry that is not an http or https URL \
+                    with a host ({}): hook requests are sent to it directly.",
+                    path, url_key, problem
                 ));
             }
         }
@@ -1664,6 +1664,7 @@ mod tests {
         let generated = cases.len();
         let mut refused = 0;
         let mut refused_at_startup: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        let mut started: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         let rows = cases.into_iter().map(|(c, key)| (c, None, Some(key)))
             .chain(keyed.into_iter().map(|(c, e)| (c, Some(e), None)));
         let roots = scratch_root("generated-canary-roots");
@@ -1686,8 +1687,14 @@ mod tests {
                             refused_at_startup.extend(key);
                             Err(error)
                         }
-                        // It started, or stopped with no error: either way it quoted nothing.
-                        Ok(Ok(())) | Err(_) => Ok(()),
+                        // It stopped with no error, or was still serving after 5 s: either way it
+                        // quoted nothing so far. A place key's row must not get here (below),
+                        // since a refusal that came late would go unread.
+                        Ok(Ok(())) => Ok(()),
+                        Err(_) => {
+                            started.extend(key);
+                            Ok(())
+                        }
                     }
                 }
             };
@@ -1713,6 +1720,7 @@ mod tests {
         assert!(refused > generated / 2, "only {} of {} refused", refused, generated);
         for key in ["root", "warehouses", "addr", "tokens"] {
             assert!(refused_at_startup.contains(key), "{} was never refused at startup: {:?}", key, refused_at_startup);
+            assert!(!started.contains(key), "a {} row started rather than being refused: {:?}", key, started);
         }
     }
 
@@ -1761,7 +1769,9 @@ mod tests {
                 root_flag, warehouses_flag, addr_flag, None, tokens_flag, None, None, None, RequestLimitFlags::default(),
                 false, Some(path.to_str().unwrap().to_string()),
             ).unwrap();
-            let error = server::serve(options).await.unwrap_err();
+            let error = tokio::time::timeout(std::time::Duration::from_secs(30), server::serve(options)).await
+                .unwrap_or_else(|_| panic!("{} (from the config file: {}): started rather than being refused", key, from_config))
+                .unwrap_err();
             let _ = forklift_core::util::file_utils::remove_file(&path);
 
             assert!(error.starts_with(&expected), "{} (from the config file: {}): {}", key, from_config, error);
@@ -1772,17 +1782,28 @@ mod tests {
         let _ = forklift_core::util::file_utils::remove_dir_all(&roots);
     }
 
-    /// A hook's URL that does not parse is refused by `parse_config` by its key, not its value:
+    /// A hook's URL that is not an http or https URL with a host is refused by `parse_config` by
+    /// its key, not its value:
     /// the URL and secret keys sit side by side, and a swapped pair puts the secret in the URL's
     /// place.
     #[test]
     fn a_swapped_hook_url_and_secret_is_refused_by_the_url_key() {
-        let path = scratch_config("hook-swap", "[hooks]\nauthentication_url = \"s3cr3t-7f3a\"\nauthentication_secret = \"https://hooks.example/auth\"\n");
-        let error = parse_config(path.to_str().unwrap()).unwrap_err();
-        let _ = forklift_core::util::file_utils::remove_file(&path);
+        // Each "URL" is a secret put in the URL's place: one that does not parse, and one of the
+        // form `name:value`, which parses as a URL of scheme `name` with no host.
+        for (url, reason) in [
+            ("s3cr3t-7f3a", "relative URL without a base"),
+            ("svc-user:hunter2-7f3a", "not http or https"),
+        ] {
+            let path = scratch_config("hook-swap", &format!(
+                "[hooks]\nauthentication_url = \"{}\"\nauthentication_secret = \"https://hooks.example/auth\"\n", url));
+            let error = parse_config(path.to_str().unwrap()).unwrap_err();
+            let _ = forklift_core::util::file_utils::remove_file(&path);
 
-        assert!(error.contains("has a \"hooks.authentication_url\" entry that is not a valid absolute URL (relative URL without a base): hook requests are sent to it directly."), "{}", error);
-        assert!(!error.contains("s3cr3t-7f3a"), "{}", error);
+            let expected = format!("has a \"hooks.authentication_url\" entry that is not an http or https URL \
+                with a host ({}): hook requests are sent to it directly.", reason);
+            assert!(error.contains(&expected), "{}: {}", url, error);
+            assert!(!error.contains("7f3a") && !error.contains("svc-user"), "{}: {}", url, error);
+        }
     }
 
     /// A config file still setting the plaintext `token` is refused, naming what replaced it,

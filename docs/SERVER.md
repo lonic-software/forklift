@@ -217,8 +217,9 @@ parser message found there, since any of them may be a token or a hook secret pu
 place: an unrecognized key is named by its table and line only. A config value that names a place
 is refused by its key where it is first used: a `root` or `warehouses` folder that cannot be
 resolved, an `addr` that cannot be bound, a `tokens` file that cannot be read or is malformed, and
-a hook URL that does not parse, which is refused when the file is read. The same value given as a
-flag is quoted, since it was typed on the command line. A hook request that fails, or whose answer
+a hook URL that is not an http or https URL with a host, which is refused when the file is read.
+The same value given as a flag is quoted, since it was typed on the command line. Once a folder
+resolves, a later refusal of it, such as one that is not a warehouse, quotes the resolved path. A hook request that fails, or whose answer
 cannot be read, is logged with the hook URL's scheme, host and port only, never its userinfo, path
 or query.
 

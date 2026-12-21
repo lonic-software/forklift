@@ -767,18 +767,47 @@ impl std::fmt::Debug for HookEndpoint {
     }
 }
 
-/// A hook's URL as logs and `Debug` print it: scheme, host and port only. A URL's userinfo, path
-/// or query may carry a credential, and a secret put under the URL's key would otherwise be
-/// printed whole.
+/// A hook's URL as logs and `Debug` print it: scheme, host and port of an http or https URL
+/// only. A URL's userinfo, path or query may carry a credential, and a secret put under the URL's
+/// key would otherwise be printed whole: `user:secret` parses as a URL of scheme `user`, so
+/// nothing of a URL that is not http or https with a host is printed.
 pub(crate) fn hook_url_shown(url: &str) -> String {
     match reqwest::Url::parse(url) {
-        Ok(parsed) => match (parsed.host_str(), parsed.port()) {
+        Ok(parsed) if hook_url_problem(url).is_none() => match (parsed.host_str(), parsed.port()) {
             (Some(host), Some(port)) => format!("{}://{}:{}", parsed.scheme(), host, port),
             (Some(host), None) => format!("{}://{}", parsed.scheme(), host),
-            (None, _) => format!("a {} URL with no host", parsed.scheme()),
+            (None, _) => "a URL with no host".to_string(),
         },
+        Ok(_) => "a URL that is not http or https with a host".to_string(),
         Err(_) => "an unparseable URL".to_string(),
     }
+}
+
+/// Why `url` cannot be a hook's URL, in fixed text that quotes nothing of it, or `None` when it
+/// can: an http or https URL with a host, the only kind a hook request is sent to. Both
+/// `main.rs::parse_config` and [`serve`] refuse with it. `url::ParseError`'s own text is a fixed
+/// list (url 2.5.8, `simple_enum_error!` in `src/parser.rs`) and is kept as the reason.
+pub(crate) fn hook_url_problem(url: &str) -> Option<String> {
+    match reqwest::Url::parse(url) {
+        Err(e) => Some(e.to_string()),
+        Ok(parsed) if parsed.scheme() != "http" && parsed.scheme() != "https" => Some("not http or https".to_string()),
+        Ok(parsed) if parsed.host_str().is_none_or(str::is_empty) => Some("no host".to_string()),
+        Ok(_) => None,
+    }
+}
+
+/// `error`'s text followed by each of its sources', as `: `-joined text. `reqwest::Error`'s own
+/// text names only the kind of failure (and, unless `without_url`, the URL); the cause, a timeout
+/// or a reset, is in its sources.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
 }
 
 /// Which place-valued settings of [`ServeOptions`] came from the config file rather than a flag.
@@ -1174,19 +1203,16 @@ pub async fn serve(options: ServeOptions) -> Result<(), String> {
                 ));
             }
 
-            // A non-blank but non-absolute URL (scheme omitted, e.g.
-            // "provider.example/hooks/auth") passes the check above, yet `post_hook` dials it
-            // via `state.http.post(&hook.url)`, whose `IntoUrl` impl parses it with `Url::parse`
-            // and fails every request with a 503. Re-running the identical parser here means a
-            // startup refusal and a request-time failure never disagree about which URLs are
-            // dialable. `main.rs::parse_config` refuses the same URL first, by its key; this
-            // check is for a `ServeOptions` built directly. The URL is never quoted; the
-            // parser's reason is, since `url::ParseError`'s text is fixed and quotes nothing.
-            if let Err(e) = reqwest::Url::parse(&hook.url) {
+            // A non-blank URL that is not an http or https URL with a host (scheme omitted, as
+            // in "provider.example/hooks/auth", or a secret of the form `user:value`) passes the
+            // check above, yet `post_hook` cannot send to it, and every request would fail with a
+            // 503. `main.rs::parse_config` refuses the same URL first, by its key; this check is
+            // for a `ServeOptions` built directly. The URL is never quoted.
+            if let Some(problem) = hook_url_problem(&hook.url) {
                 return Err(format!(
-                    "The {} hook's URL is not a valid absolute URL ({}): hook requests are sent \
-                    to it directly, and a URL that cannot be parsed cannot be dialed.",
-                    name, e
+                    "The {} hook's URL is not an http or https URL with a host ({}): hook \
+                    requests are sent to it directly.",
+                    name, problem
                 ));
             }
         }
@@ -2435,7 +2461,7 @@ async fn authenticate_via_hook(state: &AppState,
     let answer: AuthenticationHookResponse = body_utils::read_json_capped(
         response, body_utils::SMALL_BODY_CAP
     ).await.map_err(|e| {
-        tracing::warn!(error = %hook_answer_error(e), "the authentication hook's answer is unreadable, oversized or malformed");
+        tracing::warn!(hook = %hook_url_shown(&hook.url), error = %hook_answer_error(e), "the authentication hook's answer is unreadable, oversized or malformed");
 
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2498,18 +2524,22 @@ async fn post_hook<T: serde::Serialize>(state: &AppState,
 /// Why a hook request failed, for the log: the hook's URL as [`hook_url_shown`] prints it, and
 /// the transport error's text without the URL it carries.
 fn hook_failure(kind: &str, url: &str, error: reqwest::Error) -> String {
-    format!("The {} hook at {} failed: {}", kind, hook_url_shown(url), error.without_url())
+    format!("The {} hook at {} failed: {}", kind, hook_url_shown(url), error_chain(&error.without_url()))
 }
 
-/// Why a hook's answer could not be read, for the log: a transport error's text without the URL
-/// it carries (`reqwest::Error`'s `Debug` and `Display` both print it).
+/// Why a hook's answer could not be read, for the log: a transport error's text and causes
+/// without the URL it carries (`reqwest::Error`'s `Debug` and `Display` both print it), and of a
+/// JSON error only its category and place, since its text can quote the answer's values.
 fn hook_answer_error(error: body_utils::JsonReadError) -> String {
     use body_utils::{BodyReadError, JsonReadError};
 
     match error {
-        JsonReadError::Body(BodyReadError::Transport(e)) => e.without_url().to_string(),
+        JsonReadError::Body(BodyReadError::Transport(e)) => error_chain(&e.without_url()),
         JsonReadError::Body(BodyReadError::OverCap { cap }) => format!("the answer is over {} bytes", cap),
-        JsonReadError::Parse(e) => e.to_string(),
+        JsonReadError::Parse(e) => format!(
+            "the answer is not the expected JSON ({:?} error at line {}, column {})",
+            e.classify(), e.line(), e.column()
+        ),
     }
 }
 
@@ -2585,7 +2615,7 @@ async fn ask_admission(state: &AppState,
     let verdict: AdmissionHookResponse = body_utils::read_json_capped(
         response, body_utils::SMALL_BODY_CAP
     ).await.map_err(|e| {
-        tracing::warn!(error = %hook_answer_error(e), "the admission hook's answer is unreadable, oversized or malformed");
+        tracing::warn!(hook = %hook_url_shown(&hook.url), error = %hook_answer_error(e), "the admission hook's answer is unreadable, oversized or malformed");
 
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -6098,7 +6128,7 @@ async fn post_resolve(State(state): State<Arc<AppState>>,
                 Ok(answer) => answer.names.into_iter()
                     .filter(|(id, _)| hook_request.identifiers.binary_search(id).is_ok()).collect(),
                 Err(e) => {
-                    tracing::warn!(error = %hook_answer_error(e),
+                    tracing::warn!(hook = %hook_url_shown(&hook.url), error = %hook_answer_error(e),
                         "the resolution hook's answer is unreadable, oversized or malformed; showing pseudonyms");
                     BTreeMap::new()
                 }
@@ -6592,7 +6622,9 @@ mod tests {
             ("https://user:pw-7f3a@hooks.example:8443/path-7f3a?key=q-7f3a#f-7f3a", "https://hooks.example:8443"),
             ("http://hooks.example/path-7f3a", "http://hooks.example"),
             ("https://hooks.example:443/", "https://hooks.example"),
-            ("unix:/run/secret-7f3a", "a unix URL with no host"),
+            ("unix:/run/secret-7f3a", "a URL that is not http or https with a host"),
+            ("svc-user:hunter2-7f3a", "a URL that is not http or https with a host"),
+            ("ftp://files.example/x-7f3a", "a URL that is not http or https with a host"),
             ("s3cr3t-7f3a", "an unparseable URL"),
         ] {
             assert_eq!(hook_url_shown(url), shown, "{}", url);
@@ -6615,9 +6647,20 @@ mod tests {
         assert!(failure.starts_with(&format!("The admission hook at http://127.0.0.1:{} failed: ", port)), "{}", failure);
         assert!(!failure.contains("7f3a"), "{}", failure);
 
+        assert!(failure.contains("error sending request: "), "the cause follows the kind: {}", failure);
+
         let error = reqwest::Client::new().post(&url).send().await.unwrap_err();
         let answer = hook_answer_error(body_utils::JsonReadError::Body(body_utils::BodyReadError::Transport(error)));
-        assert!(!answer.is_empty() && !answer.contains("7f3a"), "{}", answer);
+        assert!(answer.starts_with("error sending request: "), "{}", answer);
+        assert!(!answer.contains("7f3a"), "{}", answer);
+
+        // A JSON error's text can quote the answer's values; only its category and place are kept.
+        let Err(parse) = serde_json::from_str::<AuthenticationHookResponse>("\"7f3a\"") else {
+            panic!("a JSON string is not an authentication answer");
+        };
+        assert!(parse.to_string().contains("7f3a"), "the fixture's error quotes the answer: {}", parse);
+        let answer = hook_answer_error(body_utils::JsonReadError::Parse(parse));
+        assert_eq!(answer, "the answer is not the expected JSON (Data error at line 1, column 6)");
     }
 
     /// A classified refusal a core operation raised reaches this head as a sentinel-framed message;
@@ -13913,7 +13956,7 @@ mod tests {
                 has regressed and serve is binding and running the axum server loop instead"
             ))
             .unwrap_err();
-        assert!(error.contains("The authentication hook's URL is not a valid absolute URL (relative URL without a base)"), "{}", error);
+        assert!(error.contains("The authentication hook's URL is not an http or https URL with a host (relative URL without a base)"), "{}", error);
         assert!(!error.contains("provider.example"), "the refusal quotes the URL: {}", error);
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
