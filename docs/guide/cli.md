@@ -1940,7 +1940,8 @@ The remote only accepts **fast-forward** updates — no force push. A lift that 
 something on the remote says what that was, since it stays there: the trust anchor it sent (a
 first one, or a re-genesis that replaced the remote's), the office and meta pallets it lifted, and
 the working pallet when only a meta pallet failed. So does a lift from a pallet with nothing stacked
-yet, which still sends the anchor, the office and the meta pallets and then exits 1. A lift that goes
+yet, which still sends the anchor, the office and the meta pallets and then exits 1. A lift that
+auto-merged names what each of its attempts put there, not only the last one's. A lift that goes
 through names the anchor it sent in its human report.
 
 **Content the remote withholds** (a legal takedown its host recorded) is not uploaded: the remote
