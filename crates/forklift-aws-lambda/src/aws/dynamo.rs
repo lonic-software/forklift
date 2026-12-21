@@ -185,19 +185,17 @@ fn s(value: impl Into<String>) -> AttributeValue {
     AttributeValue::S(value.into())
 }
 
-/// The `head` string of an item, if present.
-fn head_of(item: &HashMap<String, AttributeValue>) -> Option<String> {
-    item.get(ATTR_HEAD).and_then(|value| value.as_s().ok()).cloned()
-}
-
 /// What the pallet item at sort key `entity` holds: live at its `head`, or a tombstone of its
 /// `deleted_head`.
 ///
 /// Every write of a pallet item leaves exactly one of the two, a string holding an object hash
 /// (`DynamoRefStore::pallet_update`'s four arms). An item carrying both, neither, or a
 /// value that is not such a string is damaged: whether the pallet is live or deleted, and which
-/// history it keeps, cannot be told. Reading it as live or absent would drop a head from every
-/// listing, the chunk census among them, so it is refused ([`damaged_pallet_item`]).
+/// history it keeps, cannot be told. So is a meta pallet's tombstone, since a meta pallet is never
+/// deleted (`head::delete_pallet` refuses it) and its readers would take it for unborn. Read as
+/// absent, such an item drops the pallet's heads from every listing, the chunk census among them;
+/// read as live, one carrying both drops its tombstone's. So it is refused
+/// ([`damaged_pallet_item`]).
 fn ref_head_of(entity: &str, item: &HashMap<String, AttributeValue>) -> Result<RefHead, String> {
     let read = |name: &str| {
         item.get(name).map(|value| value.as_s().ok().filter(|hash| object_utils::is_object_hash(hash)).cloned())
@@ -205,6 +203,9 @@ fn ref_head_of(entity: &str, item: &HashMap<String, AttributeValue>) -> Result<R
 
     match (read(ATTR_HEAD), read(ATTR_DELETED_HEAD)) {
         (Some(Some(head)), None) => Ok(RefHead::Live(head)),
+        (None, Some(Some(_))) if names_meta_pallet(entity) => {
+            Err(damaged_pallet_item(entity, "it is a tombstone of a meta pallet, which is never deleted"))
+        }
         (None, Some(Some(deleted))) => Ok(RefHead::Deleted(deleted)),
         (None, None) => Err(damaged_pallet_item(entity, "it carries neither a head nor a tombstone")),
         (Some(_), Some(_)) => Err(damaged_pallet_item(entity, "it carries both a head and a tombstone")),
@@ -212,6 +213,22 @@ fn ref_head_of(entity: &str, item: &HashMap<String, AttributeValue>) -> Result<R
             Err(damaged_pallet_item(entity, "its head or tombstone is not a string holding an object hash"))
         }
     }
+}
+
+/// Whether the pallet item at sort key `entity` is a meta pallet's.
+fn names_meta_pallet(entity: &str) -> bool {
+    entity
+        .strip_prefix(ENTITY_PALLET_PREFIX)
+        .and_then(|wire| PalletRef::parse(wire).ok())
+        .is_some_and(|pallet| pallet.namespace == PalletNamespace::Meta)
+}
+
+/// The office head an office precondition's refusal handed back: `None` for no item, and the
+/// refusal [`ref_head_of`] gives for an item that does not read.
+fn office_head_of(item: Option<&HashMap<String, AttributeValue>>) -> Result<Option<String>, String> {
+    let entity = pallet_entity(PalletNamespace::Meta, OFFICE_PALLET_NAME);
+
+    Ok(item.map(|item| ref_head_of(&entity, item)).transpose()?.and_then(|head| head.live().map(str::to_string)))
 }
 
 /// The refusal for the pallet item at `entity`, damaged as `why` says: a `tombstones_damaged`
@@ -481,7 +498,7 @@ impl Partition<'_> {
                 .expression_attribute_names("#h", ATTR_HEAD)
                 .expression_attribute_values(":h", s(head)),
             // `attribute_not_exists(#h)` names the *head attribute*, not the item: a tombstone
-            // passes it as a missing item does, as `head_of` reads both. An item carrying a head
+            // passes it as a missing item does. An item carrying a head
             // that is not a string also fails `#h = :h`. The heads callers pass here are read with
             // `get_head`, which refuses a damaged item (`ref_head_of`) before any commit is built.
             None => builder
@@ -945,7 +962,7 @@ impl DynamoRefStore {
                 current: item.as_ref().map(|item| ref_head_of(entity, item)).transpose()?.unwrap_or(RefHead::Absent),
             },
             Some(Refusal::Moved(Precondition::OfficeHead, item)) => {
-                CasOutcome::OfficeMoved { current: item.as_ref().and_then(head_of) }
+                CasOutcome::OfficeMoved { current: office_head_of(item.as_ref())? }
             }
             Some(Refusal::Moved(Precondition::RedactionsHead, _)) => CasOutcome::RedactionsMoved,
             Some(Refusal::Moved(Precondition::Anchor, _)) => CasOutcome::AnchorMoved,
@@ -1322,7 +1339,7 @@ impl RefStore for DynamoRefStore {
                     }
                 }
                 Some(Refusal::Moved(Precondition::OfficeHead, item)) => {
-                    TrustWriteOutcome::OfficeMoved { current: item.as_ref().and_then(head_of) }
+                    TrustWriteOutcome::OfficeMoved { current: office_head_of(item.as_ref())? }
                 }
                 Some(Refusal::Moved(Precondition::Format, _)) => TrustWriteOutcome::FormatMoved,
                 Some(Refusal::Moved(Precondition::TrustSeal, _)) => TrustWriteOutcome::SealMoved,
@@ -1493,21 +1510,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn head_of_reads_the_head_attribute_and_tolerates_its_absence() {
-        let with_head =
-            HashMap::from([(ATTR_HEAD.to_string(), s("abc123"))]);
-        assert_eq!(head_of(&with_head).as_deref(), Some("abc123"));
-
-        let without_head =
-            HashMap::from([(ATTR_ANCHOR.to_string(), s("{}"))]);
-        assert_eq!(head_of(&without_head), None);
-    }
-
     /// FORK-483: a pallet item reads as live or as a tombstone only when it carries exactly one
     /// of the two attributes, a string holding an object hash. Every other shape is a
-    /// `tombstones_damaged` refusal naming the item and why, never live or absent. Mutations: let
-    /// `head` win over both, read neither as absent, or skip the hash check → red on that row.
+    /// `tombstones_damaged` refusal naming the item and why, never live or absent, and so is a meta
+    /// pallet's tombstone. Mutations: let `head` win over both, read neither as absent, skip the
+    /// hash check, or let a meta tombstone read → red on that row. An office precondition's
+    /// refusal reads its item the same way (`office_head_of`).
     #[test]
     fn a_pallet_item_reads_only_as_one_head_or_one_tombstone() {
         let hash = "a".repeat(64);
@@ -1519,20 +1527,29 @@ mod tests {
         assert_eq!(ref_head_of(entity, &item(&[(ATTR_HEAD, s(hash.clone()))])), Ok(RefHead::Live(hash.clone())));
         assert_eq!(ref_head_of(entity, &item(&[(ATTR_DELETED_HEAD, s(hash.clone()))])), Ok(RefHead::Deleted(hash.clone())));
 
+        let meta = "pallet#@haul";
+        assert_eq!(ref_head_of(meta, &item(&[(ATTR_HEAD, s(hash.clone()))])), Ok(RefHead::Live(hash.clone())));
+
         let damaged = [
-            ("both", item(&[(ATTR_HEAD, s(hash.clone())), (ATTR_DELETED_HEAD, s(hash.clone()))]), "both a head and a tombstone"),
-            ("neither", item(&[(ATTR_ANCHOR, s("{}"))]), "neither a head nor a tombstone"),
-            ("a number head", item(&[(ATTR_HEAD, AttributeValue::N("1".into()))]), "not a string holding an object hash"),
-            ("a number tombstone", item(&[(ATTR_DELETED_HEAD, AttributeValue::N("1".into()))]), "not a string holding an object hash"),
-            ("a short head", item(&[(ATTR_HEAD, s("abc123"))]), "not a string holding an object hash"),
-            ("an uppercase tombstone", item(&[(ATTR_DELETED_HEAD, s("A".repeat(64)))]), "not a string holding an object hash"),
+            ("both", entity, item(&[(ATTR_HEAD, s(hash.clone())), (ATTR_DELETED_HEAD, s(hash.clone()))]), "both a head and a tombstone"),
+            ("neither", entity, item(&[(ATTR_ANCHOR, s("{}"))]), "neither a head nor a tombstone"),
+            ("a number head", entity, item(&[(ATTR_HEAD, AttributeValue::N("1".into()))]), "not a string holding an object hash"),
+            ("a number tombstone", entity, item(&[(ATTR_DELETED_HEAD, AttributeValue::N("1".into()))]), "not a string holding an object hash"),
+            ("a short head", entity, item(&[(ATTR_HEAD, s("abc123"))]), "not a string holding an object hash"),
+            ("an uppercase tombstone", entity, item(&[(ATTR_DELETED_HEAD, s("A".repeat(64)))]), "not a string holding an object hash"),
+            ("a meta tombstone", meta, item(&[(ATTR_DELETED_HEAD, s(hash.clone()))]), "a tombstone of a meta pallet"),
         ];
 
-        for (shape, item, why) in damaged {
+        for (shape, entity, item, why) in damaged {
             let refused = ref_head_of(entity, &item).expect_err(shape);
             assert!(forklift_core::error::frames_code(&refused, RefusalCode::TombstonesDamaged), "{}: {}", shape, refused);
-            assert!(refused.contains("pallet#main") && refused.contains(why), "{}: {}", shape, refused);
+            assert!(refused.contains(entity) && refused.contains(why), "{}: {}", shape, refused);
         }
+
+        assert_eq!(office_head_of(None), Ok(None), "no office item");
+        assert_eq!(office_head_of(Some(&item(&[(ATTR_HEAD, s(hash.clone()))]))), Ok(Some(hash.clone())), "a live office");
+        let refused = office_head_of(Some(&item(&[(ATTR_HEAD, s("abc123"))]))).expect_err("a damaged office");
+        assert!(refused.contains("pallet#@office") && refused.contains("not a string holding an object hash"), "office: {}", refused);
     }
 
     /// A synthetic cancellation reason carrying `code` and nothing else — no SDK call, no

@@ -3163,8 +3163,8 @@ struct TransientOnCommit {
     /// What the first attempt answers instead of `refusal`, when set: a request whose attempts
     /// disagree, as when an attempt of unknown fate is followed by contention.
     first: Option<CasOutcome>,
-    /// Fail every attempt after the first with a fault instead.
-    fault: bool,
+    /// Fail every attempt after the first with this fault instead.
+    fault: Option<String>,
     tokens: std::sync::Mutex<Vec<String>>,
 }
 
@@ -3179,7 +3179,7 @@ impl TransientOnCommit {
             refusals,
             refusal: CasOutcome::Transient(TransientCause::Contended),
             first: None,
-            fault: false,
+            fault: None,
             tokens: Default::default(),
         }
     }
@@ -3240,8 +3240,8 @@ impl RefStore for TransientOnCommit {
             }
         }
 
-        if attempt > 1 && self.fault {
-            return Err("a fault".to_string());
+        if let Some(fault) = self.fault.as_ref().filter(|_| attempt > 1) {
+            return Err(fault.clone());
         }
 
         if attempt <= self.refusals {
@@ -3401,14 +3401,17 @@ fn a_commit_of_unknown_fate_answers_503_without_claiming_nothing_moved() {
     }
 
     // A fault on the re-issue is a `503` of unknown fate after an attempt of unknown fate, and the
-    // fault itself after contention.
-    for (name, first, status) in [
-        ("unknown-then-fault-cas", TransientCause::FateUnknown, Status::ServiceUnavailable),
-        ("contended-then-fault-cas", TransientCause::Contended, Status::Internal),
+    // fault itself after contention. A damaged pallet item is the damage even after an attempt of
+    // unknown fate: answered as unknown fate, it would be retried with no word of it.
+    let damaged = String::from(CoreError::refusal(RefusalCode::TombstonesDamaged, "The pallet item pallet#main does not read.", ""));
+    for (name, first, fault, status) in [
+        ("unknown-then-fault-cas", TransientCause::FateUnknown, "a fault".to_string(), Status::ServiceUnavailable),
+        ("contended-then-fault-cas", TransientCause::Contended, "a fault".to_string(), Status::Internal),
+        ("unknown-then-damaged-cas", TransientCause::FateUnknown, damaged.clone(), Status::Internal),
     ] {
         let (_area, head, main_head) = uploaded_first_push(
             name,
-            TransientOnCommit { first: Some(CasOutcome::Transient(first)), fault: true, ..TransientOnCommit::always() },
+            TransientOnCommit { first: Some(CasOutcome::Transient(first)), fault: Some(fault.clone()), ..TransientOnCommit::always() },
         );
         let err = head
             .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None })
@@ -3416,6 +3419,7 @@ fn a_commit_of_unknown_fate_answers_503_without_claiming_nothing_moved() {
 
         assert_eq!(err.status, status, "{name}: {}", err.message);
         assert_eq!(err.message.contains("may or may not have been applied"), status == Status::ServiceUnavailable, "{name}: {}", err.message);
+        assert_eq!(err.message == fault, status == Status::Internal, "{name}: {}", err.message);
     }
 
     let (_area, head, main_head) =
