@@ -13939,7 +13939,8 @@ fn a_lift_whose_meta_pallet_fails_after_re_signing_names_the_cells_that_landed()
         let printed = stdout(&failed).contains("Re-signed @kv ");
         let lifted = said.contains(if json { "lifted the @kv pallet" } else { "Lifted the @kv pallet." });
         if refused == "kv" {
-            assert!(!named && !printed && !lifted, "{}", said);
+            assert!(!lifted, "the refused @kv is named as lifted: {}", said);
+            assert!(!named && !printed, "the refused @kv's cells are named: {}", said);
             assert_eq!(remote_pallet_head(&server, "@kv"), kv_before);
         } else {
             assert!(if json { named && !printed } else { printed && !named }, "{}", said);
