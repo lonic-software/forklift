@@ -3402,12 +3402,15 @@ fn a_commit_of_unknown_fate_answers_503_without_claiming_nothing_moved() {
 
     // A fault on the re-issue is a `503` of unknown fate after an attempt of unknown fate, and the
     // fault itself after contention. A damaged pallet item is the damage even after an attempt of
-    // unknown fate: answered as unknown fate, it would be retried with no word of it.
+    // unknown fate: answered as unknown fate, it would be retried with no word of it. So is a
+    // damaged withheld item (FORK-486).
     let damaged = String::from(CoreError::refusal(RefusalCode::TombstonesDamaged, "The pallet item pallet#main does not read.", ""));
+    let withheld = String::from(CoreError::refusal(RefusalCode::WithheldDamaged, "The withheld item for x cannot be read.", ""));
     for (name, first, fault, status) in [
         ("unknown-then-fault-cas", TransientCause::FateUnknown, "a fault".to_string(), Status::ServiceUnavailable),
         ("contended-then-fault-cas", TransientCause::Contended, "a fault".to_string(), Status::Internal),
         ("unknown-then-damaged-cas", TransientCause::FateUnknown, damaged.clone(), Status::Internal),
+        ("unknown-then-withheld-damaged-cas", TransientCause::FateUnknown, withheld.clone(), Status::Internal),
     ] {
         let (_area, head, main_head) = uploaded_first_push(
             name,
@@ -6669,6 +6672,38 @@ fn withheld_content_is_refused_451_on_every_route() {
     assert_eq!(served_withheld(&head), vec![(taken, STATEMENT.to_string(), ServedWithholdingState::DeletionOwed)]);
 }
 
+/// FORK-486: a withheld item that does not read refuses every route that reads what the host
+/// withholds as `withheld_damaged`, never serving or taking anything as if nothing were withheld,
+/// and so does a ref update whose new head was never uploaded, which reads the items only to say
+/// why. A first anchor's refusal is checked in
+/// `a_first_anchor_adopting_history_naming_withheld_content_says_so`.
+// Mutations: leave `decode`'s refusal unframed → every row is a bare error → red. Let the ref
+// update's refusal swallow a damaged listing → that row is the plain 422 → red.
+#[test]
+fn a_damaged_withheld_item_refuses_every_route_as_withheld_damaged() {
+    let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "taken down\n"), gate_file(&head, "y", "1")]);
+    plant(&head.refs, "main", &main);
+    let (taken, other) = (blob_hash("taken down\n"), blob_hash("1"));
+    withhold(&head, &taken);
+    rewrite_withheld(&head.refs, &taken, |item| item["version"] = serde_json::json!(2));
+
+    let damaged = |route: &str, err: forklift_aws_lambda::error::HeadError| {
+        assert_eq!(refusal_code(&err.message), Some(RefusalCode::WithheldDamaged), "{}: {}", route, err.message);
+    };
+
+    damaged("object get", head.object_get(&other).expect_err("damaged"));
+    damaged("object put", head.object_put(&Principal::Static, None, &blob_hash("new\n"), b"new\n").expect_err("damaged"));
+    damaged("upload targets", head.upload_targets(&Principal::Static, "lift-1", std::slice::from_ref(&other)).err().expect("damaged"));
+    damaged("missing", head.missing(std::slice::from_ref(&other)).expect_err("damaged"));
+    damaged("batch", head.batch(std::slice::from_ref(&other)).expect_err("damaged"));
+    damaged("handshake", head.handshake().err().expect("damaged"));
+
+    let never_uploaded = "e".repeat(64);
+    let request = RefUpdateRequest { old_head: None, new_head: never_uploaded, tombstone: None };
+    damaged("ref update", head.ref_update(&Principal::Static, "next", &request).expect_err("damaged"));
+}
+
 /// A withheld hash the store holds as a tree never applies: the first request settles it as such,
 /// the tree stays served, and the handshake does not list it.
 // Revert: settle every item as a blob → the tree is refused → red.
@@ -7142,6 +7177,11 @@ fn a_first_anchor_adopting_history_naming_withheld_content_says_so() {
     let err = head.put_trust(&Principal::Static, &anchor).expect_err("the pin names withheld content");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(err.message.contains("host withholds"), "{}", err.message);
+
+    // FORK-486: a withheld item that does not read is the answer, not a plain refusal.
+    rewrite_withheld(&head.refs, &record, |item| item["version"] = serde_json::json!(2));
+    let err = head.put_trust(&Principal::Static, &anchor).expect_err("the withheld items do not read");
+    assert_eq!(refusal_code(&err.message), Some(RefusalCode::WithheldDamaged), "{}", err.message);
 }
 
 /// The withheld item of `hash`, as listed.

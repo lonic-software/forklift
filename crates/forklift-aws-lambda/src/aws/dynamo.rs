@@ -243,6 +243,20 @@ pub(crate) fn damaged_pallet_item(entity: &str, why: &str) -> String {
     .into()
 }
 
+/// The `state` attribute of the withheld item at `entity`. One that is missing or is not a string
+/// is a `withheld_damaged` framed refusal (`crate::withheld::damaged`), never an item read as
+/// absent, which would serve content its host withholds.
+fn withheld_state(entity: &str, item: &HashMap<String, AttributeValue>) -> Result<String, String> {
+    match item.get(ATTR_STATE).and_then(|value| value.as_s().ok()) {
+        Some(state) => Ok(state.clone()),
+        None => Err(crate::withheld::damaged(format!(
+            "The item {} carries no state this build can read, so what this warehouse's host \
+            withholds cannot be told. Nothing was written over it.",
+            entity.escape_debug()
+        ))),
+    }
+}
+
 /// What the action on the target pallet's own item writes.
 enum PalletWrite<'a> {
     /// Leave the pallet live at this head, from whatever `ExpectedHead` names.
@@ -1117,14 +1131,8 @@ impl RefStore for DynamoRefStore {
 
             // An item with no readable state is not one this build wrote; listing it as absent
             // would serve content its host withholds.
-            match item.get(ATTR_STATE).and_then(|value| value.as_s().ok()) {
-                Some(state) => withheld.push((hash.to_string(), state.clone())),
-                None => return Err(format!(
-                    "The item {}{} carries no state this build can read.",
-                    ENTITY_WITHHELD_PREFIX,
-                    hash.escape_debug()
-                )),
-            }
+            let entity = format!("{}{}", ENTITY_WITHHELD_PREFIX, hash);
+            withheld.push((hash.to_string(), withheld_state(&entity, &item)?));
         }
 
         Ok(withheld)
@@ -1142,8 +1150,14 @@ impl RefStore for DynamoRefStore {
                 return Ok(None);
             };
 
+            // A withheld item read as absent would serve what its host withholds.
+            if matches!(key, ItemKey::Withheld(_)) {
+                return withheld_state(&entity, &item).map(Some);
+            }
+
             // An item with no readable state is not one this build wrote; reading it as absent
             // would start a redaction over as pending, or a round of chunk deletion over.
+
             match item.get(ATTR_STATE).and_then(|value| value.as_s().ok()) {
                 Some(state) => Ok(Some(state.clone())),
                 None => Err(format!("The item {} carries no state this build can read.", entity)),
@@ -1499,6 +1513,28 @@ mod tests {
         // Every pallet entity is caught by the enumeration prefix; the trust item is not.
         assert!(pallet_entity(PalletNamespace::User, "main").starts_with(ENTITY_PALLET_PREFIX));
         assert!(!ENTITY_TRUST.starts_with(ENTITY_PALLET_PREFIX));
+    }
+
+    /// FORK-486: a withheld item whose `state` is missing or not a string is a `withheld_damaged`
+    /// refusal naming the item, never read as absent. Mutation: read it as `None` or leave the
+    /// refusal unframed → red.
+    #[test]
+    fn a_withheld_item_with_no_readable_state_is_withheld_damaged() {
+        let entity = format!("withheld#{}", "d".repeat(64));
+        let item = |pairs: Vec<(&str, AttributeValue)>| -> HashMap<String, AttributeValue> {
+            pairs.into_iter().map(|(name, value)| (name.to_string(), value)).collect()
+        };
+
+        assert_eq!(withheld_state(&entity, &item(vec![(ATTR_STATE, s("{}"))])), Ok("{}".to_string()));
+
+        for (shape, item) in [
+            ("no state", item(vec![(ATTR_HEAD, s("x"))])),
+            ("a number state", item(vec![(ATTR_STATE, AttributeValue::N("1".into()))])),
+        ] {
+            let refused = withheld_state(&entity, &item).expect_err(shape);
+            assert!(forklift_core::error::frames_code(&refused, RefusalCode::WithheldDamaged), "{}: {}", shape, refused);
+            assert!(refused.contains(&entity), "{}: {}", shape, refused);
+        }
     }
 
     #[test]

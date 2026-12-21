@@ -1098,11 +1098,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // The new head must be present — a ref never points at a missing parcel.
         if !self.objects.exists(&request.new_head).map_err(HeadError::internal)? {
             // The negotiation never asks for withheld content, so say why this one is absent. Read
-            // only on this refusal; a listing that fails leaves the plain one, logged.
+            // only on this refusal; a listing that fails leaves the plain one, logged, but for a
+            // damaged item, which is the answer: the plain refusal would hide it.
             let why = match self.withheld_listing() {
                 Ok(listed) if withholding::applying(&listed).contains(&request.new_head) =>
                     " This warehouse's host withholds it, so it never takes it.",
                 Ok(_) => "",
+                Err(error) if is_withheld_damage(&error.message) => return Err(error),
                 Err(error) => {
                     eprintln!("ref update: the withheld items could not be listed for a refusal: {}", error);
                     ""
@@ -2219,10 +2221,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
             // A refusal naming withheld content says so. Listed only on the refusal, without
             // settling: the note names what the host lists, and a listing that fails leaves the
-            // plain refusal, logged.
+            // plain refusal, logged, but for a damaged item, which is the answer.
             audit_utils::require_adopted_history(Some(adopts), &verify_closure).map_err(|refusal| {
                 match self.withheld_listing() {
                     Ok(listed) => HeadError::unprocessable(audit_utils::withheld_beyond_files(refusal, &withholding::applying(&listed))),
+                    Err(error) if is_withheld_damage(&error.message) => error,
                     Err(error) => {
                         eprintln!("trust: the withheld items could not be listed for a refusal: {}", error);
                         HeadError::unprocessable(refusal)
@@ -2295,19 +2298,27 @@ const UNCONFIRMED: &str = "an attempt timed out, failed inside the warehouse's s
 /// A re-issue that faulted, answered as the transient end it would otherwise have had when an
 /// earlier attempt under its token was of unknown fate: that attempt may still have landed, so
 /// the fault says nothing about the write and must not answer `500` as if it did. With no attempt
-/// in doubt the fault is the answer. So is a damaged pallet item, attempt in doubt or not: waiting
-/// does not mend it, and answered as transient it would be retried with no word of the damage.
+/// in doubt the fault is the answer. So is a damaged pallet or withheld item, attempt in doubt or
+/// not: waiting does not mend it, and answered as transient it would be retried with no word of
+/// the damage.
 fn settled_as_transient<T>(
     uncertain: &Cell<bool>,
     error: String,
     transient: fn(TransientCause) -> T,
 ) -> Result<T, HeadError> {
-    let damaged = forklift_core::error::frames_code(&error, RefusalCode::TombstonesDamaged);
+    let damaged = [RefusalCode::TombstonesDamaged, RefusalCode::WithheldDamaged]
+        .into_iter()
+        .any(|code| forklift_core::error::frames_code(&error, code));
 
     match uncertain.get() && !damaged {
         true => Ok(transient(TransientCause::FateUnknown)),
         false => Err(HeadError::internal(error)),
     }
+}
+
+/// Whether `message` carries a `withheld_damaged` refusal frame, at its start or wrapped inside it.
+fn is_withheld_damage(message: &str) -> bool {
+    forklift_core::error::frames_code(message, RefusalCode::WithheldDamaged)
 }
 
 /// Pass `cause` through to the re-issue loop, first noting in `uncertain` whether this attempt
