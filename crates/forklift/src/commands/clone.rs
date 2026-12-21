@@ -828,33 +828,32 @@ fn describe_scope(scope: &PathScope) -> String {
     if scope.is_full() { "every path".to_string() } else { scope.prefixes().join(", ") }
 }
 
-/// What a clone refused for its pallet can do instead, derived from the same handshake that
-/// decided the refusal: exactly the `--pallet` names [`resolve_pallet`] would accept.
+/// The `--pallet` names a clone refused for its pallet can be offered, derived from the same
+/// handshake that decided the refusal: each name offered resolves. A refusal never states that no
+/// way out exists: the remote's default, left out of this value, may still resolve.
 #[derive(Debug, Clone, PartialEq)]
 enum WayOut {
     /// The remote has nothing stacked, so any valid name starts unborn.
     AnyName,
     /// These listed pallets can be checked out (and, the remote not being fresh, nothing else).
     OneOf(Vec<String>),
-    /// No name can be checked out: every listed pallet has a name this build cannot use.
+    /// No `--pallet` name is offered: every listed pallet has a name this build cannot use.
     Nothing,
 }
 
 impl WayOut {
-    /// The sentence a refusal ends with.
-    fn sentence(&self) -> String {
+    /// The sentence a refusal ends with, if it offers anything.
+    fn sentence(&self) -> Option<String> {
         match self {
-            WayOut::AnyName => "The remote has nothing stacked yet: name a pallet to start with --pallet.".to_string(),
-            WayOut::OneOf(names) => format!("Name one to check out with --pallet: {}.", names.join(", ")),
-            WayOut::Nothing => {
-                "The remote lists no pallet this version can check out, so this version cannot clone it.".to_string()
-            }
+            WayOut::AnyName => Some("The remote has nothing stacked yet: name a pallet to start with --pallet.".to_string()),
+            WayOut::OneOf(names) => Some(format!("Name one to check out with --pallet: {}.", names.join(", "))),
+            WayOut::Nothing => None,
         }
     }
 }
 
 /// A clone's pallet refused from the handshake: what is wrong, and what can be done instead.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct PalletRefused {
     problem: String,
     way_out: WayOut,
@@ -862,7 +861,10 @@ struct PalletRefused {
 
 impl From<PalletRefused> for String {
     fn from(refused: PalletRefused) -> String {
-        format!("{} {}", refused.problem, refused.way_out.sentence())
+        match refused.way_out.sentence() {
+            Some(sentence) => format!("{} {}", refused.problem, sentence),
+            None => refused.problem,
+        }
     }
 }
 
@@ -872,7 +874,8 @@ impl From<PalletRefused> for String {
 /// fresh (no working pallets stacked at all), in which case it starts unborn, exactly like the
 /// default pallet does. A name this build cannot check out (a meta pallet, or one following other
 /// naming rules) is refused too: it would otherwise fail only at its ref write, after the whole
-/// history was downloaded. Every refusal ends with the [`WayOut`] the same handshake allows.
+/// history was downloaded. A refusal offers the `--pallet` names of its [`WayOut`], each of which
+/// resolves; it never states that no way out exists.
 ///
 /// # Returns
 /// * `Ok(PalletResolution)`  - The pallet to check out, and its head (`None` if unborn).
@@ -1144,16 +1147,15 @@ mod tests {
     }
 
     /// A pallet name this build cannot check out is refused from the handshake alone, before
-    /// anything is fetched: it used to fail only at the ref write, after the whole download. The
-    /// remote's own default is told to name a pallet with --pallet; a --pallet the user typed is
-    /// told only what is wrong with it.
+    /// anything is fetched: it used to fail only at the ref write, after the whole download.
     /// Every pallet request, over the whole domain `resolve_pallet` reads: the request (the
     /// remote's default, or `--pallet`) × the name's class × the remote's state. The expected
     /// outcome of each cell is written out here, not derived from the code, and every refusal's
     /// way out is held to what it promises: each name it offers resolves, "any name" lets an
-    /// unlisted valid name resolve, and "nothing" leaves every name refused. Revert: drop a
-    /// check, offer an uncheckable pallet, offer --pallet where nothing resolves (or deny it where
-    /// something does), or keep the validator's lowercase hint → a cell fails, naming itself.
+    /// unlisted valid name resolve, and where no name resolves none is offered. No refusal states
+    /// that no way out exists (the remote's default may still resolve). Revert: drop a check,
+    /// offer an uncheckable pallet, offer --pallet where no name resolves (or withhold it where one
+    /// does), or keep the validator's lowercase hint → a cell fails, naming itself.
     #[test]
     fn a_pallet_name_this_build_cannot_check_out_is_refused_before_any_fetch() {
         let hash = "ab".repeat(32);
@@ -1220,6 +1222,11 @@ mod tests {
                             assert_eq!(&refused.way_out, way_out, "{}: the way out", cell);
                             assert!(!refused.problem.contains("the lowercase"),
                                 "{}: no lowercase name the remote may lack is offered: {}", cell, refused.problem);
+                            let text = String::from(refused.clone());
+                            assert!(!text.contains("cannot"), "{}: a refusal never denies every way out: {}", cell, text);
+                            if *way_out == WayOut::Nothing {
+                                assert_eq!(text, refused.problem, "{}: nothing is offered", cell);
+                            }
                             let expected_problem = match (*class, explicit) {
                                 ("meta", true) => "names a meta pallet (a leading \"@\")".to_string(),
                                 (_, false) if *class != "valid unlisted" =>
@@ -1238,7 +1245,7 @@ mod tests {
         }
         assert_eq!(cells, 24, "every possible cell of request x name class x remote state was visited");
 
-        // Each way out keeps its promise: the names it offers resolve, and "nothing" means nothing.
+        // Each way out keeps its promise: the names it offers resolve, and none is withheld.
         for (state, pallets, way_out) in &states {
             let remote = info("main", pallets);
             let resolves = |name: &str| resolve_pallet(&remote, Some(name.to_string())).is_ok();
@@ -1252,19 +1259,18 @@ mod tests {
                 }
                 WayOut::Nothing => {
                     for name in pallets.iter().copied().chain(["feature", "main"]) {
-                        assert!(!resolves(name), "{}: nothing resolves, yet {} did", state, name);
+                        assert!(!resolves(name), "{}: no --pallet name was offered, yet {} resolves", state, name);
                     }
                 }
             }
         }
 
         // What each way out says, against literals.
-        assert_eq!(WayOut::AnyName.sentence(),
-            "The remote has nothing stacked yet: name a pallet to start with --pallet.");
-        assert_eq!(WayOut::OneOf(vec!["main".to_string(), "dev".to_string()]).sentence(),
-            "Name one to check out with --pallet: main, dev.");
-        assert_eq!(WayOut::Nothing.sentence(),
-            "The remote lists no pallet this version can check out, so this version cannot clone it.");
+        assert_eq!(WayOut::AnyName.sentence().as_deref(),
+            Some("The remote has nothing stacked yet: name a pallet to start with --pallet."));
+        assert_eq!(WayOut::OneOf(vec!["main".to_string(), "dev".to_string()]).sentence().as_deref(),
+            Some("Name one to check out with --pallet: main, dev."));
+        assert_eq!(WayOut::Nothing.sentence(), None);
         let refused = resolve_pallet(&info("Trunk", &["main", "Trunk"]), None).err().unwrap();
         assert_eq!(String::from(refused), "The remote's default pallet \"Trunk\" is not a name this version can \
             check out: only lowercase ASCII letters, digits, \".\", \"_\", \"-\" and \"/\" are allowed. Name one \

@@ -1845,9 +1845,8 @@ The remote is contacted before anything is written, and a `--pallet` typo is che
 handshake's own answer before anything is fetched, so a bad URL, a bad token, an unreachable
 host, or a pallet that does not exist all leave the target exactly as it was found. So does a
 pallet name this version cannot check out: the remote's default may follow other naming rules.
-Every such refusal ends with what `--pallet` can still do: name any pallet when the remote has
-nothing stacked yet, name one of the pallets it lists that this version can check out, or nothing,
-when it lists none, and then this version cannot clone it.
+The refusal names what `--pallet` can check out instead, when there is anything: any pallet on a
+remote with nothing stacked yet, or the pallets it lists that this version can check out.
 
 **A clone that fails partway keeps what it fetched.** Once clone has claimed the target
 directory (created it, or found it empty, and put its `.forklift` folder there), the directory

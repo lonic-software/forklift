@@ -1017,9 +1017,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   pallet was counted among the pallets the remote holds.
 - **`clone` refuses a pallet it cannot check out before downloading anything.** A remote whose
   default pallet has a name this version cannot use, or a `--pallet` naming one, is refused at
-  once. The refusal says what `--pallet` can still do: name any pallet on a remote with nothing
-  stacked, name one it lists that this version can check out, or nothing. Before, the clone failed only after the whole download, leaving an
-  unfinished clone.
+  once. The refusal names what `--pallet` can check out instead, when there is anything: any pallet
+  on a remote with nothing stacked, or the listed pallets this version can check out. Before, the
+  clone failed only after the whole download, leaving an unfinished clone.
 - **A remote that names a pallet with a terminal control character is refused.** A remote whose
   handshake lists a pallet, a deleted pallet or a default pallet under a name holding a control or
   formatting character (a terminal escape sequence, say) is now refused as
