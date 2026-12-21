@@ -333,8 +333,8 @@ fn join_parts(parts: &[String]) -> String {
 }
 
 /// What a lift has put on the remote beside the working pallet, over every attempt so far, and the
-/// meta pallets that failed in the last one. Lower's replays write into a scratch one of these too,
-/// so a replay records what it put on the remote at the write itself.
+/// meta pallets that failed in the last one. Lower's replays write into one of these too, so a
+/// replay records what it put on the remote at the write itself.
 #[derive(Default)]
 pub(crate) struct Landed {
     /// The trust anchor sent: the first one an attempt sent, as a later one finds it on the remote.
@@ -361,7 +361,8 @@ impl Landed {
         *self.office.get_or_insert(0) += new_parcels;
     }
 
-    fn lifted(&mut self, pallet: String) {
+    /// A meta pallet the remote now holds, named once however often it is recorded.
+    pub(crate) fn lifted(&mut self, pallet: String) {
         if !self.lifted.contains(&pallet) {
             self.lifted.push(pallet);
         }
@@ -377,6 +378,11 @@ impl Landed {
     /// The cells re-signed under the current key, recorded so far.
     pub(crate) fn resigned(&self) -> &[String] {
         &self.resigned
+    }
+
+    /// The meta pallets lifted, recorded so far, in the order they landed.
+    pub(crate) fn pallets(&self) -> &[String] {
+        &self.lifted
     }
 
     /// Whether nothing went onto the remote beside the working pallet, and nothing failed to.

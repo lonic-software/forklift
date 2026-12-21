@@ -4202,7 +4202,7 @@ A command not listed here either reports only the generic human-message shape `{
       "type": "array"
     },
     "meta_replayed": {
-      "description": "Meta pallets (e.g. `@kv`) whose local net change was replayed onto the remote head and\nlifted.",
+      "description": "Meta pallets (e.g. `@kv`) whose local net change was replayed onto the remote head and\nlifted. A replay the remote took whose local head then failed to move is named here too, and\nin `meta_failed`.",
       "items": {
         "type": "string"
       },
