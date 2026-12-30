@@ -1008,7 +1008,7 @@ mod tests {
         let witnessed = |state| vec![(item.as_str(), Some(ITEM)), (witness.as_str(), state)];
         let beside = |entity| { let mut rows = whole(Some(ITEM)); rows.push((entity, Some(ITEM))); rows };
 
-        let rows: [(&str, Rows, &str); 13] = [
+        let rows: [(&str, Rows, &str); 14] = [
             ("an item of a version this build does not read", whole(Some(newer)), "(2)"),
             ("an item that does not parse", whole(Some(unparsed)), "cannot be read"),
             ("a digest that is not one", whole(Some(bad_digest)), "is not a chunk-list digest"),
@@ -1016,6 +1016,7 @@ mod tests {
             ("a witness of a version this build does not read", witnessed(Some(r#"{"version":2}"#)), "(2)"),
             ("a witness that does not parse", witnessed(Some(r#"{"version":1,"later":true}"#)), "cannot be read"),
             ("a witness with no state", witnessed(None), "carries no state"),
+            ("neither with a state", vec![(&item, None), (&witness, None)], "carries no state"),
             ("an item keyed by no object hash", beside("withheld#not-a-hash"), "no object hash"),
             ("a witness keyed by no object hash", beside("withheld-witness#not-a-hash"), "no object hash"),
             ("a row of an unknown kind", beside("withheld-later#x"), "of a kind this build does not know"),
