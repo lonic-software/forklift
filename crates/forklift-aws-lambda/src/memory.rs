@@ -27,11 +27,12 @@ use forklift_core::util::pallet_utils::{PalletNamespace, PalletRef, DEFAULT_PALL
 use crate::aws::dynamo::{
     item_entity, ATTR_ANCHOR, ATTR_DELETED_HEAD, ATTR_HEAD, ATTR_STATE, ENTITY_CHUNK_FENCE, ENTITY_CHUNK_LEDGER,
     ENTITY_FORMAT, ENTITY_PALLET_PREFIX, ENTITY_REDACTION_PREFIX, ENTITY_TRUST, ENTITY_TRUST_SEAL, ENTITY_WITHHELD_PREFIX,
+    ENTITY_WITHHELD_ROWS, ENTITY_WITNESS_PREFIX,
 };
 use crate::store::{
     CasOutcome, ExpectedHead, FormatFence, FormatStore, IntakeCopy, ObjectAccess, ObjectStore, OffloadedResponse,
-    ItemKey, ItemWrite, OfficePrecondition, PromoteOutcome, PutOutcome, PutTarget, RedactionWrite, RedactionsPrecondition, RefHead, RefListing, RefStore,
-    SealLift, SignatureOutcome, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome,
+    ItemKey, ItemWrite, ItemsRead, OfficePrecondition, PromoteOutcome, PutOutcome, PutTarget, RedactionWrite, RedactionsPrecondition, RefHead, RefListing, RefStore,
+    SealLift, SignatureOutcome, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome, WithheldRow,
 };
 
 /// An in-memory [`ObjectStore`]. Object bytes are the uncompressed wire form, keyed by hash.
@@ -418,15 +419,31 @@ struct RefState {
     /// The stored state of each item [`RefStore::put_items`] writes (the redaction items and the
     /// chunk fence and ledger), keyed by the sort key `DynamoRefStore` gives it.
     items: HashMap<String, String>,
+    /// The sort key of each item that carries no state, which only an edit of the table leaves
+    /// ([`MemoryRefStore::edit_row`]). None of them is in `items`.
+    stateless: std::collections::BTreeSet<String>,
     /// How many of the next [`RefStore::put_items`] calls that would write land and then answer
     /// as a write of unknown fate, as one whose response DynamoDB lost.
     writes_landing_unknown: usize,
     /// What the next [`RefStore::put_items`] calls answer instead of writing, each a transient
     /// refusal that wrote nothing.
     writes_refused: std::collections::VecDeque<TransientCause>,
-    /// An item another writer puts, by sort key and state, just before the next
+    /// The items another writer puts, by sort key and state, just before the next
     /// [`RefStore::put_items`] call checks its conditions.
-    racing_write: Option<(String, String)>,
+    racing_write: Option<Vec<(String, String)>>,
+    /// The items another writer's transaction puts during the next read of an item
+    /// ([`MemoryRefStore::land_during_next_read`]).
+    landing_during_read: Option<Vec<(String, String)>>,
+    /// How many of the next [`RefStore::get_items_together`] calls answer as cancelled.
+    reads_contended: usize,
+}
+
+/// The most actions DynamoDB takes in one transaction.
+const TRANSACTION_ACTIONS: usize = 100;
+
+/// `rows` as the state keeps them.
+fn owned(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+    rows.iter().map(|(entity, state)| (entity.to_string(), state.to_string())).collect()
 }
 
 /// Where an injected [`FormatStore::swap_format`] failure falls ([`MemoryRefStore::fail_swap`]).
@@ -465,9 +482,12 @@ impl Default for MemoryRefStore {
                 swap_faults: (0, std::collections::VecDeque::new()),
                 late_swap: None,
                 items: HashMap::new(),
+                stateless: std::collections::BTreeSet::new(),
                 writes_landing_unknown: 0,
                 writes_refused: std::collections::VecDeque::new(),
                 racing_write: None,
+                landing_during_read: None,
+                reads_contended: 0,
             }),
             default_pallet: DEFAULT_PALLET_NAME.to_string(),
         }
@@ -520,15 +540,49 @@ impl MemoryRefStore {
         self.state.lock().unwrap().writes_refused.extend(causes.iter().copied());
     }
 
-    /// Have another writer put `state` as the item of sort key `entity` just before the next
-    /// [`RefStore::put_items`] call checks its conditions, as a write racing it would.
-    pub fn race_next_write(&self, entity: &str, state: &str) {
-        self.state.lock().unwrap().racing_write = Some((entity.to_string(), state.to_string()));
+    /// Have another writer put `rows`, each a sort key and its state, just before the next
+    /// [`RefStore::put_items`] call checks its conditions, as a transaction racing it would.
+    pub fn race_next_write(&self, rows: &[(&str, &str)]) {
+        self.state.lock().unwrap().racing_write = Some(owned(rows));
+    }
+
+    /// Have another writer's transaction put `rows`, each a sort key and its state, during the next
+    /// read of an item: just before a [`RefStore::get_items_together`] call, which sees all of them,
+    /// or just after a [`RefStore::get_item`] call, which sees none. So a reader that takes the two
+    /// items one at a time sees them on either side of the transaction, as it may on DynamoDB.
+    pub fn land_during_next_read(&self, rows: &[(&str, &str)]) {
+        self.state.lock().unwrap().landing_during_read = Some(owned(rows));
+    }
+
+    /// Make the next `count` [`RefStore::get_items_together`] calls answer
+    /// [`ItemsRead::Contended`]: the stand-in for a transactional read cancelled by a conflict.
+    pub fn contend_next_reads(&self, count: usize) {
+        self.state.lock().unwrap().reads_contended = count;
+    }
+
+    /// Put the item of sort key `entity`, or, with no `state`, one that carries none, bypassing
+    /// every fence and condition: the stand-in for an edit of the table by hand.
+    pub fn edit_row(&self, entity: &str, state: Option<&str>) {
+        let mut guard = self.state.lock().unwrap();
+        guard.items.remove(entity);
+        guard.stateless.remove(entity);
+
+        match state {
+            Some(state) => { guard.items.insert(entity.to_string(), state.to_string()); }
+            None => { guard.stateless.insert(entity.to_string()); }
+        }
+    }
+
+    /// Delete the item of sort key `entity`, as an edit of the table by hand would.
+    pub fn delete_row(&self, entity: &str) {
+        let mut guard = self.state.lock().unwrap();
+        guard.items.remove(entity);
+        guard.stateless.remove(entity);
     }
 
     /// This store's state as the DynamoDB items `DynamoRefStore` keeps for it: each item's sort
     /// key, its one payload attribute and that attribute's value, sorted by sort key. What the AWS
-    /// format fixture freezes.
+    /// format fixture freezes. An item with no state is not among them.
     pub fn items(&self) -> Vec<(String, String, String)> {
         let state = self.state.lock().unwrap();
         let mut items = Vec::new();
@@ -574,7 +628,10 @@ impl MemoryRefStore {
             }
             let pallet = entity.strip_prefix(ENTITY_PALLET_PREFIX).filter(|wire| !wire.is_empty());
             let redaction = entity.strip_prefix(ENTITY_REDACTION_PREFIX).filter(|hash| !hash.is_empty());
-            let withheld = entity.strip_prefix(ENTITY_WITHHELD_PREFIX).filter(|hash| !hash.is_empty());
+            let withheld = [ENTITY_WITHHELD_PREFIX, ENTITY_WITNESS_PREFIX]
+                .iter()
+                .find_map(|prefix| entity.strip_prefix(prefix))
+                .filter(|hash| !hash.is_empty());
 
             match (entity.as_str(), pallet, attribute.as_str()) {
                 (ENTITY_FORMAT, _, ATTR_STATE) => state.format = Some(value.clone()),
@@ -725,6 +782,24 @@ impl RefState {
         self.entry(key).live().map(str::to_string)
     }
 
+    /// The stored state of the item at `key`; an error for one that carries none, as
+    /// `DynamoRefStore` reads it.
+    fn item(&self, key: ItemKey<'_>) -> Result<Option<String>, String> {
+        let entity = item_entity(key);
+
+        match self.stateless.contains(&entity) {
+            true => Err(crate::withheld::stateless(&entity)),
+            false => Ok(self.items.get(&entity).cloned()),
+        }
+    }
+
+    /// Commit the transaction [`MemoryRefStore::land_during_next_read`] armed, if one is.
+    fn land_during_read(&mut self) {
+        if let Some(rows) = self.landing_during_read.take() {
+            self.items.extend(rows);
+        }
+    }
+
     /// Whether the trust seal item still holds the installer's sealed bytes.
     fn seal_holds(&self, seal: SealLift<'_>) -> bool {
         self.items.get(ENTITY_TRUST_SEAL).map(String::as_str) == Some(seal.sealed)
@@ -860,26 +935,50 @@ impl RefStore for MemoryRefStore {
     }
 
     fn get_item(&self, key: ItemKey<'_>) -> Result<Option<String>, String> {
-        Ok(self.state.lock().unwrap().items.get(&item_entity(key)).cloned())
+        let mut guard = self.state.lock().unwrap();
+        let read = guard.item(key);
+        guard.land_during_read();
+        read
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [ItemKey<'_>; 2]) -> Result<ItemsRead, String> {
+        let mut guard = self.state.lock().unwrap();
+        guard.land_during_read();
+
+        if guard.reads_contended > 0 {
+            guard.reads_contended -= 1;
+            return Ok(ItemsRead::Contended);
+        }
+
+        Ok(ItemsRead::Read([guard.item(keys[0])?, guard.item(keys[1])?]))
+    }
+
+    fn list_withheld(&self) -> Result<Vec<WithheldRow>, String> {
         let state = self.state.lock().unwrap();
+        let rows = state.items.iter().map(|(entity, item)| (entity, Some(item.clone())));
+
         // In no order: `withheld::list` sorts.
-        Ok(state
-            .items
-            .iter()
-            .filter_map(|(entity, item)| {
-                entity.strip_prefix(ENTITY_WITHHELD_PREFIX).map(|hash| (hash.to_string(), item.clone()))
-            })
+        Ok(rows
+            .chain(state.stateless.iter().map(|entity| (entity, None)))
+            .filter(|(entity, _)| entity.starts_with(ENTITY_WITHHELD_ROWS))
+            .map(|(entity, state)| WithheldRow { entity: entity.clone(), state })
             .collect())
     }
 
     fn put_items(&self, writes: &[ItemWrite<'_>], format: &FormatFence) -> Result<RedactionWrite, String> {
+        // DynamoDB refuses the whole call, before any condition is looked at.
+        if writes.len() + 1 > TRANSACTION_ACTIONS {
+            return Err(format!(
+                "A transaction takes at most {} actions; this one has {} and the format's.",
+                TRANSACTION_ACTIONS,
+                writes.len()
+            ));
+        }
+
         let mut guard = self.state.lock().unwrap();
 
-        if let Some((entity, state)) = guard.racing_write.take() {
-            guard.items.insert(entity, state);
+        if let Some(rows) = guard.racing_write.take() {
+            guard.items.extend(rows);
         }
 
         if let Some(cause) = guard.writes_refused.pop_front() {
@@ -890,7 +989,12 @@ impl RefStore for MemoryRefStore {
             return Ok(RedactionWrite::FormatMoved);
         }
 
-        if writes.iter().any(|write| guard.items.get(&item_entity(write.key)).map(String::as_str) != write.expected) {
+        let moved = |write: &ItemWrite<'_>| {
+            let entity = item_entity(write.key);
+            guard.stateless.contains(&entity) || guard.items.get(&entity).map(String::as_str) != write.expected
+        };
+
+        if writes.iter().any(moved) {
             return Ok(RedactionWrite::Moved);
         }
 

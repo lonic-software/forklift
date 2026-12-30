@@ -22,6 +22,7 @@
 use aws_sdk_dynamodb::operation::get_item::builders::GetItemFluentBuilder;
 use aws_sdk_dynamodb::operation::query::builders::QueryFluentBuilder;
 use aws_sdk_dynamodb::operation::scan::builders::ScanFluentBuilder;
+use aws_sdk_dynamodb::operation::transact_get_items::builders::TransactGetItemsFluentBuilder;
 use aws_sdk_dynamodb::operation::transact_write_items::builders::TransactWriteItemsFluentBuilder;
 
 /// The sanctioned DynamoDB capability: a private client, and one method per operation this
@@ -50,6 +51,12 @@ impl DynamoOps {
 
     pub(crate) fn query(&self) -> QueryFluentBuilder {
         self.0.query()
+    }
+
+    /// The read of a withheld item and its witness as they stood together
+    /// ([`RefStore::get_items_together`](crate::store::RefStore::get_items_together)).
+    pub(crate) fn transact_get_items(&self) -> TransactGetItemsFluentBuilder {
+        self.0.transact_get_items()
     }
 
     /// Only the upgrade operator's `--all` scans (`crate::aws::dynamo::list_warehouses`); its

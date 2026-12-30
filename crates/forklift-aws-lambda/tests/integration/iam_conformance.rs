@@ -200,6 +200,9 @@ fn op_actions() -> BTreeMap<&'static str, &'static [&'static str]> {
         ("list_object_versions", &["s3:ListBucketVersions"][..]),
         // DynamoDB (`aws/dynamo_ops.rs`).
         ("get_item", &["dynamodb:GetItem"][..]),
+        // A transaction of `Get`s alone, which AWS governs, as it does a transaction of writes, by
+        // the permission of the action type it holds.
+        ("transact_get_items", &["dynamodb:GetItem"][..]),
         ("query", &["dynamodb:Query"][..]),
         ("scan", &["dynamodb:Scan"][..]),
         // This one op issues every one of the store's transactions — the ref-update commit

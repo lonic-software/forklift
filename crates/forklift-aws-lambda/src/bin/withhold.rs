@@ -12,12 +12,13 @@
 //! with its statement and nothing more: what the store holds the hash as, and what to delete, is
 //! the head's to work out. The head refuses the content from its next request on; this build's
 //! head deletes a chunked file's chunks that only it names and then its recipe, but no other copy
-//! yet, so `add` says so.
+//! yet, so `add` says so. Where the table had lost the hash's record, or the witness kept beside it,
+//! `add` makes it anew and says that too.
 
 use std::process::ExitCode;
 
 use forklift_aws_lambda::aws::operator::{self, run_on_table, Table, TableOptions};
-use forklift_aws_lambda::withheld::{self, Added, WithheldItem};
+use forklift_aws_lambda::withheld::{self, Added, Addition, WithheldItem};
 use forklift_aws_lambda::DynamoRefStore;
 
 const USAGE: &str = "usage: forklift-aws-withhold [--table <table>] [--endpoint-url <url>] <warehouse> \
@@ -90,7 +91,7 @@ fn main() -> ExitCode {
 fn run(arguments: &Arguments, store: &DynamoRefStore) -> Result<(), String> {
     match &arguments.command {
         Command::Add { hash, statement } => {
-            let added = withheld::add(store, hash, statement)?;
+            let Addition { added, lost } = withheld::add(store, hash, statement)?;
             let line = match added {
                 Added::Added => "is now recorded as withheld",
                 Added::Restated => "was recorded as withheld already; its statement is now the one given",
@@ -101,10 +102,16 @@ fn run(arguments: &Arguments, store: &DynamoRefStore) -> Result<(), String> {
             if added == Added::Uncertain {
                 println!("A write's fate was unknown, so whether this run recorded it cannot be told.");
             }
+            if lost.item {
+                println!("The earlier record of withholding it had been lost from the table, and a new one stands in its place. The deployment guide says how to bring back what the lost one recorded, from a state of the table still in point-in-time recovery.");
+            }
+            if lost.witness {
+                println!("The witness of its record was missing from the table, and is there again.");
+            }
             println!("The head refuses the content from its next request on. For a chunked file it deletes the chunks only that file names, then its recipe; this build's head deletes no other copy yet.");
         }
         Command::List => {
-            let listed = withheld::list(store)?;
+            let listed = withheld::list_served(store)?;
 
             if listed.is_empty() {
                 println!("Nothing is withheld in {}.", arguments.warehouse);

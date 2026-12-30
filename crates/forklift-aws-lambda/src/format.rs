@@ -33,8 +33,10 @@
 //! gate. An S3 layout change therefore has no in-place path.
 //!
 //! The chain is a parameter, so tests run the upgrade over chains of their own; [`CHAIN`] is this
-//! build's. Format 4 stores what format 3 does, and only builds that read the trust seal
-//! (`head::seal`) read it: a build from before the seal that records a format reads format 3 or
+//! build's. Format 5 keeps a witness beside every withheld item (`crate::withheld`), so an item lost
+//! from the table is damage a request refuses rather than content it serves again; the migration to
+//! it writes the witness of each item the warehouse holds. Format 4 stores what format 3 does, and
+//! only builds that read the trust seal (`head::seal`) read it: a build from before the seal that records a format reads format 3 or
 //! older and refuses a format 4 warehouse, so it cannot commit there. Its migration has no steps:
 //! the mark, the wait and the swap are the whole upgrade. Format 3 records every canonical object's
 //! kind in its S3 metadata, which no step can add, since a step is given no object store: a format
@@ -47,9 +49,10 @@ use std::time::{Duration, SystemTime};
 
 use crate::error::{HeadError, HeadResult, Status};
 use crate::store::{FormatFence, FormatStore, RefStore, SwapError};
+use crate::withheld;
 
 /// The format this build of the AWS head reads.
-pub const AWS_FORMAT: u32 = 4;
+pub const AWS_FORMAT: u32 = 5;
 
 /// How long, in seconds, a mark's lease runs past the write that sets it: longer than any step is
 /// expected to take, since a step longer than this reads as a run that stopped.
@@ -267,30 +270,17 @@ pub fn fenced<R: RefStore + ?Sized, T>(
     write: impl FnMut(&FormatFence) -> HeadResult<T>,
     moved: impl Fn(&T) -> bool,
 ) -> HeadResult<T> {
-    fenced_by(refs, |refs| judge(refs, &CHAIN, epoch_now()), in_route, write, moved)
+    fenced_by(refs, |refs| judge(refs, &CHAIN, epoch_now()), write, moved)
 }
 
-/// [`fenced`] for a caller outside any request, whose gate's refusals take `form` (see
-/// [`judgment`]) rather than the in-route form.
-pub fn fenced_as<R: RefStore + ?Sized, T>(
-    refs: &R,
-    form: impl Fn(HeadError) -> HeadError,
-    write: impl FnMut(&FormatFence) -> HeadResult<T>,
-    moved: impl Fn(&T) -> bool,
-) -> HeadResult<T> {
-    fenced_by(refs, |refs| judge(refs, &CHAIN, epoch_now()), form, write, moved)
-}
-
-/// [`fenced`] over the judgment `judged` and the form `form`, so tests can give it a chain of
-/// their own.
+/// [`fenced`] over the judgment `judged`, so tests can give it a chain of their own.
 fn fenced_by<R: RefStore + ?Sized, T>(
     refs: &R,
     judged: impl Fn(&R) -> HeadResult<FormatFence>,
-    form: impl Fn(HeadError) -> HeadError,
     mut write: impl FnMut(&FormatFence) -> HeadResult<T>,
     moved: impl Fn(&T) -> bool,
 ) -> HeadResult<T> {
-    let gate = |refs: &R| judged(refs).map_err(&form);
+    let gate = |refs: &R| judged(refs).map_err(in_route);
     let mut fence = gate(refs)?;
 
     loop {
@@ -373,9 +363,12 @@ impl AwsUpgradeChain<'_> {
     }
 }
 
-/// This build's chain: format 3 to 4, with no steps. No format before format 3 is upgraded (the
-/// module docs say why).
-pub static CHAIN: AwsUpgradeChain<'static> = AwsUpgradeChain { reads: AWS_FORMAT, migrations: &[AwsMigration { steps: &[] }] };
+/// This build's chain: format 3 to 4, with no steps, and 4 to 5, whose one step writes the witness
+/// of every withheld item. No format before format 3 is upgraded (the module docs say why).
+pub static CHAIN: AwsUpgradeChain<'static> = AwsUpgradeChain {
+    reads: AWS_FORMAT,
+    migrations: &[AwsMigration { steps: &[] }, AwsMigration { steps: &[&withheld::write_missing_witnesses] }],
+};
 
 /// How an upgrade runs.
 pub struct UpgradeOptions {
@@ -937,7 +930,7 @@ mod tests {
 
         let refusal = gate(&store_at(Some("3"))).unwrap_err();
         assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None));
-        assert!(refusal.message.contains("in format 3, older than format 4") && refusal.message.contains("Its operator has to upgrade it."), "{}", refusal.message);
+        assert!(refusal.message.contains("in format 3, older than format 5") && refusal.message.contains("Its operator has to upgrade it."), "{}", refusal.message);
         assert_eq!(CHAIN.floor(), 3);
     }
 
@@ -1045,24 +1038,31 @@ mod tests {
         }
     }
 
-    /// A format 3 warehouse is upgraded to format 4 by the mark, the wait and the swap alone: the
-    /// migration runs no step, and nothing but the format item changes.
+    /// A format 3 or 4 warehouse is upgraded to format 5 by one step, which adds the witness of its
+    /// withheld item; nothing else but the format item changes.
     ///
-    /// Revert: give the migration a step, or drop it → red.
+    /// Revert: give format 3's migration a step, or drop either migration's or the step → red.
     #[test]
-    fn this_builds_chain_upgrades_format_3_with_no_steps() {
-        let store = store_at(Some("3"));
-        lift(&store, &FormatFence::At("3".to_string()), ExpectedHead::Unborn, HEAD_A);
-        let before = store.items();
+    fn this_builds_chain_upgrades_formats_3_and_4_with_the_witness_step_alone() {
+        for from in [3, 4] {
+            let store = store_at(Some(&from.to_string()));
+            lift(&store, &FormatFence::At(from.to_string()), ExpectedHead::Unborn, HEAD_A);
+            store.edit_row(&format!("withheld#{}", HEAD_A), Some(r#"{"version":1,"statement":"s","withheld_at":1}"#));
+            let before = store.items();
 
-        let report = upgrade(&store, &CHAIN, "w", &options("me", false)).unwrap();
+            let report = upgrade(&store, &CHAIN, "w", &options("me", false)).unwrap();
 
-        assert_eq!(report, AwsUpgradeReport { warehouse: "w".into(), from: 3, to: 4, took_over: None, steps_run: 0 });
-        assert_eq!(store.read_format().unwrap().as_deref(), Some("4"));
-        assert_eq!(gate(&store).unwrap(), FormatFence::At("4".to_string()));
+            assert_eq!(report, AwsUpgradeReport { warehouse: "w".into(), from, to: 5, took_over: None, steps_run: 1 });
+            assert_eq!(store.read_format().unwrap().as_deref(), Some("5"));
+            assert_eq!(gate(&store).unwrap(), FormatFence::At("5".to_string()));
 
-        let unchanged = |items: Vec<(String, String, String)>| items.into_iter().filter(|(entity, _, _)| entity != "format").collect::<Vec<_>>();
-        assert_eq!(unchanged(store.items()), unchanged(before));
+            let witness = (format!("withheld-witness#{}", HEAD_A), "state".to_string(), r#"{"version":1}"#.to_string());
+            assert!(store.items().contains(&witness), "from {}", from);
+            let unchanged = |items: Vec<(String, String, String)>| {
+                items.into_iter().filter(|item| item.0 != "format" && *item != witness).collect::<Vec<_>>()
+            };
+            assert_eq!(unchanged(store.items()), unchanged(before), "from {}", from);
+        }
     }
 
     #[test]
@@ -1234,7 +1234,6 @@ mod tests {
             let refusal = fenced_by(
                 &store,
                 |refs: &MemoryRefStore| judge(refs, &chain, T),
-                in_route,
                 |_: &FormatFence| -> HeadResult<CasOutcome> { panic!("a refused gate runs no write") },
                 moved,
             )
@@ -1253,7 +1252,6 @@ mod tests {
         let refusal = fenced_by(
             &store,
             |refs: &MemoryRefStore| judge(refs, &chain, T),
-            in_route,
             |_: &FormatFence| {
                 store.set_format(Some(&live));
                 Ok(CasOutcome::FormatMoved)
