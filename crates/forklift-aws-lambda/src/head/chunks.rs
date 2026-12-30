@@ -381,7 +381,8 @@ pub(super) fn journal<R: RefStore + ?Sized>(refs: &R, hash: &str, applied_at: u6
 /// is recorded. Off the ledger, a promotion that writes it again has it deleted, as a blob's is.
 ///
 /// A copy written after the ledger's own deletion of the object would be left with nothing to
-/// delete it: until the next upload of `hash` if it is redacted, for good if it is only withheld.
+/// delete it: until the next upload of `hash` if it is redacted, for good if it is only withheld
+/// and its item is settled as a recipe.
 /// While the content stays refused, no promotion writes one: each checks within its own
 /// invocation, and every one that checked before the content was refused has ended by
 /// [`late_sweep_due`], which comes before a recipe is `recipe_deleting`. A withheld item lost with
@@ -729,7 +730,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// `withheld` is whether this request found the withheld item before the deletion, and `digest`
     /// the recipe's, taken before it for an item added since. It is written only with this record.
     /// When such an item is added after the last read here, or the entry has changed, or every write
-    /// is lost, the item has no digest until an uploader sends the recipe.
+    /// is lost, the digest carried here is lost with it: an item that got none another way has none
+    /// until an uploader sends the recipe.
     ///
     /// # Returns
     /// * `Ok(())`         - It is recorded, or left to a later request: read the ledger again.
