@@ -17,9 +17,9 @@
 //! never having withheld the hash. A warehouse from before the witness gets one for each item it
 //! holds when it is upgraded ([`write_missing_witnesses`]).
 //!
-//! An item of a version this build does not read, or that does not parse, fails every listing,
-//! loudly, and is never written over: a head that cannot tell what its host withholds must never
-//! serve as if it withheld nothing.
+//! A row that cannot be read, or of a kind or a version this build does not know, fails every
+//! listing, loudly, and is never written over ([`Damage`] lists the ways): a head that cannot tell
+//! what its host withholds must never serve as if it withheld nothing.
 //!
 //! The operator's role reads no object, so [`add`] cannot tell what the store holds the hash as.
 //! That is the head's to settle from the store, and an item whose hash the store holds as a tree,
@@ -327,11 +327,17 @@ fn check_witness(hash: &str, stored: &str) -> Result<(), String> {
 pub fn decode(hash: &str, stored: &str) -> Result<WithheldItem, String> {
     let item: WithheldItem = read_record(Row::Item, hash, stored).map_err(|damage| damage.refusal())?;
 
+    let unreadable = |why: String| Damage::Unreadable { row: Row::Item, hash, why }.refusal();
+
+    // Every add checks its statement, so only a record edited by hand holds one it would refuse. A
+    // client leaves withheld content out of a transfer only when the statement passes this check, so
+    // a record read with a bad one would fail every fetch of the history that names the hash.
+    withholding::checked_statement(&item.statement).map_err(unreadable)?;
+
     // A digest that is not a digest's form is refused, never read as none: it would reopen a
     // judgement the head already made.
     if let Some(digest) = &item.chunks {
-        withholding::checked_digest(digest)
-            .map_err(|error| Damage::Unreadable { row: Row::Item, hash, why: error.to_string() }.refusal())?;
+        withholding::checked_digest(digest).map_err(unreadable)?;
     }
 
     Ok(item)
@@ -536,8 +542,8 @@ fn unwitnessed(refs: &dyn RefStore) -> Result<Vec<String>, String> {
     for hash in rows.iter().filter_map(|row| row.entity.strip_prefix(ENTITY_WITHHELD_PREFIX)) {
         if !object_utils::is_object_hash(hash) {
             return Err(format!(
-                "the withheld item keyed by \"{}\" names no object hash; delete it from the table and \
-                run the upgrade again",
+                "the withheld item keyed by \"{}\" names no object hash; mend it as the deployment \
+                guide says for an item with a wrong key",
                 hash.escape_debug()
             ));
         }
@@ -1038,8 +1044,9 @@ mod tests {
     /// Only a record of a higher version, or a row of an unknown kind, may be a newer build's, so only
     /// those refusals name a build to deploy.
     /// Mutations: read the witness by its key alone; skip a row with no state, or one of a kind this
-    /// build does not know; compare the two halves one way only; give a record with no version, or
-    /// a lower one, the higher version's text → red on that row.
+    /// build does not know; compare the two halves one way only; read an item whose statement an
+    /// add would refuse; give a record with no version, or a lower one, the higher version's text →
+    /// red on that row.
     #[test]
     fn every_row_about_withholding_that_does_not_read_or_stands_alone_is_withheld_damaged() {
         let hash = "d".repeat(64);
@@ -1052,17 +1059,19 @@ mod tests {
         let misversioned = r#"{"version":"2","statement":"s","withheld_at":1}"#;
         let unparsed = r#"{"version":1,"statement":"s","withheld_at":1,"later":true}"#;
         let bad_digest = r#"{"version":1,"statement":"s","withheld_at":1,"chunks":"ABC"}"#;
+        let bad_statement = r#"{"version":1,"statement":"two\nlines","withheld_at":1}"#;
         let whole = |state| vec![(item.as_str(), state), (witness.as_str(), Some(WITNESS))];
         let witnessed = |state| vec![(item.as_str(), Some(ITEM)), (witness.as_str(), state)];
         let beside = |entity| { let mut rows = whole(Some(ITEM)); rows.push((entity, Some(ITEM))); rows };
 
-        let rows: [(&str, Rows, &str); 21] = [
+        let rows: [(&str, Rows, &str); 22] = [
             ("an item of a higher version", whole(Some(newer)), "has version 2, higher than the 1"),
             ("an item of a lower version", whole(Some(lower)), "cannot be read (its version, 0, is lower"),
             ("an item with no version", whole(Some(unversioned)), "cannot be read (it has no version)"),
             ("an item whose version is no number", whole(Some(misversioned)), "is not a version number"),
             ("an item that does not parse", whole(Some(unparsed)), "cannot be read"),
             ("a digest that is not one", whole(Some(bad_digest)), "is not a chunk-list digest"),
+            ("a statement an add would refuse", whole(Some(bad_statement)), "must be one plain line"),
             ("an item with no state", whole(None), "carries no state"),
             ("a witness of a higher version", witnessed(Some(r#"{"version":2}"#)), "has version 2, higher than the 1"),
             ("a witness of a lower version", witnessed(Some(r#"{"version":0}"#)), "cannot be read (its version, 0, is lower"),
@@ -1092,7 +1101,7 @@ mod tests {
             assert_eq!(listed.contains("deploy that build"), maybe_newer, "{}: {}", shape, listed);
             assert!(!says.starts_with("The ") || listed.contains(&hash), "{}: {}", shape, listed);
 
-            if rows[0].0 == item && [Some(newer), Some(lower), Some(unversioned), Some(misversioned), Some(unparsed), Some(bad_digest), None].contains(&rows[0].1) {
+            if rows[0].0 == item && [Some(newer), Some(lower), Some(unversioned), Some(misversioned), Some(unparsed), Some(bad_digest), Some(bad_statement), None].contains(&rows[0].1) {
                 let applied = applies(&store, &hash).expect_err(shape);
                 assert!(is_damaged(&applied), "applies, {}: {}", shape, applied);
             }
@@ -1200,61 +1209,148 @@ mod tests {
         }
     }
 
-    /// The deployment guide's mends, taken in its order from every state in which a row of a hash is
-    /// damaged or lost and the other is not gone without trace: a good witness first, then a damaged
-    /// item deleted, then the hash added again. The warehouse refuses at every step until the
-    /// last, so the content is never served on the way.
-    /// Mutations: delete the damaged item before the witness is put → red where the witness was
-    /// lost; delete a damaged witness instead of writing over it → red where the item was lost.
+    /// The deployment guide's headings of the mends, in the order an operator takes them.
+    const MENDS: [&str; 5] = [
+        "#### A higher version, or an unknown kind of item",
+        "#### The witness, lost or damaged",
+        "#### The withheld item, lost or damaged, with an earlier copy",
+        "#### The withheld item, lost or damaged, with no earlier copy",
+        "#### An item with a wrong key",
+    ];
+    const NEWER_BUILD: usize = 0;
+    const WITNESS_MEND: usize = 1;
+    const ITEM_FROM_COPY: usize = 2;
+    const ITEM_WITHOUT_COPY: usize = 3;
+    const WRONG_KEY: usize = 4;
+
+    /// Which of [`MENDS`] the guide has for `damage`. A new kind of damage does not compile until it
+    /// is given its mends here.
+    fn mends(damage: &Damage) -> Vec<usize> {
+        let of = |row: Row| match row {
+            Row::Item => vec![ITEM_FROM_COPY, ITEM_WITHOUT_COPY],
+            Row::Witness => vec![WITNESS_MEND],
+        };
+
+        match damage {
+            Damage::Lost { row, .. } | Damage::Unreadable { row, .. } => of(*row),
+            Damage::Stateless { entity } if entity.starts_with(ENTITY_WITNESS_PREFIX) => of(Row::Witness),
+            Damage::Stateless { .. } => of(Row::Item),
+            Damage::HigherVersion { row, .. } => [vec![NEWER_BUILD], of(*row)].concat(),
+            Damage::NoHash { .. } => vec![WRONG_KEY],
+            Damage::UnknownKind { .. } => vec![NEWER_BUILD, WRONG_KEY],
+        }
+    }
+
+    /// The first `json` block under the guide's heading `heading`, up to the next heading.
+    fn json_under<'a>(guide: &'a str, heading: &str) -> &'a str {
+        let section = guide.split_once(&format!("\n{}\n", heading)).expect(heading).1;
+        let section = section.split("\n###").next().unwrap_or(section);
+        section.split_once("```json\n").and_then(|(_, rest)| rest.split_once("\n```")).expect(heading).0
+    }
+
+    /// The deployment guide has a mend for every kind of damage, and its mends, taken in its order,
+    /// end every pair of states the two rows of a hash can be in with at least one row there. The
+    /// warehouse refuses at every step until the last, so the content is never served on the way,
+    /// and the hash is then listed. The witness and the fresh record are written as the guide gives
+    /// them. Not checked: the guide's prose under its headings, and the mend of a row with a wrong
+    /// key, which rests on what the operator's own records say.
+    /// Mutations: swap two of the guide's mends; misstate its witness, or a field of its fresh
+    /// record; let `list` read a row that is lost or damaged → red.
     #[test]
     fn the_guides_mends_never_leave_a_withheld_hash_unrecorded() {
         let guide = include_str!("../../../docs/DEPLOYMENT.md");
-        assert!(guide.contains(&format!("to the string `{}`", WITNESS)), "the guide gives the witness to write");
-        assert_eq!(encode_witness(), WITNESS);
+        let mut from = 0;
 
-        // A row as it may stand: lost, or there with this state.
-        let bad = [None, Some(None), Some(Some("{}"))];
-        let hash = "b".repeat(64);
+        for heading in MENDS {
+            let line = format!("\n{}\n", heading);
+            assert_eq!(guide.matches(&line).count(), 1, "{}", heading);
+            let at = guide.find(&line).unwrap();
+            assert!(at > from, "\"{}\" stands before the mend it follows", heading);
+            from = at;
+        }
+
+        let (hash, digest) = ("b".repeat(64), "e".repeat(64));
+        let (item_key, witness_key) = (item_row(&hash), witness_row(&hash));
+        let good_witness = json_under(guide, MENDS[WITNESS_MEND]);
+        let form = json_under(guide, MENDS[ITEM_WITHOUT_COPY]);
+        let bare = form.replace(r#","chunks":"<digest>""#, "");
+        assert_ne!(bare, form, "the fresh record can carry a digest");
+        let filled = |form: &str| {
+            form.replace("<statement>", "s").replace("<seconds>", "1").replace("<digest>", &digest)
+        };
+        let fresh = WithheldItem::new("s", 1);
+        let carrying = WithheldItem { chunks: Some(digest.clone()), ..fresh.clone() };
+
+        // Each state a row may stand in and its damage; no state at all for a row that is gone.
+        type Standing<'a> = (Option<Option<&'a str>>, Option<Damage<'a>>);
+        let states = |row: Row, good: &'static str| -> Vec<Standing<'_>> {
+            let entity = match row {
+                Row::Item => item_key.as_str(),
+                Row::Witness => witness_key.as_str(),
+            };
+            vec![
+                (Some(Some(good)), None),
+                (None, Some(Damage::Lost { row, hash: &hash })),
+                (Some(None), Some(Damage::Stateless { entity })),
+                (Some(Some("{}")), Some(Damage::Unreadable { row, hash: &hash, why: "it has no version".to_string() })),
+                (Some(Some(r#"{"version":2}"#)), Some(Damage::HigherVersion { row, hash: &hash, version: 2 })),
+            ]
+        };
         let mut walked = 0;
 
-        for item in bad.into_iter().chain([Some(Some(ITEM))]) {
-            for witness in bad.into_iter().chain([Some(Some(WITNESS))]) {
-                let (item_good, witness_good) = (item == Some(Some(ITEM)), witness == Some(Some(WITNESS)));
-                if (item_good && witness_good) || (item.is_none() && witness.is_none()) {
+        for (item, item_damage) in states(Row::Item, ITEM) {
+            for (witness, witness_damage) in states(Row::Witness, WITNESS) {
+                let damages: Vec<&Damage> = item_damage.iter().chain(&witness_damage).collect();
+                if damages.is_empty() || (item.is_none() && witness.is_none()) {
                     continue;
                 }
 
-                let refs = served();
-                for (entity, state) in [(item_row(&hash), item), (witness_row(&hash), witness)] {
-                    if let Some(state) = state {
-                        refs.edit_row(&entity, state);
+                // The two mends of an item exclude each other: a copy of it exists or does not.
+                for (skipped, record, held) in [
+                    (ITEM_WITHOUT_COPY, None, &fresh),
+                    (ITEM_FROM_COPY, Some(form), &carrying),
+                    (ITEM_FROM_COPY, Some(bare.as_str()), &fresh),
+                ] {
+                    let shape = format!("{:?} {:?} {:?}", item, witness, record);
+                    let refs = served();
+                    for (entity, state) in [(&item_key, item), (&witness_key, witness)] {
+                        if let Some(state) = state {
+                            refs.edit_row(entity, state);
+                        }
                     }
-                }
-                let refuses = |step: &str| {
-                    let refused = list(&refs).expect_err(&format!("{:?} {:?}, {}", item, witness, step));
-                    assert!(is_damaged(&refused), "{:?} {:?}, {}: {}", item, witness, step, refused);
-                };
-                refuses("as found");
 
-                if !witness_good {
-                    refs.edit_row(&witness_row(&hash), Some(WITNESS));
-                }
-                if !item_good {
-                    refuses("its witness good");
-                    if item.is_some() {
-                        refs.delete_row(&item_row(&hash));
-                        refuses("its damaged item deleted");
+                    let mut steps: Vec<usize> = damages.iter().flat_map(|damage| mends(damage)).collect();
+                    steps.sort_unstable();
+                    steps.dedup();
+                    steps.retain(|step| *step != skipped);
+
+                    for step in steps {
+                        let refused = list(&refs).expect_err(&shape);
+                        assert!(is_damaged(&refused), "{}, before {}: {}", shape, MENDS[step], refused);
+                        assert!(damages.iter().any(|damage| damage.refusal() == refused), "{}: {}", shape, refused);
+
+                        match step {
+                            WITNESS_MEND => refs.edit_row(&witness_key, Some(good_witness)),
+                            ITEM_FROM_COPY => refs.edit_row(&item_key, Some(ITEM)),
+                            ITEM_WITHOUT_COPY if item.is_none() => {
+                                add_at(&refs, &hash, "s", 1, &|_| {}).expect(&shape);
+                            }
+                            ITEM_WITHOUT_COPY => refs.edit_row(&item_key, Some(&filled(record.expect("a form")))),
+                            // No newer build served this table, so nothing is done.
+                            _ => assert_eq!(step, NEWER_BUILD, "{}", shape),
+                        }
                     }
-                    let mended = add_at(&refs, &hash, "s", 1, &|_| {}).unwrap();
-                    assert_eq!(mended, Addition { added: Added::Added, lost: Lost { item: true, witness: false } });
-                }
 
-                assert_eq!(list(&refs).unwrap()[0].item, WithheldItem::new("s", 1), "{:?} {:?}", item, witness);
-                walked += 1;
+                    let held = if item_damage.is_none() || item.is_none() { &fresh } else { held };
+                    let listed = list(&refs).expect(&shape);
+                    assert_eq!((listed.len(), &listed[0].item), (1, held), "{}", shape);
+                    walked += 1;
+                }
             }
         }
 
-        assert_eq!(walked, 14);
+        // Five states of each row, without both good and without both gone.
+        assert_eq!(walked, 23 * 3);
     }
 
     /// What an add found lost is said whichever way it ends: after a write of its own of unknown
@@ -1379,7 +1475,8 @@ mod tests {
 
         refs.edit_row("withheld#not-a-hash", Some(ITEM));
         let refused = write_witnesses(&context, &|_| {}).unwrap_err();
-        assert!(refused.contains("\"not-a-hash\" names no object hash"), "{}", refused);
+        assert!(refused.contains("\"not-a-hash\" names no object hash") && refused.contains("deployment guide"), "{}", refused);
+        assert!(!refused.contains("delete"), "the row may be the last trace of a takedown: {}", refused);
         assert_eq!(witnessed(), hashes.len(), "nothing more was written");
     }
 

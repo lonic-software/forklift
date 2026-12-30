@@ -1048,12 +1048,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   parse) refused every request that reads what the host withholds with an uncoded `500`, which a
   client takes for a failure that retrying may get past. It now answers a `503` coded
   `withheld_damaged` with no `Retry-After`, as `forklift-server` does for a damaged withheld record,
-  and the function logs the item.
+  and the function logs the item. An item edited by hand to hold a statement
+  `forklift-aws-withhold add` would not take is refused the same way.
 
 - **A takedown lost from the AWS head's table no longer puts the content back in service.** A withheld
   item deleted from the table read as never withheld, so the head served and took the content again
   with no word of it. Every request that lists what the host withholds now answers a `503` coded
-  `withheld_damaged` instead, until the operator restores the item or adds the hash again.
+  `withheld_damaged` instead, until the operator mends the item or adds the hash again.
   `forklift-aws-withhold add` makes a lost item again and says that it was lost, and its `list`
   refuses a warehouse in a format this version does not serve. `docs/DEPLOYMENT.md` lists the mends,
   and the losses that still cannot be noticed, such as restoring the whole table to before a takedown.

@@ -789,47 +789,115 @@ from its own copy of the recipe, and then deletes the chunks only that file name
 recipe. A plain file's staged copies go at once, and its stored copy once the late sweep is due,
 unless metadata or adopted history names it.
 
-A withheld item or a witness is damaged when its `state` is missing or is not a string, is of a
-version this build does not read, does not parse, or holds a chunk-list digest that is not one, or
-when its sort key is neither `withheld#` nor `withheld-witness#` followed by an object hash. It is
-lost when only the other of the two is there. What the host withholds then cannot be told, so every
-request that lists the items (one that serves or takes objects, the handshake, the upload
-negotiation, and the refusals that name withheld content) is answered with a `503` coded
-`withheld_damaged`, no `Retry-After` and no step, and the function logs which item it is. `list`
-refuses too, and nothing is written over a damaged item.
+A withheld item or a witness is lost when only the other of the two is there. It is damaged when any
+of these holds:
+
+- its `state` is missing or is not a string;
+- its record cannot be read: it does not parse, its `version` is missing, is no whole number or is
+  lower than the one this build reads, its statement is one `add` would refuse, or its chunk-list
+  digest is not one;
+- its `version` is higher than the one this build reads;
+- its sort key starts with `withheld` and is neither `withheld#` nor `withheld-witness#` followed by
+  an object hash.
+
+What the host withholds then cannot be told, so every request that lists the items (one that serves
+or takes objects, the handshake, the upload negotiation, and the refusals that name withheld content)
+is answered with a `503` coded `withheld_damaged`, no `Retry-After` and no step, and the function
+logs which item it is. `list` refuses too, and no command writes over a damaged item: mending one is
+an edit of the table.
 
 **Look at both items of the hash in the table first.** The log and the commands name the first thing
-they find wrong, and the other item may be damaged or lost as well. Deleting one while the other is
-gone leaves nothing to say that the hash was withheld, and the head serves the content again. What
-mends them, in this order:
+they find wrong, and the other item may be damaged or lost as well. Never delete either of the two:
+while one of them is there, the warehouse refuses instead of serving the content again.
 
-- **An item or a witness of a version this build does not read** was written by a newer build:
-  deploy that build, or one that reads it, and write over neither.
-- **A witness, damaged or lost: put a good one there before anything else.** Set the `state` of
-  `withheld-witness#<hash>` to the string `{"version":1}`, making the item if it is gone. While the
-  withheld item is damaged or lost too, the good witness keeps the warehouse refusing until that is
-  mended. Where the witness alone was lost, adding the hash again with the statement it has does the
-  same.
-- **A withheld item, damaged or lost: write its `state` back as it stood at the latest time before
-  that.** Point-in-time recovery restores into a new table: restore one to that time, read the item
-  there, and copy its `state` into the item, making the item again if it is gone. Where the hash was
-  added again meanwhile and the head has worked on the new record, copy only the old `state`'s
-  `chunks` field into it, since the rest of the old `state` would undo what the head has recorded
-  since.
-- **A withheld item with no such copy: add the hash again.** Delete a damaged item first, and only
-  once its witness is good, which then keeps the warehouse refusing until the add. The statement is
-  the one the damaged item still shows, or the one in your own records. This loses what the head had
-  recorded, above all a recipe's chunk-list digest. The head can no longer take that digest from a
-  recipe it has deleted already, nor from one a redaction deletes before the new record is worked
-  on, which the damaged item held back and the new record does not. The digest then stays unknown
+**Make each write conditional on what you read**, since the head or another operator may write at
+any moment. This writes `<new state>` over the state you saw:
+
+```sh
+aws dynamodb update-item --table-name <table> \
+  --key '{"wh":{"S":"<warehouse>"},"entity":{"S":"withheld#<hash>"}}' \
+  --update-expression 'SET #s = :new' \
+  --condition-expression '#s = :seen' \
+  --expression-attribute-names '{"#s":"state"}' \
+  --expression-attribute-values '{":new":{"S":"<new state>"},":seen":{"S":"<state you saw>"}}'
+```
+
+A state is JSON kept in a string, so each `"` and `\` in it is written `\"` and `\\` there. If the
+state you saw was not a string, give it with its own type instead of `S`. For an item that has no
+`state`, or that is gone, the condition is `attribute_not_exists(#s)`, with no `:seen` among the
+values; the write then makes the item if it is gone. When the condition fails, look at both items
+again. `iam/operator.policy.json` grants this write, but neither the restore nor the deletion below.
+
+Take the mends that apply in the order they stand here.
+
+#### A higher version, or an unknown kind of item
+
+If a newer build ever served this table, deploy that build, and write over nothing. The item alone
+does not prove that one did. If none did, the item is damaged like any other: go on with the steps
+below, where an item of an unknown kind is one with a wrong key.
+
+#### The witness, lost or damaged
+
+Put a good one there before you touch the withheld item. The state of `withheld-witness#<hash>` is:
+
+```json
+{"version":1}
+```
+
+While the withheld item is damaged or lost too, the good witness keeps the warehouse refusing until
+that is mended. Where the witness alone was lost, adding the hash again with the statement it has
+does the same.
+
+#### The withheld item, lost or damaged, with an earlier copy
+
+Point-in-time recovery restores into a new table. Restore one to the latest time before the loss or
+the damage, read the item there, and write its `state` into the item. Where the hash was added again
+meanwhile and the head has worked on the new record, copy only the old state's `chunks` field into
+it, since the rest of the old state would undo what the head has recorded since.
+
+#### The withheld item, lost or damaged, with no earlier copy
+
+If the item is lost, add the hash again. If it is damaged, write a fresh record over its state:
+
+```json
+{"version":1,"statement":"<statement>","withheld_at":<seconds>,"chunks":"<digest>"}
+```
+
+- `<statement>` is the one the damaged state still shows, or the one in your own records, as `add`
+  takes it: one plain line of at most 1000 characters.
+- `<seconds>` is the present time in whole seconds since the Unix epoch, which `date +%s` prints.
+  Nothing checks it, and a time in the future puts off the deletion of the content.
+- `<digest>` is the `chunks` value the damaged state still shows. If it shows none, leave the
+  `chunks` field out.
+
+Either way you lose what else the head had recorded:
+
+- Without the digest, the head can no longer take it from a recipe it has deleted already, nor from
+  one a redaction deletes before the head has worked on the new record. The digest then stays unknown
   unless an uploader that still holds the recipe sends it.
-- **An item of either kind whose sort key holds no object hash** names no content, so deleting it is
-  the fix.
+- Where the content was a chunked file whose deletion was finished, and history the warehouse adopted
+  names it, `list` and the handshake may say for good that its deletion is still owed, though no copy
+  is left.
 
-`add` says when it found the item or the witness lost and made it again.
+#### An item with a wrong key
 
-Some losses leave nothing to tell them by, and the head then serves and takes that content again,
-with no word of it:
+No build writes an item whose key starts with `withheld` and is neither of the two above. Keep a copy
+of its key and its `state` outside the table: once the item is deleted, nothing in the table tells of
+it. If your own records say that the content it stands for was withheld, see first that its hash is
+withheld under the right key:
+
+- Add the hash. If the item shows a `chunks` digest that the hash's withheld item lacks, put that
+  digest into the withheld item.
+- While an upgrade is unfinished, `add` is refused. Write the withheld item by hand instead, as a
+  fresh record; the upgrade writes its witness.
+
+Do not add a hash only because the key shows it: an add cannot be taken back, and the head deletes
+what it withholds. Then delete the item with the wrong key.
+
+#### Losses that nothing shows
+
+`add` says when it found the item or the witness lost and made it again. Some losses leave nothing to
+tell them by, and the head then serves and takes that content again, with no word of it:
 
 - a table restored to a time before a takedown was added: after repointing a deployment at a
   restored table, add each takedown made since that point again;
@@ -837,7 +905,7 @@ with no word of it:
 - a deployment pointed at another table, or an empty one.
 
 A backup or an export taken while an add was being written may hold one of the two items alone, which
-reads as lost: add the hash again.
+reads as lost: mend it as above.
 
 A few checks read the item of one hash alone and do not look at its witness: the verifier before it
 promotes a staged object, and the head when it commits a lift or works on one withheld hash. To them
