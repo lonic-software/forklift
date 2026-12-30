@@ -533,6 +533,27 @@ pub struct Lost {
     pub witness: bool,
 }
 
+impl Lost {
+    /// What to tell the operator of an add that succeeded, a sentence or two for each loss it found:
+    /// both rows stand again.
+    pub fn notes(&self) -> Vec<&'static str> {
+        let mut notes = Vec::new();
+
+        if self.item {
+            notes.push(
+                "The earlier record of withholding it had been lost from the table, and a new one \
+                stands in its place. The deployment guide says how to bring back what the lost one \
+                recorded, from a state of the table still in point-in-time recovery.",
+            );
+        }
+        if self.witness {
+            notes.push("The witness of its record was missing from the table, and is there again.");
+        }
+
+        notes
+    }
+}
+
 /// What an [`add`] that succeeded did, and what it found lost before it did. Both rows stand now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Addition {
@@ -1075,6 +1096,11 @@ mod tests {
         let hash = "b".repeat(64);
         let (lost_item, lost_witness) = (Lost { item: true, witness: false }, Lost { item: false, witness: true });
         let nothing = Lost::default();
+
+        assert!(nothing.notes().is_empty());
+        let told = lost_item.notes().concat();
+        assert!(told.contains("had been lost from the table, and a new one stands") && told.contains("point-in-time recovery"), "{}", told);
+        assert_eq!(lost_witness.notes(), ["The witness of its record was missing from the table, and is there again."]);
 
         for (stands, statement, answer, record) in [
             (None, "s", Addition { added: Added::Added, lost: nothing }, WithheldItem::new("s", 7)),

@@ -732,7 +732,8 @@ warehouse's older `responses/` objects and the redaction's `redaction-work/` obj
 on `intake/*`; `ListObjectsV2`
 (`discard_session`'s sweep) and `HeadObject`/`GetObject` 404-vs-403 semantics (below) →
 `s3:ListBucket` on the **bucket** resource (not `bucket/*`); `GetItem`/`Query` (ref reads,
-enumeration, the format item and the partition check behind it) → the table ARN, no index ARN
+enumeration, the format item and the partition check behind it) and `TransactGetItems` (a withheld
+item and its witness, read together), which IAM authorizes as `GetItem` → the table ARN, no index ARN
 needed; every transaction's format fence → `ConditionCheckItem`, or `PutItem` when it stamps a new
 warehouse; the ref-update commit's `TransactWriteItems` → `UpdateItem` (the target pallet's own
 head) and `ConditionCheckItem` (the office head, `@redactions`, trust anchor, trust seal and chunk
@@ -775,39 +776,64 @@ does needs to see past its own warehouse's partition.
 The operator's withholding binary runs under the same `iam/operator.policy.json`, never as a
 Lambda. `forklift-aws-withhold --table <table> <warehouse> add <hash> --statement <text>` records
 a file's content hash with the host's statement as the warehouse's `withheld#<hash>` item, and
-`list` shows each item with how far withholding it has got. It reads the item and the format item
-(`GetItem`), lists the items (`Query`), and writes one by a transaction conditioned on the item
-and on the format item (`PutItem`, `ConditionCheckItem`). It reads no object. The head reads the
-items on every request that serves or takes objects, so from the next one on it refuses the content
-with `451 content_withheld` and the statement, and reports it in the handshake. For a chunked file
-it records the digest of the file's chunk list on the item, from its own copy of the recipe, and
-then deletes the chunks only that file names, and then the recipe. A plain file's staged copies go
-at once, and its stored copy once the late sweep is due, unless metadata or adopted history names it.
+beside it, in the same transaction, its witness: a `withheld-witness#<hash>` item that says only
+that the hash was withheld, so that losing the first is noticed. `list` shows each item with how far
+withholding it has got. `add` reads the two and the format item (`GetItem`; the two together, in one
+transaction), and writes what is missing or changed by a transaction conditioned on what it read and
+on the format item (`PutItem`, `ConditionCheckItem`). `list` lists both kinds (`Query`), and reads
+the two items of one hash together (`GetItem`) when it saw only one of them. Neither reads an
+object. The head reads the items the same way on every request that serves or takes objects, so from
+the next one on it refuses the content with `451 content_withheld` and the statement, and reports it
+in the handshake. For a chunked file it records the digest of the file's chunk list on the item,
+from its own copy of the recipe, and then deletes the chunks only that file names, and then the
+recipe. A plain file's staged copies go at once, and its stored copy once the late sweep is due,
+unless metadata or adopted history names it.
 
-A withheld item is damaged when its `state` is missing or is not a string, is of a version this
-build does not read, does not parse, holds a chunk-list digest that is not one, or when its sort key
-does not read as `withheld#` and an object hash. What the host withholds then cannot be told, so
-every request that reads the items (one that serves or takes objects, the handshake, the upload
+A withheld item or a witness is damaged when its `state` is missing or is not a string, is of a
+version this build does not read, does not parse, or holds a chunk-list digest that is not one, or
+when its sort key is neither `withheld#` nor `withheld-witness#` followed by an object hash. It is
+lost when only the other of the two is there. What the host withholds then cannot be told, so every
+request that lists the items (one that serves or takes objects, the handshake, the upload
 negotiation, and the refusals that name withheld content) is answered with a `503` coded
-`withheld_damaged`, no `Retry-After` and no step, and the function logs the item. Nothing is written
-over it: `add` and `list` refuse it too. One edit mends it:
+`withheld_damaged`, no `Retry-After` and no step, and the function logs which item it is. `list`
+refuses too, and nothing is written over a damaged item. What mends it depends on what was lost:
 
-- **Write back the item's `state` exactly as it stood when it was damaged.** Point-in-time recovery
-  restores into a new table: restore one to the latest time before the damage, read the item there,
-  and copy its `state` back by hand. Do not write a fresh record with the statement in its place:
-  it drops what the head recorded of the withholding, such as a recipe's chunk-list digest, which
-  cannot be taken again once the recipe is deleted.
-- An item of a version this build does not read was written by a newer build: deploy that build,
-  or one that reads it.
-- An item whose sort key holds no object hash names no content, so deleting it is the fix.
+- **A withheld item, damaged or lost: write its `state` back as it stood at the latest time before
+  that.** Point-in-time recovery restores into a new table: restore one to that time, read the item
+  there, and copy its `state` into the item, making the item again if it is gone. Where the hash was
+  added again meanwhile and the head has worked on the new record, copy only the old `state`'s
+  `chunks` field into it, since the rest of the old `state` would undo what the head has recorded
+  since.
+- **A withheld item with no such copy: add the hash again.** Delete a damaged item first; its
+  witness keeps the warehouse refusing until the add. This loses what the head had recorded, above
+  all a recipe's chunk-list digest. The head can no longer take that digest from a recipe it has
+  deleted already, nor from one a redaction deletes before the new record is worked on, which the
+  damaged item held back and the new record does not. The digest then stays unknown unless an
+  uploader that still holds the recipe sends it.
+- **A witness, damaged or lost: add the hash again with the statement it has.** Delete a damaged
+  witness first. `list` refuses meanwhile, so read the statement from the `withheld#<hash>` item in
+  the table.
+- **An item or a witness of a version this build does not read** was written by a newer build:
+  deploy that build, or one that reads it.
+- **An item of either kind whose sort key holds no object hash** names no content, so deleting it is
+  the fix.
 
-Where no copy from that moment exists, leave the item: the head stays refused.
+`add` says when it found the item or the witness lost and made it again.
 
-A **lost** withheld item cannot be told from one never added. The head never deletes one, but an
-item deleted by an edit of the table, or every item added after the point a deployment's table was
-restored to, reads as never withheld: the head serves and takes that content again, with no word
-of it. After repointing a deployment at a restored table, add each takedown made since that point
-again.
+Some losses leave nothing to tell them by, and the head then serves and takes that content again,
+with no word of it:
+
+- a table restored to a time before a takedown was added: after repointing a deployment at a
+  restored table, add each takedown made since that point again;
+- an item deleted by hand along with its witness, or all of them deleted together;
+- a deployment pointed at another table, or an empty one.
+
+A backup or an export taken while an add was being written may hold one of the two items alone, which
+reads as lost: add the hash again.
+
+A few checks read the item of one hash alone and do not look at its witness: the verifier before it
+promotes a staged object, and the head when it commits a lift or works on one withheld hash. To them
+a lost item still reads as never withheld, or fails the request with a `500`.
 
 ### `s3:ListBucket` on both roles is unconditional, and has to be
 

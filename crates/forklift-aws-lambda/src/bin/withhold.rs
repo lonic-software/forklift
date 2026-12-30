@@ -102,11 +102,8 @@ fn run(arguments: &Arguments, store: &DynamoRefStore) -> Result<(), String> {
             if added == Added::Uncertain {
                 println!("A write's fate was unknown, so whether this run recorded it cannot be told.");
             }
-            if lost.item {
-                println!("The earlier record of withholding it had been lost from the table, and a new one stands in its place. The deployment guide says how to bring back what the lost one recorded, from a state of the table still in point-in-time recovery.");
-            }
-            if lost.witness {
-                println!("The witness of its record was missing from the table, and is there again.");
+            for note in lost.notes() {
+                println!("{}", note);
             }
             println!("The head refuses the content from its next request on. For a chunked file it deletes the chunks only that file names, then its recipe; this build's head deletes no other copy yet.");
         }

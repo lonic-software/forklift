@@ -212,6 +212,16 @@ Every write of it is conditioned on the exact bytes its writer last read or wrot
 same format check. A seal of a version the build does not read fails every ref update with a `500`. A
 warehouse with no such item reads it as lifted.
 
+Each hash the host withholds is two items, written in one transaction and never removed.
+`entity = "withheld#<hash>"` holds the record, a versioned JSON `state`: the host's statement, when
+it was withheld, and how far the head's work on it has got. `entity = "withheld-witness#<hash>"`
+holds a versioned JSON `state` with nothing but its version: that the hash was withheld. Either one
+without the other is damage, and so is a `state` that is missing, does not parse or is of a version
+the build does not read, or any other sort key that starts with `withheld`: every request that lists
+what is withheld is refused with a `503` coded `withheld_damaged`. A listing is one `Query`, which
+can see half of an add in flight, so an item seen alone is read again together with its other half in
+one transaction before it is called damage.
+
 `forklift-aws-upgrade` upgrades a warehouse in place. It runs from an operator's machine, never from a
 Lambda, and takes warehouse ids or `--all`:
 
@@ -253,8 +263,13 @@ served by builds from before the seal, which commit a ref update straight throug
 an install that seals is sound only once no such build can serve the warehouse. Nothing stored
 changes: the upgrade from format 3 has no steps, and its mark, wait and swap are the whole of it.
 
+Since AWS format 5 every withheld item has its witness. In format 4 an item lost from the table read
+as content never withheld, and was served again. The upgrade from format 4 has one step, which writes
+the witness of each withheld item the warehouse holds and changes no other item. An item lost before
+the upgrade is not found.
+
 A format break on a deployment refuses every warehouse until each is upgraded. The AWS head's chain
-reads format 4 and upgrades format 3, and no older format.
+reads format 5 and upgrades formats 3 and 4, and no older format.
 
 ## What a format break ships
 
@@ -409,8 +424,8 @@ skeleton's reader, which only a partial checkout's consolidation reaches.
 The AWS head's items are frozen the same way, against `AWS_FORMAT`:
 `crates/forklift-aws-lambda/tests/fixtures/aws-format-<N>/items` lists the DynamoDB items a warehouse
 holding a live pallet, a deleted one, the office pallet, a trust anchor, a lifted trust seal, an
-applied redaction's item, a chunk round's ledger and fence, and withheld items is written as, on the
-memory store. The current build must write exactly those items and serve them back, and the LocalStack
+applied redaction's item, a chunk round's ledger and fence, and withheld items with their witnesses is
+written as, on the memory store. The current build must write exactly those items and serve them back, and the LocalStack
 suite writes the same warehouse through DynamoDB and requires the very same items there, so the fixture
 holds what DynamoDB stores rather than only the memory store's mapping. An older AWS format's items must
 upgrade through the chain and then be served when the chain reaches that format, and must be refused

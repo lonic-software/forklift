@@ -36,13 +36,13 @@
 //! build's. Format 5 keeps a witness beside every withheld item (`crate::withheld`), so an item lost
 //! from the table is damage a request refuses rather than content it serves again; the migration to
 //! it writes the witness of each item the warehouse holds. Format 4 stores what format 3 does, and
-//! only builds that read the trust seal (`head::seal`) read it: a build from before the seal that records a format reads format 3 or
-//! older and refuses a format 4 warehouse, so it cannot commit there. Its migration has no steps:
-//! the mark, the wait and the swap are the whole upgrade. Format 3 records every canonical object's
-//! kind in its S3 metadata, which no step can add, since a step is given no object store: a format
-//! 2 warehouse is refused, never upgraded, and made again under a new id. Format 2 keyed the bucket
-//! per warehouse, and format 1 shared one key per object between every warehouse in the bucket,
-//! which no step could split.
+//! only builds that read the trust seal (`head::seal`) read it: a build from before the seal that
+//! records a format reads format 3 or older and refuses a format 4 warehouse, so it cannot commit
+//! there. Its migration has no steps: the mark, the wait and the swap are the whole upgrade. Format
+//! 3 records every canonical object's kind in its S3 metadata, which no step can add, since a step
+//! is given no object store: a format 2 warehouse is refused, never upgraded, and made again under a
+//! new id. Format 2 keyed the bucket per warehouse, and format 1 shared one key per object between
+//! every warehouse in the bucket, which no step could split.
 
 use std::fmt;
 use std::time::{Duration, SystemTime};
