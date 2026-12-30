@@ -244,6 +244,21 @@ enum Landed {
     NoFile,
 }
 
+/// What came of recording a recipe's digest before the chunk ledger deletes it
+/// ([`Head::fill_withheld_digest`]).
+pub(super) enum DigestFill {
+    /// The recipe may be deleted. `withheld` is whether there is a withheld item of it.
+    MayGo { withheld: bool },
+
+    /// The write lost to another: read the ledger again.
+    Lost,
+}
+
+/// Whether `item` is owed a chunk-list digest: it applies and records none.
+fn digest_owed(item: &WithheldItem) -> bool {
+    !item.never_applies && item.chunks.is_none()
+}
+
 /// What settling one item found.
 enum Settled {
     /// The item, as recorded settled.
@@ -310,14 +325,21 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// after this request's listing. An item that does not read, or that is gone since this request
     /// found that it applies, is `withheld_damaged` (`503`).
     pub(super) fn withheld_refusal(&self, hash: &str) -> HeadError {
-        let item = self.refs.get_item(ItemKey::Withheld(hash))
-            .and_then(|stored| stored.ok_or_else(|| Damage::Vanished { hash }.refusal()))
-            .and_then(|stored| withheld::decode(hash, &stored));
-
-        match item {
-            Ok(item) => HeadError::withheld(withholding::served_refusal(hash, &item.statement)),
-            Err(error) => HeadError::internal(error),
+        match self.withheld_item_again(hash) {
+            Ok(listed) => HeadError::withheld(withholding::served_refusal(hash, &listed.item.statement)),
+            Err(error) => error,
         }
+    }
+
+    /// The withheld item of `hash`, if there is one, read with its witness ([`withheld::read`]).
+    fn withheld_item(&self, hash: &str) -> HeadResult<Option<Listed>> {
+        withheld::read(&self.refs, hash).map_err(HeadError::internal)
+    }
+
+    /// The withheld item of `hash`, which this request has already found: gone with its witness is
+    /// damage too, since neither is ever removed.
+    fn withheld_item_again(&self, hash: &str) -> HeadResult<Listed> {
+        self.withheld_item(hash)?.ok_or_else(|| HeadError::internal(Damage::Vanished { hash }.refusal()))
     }
 
     /// Settle `listed`: read what the store holds its hash as, and record it, a recipe journaled
@@ -408,11 +430,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             }
 
             // Another request settled it, or a write of unknown fate landed: read it again.
-            let Some(stored) = self.refs.get_item(ItemKey::Withheld(&hash)).map_err(HeadError::internal)? else {
-                return Err(HeadError::internal(Damage::Vanished { hash: &hash }.refusal()));
-            };
-            let item = withheld::decode(&hash, &stored).map_err(HeadError::internal)?;
-            listed = Listed { hash, stored, item };
+            listed = self.withheld_item_again(&hash)?;
         }
 
         Ok(Settled::Unsettled(format!(
@@ -640,30 +658,42 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// none, from the canonical copy: what the chunk ledger runs before it deletes the recipe,
     /// which no other deleter reads first.
     ///
+    /// Every item that applies is filled, settled as a recipe or not: a redaction may have had the
+    /// recipe's deletion under way before the hash was withheld, so the item may still be unsettled,
+    /// or settled while the store lacked the object. Nothing else of it changes, as with the digest
+    /// intake.
+    ///
     /// # Returns
-    /// * `Ok(true)`       - The recipe may be deleted: there is no withheld item of it settled as
-    ///                      a recipe without a digest, or it records the digest now, or no copy is
-    ///                      at hand to take one from (the entry stays not known).
-    /// * `Ok(false)`      - The write lost to another: read the ledger again.
-    /// * `Err(HeadError)` - The item or the copy could not be read: back off, delete nothing.
-    pub(super) fn fill_withheld_digest(&self, hash: &str, budget: &mut Budget) -> HeadResult<bool> {
-        let Some(stored) = self.refs.get_item(ItemKey::Withheld(hash)).map_err(HeadError::internal)? else {
-            return Ok(true);
+    /// * `Ok(DigestFill::MayGo)` - There is no withheld item of the recipe, or it is owed no digest,
+    ///                             or it records the digest now, or no copy is at hand to take one
+    ///                             from (the digest stays not known).
+    /// * `Ok(DigestFill::Lost)`  - The write lost to another: read the ledger again.
+    /// * `Err(HeadError)`        - The item or the copy could not be read, the item was lost, or
+    ///                             neither it nor a redaction item is there: back off, delete nothing.
+    pub(super) fn fill_withheld_digest(&self, hash: &str, budget: &mut Budget) -> HeadResult<DigestFill> {
+        let Some(Listed { stored, item, .. }) = self.withheld_item(hash)? else {
+            self.require_redaction_of_recipe(hash)?;
+            return Ok(DigestFill::MayGo { withheld: false });
         };
-        let item = withheld::decode(hash, &stored).map_err(HeadError::internal)?;
 
-        // Only an item settled as a recipe is filled from the store's copy here. An item settled
-        // while the store lacked the object gets its digest from the intake, or re-settled.
-        if item.chunks.is_some() || !item.recipe {
-            return Ok(true);
+        if !digest_owed(&item) {
+            return Ok(DigestFill::MayGo { withheld: true });
         }
 
         let Some(digest) = self.canonical_recipe(hash)?.flatten() else {
-            return Ok(true);
+            return Ok(DigestFill::MayGo { withheld: true });
         };
 
         let state = withheld::encode(&WithheldItem { chunks: Some(digest), ..item });
-        self.write_items(&[ItemWrite { key: ItemKey::Withheld(hash), state: &state, expected: Some(&stored) }], budget)
+        let written = self.write_items(
+            &[ItemWrite { key: ItemKey::Withheld(hash), state: &state, expected: Some(&stored) }],
+            budget,
+        )?;
+
+        Ok(match written {
+            true => DigestFill::MayGo { withheld: true },
+            false => DigestFill::Lost,
+        })
     }
 
     /// Whether meta history or the trust anchor's adopted history names the blob `hash`: walk the
@@ -821,7 +851,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         self.require_uploader(caller)?;
         require_object_hash(hash)?;
 
-        if self.intake_owed(hash)?.is_none() {
+        if !self.intake_owed(hash)? {
             return Ok(WithheldIntakeTarget { url: None });
         }
 
@@ -838,14 +868,15 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///
     /// # Errors
     /// * `422` - No copy was sent, it is larger than an object may be, or it is not the recipe.
-    /// * `503` - Every write lost a race with another request.
+    /// * `503` - Every write lost a race with another request, or the withheld item or its witness is
+    ///           lost or damaged (`withheld_damaged`).
     pub fn withheld_intake(&self, caller: &Principal, hash: &str) -> HeadResult<()> {
         self.require_uploader(caller)?;
         require_object_hash(hash)?;
 
         let copy = self.objects.take_intake(hash, object_utils::MAX_OBJECT_BYTES as u64).map_err(HeadError::internal)?;
 
-        if self.intake_owed(hash)?.is_none() {
+        if !self.intake_owed(hash)? {
             return Ok(());
         }
 
@@ -866,9 +897,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let mut budget = self.scan_budget();
 
         for _ in 0..WRITE_ATTEMPTS {
-            let Some((stored, item)) = self.intake_owed(hash)? else {
+            let Listed { stored, item, .. } = self.withheld_item_again(hash)?;
+
+            // Another request recorded it, or settled the item as naming no file's content.
+            if !digest_owed(&item) {
                 return Ok(());
-            };
+            }
 
             let state = withheld::encode(&WithheldItem { chunks: Some(digest.clone()), ..item });
             if self.write_items(&[ItemWrite { key: ItemKey::Withheld(hash), state: &state, expected: Some(&stored) }], &mut budget)? {
@@ -881,29 +915,31 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         )))
     }
 
-    /// The withheld item of `hash`, as stored and decoded, when the digest intake owes it a
-    /// digest: it applies and records none.
-    fn intake_owed(&self, hash: &str) -> HeadResult<Option<(String, WithheldItem)>> {
-        let Some(stored) = self.refs.get_item(ItemKey::Withheld(hash)).map_err(HeadError::internal)? else {
-            return Ok(None);
-        };
-        let item = withheld::decode(hash, &stored).map_err(HeadError::internal)?;
-
-        Ok((!item.never_applies && item.chunks.is_none()).then_some((stored, item)))
+    /// Whether there is a withheld item of `hash` that the digest intake owes a digest.
+    fn intake_owed(&self, hash: &str) -> HeadResult<bool> {
+        Ok(self.withheld_item(hash)?.is_some_and(|listed| digest_owed(&listed.item)))
     }
 
     /// Record on the withheld item of `hash`, if there is one, that its recipe object has been
-    /// deleted.
+    /// deleted. `found` is whether this request has already found the item.
     ///
     /// # Returns
     /// * `Ok(Some(bool))` - There is an item; whether it records it now.
-    /// * `Ok(None)`       - There is no withheld item of `hash`.
-    pub(super) fn mark_withheld_recipe_deleted(&self, hash: &str, budget: &mut Budget) -> HeadResult<Option<bool>> {
+    /// * `Ok(None)`       - There is no withheld item of `hash`, and this request found none.
+    /// * `Err(HeadError)` - The item could not be read or written, or was lost or is damaged.
+    pub(super) fn mark_withheld_recipe_deleted(&self, hash: &str, found: bool, budget: &mut Budget) -> HeadResult<Option<bool>> {
+        let mut found = found;
+
         for _ in 0..WRITE_ATTEMPTS {
-            let Some(stored) = self.refs.get_item(ItemKey::Withheld(hash)).map_err(HeadError::internal)? else {
-                return Ok(None);
+            let listed = match found {
+                true => self.withheld_item_again(hash)?,
+                false => match self.withheld_item(hash)? {
+                    Some(listed) => listed,
+                    None => return Ok(None),
+                },
             };
-            let item = withheld::decode(hash, &stored).map_err(HeadError::internal)?;
+            found = true;
+            let Listed { stored, item, .. } = listed;
 
             if item.recipe_deleted {
                 return Ok(Some(true));
@@ -925,43 +961,147 @@ mod tests {
     use crate::memory::{MemoryObjectStore, MemoryRefStore};
     use forklift_core::error::{frames_code, RefusalCode};
 
+    /// The statement, and a small recipe with its hash.
+    const ITEM: &str = r#"{"version":1,"statement":"s","withheld_at":1}"#;
+    const WITNESS: &str = r#"{"version":1}"#;
+
+    fn a_recipe() -> (String, Vec<u8>) {
+        use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+        use forklift_core::model::recipe::{Recipe, RecipeChunk};
+
+        let object = LooseObjectBuilder::build_recipe(&Recipe {
+            content_hash: "c".repeat(64),
+            total_size: 1,
+            chunks: vec![RecipeChunk { hash: "d".repeat(64), size: 1 }],
+        });
+        (object.hash, object.content)
+    }
+
+    fn rows(hash: &str) -> (String, String) {
+        (format!("withheld#{}", hash), format!("withheld-witness#{}", hash))
+    }
+
+    /// A head over a served warehouse that holds these two rows of `hash`.
+    fn head_with(hash: &str, item: Option<&str>, witness: Option<&str>) -> Head<MemoryObjectStore, MemoryRefStore> {
+        let refs = MemoryRefStore::from_items(&[
+            ("format".to_string(), "state".to_string(), crate::format::AWS_FORMAT.to_string()),
+            ("pallet#main".to_string(), "head".to_string(), "a".repeat(64)),
+        ]).expect("a served store");
+        let (item_row, witness_row) = rows(hash);
+        for (row, state) in [(item_row, item), (witness_row, witness)] {
+            if state.is_some() {
+                refs.edit_row(&row, state);
+            }
+        }
+        Head::new(MemoryObjectStore::new(), refs)
+    }
+
+    fn assert_damaged(refused: &HeadError, says: &str) {
+        assert!(frames_code(&refused.message, RefusalCode::WithheldDamaged), "{}", refused.message);
+        assert!(refused.message.contains(says), "{}", refused.message);
+    }
+
     /// A withheld item lost in the middle of a request, with its witness or without it, is refused
-    /// as damage at both reads that miss it: the one for an item found to apply, and the one after
-    /// a settling write that did not land. Never an uncoded failure.
-    /// Mutations: give either read an unframed error → red.
+    /// as damage at every read that misses it: the one for an item found to apply, and the ones
+    /// after a write that did not land, of the settling, of the digest intake and of the recipe's
+    /// deletion. Never an uncoded failure, and never an answer that the work is done.
+    /// Mutations: give either `withheld_item_again` an unframed error → red; answer the intake's
+    /// second read as done when the item is gone → red; forget that the mark found the item → red.
     #[test]
     fn an_item_lost_in_the_middle_of_a_request_is_refused_as_damage() {
-        let hash = "b".repeat(64);
-        let (item, witness) = (format!("withheld#{}", hash), format!("withheld-witness#{}", hash));
+        let (hash, bytes) = a_recipe();
+        let (item, witness) = rows(&hash);
 
-        for witness_lost in [false, true] {
-            let refs = MemoryRefStore::from_items(&[
-                ("format".to_string(), "state".to_string(), crate::format::AWS_FORMAT.to_string()),
-                ("pallet#main".to_string(), "head".to_string(), "a".repeat(64)),
-            ]).expect("a served store");
-            refs.edit_row(&item, Some(r#"{"version":1,"statement":"s","withheld_at":1}"#));
-            refs.edit_row(&witness, Some(r#"{"version":1}"#));
-            let head = Head::new(MemoryObjectStore::new(), refs);
+        for (lost, says) in [
+            (vec![item.as_str()], "though the witness"),
+            (vec![item.as_str(), witness.as_str()], "is missing from it now, and so is its witness"),
+        ] {
+            let head = || head_with(&hash, Some(ITEM), Some(WITNESS));
 
-            let listed = head.withheld_listing().expect("a listing").remove(0);
-            assert_eq!(head.withheld_refusal(&hash).status, crate::error::Status::UnavailableForLegalReasons);
-
-            head.refs.delete_row(&item);
-            if witness_lost {
-                head.refs.delete_row(&witness);
-            }
-
-            let settled = match head.settle(listed, &mut head.scan_budget()) {
+            let settling = head();
+            let listed = settling.withheld_listing().expect("a listing").remove(0);
+            assert_eq!(settling.withheld_refusal(&hash).status, crate::error::Status::UnavailableForLegalReasons);
+            settling.refs.lose_at_next_write(&lost);
+            match settling.settle(listed, &mut settling.scan_budget()) {
                 Ok(_) => panic!("a lost item was settled"),
-                Err(error) => error,
-            };
+                Err(refused) => assert_damaged(&refused, says),
+            }
+            assert_damaged(&settling.withheld_refusal(&hash), says);
 
-            for refused in [settled, head.withheld_refusal(&hash)] {
-                assert!(frames_code(&refused.message, RefusalCode::WithheldDamaged), "{}", refused.message);
-                assert!(
-                    refused.message.contains(&hash) && refused.message.contains("is missing from it now"),
-                    "{}", refused.message
-                );
+            let intake = head();
+            intake.objects.land_intake(&hash, bytes.clone());
+            intake.refs.lose_at_next_write(&lost);
+            assert_damaged(&intake.withheld_intake(&Principal::Static, &hash).expect_err("no digest was recorded"), says);
+
+            let marking = head();
+            marking.refs.lose_at_next_write(&lost);
+            let marked = marking.mark_withheld_recipe_deleted(&hash, false, &mut marking.scan_budget());
+            assert_damaged(&marked.expect_err("nothing was recorded"), says);
+        }
+
+        // Found by an earlier read of the request, and gone at the mark's first.
+        let gone = head_with(&hash, None, None);
+        assert_eq!(gone.mark_withheld_recipe_deleted(&hash, false, &mut gone.scan_budget()).expect("never withheld"), None);
+        let marked = gone.mark_withheld_recipe_deleted(&hash, true, &mut gone.scan_budget());
+        assert_damaged(&marked.expect_err("it was there"), "is missing from it now");
+    }
+
+    /// The digest intake refuses a hash whose item is lost, at both its endpoints, where a hash
+    /// never withheld needs no digest.
+    /// Mutation: read the item alone in `intake_owed` → red.
+    #[test]
+    fn the_digest_intake_refuses_a_lost_item() {
+        let (hash, _) = a_recipe();
+
+        let lost = head_with(&hash, None, Some(WITNESS));
+        assert_damaged(&lost.withheld_intake_target(&Principal::Static, &hash).expect_err("lost"), "though the witness");
+        assert_damaged(&lost.withheld_intake(&Principal::Static, &hash).expect_err("lost"), "though the witness");
+
+        let never = head_with(&hash, None, None);
+        assert_eq!(never.withheld_intake_target(&Principal::Static, &hash).expect("not withheld").url, None);
+        never.withheld_intake(&Principal::Static, &hash).expect("not withheld");
+    }
+
+    /// The chunk ledger deletes a journaled recipe only once its withheld item, settled or not, has
+    /// the digest, or a redaction item stands for it with no withheld one. While a row of the two is
+    /// lost, or no item names the recipe at all, it keeps the recipe and backs off.
+    /// Mutations: fill only an item settled as a recipe → the unsettled one loses its digest → red;
+    /// read the item alone → the recipe goes over a lost item → red; drop
+    /// `require_redaction_of_recipe` → the recipe goes with nothing to record it → red.
+    #[test]
+    fn the_chunk_ledger_deletes_no_recipe_before_its_digest_is_recorded() {
+        let (hash, bytes) = a_recipe();
+        let digest = withholding::recipe_digest(&hash, &bytes).expect("a digest");
+        let absent = r#"{"version":1,"statement":"s","withheld_at":1,"settled":true,"absent":true,"swept":true}"#;
+
+        // The rows, whether a redaction item stands, and whether the recipe may go.
+        for (case, item, witness, redacted, goes) in [
+            ("unsettled", Some(ITEM), Some(WITNESS), true, true),
+            ("settled while the store lacked it", Some(absent), Some(WITNESS), true, true),
+            ("never withheld, redacted", None, None, true, true),
+            ("the item lost", None, Some(WITNESS), true, false),
+            ("the witness lost", Some(ITEM), None, true, false),
+            ("no item at all", None, None, false, false),
+        ] {
+            let head = head_with(&hash, item, witness);
+            head.objects.put_verified(&hash, &bytes).expect("the recipe");
+            if redacted {
+                head.refs.edit_row(&format!("redaction#{}", hash), Some(&crate::head::redaction_record(true, &[], Some(1))));
+            }
+            let journal = r#"{"state":"recipe_deleting","applied_at":1,"next_round_after":1,"settled_round":1,"refusals":0}"#;
+            head.refs.edit_row("chunk-ledger", Some(&format!(r#"{{"version":1,"recipes":{{"{}":{}}}}}"#, hash, journal)));
+
+            head.advance_round().unwrap_or_else(|refused| panic!("{}: {}", case, refused.message));
+
+            assert_eq!(head.objects.exists(&hash).expect("exists"), !goes, "{}", case);
+            let ledger = head.refs.get_item(ItemKey::ChunkLedger).expect("ledger").expect("a ledger");
+            assert_eq!(ledger.contains(&hash), !goes, "{}: {}", case, ledger);
+            assert_eq!(ledger.contains(r#""refusals":1"#), !goes, "{}: {}", case, ledger);
+
+            if goes && item.is_some() {
+                let kept = withheld::read(&head.refs, &hash).expect("reads").expect("an item").item;
+                assert_eq!(kept.chunks.as_deref(), Some(digest.as_str()), "{}", case);
+                assert!(kept.recipe_deleted && !kept.recipe, "{}: nothing else changes: {:?}", case, kept);
             }
         }
     }

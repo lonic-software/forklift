@@ -54,6 +54,7 @@ use forklift_core::util::{file_utils, object_utils};
 use forklift_core::util::withholding as withholding_utils;
 
 use super::redaction::{epoch_seconds, late_sweep_due, Budget, INVOCATION_CEILING, LATE_SWEEP_MARGIN, SWEEP_LEASE_MARGIN};
+use super::withholding::DigestFill;
 use super::Head;
 use crate::error::{HeadError, HeadResult};
 use crate::scratch::{materialize_state, Mirror};
@@ -666,7 +667,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// Delete every recipe object the ledger has due in `recipe_deleting`, record each deleted on
     /// its items, redaction and withheld, and take it off the ledger. A withheld recipe whose item
     /// records no digest has it recorded from the canonical copy first
-    /// ([`Head::fill_withheld_digest`]). A refused delete, or a fill that cannot read, backs off.
+    /// ([`Head::fill_withheld_digest`]). A refused delete, or a fill that cannot read or finds the
+    /// item lost, deletes nothing more and backs off.
     ///
     /// # Returns
     /// * `Ok(bool)` - Whether it wrote anything: read the ledger again.
@@ -682,15 +684,17 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // A withheld recipe's digest is recorded before its last copy goes, so a later chunk-list
         // redaction can still judge the file it names; a fill that lost its write reads again.
         let deleted = match self.fill_withheld_digest(recipe, budget) {
-            Ok(true) => self.objects.delete_staged(recipe).and_then(|()| self.objects.delete_canonical(recipe)),
-            Ok(false) => return Ok(true),
+            Ok(DigestFill::MayGo { withheld }) => self.objects.delete_staged(recipe)
+                .and_then(|()| self.objects.delete_canonical(recipe))
+                .map(|()| withheld),
+            Ok(DigestFill::Lost) => return Ok(true),
             Err(error) => Err(error.message),
         };
         match deleted {
-            Ok(()) => {
+            Ok(withheld) => {
                 // The items first: an entry off the ledger with no record of the deletion would
                 // leave the redaction or the withhold `deletion_owed` with nothing left to do it.
-                if !self.mark_recipe_deleted(recipe, budget)? {
+                if !self.mark_recipe_deleted(recipe, withheld, budget)? {
                     return Ok(true);
                 }
 

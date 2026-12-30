@@ -14,7 +14,7 @@
       "Resource": "${bucket_arn}/objects/*"
     },
     {
-      "Sid": "ReadRedactionItems",
+      "Sid": "ReadItems",
       "Effect": "Allow",
       "Action": "dynamodb:GetItem",
       "Resource": "${table_arn}"

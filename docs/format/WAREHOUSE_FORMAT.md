@@ -219,7 +219,9 @@ holds a versioned JSON `state` with nothing but its version: that the hash was w
 without the other is damage, and so is a `state` that is missing or does not parse, one whose
 version is missing or is not the one the build reads, an item whose statement or chunk-list digest
 is not a valid one, or any other sort key that starts with `withheld`: every request that lists what
-is withheld is refused with a `503` coded `withheld_damaged`. A listing is one `Query`, which
+is withheld is refused with a `503` coded `withheld_damaged`. So is a request that reads one hash
+alone, which reads its two items in one transaction, and the staging verifier promotes nothing on
+such a read. A listing is one `Query`, which
 can see half of an add in flight, so an item seen alone is read again together with its other half in
 one transaction before it is called damage.
 

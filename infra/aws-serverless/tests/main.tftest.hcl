@@ -194,7 +194,7 @@ run "c3_notification_scoped_to_staging" {
 
 # ---------------------------------------------------------------------------------------------
 # C4 — the verifier's env carries FORKLIFT_DYNAMODB_TABLE: it reads each staged object's
-# redaction item there before promoting it.
+# redaction item and withheld item there before promoting it.
 # ---------------------------------------------------------------------------------------------
 
 run "c4_verifier_env_carries_table" {

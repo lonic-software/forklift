@@ -431,6 +431,9 @@ struct RefState {
     /// The items another writer puts, by sort key and state, just before the next
     /// [`RefStore::put_items`] call checks its conditions.
     racing_write: Option<Vec<(String, String)>>,
+
+    /// The rows deleted just before the next write checks its conditions.
+    losing_at_write: Vec<String>,
     /// The items another writer's transaction puts during the next read of an item
     /// ([`MemoryRefStore::land_during_next_read`]).
     landing_during_read: Option<Vec<(String, String)>>,
@@ -486,6 +489,7 @@ impl Default for MemoryRefStore {
                 writes_landing_unknown: 0,
                 writes_refused: std::collections::VecDeque::new(),
                 racing_write: None,
+                losing_at_write: Vec::new(),
                 landing_during_read: None,
                 reads_contended: 0,
             }),
@@ -544,6 +548,12 @@ impl MemoryRefStore {
     /// [`RefStore::put_items`] call checks its conditions, as a transaction racing it would.
     pub fn race_next_write(&self, rows: &[(&str, &str)]) {
         self.state.lock().unwrap().racing_write = Some(owned(rows));
+    }
+
+    /// Have the items of these sort keys deleted, as an edit of the table by hand would, just before
+    /// the next [`RefStore::put_items`] call checks its conditions.
+    pub fn lose_at_next_write(&self, entities: &[&str]) {
+        self.state.lock().unwrap().losing_at_write = entities.iter().map(|entity| entity.to_string()).collect();
     }
 
     /// Have another writer's transaction put `rows`, each a sort key and its state, during the next
@@ -979,6 +989,10 @@ impl RefStore for MemoryRefStore {
 
         if let Some(rows) = guard.racing_write.take() {
             guard.items.extend(rows);
+        }
+        for entity in std::mem::take(&mut guard.losing_at_write) {
+            guard.items.remove(&entity);
+            guard.stateless.remove(&entity);
         }
 
         if let Some(cause) = guard.writes_refused.pop_front() {

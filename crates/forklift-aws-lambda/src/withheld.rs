@@ -50,12 +50,12 @@ const WRITE_ATTEMPTS: usize = 8;
 /// it, so the pauses between the eight attempts add up to about 13 seconds.
 const TRANSIENT_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// How often one [`list`] may read again, whether the listing or the two rows of a hash, before it
-/// gives up.
+/// How often one [`list`] may read again, whether the listing or the two rows of a hash, and one
+/// [`read`] the two rows of its hash, before it gives up.
 const LIST_RETRIES: usize = 6;
 
-/// How long [`list`] pauses after its first read cancelled by a conflict; each later pause is
-/// longer, so that the pauses of one listing never add up to more than about 1.6 seconds of the
+/// How long [`list`] and [`read`] pause after their first read cancelled by a conflict; each later
+/// pause is longer, so that the pauses of one listing or read never add up to more than about 1.6 seconds of the
 /// request waiting on it.
 const LIST_PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
 
@@ -180,7 +180,7 @@ pub fn encode_witness() -> String {
     serde_json::to_string(&Witness { version: WITNESS_VERSION }).expect("a witness always encodes")
 }
 
-/// One withheld item as [`list`] reads it: its hash, the exact bytes it is stored as (what a
+/// One withheld item as [`list`] and [`read`] read it: its hash, the exact bytes it is stored as (what a
 /// write conditions on), and its record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
@@ -220,8 +220,8 @@ impl Row {
 pub(crate) enum Damage<'a> {
     /// The row of `hash` is gone while its other row is there.
     Lost { row: Row, hash: &'a str },
-    /// The item of `hash`, which this request had read or listed, is gone on a later read. Whether
-    /// its witness still stands was not read.
+    /// The item of `hash`, which this request had read or listed, is gone on a later read, and its
+    /// witness with it.
     Vanished { hash: &'a str },
     /// The row at sort key `entity` carries no state that is a string.
     Stateless { entity: &'a str },
@@ -253,15 +253,15 @@ impl Damage<'_> {
                 };
                 format!(
                     "The {} for {} is missing from the warehouse's table, though the {} is there. \
-                    The two are written together and never removed, so one was lost, {}. Nothing was \
-                    written.",
+                    The two are written together and never removed, so one was lost, {}. The one that \
+                    is left was not written over.",
                     row.name(), hash, standing.name(), UNTOLD
                 )
             }
             Damage::Vanished { hash } => format!(
                 "The withheld item for {} was in the warehouse's table earlier in this request, and is \
-                missing from it now. It is never removed, so it was lost, {}. If its witness is lost \
-                too, no later request can tell.",
+                missing from it now, and so is its witness. Neither is ever removed, so both were lost, \
+                {}. No later request can tell.",
                 hash, UNTOLD
             ),
             Damage::Stateless { entity } => format!(
@@ -358,11 +358,67 @@ pub fn decode(hash: &str, stored: &str) -> Result<WithheldItem, String> {
 ///
 /// # Returns
 /// * `Ok(bool)`    - Whether an item of `hash` applies; `false` when there is none.
-/// * `Err(String)` - The item could not be read, or its record cannot be ([`decode`]).
+/// * `Err(String)` - As [`read`].
 pub fn applies<R: RefStore + ?Sized>(refs: &R, hash: &str) -> Result<bool, String> {
-    match refs.get_item(ItemKey::Withheld(hash))? {
-        Some(stored) => Ok(!decode(hash, &stored)?.never_applies),
-        None => Ok(false),
+    Ok(read(refs, hash)?.is_some_and(|listed| !listed.item.never_applies))
+}
+
+/// The withheld item of `hash`, read together with its witness, so that a lost one is told from a
+/// hash the host never withheld.
+///
+/// As with [`list`], the warehouse's format is not judged here: the caller has done it.
+///
+/// # Returns
+/// * `Ok(Some(Listed))` - The item, as stored and decoded.
+/// * `Ok(None)`         - The hash has neither row.
+/// * `Err(String)`      - A `withheld_damaged` refusal ([`Damage`]) when only one of the two rows is
+///                        there, or either carries no state or a record that cannot be read. A
+///                        plain error when the rows could not be read, or kept changing.
+pub fn read<R: RefStore + ?Sized>(refs: &R, hash: &str) -> Result<Option<Listed>, String> {
+    read_with(refs, hash, &|retry| std::thread::sleep(LIST_PAUSE * (1 << retry)))
+}
+
+/// [`read`], calling `pause` with the retry's index (from 0) before reading again after a read
+/// cancelled by a conflict.
+fn read_with<R: RefStore + ?Sized>(refs: &R, hash: &str, pause: &dyn Fn(usize)) -> Result<Option<Listed>, String> {
+    for retry in 0..=LIST_RETRIES {
+        match refs.get_items_together(both_rows(hash))? {
+            ItemsRead::Read(rows) => {
+                if let Some(damage) = loss(hash, &rows) {
+                    return Err(damage.refusal());
+                }
+
+                let [Some(stored), Some(witness)] = rows else {
+                    return Ok(None);
+                };
+                check_witness(hash, &witness)?;
+                let item = decode(hash, &stored)?;
+
+                return Ok(Some(Listed { hash: hash.to_string(), stored, item }));
+            }
+            ItemsRead::Contended if retry < LIST_RETRIES => pause(retry),
+            ItemsRead::Contended => {}
+        }
+    }
+
+    Err(format!(
+        "The withheld item for {} kept changing while it was being read, so whether this warehouse's \
+        host withholds it could not be told. Try again.",
+        hash
+    ))
+}
+
+/// The keys of the two rows of `hash`, its item's first.
+fn both_rows(hash: &str) -> [ItemKey<'_>; 2] {
+    [ItemKey::Withheld(hash), ItemKey::WithheldWitness(hash)]
+}
+
+/// The loss that `rows`, read together for the keys of [`both_rows`], show: one of the two alone.
+fn loss<'a>(hash: &'a str, rows: &[Option<String>; 2]) -> Option<Damage<'a>> {
+    match rows {
+        [Some(_), None] => Some(Damage::Lost { row: Row::Witness, hash }),
+        [None, Some(_)] => Some(Damage::Lost { row: Row::Item, hash }),
+        [Some(_), Some(_)] | [None, None] => None,
     }
 }
 
@@ -417,10 +473,11 @@ fn list_with<R: RefStore + ?Sized>(refs: &R, pause: &dyn Fn(usize)) -> Result<Ve
             continue;
         };
 
-        match refs.get_items_together([ItemKey::Withheld(hash), ItemKey::WithheldWitness(hash)])? {
-            ItemsRead::Read([Some(_), None]) => return Err(Damage::Lost { row: Row::Witness, hash }.refusal()),
-            ItemsRead::Read([None, Some(_)]) => return Err(Damage::Lost { row: Row::Item, hash }.refusal()),
-            ItemsRead::Read(_) => suspect = None,
+        match refs.get_items_together(both_rows(hash))? {
+            ItemsRead::Read(rows) => match loss(hash, &rows) {
+                Some(damage) => return Err(damage.refusal()),
+                None => suspect = None,
+            },
             ItemsRead::Contended if retry < LIST_RETRIES => pause(retry),
             ItemsRead::Contended => {}
         }
@@ -747,7 +804,7 @@ fn add_noting<R: RefStore + ?Sized>(
         };
 
         let (item, witnessed) =
-            match refs.get_items_together([ItemKey::Withheld(hash), ItemKey::WithheldWitness(hash)])? {
+            match refs.get_items_together(both_rows(hash))? {
                 ItemsRead::Read([item, witnessed]) => (item, witnessed),
                 ItemsRead::Contended => {
                     pause_before_next();
@@ -1145,6 +1202,66 @@ mod tests {
             assert_eq!(listed.len(), 1, "{}", seen.0);
             assert_eq!(listed[0].item, WithheldItem::new("s", 1), "{}", seen.0);
         }
+    }
+
+    /// A read of one hash tells a lost row, on either side, from a hash never withheld, and a row
+    /// that does not read from both; an item settled as never applying is read, and does not apply.
+    /// Mutations: read the item alone → red on both lone rows; skip `check_witness` → red.
+    #[test]
+    fn a_read_of_one_hash_tells_a_lost_row_from_one_never_withheld() {
+        let hash = "b".repeat(64);
+        let never = r#"{"version":1,"statement":"s","withheld_at":1,"settled":true,"never_applies":true}"#;
+
+        // The rows, and whether the hash applies; `None` where the read is refused as damage.
+        let cases: [(&str, Option<&str>, Option<&str>, Option<bool>); 7] = [
+            ("neither row", None, None, Some(false)),
+            ("both rows", Some(ITEM), Some(WITNESS), Some(true)),
+            ("settled as no file's", Some(never), Some(WITNESS), Some(false)),
+            ("the item lost", None, Some(WITNESS), None),
+            ("the witness lost", Some(ITEM), None, None),
+            ("a witness that does not read", Some(ITEM), Some("{}"), None),
+            ("an item that does not read", Some("{}"), Some(WITNESS), None),
+        ];
+
+        for (case, item, witness, expected) in cases {
+            let refs = served();
+            for (row, state) in [(item_row(&hash), item), (witness_row(&hash), witness)] {
+                if state.is_some() {
+                    refs.edit_row(&row, state);
+                }
+            }
+
+            match (applies(&refs, &hash), expected) {
+                (Ok(applied), Some(expected)) => assert_eq!(applied, expected, "{}", case),
+                (Err(refused), None) => assert!(is_damaged(&refused) && refused.contains(&hash), "{}: {}", case, refused),
+                (read, _) => panic!("{}: {:?}", case, read),
+            }
+            assert_eq!(read(&refs, &hash).is_ok_and(|listed| listed.is_some()), expected.is_some() && item.is_some(), "{}", case);
+        }
+    }
+
+    /// An add landing during a read of its hash is seen whole or not at all, and a read cancelled by
+    /// conflicts is tried again after a pause; cancelled every time, it is a plain error, since
+    /// nothing showed damage.
+    /// Mutations: read the two with two `get_item` calls → red; answer the last cancelled read as
+    /// never withheld → red.
+    #[test]
+    fn a_read_of_one_hash_racing_a_write_is_no_damage_and_never_a_guess() {
+        let hash = "b".repeat(64);
+
+        let refs = served();
+        refs.land_during_next_read(&[(&item_row(&hash), ITEM), (&witness_row(&hash), WITNESS)]);
+        assert!(applies(&refs, &hash).expect("no damage"));
+
+        let pauses = std::cell::RefCell::new(Vec::new());
+        let pause = |retry: usize| pauses.borrow_mut().push(retry);
+        refs.contend_next_reads(LIST_RETRIES);
+        assert!(read_with(&refs, &hash, &pause).expect("the last read is answered").is_some());
+        assert_eq!(*pauses.borrow(), (0..LIST_RETRIES).collect::<Vec<_>>());
+
+        refs.contend_next_reads(LIST_RETRIES + 1);
+        let refused = read_with(&refs, &hash, &|_| {}).unwrap_err();
+        assert!(!is_damaged(&refused) && refused.contains("Try again."), "{}", refused);
     }
 
     /// A confirmation cancelled by conflicts is tried again after a pause; once it was cancelled
