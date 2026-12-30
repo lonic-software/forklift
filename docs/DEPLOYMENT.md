@@ -811,7 +811,14 @@ they find wrong, and the other item may be damaged or lost as well. Never delete
 while one of them is there, the warehouse refuses instead of serving the content again.
 
 **Make each write conditional on what you read**, since the head or another operator may write at
-any moment. This writes `<new state>` over the state you saw:
+any moment. Put the new state and the state you saw in a file, `values.json`, where the shell does
+not touch the quotes in them:
+
+```
+{":new":{"S":"<new state>"},":seen":{"S":"<state you saw>"}}
+```
+
+This then writes the one over the other:
 
 ```sh
 aws dynamodb update-item --table-name <table> \
@@ -819,14 +826,16 @@ aws dynamodb update-item --table-name <table> \
   --update-expression 'SET #s = :new' \
   --condition-expression '#s = :seen' \
   --expression-attribute-names '{"#s":"state"}' \
-  --expression-attribute-values '{":new":{"S":"<new state>"},":seen":{"S":"<state you saw>"}}'
+  --expression-attribute-values file://values.json
 ```
 
-A state is JSON kept in a string, so each `"` and `\` in it is written `\"` and `\\` there. If the
-state you saw was not a string, give it with its own type instead of `S`. For an item that has no
-`state`, or that is gone, the condition is `attribute_not_exists(#s)`, with no `:seen` among the
-values; the write then makes the item if it is gone. When the condition fails, look at both items
-again. `iam/operator.policy.json` grants this write, but neither the restore nor the deletion below.
+A state is JSON kept in a string, so each `"` and `\` in it is written `\"` and `\\` in the file. A
+`"` or `\` in a statement is escaped that way once in the state already, and then again with the rest
+of the state. If the state you saw was not a string, give it with its own type instead of `S`. For an
+item that has no `state`, or that is gone, the condition is `attribute_not_exists(#s)`, with no
+`:seen` in the file; the write then makes the item if it is gone. When the condition fails, look at
+both items again. `iam/operator.policy.json` grants this write, but neither the restore nor the
+deletion below.
 
 Take the mends that apply in the order they stand here.
 

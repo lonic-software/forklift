@@ -1258,7 +1258,8 @@ mod tests {
     /// record; let `list` read a row that is lost or damaged → red.
     #[test]
     fn the_guides_mends_never_leave_a_withheld_hash_unrecorded() {
-        let guide = include_str!("../../../docs/DEPLOYMENT.md");
+        // A Windows checkout may carry CRLF line endings.
+        let guide = &include_str!("../../../docs/DEPLOYMENT.md").replace("\r\n", "\n");
         let mut from = 0;
 
         for heading in MENDS {
