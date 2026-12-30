@@ -59,7 +59,7 @@ use super::{require_object_hash, Head};
 use crate::error::{HeadError, HeadResult};
 use crate::scratch::MirroredObjects;
 use crate::store::{IntakeCopy, ItemKey, ItemWrite, ObjectStore, RefStore};
-use crate::withheld::{self, Listed, WithheldItem};
+use crate::withheld::{self, Damage, Listed, WithheldItem};
 
 /// Every withheld item of a warehouse, each settled but for one whose object's header cannot be
 /// read: what one request read.
@@ -307,11 +307,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     }
 
     /// The `451` for `hash`, with the statement its withheld item holds now: for an item added
-    /// after this request's listing. An item that does not read is `withheld_damaged` (`503`); one
-    /// that is gone answers `500`.
+    /// after this request's listing. An item that does not read, or that is gone since this request
+    /// found that it applies, is `withheld_damaged` (`503`).
     pub(super) fn withheld_refusal(&self, hash: &str) -> HeadError {
         let item = self.refs.get_item(ItemKey::Withheld(hash))
-            .and_then(|stored| stored.ok_or_else(|| format!("The withheld item for {} applies, and cannot be found.", hash)))
+            .and_then(|stored| stored.ok_or_else(|| Damage::Vanished { hash }.refusal()))
             .and_then(|stored| withheld::decode(hash, &stored));
 
         match item {
@@ -409,11 +409,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
             // Another request settled it, or a write of unknown fate landed: read it again.
             let Some(stored) = self.refs.get_item(ItemKey::Withheld(&hash)).map_err(HeadError::internal)? else {
-                return Err(HeadError::internal(format!(
-                    "The withheld item for {} was listed, and is gone: withheld items are never \
-                    taken off.",
-                    hash
-                )));
+                return Err(HeadError::internal(Damage::Vanished { hash: &hash }.refusal()));
             };
             let item = withheld::decode(&hash, &stored).map_err(HeadError::internal)?;
             listed = Listed { hash, stored, item };
@@ -920,5 +916,53 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         }
 
         Ok(Some(false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::{MemoryObjectStore, MemoryRefStore};
+    use forklift_core::error::{frames_code, RefusalCode};
+
+    /// A withheld item lost in the middle of a request, with its witness or without it, is refused
+    /// as damage at both reads that miss it: the one for an item found to apply, and the one after
+    /// a settling write that did not land. Never an uncoded failure.
+    /// Mutations: give either read an unframed error → red.
+    #[test]
+    fn an_item_lost_in_the_middle_of_a_request_is_refused_as_damage() {
+        let hash = "b".repeat(64);
+        let (item, witness) = (format!("withheld#{}", hash), format!("withheld-witness#{}", hash));
+
+        for witness_lost in [false, true] {
+            let refs = MemoryRefStore::from_items(&[
+                ("format".to_string(), "state".to_string(), crate::format::AWS_FORMAT.to_string()),
+                ("pallet#main".to_string(), "head".to_string(), "a".repeat(64)),
+            ]).expect("a served store");
+            refs.edit_row(&item, Some(r#"{"version":1,"statement":"s","withheld_at":1}"#));
+            refs.edit_row(&witness, Some(r#"{"version":1}"#));
+            let head = Head::new(MemoryObjectStore::new(), refs);
+
+            let listed = head.withheld_listing().expect("a listing").remove(0);
+            assert_eq!(head.withheld_refusal(&hash).status, crate::error::Status::UnavailableForLegalReasons);
+
+            head.refs.delete_row(&item);
+            if witness_lost {
+                head.refs.delete_row(&witness);
+            }
+
+            let settled = match head.settle(listed, &mut head.scan_budget()) {
+                Ok(_) => panic!("a lost item was settled"),
+                Err(error) => error,
+            };
+
+            for refused in [settled, head.withheld_refusal(&hash)] {
+                assert!(frames_code(&refused.message, RefusalCode::WithheldDamaged), "{}", refused.message);
+                assert!(
+                    refused.message.contains(&hash) && refused.message.contains("is missing from it now"),
+                    "{}", refused.message
+                );
+            }
+        }
     }
 }

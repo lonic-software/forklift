@@ -220,6 +220,9 @@ impl Row {
 pub(crate) enum Damage<'a> {
     /// The row of `hash` is gone while its other row is there.
     Lost { row: Row, hash: &'a str },
+    /// The item of `hash`, which this request had read or listed, is gone on a later read. Whether
+    /// its witness still stands was not read.
+    Vanished { hash: &'a str },
     /// The row at sort key `entity` carries no state that is a string.
     Stateless { entity: &'a str },
     /// The row's record cannot be read, `why` saying what is wrong with it.
@@ -255,6 +258,12 @@ impl Damage<'_> {
                     row.name(), hash, standing.name(), UNTOLD
                 )
             }
+            Damage::Vanished { hash } => format!(
+                "The withheld item for {} was in the warehouse's table earlier in this request, and is \
+                missing from it now. It is never removed, so it was lost, {}. If its witness is lost \
+                too, no later request can tell.",
+                hash, UNTOLD
+            ),
             Damage::Stateless { entity } => format!(
                 "The item {} carries no state this build can read, {}. Nothing was written over it.",
                 entity.escape_debug(), UNTOLD
@@ -1233,6 +1242,7 @@ mod tests {
 
         match damage {
             Damage::Lost { row, .. } | Damage::Unreadable { row, .. } => of(*row),
+            Damage::Vanished { .. } => of(Row::Item),
             Damage::Stateless { entity } if entity.starts_with(ENTITY_WITNESS_PREFIX) => of(Row::Witness),
             Damage::Stateless { .. } => of(Row::Item),
             Damage::HigherVersion { row, .. } => [vec![NEWER_BUILD], of(*row)].concat(),

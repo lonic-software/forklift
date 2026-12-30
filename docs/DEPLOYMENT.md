@@ -918,7 +918,12 @@ reads as lost: mend it as above.
 
 A few checks read the item of one hash alone and do not look at its witness: the verifier before it
 promotes a staged object, and the head when it commits a lift or works on one withheld hash. To them
-a lost item still reads as never withheld, or fails the request with a `500`.
+a lost item still reads as never withheld.
+
+A request that finds an item, and then misses it while it refuses the content or records what the
+hash names, notices the loss even when the witness went too. It is answered with the `503` coded
+`withheld_damaged`, and the function logs the hash. If the witness is gone as well, later requests
+notice nothing, so add the hash the log names again.
 
 ### `s3:ListBucket` on both roles is unconditional, and has to be
 

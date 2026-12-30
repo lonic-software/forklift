@@ -1054,7 +1054,9 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 - **A takedown lost from the AWS head's table no longer puts the content back in service.** A withheld
   item deleted from the table read as never withheld, so the head served and took the content again
   with no word of it. Every request that lists what the host withholds now answers a `503` coded
-  `withheld_damaged` instead, until the operator mends the item or adds the hash again.
+  `withheld_damaged` instead, until the operator mends the item or adds the hash again. So does a
+  request that finds an item and then misses it when it refuses the content, which was an uncoded
+  `500`.
   `forklift-aws-withhold add` makes a lost item again and says that it was lost, and its `list`
   refuses a warehouse in a format this version does not serve. `docs/DEPLOYMENT.md` lists the mends,
   and the losses that still cannot be noticed, such as restoring the whole table to before a takedown.
