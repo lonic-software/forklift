@@ -796,25 +796,33 @@ lost when only the other of the two is there. What the host withholds then canno
 request that lists the items (one that serves or takes objects, the handshake, the upload
 negotiation, and the refusals that name withheld content) is answered with a `503` coded
 `withheld_damaged`, no `Retry-After` and no step, and the function logs which item it is. `list`
-refuses too, and nothing is written over a damaged item. What mends it depends on what was lost:
+refuses too, and nothing is written over a damaged item.
 
+**Look at both items of the hash in the table first.** The log and the commands name the first thing
+they find wrong, and the other item may be damaged or lost as well. Deleting one while the other is
+gone leaves nothing to say that the hash was withheld, and the head serves the content again. What
+mends them, in this order:
+
+- **An item or a witness of a version this build does not read** was written by a newer build:
+  deploy that build, or one that reads it, and write over neither.
+- **A witness, damaged or lost: put a good one there before anything else.** Set the `state` of
+  `withheld-witness#<hash>` to the string `{"version":1}`, making the item if it is gone. While the
+  withheld item is damaged or lost too, the good witness keeps the warehouse refusing until that is
+  mended. Where the witness alone was lost, adding the hash again with the statement it has does the
+  same.
 - **A withheld item, damaged or lost: write its `state` back as it stood at the latest time before
   that.** Point-in-time recovery restores into a new table: restore one to that time, read the item
   there, and copy its `state` into the item, making the item again if it is gone. Where the hash was
   added again meanwhile and the head has worked on the new record, copy only the old `state`'s
   `chunks` field into it, since the rest of the old `state` would undo what the head has recorded
   since.
-- **A withheld item with no such copy: add the hash again.** Delete a damaged item first; its
-  witness keeps the warehouse refusing until the add. This loses what the head had recorded, above
-  all a recipe's chunk-list digest. The head can no longer take that digest from a recipe it has
-  deleted already, nor from one a redaction deletes before the new record is worked on, which the
-  damaged item held back and the new record does not. The digest then stays unknown unless an
-  uploader that still holds the recipe sends it.
-- **A witness, damaged or lost: add the hash again with the statement it has.** Delete a damaged
-  witness first. `list` refuses meanwhile, so read the statement from the `withheld#<hash>` item in
-  the table.
-- **An item or a witness of a version this build does not read** was written by a newer build:
-  deploy that build, or one that reads it.
+- **A withheld item with no such copy: add the hash again.** Delete a damaged item first, and only
+  once its witness is good, which then keeps the warehouse refusing until the add. The statement is
+  the one the damaged item still shows, or the one in your own records. This loses what the head had
+  recorded, above all a recipe's chunk-list digest. The head can no longer take that digest from a
+  recipe it has deleted already, nor from one a redaction deletes before the new record is worked
+  on, which the damaged item held back and the new record does not. The digest then stays unknown
+  unless an uploader that still holds the recipe sends it.
 - **An item of either kind whose sort key holds no object hash** names no content, so deleting it is
   the fix.
 

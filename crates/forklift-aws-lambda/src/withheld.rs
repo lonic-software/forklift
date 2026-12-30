@@ -1139,6 +1139,63 @@ mod tests {
         }
     }
 
+    /// The deployment guide's mends, taken in its order from every state in which a row of a hash is
+    /// damaged or lost and the other is not gone without trace: a good witness first, then a damaged
+    /// item deleted, then the hash added again. The warehouse refuses at every step until the
+    /// last, so the content is never served on the way.
+    /// Mutations: delete the damaged item before the witness is put → red where the witness was
+    /// lost; delete a damaged witness instead of writing over it → red where the item was lost.
+    #[test]
+    fn the_guides_mends_never_leave_a_withheld_hash_unrecorded() {
+        let guide = include_str!("../../../docs/DEPLOYMENT.md");
+        assert!(guide.contains(&format!("to the string `{}`", WITNESS)), "the guide gives the witness to write");
+        assert_eq!(encode_witness(), WITNESS);
+
+        // A row as it may stand: lost, or there with this state.
+        let bad = [None, Some(None), Some(Some("{}"))];
+        let hash = "b".repeat(64);
+        let mut walked = 0;
+
+        for item in bad.into_iter().chain([Some(Some(ITEM))]) {
+            for witness in bad.into_iter().chain([Some(Some(WITNESS))]) {
+                let (item_good, witness_good) = (item == Some(Some(ITEM)), witness == Some(Some(WITNESS)));
+                if (item_good && witness_good) || (item.is_none() && witness.is_none()) {
+                    continue;
+                }
+
+                let refs = served();
+                for (entity, state) in [(item_row(&hash), item), (witness_row(&hash), witness)] {
+                    if let Some(state) = state {
+                        refs.edit_row(&entity, state);
+                    }
+                }
+                let refuses = |step: &str| {
+                    let refused = list(&refs).expect_err(&format!("{:?} {:?}, {}", item, witness, step));
+                    assert!(is_damaged(&refused), "{:?} {:?}, {}: {}", item, witness, step, refused);
+                };
+                refuses("as found");
+
+                if !witness_good {
+                    refs.edit_row(&witness_row(&hash), Some(WITNESS));
+                }
+                if !item_good {
+                    refuses("its witness good");
+                    if item.is_some() {
+                        refs.delete_row(&item_row(&hash));
+                        refuses("its damaged item deleted");
+                    }
+                    let mended = add_at(&refs, &hash, "s", 1, &|_| {}).unwrap();
+                    assert_eq!(mended, Addition { added: Added::Added, lost: Lost { item: true, witness: false } });
+                }
+
+                assert_eq!(list(&refs).unwrap()[0].item, WithheldItem::new("s", 1), "{:?} {:?}", item, witness);
+                walked += 1;
+            }
+        }
+
+        assert_eq!(walked, 14);
+    }
+
     /// What an add found lost is said whichever way it ends: after a write of its own of unknown
     /// fate landed, when no later read shows the loss any more, and when it ends in an error, which
     /// says a write may have landed only when the fate of one is unknown.
