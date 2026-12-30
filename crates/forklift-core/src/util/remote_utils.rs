@@ -7368,8 +7368,8 @@ fn held_elsewhere(info: &WarehouseInfo, pallet: &str) -> Vec<String> {
 ///
 /// The remote may apply a redaction after that handshake: a lift's own `@redactions` can be what
 /// brings it. A refusal of the content is then answered by a handshake read again, and the upload
-/// runs once more without what that one reports applied. The refusal may also be this warehouse's
-/// own: a recipe whose redaction is applied here is gone, so it can be neither offered nor read.
+/// runs once more without what that one reports applied. The refusal may also come from the walk: a
+/// recipe whose read is refused as redacted, here or by a cache's origin, cannot be offered.
 /// Only a redaction of what the refused run offered, or could not read for that reason, is worth
 /// another run, and each is learned once, so there are at most as many repeats as such objects.
 /// When the remote reports none, the refusal ends the upload. What a refused run had already sent
@@ -7417,8 +7417,8 @@ async fn upload_history(client: &RemoteClient,
 
 /// One run of [`upload_history`], offering none of `redacted`, the content whose redaction the
 /// remote reports applied. `offered` is set to the objects its walk offers the remote, and the
-/// recipes it would have offered but for their redaction applied here. One of those ends the run
-/// before anything is negotiated: the remote would not take the history without it.
+/// recipes it would have offered had their read not been refused as redacted. One of those ends the
+/// run before anything is negotiated: the walk cannot name its chunks.
 async fn upload_history_without(redacted: &HashSet<String>,
                                 offered: &mut HashSet<String>,
                                 client: &RemoteClient,
@@ -7615,8 +7615,8 @@ struct Walk {
 ///
 /// Content in `redacted` or `withheld` is never offered: the walk neither offers a file entry
 /// naming it nor descends such a recipe, nor offers a chunk it names. The withheld content it met
-/// is in the result's [`LeftOut::met_withheld`]. A recipe whose redaction is applied in this
-/// warehouse is gone from it: the walk goes on past one and reports it in [`LeftOut::gone`].
+/// is in the result's [`LeftOut::met_withheld`]. The walk goes on past a recipe whose
+/// read is refused as redacted, and reports it in [`LeftOut::gone`].
 fn walk_lift_closure(new_parcels: &[String],
                      chunking_supported: bool,
                      redacted: &HashSet<String>,
@@ -7702,8 +7702,8 @@ struct LeftOut {
     /// Content the remote's host withholds.
     withheld: HashSet<String>,
 
-    /// The recipes the walk could not read because their redaction is applied in this warehouse,
-    /// each with the refusal its read answered.
+    /// The recipes whose read was refused as redacted, here or by a cache's origin, each with that
+    /// refusal.
     gone: BTreeMap<String, String>,
 
     /// The withheld content the walk met where it would otherwise have offered it.
