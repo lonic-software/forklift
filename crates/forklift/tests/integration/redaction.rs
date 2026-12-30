@@ -1957,39 +1957,40 @@ fn a_lift_sends_no_chunk_of_a_file_the_server_applied_a_redaction_of() {
 
 /// One lift moves a warehouse holding an applied redaction to a remote that has none of it. The
 /// lift itself brings `@redactions`, and the remote applies the redaction then, after the handshake
-/// that listed none; the history naming the content still lands, without it. One file is chunked:
-/// the warehouse that moves never held its recipe, so its own store refuses the walk.
+/// that listed none; the history naming the content still lands, without it. For a plain file the
+/// remote refuses the upload; for a chunked one the warehouse that moves lacks the recipe, so the
+/// refusal is its own.
 ///
 /// Revert: take the remote's applied redactions from the lift's first handshake only → the lift
 /// is refused with `content_redacted`.
 #[test]
 fn a_first_lift_that_brings_a_redaction_lands_the_history_naming_its_content() {
-    let source = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-move-source-{}", std::process::id())));
-    let target = Server::start(&std::env::temp_dir()
-        .join(format!("forklift-redaction-move-target-{}", std::process::id())));
-    let secret = b"TOKEN=hunter2\n";
+    for (name, content) in [
+        ("secret.env", b"TOKEN=hunter2\n".to_vec()),
+        ("big.bin", chunked_content(0x2545_f491_4f6c_dd1d)),
+    ] {
+        let source = Server::start(&std::env::temp_dir()
+            .join(format!("forklift-redaction-move-source-{}-{}", name, std::process::id())));
+        let target = Server::start(&std::env::temp_dir()
+            .join(format!("forklift-redaction-move-target-{}-{}", name, std::process::id())));
 
-    let owner = Warehouse::cloned("move-owner", &source.url);
-    let leak = owner.leaked("secret.env", secret);
-    // Taking the file out leaves it on disk, where the next load would find it.
-    forklift_core::util::file_utils::remove_file(owner.root.join("secret.env")).unwrap();
-    let chunked_leak = owner.leaked("big.bin", &chunked_content(0x2545_f491_4f6c_dd1d));
-    owner.run_ok(&["lift"]);
-    let hash = hash_of(secret);
-    recorded_hash(&owner, &format!("{}:secret.env", leak), "leaked token");
-    recorded_hash(&owner, &format!("{}:big.bin", chunked_leak), "leaked dump");
-    owner.run_ok(&["lift"]);
+        let owner = Warehouse::cloned(&format!("move-owner-{}", name), &source.url);
+        let leak = owner.leaked(name, &content);
+        owner.run_ok(&["lift"]);
+        let recorded = recorded_hash(&owner, &format!("{}:{}", leak, name), "leaked");
+        let hash = recorded["data"]["hash"].as_str().unwrap();
+        owner.run_ok(&["lift"]);
 
-    let mover = Warehouse::cloned("move-mover", &source.url);
-    mover.run_ok(&["config", "set", "remote.url", &target.url]);
-    mover.run_ok(&["lift"]);
+        let mover = Warehouse::cloned(&format!("move-mover-{}", name), &source.url);
+        mover.run_ok(&["config", "set", "remote.url", &target.url]);
+        mover.run_ok(&["lift"]);
 
-    assert_eq!(target.main(), owner.head("main"));
-    let (status, body) = http(&target.url, "GET", &format!("/v1/objects/{}", hash), b"");
-    assert!(status.contains("410"), "the target applied the redaction: {} {}", status, body);
-    let (status, _) = http(&target.url, "GET", &format!("/v1/objects/{}", leak), b"");
-    assert!(status.contains("200"), "the parcel that held the content is there: {}", status);
+        assert_eq!(target.main(), owner.head("main"), "{}", name);
+        let (status, body) = http(&target.url, "GET", &format!("/v1/objects/{}", hash), b"");
+        assert!(status.contains("410"), "the target applied the redaction of {}: {} {}", name, status, body);
+        let (status, _) = http(&target.url, "GET", &format!("/v1/objects/{}", leak), b"");
+        assert!(status.contains("200"), "the parcel that held {} is there: {}", name, status);
+    }
 }
 
 /// While forklift-server owes the deletion of a chunked file's redaction, it serves the chunks only
