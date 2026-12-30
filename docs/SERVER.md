@@ -312,8 +312,10 @@ admission_cache_secs = 60                                    # optional, 0-86400
 Every hook is invoked by the **server**, never the client — the server holds the URLs
 and secrets, and each request carries a Blake3 keyed MAC (the endpoint must verify it —
 see the spec). `authentication` and `admission` fail **closed**: an unreachable hook
-refuses requests with `503`, it never becomes an open door. Events are delivered
-at-least-once with backoff and logged when dropped. `resolution` powers
+refuses requests with `503`, it never becomes an open door. Events are **best effort**: each
+is attempted five times over about two and a half minutes, then dropped, and one still waiting
+when the server stops is lost (Operations, below, names the log line to alarm on). `resolution`
+powers
 `POST /v1/resolve` (`history` / `office list` name display) — server-mediated so the
 resolution policy is enforced, and best-effort so a failure just shows pseudonyms.
 Verification (signatures, office chain, privileges) is never hookable — a hook can
@@ -341,6 +343,12 @@ revocation by more than about a day.
   other reason (wrong permissions, a folder in its place, a volume without file locks, the server
   out of file handles) is a fault of its own: under `--warehouses`, a 500, with the file and the error in the log, and the
   next request tries again; under `--root`, the server does not start.
+- **Dropped events:** with an events hook configured, alarm on the `ERROR` line
+  `an event was dropped after 5 delivery attempts`. Its `event` field gives the kind, but not
+  the warehouse or the pallet, so after one, have the consumer read every pallet head again. Each
+  failed attempt before it logs a `WARN` line, `the events hook refused the event` or
+  `the events hook is unreachable`. An event lost because the server stopped before delivering it
+  logs no `ERROR` line, so have the consumer read the heads again after a restart too.
 - **Bundles:** `forklift-server bundle --root …` builds the snapshot served at
   `/v1/bundles/latest` (fast cloning); `rebuild_after_lifts` automates it. The
   bundle is written atomically and streamed, so rebuilds never interrupt serving. A build

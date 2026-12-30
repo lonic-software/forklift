@@ -99,8 +99,8 @@ pub struct AdmissionHookResponse {
     pub reason: Option<String>,
 }
 
-/// `event` (cold path, queue + retry): a side-effect notification. Delivery is
-/// at-least-once with retries; the response body is ignored (any 2xx = delivered).
+/// `event` (cold path, best effort): a side-effect notification. The sender retries, but may
+/// deliver an event twice or never; the response body is ignored (any 2xx = delivered).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct HookEvent {
     /// What happened: one of the `EVENT_*` constants.
