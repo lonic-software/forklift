@@ -49,12 +49,12 @@ use forklift_core::model::remote::{ServedRedaction, ServedRedactionState};
 use forklift_core::util::applied_redactions;
 use forklift_core::util::pallet_utils::{PalletNamespace, PalletRef};
 use forklift_core::util::redaction_utils::{self, HoldingWalk, Redaction, WalkObjects, WalkProgress, REDACTIONS_PALLET_NAME};
-use forklift_core::util::{file_utils, object_utils};
+use forklift_core::util::object_utils;
 
 use super::withholding::Withholding;
 use super::Head;
 use crate::error::{HeadError, HeadResult};
-use crate::scratch::{materialize_state, MirroredObjects, Mirror, Scratch};
+use crate::scratch::{forget_object, materialize_state, MirroredObjects, Mirror, Scratch};
 use crate::store::{ItemKey, ItemWrite, ObjectStore, RedactionWrite, RefListing, RefStore};
 
 /// The version of the redaction item's record this build writes and reads.
@@ -743,13 +743,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let scratch = self.scratch().map_err(HeadError::internal)?;
 
         scratch
-            .scoped(|| {
-                match file_utils::remove_file(file_utils::get_path_for_object_file(hash)?) {
-                    Ok(()) => Ok(()),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    Err(error) => Err(format!("Error while evicting redacted object {} from the scratch: {}", hash, error)),
-                }
-            })
+            .scoped(|| forget_object(hash))
             .map_err(HeadError::internal)
     }
 

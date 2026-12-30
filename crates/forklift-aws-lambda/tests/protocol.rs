@@ -19,7 +19,7 @@ use forklift_aws_lambda::reissue::request_token;
 use forklift_aws_lambda::error::Status;
 use forklift_aws_lambda::head::{ObjectReadResult, ObjectWriteResult, TrustResult, SEAL_INSTALL_RESERVE, SEAL_LIFT_RESERVE};
 use forklift_aws_lambda::memory::{MemoryObjectStore, MemoryRefStore};
-use forklift_aws_lambda::scratch::Scratch;
+use forklift_aws_lambda::scratch::{MirroredObjects, Scratch};
 use forklift_aws_lambda::store::{
     ExpectedHead, ItemKey, ItemWrite, RedactionWrite, RefHead, RefListing,
     CasOutcome, ObjectStore, OfficePrecondition, RedactionsPrecondition, PromoteOutcome, PutOutcome, RefStore,
@@ -33,7 +33,7 @@ use forklift_core::util::authority_utils::Principal;
 use forklift_core::model::remote::{HoldAnswer, RefUpdateRequest, ServedRedactionState, ServedWithholdingState, TrustAnchorDto};
 use forklift_core::util::office_utils::{self, OFFICE_PALLET_NAME};
 use forklift_core::util::pallet_utils;
-use forklift_core::util::redaction_utils::REDACTIONS_PALLET_NAME;
+use forklift_core::util::redaction_utils::{WalkObjects, REDACTIONS_PALLET_NAME};
 use forklift_core::util::{bundle_utils, file_utils, object_utils, sign_utils};
 
 // ---------------------------------------------------------------------------------------
@@ -2077,6 +2077,93 @@ fn a_pooled_scratch_amortizes_the_mirror_and_is_keyed_by_warehouse() {
     // leaves no directories behind.
     let _ = file_utils::remove_dir_all(alpha.root());
     let _ = file_utils::remove_dir_all(beta.root());
+}
+
+/// A copy in a warm scratch that no longer reads is taken from the object store again, so one
+/// damaged file does not fail every later request of the container. Every object of a trusted
+/// warehouse (parcels, trees, office records, file content) is damaged in the scratch before the
+/// head's first request, as a restarted runtime finds a scratch its predecessor left. Mutations:
+/// answer the damaged read from `read_mirrored` or from `batch`, or mirror a record without
+/// reading it → red.
+#[test]
+fn a_damaged_scratch_copy_is_read_from_the_store_again() {
+    let area = Area::new("damaged-scratch");
+    prepare(&area, "wh");
+    area.forklift("wh", &["office", "enroll"]);
+    for version in ["v1\n", "v2\n"] {
+        area.write_file("wh/dir/f.txt", version);
+        area.forklift("wh", &["load", "."]);
+        area.forklift("wh", &["stack", "-m", "signed"]);
+    }
+    let harvest = harvest(&area.path("wh"));
+    let mut hashes: Vec<String> = harvest.objects.keys().cloned().collect();
+    hashes.sort();
+
+    let warehouse = format!("damaged-{}-{}", std::process::id(), unique_suffix());
+    let scratch = Scratch::shared(&warehouse).expect("shared scratch");
+    let damage = |hash: &str| {
+        let _scope = StorageRootScope::enter(scratch.root());
+        let path = file_utils::get_path_for_object_file(hash).expect("the loose path");
+        std::fs::create_dir_all(path.parent().expect("a fan folder")).expect("the fan folder");
+        std::fs::write(&path, b"not an object").expect("damage the copy");
+        file_utils::retrieve_object_by_hash_uncached(hash).expect_err("the damaged copy must not read");
+    };
+
+    let serve = |head: &Head<MemoryObjectStore, MemoryRefStore>| {
+        upload_all(head, &harvest);
+        head.put_trust(&Principal::Static, harvest.trust.as_ref().expect("trust")).expect("plant trust");
+        for pallet in ["@office", "main"] {
+            let request = RefUpdateRequest { old_head: None, new_head: harvest.head_of(pallet).expect("a head"), tombstone: None };
+            head.ref_update(&Principal::Static, pallet, &request).unwrap_or_else(|error| panic!("lift {}: {}", pallet, error));
+        }
+    };
+    let bundle = |head: &Head<MemoryObjectStore, MemoryRefStore>, asked: &[String]| {
+        match head.batch(asked).expect("batch").delivery {
+            BatchDelivery::Bundle(bundle) => bundle,
+            BatchDelivery::Redirect(url) => panic!("an inline store redirected to {}", url),
+        }
+    };
+
+    let clean = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+    serve(&clean);
+    let whole = bundle(&clean, &hashes);
+
+    let head = Head::pooled(
+        MemoryObjectStore::new(),
+        MemoryRefStore::new(),
+        &warehouse,
+        std::time::SystemTime::now() + std::time::Duration::from_secs(600),
+    );
+    hashes.iter().for_each(|hash| damage(hash));
+    serve(&head);
+
+    hashes.iter().for_each(|hash| damage(hash));
+    assert!(bundle(&head, &hashes) == whole, "a batch over a damaged scratch carries every object");
+    {
+        let _scope = StorageRootScope::enter(scratch.root());
+        for hash in &hashes {
+            let read = file_utils::retrieve_object_by_hash_uncached(hash).expect("the copy was replaced");
+            assert_eq!(&read[..], &harvest.objects[hash][..]);
+        }
+    }
+
+    // The walk a takedown and a redaction read with mends a copy the same way.
+    let main = harvest.head_of("main").expect("a head");
+    damage(&main);
+    {
+        let _scope = StorageRootScope::enter(scratch.root());
+        let parcel = MirroredObjects::new(&head.objects).load_parcel(&main).expect("the walk reads the parcel");
+        assert_eq!(parcel.description.as_deref(), Some("signed"));
+    }
+
+    // One the object store lacks is absent, however the scratch came to hold a copy.
+    let unknown = "a".repeat(64);
+    damage(&unknown);
+    let mut asked = hashes.clone();
+    asked.push(unknown);
+    assert!(bundle(&head, &asked) == whole, "an object the store lacks is left out");
+
+    let _ = file_utils::remove_dir_all(scratch.root());
 }
 
 /// A monotonically increasing suffix, so a scratch key is unique to this run.

@@ -50,14 +50,14 @@ use serde::{Deserialize, Serialize};
 
 use forklift_core::util::haul_utils::{self, HAUL_PALLET_NAME};
 use forklift_core::util::pallet_utils::PalletNamespace;
-use forklift_core::util::{file_utils, object_utils};
+use forklift_core::util::object_utils;
 use forklift_core::util::withholding as withholding_utils;
 
 use super::redaction::{epoch_seconds, late_sweep_due, Budget, INVOCATION_CEILING, LATE_SWEEP_MARGIN, SWEEP_LEASE_MARGIN};
 use super::withholding::DigestFill;
 use super::Head;
 use crate::error::{HeadError, HeadResult};
-use crate::scratch::{materialize_state, Mirror};
+use crate::scratch::{materialize_state, read_mirrored, Mirror};
 use crate::store::{ItemKey, ItemWrite, ObjectStore, RefStore};
 
 /// The version of the fence item this build writes and reads.
@@ -847,27 +847,32 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
                 census.visited.insert(node.hash().to_string());
 
-                if !self.mirror(node.hash())? {
-                    // Absent, as core's live set treats it: what it alone names is named by
-                    // nothing that can be read.
-                    continue;
-                }
-
+                // One the store lacks is absent, as core's live set treats it: what it alone names
+                // is named by nothing that can be read.
                 match node {
                     Node::Parcel(hash) => {
-                        let parcel = object_utils::load_parcel(&hash)?;
+                        let Some(parcel) = read_mirrored(&self.objects, &hash, object_utils::load_parcel)? else {
+                            continue;
+                        };
+                        let parcel = parcel?;
                         census.frontier.push(Node::Tree(parcel.tree_hash));
                         census.frontier.extend(parcel.parents.into_iter().map(Node::Parcel));
                     }
                     Node::Tree(hash) => {
-                        let tree = object_utils::load_tree_shared(&hash)?;
+                        let Some(tree) = read_mirrored(&self.objects, &hash, object_utils::load_tree_shared)? else {
+                            continue;
+                        };
+                        let tree = tree?;
                         census.frontier.extend(tree.get_subtrees().map(|(_, subtree)| Node::Tree(subtree.hash.clone())));
                         census.frontier.extend(tree.get_files()
                             .filter(|(_, file)| file.item_type.is_chunked() && !applied.contains(&file.hash))
                             .map(|(_, file)| Node::Recipe(file.hash.clone())));
                     }
                     Node::Recipe(hash) => {
-                        census.named.extend(object_utils::recipe_chunk_hashes(&hash)?.into_iter().filter(|chunk| wanted.contains(chunk)));
+                        let Some(chunks) = read_mirrored(&self.objects, &hash, object_utils::recipe_chunk_hashes)? else {
+                            continue;
+                        };
+                        census.named.extend(chunks?.into_iter().filter(|chunk| wanted.contains(chunk)));
                     }
                 }
             }
@@ -915,21 +920,6 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         }
 
         Ok(roots)
-    }
-
-    /// Mirror `hash` into the current scratch unless it is there already.
-    ///
-    /// # Returns
-    /// * `Ok(bool)` - Whether the store holds it.
-    fn mirror(&self, hash: &str) -> Result<bool, String> {
-        if file_utils::does_object_exist(hash)? {
-            return Ok(true);
-        }
-
-        match self.objects.get(hash)? {
-            Some(bytes) => object_utils::store_object_bytes(hash, &bytes).map(|_| true),
-            None => Ok(false),
-        }
     }
 
     /// Delete every chunk the frozen census of the round `fence` holds found unnamed, its canonical
