@@ -162,7 +162,11 @@ impl RefStore for SharedRefs {
         self.0.get_item(key)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.0.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.0.list_withheld()
     }
 
@@ -1864,7 +1868,11 @@ impl RefStore for MarkedMidRequest {
         self.0.get_item(key)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.0.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.0.list_withheld()
     }
 
@@ -1914,7 +1922,7 @@ fn every_request_is_gated_on_the_warehouse_format() {
     let live = format!("{}>{} operator 0 {}", now, AWS_FORMAT + 1, format::epoch_now() + format::MARK_LEASE);
     let lapsed = format!("{}>{} operator 0 1", now, AWS_FORMAT + 1);
     let four_fields = format!("{}>{} operator 0", now, AWS_FORMAT + 1);
-    let (next, older, oldest) = ((AWS_FORMAT + 1).to_string(), (AWS_FORMAT - 1).to_string(), (AWS_FORMAT - 2).to_string());
+    let (next, older, oldest) = ((AWS_FORMAT + 1).to_string(), (AWS_FORMAT - 1).to_string(), (format::CHAIN.floor() - 1).to_string());
     for (state, says) in [
         (Some(live.as_str()), format!("being upgraded from format {} to format {} by a version", now, AWS_FORMAT + 1)),
         (Some(lapsed.as_str()), "may have stopped".to_string()),

@@ -39,7 +39,7 @@ use forklift_aws_lambda::reissue::request_token;
 use forklift_aws_lambda::aws::s3::parse_staging_key;
 use forklift_aws_lambda::aws::{build_clients, build_stores, AwsConfig, DynamoOps, S3Ops};
 use forklift_aws_lambda::store::{
-    ExpectedHead, ItemKey, ItemWrite, RedactionWrite, RefHead,
+    ExpectedHead, ItemKey, ItemWrite, ItemsRead, RedactionWrite, RefHead,
     CasOutcome, ObjectAccess, ObjectStore, OffloadedResponse, OfficePrecondition, RedactionsPrecondition, PromoteOutcome, PutOutcome,
     PutTarget, RefStore, SealLift, SignatureOutcome, TrustOutcome, TrustWriteOutcome,
 };
@@ -1651,8 +1651,7 @@ use aws_items::seals;
 /// FORK-486: a withheld item over real DynamoDB whose `state` is missing or not a string refuses
 /// the listing and a read of that item as `withheld_damaged`, never listed or read as absent,
 /// which would serve content its host withholds.
-/// Mutation: read such an item as absent in `get_item`, or leave `list_withheld`'s refusal
-/// unframed → red.
+/// Mutation: read such an item as absent in `get_item`, or drop its row from `list_withheld` → red.
 #[tokio::test(flavor = "multi_thread")]
 async fn dynamo_ref_store_refuses_a_withheld_item_with_no_readable_state() {
     use aws_sdk_dynamodb::types::AttributeValue;
@@ -1687,11 +1686,14 @@ async fn dynamo_ref_store_refuses_a_withheld_item_with_no_readable_state() {
         tokio::task::spawn_blocking(move || {
             let damaged = |refused: &str| forklift_core::error::frames_code(refused, forklift_core::error::RefusalCode::WithheldDamaged);
 
-            let listed = refs.list_withheld().expect_err(shape);
+            let listed = forklift_aws_lambda::withheld::list(&refs).expect_err(shape);
             assert!(damaged(&listed), "list, {}: {}", shape, listed);
 
             let read = refs.get_item(ItemKey::Withheld(&hash)).expect_err(shape);
             assert!(damaged(&read), "get, {}: {}", shape, read);
+
+            let together = refs.get_items_together([ItemKey::Withheld(&hash), ItemKey::WithheldWitness(&hash)]).expect_err(shape);
+            assert!(damaged(&together), "transactional read, {}: {}", shape, together);
         })
         .await
         .expect("the reads");
@@ -3336,6 +3338,30 @@ async fn dynamo_ref_store_lists_every_withheld_item_of_its_warehouse() {
         assert_eq!(listed.iter().map(|entry| entry.hash.clone()).collect::<Vec<_>>(), hashes);
         assert!(listed.iter().all(|entry| entry.item.statement == statement));
         assert!(forklift_aws_lambda::withheld::list(&other).expect("list another").is_empty());
+
+        // The transactional read answers in the order asked, absent or present, and an item with no
+        // witness, confirmed by it, is damage; adding it again makes the witness anew.
+        let pair = [ItemKey::Withheld(&first), ItemKey::WithheldWitness(&first)];
+        let read = |refs: &DynamoRefStore, pair| match refs.get_items_together(pair).expect("the transactional read") {
+            ItemsRead::Read(states) => states,
+            ItemsRead::Contended => panic!("nothing contends with this read"),
+        };
+        assert_eq!(read(&refs, pair), [None, None]);
+
+        let alone = forklift_aws_lambda::withheld::encode(&forklift_aws_lambda::withheld::WithheldItem::new("order", 7));
+        let write = ItemWrite { key: pair[0], state: &alone, expected: None };
+        let fence = format::gate(&refs).expect("served");
+        assert_eq!(refs.put_items(&[write], &fence).expect("the item alone"), RedactionWrite::Written);
+        assert_eq!(read(&refs, pair), [Some(alone.clone()), None]);
+        assert_eq!(read(&refs, [pair[1], pair[0]]), [None, Some(alone)]);
+
+        let refused = forklift_aws_lambda::withheld::list(&refs).expect_err("an item with no witness");
+        assert!(forklift_core::error::frames_code(&refused, forklift_core::error::RefusalCode::WithheldDamaged), "{}", refused);
+        assert!(refused.contains(&first), "{}", refused);
+
+        let mended = forklift_aws_lambda::withheld::add(&refs, &first, "order").expect("add again");
+        assert!(mended.lost.witness && !mended.lost.item, "{:?}", mended);
+        assert_eq!(forklift_aws_lambda::withheld::list(&refs).expect("list again").len(), hashes.len() + 1);
     })
     .await
     .expect("the withheld items");

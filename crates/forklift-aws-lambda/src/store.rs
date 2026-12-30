@@ -255,6 +255,10 @@ pub enum ItemKey<'a> {
     /// The withheld item of this hash: the host's statement, and how far withholding it has got
     /// (`crate::withheld`).
     Withheld(&'a str),
+    /// The witness of this hash's withheld item: that the host ever withheld it. It is written with
+    /// the item, in one transaction, and neither is ever removed, so one without the other is
+    /// damage (`crate::withheld`).
+    WithheldWitness(&'a str),
     /// The chunk fence: which round of chunk deletion runs, and how far it is. Every ref update
     /// conditions on it.
     ChunkFence,
@@ -274,6 +278,26 @@ pub struct ItemWrite<'a> {
     pub key: ItemKey<'a>,
     pub state: &'a str,
     pub expected: Option<&'a str>,
+}
+
+/// One row of [`RefStore::list_withheld`], as the table holds it: its whole sort key and its
+/// state, `None` when it carries none that is a string. What the row means, and whether it is
+/// damage, is `crate::withheld`'s to judge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithheldRow {
+    pub entity: String,
+    pub state: Option<String>,
+}
+
+/// The outcome of [`RefStore::get_items_together`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemsRead {
+    /// What each item held at one moment, in the order of the keys: its stored state, or `None`
+    /// when there was no such item.
+    Read([Option<String>; 2]),
+    /// The read was cancelled or refused by contention or throttling, which says nothing of the
+    /// items: read again after a pause.
+    Contended,
 }
 
 /// The trust seal's part in an anchor write: the write lands only while the seal item still holds
@@ -841,12 +865,22 @@ pub trait RefStore {
         Err("This ref store keeps no redaction items.".to_string())
     }
 
-    /// Every withheld item of the warehouse, each as its hash and its stored state, read strongly
-    /// consistently and in full, so a withhold made before the read began is listed.
+    /// The states of the two items at `keys` as they stood together at one moment: a transaction
+    /// that writes both is seen whole or not at all, which two [`get_item`](RefStore::get_item)
+    /// calls cannot promise. An item there that carries no readable state is an error, as it is
+    /// for `get_item`.
     ///
+    /// It has no default, so a store wrapping another cannot compile without forwarding it.
+    fn get_items_together(&self, keys: [ItemKey<'_>; 2]) -> Result<ItemsRead, String>;
+
+    /// Every row of the warehouse whose sort key begins with `withheld`, the withheld items and
+    /// their witnesses together, read strongly consistently and in full, so a withhold made before
+    /// the read began is listed. A row is returned as it is, whatever its key's kind or state.
+    ///
+    /// One withhold in flight may show one of its two rows alone: the read is not a transaction.
     /// In no particular order. It has no default, so a store wrapping another cannot compile
     /// without forwarding it.
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String>;
+    fn list_withheld(&self) -> Result<Vec<WithheldRow>, String>;
 
     /// Make every write of `writes` at once, or none: each on condition that its item still holds
     /// what it expects, and all on condition that the format item still holds what `format`

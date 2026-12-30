@@ -15,6 +15,7 @@
 //! | `<warehouse>` | `format`         | `state = <state>`  | the warehouse's format         |
 //! | `<warehouse>` | `redaction#<hash>` | `state = <json>` | where one redaction stands     |
 //! | `<warehouse>` | `withheld#<hash>` | `state = <json>` | content its host withholds     |
+//! | `<warehouse>` | `withheld-witness#<hash>` | `state = <json>` | that it was ever withheld |
 //! | `<warehouse>` | `chunk-fence`    | `state = <json>`   | the round of chunk deletion    |
 //! | `<warehouse>` | `chunk-ledger`   | `state = <json>`   | the recipes chunk rounds owe   |
 //! | `<warehouse>` | `trust-seal`     | `state = <json>`   | the trust seal                 |
@@ -49,8 +50,12 @@
 //!
 //! A withheld item exists for each hash the warehouse's host withholds (`crate::withheld`): its
 //! `state` is a versioned JSON record of the host's statement and how far withholding the content
-//! has got. It is written the same way, and listed with one strongly consistent `Query` on
-//! `withheld#`, as pallets are ([`RefStore::list_withheld`]).
+//! has got. Beside each stands a witness, which holds a version and nothing else. The operator
+//! writes the two in one transaction and nothing removes either, so one alone is damage. Both are
+//! listed with one strongly consistent `Query` on `withheld`, as pallets are
+//! ([`RefStore::list_withheld`]). A `Query` may see one row of a transaction and not the other, so
+//! the two rows of one hash are read together with a `TransactGetItems`
+//! ([`RefStore::get_items_together`]).
 //!
 //! The table's key schema must be `wh` (S, partition) and `entity` (S, sort); a deployment
 //! provisions it that way (the integration test creates exactly this table).
@@ -108,11 +113,12 @@ use std::time::Duration;
 
 use aws_sdk_dynamodb::config::retry::RetryConfig;
 use aws_sdk_dynamodb::config::timeout::TimeoutConfig;
+use aws_sdk_dynamodb::operation::transact_get_items::TransactGetItemsError;
 use aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError;
 use aws_smithy_runtime_api::client::result::SdkError;
 use aws_sdk_dynamodb::types::{
-    AttributeValue, CancellationReason, ConditionCheck, Put, ReturnValuesOnConditionCheckFailure,
-    TransactWriteItem, Update,
+    AttributeValue, CancellationReason, ConditionCheck, Get, ItemResponse, Put, ReturnValuesOnConditionCheckFailure,
+    TransactGetItem, TransactWriteItem, Update,
 };
 
 use forklift_core::error::{CoreError, RefusalCode};
@@ -127,9 +133,9 @@ use crate::aws::sdk::describe;
 use crate::blocking::AsyncBridge;
 use crate::reissue::request_token;
 use crate::store::{
-    CasOutcome, ExpectedHead, FormatFence, FormatStore, ItemKey, ItemWrite, OfficePrecondition, RedactionWrite, RedactionsPrecondition,
+    CasOutcome, ExpectedHead, FormatFence, FormatStore, ItemKey, ItemWrite, ItemsRead, OfficePrecondition, RedactionWrite, RedactionsPrecondition,
     RefHead, RefListing,
-    RefStore, SealLift, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome, TRANSACTION_ATTEMPT_TIMEOUT,
+    RefStore, SealLift, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome, WithheldRow, TRANSACTION_ATTEMPT_TIMEOUT,
 };
 
 /// The partition-key attribute: the warehouse id.
@@ -155,6 +161,11 @@ pub(crate) const ENTITY_FORMAT: &str = "format";
 pub(crate) const ENTITY_REDACTION_PREFIX: &str = "redaction#";
 /// The sort-key prefix of a withheld item: `withheld#<hash>`.
 pub(crate) const ENTITY_WITHHELD_PREFIX: &str = "withheld#";
+/// The sort-key prefix of a withheld item's witness: `withheld-witness#<hash>`.
+pub(crate) const ENTITY_WITNESS_PREFIX: &str = "withheld-witness#";
+/// What the sort key of every row about withholding begins with, whatever its kind: the listing's
+/// `Query` reads them all.
+pub(crate) const ENTITY_WITHHELD_ROWS: &str = "withheld";
 /// The sort key of the single chunk fence item.
 pub(crate) const ENTITY_CHUNK_FENCE: &str = "chunk-fence";
 /// The sort key of the single chunk ledger item.
@@ -167,6 +178,7 @@ pub(crate) fn item_entity(key: ItemKey<'_>) -> String {
     match key {
         ItemKey::Redaction(hash) => format!("{}{}", ENTITY_REDACTION_PREFIX, hash),
         ItemKey::Withheld(hash) => format!("{}{}", ENTITY_WITHHELD_PREFIX, hash),
+        ItemKey::WithheldWitness(hash) => format!("{}{}", ENTITY_WITNESS_PREFIX, hash),
         ItemKey::ChunkFence => ENTITY_CHUNK_FENCE.to_string(),
         ItemKey::ChunkLedger => ENTITY_CHUNK_LEDGER.to_string(),
         ItemKey::TrustSeal => ENTITY_TRUST_SEAL.to_string(),
@@ -243,17 +255,17 @@ pub(crate) fn damaged_pallet_item(entity: &str, why: &str) -> String {
     .into()
 }
 
-/// The `state` attribute of the withheld item at `entity`. One that is missing or is not a string
-/// is a `withheld_damaged` framed refusal (`crate::withheld::damaged`), never an item read as
-/// absent, which would serve content its host withholds.
-fn withheld_state(entity: &str, item: &HashMap<String, AttributeValue>) -> Result<String, String> {
+/// The `state` attribute of the item at `key`. One that is missing or is not a string is an
+/// error, never an item read as absent, which would start a redaction over as pending, or a round
+/// of chunk deletion over. For a withheld item or its witness, where absent would serve content
+/// its host withholds, it is a `withheld_damaged` framed refusal (`crate::withheld::Damage`).
+fn state_of(key: ItemKey<'_>, item: &HashMap<String, AttributeValue>) -> Result<String, String> {
     match item.get(ATTR_STATE).and_then(|value| value.as_s().ok()) {
         Some(state) => Ok(state.clone()),
-        None => Err(crate::withheld::damaged(format!(
-            "The item {} carries no state this build can read, so what this warehouse's host \
-            withholds cannot be told. Nothing was written over it.",
-            entity.escape_debug()
-        ))),
+        None if matches!(key, ItemKey::Withheld(_) | ItemKey::WithheldWitness(_)) => {
+            Err(crate::withheld::Damage::Stateless { entity: &item_entity(key) }.refusal())
+        }
+        None => Err(format!("The item {} carries no state this build can read.", item_entity(key))),
     }
 }
 
@@ -837,11 +849,8 @@ fn classify(layout: &[Precondition], reasons: &[CancellationReason]) -> Result<R
 
     let named: Vec<&str> =
         reasons.iter().filter_map(CancellationReason::code).filter(|code| *code != "None").collect();
-    let transient = |code: &&str| {
-        matches!(*code, "TransactionConflict" | "ThrottlingError" | "ProvisionedThroughputExceeded")
-    };
 
-    if !named.is_empty() && named.iter().all(transient) {
+    if !named.is_empty() && named.iter().all(|code| transient(code)) {
         return Ok(Refusal::Transient(TransientCause::Contended));
     }
 
@@ -850,6 +859,34 @@ fn classify(layout: &[Precondition], reasons: &[CancellationReason]) -> Result<R
         precondition: {:?}",
         reasons.iter().map(CancellationReason::code).collect::<Vec<_>>()
     ))
+}
+
+/// Whether the cancellation reason `code` names contention or throttling, which says nothing of
+/// the items a transaction named.
+fn transient(code: &str) -> bool {
+    matches!(code, "TransactionConflict" | "ThrottlingError" | "ProvisionedThroughputExceeded")
+}
+
+/// Whether a refused `TransactGetItems` was refused by contention or throttling alone, so the same
+/// read may succeed after a pause. The SDK never retries a cancelled one itself. A cancellation
+/// that names no reason, or any other, is a fault a retry cannot be expected to pass.
+fn read_contended(err: &TransactGetItemsError) -> bool {
+    use TransactGetItemsError as E;
+
+    match err {
+        E::TransactionCanceledException(failure) => {
+            let mut named = failure
+                .cancellation_reasons()
+                .iter()
+                .filter_map(CancellationReason::code)
+                .filter(|code| *code != "None")
+                .peekable();
+
+            named.peek().is_some() && named.all(transient)
+        }
+        E::ProvisionedThroughputExceededException(_) | E::ThrottlingException(_) | E::RequestLimitExceeded(_) => true,
+        _ => false,
+    }
 }
 
 /// The transaction behind both pallet writers, built and not sent: the format fence, the action on
@@ -1120,22 +1157,19 @@ impl RefStore for DynamoRefStore {
         Ok(listing)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
-        let mut withheld = Vec::new();
+    fn list_withheld(&self) -> Result<Vec<WithheldRow>, String> {
+        let string = |item: &HashMap<String, AttributeValue>, name: &str| {
+            item.get(name).and_then(|value| value.as_s().ok()).cloned()
+        };
 
-        for item in self.bridge.block_on(self.query_prefix(ENTITY_WITHHELD_PREFIX))? {
-            let entity = item.get(ATTR_ENTITY).and_then(|value| value.as_s().ok());
-            let Some(hash) = entity.and_then(|entity| entity.strip_prefix(ENTITY_WITHHELD_PREFIX)) else {
-                continue;
-            };
-
-            // An item with no readable state is not one this build wrote; listing it as absent
-            // would serve content its host withholds.
-            let entity = format!("{}{}", ENTITY_WITHHELD_PREFIX, hash);
-            withheld.push((hash.to_string(), withheld_state(&entity, &item)?));
-        }
-
-        Ok(withheld)
+        self.bridge
+            .block_on(self.query_prefix(ENTITY_WITHHELD_ROWS))?
+            .iter()
+            .map(|item| {
+                let entity = string(item, ATTR_ENTITY).ok_or("DynamoDB query answered an item with no sort key.")?;
+                Ok(WithheldRow { entity, state: string(item, ATTR_STATE) })
+            })
+            .collect()
     }
 
     fn default_pallet(&self) -> Result<String, String> {
@@ -1150,18 +1184,39 @@ impl RefStore for DynamoRefStore {
                 return Ok(None);
             };
 
-            // A withheld item read as absent would serve what its host withholds.
-            if matches!(key, ItemKey::Withheld(_)) {
-                return withheld_state(&entity, &item).map(Some);
-            }
+            state_of(key, &item).map(Some)
+        })
+    }
 
-            // An item with no readable state is not one this build wrote; reading it as absent
-            // would start a redaction over as pending, or a round of chunk deletion over.
+    fn get_items_together(&self, keys: [ItemKey<'_>; 2]) -> Result<ItemsRead, String> {
+        const LABEL: &str = "DynamoDB transact_get_items";
 
-            match item.get(ATTR_STATE).and_then(|value| value.as_s().ok()) {
-                Some(state) => Ok(Some(state.clone())),
-                None => Err(format!("The item {} carries no state this build can read.", entity)),
-            }
+        let gets = keys.map(|key| {
+            let get = Get::builder()
+                .table_name(&self.table)
+                .set_key(Some(self.key(&item_entity(key))))
+                .build()
+                .expect("every required Get field is set");
+
+            TransactGetItem::builder().get(get).build()
+        });
+
+        self.bridge.block_on(async {
+            let output = match self.client.transact_get_items().set_transact_items(Some(gets.to_vec())).send().await {
+                Ok(output) => output,
+                Err(SdkError::ServiceError(context)) if read_contended(context.err()) => {
+                    return Ok(ItemsRead::Contended);
+                }
+                Err(err) => return Err(describe(LABEL, err)),
+            };
+
+            // One response per key, in the keys' order; one with no item in it is an absent item.
+            let [first, second] = output.responses() else {
+                return Err(format!("{} answered {} item(s) for 2 keys.", LABEL, output.responses().len()));
+            };
+            let state = |key, response: &ItemResponse| response.item().map(|item| state_of(key, item)).transpose();
+
+            Ok(ItemsRead::Read([state(keys[0], first)?, state(keys[1], second)?]))
         })
     }
 
@@ -1515,26 +1570,61 @@ mod tests {
         assert!(!ENTITY_TRUST.starts_with(ENTITY_PALLET_PREFIX));
     }
 
-    /// FORK-486: a withheld item whose `state` is missing or not a string is a `withheld_damaged`
-    /// refusal naming the item, never read as absent. Mutation: read it as `None` or leave the
+    /// FORK-486: a withheld item, or its witness, whose `state` is missing or not a string is a
+    /// `withheld_damaged` refusal naming the item, never read as absent. Mutation: read it as `None` or leave the
     /// refusal unframed → red.
     #[test]
     fn a_withheld_item_with_no_readable_state_is_withheld_damaged() {
-        let entity = format!("withheld#{}", "d".repeat(64));
+        let hash = "d".repeat(64);
         let item = |pairs: Vec<(&str, AttributeValue)>| -> HashMap<String, AttributeValue> {
             pairs.into_iter().map(|(name, value)| (name.to_string(), value)).collect()
         };
 
-        assert_eq!(withheld_state(&entity, &item(vec![(ATTR_STATE, s("{}"))])), Ok("{}".to_string()));
-
-        for (shape, item) in [
-            ("no state", item(vec![(ATTR_HEAD, s("x"))])),
-            ("a number state", item(vec![(ATTR_STATE, AttributeValue::N("1".into()))])),
+        for (key, entity) in [
+            (ItemKey::Withheld(&hash), format!("withheld#{}", hash)),
+            (ItemKey::WithheldWitness(&hash), format!("withheld-witness#{}", hash)),
         ] {
-            let refused = withheld_state(&entity, &item).expect_err(shape);
-            assert!(forklift_core::error::frames_code(&refused, RefusalCode::WithheldDamaged), "{}: {}", shape, refused);
-            assert!(refused.contains(&entity), "{}: {}", shape, refused);
+            assert_eq!(state_of(key, &item(vec![(ATTR_STATE, s("{}"))])), Ok("{}".to_string()));
+
+            for (shape, item) in [
+                ("no state", item(vec![(ATTR_HEAD, s("x"))])),
+                ("a number state", item(vec![(ATTR_STATE, AttributeValue::N("1".into()))])),
+            ] {
+                let refused = state_of(key, &item).expect_err(shape);
+                assert!(forklift_core::error::frames_code(&refused, RefusalCode::WithheldDamaged), "{}: {}", shape, refused);
+                assert!(refused.contains(&entity), "{}: {}", shape, refused);
+            }
         }
+    }
+
+    /// A transactional read refused by contention or throttling is tried again by its caller; one
+    /// refused for any other reason, or for none it names, is an error.
+    /// Mutation: take every cancelled transaction for contention → red.
+    #[test]
+    fn only_contention_and_throttling_make_a_transactional_read_worth_trying_again() {
+        use aws_sdk_dynamodb::types::error::{ResourceNotFoundException, ThrottlingException, TransactionCanceledException};
+
+        let cancelled = |codes: &[&str]| {
+            let reasons = codes.iter().map(|code| CancellationReason::builder().code(*code).build()).collect();
+            TransactGetItemsError::TransactionCanceledException(
+                TransactionCanceledException::builder().set_cancellation_reasons(Some(reasons)).build(),
+            )
+        };
+
+        for (codes, contended) in [
+            (&["TransactionConflict", "None"][..], true),
+            (&["None", "TransactionConflict"], true),
+            (&["ThrottlingError", "ProvisionedThroughputExceeded"], true),
+            (&["TransactionConflict", "ValidationError"], false),
+            (&["ItemCollectionSizeLimitExceeded", "None"], false),
+            (&["None", "None"], false),
+            (&[], false),
+        ] {
+            assert_eq!(read_contended(&cancelled(codes)), contended, "{:?}", codes);
+        }
+
+        assert!(read_contended(&TransactGetItemsError::ThrottlingException(ThrottlingException::builder().build())));
+        assert!(!read_contended(&TransactGetItemsError::ResourceNotFoundException(ResourceNotFoundException::builder().build())));
     }
 
     #[test]

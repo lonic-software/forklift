@@ -72,7 +72,7 @@ pub fn withheld_items() -> Vec<(String, WithheldItem)> {
 
 /// Write a warehouse holding the format, a live pallet, a deleted one, the office pallet, the
 /// trust anchor, planted under a seal its write lifts to fixed bytes ([`SEAL_TOKEN`]), an applied redaction's item,
-/// which records a holder, the chunk deletion's ledger and fence, and the [`withheld_items`]. Each
+/// which records a holder, the chunk deletion's ledger and fence, and the [`withheld_items`] with their witnesses. Each
 /// goes through the store's own write paths, each with its own request token as a Lambda's are
 /// (DynamoDB refuses a token reused for a different transaction).
 pub fn populate(refs: &impl RefStore) {
@@ -118,7 +118,11 @@ pub fn populate(refs: &impl RefStore) {
 
     for (hash, item) in withheld_items() {
         let state = withheld::encode(&item);
-        let written = refs.put_items(&[ItemWrite { key: ItemKey::Withheld(&hash), state: &state, expected: None }], &fence()).unwrap();
+        let writes = [
+            ItemWrite { key: ItemKey::Withheld(&hash), state: &state, expected: None },
+            ItemWrite { key: ItemKey::WithheldWitness(&hash), state: &withheld::encode_witness(), expected: None },
+        ];
+        let written = refs.put_items(&writes, &fence()).unwrap();
         assert!(matches!(written, RedactionWrite::Written), "{:?}", written);
     }
 }

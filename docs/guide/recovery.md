@@ -290,7 +290,7 @@ The record of content a server withholds (`.forklift/withheld`, its legal takedo
 damaged, so what it must not serve cannot be told. Nothing was served or changed.
 
 On the AWS head the same code means an item in the head's table that records a withheld hash does
-not read.
+not read or is missing.
 
 **If you run the server**, stop it, then run the next step the message names:
 

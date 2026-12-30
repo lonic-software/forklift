@@ -904,7 +904,11 @@ impl RefStore for RedactionsMoveBeforeTheCommit {
         self.inner.get_item(key)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.inner.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.inner.list_withheld()
     }
 
@@ -2685,7 +2689,11 @@ impl RefStore for AsyncRefStore {
         self.inner.get_item(key)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.inner.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.inner.list_withheld()
     }
 
@@ -2848,7 +2856,11 @@ impl RefStore for SharedMemoryRefs {
         self.0.get_item(key)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.0.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.0.list_withheld()
     }
 
@@ -2998,7 +3010,11 @@ impl RefStore for OfficeMovesAfterTheSnapshot {
         self.inner.get_item(key)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.inner.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.inner.list_withheld()
     }
 
@@ -3133,7 +3149,11 @@ impl RefStore for AnchorMovesAfterTheSnapshot {
         self.inner.get_item(key)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.inner.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.inner.list_withheld()
     }
 
@@ -3301,7 +3321,11 @@ impl RefStore for TransientOnCommit {
         self.inner.get_item(key)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.inner.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.inner.list_withheld()
     }
 
@@ -4383,7 +4407,11 @@ impl RefStore for TransientOnAnchorWrite {
         self.inner.get_item(key)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.inner.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.inner.list_withheld()
     }
 
@@ -4493,7 +4521,11 @@ impl RefStore for AnchorMovedOnAnchorWrite {
         self.inner.get_item(key)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.inner.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.inner.list_withheld()
     }
 
@@ -5201,7 +5233,11 @@ impl RefStore for RacesTheDelete {
         self.inner.get_item(key)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.inner.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.inner.list_withheld()
     }
 
@@ -5928,7 +5964,11 @@ impl RefStore for LosesEveryRescan {
         self.inner.get_item(key)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.inner.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.inner.list_withheld()
     }
 
@@ -6680,13 +6720,21 @@ fn withheld_content_is_refused_451_on_every_route() {
 // Mutations: leave `decode`'s refusal unframed → every row is a bare error → red. Let the ref
 // update's refusal swallow a damaged listing → that row is the plain 422 → red.
 #[test]
-fn a_damaged_withheld_item_refuses_every_route_as_withheld_damaged() {
+fn a_damaged_or_lost_withheld_item_refuses_every_route_as_withheld_damaged() {
+    damaged_on_every_route(|refs, taken| rewrite_withheld(refs, taken, |item| item["version"] = serde_json::json!(2)));
+    damaged_on_every_route(|refs, taken| refs.delete_row(&format!("withheld#{}", taken)));
+    damaged_on_every_route(|refs, taken| refs.delete_row(&format!("withheld-witness#{}", taken)));
+}
+
+/// Every route that serves or takes objects, on a warehouse whose withheld content `damage` made
+/// untellable, refuses as `withheld_damaged`.
+fn damaged_on_every_route(damage: impl FnOnce(&MemoryRefStore, &str)) {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "taken down\n"), gate_file(&head, "y", "1")]);
     plant(&head.refs, "main", &main);
     let (taken, other) = (blob_hash("taken down\n"), blob_hash("1"));
     withhold(&head, &taken);
-    rewrite_withheld(&head.refs, &taken, |item| item["version"] = serde_json::json!(2));
+    damage(&head.refs, &taken);
 
     let damaged = |route: &str, err: forklift_aws_lambda::error::HeadError| {
         assert_eq!(refusal_code(&err.message), Some(RefusalCode::WithheldDamaged), "{}: {}", route, err.message);
@@ -7748,7 +7796,11 @@ impl RefStore for SealsBeforeTheCommit {
         self.inner.get_item(key)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.inner.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.inner.list_withheld()
     }
 
@@ -8117,7 +8169,11 @@ impl RefStore for InstallHooks {
         Ok(found)
     }
 
-    fn list_withheld(&self) -> Result<Vec<(String, String)>, String> {
+    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+        self.inner.get_items_together(keys)
+    }
+
+    fn list_withheld(&self) -> Result<Vec<forklift_aws_lambda::store::WithheldRow>, String> {
         self.inner.list_withheld()
     }
 

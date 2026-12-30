@@ -1003,9 +1003,9 @@ fn error_body(status: StatusCode, message: String) -> ErrorResponse {
 /// What a client is told of a damaged item, when `message` carries the refusal frame of one, at
 /// its start or wrapped inside it: a fixed text per code, never the reader's message, which names
 /// the item. This head's own code frames `tombstones_damaged` for a damaged pallet item alone
-/// (`aws::dynamo::damaged_pallet_item`), and `withheld_damaged` for a damaged withheld item alone
-/// (`withheld::damaged`). No step: what mends either is an edit of the table, which only its
-/// operator can make.
+/// (`aws::dynamo::damaged_pallet_item`), and `withheld_damaged` for a damaged or lost withheld item
+/// or witness alone (`withheld::Damage`). No step: what mends either is an edit of the table, which
+/// only its operator can make.
 fn damaged_item_refusal(message: &str) -> Option<String> {
     use forklift_core::error::{frames_code, CoreError, RefusalCode};
 
@@ -1019,8 +1019,8 @@ fn damaged_item_refusal(message: &str) -> Option<String> {
     } else if frames_code(message, RefusalCode::WithheldDamaged) {
         (
             RefusalCode::WithheldDamaged,
-            "An item in the warehouse's table that records content its host withholds does not read, so \
-             what may be served cannot be told",
+            "An item in the warehouse's table that records content its host withholds does not read or \
+             is missing, so what may be served cannot be told",
         )
     } else {
         return None;
@@ -1082,10 +1082,10 @@ mod tests {
                 "A pallet's item in the warehouse's table does not read",
             ),
             (
-                crate::withheld::damaged(format!("The withheld item for {} cannot be read (eof).", "c".repeat(64))),
+                crate::withheld::Damage::Unreadable { row: crate::withheld::Row::Item, hash: &"c".repeat(64), why: "eof".to_string() }.refusal(),
                 "cccccccc",
                 "withheld_damaged",
-                "An item in the warehouse's table that records content its host withholds does not read",
+                "An item in the warehouse's table that records content its host withholds does not read or is missing",
             ),
         ];
 

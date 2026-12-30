@@ -150,12 +150,13 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   holding a `--token` and the damaged copy `heal --config` sets aside. Before, a token set with
   `config set` or `clone --token` usually landed in a world-readable file. Windows sets no
   permission; the file takes its folder's access.
-- **The serverless server is AWS format 4.** Every warehouse it serves must now be served only by
-  builds that read the trust seal, so that a trust anchor's install can hold ref updates off. A
-  deployment of this version refuses each format 3 warehouse with a `409` until its operator runs
-  `forklift-aws-upgrade`, which upgrades it with no steps: it marks the warehouse, waits, and
-  records format 4. Nothing else stored changes. A deployment of an earlier version refuses a
-  format 4 warehouse, back to the first version that records a format.
+- **The serverless server is AWS format 5.** Every warehouse it serves must now be served only by
+  builds that read the trust seal, so that a trust anchor's install can hold ref updates off, and
+  that keep a witness beside each withheld item, so that a lost one is noticed. A deployment of this
+  version refuses each format 3 or 4 warehouse with a `409` until its operator runs
+  `forklift-aws-upgrade`: it marks the warehouse, waits, writes the witness of each withheld item the
+  warehouse holds, and records format 5. Nothing else stored changes. A deployment of an earlier
+  version refuses a format 5 warehouse, back to the first version that records a format.
 - **`heal` names what a lost record was, and handles a lost ref by what it is.** When a file a
   failed write left recorded is gone and heal has nothing that restores it, the refusal names its
   kind and says only that, as in `"held-heads" (the held-heads record) is gone, and heal has no
@@ -1047,8 +1048,16 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   parse) refused every request that reads what the host withholds with an uncoded `500`, which a
   client takes for a failure that retrying may get past. It now answers a `503` coded
   `withheld_damaged` with no `Retry-After`, as `forklift-server` does for a damaged withheld record,
-  and the function logs the item. A withheld item deleted from the table still reads as never
-  withheld; `docs/DEPLOYMENT.md` says what to do after restoring the table.
+  and the function logs the item. An item edited by hand to hold a statement
+  `forklift-aws-withhold add` would not take is refused the same way.
+
+- **A takedown lost from the AWS head's table no longer puts the content back in service.** A withheld
+  item deleted from the table read as never withheld, so the head served and took the content again
+  with no word of it. Every request that lists what the host withholds now answers a `503` coded
+  `withheld_damaged` instead, until the operator mends the item or adds the hash again.
+  `forklift-aws-withhold add` makes a lost item again and says that it was lost, and its `list`
+  refuses a warehouse in a format this version does not serve. `docs/DEPLOYMENT.md` lists the mends,
+  and the losses that still cannot be noticed, such as restoring the whole table to before a takedown.
 
 - **One command clears every meta pallet held in one `lower` or `lift`.** When a `lower` or a
   `lift` was held on more than one meta pallet at once (say a merge record on `@haul` and a tag on

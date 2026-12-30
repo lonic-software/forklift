@@ -266,8 +266,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// * `Ok(Withholding)` - Every item, settled, but for one whose object's header cannot be
     ///                       read: that one stays unsettled and applies, refusing only its own
     ///                       hash, and journals no recipe.
-    /// * `Err(HeadError)`  - The items could not be listed (`500`), or one does not read (a
-    ///                       `withheld_damaged` refusal, answered `503`), or one was not settled
+    /// * `Err(HeadError)`  - The items could not be listed (`500`), or one does not read or is lost
+    ///                       (a `withheld_damaged` refusal, answered `503`), or one was not settled
     ///                       within this request (`503`, with `Retry-After`).
     pub(super) fn withholding(&self) -> HeadResult<Withholding> {
         let mut budget = self.scan_budget();
