@@ -6913,6 +6913,35 @@ fn a_lift_commit_and_the_verifier_never_promote_withheld_content() {
     assert!(head.objects.exists(&taken).expect("exists"), "the canonical copy is the withhold's to delete");
 }
 
+/// The staging verifier's check refuses to judge a staged copy, and deletes nothing, while the
+/// withheld item of its hash or the witness is lost, and in a warehouse in a format this build does
+/// not serve, which it is refused for rather than called damaged.
+// Revert: read the item alone in `withheld::applies` → the lost item reads as never withheld → red.
+// Revert: drop the format's judgment from the verifier's check → the older warehouse's item, which
+// has no witness, reads as damaged → red.
+#[test]
+fn the_verifiers_check_refuses_a_lost_withheld_item_and_a_format_not_served() {
+    let taken = blob_hash("taken down\n");
+    let (item, witness) = (format!("withheld#{}", taken), format!("withheld-witness#{}", taken));
+
+    for (lost, format, damaged) in [(&item, None, true), (&witness, None, true), (&witness, Some("4"), false)] {
+        let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
+        plant(&head.refs, "main", &gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]));
+        withhold(&head, &taken);
+        head.refs.delete_row(lost);
+        if format.is_some() {
+            head.refs.set_format(format);
+        }
+        head.objects.stage("lift-1", &taken, b"taken down\n".to_vec());
+
+        let refused = forklift_aws_lambda::head::delete_if_redaction_applied(&head.objects, &head.refs, "lift-1", &taken)
+            .expect_err("not judged");
+        assert_eq!(refusal_code(&refused) == Some(RefusalCode::WithheldDamaged), damaged, "{:?} {}", format, refused);
+        assert_eq!(refused.contains("is in format 4"), !damaged, "{}", refused);
+        assert_eq!(head.objects.staged_count(), 1, "the staged copy stays for the event's retry");
+    }
+}
+
 /// A ref update tolerates withheld content absent as a file's content, and refuses a head whose
 /// withheld hash is absent as a tree, saying the host withholds it; a new head the host withholds
 /// is refused saying so.

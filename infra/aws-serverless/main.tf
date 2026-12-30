@@ -28,7 +28,7 @@ locals {
   )
 
   # The verifier reads the table: before it promotes a staged object it reads that object's
-  # redaction item (one GetItem), so content redacted from the warehouse is never promoted.
+  # redaction item and withheld item, so content redacted or withheld is never promoted.
   # It calls the same config_from_env, so a module that wires both functions from one config
   # cannot forget FORKLIFT_DYNAMODB_TABLE. No credential (the verifier is never invoked by a bearer-carrying
   # client — it is triggered by an S3 event, entrypoint.rs), no FORKLIFT_WAREHOUSE_ID (each staged

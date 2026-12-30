@@ -17,8 +17,8 @@
 //!    content has expired, deletes any chunk such an upload landed after the first.
 //! 3. `recipe_deleting`: its chunks are done; the recipe object itself goes, with no fence and no
 //!    census, once a withheld recipe's item records its chunk-list digest (or no copy is left to
-//!    take one from). The redaction item then records `recipe_deleted`, and the entry leaves the
-//!    ledger.
+//!    take one from). The redaction and withheld items then record `recipe_deleted`, and the entry
+//!    leaves the ledger, in one transaction.
 //!
 //! A recipe whose delete S3 refused keeps its state, and its next round backs off from an hour,
 //! doubling to a day.
@@ -54,6 +54,7 @@ use forklift_core::util::{file_utils, object_utils};
 use forklift_core::util::withholding as withholding_utils;
 
 use super::redaction::{epoch_seconds, late_sweep_due, Budget, INVOCATION_CEILING, LATE_SWEEP_MARGIN, SWEEP_LEASE_MARGIN};
+use super::withholding::DigestFill;
 use super::Head;
 use crate::error::{HeadError, HeadResult};
 use crate::scratch::{materialize_state, Mirror};
@@ -350,34 +351,49 @@ fn round_chunks<O: ObjectStore + ?Sized>(objects: &O, recipes: &[String]) -> Res
 
 /// The ledger entry and its write that journal the recipe `hash`, applied at `applied_at`, as owed
 /// and due at once: what the write recording that its redaction applied, or that its content is a
-/// recipe, carries in the same transaction. A recipe already journaled is left as it is.
+/// recipe, carries in the same transaction. A recipe already journaled keeps its state. One whose
+/// object is being deleted has that made due a second later, so that its entry differs from what
+/// the deleting request read: that request then takes no entry off that an item settled meanwhile,
+/// from a read before the deletion, relies on ([`Head::record_recipe_deleted`]).
 ///
 /// # Returns
 /// * `Ok((expected, state))` - The ledger's bytes as read, and as they are to be written.
 pub(super) fn journal<R: RefStore + ?Sized>(refs: &R, hash: &str, applied_at: u64) -> Result<(Option<String>, String), String> {
     let (stored, mut ledger) = read_ledger(refs)?;
 
-    ledger.recipes.entry(hash.to_string()).or_insert(Journal {
-        state: State::Owed,
-        applied_at,
-        next_round_after: applied_at,
-        settled_round: None,
-        refusals: 0,
-    });
+    ledger.recipes.entry(hash.to_string())
+        .and_modify(|journal| if journal.state == State::RecipeDeleting {
+            journal.next_round_after = journal.next_round_after.saturating_add(1);
+        })
+        .or_insert(Journal {
+            state: State::Owed,
+            applied_at,
+            next_round_after: applied_at,
+            settled_round: None,
+            refusals: 0,
+        });
 
     Ok((stored, encode(&ledger)?))
 }
 
-/// Whether the applied recipe `hash` may be deleted: its chunks are done, and the ledger has moved
-/// it to `recipe_deleting` or taken it off. A promotion that writes it again then has it deleted,
-/// as a blob's is.
+/// Whether a caller other than the ledger may delete the applied recipe `hash`. Never while the
+/// ledger holds it, its chunks done or not: the ledger deletes it, once a withheld recipe's digest
+/// is recorded. Off the ledger, a promotion that writes it again has it deleted, as a blob's is.
+///
+/// A copy written after the ledger's own deletion of the object would be left with nothing to
+/// delete it: until the next upload of `hash` if it is redacted, for good if it is only withheld
+/// and its item is settled as a recipe.
+/// While the content stays refused, no promotion writes one: each checks within its own
+/// invocation, and every one that checked before the content was refused has ended by
+/// [`late_sweep_due`], which comes before a recipe is `recipe_deleting`. A withheld item lost with
+/// its witness and added again is a gap in that refusal.
 ///
 /// `unjournaled` is the answer when the ledger does not hold it: no round will find its chunks
 /// unless a sweep still to run journals it.
 pub(super) fn recipe_may_go<R: RefStore + ?Sized>(refs: &R, hash: &str, unjournaled: bool) -> Result<bool, String> {
     let (_, ledger) = read_ledger(refs)?;
 
-    Ok(ledger.recipes.get(hash).map_or(unjournaled, |journal| journal.state == State::RecipeDeleting))
+    Ok(unjournaled && !ledger.recipes.contains_key(hash))
 }
 
 /// Whether a promotion of `hash` must be refused now: a round is running, and `hash` is a chunk of
@@ -663,10 +679,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         Ok(())
     }
 
-    /// Delete every recipe object the ledger has due in `recipe_deleting`, record each deleted on
-    /// its items, redaction and withheld, and take it off the ledger. A withheld recipe whose item
+    /// Delete the object of the first recipe the ledger has due in `recipe_deleting`, record it
+    /// deleted on its items, redaction and withheld, and take it off the ledger. A withheld recipe whose item
     /// records no digest has it recorded from the canonical copy first
-    /// ([`Head::fill_withheld_digest`]). A refused delete, or a fill that cannot read, backs off.
+    /// ([`Head::fill_withheld_digest`]). A refused delete, or a fill that cannot read or finds the
+    /// item lost, deletes nothing more and backs off. A loss found only after the deletion, or a
+    /// redaction item that does not read, is an error and leaves the entry due.
     ///
     /// # Returns
     /// * `Ok(bool)` - Whether it wrote anything: read the ledger again.
@@ -682,30 +700,81 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // A withheld recipe's digest is recorded before its last copy goes, so a later chunk-list
         // redaction can still judge the file it names; a fill that lost its write reads again.
         let deleted = match self.fill_withheld_digest(recipe, budget) {
-            Ok(true) => self.objects.delete_staged(recipe).and_then(|()| self.objects.delete_canonical(recipe)),
-            Ok(false) => return Ok(true),
+            Ok(DigestFill::MayGo { withheld, digest }) => self.objects.delete_staged(recipe)
+                .and_then(|()| self.objects.delete_canonical(recipe))
+                .map(|()| (withheld, digest)),
+            Ok(DigestFill::Lost) => return Ok(true),
             Err(error) => Err(error.message),
         };
         match deleted {
-            Ok(()) => {
-                // The items first: an entry off the ledger with no record of the deletion would
-                // leave the redaction or the withhold `deletion_owed` with nothing left to do it.
-                if !self.mark_recipe_deleted(recipe, budget)? {
-                    return Ok(true);
-                }
-
-                next.recipes.remove(recipe);
-            }
+            Ok((withheld, digest)) => self.record_recipe_deleted(recipe, journal, withheld, digest.as_deref(), budget)?,
             Err(error) => {
                 eprintln!("forklift-aws-lambda: redacted or withheld recipe {} was not deleted: {}", recipe, error);
 
                 let refusals = journal.refusals.saturating_add(1);
                 next.recipes.insert(recipe.clone(), Journal { refusals, next_round_after: now + backoff(refusals), ..journal.clone() });
+                self.write_ledger(&next, stored, budget)?;
             }
         }
 
-        self.write_ledger(&next, stored, budget)?;
         Ok(true)
+    }
+
+    /// Record that the object of `recipe` has been deleted, on its redaction item and its withheld
+    /// one, whichever there are, and take it off the ledger, in one transaction: no item says so
+    /// while the ledger still owes the deletion, nor is one left `deletion_owed` with nothing to do
+    /// it. Nothing is recorded once the entry is no longer `journal`, the one the deletion was run
+    /// for: another request finished it, or backed it off, or settled an item that relies on it
+    /// ([`journal`](self::journal)).
+    ///
+    /// `withheld` is whether this request found the withheld item before the deletion, and `digest`
+    /// the recipe's, taken before it for an item added since. It is written only with this record.
+    /// When such an item is added after the last read here, or the entry has changed, or every write
+    /// is lost, the digest carried here is lost with it: an item that got none another way has none
+    /// until an uploader sends the recipe.
+    ///
+    /// # Returns
+    /// * `Ok(())`         - It is recorded, or left to a later request: read the ledger again.
+    /// * `Err(HeadError)` - Neither item exists, the withheld one was lost or is damaged, or one
+    ///                      could not be read or written.
+    fn record_recipe_deleted(
+        &self,
+        recipe: &str,
+        journal: &Journal,
+        withheld: bool,
+        digest: Option<&str>,
+        budget: &mut Budget,
+    ) -> HeadResult<()> {
+        let mut withheld = withheld;
+
+        for _ in 0..ROUND_ATTEMPTS {
+            let (stored, mut ledger) = read_ledger(&self.refs).map_err(HeadError::internal)?;
+            if ledger.recipes.get(recipe) != Some(journal) {
+                return Ok(());
+            }
+            ledger.recipes.remove(recipe);
+            let state = encode(&ledger).map_err(HeadError::internal)?;
+
+            let redaction_item = self.redaction_recipe_deleted(recipe)?;
+            let withheld_item = self.withheld_recipe_deleted(recipe, withheld, digest)?;
+            withheld |= withheld_item.is_some();
+
+            let mut writes = vec![ItemWrite { key: ItemKey::ChunkLedger, state: &state, expected: stored.as_deref() }];
+            for (key, item) in [(ItemKey::Redaction(recipe), &redaction_item), (ItemKey::Withheld(recipe), &withheld_item)] {
+                if let Some((expected, state)) = item {
+                    writes.push(ItemWrite { key, state, expected: Some(expected) });
+                }
+            }
+            if writes.len() == 1 {
+                return Err(super::redaction::unnamed_recipe(recipe));
+            }
+
+            if self.write_items(&writes, budget)? {
+                return Ok(());
+            }
+        }
+
+        Ok(())
     }
 
     /// Back off each of `recipes` as a refused delete does, after a round that could not finish.

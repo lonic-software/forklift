@@ -174,14 +174,29 @@ fn in_route(refusal: HeadError) -> HeadError {
     }
 }
 
+/// Refuse the warehouse behind `refs` when its format item names a format this build does not
+/// serve: the judgment of the staging verifier, whose role reads single items and cannot make the
+/// `Query` that [`gate`] tells a new warehouse from an unstamped one by.
+///
+/// # Returns
+/// * `Ok(())`         - The warehouse is in [`AWS_FORMAT`], or has no format item. A new warehouse
+///                      has none until its first write, which comes after its first uploads; one
+///                      holding data without one is the gate's to refuse.
+/// * `Err(HeadError)` - As [`gate`], saying nothing of what the caller changed.
+pub fn refuse_unserved<R: RefStore + ?Sized>(refs: &R) -> HeadResult<()> {
+    match refs.read_format().map_err(HeadError::internal)? {
+        Some(state) => judge_state(state, &CHAIN, epoch_now()).map(|_| ()),
+        None => Ok(()),
+    }
+}
+
 /// Whether this build, with `chain`, serves the warehouse behind `refs` at `now`. A refusal says
 /// why and what to do, and nothing of what the request changed, which only its caller knows.
 fn judge<R: RefStore + ?Sized>(refs: &R, chain: &AwsUpgradeChain<'_>, now: u64) -> HeadResult<FormatFence> {
-    let reads = chain.reads;
     let state = match refs.read_format().map_err(HeadError::internal)? {
         Some(state) => state,
         None if !refs.partition_has_items().map_err(HeadError::internal)? => {
-            return Ok(FormatFence::Stamp(FormatState::At(reads).to_string()))
+            return Ok(FormatFence::Stamp(FormatState::At(chain.reads).to_string()))
         }
         // A first writer may have stamped the item between the two reads above: its transaction
         // writes the stamp with its first item, so a partition holding anything shows the stamp to
@@ -191,6 +206,13 @@ fn judge<R: RefStore + ?Sized>(refs: &R, chain: &AwsUpgradeChain<'_>, now: u64) 
             None => return Err(unstamped()),
         },
     };
+
+    judge_state(state, chain, now)
+}
+
+/// [`judge`] for a warehouse whose format item holds `state`.
+fn judge_state(state: String, chain: &AwsUpgradeChain<'_>, now: u64) -> HeadResult<FormatFence> {
+    let reads = chain.reads;
 
     match FormatState::parse(&state) {
         Some(FormatState::At(format)) if format == reads => Ok(FormatFence::At(state)),
@@ -880,6 +902,25 @@ mod tests {
 
             assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None), "{}", state);
             assert!(refusal.message.contains(&says), "{}: {}", state, refusal.message);
+        }
+    }
+
+    /// The verifier's judgment refuses what the gate refuses of a format item, and passes a
+    /// warehouse without one, which it cannot tell a new one from, and which holds no withheld item.
+    /// Mutation: pass a warehouse in another format → red.
+    #[test]
+    fn the_verifiers_judgment_refuses_every_format_item_but_this_formats() {
+        for state in [None, Some(AWS_FORMAT.to_string())] {
+            assert!(refuse_unserved(&store_at(state.as_deref())).is_ok(), "{:?}", state);
+        }
+
+        for state in [
+            (AWS_FORMAT - 1).to_string(),
+            (AWS_FORMAT + 1).to_string(),
+            format!("{}>{} owner 0 99999999999", AWS_FORMAT - 1, AWS_FORMAT),
+            "not a format".to_string(),
+        ] {
+            assert!(refuse_unserved(&store_at(Some(&state))).is_err(), "{}", state);
         }
     }
 

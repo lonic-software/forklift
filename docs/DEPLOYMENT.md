@@ -95,16 +95,18 @@ so the ref-update audit's mirroring cost is amortized rather than paid on every 
 apply, preferring the event's own `url_decoded_key` field when present) and calls
 `verify_and_promote` on a blocking thread. It builds an `S3ObjectStore` and a `DynamoRefStore`
 bound to the warehouse the key names: objects are keyed per warehouse, and the key is all an S3
-event carries. The ref store is read for one item only: before promoting, the verifier reads the
-staged object's redaction item, and deletes the staged copy of content redacted from the warehouse
-instead of promoting it; it reads the item again after promoting, and deletes what it promoted
-when the redaction applied meanwhile. It needs no `FORKLIFT_WAREHOUSE_ID`, so one verifier serves every warehouse in the
-bucket. A storage error propagates (so S3 retries
-the event); a semantic outcome (missing, corrupt) is logged and the event is consumed, since
-retrying a corrupt object would only rediscard it forever.
+event carries. Before promoting, the verifier reads the staged object's redaction item and its
+withheld item, and deletes the staged copy of content redacted from the warehouse, or withheld by
+its host, instead of promoting it; it reads them again after promoting, and deletes what it
+promoted when the redaction applied meanwhile. What it promoted of content withheld meanwhile is
+left to the head's deletion step. It needs no `FORKLIFT_WAREHOUSE_ID`, so one verifier serves every
+warehouse in the bucket. A storage error propagates (so S3 retries the event); a semantic outcome
+(missing, corrupt) is logged and the event is consumed, since retrying a corrupt object would only
+rediscard it forever.
 
 Both binaries call the same `config_from_env()`, which requires `FORKLIFT_DYNAMODB_TABLE` to be
-set and non-empty. Give the verifier the control plane's table: it reads redaction items there.
+set and non-empty. Give the verifier the control plane's table: it reads redacted and withheld items
+there.
 
 ### Building the deployment artifacts
 
@@ -748,9 +750,15 @@ its own CloudWatch log group.
 
 ### `forklift-aws-verifier`
 
-The verifier reads one DynamoDB item per staged object, its redaction item (`dynamodb:GetItem` on
-the table, the `ReadRedactionItems` statement), then calls `verify_and_promote`, then reads the item
-again. Content whose redaction has applied is never promoted, or has the canonical copy just written
+For each staged object the verifier reads the warehouse's format item, the object's redaction item,
+and, unless its redaction has applied, its withheld item together with the witness, in one
+`TransactGetItems` (`dynamodb:GetItem` on the table, the `ReadItems` statement). It then reads the
+chunk round's fence, calls `verify_and_promote`, and reads all but the fence again. When the format
+is not the one this build serves, or the withheld item or its witness is lost or damaged, the event
+fails, and Lambda tries it again. Found before the promotion, that leaves the staged copy where it is, not promoted. Found after
+it, the copy just promoted stays, and the head refuses to serve it until the table is mended or the
+warehouse upgraded.
+Content whose redaction has applied is never promoted, or has the canonical copy just written
 deleted, along with the staged copy, every version of each (`s3:ListBucketVersions` on the
 bucket and `s3:DeleteObjectVersion` on `objects/*` and `staging/*`, the `ListRedactedVersions` and
 `DeleteRedactedPromotions` statements).
@@ -829,10 +837,11 @@ aws dynamodb update-item --table-name <table> \
   --expression-attribute-values file://values.json
 ```
 
-A state is JSON kept in a string, so each `"` and `\` in it is written `\"` and `\\` in the file. A
-`"` or `\` in a statement is escaped that way once in the state already, and then again with the rest
-of the state. If the state you saw was not a string, give it with its own type instead of `S`. For an
-item that has no `state`, or that is gone, the condition is `attribute_not_exists(#s)`, with no
+`aws dynamodb get-item` prints a state already escaped that way, so copy what it shows between the
+outer quotes as it stands. A state you write yourself has to be escaped: it is JSON kept in a string,
+so each `"` and `\` in it is written `\"` and `\\` in the file. A `"` or `\` in a statement is
+escaped that way once in the state already, and then again with the rest of the state. If the state you saw
+was not a string, give it with its own type instead of `S`. For an item that has no `state`, or that is gone, the condition is `attribute_not_exists(#s)`, with no
 `:seen` in the file; the write then makes the item if it is gone. When the condition fails, look at
 both items again. `iam/operator.policy.json` grants this write, but neither the restore nor the
 deletion below.
@@ -881,9 +890,9 @@ If the item is lost, add the hash again. If it is damaged, write a fresh record 
 
 Either way you lose what else the head had recorded:
 
-- Without the digest, the head can no longer take it from a recipe it has deleted already, nor from
-  one a redaction deletes before the head has worked on the new record. The digest then stays unknown
-  unless an uploader that still holds the recipe sends it.
+- Without the digest, the head can no longer take it from a recipe it has deleted already, or is
+  deleting as you write the record. The digest then stays unknown unless an uploader that still holds
+  the recipe sends it.
 - Where the content was a chunked file whose deletion was finished, and history the warehouse adopted
   names it, `list` and the handshake may say for good that its deletion is still owed, though no copy
   is left.
@@ -916,12 +925,13 @@ tell them by, and the head then serves and takes that content again, with no wor
 A backup or an export taken while an add was being written may hold one of the two items alone, which
 reads as lost: mend it as above.
 
-A few checks read the item of one hash alone and do not look at its witness: the verifier before it
-promotes a staged object, and the head when it commits a lift or works on one withheld hash. To them
-a lost item still reads as never withheld.
+The checks that read one hash alone look at its item and its witness together too: the verifier
+before and after it promotes a staged object, and the head when it commits a lift or works on one
+withheld hash. To them as well, one of the two alone is a loss. The verifier has no client to answer,
+so its event fails with an error that names the hash.
 
-A request that finds an item, and then misses it while it refuses the content or records what the
-hash names, notices the loss even when the witness went too. It is answered with the `503` coded
+A request that finds an item, and then misses it while it refuses the content or records something
+of the hash, notices the loss even when the witness went too. It is answered with the `503` coded
 `withheld_damaged`, and the function logs the hash. If the witness is gone as well, later requests
 notice nothing, so add the hash the log names again.
 
@@ -996,7 +1006,7 @@ binaries share it) or the AWS SDK's own default provider chain:
 | Variable | Required | Read by | Meaning |
 |---|---|---|---|
 | `FORKLIFT_S3_BUCKET` | **Required** | Both | The object-plane bucket name. |
-| `FORKLIFT_DYNAMODB_TABLE` | **Required** | Both (the verifier reads redaction items there) | The ref/trust table name. |
+| `FORKLIFT_DYNAMODB_TABLE` | **Required** | Both (the verifier reads redacted and withheld items there) | The ref/trust table name. |
 | `FORKLIFT_WAREHOUSE_ID` | Optional | Control plane | Set (non-empty) → single-warehouse mode, serving fixed `/v1/…`. Unset or empty → multi-warehouse mode, `/warehouses/{id}/v1/…`. An empty string is treated as unset. A set id must be a valid warehouse id (see `REMOTE_PROTOCOL.md`, warehouse creation), or the function refuses to start. |
 | `FORKLIFT_AWS_ENDPOINT_URL` | Optional | Both | Endpoint override for LocalStack/MinIO; switches the S3 client to path-style addressing. An empty string is treated as unset. |
 | `FORKLIFT_DEFAULT_PALLET` | Optional | Control plane | The pallet a clone checks out by default. Defaults to `main`. An empty string is treated as unset. A set value must be a valid pallet name (lowercase; see `format/PALLET_REFS.md`), or the function refuses to start. |
@@ -1192,7 +1202,8 @@ deployer-supplied, out-of-repo mechanism.
   has stopped, run the binary again with `--takeover` and that warehouse's id to resume it
   (`--takeover` is never given with `--all`). A warehouse that fails is reported, the others are
   still upgraded, and the exit status is non-zero. Every warehouse in the format the binary reads
-  is left as it is, so running it twice is harmless.
+  is left as it is, so running it twice is harmless. Until a warehouse is upgraded, the verifier's
+  events for it fail too, and its staged objects stay staged.
 
 ## Verification checklist
 
