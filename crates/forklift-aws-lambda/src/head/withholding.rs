@@ -1052,9 +1052,10 @@ mod tests {
     }
 
     /// A withheld item lost between the recipe's deletion and the record of it is refused as damage,
-    /// though a redaction item stands for the recipe, and the ledger keeps its entry.
+    /// though a redaction item stands for the recipe, and the ledger keeps its entry: whether the
+    /// fill found the item, or only the record's own read, one added after the fill.
     /// Mutations: forget that the fill found the item → red; forget that the record's own read did
-    /// → red on the item added meanwhile.
+    /// → red.
     #[test]
     fn a_withheld_item_lost_while_its_recipe_is_deleted_is_refused_as_damage() {
         let (hash, bytes) = a_recipe();
@@ -1072,6 +1073,25 @@ mod tests {
             head.refs.lose_at_next_write(&lost);
             assert_damaged(&head.advance_round().expect_err("lost"), says);
             assert_eq!(row(&head, ItemKey::ChunkLedger), deleting_ledger(&hash, 1), "the deletion stays owed");
+        }
+
+        // The fill's own write is the first; the record reads the item only after the loss.
+        let filled = head_with(&hash, Some(ITEM), Some(WITNESS));
+        filled.refs.lose_after_writes(1, &[&item, &witness]);
+
+        // The record's first write finds the item added; its second is refused, and then it is lost.
+        let added = head_with(&hash, None, None);
+        added.refs.race_next_write(&[(&item, ITEM), (&witness, WITNESS)]);
+        added.refs.refuse_next_writes(&[TransientCause::Contended, TransientCause::Contended]);
+        added.refs.lose_after_writes(2, &[&item, &witness]);
+
+        for (case, head) in [("found by the fill", filled), ("added after it", added)] {
+            head.objects.put_verified(&hash, &bytes).expect("the recipe");
+            deleting(&head, &hash, true);
+
+            let Err(lost) = head.advance_round() else { panic!("{}: the loss was passed over", case) };
+            assert_damaged(&lost, "is missing from it now, and so is its witness");
+            assert_eq!(row(&head, ItemKey::ChunkLedger), deleting_ledger(&hash, 1), "{}", case);
         }
     }
 

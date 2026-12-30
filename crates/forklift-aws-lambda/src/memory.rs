@@ -431,6 +431,9 @@ struct RefState {
     /// The items another writer puts, by sort key and state, just before the next
     /// [`RefStore::put_items`] call checks its conditions.
     racing_write: Option<Vec<(String, String)>>,
+    /// Items lost once this many more [`RefStore::put_items`] calls have answered, whatever they
+    /// answer.
+    losing_after_writes: Option<(usize, Vec<String>)>,
 
     /// The rows deleted just before the next write checks its conditions.
     losing_at_write: Vec<String>,
@@ -489,6 +492,7 @@ impl Default for MemoryRefStore {
                 writes_landing_unknown: 0,
                 writes_refused: std::collections::VecDeque::new(),
                 racing_write: None,
+                losing_after_writes: None,
                 losing_at_write: Vec::new(),
                 landing_during_read: None,
                 reads_contended: 0,
@@ -542,6 +546,13 @@ impl MemoryRefStore {
     /// [`land_next_writes_unknown`]: MemoryRefStore::land_next_writes_unknown
     pub fn refuse_next_writes(&self, causes: &[TransientCause]) {
         self.state.lock().unwrap().writes_refused.extend(causes.iter().copied());
+    }
+
+    /// Lose the items at these sort keys once `writes` more [`RefStore::put_items`] calls have
+    /// answered, before anything reads again.
+    pub fn lose_after_writes(&self, writes: usize, entities: &[&str]) {
+        let entities = entities.iter().map(|entity| entity.to_string()).collect();
+        self.state.lock().unwrap().losing_after_writes = Some((writes, entities));
     }
 
     /// Have another writer put `rows`, each a sort key and its state, just before the next
@@ -784,6 +795,39 @@ impl RefState {
         }
     }
 
+    /// Write every one of `writes`, or none: what [`RefStore::put_items`] does once this store's
+    /// injected races and losses are in place.
+    fn put_items(&mut self, writes: &[ItemWrite<'_>], format: &FormatFence) -> RedactionWrite {
+        if let Some(cause) = self.writes_refused.pop_front() {
+            return RedactionWrite::Transient(cause);
+        }
+
+        if !self.format_holds(format) {
+            return RedactionWrite::FormatMoved;
+        }
+
+        let moved = |write: &ItemWrite<'_>| {
+            let entity = item_entity(write.key);
+            self.stateless.contains(&entity) || self.items.get(&entity).map(String::as_str) != write.expected
+        };
+
+        if writes.iter().any(moved) {
+            return RedactionWrite::Moved;
+        }
+
+        self.apply_format(format);
+        for write in writes {
+            self.items.insert(item_entity(write.key), write.state.to_string());
+        }
+
+        if self.writes_landing_unknown > 0 {
+            self.writes_landing_unknown -= 1;
+            return RedactionWrite::Transient(TransientCause::FateUnknown);
+        }
+
+        RedactionWrite::Written
+    }
+
     fn entry(&self, key: &str) -> RefHead {
         self.pallets.get(key).cloned().unwrap_or(RefHead::Absent)
     }
@@ -995,34 +1039,19 @@ impl RefStore for MemoryRefStore {
             guard.stateless.remove(&entity);
         }
 
-        if let Some(cause) = guard.writes_refused.pop_front() {
-            return Ok(RedactionWrite::Transient(cause));
+        let outcome = guard.put_items(writes, format);
+
+        if let Some((left, entities)) = guard.losing_after_writes.take() {
+            match left {
+                0 | 1 => for entity in entities {
+                    guard.items.remove(&entity);
+                    guard.stateless.remove(&entity);
+                },
+                _ => guard.losing_after_writes = Some((left - 1, entities)),
+            }
         }
 
-        if !guard.format_holds(format) {
-            return Ok(RedactionWrite::FormatMoved);
-        }
-
-        let moved = |write: &ItemWrite<'_>| {
-            let entity = item_entity(write.key);
-            guard.stateless.contains(&entity) || guard.items.get(&entity).map(String::as_str) != write.expected
-        };
-
-        if writes.iter().any(moved) {
-            return Ok(RedactionWrite::Moved);
-        }
-
-        guard.apply_format(format);
-        for write in writes {
-            guard.items.insert(item_entity(write.key), write.state.to_string());
-        }
-
-        if guard.writes_landing_unknown > 0 {
-            guard.writes_landing_unknown -= 1;
-            return Ok(RedactionWrite::Transient(TransientCause::FateUnknown));
-        }
-
-        Ok(RedactionWrite::Written)
+        Ok(outcome)
     }
 
     fn get_trust(&self) -> Result<Option<(TrustAnchor, String)>, String> {
