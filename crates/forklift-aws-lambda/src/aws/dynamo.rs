@@ -258,12 +258,12 @@ pub(crate) fn damaged_pallet_item(entity: &str, why: &str) -> String {
 /// The `state` attribute of the item at `key`. One that is missing or is not a string is an
 /// error, never an item read as absent, which would start a redaction over as pending, or a round
 /// of chunk deletion over. For a withheld item or its witness, where absent would serve content
-/// its host withholds, it is a `withheld_damaged` framed refusal (`crate::withheld::damaged`).
+/// its host withholds, it is a `withheld_damaged` framed refusal (`crate::withheld::Damage`).
 fn state_of(key: ItemKey<'_>, item: &HashMap<String, AttributeValue>) -> Result<String, String> {
     match item.get(ATTR_STATE).and_then(|value| value.as_s().ok()) {
         Some(state) => Ok(state.clone()),
         None if matches!(key, ItemKey::Withheld(_) | ItemKey::WithheldWitness(_)) => {
-            Err(crate::withheld::stateless(&item_entity(key)))
+            Err(crate::withheld::Damage::Stateless { entity: &item_entity(key) }.refusal())
         }
         None => Err(format!("The item {} carries no state this build can read.", item_entity(key))),
     }

@@ -189,88 +189,149 @@ pub struct Listed {
     pub item: WithheldItem,
 }
 
-/// The refusal for a damaged withheld item or witness, `detail` naming it and saying what is wrong: a
-/// `withheld_damaged` framed refusal. The entrypoint logs it and answers a fixed text in its
-/// place. No step: what mends an item is an edit of the table, which only its operator can make.
-pub(crate) fn damaged(detail: String) -> String {
+/// Which of the two rows a hash the host withholds has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Row {
+    Item,
+    Witness,
+}
+
+impl Row {
+    /// What a refusal calls the row.
+    fn name(self) -> &'static str {
+        match self {
+            Row::Item => "withheld item",
+            Row::Witness => "witness of the withheld item",
+        }
+    }
+
+    /// The version of the row's record this build writes and reads.
+    fn version(self) -> u64 {
+        match self {
+            Row::Item => ITEM_VERSION,
+            Row::Witness => WITNESS_VERSION,
+        }
+    }
+}
+
+/// Every way a row about withholding can be damaged. The deployment guide has a mend for each, for
+/// an item and for a witness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Damage<'a> {
+    /// The row of `hash` is gone while its other row is there.
+    Lost { row: Row, hash: &'a str },
+    /// The row at sort key `entity` carries no state that is a string.
+    Stateless { entity: &'a str },
+    /// The row's record cannot be read, `why` saying what is wrong with it.
+    Unreadable { row: Row, hash: &'a str, why: String },
+    /// The row's record has a version higher than the one this build reads. A newer build may have
+    /// written it, or the number itself is damaged: nothing in the row tells the two apart.
+    HigherVersion { row: Row, hash: &'a str, version: u64 },
+    /// The sort key `entity` is an item's or a witness's, and names no object hash.
+    NoHash { entity: &'a str },
+    /// The sort key `entity` is neither an item's nor a witness's.
+    UnknownKind { entity: &'a str },
+}
+
+impl Damage<'_> {
+    /// The refusal for this damage: a `withheld_damaged` framed refusal. The entrypoint logs it and
+    /// answers a fixed text in its place. No step: what mends a row is an edit of the table, which
+    /// only its operator can make.
+    pub(crate) fn refusal(&self) -> String {
+        const UNTOLD: &str = "so what this warehouse's host withholds cannot be told";
+        const NEWER: &str = "If a newer build ever served this warehouse, deploy that build; the \
+            deployment guide says what to do if none did. Nothing was written over it.";
+
+        framed(match self {
+            Damage::Lost { row, hash } => {
+                let standing = match row {
+                    Row::Item => Row::Witness,
+                    Row::Witness => Row::Item,
+                };
+                format!(
+                    "The {} for {} is missing from the warehouse's table, though the {} is there. \
+                    The two are written together and never removed, so one was lost, {}. Nothing was \
+                    written.",
+                    row.name(), hash, standing.name(), UNTOLD
+                )
+            }
+            Damage::Stateless { entity } => format!(
+                "The item {} carries no state this build can read, {}. Nothing was written over it.",
+                entity.escape_debug(), UNTOLD
+            ),
+            Damage::Unreadable { row, hash, why } => format!(
+                "The {} for {} cannot be read ({}), {}. Nothing was written over it.",
+                row.name(), hash, why, UNTOLD
+            ),
+            Damage::HigherVersion { row, hash, version } => format!(
+                "The {} for {} has version {}, higher than the {} this build reads, {}. {}",
+                row.name(), hash, version, row.version(), UNTOLD, NEWER
+            ),
+            Damage::NoHash { entity } => format!(
+                "The item {} is keyed by no object hash, {}. Nothing was written over it.",
+                entity.escape_debug(), UNTOLD
+            ),
+            Damage::UnknownKind { entity } => format!(
+                "The item {} is of a kind this build does not know, {}. {}",
+                entity.escape_debug(), UNTOLD, NEWER
+            ),
+        })
+    }
+}
+
+/// `detail` framed as a `withheld_damaged` refusal. Only [`Damage::refusal`] frames one, so every
+/// such refusal about a row is of a kind the enum lists.
+fn framed(detail: String) -> String {
     CoreError::refusal(RefusalCode::WithheldDamaged, detail, "").into()
 }
 
-/// The refusal for the row about withholding at sort key `entity`, which carries no state that is a
-/// string.
-pub(crate) fn stateless(entity: &str) -> String {
-    damaged(format!(
-        "The item {} carries no state this build can read, so what this warehouse's host \
-        withholds cannot be told. Nothing was written over it.",
-        entity.escape_debug()
-    ))
-}
+/// The record `stored` holds, for the `row` of `hash`. Its version is judged first and on its own,
+/// so a record with none is refused for that, and one of a higher version is never called unreadable.
+fn read_record<'a, T: serde::de::DeserializeOwned>(row: Row, hash: &'a str, stored: &str) -> Result<T, Damage<'a>> {
+    let unreadable = |why: String| Damage::Unreadable { row, hash, why };
+    let value: serde_json::Value = serde_json::from_str(stored).map_err(|error| unreadable(error.to_string()))?;
 
-/// The `version` of the JSON record `stored`, if it has one.
-fn version_of(stored: &str) -> Option<u64> {
-    serde_json::from_str::<serde_json::Value>(stored)
-        .ok()
-        .and_then(|value| value.get("version").and_then(serde_json::Value::as_u64))
-}
+    let Some(version) = value.get("version") else {
+        return Err(unreadable("it has no version".to_string()));
+    };
 
-/// The refusal for the `what` of `hash`, a record of `version`, which this build does not read.
-fn of_another_version(what: &str, hash: &str, version: Option<u64>) -> String {
-    damaged(format!(
-        "The {} for {} is of a version this build does not read ({}), so what this \
-        warehouse's host withholds cannot be told. Update the deployment to a build that reads \
-        it; nothing was written over it.",
-        what,
-        hash,
-        version.map_or("none".to_string(), |version| version.to_string())
-    ))
-}
+    match version.as_u64() {
+        None => return Err(unreadable(format!("its version, {}, is not a version number", version))),
+        Some(version) if version > row.version() => return Err(Damage::HigherVersion { row, hash, version }),
+        Some(version) if version < row.version() => {
+            return Err(unreadable(format!("its version, {}, is lower than any this build reads", version)));
+        }
+        Some(_) => {}
+    }
 
-/// The refusal for the `what` of `hash`, a record that cannot be read because of `error`.
-fn unreadable(what: &str, hash: &str, error: &dyn std::fmt::Display) -> String {
-    damaged(format!(
-        "The {} for {} cannot be read ({}), so what this warehouse's host withholds \
-        cannot be told. Nothing was written over it.",
-        what, hash, error
-    ))
+    // From the text and not from `value`, which has already dropped a field given twice.
+    serde_json::from_str(stored).map_err(|error| unreadable(error.to_string()))
 }
 
 /// Check that `stored` is a witness this build reads, for the witness of `hash`.
 ///
 /// # Returns
 /// * `Ok(())`      - It is.
-/// * `Err(String)` - A `withheld_damaged` refusal ([`damaged`]): the record is of a version this
-///                   build does not read, or does not parse.
+/// * `Err(String)` - A `withheld_damaged` refusal ([`Damage`]): the record is of a higher version,
+///                   or cannot be read.
 fn check_witness(hash: &str, stored: &str) -> Result<(), String> {
-    const WHAT: &str = "witness of the withheld item";
-
-    match version_of(stored) {
-        Some(WITNESS_VERSION) => {}
-        version => return Err(of_another_version(WHAT, hash, version)),
-    }
-
-    serde_json::from_str::<Witness>(stored).map(|_| ()).map_err(|error| unreadable(WHAT, hash, &error))
+    read_record::<Witness>(Row::Witness, hash, stored).map(|_| ()).map_err(|damage| damage.refusal())
 }
 
 /// The record `stored` holds, for the withheld item of `hash`.
 ///
 /// # Returns
 /// * `Ok(WithheldItem)` - The record.
-/// * `Err(String)`      - A `withheld_damaged` refusal ([`damaged`]): the record is of a version
-///                        this build does not read, or does not parse.
+/// * `Err(String)`      - A `withheld_damaged` refusal ([`Damage`]): the record is of a higher
+///                        version, or cannot be read.
 pub fn decode(hash: &str, stored: &str) -> Result<WithheldItem, String> {
-    const WHAT: &str = "withheld item";
-
-    match version_of(stored) {
-        Some(ITEM_VERSION) => {}
-        version => return Err(of_another_version(WHAT, hash, version)),
-    }
-
-    let item: WithheldItem = serde_json::from_str(stored).map_err(|error| unreadable(WHAT, hash, &error))?;
+    let item: WithheldItem = read_record(Row::Item, hash, stored).map_err(|damage| damage.refusal())?;
 
     // A digest that is not a digest's form is refused, never read as none: it would reopen a
     // judgement the head already made.
     if let Some(digest) = &item.chunks {
-        withholding::checked_digest(digest).map_err(|error| unreadable(WHAT, hash, &error))?;
+        withholding::checked_digest(digest)
+            .map_err(|error| Damage::Unreadable { row: Row::Item, hash, why: error.to_string() }.refusal())?;
     }
 
     Ok(item)
@@ -306,7 +367,7 @@ pub fn encode(item: &WithheldItem) -> String {
 ///
 /// # Returns
 /// * `Ok(Vec<Listed>)` - Each item and its record.
-/// * `Err(String)`     - A `withheld_damaged` refusal ([`damaged`]) when a row about withholding is
+/// * `Err(String)`     - A `withheld_damaged` refusal ([`Damage`]) when a row about withholding is
 ///                       of no kind this build knows, is keyed by no object hash, carries no state
 ///                       or a record that cannot be read ([`decode`]), or when a hash has an item
 ///                       or a witness and not both. A plain error when the rows could not be read,
@@ -342,8 +403,8 @@ fn list_with<R: RefStore + ?Sized>(refs: &R, pause: &dyn Fn(usize)) -> Result<Ve
         };
 
         match refs.get_items_together([ItemKey::Withheld(hash), ItemKey::WithheldWitness(hash)])? {
-            ItemsRead::Read([Some(_), None]) => return Err(half(hash, "witness", "withheld item")),
-            ItemsRead::Read([None, Some(_)]) => return Err(half(hash, "withheld item", "witness")),
+            ItemsRead::Read([Some(_), None]) => return Err(Damage::Lost { row: Row::Witness, hash }.refusal()),
+            ItemsRead::Read([None, Some(_)]) => return Err(Damage::Lost { row: Row::Item, hash }.refusal()),
             ItemsRead::Read(_) => suspect = None,
             ItemsRead::Contended if retry < LIST_RETRIES => pause(retry),
             ItemsRead::Contended => {}
@@ -353,16 +414,6 @@ fn list_with<R: RefStore + ?Sized>(refs: &R, pause: &dyn Fn(usize)) -> Result<Ve
     Err("What this warehouse's host withholds kept changing while it was being listed, so it could \
         not be told. Try again."
         .to_string())
-}
-
-/// The refusal for a hash whose `missing` row is gone while its `standing` row is there.
-fn half(hash: &str, missing: &str, standing: &str) -> String {
-    damaged(format!(
-        "The {} for {} is missing from the warehouse's table, though its {} is there. The two are \
-        written together and never removed, so one was lost, and what this warehouse's host \
-        withholds cannot be told. Nothing was written.",
-        missing, hash, standing
-    ))
 }
 
 /// What one read of the listing shows.
@@ -380,27 +431,29 @@ fn read_listing<R: RefStore + ?Sized>(refs: &R) -> Result<Listing, String> {
     let mut rows: BTreeMap<String, (Option<Listed>, bool)> = BTreeMap::new();
 
     for row in refs.list_withheld()? {
-        let witness = row.entity.strip_prefix(ENTITY_WITNESS_PREFIX);
-
-        let Some(hash) = witness
-            .or_else(|| row.entity.strip_prefix(ENTITY_WITHHELD_PREFIX))
-            .filter(|hash| object_utils::is_object_hash(hash))
-        else {
-            return Err(misnamed(&row.entity));
+        let entity = &row.entity;
+        let (kind, hash) = match (entity.strip_prefix(ENTITY_WITNESS_PREFIX), entity.strip_prefix(ENTITY_WITHHELD_PREFIX)) {
+            (Some(hash), _) => (Row::Witness, hash),
+            (None, Some(hash)) => (Row::Item, hash),
+            (None, None) => return Err(Damage::UnknownKind { entity }.refusal()),
         };
 
+        if !object_utils::is_object_hash(hash) {
+            return Err(Damage::NoHash { entity }.refusal());
+        }
+
         let Some(stored) = row.state else {
-            return Err(stateless(&row.entity));
+            return Err(Damage::Stateless { entity }.refusal());
         };
 
         let held = rows.entry(hash.to_string()).or_default();
 
-        match witness {
-            Some(_) => {
+        match kind {
+            Row::Witness => {
                 check_witness(hash, &stored)?;
                 held.1 = true;
             }
-            None => {
+            Row::Item => {
                 let item = decode(hash, &stored)?;
                 held.0 = Some(Listed { hash: hash.to_string(), stored, item });
             }
@@ -417,16 +470,6 @@ fn read_listing<R: RefStore + ?Sized>(refs: &R) -> Result<Listing, String> {
     }
 
     Ok(Listing::Whole(listed))
-}
-
-/// The refusal for a row about withholding whose sort key `entity` is neither an item's nor a
-/// witness's, or names no object hash.
-fn misnamed(entity: &str) -> String {
-    damaged(format!(
-        "The item {} is keyed by no object hash, or is of a kind this build does not know, so what \
-        this warehouse's host withholds cannot be told. Nothing was written over it.",
-        entity.escape_debug()
-    ))
 }
 
 /// Write the witness of every withheld item that has none: the step that takes a warehouse from
@@ -976,12 +1019,12 @@ mod tests {
         let with = |state: &str| holding(&hash, state);
 
         let newer = with(r#"{"version":2,"statement":"s","withheld_at":1}"#);
-        assert!(list(&newer).unwrap_err().contains("of a version this build does not read (2)"));
+        assert!(list(&newer).unwrap_err().contains("has version 2, higher than the 1 this build reads"));
         let unknown = with(r#"{"version":1,"statement":"s","withheld_at":1,"later":true}"#);
         assert!(list(&unknown).unwrap_err().contains("cannot be read"));
         assert!(add_at(&unknown, &hash, "other", 7, &|_| {}).is_err(), "never written over");
         let bare = with("{}");
-        assert!(list(&bare).unwrap_err().contains("(none)"));
+        assert!(list(&bare).unwrap_err().contains("cannot be read (it has no version)"));
 
         let readable = with(r#"{"version":1,"statement":"s","withheld_at":1}"#);
         assert_eq!(list(&readable).unwrap()[0].item, WithheldItem::new("s", 1));
@@ -992,9 +1035,11 @@ mod tests {
     /// entrypoint answers as a `503` the client never retries), from `list` and, for an item, from
     /// `applies` alike, never a bare message that answers `500`. So is an item with no witness or a
     /// witness with no item, though each half alone reads.
-    /// Mutations: leave the version's, the parse's, the digest's or the key's refusal unframed; read
-    /// the witness by its key alone; skip a row with no state, or one of a kind this build does not
-    /// know; compare the two halves one way only → red on that row.
+    /// Only a record of a higher version, or a row of an unknown kind, may be a newer build's, so only
+    /// those refusals name a build to deploy.
+    /// Mutations: read the witness by its key alone; skip a row with no state, or one of a kind this
+    /// build does not know; compare the two halves one way only; give a record with no version, or
+    /// a lower one, the higher version's text → red on that row.
     #[test]
     fn every_row_about_withholding_that_does_not_read_or_stands_alone_is_withheld_damaged() {
         let hash = "d".repeat(64);
@@ -1002,18 +1047,28 @@ mod tests {
         type Rows<'a> = Vec<(&'a str, Option<&'a str>)>;
 
         let newer = r#"{"version":2,"statement":"s","withheld_at":1}"#;
+        let lower = r#"{"version":0,"statement":"s","withheld_at":1}"#;
+        let unversioned = r#"{"statement":"s","withheld_at":1}"#;
+        let misversioned = r#"{"version":"2","statement":"s","withheld_at":1}"#;
         let unparsed = r#"{"version":1,"statement":"s","withheld_at":1,"later":true}"#;
         let bad_digest = r#"{"version":1,"statement":"s","withheld_at":1,"chunks":"ABC"}"#;
         let whole = |state| vec![(item.as_str(), state), (witness.as_str(), Some(WITNESS))];
         let witnessed = |state| vec![(item.as_str(), Some(ITEM)), (witness.as_str(), state)];
         let beside = |entity| { let mut rows = whole(Some(ITEM)); rows.push((entity, Some(ITEM))); rows };
 
-        let rows: [(&str, Rows, &str); 14] = [
-            ("an item of a version this build does not read", whole(Some(newer)), "(2)"),
+        let rows: [(&str, Rows, &str); 21] = [
+            ("an item of a higher version", whole(Some(newer)), "has version 2, higher than the 1"),
+            ("an item of a lower version", whole(Some(lower)), "cannot be read (its version, 0, is lower"),
+            ("an item with no version", whole(Some(unversioned)), "cannot be read (it has no version)"),
+            ("an item whose version is no number", whole(Some(misversioned)), "is not a version number"),
             ("an item that does not parse", whole(Some(unparsed)), "cannot be read"),
             ("a digest that is not one", whole(Some(bad_digest)), "is not a chunk-list digest"),
             ("an item with no state", whole(None), "carries no state"),
-            ("a witness of a version this build does not read", witnessed(Some(r#"{"version":2}"#)), "(2)"),
+            ("a witness of a higher version", witnessed(Some(r#"{"version":2}"#)), "has version 2, higher than the 1"),
+            ("a witness of a lower version", witnessed(Some(r#"{"version":0}"#)), "cannot be read (its version, 0, is lower"),
+            ("a witness with no version", witnessed(Some("{}")), "cannot be read (it has no version)"),
+            ("a witness whose version is no whole number", witnessed(Some(r#"{"version":2.5}"#)), "is not a version number"),
+            ("a witness that is no JSON", witnessed(Some("version 1")), "cannot be read ("),
             ("a witness that does not parse", witnessed(Some(r#"{"version":1,"later":true}"#)), "cannot be read"),
             ("a witness with no state", witnessed(None), "carries no state"),
             ("neither with a state", vec![(&item, None), (&witness, None)], "carries no state"),
@@ -1022,7 +1077,7 @@ mod tests {
             ("a row of an unknown kind", beside("withheld-later#x"), "of a kind this build does not know"),
             ("a row whose kind has no separator", beside("withheldlater"), "of a kind this build does not know"),
             ("a witness with no item", vec![(&witness, Some(WITNESS))], "The withheld item for"),
-            ("an item with no witness", vec![(&item, Some(ITEM))], "The witness for"),
+            ("an item with no witness", vec![(&item, Some(ITEM))], "The witness of the withheld item for"),
         ];
 
         for (shape, rows, says) in rows {
@@ -1033,13 +1088,19 @@ mod tests {
 
             let listed = list_with(&store, &|_| panic!("{}: no read was cancelled", shape)).expect_err(shape);
             assert!(is_damaged(&listed) && listed.contains(says), "list, {}: {}", shape, listed);
+            let maybe_newer = shape.contains("higher version") || shape.contains("a row ");
+            assert_eq!(listed.contains("deploy that build"), maybe_newer, "{}: {}", shape, listed);
             assert!(!says.starts_with("The ") || listed.contains(&hash), "{}: {}", shape, listed);
 
-            if rows[0].0 == item && [Some(newer), Some(unparsed), Some(bad_digest), None].contains(&rows[0].1) {
+            if rows[0].0 == item && [Some(newer), Some(lower), Some(unversioned), Some(misversioned), Some(unparsed), Some(bad_digest), None].contains(&rows[0].1) {
                 let applied = applies(&store, &hash).expect_err(shape);
                 assert!(is_damaged(&applied), "applies, {}: {}", shape, applied);
             }
         }
+
+        // A field given twice is no record this build wrote, whichever of the two it would have taken.
+        let twice = holding(&hash, r#"{"version":1,"statement":"s","statement":"t","withheld_at":1}"#);
+        assert!(list(&twice).unwrap_err().contains("cannot be read (duplicate field"));
 
         // A readable item with its witness is no damage, and no item applies as nothing withheld.
         let readable = holding(&hash, ITEM);

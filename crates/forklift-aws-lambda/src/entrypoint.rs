@@ -1004,7 +1004,7 @@ fn error_body(status: StatusCode, message: String) -> ErrorResponse {
 /// its start or wrapped inside it: a fixed text per code, never the reader's message, which names
 /// the item. This head's own code frames `tombstones_damaged` for a damaged pallet item alone
 /// (`aws::dynamo::damaged_pallet_item`), and `withheld_damaged` for a damaged or lost withheld item
-/// or witness alone (`withheld::damaged`). No step: what mends either is an edit of the table, which
+/// or witness alone (`withheld::Damage`). No step: what mends either is an edit of the table, which
 /// only its operator can make.
 fn damaged_item_refusal(message: &str) -> Option<String> {
     use forklift_core::error::{frames_code, CoreError, RefusalCode};
@@ -1082,7 +1082,7 @@ mod tests {
                 "A pallet's item in the warehouse's table does not read",
             ),
             (
-                crate::withheld::damaged(format!("The withheld item for {} cannot be read (eof).", "c".repeat(64))),
+                crate::withheld::Damage::Unreadable { row: crate::withheld::Row::Item, hash: &"c".repeat(64), why: "eof".to_string() }.refusal(),
                 "cccccccc",
                 "withheld_damaged",
                 "An item in the warehouse's table that records content its host withholds does not read or is missing",

@@ -788,7 +788,7 @@ impl RefState {
         let entity = item_entity(key);
 
         match self.stateless.contains(&entity) {
-            true => Err(crate::withheld::stateless(&entity)),
+            true => Err(crate::withheld::Damage::Stateless { entity: &entity }.refusal()),
             false => Ok(self.items.get(&entity).cloned()),
         }
     }
