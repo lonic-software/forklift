@@ -1973,7 +1973,7 @@ fn a_first_lift_that_brings_a_redaction_lands_the_history_naming_its_content() {
     let owner = Warehouse::cloned("move-owner", &source.url);
     let leak = owner.leaked("secret.env", secret);
     // Taking the file out leaves it on disk, where the next load would find it.
-    std::fs::remove_file(owner.root.join("secret.env")).unwrap();
+    forklift_core::util::file_utils::remove_file(owner.root.join("secret.env")).unwrap();
     let chunked_leak = owner.leaked("big.bin", &chunked_content(0x2545_f491_4f6c_dd1d));
     owner.run_ok(&["lift"]);
     let hash = hash_of(secret);
