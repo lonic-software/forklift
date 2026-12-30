@@ -7384,12 +7384,19 @@ async fn upload_history(client: &RemoteClient,
                         elsewhere: &[String],
                         info: &WarehouseInfo,
                         progress: &Progress) -> Result<UploadedHistory, String> {
+    // The new parcels the remote does not have, ordered parents-first — see
+    // `new_parcels_parents_first`, which owns both the walk and the order
+    // [`walk_lift_closure`] depends on.
+    progress.status("Finding objects to lift");
+
+    let new_parcels = new_parcels_parents_first(local_head, remote_head, elsewhere)?;
+
     let mut redacted: HashSet<String> = info.applied_redactions().into_iter().map(str::to_string).collect();
 
     loop {
         let mut offered = HashSet::new();
         let refusal = match upload_history_without(
-            &redacted, &mut offered, client, local_head, remote_head, elsewhere, info, progress,
+            &redacted, &mut offered, client, &new_parcels, info, progress,
         ).await {
             Err(why) if is_refused_with(&why, RefusalCode::ContentRedacted) => why,
             outcome => return outcome,
@@ -7415,19 +7422,10 @@ async fn upload_history(client: &RemoteClient,
 async fn upload_history_without(redacted: &HashSet<String>,
                                 offered: &mut HashSet<String>,
                                 client: &RemoteClient,
-                                local_head: &str,
-                                remote_head: Option<&str>,
-                                elsewhere: &[String],
+                                new_parcels: &[String],
                                 info: &WarehouseInfo,
                                 progress: &Progress) -> Result<UploadedHistory, String> {
     let chunking_supported = info.chunking;
-
-    // The new parcels the remote does not have, ordered parents-first — see
-    // `new_parcels_parents_first`, which owns both the walk and the order
-    // [`walk_lift_closure`] depends on.
-    progress.status("Finding objects to lift");
-
-    let new_parcels = new_parcels_parents_first(local_head, remote_head, elsewhere)?;
 
     // Content the remote withholds is never sent, as redacted content is not: it refuses it, and its
     // ref update takes history naming it without it.
@@ -7443,7 +7441,7 @@ async fn upload_history_without(redacted: &HashSet<String>,
     // runs again with the recipe withheld and the negotiation is repeated, before a byte moves.
     // Each pass withholds at least one more recipe the history names, so the passes are bounded.
     let (walk, session, negotiation) = loop {
-        let walk = walk_lift_closure(&new_parcels, chunking_supported, redacted, &withheld)?;
+        let walk = walk_lift_closure(new_parcels, chunking_supported, redacted, &withheld)?;
         *offered = walk.candidates.iter().chain(walk.left_out.gone.keys()).cloned().collect();
 
         if let Some(refusal) = walk.left_out.gone.values().next() {
@@ -7510,7 +7508,7 @@ async fn upload_history_without(redacted: &HashSet<String>,
     // The signatures of the new parcels travel with them.
     let mut uploaded_signatures = 0usize;
 
-    for parcel_hash in &new_parcels {
+    for parcel_hash in new_parcels {
         if let Some(bytes) = sign_utils::load_raw_parcel_signature(parcel_hash)? {
             client.upload_signature(parcel_hash, bytes).await?;
             uploaded_signatures += 1;
