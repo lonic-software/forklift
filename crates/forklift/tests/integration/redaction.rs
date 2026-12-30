@@ -1955,6 +1955,38 @@ fn a_lift_sends_no_chunk_of_a_file_the_server_applied_a_redaction_of() {
     assert!(grown < 1024 * 1024, "the server's store grew by {} bytes", grown);
 }
 
+/// One lift moves a warehouse holding an applied redaction to a remote that has none of it. The
+/// lift itself brings `@redactions`, and the remote applies the redaction then, after the handshake
+/// that listed none; the history naming the content still lands, without it.
+///
+/// Revert: take the remote's applied redactions from the lift's first handshake only → the lift
+/// is refused with `content_redacted`.
+#[test]
+fn a_first_lift_that_brings_a_redaction_lands_the_history_naming_its_content() {
+    let source = Server::start(&std::env::temp_dir()
+        .join(format!("forklift-redaction-move-source-{}", std::process::id())));
+    let target = Server::start(&std::env::temp_dir()
+        .join(format!("forklift-redaction-move-target-{}", std::process::id())));
+    let secret = b"TOKEN=hunter2\n";
+
+    let owner = Warehouse::cloned("move-owner", &source.url);
+    let leak = owner.leaked("secret.env", secret);
+    owner.run_ok(&["lift"]);
+    let hash = hash_of(secret);
+    recorded_hash(&owner, &format!("{}:secret.env", leak), "leaked token");
+    owner.run_ok(&["lift"]);
+
+    let mover = Warehouse::cloned("move-mover", &source.url);
+    mover.run_ok(&["config", "set", "remote.url", &target.url]);
+    mover.run_ok(&["lift"]);
+
+    assert_eq!(target.main(), owner.head("main"));
+    let (status, body) = http(&target.url, "GET", &format!("/v1/objects/{}", hash), b"");
+    assert!(status.contains("410"), "the target applied the redaction: {} {}", status, body);
+    let (status, _) = http(&target.url, "GET", &format!("/v1/objects/{}", leak), b"");
+    assert!(status.contains("200"), "the parcel that held the content is there: {}", status);
+}
+
 /// While forklift-server owes the deletion of a chunked file's redaction, it serves the chunks only
 /// that file named as absent, by hash, in a batch, as missing and to upload-targets, and the
 /// handshake reports the deletion owed; a chunk another file names is still served. Once the

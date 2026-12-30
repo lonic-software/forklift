@@ -7143,7 +7143,7 @@ async fn lift_pallet_inner(client: &RemoteClient,
     // offers that. The remote checks a closure the tombstone no longer bounds before it reads the
     // tombstone, so the refusal comes as an incomplete history too.
     if let Err(refusal) = client.update_ref(pallet, remote_head, local_head, tombstone).await {
-        if !is_remote_history_incomplete(&refusal) {
+        if !is_refused_with(&refusal, RefusalCode::RemoteHistoryIncomplete) {
             return Err(refusal);
         }
 
@@ -7366,6 +7366,12 @@ fn held_elsewhere(info: &WarehouseInfo, pallet: &str) -> Vec<String> {
 /// host withholds, is never offered: the remote refuses both, and holds them absent in the closure
 /// of the heads it takes. The withheld content the history names is reported back.
 ///
+/// The remote may apply a redaction after that handshake: a lift's own `@redactions` can be what
+/// brings it. Its refusal of the content is then answered by a handshake read again, and the upload
+/// runs once more without what that one reports applied. Each run needs a redaction the last one
+/// did not know, so the runs are bounded: when a remote refuses content it does not report applied,
+/// that refusal ends the upload. What a refused run had already sent is not counted.
+///
 /// # Returns
 /// * `Ok(UploadedHistory)` - What was uploaded, and the withheld content left out.
 /// * `Err(String)`         - If the history could not be read or a transfer failed.
@@ -7375,6 +7381,34 @@ async fn upload_history(client: &RemoteClient,
                         elsewhere: &[String],
                         info: &WarehouseInfo,
                         progress: &Progress) -> Result<UploadedHistory, String> {
+    let mut redacted: HashSet<String> = info.applied_redactions().into_iter().map(str::to_string).collect();
+
+    loop {
+        let refusal = match upload_history_without(
+            &redacted, client, local_head, remote_head, elsewhere, info, progress,
+        ).await {
+            Err(why) if is_refused_with(&why, RefusalCode::ContentRedacted) => why,
+            outcome => return outcome,
+        };
+
+        let known = redacted.len();
+        redacted.extend(client.fetch_info().await?.applied_redactions().into_iter().map(str::to_string));
+
+        if redacted.len() == known {
+            return Err(refusal);
+        }
+    }
+}
+
+/// One run of [`upload_history`], offering none of `redacted`, the content whose redaction the
+/// remote reports applied.
+async fn upload_history_without(redacted: &HashSet<String>,
+                                client: &RemoteClient,
+                                local_head: &str,
+                                remote_head: Option<&str>,
+                                elsewhere: &[String],
+                                info: &WarehouseInfo,
+                                progress: &Progress) -> Result<UploadedHistory, String> {
     let chunking_supported = info.chunking;
 
     // The new parcels the remote does not have, ordered parents-first — see
@@ -7384,9 +7418,8 @@ async fn upload_history(client: &RemoteClient,
 
     let new_parcels = new_parcels_parents_first(local_head, remote_head, elsewhere)?;
 
-    // Content the remote reports applied, or withholds, is never sent: it refuses it, and its ref
-    // update takes history naming it without it.
-    let redacted: HashSet<String> = info.applied_redactions().into_iter().map(str::to_string).collect();
+    // Content the remote withholds is never sent, as redacted content is not: it refuses it, and its
+    // ref update takes history naming it without it.
     let mut withheld: HashSet<String> =
         info.withheld.iter().flatten().map(|item| item.hash.clone()).collect();
 
@@ -7399,7 +7432,7 @@ async fn upload_history(client: &RemoteClient,
     // runs again with the recipe withheld and the negotiation is repeated, before a byte moves.
     // Each pass withholds at least one more recipe the history names, so the passes are bounded.
     let (walk, session, negotiation) = loop {
-        let walk = walk_lift_closure(&new_parcels, chunking_supported, &redacted, &withheld)?;
+        let walk = walk_lift_closure(&new_parcels, chunking_supported, redacted, &withheld)?;
         let session = new_lift_session();
         let mut negotiation = negotiate(client, &session, &walk.candidates).await?;
 
@@ -7639,10 +7672,9 @@ impl UploadedHistory {
     }
 }
 
-/// Whether `refusal`, a ref update's, is the remote's [`RefusalCode::RemoteHistoryIncomplete`].
-fn is_remote_history_incomplete(refusal: &str) -> bool {
-    crate::error::deframe(refusal)
-        .is_some_and(|(code, _, _)| code == RefusalCode::RemoteHistoryIncomplete.as_str())
+/// Whether `refusal` is a refusal with the code `expected`.
+fn is_refused_with(refusal: &str, expected: RefusalCode) -> bool {
+    crate::error::deframe(refusal).is_some_and(|(code, _, _)| code == expected.as_str())
 }
 
 /// What a lift's closure walk ([`collect_changed_closure`]) never offers the remote, and the
@@ -11894,6 +11926,132 @@ mod tests {
         assert_eq!(uploaded.withheld, vec![withheld_recipe], "the unoffered hash is not reported");
     }
 
+    /// A remote that refuses a negotiation offering `redacted` as redacted content, and answers any
+    /// other as [`RefusingRefRemote`] does. Its handshake lists that redaction in `state`. Counts
+    /// the handshakes it served and records each negotiation's hashes and each object `PUT`.
+    struct RedactingRemote {
+        url: String,
+        handshakes: Arc<std::sync::atomic::AtomicUsize>,
+        negotiated: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+        put: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl RedactingRemote {
+        fn start(redacted: String, state: crate::model::remote::ServedRedactionState) -> RedactingRemote {
+            use std::io::Write;
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let handshakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let negotiated = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let put = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (handshake_count, negotiated_log, put_log) =
+                (Arc::clone(&handshakes), Arc::clone(&negotiated), Arc::clone(&put));
+
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let Some((method, path, _, body)) = read_test_request(&mut stream) else { continue };
+
+                    let (status, response) = if path == "/v1/warehouse" {
+                        handshake_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        (200, serde_json::json!({
+                            "protocol": PROTOCOL_VERSION, "default_pallet": "main", "pallets": {}, "trust": null,
+                            "chunking": true, "redactions": [{ "hash": redacted, "state": state }],
+                        }).to_string())
+                    } else if path == "/v1/objects/upload-targets" {
+                        let request: UploadTargetsRequest = serde_json::from_slice(&body).unwrap();
+                        negotiated_log.lock().unwrap().push(request.hashes.clone());
+
+                        if request.hashes.contains(&redacted) {
+                            (410, serde_json::json!({
+                                "error": "Object is redacted.", "code": "content_redacted", "next_step": "forklift lower",
+                            }).to_string())
+                        } else {
+                            (200, serde_json::to_string(&UploadTargetsResponse {
+                                present: Vec::new(), targets: BTreeMap::new(), direct: request.hashes, withheld: Vec::new(),
+                            }).unwrap())
+                        }
+                    } else {
+                        if method == "PUT" {
+                            if let Some(hash) = path.strip_prefix("/v1/objects/") {
+                                put_log.lock().unwrap().push(hash.to_string());
+                            }
+                        }
+                        (200, "{}".to_string())
+                    };
+
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        status, response.len(), response
+                    );
+                    let _ = stream.flush();
+                }
+            });
+
+            RedactingRemote { url, handshakes, negotiated, put }
+        }
+    }
+
+    /// A redaction the remote applied after the handshake this upload was given: the refusal of the
+    /// content is answered by reading the handshake again, and the upload goes on without it. A
+    /// remote that refuses the content and still does not report it applied is not asked a third
+    /// time: its refusal is the answer.
+    ///
+    /// Revert: return the refusal as it is → the applied case fails. Upload again whether or not the
+    /// remote reports a redaction more → the pending case never ends.
+    #[test]
+    fn an_upload_refused_over_a_redaction_applied_since_the_handshake_goes_on_without_it() {
+        use crate::enums::dir_entry_type::DirEntryType::Normal;
+        use crate::model::remote::ServedRedactionState;
+
+        for (state, lands) in [(ServedRedactionState::DeletionOwed, true), (ServedRedactionState::Pending, false)] {
+            let _scratch = Scratch::new(&format!("late-redaction-{}", lands));
+            let (leaked, kept) = (store_blob("leaked"), store_blob("kept"));
+            let root = store_tree(&[("kept.txt", &kept, Normal), ("leaked.txt", &leaked, Normal)]);
+            let parcel = stack_with_tree(Vec::new(), &root, "late redaction");
+            let info = WarehouseInfo {
+                protocol: PROTOCOL_VERSION.to_string(),
+                default_pallet: "main".to_string(),
+                pallets: BTreeMap::new(),
+                trust: None,
+                chunking: true,
+                tombstones: None,
+                redactions: None,
+                withheld: None,
+                withheld_intake: WithheldIntake::None,
+            };
+
+            let remote = RedactingRemote::start(leaked.clone(), state);
+            let client = RemoteClient::new(&remote.url, None).unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let uploaded = runtime.block_on(async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    upload_history(&client, &parcel, None, &[], &info, &Progress::NONE),
+                ).await.expect("the upload ends")
+            });
+
+            assert_eq!(remote.handshakes.load(std::sync::atomic::Ordering::SeqCst), 1);
+            let mut put = remote.put.lock().unwrap().clone();
+            put.sort();
+
+            if lands {
+                assert_eq!(uploaded.unwrap().uploaded_objects, 3);
+                let mut expected = vec![parcel, root, kept];
+                expected.sort();
+                assert_eq!(put, expected, "all but the redacted content is sent");
+                assert_eq!(remote.negotiated.lock().unwrap().len(), 2);
+            } else {
+                let refusal = uploaded.err().expect("the refusal is the answer");
+                assert_eq!(crate::error::deframe(&refusal).map(|(code, ..)| code), Some("content_redacted"), "{}", refusal);
+                assert!(put.is_empty(), "nothing is sent: {:?}", put);
+                assert_eq!(remote.negotiated.lock().unwrap().len(), 1);
+            }
+        }
+    }
+
     /// A remote that answers every negotiated hash `direct` and each ref update with the next of
     /// `refs` (status and body), `200` once they run out. Records each negotiation's hashes, each
     /// object `PUT` and how many ref updates it was sent.
@@ -12084,7 +12242,7 @@ mod tests {
         let remote = RefusingRefRemote::start(vec![RefusingRefRemote::incomplete(), RefusingRefRemote::incomplete()]);
         let refused = lift_to(&remote, "twice").err().expect("the second refusal stands");
         assert_eq!(remote.ref_updates.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert!(is_remote_history_incomplete(&refused), "the code reaches the caller: {}", refused);
+        assert!(is_refused_with(&refused, RefusalCode::RemoteHistoryIncomplete), "the code reaches the caller: {}", refused);
 
         let other = (422, serde_json::json!({"error": "Blob 00ab is missing."}).to_string());
         let remote = RefusingRefRemote::start(vec![other]);
