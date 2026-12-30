@@ -500,7 +500,9 @@ write.
 A `forklift-server` remote applies a redaction once none of its pallet heads names the content,
 and from then on refuses that content with this code; the message names the object. A `lift` of
 history that names the content leaves it out, since the remote no longer takes it. When the remote
-applied the redaction while the lift was running, the upload is refused: run `forklift lift` again.
+applies the redaction while the lift is running, the lift asks it again what it has applied and goes
+on without that content. It is refused only when the remote refuses content that it does not report
+as redacted and applied.
 A `clone` or `lower` that takes history naming the content never asks the remote for it: it
 applies the redaction here before writing the pallet's head, so the history lands without it.
 

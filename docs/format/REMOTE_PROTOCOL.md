@@ -996,8 +996,8 @@ working pallet:
    presigned `PUT`s in the same round trip. Content the handshake reports redacted and applied
    is left out. When the remote still refuses some as `content_redacted`, it applied a redaction
    since, perhaps one this lift's `@redactions` brought: read the handshake again, and repeat
-   this step without what it now reports applied. When it reports nothing new, that refusal
-   ends the lift.
+   this step without what it now reports applied. When it reports nothing new that this history
+   names, that refusal ends the lift.
 3. `PUT` the missing objects in parallel — to the control plane, or straight to the
    presigned staging URLs; `PUT` the signature sidecars of the new parcels;
    `PUT /v1/trust` when the remote has no anchor and the client does.

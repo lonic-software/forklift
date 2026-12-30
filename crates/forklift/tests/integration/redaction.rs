@@ -375,14 +375,7 @@ fn an_enrolled_admin_records_a_signed_redaction() {
 fn a_chunked_file_is_redacted_with_its_chunk_list() {
     let warehouse = Warehouse::new("chunked");
 
-    // Above the chunking threshold, and varied, so the file is a recipe of several chunks.
-    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-    let content: Vec<u8> = (0..9 * 1024 * 1024).map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state as u8
-    }).collect();
+    let content = chunked_content();
     let leak = warehouse.leaked("big.bin", &content);
 
     let recorded = recorded_hash(&warehouse, &format!("{}:big.bin", leak), "leaked dump");
@@ -1535,14 +1528,7 @@ fn a_lock_file_the_deletion_cannot_open_fails_it_naming_the_file() {
 fn a_chunk_a_deletion_cut_short_owes_is_deleted_by_the_next_apply() {
     let warehouse = Warehouse::new("owed-chunk");
 
-    // Above the chunking threshold, and varied, so the file is a recipe of several chunks.
-    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-    let content: Vec<u8> = (0..9 * 1024 * 1024).map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state as u8
-    }).collect();
+    let content = chunked_content();
     let leak = warehouse.leaked("big.bin", &content);
 
     let recorded = recorded_hash(&warehouse, &format!("{}:big.bin", leak), "leaked dump");
@@ -1912,6 +1898,18 @@ fn stored_bytes(dir: &std::path::Path) -> u64 {
     }).sum()
 }
 
+/// Content above the chunking threshold, and varied, so a file of it is a recipe of several chunks.
+fn chunked_content() -> Vec<u8> {
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+
+    (0..9 * 1024 * 1024).map(|_| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as u8
+    }).collect()
+}
+
 /// A lift of history naming a chunked file whose redaction the server applied sends neither the
 /// recipe nor the chunks only it names.
 ///
@@ -1926,14 +1924,7 @@ fn a_lift_sends_no_chunk_of_a_file_the_server_applied_a_redaction_of() {
     owner.run_ok(&["lift"]);
     let behind = Warehouse::cloned("chunks-behind", &server.url);
 
-    // Above the chunking threshold, and varied, so the file is a recipe of several chunks.
-    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-    let content: Vec<u8> = (0..9 * 1024 * 1024).map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state as u8
-    }).collect();
+    let content = chunked_content();
 
     // The owner records the redaction from a pallet it never lifts.
     owner.run_ok(&["pallet", "create", "scratch"]);
@@ -1957,7 +1948,8 @@ fn a_lift_sends_no_chunk_of_a_file_the_server_applied_a_redaction_of() {
 
 /// One lift moves a warehouse holding an applied redaction to a remote that has none of it. The
 /// lift itself brings `@redactions`, and the remote applies the redaction then, after the handshake
-/// that listed none; the history naming the content still lands, without it.
+/// that listed none; the history naming the content still lands, without it. One file is chunked:
+/// the warehouse that moves never held its recipe, so its own store refuses the walk.
 ///
 /// Revert: take the remote's applied redactions from the lift's first handshake only → the lift
 /// is refused with `content_redacted`.
@@ -1971,9 +1963,11 @@ fn a_first_lift_that_brings_a_redaction_lands_the_history_naming_its_content() {
 
     let owner = Warehouse::cloned("move-owner", &source.url);
     let leak = owner.leaked("secret.env", secret);
+    let chunked_leak = owner.leaked("big.bin", &chunked_content());
     owner.run_ok(&["lift"]);
     let hash = hash_of(secret);
     recorded_hash(&owner, &format!("{}:secret.env", leak), "leaked token");
+    recorded_hash(&owner, &format!("{}:big.bin", chunked_leak), "leaked dump");
     owner.run_ok(&["lift"]);
 
     let mover = Warehouse::cloned("move-mover", &source.url);
@@ -2864,14 +2858,7 @@ fn a_lift_leaves_out_withheld_content_and_its_chunks_and_reports_them() {
     owner.stack("notes.txt", b"notes\n", "notes");
     owner.run_ok(&["lift"]);
 
-    // Above the chunking threshold, and varied, so the file is a recipe of several chunks.
-    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-    let content: Vec<u8> = (0..9 * 1024 * 1024).map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state as u8
-    }).collect();
+    let content = chunked_content();
     std::fs::write(owner.root.join("big.bin"), &content).unwrap();
     std::fs::write(owner.root.join("film.mkv"), b"a film\n").unwrap();
     owner.run_ok(&["load", "."]);

@@ -7367,10 +7367,12 @@ fn held_elsewhere(info: &WarehouseInfo, pallet: &str) -> Vec<String> {
 /// of the heads it takes. The withheld content the history names is reported back.
 ///
 /// The remote may apply a redaction after that handshake: a lift's own `@redactions` can be what
-/// brings it. Its refusal of the content is then answered by a handshake read again, and the upload
-/// runs once more without what that one reports applied. Each run needs a redaction the last one
-/// did not know, so the runs are bounded: when a remote refuses content it does not report applied,
-/// that refusal ends the upload. What a refused run had already sent is not counted.
+/// brings it. A refusal of the content is then answered by a handshake read again, and the upload
+/// runs once more without what that one reports applied. The refusal may also be this warehouse's
+/// own: the walk cannot read the recipe of a redacted chunked file whose redaction is applied here.
+/// Each repeat leaves out content that this history names and the last run would have offered, so
+/// the history bounds the runs, whatever else the remote reports: when it reports none, the refusal
+/// ends the upload. What a refused run had already sent is not counted.
 ///
 /// # Returns
 /// * `Ok(UploadedHistory)` - What was uploaded, and the withheld content left out.
@@ -7391,13 +7393,39 @@ async fn upload_history(client: &RemoteClient,
             outcome => return outcome,
         };
 
-        let known = redacted.len();
-        redacted.extend(client.fetch_info().await?.applied_redactions().into_iter().map(str::to_string));
+        let learned: HashSet<String> = client.fetch_info().await?.applied_redactions().into_iter()
+            .filter(|hash| !redacted.contains(*hash))
+            .map(str::to_string)
+            .collect();
 
-        if redacted.len() == known {
+        if !lift_names_any(&learned, local_head, remote_head, elsewhere, info)? {
             return Err(refusal);
         }
+
+        redacted.extend(learned);
     }
+}
+
+/// Whether [`upload_history`]'s walk of the same history meets a file entry naming any of `hashes`
+/// where it would offer that content.
+fn lift_names_any(hashes: &HashSet<String>,
+                  local_head: &str,
+                  remote_head: Option<&str>,
+                  elsewhere: &[String],
+                  info: &WarehouseInfo) -> Result<bool, String> {
+    if hashes.is_empty() {
+        return Ok(false);
+    }
+
+    // A recipe redacted here is gone, so the walk leaves those out too rather than stop at one.
+    let mut redacted = hashes.clone();
+    redacted.extend(crate::util::applied_redactions::read_applied()?.hashes().cloned());
+
+    let new_parcels = new_parcels_parents_first(local_head, remote_head, elsewhere)?;
+    let withheld = info.withheld.iter().flatten().map(|item| item.hash.clone()).collect();
+    let walk = walk_lift_closure(&new_parcels, info.chunking, &redacted, &withheld)?;
+
+    Ok(!walk.left_out.met_redacted.is_disjoint(hashes))
 }
 
 /// One run of [`upload_history`], offering none of `redacted`, the content whose redaction the
@@ -7613,7 +7641,7 @@ fn walk_lift_closure(new_parcels: &[String],
     let mut left_out = LeftOut {
         redacted: redacted.clone(),
         withheld: withheld.clone(),
-        met_withheld: BTreeSet::new(),
+        ..LeftOut::default()
     };
 
     // Parents first, guaranteed by `new_parcels_parents_first`: every parent of the parcel
@@ -7678,7 +7706,7 @@ fn is_refused_with(refusal: &str, expected: RefusalCode) -> bool {
 }
 
 /// What a lift's closure walk ([`collect_changed_closure`]) never offers the remote, and the
-/// withheld content it met.
+/// content of either kind it met.
 #[derive(Default)]
 struct LeftOut {
     /// Content the remote reports applied a redaction of.
@@ -7686,6 +7714,9 @@ struct LeftOut {
 
     /// Content the remote's host withholds.
     withheld: HashSet<String>,
+
+    /// The redacted content the walk met where it would otherwise have offered it.
+    met_redacted: HashSet<String>,
 
     /// The withheld content the walk met where it would otherwise have offered it.
     met_withheld: BTreeSet<String>,
@@ -7897,6 +7928,10 @@ fn collect_changed_closure(tree_hash: &str,
         // Content the remote applied a redaction of, or withholds: not offered, and a recipe not
         // descended. Withheld content is reported where it would otherwise have been offered.
         if left_out.redacted.contains(&file.hash) {
+            if !explained {
+                left_out.met_redacted.insert(file.hash.clone());
+            }
+
             continue;
         }
 
@@ -11927,8 +11962,9 @@ mod tests {
     }
 
     /// A remote that refuses a negotiation offering `redacted` as redacted content, and answers any
-    /// other as [`RefusingRefRemote`] does. Its handshake lists that redaction in `state`. Counts
-    /// the handshakes it served and records each negotiation's hashes and each object `PUT`.
+    /// other as [`RefusingRefRemote`] does. Its handshake lists that redaction in `state`, beside an
+    /// applied one of content no history here names, another at each handshake. Counts the
+    /// handshakes it served and records each negotiation's hashes and each object `PUT`.
     struct RedactingRemote {
         url: String,
         handshakes: Arc<std::sync::atomic::AtomicUsize>,
@@ -11954,10 +11990,13 @@ mod tests {
                     let Some((method, path, _, body)) = read_test_request(&mut stream) else { continue };
 
                     let (status, response) = if path == "/v1/warehouse" {
-                        handshake_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let served = handshake_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         (200, serde_json::json!({
                             "protocol": PROTOCOL_VERSION, "default_pallet": "main", "pallets": {}, "trust": null,
-                            "chunking": true, "redactions": [{ "hash": redacted, "state": state }],
+                            "chunking": true, "redactions": [
+                                { "hash": redacted, "state": state },
+                                { "hash": format!("{:064x}", served), "state": "deleted" },
+                            ],
                         }).to_string())
                     } else if path == "/v1/objects/upload-targets" {
                         let request: UploadTargetsRequest = serde_json::from_slice(&body).unwrap();
@@ -11997,10 +12036,10 @@ mod tests {
     /// A redaction the remote applied after the handshake this upload was given: the refusal of the
     /// content is answered by reading the handshake again, and the upload goes on without it. A
     /// remote that refuses the content and still does not report it applied is not asked a third
-    /// time: its refusal is the answer.
+    /// time, though it reports another redaction at each handshake: its refusal is the answer.
     ///
-    /// Revert: return the refusal as it is → the applied case fails. Upload again whether or not the
-    /// remote reports a redaction more → the pending case never ends.
+    /// Revert: return the refusal as it is → the applied case fails. Upload again over any redaction
+    /// more the remote reports → the pending case never ends.
     #[test]
     fn an_upload_refused_over_a_redaction_applied_since_the_handshake_goes_on_without_it() {
         use crate::enums::dir_entry_type::DirEntryType::Normal;
@@ -12049,6 +12088,46 @@ mod tests {
                 assert!(put.is_empty(), "nothing is sent: {:?}", put);
                 assert_eq!(remote.negotiated.lock().unwrap().len(), 1);
             }
+        }
+    }
+
+    /// Only content the lift would offer counts: not content the history never names, nor content a
+    /// parent the remote holds names at the same path. A chunked file redacted here, whose recipe
+    /// is gone, does not stop the look for the others.
+    ///
+    /// Revert: walk without the redactions applied here → the missing recipe refuses the walk. Count
+    /// redacted content wherever it is met → the content the held parent names counts.
+    #[test]
+    fn a_lift_names_only_the_redacted_content_it_would_offer() {
+        use crate::enums::dir_entry_type::DirEntryType::{Normal, NormalChunked};
+
+        let _scratch = Scratch::new("lift-names");
+        let (held, leaked) = (store_blob("held"), store_blob("leaked"));
+        let gone_recipe = "ab".repeat(32);
+        crate::util::applied_redactions::apply_for_test(&[&gone_recipe]);
+
+        let base = stack_with_tree(Vec::new(), &store_tree(&[("held.txt", &held, Normal)]), "base");
+        let root = store_tree(&[
+            ("dump.bin", &gone_recipe, NormalChunked),
+            ("held.txt", &held, Normal),
+            ("leaked.txt", &leaked, Normal),
+        ]);
+        let head = stack_with_tree(vec![base.clone()], &root, "head");
+        let info = WarehouseInfo {
+            protocol: PROTOCOL_VERSION.to_string(),
+            default_pallet: "main".to_string(),
+            pallets: BTreeMap::new(),
+            trust: None,
+            chunking: true,
+            tombstones: None,
+            redactions: None,
+            withheld: None,
+            withheld_intake: WithheldIntake::None,
+        };
+
+        for (hash, named) in [(&leaked, true), (&gone_recipe, true), (&held, false), (&"cd".repeat(32), false)] {
+            let names = lift_names_any(&HashSet::from([hash.clone()]), &head, Some(&base), &[], &info);
+            assert_eq!(names, Ok(named), "{}", hash);
         }
     }
 
