@@ -1116,8 +1116,8 @@ mod tests {
         assert!(kept.recipe_deleted, "{:?}", kept);
     }
 
-    /// A deletion that another request journaled the recipe over, having found a copy of it, is not
-    /// recorded: neither item says the recipe is deleted, and the ledger keeps the entry.
+    /// A deletion that another request journaled the recipe over, settling its item from a read
+    /// before the deletion, is not recorded: neither item says the recipe is deleted, and the ledger keeps the entry.
     /// Mutations: take whatever entry the ledger holds off it → red; write the items apart from the
     /// ledger → red.
     #[test]
@@ -1140,6 +1140,30 @@ mod tests {
         assert_eq!(row(&head, ItemKey::ChunkLedger), again);
         assert_eq!(row(&head, ItemKey::Withheld(&hash)), settled);
         assert_eq!(row(&head, ItemKey::Redaction(&hash)), redaction);
+    }
+
+    /// The verifier's step leaves a recipe the ledger holds to it, though the redaction item says the
+    /// recipe was deleted: a withhold settled since owes it again. Off the ledger it deletes one.
+    /// Mutation: judge by the redaction item before the ledger → red.
+    #[test]
+    fn a_recipe_owed_again_is_the_ledgers_though_its_redaction_is_done() {
+        let (hash, bytes) = a_recipe();
+        let done = r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":1,"swept":true,"deleted":true,"recipe":true,"recipe_deleted":true}"#;
+
+        for (held, copies) in [(true, crate::head::AppliedCopies::RecipeKept), (false, crate::head::AppliedCopies::Deleted)] {
+            let head = head_with(&hash, Some(ITEM), Some(WITNESS));
+            head.objects.put_verified(&hash, &bytes).expect("the recipe");
+            head.refs.edit_row(&format!("redaction#{}", hash), Some(done));
+
+            if held {
+                let listed = head.withheld_listing().expect("a listing").remove(0);
+                assert!(matches!(head.settle(listed, &mut head.scan_budget()).expect("settles"), Settled::Item(_)));
+            }
+
+            let step = crate::head::delete_if_redaction_applied(&head.objects, &head.refs, "lift-1", &hash);
+            assert_eq!(step, Ok(copies), "held by the ledger: {}", held);
+            assert_eq!(head.objects.exists(&hash).expect("exists"), held);
+        }
     }
 
     /// Settling an item as a recipe whose deletion the ledger has under way changes its entry's

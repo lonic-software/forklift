@@ -25,8 +25,8 @@
 //! and a withheld item that is lost or damaged, fail the event: found before the promotion, nothing
 //! is promoted on a guess and the staged copy stays. Content whose redaction has applied is not
 //! promoted, and its withheld item is not read: its staged copy is deleted, and so is a canonical
-//! copy a promotion wrote (a recipe the chunk ledger holds is left to it), and the event is
-//! consumed. Content its host withholds has its staged copy deleted alone. Neither
+//! copy a promotion wrote (a recipe the chunk ledger holds, or has still to be given, is left to
+//! it), and the event is consumed. Content its host withholds has its staged copy deleted alone. Neither
 //! is a chunk of a recipe whose chunk round is running: its staged copy is deleted, so the lift
 //! naming it fails at its commit, and run again after the round, uploads it afresh.
 //!

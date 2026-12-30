@@ -384,8 +384,9 @@ pub enum AppliedCopies {
     /// The redaction has applied: the session's staged copy and the canonical object were
     /// deleted.
     Deleted,
-    /// The redaction has applied, and the store holds the content as a recipe, which the chunk
-    /// ledger deletes after its chunks: only the session's staged copy was deleted.
+    /// The redaction has applied, and the store holds the content as a recipe the chunk ledger
+    /// deletes after its chunks, or that the late sweep has still to journal there: only the
+    /// session's staged copy was deleted.
     RecipeKept,
     /// No redaction has applied, and the host withholds the content: only the session's staged
     /// copy was deleted. The canonical object is the withheld item's deletion's to take.
@@ -447,8 +448,7 @@ pub(super) fn delete_if_applied<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(
     // when it lands after a redaction that applied without it, is kept for the late sweep, which
     // journals it; landed after that sweep, it is deleted as a blob's is.
     if stored_type(objects, hash)? == Some(ObjectType::Recipe)
-        && !record.recipe_deleted
-        && !super::chunks::recipe_may_go(refs, hash, record.deleted)?
+        && !super::chunks::recipe_may_go(refs, hash, record.deleted || record.recipe_deleted)?
     {
         return Ok(AppliedCopies::RecipeKept);
     }

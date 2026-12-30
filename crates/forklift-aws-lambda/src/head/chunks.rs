@@ -353,8 +353,8 @@ fn round_chunks<O: ObjectStore + ?Sized>(objects: &O, recipes: &[String]) -> Res
 /// and due at once: what the write recording that its redaction applied, or that its content is a
 /// recipe, carries in the same transaction. A recipe already journaled keeps its state. One whose
 /// object is being deleted has that made due a second later, so that its entry differs from what
-/// the deleting request read: that request then records no deletion of a copy this write found
-/// ([`Head::record_recipe_deleted`]).
+/// the deleting request read: that request then takes no entry off that an item settled meanwhile,
+/// from a read before the deletion, relies on ([`Head::record_recipe_deleted`]).
 ///
 /// # Returns
 /// * `Ok((expected, state))` - The ledger's bytes as read, and as they are to be written.
@@ -379,6 +379,11 @@ pub(super) fn journal<R: RefStore + ?Sized>(refs: &R, hash: &str, applied_at: u6
 /// Whether a caller other than the ledger may delete the applied recipe `hash`. Never while the
 /// ledger holds it, its chunks done or not: the ledger deletes it, once a withheld recipe's digest
 /// is recorded. Off the ledger, a promotion that writes it again has it deleted, as a blob's is.
+///
+/// A copy written after the ledger's own deletion of the object would be left with nothing to
+/// delete it until the next upload of `hash`. No promotion writes one: each checks within its own
+/// invocation, and every one that checked before the content was refused has ended by
+/// [`late_sweep_due`], which comes before a recipe is `recipe_deleting`.
 ///
 /// `unjournaled` is the answer when the ledger does not hold it: no round will find its chunks
 /// unless a sweep still to run journals it.
@@ -671,12 +676,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         Ok(())
     }
 
-    /// Delete every recipe object the ledger has due in `recipe_deleting`, record each deleted on
-    /// its items, redaction and withheld, and take it off the ledger. A withheld recipe whose item
+    /// Delete the object of the first recipe the ledger has due in `recipe_deleting`, record it
+    /// deleted on its items, redaction and withheld, and take it off the ledger. A withheld recipe whose item
     /// records no digest has it recorded from the canonical copy first
     /// ([`Head::fill_withheld_digest`]). A refused delete, or a fill that cannot read or finds the
-    /// item lost, deletes nothing more and backs off. A loss found only after the deletion fails the
-    /// request and leaves the entry due.
+    /// item lost, deletes nothing more and backs off. A loss found only after the deletion, or a
+    /// redaction item that does not read, fails the request and leaves the entry due.
     ///
     /// # Returns
     /// * `Ok(bool)` - Whether it wrote anything: read the ledger again.
@@ -716,12 +721,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// one, whichever there are, and take it off the ledger, in one transaction: no item says so
     /// while the ledger still owes the deletion, nor is one left `deletion_owed` with nothing to do
     /// it. Nothing is recorded once the entry is no longer `journal`, the one the deletion was run
-    /// for: another request finished it, or found another copy of the recipe
+    /// for: another request finished it, or backed it off, or settled an item that relies on it
     /// ([`journal`](self::journal)).
     ///
     /// `withheld` is whether this request found the withheld item before the deletion, and `digest`
-    /// the recipe's, taken before it for an item added since. An item added after the last read here
-    /// is not seen: its digest stays not known until an uploader sends the recipe.
+    /// the recipe's, taken before it for an item added since. It is written only with this record: an
+    /// item added since stays without one, until an uploader sends the recipe, when it is added after
+    /// the last read here, when the entry has changed, or when every write is lost.
     ///
     /// # Returns
     /// * `Ok(())`         - It is recorded, or left to a later request: read the ledger again.
