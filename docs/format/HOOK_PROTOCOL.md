@@ -171,14 +171,16 @@ Delivery is **best effort**: an event can arrive once, more than once, or never.
 
 * `forklift-server` makes five attempts, waiting 1 s, 5 s, 25 s and 125 s between them. After
   the fifth it drops the event and logs that it did.
-* An event waiting for its next attempt is held only in the server's memory. A server that
-  stops, restarts or crashes loses it, without logging that it did.
+* An event not yet delivered is held only in the server's memory. A server that stops, restarts
+  or crashes loses it, without logging that it did.
 * Each event is sent on its own, so two events can arrive in either order.
 * The AWS serverless head sends no events.
 
 Consumers MUST tolerate duplicates and MUST NOT treat the event stream as a source of truth (the
-warehouse is; the stream is a hint to go look). One that must not miss a change also reads the
-warehouse's pallet heads on a schedule of its own.
+warehouse is; the stream is a hint to go look). One that must not miss a change also reads
+`GET /v1/warehouse` on a schedule of its own, and compares `pallets`, `tombstones` and `trust`
+with what it last saw: a trust event moves no pallet head. No request lists a server's
+warehouses, so it must learn of a new one some other way as well.
 
 ```json
 {

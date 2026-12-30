@@ -313,9 +313,9 @@ Every hook is invoked by the **server**, never the client — the server holds t
 and secrets, and each request carries a Blake3 keyed MAC (the endpoint must verify it —
 see the spec). `authentication` and `admission` fail **closed**: an unreachable hook
 refuses requests with `503`, it never becomes an open door. Events are **best effort**: each
-is attempted five times over about two and a half minutes, then dropped, and one still waiting
-when the server stops is lost (Operations, below, names the log line to alarm on). `resolution`
-powers
+is attempted five times over two and a half minutes or more, then dropped, and one not yet
+delivered when the server stops is lost (Operations, below, names the log line to alarm on, and
+what to read after it). `resolution` powers
 `POST /v1/resolve` (`history` / `office list` name display) — server-mediated so the
 resolution policy is enforced, and best-effort so a failure just shows pseudonyms.
 Verification (signatures, office chain, privileges) is never hookable — a hook can
@@ -345,10 +345,12 @@ revocation by more than about a day.
   next request tries again; under `--root`, the server does not start.
 - **Dropped events:** with an events hook configured, alarm on the `ERROR` line
   `an event was dropped after 5 delivery attempts`. Its `event` field gives the kind, but not
-  the warehouse or the pallet, so after one, have the consumer read every pallet head again. Each
-  failed attempt before it logs a `WARN` line, `the events hook refused the event` or
-  `the events hook is unreachable`. An event lost because the server stopped before delivering it
-  logs no `ERROR` line, so have the consumer read the heads again after a restart too.
+  the warehouse or the pallet. So after one, have the consumer read `GET /v1/warehouse` of every
+  warehouse again and compare its `pallets`, `tombstones` and `trust` with what it last saw. No
+  request lists the warehouses: look for a dropped `warehouse_created` in the `--warehouses`
+  folder, or in whatever creates them. Each failed attempt logs a `WARN` line,
+  `the events hook refused the event` or `the events hook is unreachable`. An event lost because
+  the server stopped before delivering it logs no `ERROR` line, so do the same after a restart.
 - **Bundles:** `forklift-server bundle --root …` builds the snapshot served at
   `/v1/bundles/latest` (fast cloning); `rebuild_after_lifts` automates it. The
   bundle is written atomically and streamed, so rebuilds never interrupt serving. A build
