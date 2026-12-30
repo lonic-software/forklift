@@ -27,7 +27,7 @@ the signed office metadata.
 |------------------|----------------|------|-------------------|
 | `authentication` | server → hook  | hot  | fail closed       |
 | `admission`      | server → hook  | hot  | fail closed       |
-| `event`          | server → hook  | cold | queue + retry     |
+| `event`          | server → hook  | cold | retry, then drop  |
 | `resolution`     | server → hook  | cold | show pseudonyms   |
 
 **Every hook is invoked by the server head, never by the client.** The server holds
@@ -162,14 +162,25 @@ Response — `200` either way; a non-`200` or transport failure counts as a deni
   full a read is asked each time rather than stored. As for authentication, the server refuses
   to start with a TTL over 24 hours (86400 seconds).
 
-## `event` — webhooks (cold, queue + retry)
+## `event` — webhooks (cold, retried, best effort)
 
 Fired after the fact, for side effects (notifications, indexing, billing counters,
-mirrors). Delivery is at-least-once: the server head retries with backoff
-(1 s · 5 s · 25 s · 125 s, five attempts) and logs a dropped event after the last —
-consumers MUST tolerate duplicates and MUST NOT treat the event stream as a source
-of truth (the warehouse is; the stream is a hint to go look). Any `2xx`
-acknowledges; the response body is ignored.
+mirrors). Any `2xx` acknowledges; the response body is ignored.
+
+Delivery is **best effort**: an event can arrive once, more than once, or never.
+
+* `forklift-server` makes five attempts, waiting 1 s, 5 s, 25 s and 125 s between them. After
+  the fifth it drops the event and logs that it did.
+* An event not yet delivered is held only in the server's memory. A server that stops, restarts
+  or crashes loses it, without logging that it did.
+* Each event is sent on its own, so two events can arrive in either order.
+* The AWS serverless head sends no events.
+
+Consumers MUST tolerate duplicates and MUST NOT treat the event stream as a source of truth (the
+warehouse is; the stream is a hint to go look). One that must not miss a change also reads
+`GET /v1/warehouse` on a schedule of its own, and compares `pallets`, `tombstones` and `trust`
+with what it last saw: a trust event moves no pallet head. No request lists a server's
+warehouses, so it must learn of a new one some other way as well.
 
 ```json
 {

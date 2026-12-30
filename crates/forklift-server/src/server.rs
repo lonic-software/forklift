@@ -2703,8 +2703,10 @@ impl AdmissionCache {
 }
 
 /// Deliver an event to the events hook, when one is configured: fire-and-forget
-/// from the handler's perspective, at-least-once towards the hook — retried with
-/// backoff, logged (never failed-on) when the hook stays down.
+/// from the handler's perspective, best effort towards the hook — retried with
+/// backoff, logged (never failed-on) when the hook stays down. The event lives only in
+/// this task, so one not yet delivered when the process ends is lost, and nothing logs that.
+/// docs/SERVER.md tells operators to alarm on the final error's message.
 fn emit_event(state: &Arc<AppState>, event: HookEvent) {
     let Some(hook) = state.events_hook.clone() else {
         return;
