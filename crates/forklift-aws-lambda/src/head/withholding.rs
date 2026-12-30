@@ -1144,11 +1144,13 @@ mod tests {
 
     /// The verifier's step leaves a recipe the ledger holds to it, though the redaction item says the
     /// recipe was deleted: a withhold settled since owes it again. Off the ledger it deletes one.
-    /// Mutation: judge by the redaction item before the ledger → red.
+    /// Mutations: judge by the redaction item before the ledger → red; off the ledger, judge by the
+    /// late sweep alone → red.
     #[test]
     fn a_recipe_owed_again_is_the_ledgers_though_its_redaction_is_done() {
         let (hash, bytes) = a_recipe();
-        let done = r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":1,"swept":true,"deleted":true,"recipe":true,"recipe_deleted":true}"#;
+        // The ledger may finish the recipe before the redaction's late sweep runs.
+        let done = r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":1,"swept":true,"recipe":true,"recipe_deleted":true}"#;
 
         for (held, copies) in [(true, crate::head::AppliedCopies::RecipeKept), (false, crate::head::AppliedCopies::Deleted)] {
             let head = head_with(&hash, Some(ITEM), Some(WITNESS));

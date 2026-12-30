@@ -402,8 +402,8 @@ impl AppliedCopies {
 }
 
 /// If the redaction of `hash` has applied, delete the copies a promotion from `session` may have
-/// left or be about to promote: that session's staged copy, and the canonical object unless the
-/// store holds it as a recipe whose chunks are not deleted yet. What the staging verifier and a
+/// left or be about to promote: that session's staged copy, and the canonical object unless it is
+/// a recipe the chunk ledger holds, or has still to be given, to delete. What the staging verifier and a
 /// lift commit check before they promote, and again after: a redaction that applied between the
 /// first check and the promotion's write may already have been swept, finding no canonical object
 /// to delete. This reads the items of `hash` alone, and the ledger for a recipe, so a client
