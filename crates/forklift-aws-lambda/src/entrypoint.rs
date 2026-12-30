@@ -972,8 +972,9 @@ fn error_response(error: HeadError) -> Response<Vec<u8>> {
 /// message could spoof a `code`/`next_step` pair here.
 ///
 /// An `object_unreadable` refusal, at any status and wrapped or not, is the exception: this head's
-/// store is S3, so the refusal is about a scratch pack of the function's own, an internal fault
-/// with no remedy a client or operator could run. It is hidden and logged like a raw `500`.
+/// reads go through a scratch of the function's own, which it mends from S3 by itself
+/// (`scratch::read_mirrored`), so the `forklift heal` the refusal names is a step nobody could run
+/// here. It is hidden and logged like a raw `500`.
 fn error_body(status: StatusCode, message: String) -> ErrorResponse {
     if status == StatusCode::INTERNAL_SERVER_ERROR && names_unreadable_object(&message) {
         eprintln!("forklift-aws-lambda: internal error: {}", message);
@@ -1043,7 +1044,7 @@ fn damaged_item_refusal(message: &str) -> Option<String> {
 /// Whether `message` carries an `object_unreadable` refusal frame, at its start or wrapped inside
 /// it (see [`error_body`]).
 fn names_unreadable_object(message: &str) -> bool {
-    forklift_core::error::frames_code(message, forklift_core::error::RefusalCode::ObjectUnreadable)
+    crate::scratch::is_unreadable(message)
 }
 
 #[cfg(test)]
@@ -1119,13 +1120,13 @@ mod tests {
 
     /// FORK-449: an `object_unreadable` refusal, framed at the start or wrapped inside another
     /// message, at a status other than 500 too, is answered as a hidden 500 with no code, so a
-    /// scratch pack's path never reaches a client. Mutation: drop the check from `error_body`
+    /// scratch file's path never reaches a client. Mutation: drop the check from `error_body`
     /// or from `error_response` → the code (or the 404) reaches the client → red.
     #[test]
     fn an_unreadable_object_is_a_hidden_internal_error_at_any_status() {
         let framed: String = forklift_core::error::CoreError::refusal(
             forklift_core::error::RefusalCode::ObjectUnreadable,
-            "Object abc cannot be read: pack index \"/tmp/scratch/x.idx\" is corrupt.",
+            "Object abc is corrupt: \"/tmp/scratch/ab/c\" does not decompress.",
             "forklift heal",
         ).into();
         let wrapped = format!("Error while serving the fetch: {}", framed);

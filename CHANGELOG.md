@@ -1028,6 +1028,12 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Fixed
 
+- **One damaged file in the AWS head's temporary folder no longer fails every request that needs it.**
+  The function keeps copies of objects it has read in its temporary folder for as long as its
+  container lives. A copy that no longer read, such as one cut short when the function was stopped,
+  answered each request that needed the object with a `500` until AWS replaced the container. The head now
+  drops such a copy, reads the object from the object store again, and logs that it did.
+
 - **A lift stops at once when the remote reports its own damage while committing.** On a
   serverless remote, a lift commit answered with damage only the remote's operator can repair (a
   `503` with no `Retry-After`, coded for example `tombstones_damaged`) used to be retried until

@@ -56,6 +56,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use forklift_core::error::{frames_code, RefusalCode};
 use forklift_core::globals::StorageRootScope;
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::tree_item::TreeItem;
@@ -169,8 +170,7 @@ impl Drop for Scratch {
 /// upgraded to a full mirror later, so it does not matter which pallet is walked first.
 #[derive(Default)]
 pub struct Mirror {
-    /// Object hashes now present in the scratch — parcels, trees and blobs alike. A parcel
-    /// here has had its signature sidecar mirrored too, when the store had one.
+    /// Trees and file blobs this pass has mirrored and read whole.
     objects: HashSet<String>,
 
     /// Parcels whose tree closure has been mirrored.
@@ -220,14 +220,10 @@ pub fn materialize(
             continue;
         }
 
-        if !mirror_object(store, &hash, mirror)? {
-            // Absent: leave the gap for `verify_parcel_closure` to report precisely.
-            continue;
-        }
-
-        // The head and every parent are parcels; a parse failure (never expected) simply
-        // stops this branch and lets verification report the corruption.
-        let Ok(parcel) = object_utils::load_parcel(&hash) else {
+        // Absent: leave the gap for `verify_parcel_closure` to report precisely. The head and
+        // every parent are parcels; a parse failure (never expected) simply stops this branch
+        // too and lets verification report the corruption.
+        let Some(Ok(parcel)) = read_mirrored(store, &hash, object_utils::load_parcel)? else {
             continue;
         };
 
@@ -254,11 +250,7 @@ pub fn materialize(
 /// costs the size of the current state, never of the history. An absent parcel is skipped, as
 /// in [`materialize`].
 pub fn materialize_state(store: &dyn ObjectStore, parcel_hash: &str, mirror: &mut Mirror) -> Result<(), String> {
-    if !mirror_object(store, parcel_hash, mirror)? {
-        return Ok(());
-    }
-
-    let Ok(parcel) = object_utils::load_parcel(parcel_hash) else {
+    let Some(Ok(parcel)) = read_mirrored(store, parcel_hash, object_utils::load_parcel)? else {
         return Ok(());
     };
 
@@ -284,35 +276,23 @@ impl<'a> MirroredObjects<'a> {
         MirroredObjects { store }
     }
 
-    /// Mirror `hash` into the scratch unless it is there already; a missing object is an error.
-    fn ensure(&self, hash: &str) -> Result<(), String> {
-        if file_utils::does_object_exist(hash)? {
-            return Ok(());
-        }
-
-        let bytes = self.store.get(hash)?.ok_or_else(|| format!("Object {} is missing.", hash))?;
-
-        object_utils::store_object_bytes(hash, &bytes).map(|_| ())
+    /// [`read_mirrored`]; a missing object is an error.
+    fn read<T>(&self, hash: &str, read: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
+        read_mirrored(self.store, hash, read)?.ok_or_else(|| format!("Object {} is missing.", hash))?
     }
 }
 
 impl WalkObjects for MirroredObjects<'_> {
     fn load_tree(&self, hash: &str) -> Result<Arc<TreeItem>, String> {
-        self.ensure(hash)?;
-
-        object_utils::load_tree_shared(hash)
+        self.read(hash, object_utils::load_tree_shared)
     }
 
     fn load_parcel(&self, hash: &str) -> Result<Parcel, String> {
-        self.ensure(hash)?;
-
-        object_utils::load_parcel(hash)
+        self.read(hash, object_utils::load_parcel)
     }
 
     fn recipe_chunks(&self, hash: &str) -> Result<Vec<String>, String> {
-        self.ensure(hash)?;
-
-        object_utils::recipe_chunk_hashes(hash)
+        self.read(hash, object_utils::recipe_chunk_hashes)
     }
 
     fn prefetch(&self, hashes: &[String]) {
@@ -338,31 +318,62 @@ impl WalkObjects for MirroredObjects<'_> {
     }
 }
 
-/// Ensure `hash`'s bytes are in the scratch, fetching them from the store only when they
-/// are not already there. Returns whether the object exists at all.
+/// Read `hash` with `read` from the current scratch, mirroring it from the store first when the
+/// scratch lacks it.
 ///
-/// A warm shared scratch answers most of these from disk: the object was mirrored by an
-/// earlier invocation, *from this warehouse's store*, which is why the pool is keyed by
-/// warehouse.
-fn mirror_object(store: &dyn ObjectStore, hash: &str, mirror: &mut Mirror) -> Result<bool, String> {
-    if mirror.objects.contains(hash) {
-        return Ok(true);
-    }
-
+/// A warm shared scratch answers most of these from disk: the object was mirrored by an earlier
+/// invocation, *from this warehouse's store*, which is why the pool is keyed by warehouse. A copy
+/// there that no longer reads is dropped and taken from the store again, once: nothing else mends
+/// a scratch, so trusting its presence alone would fail every later request that needs the object
+/// for as long as the container lives.
+///
+/// # Returns
+/// * `Ok(Some(Ok(T)))`  - What `read` made of it.
+/// * `Ok(Some(Err(_)))` - The object is there, and `read` failed on it.
+/// * `Ok(None)`         - The store lacks it.
+/// * `Err(String)`      - The store or the scratch failed.
+pub fn read_mirrored<T>(
+    store: &dyn ObjectStore,
+    hash: &str,
+    read: impl Fn(&str) -> Result<T, String>,
+) -> Result<Option<Result<T, String>>, String> {
     if file_utils::does_object_exist(hash)? {
-        mirror.objects.insert(hash.to_string());
-
-        return Ok(true);
+        match read(hash) {
+            Err(error) if is_unreadable(&error) => forget_unreadable(hash, &error)?,
+            answer => return Ok(Some(answer)),
+        }
     }
 
     let Some(bytes) = store.get(hash)? else {
-        return Ok(false);
+        return Ok(None);
     };
 
     object_utils::store_object_bytes(hash, &bytes)?;
-    mirror.objects.insert(hash.to_string());
 
-    Ok(true)
+    Ok(Some(read(hash)))
+}
+
+/// Whether `error` says the store it was read from, here the scratch, cannot give an object's bytes.
+pub fn is_unreadable(error: &str) -> bool {
+    frames_code(error, RefusalCode::ObjectUnreadable)
+}
+
+/// [`forget_object`] for a copy that failed to read with `error`, which is logged: the request goes
+/// on, so nothing else would tell the operator.
+pub fn forget_unreadable(hash: &str, error: &str) -> Result<(), String> {
+    eprintln!("forklift-aws-lambda: a scratch copy is dropped and read from the store again: {}", error);
+
+    forget_object(hash)
+}
+
+/// Remove `hash` from the current scratch, if it is there. The scratch keeps every object as a
+/// loose file, so that file is all there is to remove.
+pub fn forget_object(hash: &str) -> Result<(), String> {
+    match file_utils::remove_file(file_utils::get_path_for_object_file(hash)?) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Error while removing object {} from the scratch: {}", hash, error)),
+    }
 }
 
 /// Mirror a parcel's signature sidecar when the store has one and the scratch does not.
@@ -392,22 +403,24 @@ fn materialize_tree(
         return Ok(());
     }
 
-    // `mirror_object` would re-check the set we just inserted into, so inline the fetch.
-    if !file_utils::does_object_exist(tree_hash)? {
-        let Some(bytes) = store.get(tree_hash)? else {
-            mirror.objects.remove(tree_hash);
+    let Some(tree) = read_mirrored(store, tree_hash, object_utils::load_tree)? else {
+        mirror.objects.remove(tree_hash);
 
-            return Ok(());
-        };
-
-        object_utils::store_object_bytes(tree_hash, &bytes)?;
-    }
-
-    let tree = object_utils::load_tree(tree_hash)?;
+        return Ok(());
+    };
+    let tree = tree?;
 
     if include_file_blobs {
         for (_, file) in tree.get_files() {
-            mirror_object(store, &file.hash, mirror)?;
+            if mirror.objects.contains(&file.hash) {
+                continue;
+            }
+
+            // Read through the read cache, where the audit's own read of the record finds it.
+            if let Some(read) = read_mirrored(store, &file.hash, file_utils::retrieve_object_by_hash_shared)? {
+                read?;
+                mirror.objects.insert(file.hash.clone());
+            }
         }
     }
 

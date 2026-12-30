@@ -62,7 +62,7 @@ use forklift_core::util::{
 use crate::error::{HeadError, HeadResult};
 use crate::format::fenced;
 use crate::reissue::{affords_attempt, reissue};
-use crate::scratch::{materialize, materialize_state, MirroredObjects, Mirror, Scratch};
+use crate::scratch::{forget_unreadable, is_unreadable, materialize, materialize_state, MirroredObjects, Mirror, Scratch};
 use crate::store::{
     CasOutcome, ExpectedHead, ObjectAccess, ObjectStore, OffloadedResponse, OfficePrecondition, PromoteOutcome, PutTarget,
     RedactionsPrecondition, RefHead, RefStore, SealLift, SignatureOutcome, TransientCause, TrustOutcome, TrustWriteOutcome,
@@ -1781,11 +1781,23 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
                 // A warm scratch may already hold it, mirrored from this same warehouse. Either way
                 // the bytes are verified against the hash before they enter the bundle: the scratch
-                // verified them when it stored them.
-                let object = if file_utils::does_object_exist(hash).map_err(HeadError::internal)? {
-                    Some(file_utils::retrieve_object_by_hash_uncached(hash).map_err(HeadError::internal)?)
+                // verified them when it stored them. A copy there that no longer reads is dropped,
+                // and the object is read from the store as one never mirrored.
+                let mirrored = if file_utils::does_object_exist(hash).map_err(HeadError::internal)? {
+                    match file_utils::retrieve_object_by_hash_uncached(hash) {
+                        Err(error) if is_unreadable(&error) => {
+                            forget_unreadable(hash, &error).map_err(HeadError::internal)?;
+                            None
+                        }
+                        read => Some(read.map_err(HeadError::internal)?),
+                    }
                 } else {
-                    match self.objects.get(hash).map_err(HeadError::internal)? {
+                    None
+                };
+
+                let object = match mirrored {
+                    Some(bytes) => Some(bytes),
+                    None => match self.objects.get(hash).map_err(HeadError::internal)? {
                         Some(bytes) => {
                             // Bytes the store holds that core would not take in are refused by
                             // name, not answered as a failure of this head's own. Told apart only
@@ -1801,7 +1813,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         // The store lacks it: it is simply not in the bundle — the documented
                         // contract.
                         None => None,
-                    }
+                    },
                 };
 
                 if let Some(object) = object {
