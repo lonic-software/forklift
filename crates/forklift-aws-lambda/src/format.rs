@@ -905,11 +905,6 @@ mod tests {
         }
     }
 
-    /// A `503` with `Retry-After` goes out only while a live lease holds on a step this chain does,
-    /// the first one included, whose target is older than the format the chain reads. A step the
-    /// chain does not do, or a lease that is not later than the gate's clock, is a `409`.
-    /// Revert: answer the live arm `409`, judge the lease with `>=`, drop the step test, or narrow
-    /// it to a target of the format the chain reads → red.
     /// The verifier's judgment refuses what the gate refuses of a format item, and passes a
     /// warehouse without one, which it cannot tell a new one from, and which holds no withheld item.
     /// Mutation: pass a warehouse in another format → red.
@@ -929,6 +924,11 @@ mod tests {
         }
     }
 
+    /// A `503` with `Retry-After` goes out only while a live lease holds on a step this chain does,
+    /// the first one included, whose target is older than the format the chain reads. A step the
+    /// chain does not do, or a lease that is not later than the gate's clock, is a `409`.
+    /// Revert: answer the live arm `409`, judge the lease with `>=`, drop the step test, or narrow
+    /// it to a target of the format the chain reads → red.
     #[test]
     fn the_gate_waits_only_on_a_live_lease_over_a_step_its_chain_does() {
         let step = |_: &StepContext| -> Result<(), String> { Ok(()) };

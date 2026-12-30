@@ -384,8 +384,8 @@ pub enum AppliedCopies {
     /// The redaction has applied: the session's staged copy and the canonical object were
     /// deleted.
     Deleted,
-    /// The redaction has applied, and the store holds the content as a recipe, kept until its
-    /// chunks are deleted: only the session's staged copy was deleted.
+    /// The redaction has applied, and the store holds the content as a recipe, which the chunk
+    /// ledger deletes after its chunks: only the session's staged copy was deleted.
     RecipeKept,
     /// No redaction has applied, and the host withholds the content: only the session's staged
     /// copy was deleted. The canonical object is the withheld item's deletion's to take.
@@ -442,8 +442,8 @@ pub(super) fn delete_if_applied<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(
 
     objects.delete_staged_copy(session, hash)?;
 
-    // A recipe is the list its chunks are found by, so it goes only once they are done; a copy
-    // promoted after its deletion is deleted as a blob's is. One the ledger has never held, as
+    // A recipe is the list its chunks are found by, so the ledger deletes it once they are done; a
+    // copy promoted after its deletion is deleted as a blob's is. One the ledger has never held, as
     // when it lands after a redaction that applied without it, is kept for the late sweep, which
     // journals it; landed after that sweep, it is deleted as a blob's is.
     if stored_type(objects, hash)? == Some(ObjectType::Recipe)
@@ -459,7 +459,7 @@ pub(super) fn delete_if_applied<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(
 }
 
 /// The error for the journaled recipe `hash` with neither of the items that journal one.
-fn unnamed_recipe(hash: &str) -> HeadError {
+pub(super) fn unnamed_recipe(hash: &str) -> HeadError {
     HeadError::internal(format!(
         "Neither a redaction item nor a withheld item names journaled recipe {}.",
         hash
@@ -1302,24 +1302,6 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         Ok(written)
     }
 
-    /// Record on every item of `hash`, its redaction's and its withheld one, that its recipe
-    /// object has been deleted. The ledger holds one entry per recipe, journaled by either.
-    /// `withheld` is whether this request found the withheld item before the deletion.
-    ///
-    /// # Returns
-    /// * `Ok(bool)`        - Whether every item records it now.
-    /// * `Err(HeadError)`  - Neither item exists, the withheld one was lost or is damaged, or one
-    ///                       could not be read or written.
-    pub(super) fn mark_recipe_deleted(&self, hash: &str, withheld: bool, budget: &mut Budget) -> HeadResult<bool> {
-        let redaction = self.mark_redaction_recipe_deleted(hash, budget)?;
-        let withheld = self.mark_withheld_recipe_deleted(hash, withheld, budget)?;
-
-        match (redaction, withheld) {
-            (None, None) => Err(unnamed_recipe(hash)),
-            (redaction, withheld) => Ok(redaction.unwrap_or(true) && withheld.unwrap_or(true)),
-        }
-    }
-
     /// Refuse the deletion of the journaled recipe `hash`, of which there is no withheld item, when
     /// it has no redaction item either. One of the two journaled it and neither is ever removed, so
     /// what named the recipe is lost.
@@ -1330,30 +1312,16 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         }
     }
 
-    /// Record on the redaction item of `hash`, if there is one, that its recipe object has been
-    /// deleted.
-    ///
-    /// # Returns
-    /// * `Ok(Some(bool))` - There is an item; whether it records it now.
-    /// * `Ok(None)`       - There is no redaction item of `hash`.
-    fn mark_redaction_recipe_deleted(&self, hash: &str, budget: &mut Budget) -> HeadResult<Option<bool>> {
-        for _ in 0..WRITE_ATTEMPTS {
-            let Some(stored) = self.refs.get_redaction(hash).map_err(HeadError::internal)? else {
-                return Ok(None);
-            };
-            let record = decode_record(hash, &stored).map_err(HeadError::internal)?;
+    /// The redaction item of `hash`, if there is one, as it is stored and as it is to be written once
+    /// its recipe object has been deleted.
+    pub(super) fn redaction_recipe_deleted(&self, hash: &str) -> HeadResult<Option<(String, String)>> {
+        let Some(stored) = self.refs.get_redaction(hash).map_err(HeadError::internal)? else {
+            return Ok(None);
+        };
+        let record = decode_record(hash, &stored).map_err(HeadError::internal)?;
+        let state = encode_record(&Record { recipe_deleted: true, ..record })?;
 
-            if record.recipe_deleted {
-                return Ok(Some(true));
-            }
-
-            let next = Record { recipe_deleted: true, ..record };
-            if self.write_record(hash, &next, Some(&stored), budget)? {
-                return Ok(Some(true));
-            }
-        }
-
-        Ok(Some(false))
+        Ok(Some((stored, state)))
     }
 }
 

@@ -98,10 +98,11 @@ bound to the warehouse the key names: objects are keyed per warehouse, and the k
 event carries. Before promoting, the verifier reads the staged object's redaction item and its
 withheld item, and deletes the staged copy of content redacted from the warehouse, or withheld by
 its host, instead of promoting it; it reads them again after promoting, and deletes what it
-promoted when the redaction applied, or the host withheld the content, meanwhile. It needs no
-`FORKLIFT_WAREHOUSE_ID`, so one verifier serves every warehouse in the bucket. A storage error propagates (so S3 retries
-the event); a semantic outcome (missing, corrupt) is logged and the event is consumed, since
-retrying a corrupt object would only rediscard it forever.
+promoted when the redaction applied meanwhile. What it promoted of content withheld meanwhile is
+left to the head's deletion step. It needs no `FORKLIFT_WAREHOUSE_ID`, so one verifier serves every
+warehouse in the bucket. A storage error propagates (so S3 retries the event); a semantic outcome
+(missing, corrupt) is logged and the event is consumed, since retrying a corrupt object would only
+rediscard it forever.
 
 Both binaries call the same `config_from_env()`, which requires `FORKLIFT_DYNAMODB_TABLE` to be
 set and non-empty. Give the verifier the control plane's table: it reads redacted and withheld items
@@ -750,11 +751,11 @@ its own CloudWatch log group.
 ### `forklift-aws-verifier`
 
 For each staged object the verifier reads the warehouse's format item, the object's redaction item,
-and its withheld item together with the witness, in one `TransactGetItems` (`dynamodb:GetItem` on
-the table, the `ReadItems` statement). It then reads the chunk round's fence, calls
-`verify_and_promote`, and reads all but the fence again. When the format is not the one this build
-serves, or the withheld item or its witness is lost or damaged, the event fails, and Lambda tries it
-again. Found before the promotion, that leaves the staged copy where it is, not promoted. Found after
+and, unless its redaction has applied, its withheld item together with the witness, in one
+`TransactGetItems` (`dynamodb:GetItem` on the table, the `ReadItems` statement). It then reads the
+chunk round's fence, calls `verify_and_promote`, and reads all but the fence again. When the format
+is not the one this build serves, or the withheld item or its witness is lost or damaged, the event
+fails, and Lambda tries it again. Found before the promotion, that leaves the staged copy where it is, not promoted. Found after
 it, the copy just promoted stays, and the head refuses to serve it until the table is mended or the
 warehouse upgraded.
 Content whose redaction has applied is never promoted, or has the canonical copy just written
@@ -838,9 +839,9 @@ aws dynamodb update-item --table-name <table> \
 
 `aws dynamodb get-item` prints a state already escaped that way, so copy what it shows between the
 outer quotes as it stands. A state you write yourself has to be escaped: it is JSON kept in a string,
-so each `"` and `\` in it is written `\"` and `\\` in the file. A `"` or `\` in a statement is escaped that way once in the state already, and then again with the rest
-of the state. If the state you saw was not a string, give it with its own type instead of `S`. For an
-item that has no `state`, or that is gone, the condition is `attribute_not_exists(#s)`, with no
+so each `"` and `\` in it is written `\"` and `\\` in the file. A `"` or `\` in a statement is
+escaped that way once in the state already, and then again with the rest of the state. If the state you saw
+was not a string, give it with its own type instead of `S`. For an item that has no `state`, or that is gone, the condition is `attribute_not_exists(#s)`, with no
 `:seen` in the file; the write then makes the item if it is gone. When the condition fails, look at
 both items again. `iam/operator.policy.json` grants this write, but neither the restore nor the
 deletion below.
@@ -889,8 +890,9 @@ If the item is lost, add the hash again. If it is damaged, write a fresh record 
 
 Either way you lose what else the head had recorded:
 
-- Without the digest, the head can no longer take it from a recipe it has deleted already. The digest
-  then stays unknown unless an uploader that still holds the recipe sends it.
+- Without the digest, the head can no longer take it from a recipe it has deleted already, or is
+  deleting as you write the record. The digest then stays unknown unless an uploader that still holds
+  the recipe sends it.
 - Where the content was a chunked file whose deletion was finished, and history the warehouse adopted
   names it, `list` and the handshake may say for good that its deletion is still owed, though no copy
   is left.

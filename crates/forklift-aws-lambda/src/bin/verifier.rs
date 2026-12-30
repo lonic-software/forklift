@@ -24,8 +24,9 @@
 //! again after, and for the chunk round's fence. A warehouse in a format this build does not serve,
 //! and a withheld item that is lost or damaged, fail the event: found before the promotion, nothing
 //! is promoted on a guess and the staged copy stays. Content whose redaction has applied is not
-//! promoted: its staged copy is deleted, and so is a canonical copy a promotion wrote (a recipe
-//! whose chunks are still owed is kept, as the judge keeps it), and the event is consumed. Neither
+//! promoted, and its withheld item is not read: its staged copy is deleted, and so is a canonical
+//! copy a promotion wrote (a recipe the chunk ledger holds is left to it), and the event is
+//! consumed. Content its host withholds has its staged copy deleted alone. Neither
 //! is a chunk of a recipe whose chunk round is running: its staged copy is deleted, so the lift
 //! naming it fails at its commit, and run again after the round, uploads it afresh.
 //!
@@ -173,7 +174,7 @@ async fn handler(event: LambdaEvent<S3Event>) -> Result<(), Error> {
                 continue;
             }
             Err(Refused::Applied(AppliedCopies::RecipeKept)) => {
-                eprintln!("verifier: deleted staged object {}: its content is redacted, and the recipe is kept until its chunks are deleted", key);
+                eprintln!("verifier: deleted staged object {}: its content is redacted, and the recipe is left to the chunk ledger, which deletes it after its chunks", key);
                 continue;
             }
             Err(Refused::Applied(AppliedCopies::Deleted)) => {

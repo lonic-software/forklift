@@ -1058,8 +1058,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   request that finds an item and then misses it when it refuses the content, which was an uncoded
   `500`, and every request that reads one withheld hash alone. The staging verifier promotes no
   upload whose withheld item is lost or damaged, nor any in a warehouse whose format it does not
-  serve: the upload stays staged. The head also keeps a redacted recipe until its chunk-list digest
-  is recorded, when its hash was withheld only after the redaction began deleting it.
+  serve: the upload stays staged. The head also records the chunk-list digest of a redacted
+  recipe whose hash is withheld only after the redaction began deleting it, before it deletes it.
   `forklift-aws-withhold add` makes a lost item again and says that it was lost, and its `list`
   refuses a warehouse in a format this version does not serve. `docs/DEPLOYMENT.md` lists the mends,
   and the losses that still cannot be noticed, such as restoring the whole table to before a takedown.

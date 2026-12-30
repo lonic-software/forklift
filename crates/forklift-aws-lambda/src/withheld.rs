@@ -55,8 +55,8 @@ const TRANSIENT_PAUSE: std::time::Duration = std::time::Duration::from_millis(10
 const LIST_RETRIES: usize = 6;
 
 /// How long [`list`] and [`read`] pause after their first read cancelled by a conflict; each later
-/// pause is longer, so that the pauses of one listing or read never add up to more than about 1.6 seconds of the
-/// request waiting on it.
+/// pause is longer, so that the pauses of one listing or read never add up to more than about 1.6
+/// seconds of the request waiting on it.
 const LIST_PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// How many witnesses [`write_missing_witnesses`] writes in one transaction. DynamoDB takes at most
@@ -180,8 +180,8 @@ pub fn encode_witness() -> String {
     serde_json::to_string(&Witness { version: WITNESS_VERSION }).expect("a witness always encodes")
 }
 
-/// One withheld item as [`list`] and [`read`] read it: its hash, the exact bytes it is stored as (what a
-/// write conditions on), and its record.
+/// One withheld item as [`list`] and [`read`] read it: its hash, the exact bytes it is stored as
+/// (what a write conditions on), and its record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
     pub hash: String,
