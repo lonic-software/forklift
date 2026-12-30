@@ -19,15 +19,15 @@
 //! Same blocking discipline as the control plane: `verify_and_promote` bridges S3 futures,
 //! so it runs on a blocking thread. It needs an object store and a ref store bound to the
 //! warehouse the staging key names ([`parse_staging_key`]): objects are keyed per warehouse, and
-//! the key is all an S3 event carries. The ref store is read for the warehouse's
-//! format, the staged object's redaction item, and its withheld item with the witness of it, before
-//! promoting and again after, and for the chunk round's fence. A warehouse in a format this build
-//! does not serve, and a withheld item that is lost or damaged, fail the event: the staged copy
-//! stays, and nothing is promoted on a guess. Content whose redaction has applied is not promoted: its staged copy is deleted, and so is a
-//! canonical copy a promotion wrote (a recipe whose chunks are still owed is kept, as the judge
-//! keeps it), and the event is consumed. Neither is a chunk of a recipe whose chunk round is
-//! running: its staged copy is deleted, so the lift naming it fails at its commit, and run again
-//! after the round, uploads it afresh.
+//! the key is all an S3 event carries. The ref store is read for the warehouse's format, the staged
+//! object's redaction item, and its withheld item with the witness of it, before promoting and
+//! again after, and for the chunk round's fence. A warehouse in a format this build does not serve,
+//! and a withheld item that is lost or damaged, fail the event: found before the promotion, nothing
+//! is promoted on a guess and the staged copy stays. Content whose redaction has applied is not
+//! promoted: its staged copy is deleted, and so is a canonical copy a promotion wrote (a recipe
+//! whose chunks are still owed is kept, as the judge keeps it), and the event is consumed. Neither
+//! is a chunk of a recipe whose chunk round is running: its staged copy is deleted, so the lift
+//! naming it fails at its commit, and run again after the round, uploads it afresh.
 //!
 //! Build with `cargo build -p forklift-aws-lambda --features lambda --release`.
 

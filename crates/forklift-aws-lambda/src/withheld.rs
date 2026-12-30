@@ -1213,7 +1213,7 @@ mod tests {
         let never = r#"{"version":1,"statement":"s","withheld_at":1,"settled":true,"never_applies":true}"#;
 
         // The rows, and whether the hash applies; `None` where the read is refused as damage.
-        let cases: [(&str, Option<&str>, Option<&str>, Option<bool>); 7] = [
+        for (case, item, witness, expected) in [
             ("neither row", None, None, Some(false)),
             ("both rows", Some(ITEM), Some(WITNESS), Some(true)),
             ("settled as no file's", Some(never), Some(WITNESS), Some(false)),
@@ -1221,9 +1221,7 @@ mod tests {
             ("the witness lost", Some(ITEM), None, None),
             ("a witness that does not read", Some(ITEM), Some("{}"), None),
             ("an item that does not read", Some("{}"), Some(WITNESS), None),
-        ];
-
-        for (case, item, witness, expected) in cases {
+        ] {
             let refs = served();
             for (row, state) in [(item_row(&hash), item), (witness_row(&hash), witness)] {
                 if state.is_some() {

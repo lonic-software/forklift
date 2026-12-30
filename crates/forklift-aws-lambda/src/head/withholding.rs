@@ -403,9 +403,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     kept: listed.item.kept || meta_tree::format_marker_hashes().contains(&hash),
                     ..listed.item.clone()
                 },
+                // The ledger may have deleted an earlier copy of it before the item was settled.
                 Some(ObjectType::Recipe) => WithheldItem {
                     settled: true,
                     recipe: true,
+                    recipe_deleted: false,
                     chunks: listed.item.chunks.clone().or_else(|| bytes.as_deref().and_then(|bytes| digest_of(&hash, bytes))),
                     ..listed.item.clone()
                 },
@@ -504,6 +506,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             // The next step owed takes the recipe's path; until then nothing deletes the copy.
             Ok(Copies::Recipe(digest)) => WithheldItem {
                 recipe: true,
+                recipe_deleted: false,
                 absent: false,
                 chunks: leased.chunks.clone().or_else(|| digest.clone()),
                 lease_until: None,
@@ -1044,6 +1047,39 @@ mod tests {
         assert_eq!(gone.mark_withheld_recipe_deleted(&hash, false, &mut gone.scan_budget()).expect("never withheld"), None);
         let marked = gone.mark_withheld_recipe_deleted(&hash, true, &mut gone.scan_budget());
         assert_damaged(&marked.expect_err("it was there"), "is missing from it now");
+    }
+
+    /// A recipe the store holds when its item is settled, or settled again by the late step, is
+    /// journaled and owed, though the ledger deleted an earlier copy of it before then: the
+    /// handshake never calls it deleted, and still runs its chunk rounds.
+    /// Mutation: keep `recipe_deleted` in either arm → red.
+    #[test]
+    fn a_recipe_that_lands_again_is_owed_again() {
+        let (hash, bytes) = a_recipe();
+        let unsettled = r#"{"version":1,"statement":"s","withheld_at":1,"swept":true,"deleted":true,"recipe_deleted":true}"#;
+        let absent = r#"{"version":1,"statement":"s","withheld_at":1,"settled":true,"absent":true,"swept":true,"recipe_deleted":true}"#;
+
+        for (case, item) in [("unsettled", unsettled), ("settled while the store lacked it", absent)] {
+            let head = head_with(&hash, Some(item), Some(WITNESS));
+            head.objects.put_verified(&hash, &bytes).expect("the recipe");
+
+            let listed = head.withheld_listing().expect("a listing").remove(0);
+            let mut budget = head.scan_budget();
+            let listed = match listed.item.settled {
+                true => head.withheld_deletion_step(&listed, epoch_seconds(SystemTime::now()), &mut budget)
+                    .expect("a step").expect("written"),
+                false => match head.settle(listed, &mut budget).expect("settles") {
+                    Settled::Item(listed) => listed,
+                    Settled::Unsettled(why) => panic!("{}: {}", case, why),
+                },
+            };
+
+            let ledger = head.refs.get_item(ItemKey::ChunkLedger).expect("ledger").expect("a ledger");
+            assert!(ledger.contains(&hash), "{}: {}", case, ledger);
+            let withholding = Withholding { items: vec![listed] };
+            assert!(withholding.has_recipe(), "{}: its rounds run", case);
+            assert_eq!(withholding.served()[0].state, ServedWithholdingState::DeletionOwed, "{}", case);
+        }
     }
 
     /// The digest intake refuses a hash whose item is lost, at both its endpoints, where a hash

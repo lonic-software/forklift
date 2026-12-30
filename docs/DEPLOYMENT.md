@@ -98,13 +98,14 @@ bound to the warehouse the key names: objects are keyed per warehouse, and the k
 event carries. Before promoting, the verifier reads the staged object's redaction item and its
 withheld item, and deletes the staged copy of content redacted from the warehouse, or withheld by
 its host, instead of promoting it; it reads them again after promoting, and deletes what it
-promoted when the redaction applied, or the host withheld the content, meanwhile. It needs no `FORKLIFT_WAREHOUSE_ID`, so one verifier serves every warehouse in the
-bucket. A storage error propagates (so S3 retries
+promoted when the redaction applied, or the host withheld the content, meanwhile. It needs no
+`FORKLIFT_WAREHOUSE_ID`, so one verifier serves every warehouse in the bucket. A storage error propagates (so S3 retries
 the event); a semantic outcome (missing, corrupt) is logged and the event is consumed, since
 retrying a corrupt object would only rediscard it forever.
 
 Both binaries call the same `config_from_env()`, which requires `FORKLIFT_DYNAMODB_TABLE` to be
-set and non-empty. Give the verifier the control plane's table: it reads redacted and withheld items there.
+set and non-empty. Give the verifier the control plane's table: it reads redacted and withheld items
+there.
 
 ### Building the deployment artifacts
 
@@ -752,9 +753,11 @@ For each staged object the verifier reads the warehouse's format item, the objec
 and its withheld item together with the witness, in one `TransactGetItems` (`dynamodb:GetItem` on
 the table, the `ReadItems` statement). It then reads the chunk round's fence, calls
 `verify_and_promote`, and reads all but the fence again. When the format is not the one this build
-serves, or the withheld item or its witness is lost or damaged, the event fails and nothing is
-promoted: Lambda tries the event again, and the staged copy stays. A `409` or `503` of the head's
-tells clients the same meanwhile. Content whose redaction has applied is never promoted, or has the canonical copy just written
+serves, or the withheld item or its witness is lost or damaged, the event fails, and Lambda tries it
+again. Found before the promotion, that leaves the staged copy where it is, not promoted. Found after
+it, the copy just promoted stays, and the head refuses to serve it until the table is mended or the
+warehouse upgraded.
+Content whose redaction has applied is never promoted, or has the canonical copy just written
 deleted, along with the staged copy, every version of each (`s3:ListBucketVersions` on the
 bucket and `s3:DeleteObjectVersion` on `objects/*` and `staging/*`, the `ListRedactedVersions` and
 `DeleteRedactedPromotions` statements).
@@ -834,8 +837,8 @@ aws dynamodb update-item --table-name <table> \
 ```
 
 `aws dynamodb get-item` prints a state already escaped that way, so copy what it shows between the
-outer quotes as it stands. A state you write yourself has to be escaped: it is JSON kept in a string, so each `"` and `\` in it is written `\"` and `\\` in the file. A
-`"` or `\` in a statement is escaped that way once in the state already, and then again with the rest
+outer quotes as it stands. A state you write yourself has to be escaped: it is JSON kept in a string,
+so each `"` and `\` in it is written `\"` and `\\` in the file. A `"` or `\` in a statement is escaped that way once in the state already, and then again with the rest
 of the state. If the state you saw was not a string, give it with its own type instead of `S`. For an
 item that has no `state`, or that is gone, the condition is `attribute_not_exists(#s)`, with no
 `:seen` in the file; the write then makes the item if it is gone. When the condition fails, look at
@@ -923,7 +926,7 @@ reads as lost: mend it as above.
 The checks that read one hash alone look at its item and its witness together too: the verifier
 before and after it promotes a staged object, and the head when it commits a lift or works on one
 withheld hash. To them as well, one of the two alone is a loss. The verifier has no client to answer,
-so it logs the hash and leaves the staged copy where it is.
+so its event fails with an error that names the hash.
 
 A request that finds an item, and then misses it while it refuses the content or records something
 of the hash, notices the loss even when the witness went too. It is answered with the `503` coded
@@ -1197,7 +1200,8 @@ deployer-supplied, out-of-repo mechanism.
   has stopped, run the binary again with `--takeover` and that warehouse's id to resume it
   (`--takeover` is never given with `--all`). A warehouse that fails is reported, the others are
   still upgraded, and the exit status is non-zero. Every warehouse in the format the binary reads
-  is left as it is, so running it twice is harmless.
+  is left as it is, so running it twice is harmless. Until a warehouse is upgraded, the verifier's
+  events for it fail too, and its staged objects stay staged.
 
 ## Verification checklist
 
