@@ -662,7 +662,7 @@ pub fn remove_file_or_link(path: impl AsRef<Path>) -> std::io::Result<()> {
 
 /// Whether `file_type` is a link Windows removes as a folder: a directory symlink or a junction.
 #[cfg(windows)]
-fn is_folder_link(file_type: std::fs::FileType) -> bool {
+pub(crate) fn is_folder_link(file_type: std::fs::FileType) -> bool {
     std::os::windows::fs::FileTypeExt::is_symlink_dir(&file_type)
 }
 
@@ -750,20 +750,16 @@ fn retry_while_held<T>(
 /// macOS, `renameat2` with `RENAME_NOREPLACE` on Linux, `MoveFileExW` without
 /// `MOVEFILE_REPLACE_EXISTING` on Windows, where a rename a handle blocks is retried as [`rename`]
 /// retries it). On another Unix, and on a volume that refuses the flag, a check runs just before a
-/// plain rename, so an empty folder created between the two is replaced.
+/// plain rename, so a file or an empty folder created between the two is replaced.
 pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     crash_point();
 
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-        let wide = |path: &Path| {
-            path.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>()
-        };
-        let (w_from, w_to) = (wide(from), wide(to));
+        let (w_from, w_to) = (crate::globals::wide_path(from)?, crate::globals::wide_path(to)?);
 
         let moved = retry_while_held(
             || match unsafe { MoveFileExW(w_from.as_ptr(), w_to.as_ptr(), 0) } {
@@ -787,7 +783,7 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
 
-    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         use std::os::unix::ffi::OsStrExt;
 
@@ -801,9 +797,11 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
         let renamed =
             unsafe { libc::renamex_np(c_from.as_ptr(), c_to.as_ptr(), libc::RENAME_EXCL) };
 
+        // By number: musl, which the release binaries link, has no wrapper for it.
         #[cfg(target_os = "linux")]
         let renamed = unsafe {
-            libc::renameat2(
+            libc::syscall(
+                libc::SYS_renameat2,
                 libc::AT_FDCWD,
                 c_from.as_ptr(),
                 libc::AT_FDCWD,
@@ -1797,9 +1795,18 @@ fn create_fresh_temp(
 pub fn create_first_new_file(
     candidates: impl IntoIterator<Item = PathBuf>,
 ) -> std::io::Result<(PathBuf, std::fs::File)> {
-    first_new(candidates, |path| {
-        std::fs::OpenOptions::new().write(true).create_new(true).open(path)
-    })
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    create_first_new_file_with(options, candidates)
+}
+
+/// [`create_first_new_file`], opened with `options` (a creation mode, say) and always created new.
+pub fn create_first_new_file_with(
+    mut options: std::fs::OpenOptions,
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+    options.create_new(true);
+    first_new(candidates, |path| options.open(path))
 }
 
 /// [`create_first_new_file`] for a folder: create a new, empty folder at the first of
@@ -1827,7 +1834,9 @@ pub fn pid_numbered<'a>(
         .map(move |_| name(pid, counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
 }
 
-fn first_new<T>(
+/// Call `create` on each of `candidates` until one did not exist yet; `create` must refuse one that
+/// does with `AlreadyExists`.
+pub(crate) fn first_new<T>(
     candidates: impl IntoIterator<Item = PathBuf>,
     create: impl Fn(&Path) -> std::io::Result<T>,
 ) -> std::io::Result<(PathBuf, T)> {
@@ -6681,6 +6690,26 @@ pub(crate) mod tests {
         rename_no_replace(&from, &to).unwrap();
         releaser.join().unwrap();
 
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        let _ = remove_dir_all(&dir);
+    }
+
+    /// A path past Windows' plain limit of 260 units is renamed like any other, and still never
+    /// over a file that is there.
+    #[test]
+    fn a_no_replace_rename_takes_a_long_path() {
+        let dir = std::env::temp_dir().join(format!("forklift-long-rename-{}", std::process::id()));
+        let _ = remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("new"), dir.join("n".repeat(250)));
+        std::fs::write(&from, b"new").unwrap();
+
+        rename_no_replace(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+
+        std::fs::write(&from, b"newer").unwrap();
+        let refused = rename_no_replace(&from, &to).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&to).unwrap(), b"new");
         let _ = remove_dir_all(&dir);
     }

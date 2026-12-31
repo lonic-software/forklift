@@ -125,6 +125,42 @@ fn strip_verbatim_units(units: &[u16]) -> Option<Vec<u16>> {
     }
 }
 
+/// `path` as a Windows call made directly takes it: wide and NUL-ended. The plain form of a path
+/// is refused from 260 units on, so a long one goes in its verbatim form, as in `std`'s own calls.
+#[cfg(windows)]
+pub(crate) fn wide_path(path: &Path) -> std::io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let full: Vec<u16> = std::path::absolute(path)?.as_os_str().encode_wide().collect();
+    let mut wide = verbatim_units(full);
+    wide.push(0);
+
+    Ok(wide)
+}
+
+/// The absolute Windows path `full` in its verbatim form if it is too long for the plain one: the
+/// reverse of [`strip_verbatim_units`], built on every platform for the same reason.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn verbatim_units(full: Vec<u16>) -> Vec<u16> {
+    /// The longest folder path Windows takes plain, 12 units below a file's.
+    const LONGEST_PLAIN: usize = 247;
+
+    let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+    let prefixed = |prefix: &str, rest: &[u16]| [wide(prefix).as_slice(), rest].concat();
+
+    if full.len() <= LONGEST_PLAIN
+        || full.starts_with(&wide(r"\\?\"))
+        || full.starts_with(&wide(r"\\.\"))
+    {
+        return full;
+    }
+
+    match full.strip_prefix(wide(r"\\").as_slice()) {
+        Some(share) => prefixed(r"\\?\UNC\", share),
+        None => prefixed(r"\\?\", &full),
+    }
+}
+
 #[cfg(not(windows))]
 pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     path.to_path_buf()
@@ -258,6 +294,25 @@ pub fn warehouse_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a path too long for Windows' plain form changes, and it keeps what it names.
+    #[test]
+    fn a_long_windows_path_takes_its_verbatim_form() {
+        let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        let long = "n".repeat(250);
+
+        for (full, expected) in [
+            (r"C:\wh\a".to_string(), r"C:\wh\a".to_string()),
+            (format!(r"C:\{}", "n".repeat(244)), format!(r"C:\{}", "n".repeat(244))),
+            (format!(r"C:\{}", "n".repeat(245)), format!(r"\\?\C:\{}", "n".repeat(245))),
+            (format!(r"C:\{long}"), format!(r"\\?\C:\{long}")),
+            (format!(r"\\server\share\{long}"), format!(r"\\?\UNC\server\share\{long}")),
+            (format!(r"\\?\C:\{long}"), format!(r"\\?\C:\{long}")),
+            (format!(r"\\.\C:\{long}"), format!(r"\\.\C:\{long}")),
+        ] {
+            assert_eq!(String::from_utf16(&verbatim_units(units(&full))).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn the_root_is_relative_without_a_scope() {

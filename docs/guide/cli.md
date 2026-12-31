@@ -513,6 +513,9 @@ A folder below the warehouse root that holds its own `.forklift` (say you ran `p
 files on disk, then `stack` (re-run the `load` first if a `load` was what refused). Or move the
 inner `.forklift` out of the folder.
 
+`load` never follows a symbolic link. A link is staged as a link, and a path that passes through one
+(`load link/file`) refuses.
+
 A path you name must be spelled the way its folder lists it, as it would on a case-sensitive file
 system. On a case-insensitive one (the default on macOS and Windows), or one that ignores Unicode
 normalization, `load readme` would otherwise open a file listed as `README` and stage a second
@@ -759,6 +762,9 @@ journaled), the current pallet's head moved (a merged haul, a fast-forwarding `l
 consolidation or pick was started or finished. It also refuses to undo the `stack` that
 completed a pick once the picked parcel is gone from the warehouse (a `gc` can collect it
 when no pallet reaches it), since the pick it would put back could never complete. Continue forward instead.
+Once `scope narrow` has taken files out of the checkout, it refuses every operation from before
+that but a `shift` or a pallet delete: those files could hold part of the change, which would be
+lost.
 In a warehouse that `forklift-server` has served, it refuses to undo a `stack`, `consolidate` or
 `pick` that would move a pallet back off the head it left, keeping the entry: the remote's
 clones may already rely on the parcel it would take off, and with no ref holding it the server's
@@ -1450,6 +1456,16 @@ pallet's head. With no local changes the files are moved; if they already match 
 the bay's record is updated. With local changes it refuses and names the way through: `park`,
 `shift` again, `park pop`. A catch-up is not journaled, so `undo` never reverses it.
 
+Every command that writes tracked files replaces each one in a single step, so a command that is
+interrupted never leaves half a file, and a hard link to the old file keeps the old content. On Unix
+the new file keeps the permission bits of the one it replaces, apart from the executable bits, which
+follow what is tracked, and its group; if you are not a member of that group, the file gets another
+one, which may then do no more than everyone may. Access control lists and extended attributes are
+not carried over, and a file that was another user's becomes yours. A file that was not there before
+gets what your umask allows. A file you made read-only is replaced too, and stays read-only. In a
+folder you may not write to, nothing can be replaced: `shift`, `consolidate`, a folder's `restore`
+and the others that change many files refuse before they change anything.
+
 On a case-insensitive file system (the default on macOS and Windows), two names
 that differ only in case, such as `README` and `readme`, are one file. Every
 command that writes the working directory (`shift`, `consolidate`, `pick`,
@@ -1794,8 +1810,7 @@ subcommand is written `./list`. `park apply` and `park pop` re-apply a park's ch
 — it must be applied onto the head it was parked on, or it reports a conflict. A file you changed
 again since the park, staged or not, is never overwritten: the command names it and applies nothing.
 Stack that change and `forklift pick <parcel>` (in a full bay) merges the parked work into it. What
-an earlier run already applied is skipped, so an un-park that was interrupted can be run again; a
-file it left half written counts as changed, so restore it first, or delete it if it is new. If
+an earlier run already applied is skipped, so an un-park that was interrupted can be run again. If
 staging the re-applied changes fails, the parcel stays parked, and the error says that the
 working directory already holds the changes. Without a name, `show`, `apply`, `pop` and `drop`
 take the newest park. `drop` leaves the working files alone; until gc frees the parked parcel,
@@ -1819,9 +1834,9 @@ like `stack` commits into a stacked one — so it refuses under the same
 `incomplete_load` guard (see the note under `load` above) if a previous `load`
 never finished cleanly, and under the same `staged_content_missing` refusal (exit 25, see
 `stack`) if the store lost a staged file's content. Here it matters more: the push resets the
-working copy, so a parked parcel naming lost content could never be popped back. That check,
-and the damage it can run into (see `stack`), comes after `park` has staged your tracked
-changes, as `load` would have, so they stay staged when it stops.
+working copy, so a parked parcel naming lost content could never be popped back.
+
+A `park` that refuses leaves what is staged as it was.
 
 ---
 
@@ -2213,7 +2228,8 @@ unstaged changes, or untracked files), and one holding another working
 tree (a folder with its own `.forklift`) at any depth, whatever the ignore rules say. Ignored files
 under a dropped path are not uncommitted work: they are removed with it.
 While a merge is in progress it is refused too: the merge fits the scope it started with, so
-complete it or run `forklift abort` first.
+complete it or run `forklift abort` first. Once files have left the
+checkout, `undo` cannot reach a `stack`, `consolidate` or `pick` from before that.
 
 ### `scope prune` — reclaim disk from a sparse warehouse
 

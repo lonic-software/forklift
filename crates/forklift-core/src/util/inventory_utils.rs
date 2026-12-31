@@ -18,6 +18,7 @@ use crate::util::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -175,6 +176,17 @@ pub async fn add_changes_to_inventory(
 
         for end in ends {
             let key = &full[..end];
+
+            if end < full.len()
+                && metadata_if_present(key)?.is_some_and(|metadata| metadata.is_symlink())
+            {
+                return Err(format!(
+                    "Refusing to load \"{}\": \"{}\" is a symbolic link, and a load never follows \
+                    one. Name a path that does not pass through it.",
+                    path.as_key(),
+                    key
+                ));
+            }
 
             if warehouse_utils::is_working_tree_root(Path::new(key))? {
                 // As the walk judges it (see `rule_verdict`): tracked until every file below it
@@ -361,26 +373,8 @@ pub enum TrackedKind {
 /// * `Ok(TrackedKind)` - What to treat the path as.
 /// * `Err(String)`     - If the path or the parent's shard could not be read.
 pub fn tracked_kind(ledger: &ShardLedger, path: &WarehousePath) -> Result<TrackedKind, String> {
-    let is_directory_on_disk = match std::fs::symlink_metadata(path.to_fs_path()) {
-        Ok(metadata) => metadata.is_dir(),
-        // A file where a component of the path should be: nothing is at the path itself, and
-        // whatever writes it refuses on the file.
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            false
-        }
-        Err(e) => {
-            return Err(format!(
-                "Error while getting metadata for path \"{}\": {}",
-                path.as_key(),
-                e
-            ));
-        }
-    };
+    let is_directory_on_disk =
+        metadata_if_present(path.as_key())?.is_some_and(|metadata| metadata.is_dir());
 
     let (parent, file_name) = path.split_parent()?;
     // Read through the ledger, as the writer this picks does: an unregistered parent lists nothing.
@@ -396,6 +390,25 @@ pub fn tracked_kind(ledger: &ShardLedger, path: &WarehousePath) -> Result<Tracke
         (false, true, false) => TrackedKind::Directory,
         (false, false, false) => TrackedKind::File,
     })
+}
+
+/// The metadata of what stands at the warehouse path `key`, links not followed, or `None` when
+/// nothing does: also when a file stands where a folder of the path should be, or the file system
+/// cannot hold the name. Any other failure, such as a folder that cannot be searched, is an error:
+/// it does not say the file is gone.
+fn metadata_if_present(key: &str) -> Result<Option<std::fs::Metadata>, String> {
+    match std::fs::symlink_metadata(key) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidFilename
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(format!("Error while getting metadata for path \"{}\": {}", key, e)),
+    }
 }
 
 /// Whether a shard holds a live (not `Deleted`) entry with the given name.
@@ -1572,6 +1585,30 @@ fn directory_has_no_untracked_content(
     Ok(true)
 }
 
+/// The shards a refresh rewrote, each with its key and its bytes from before.
+pub struct ReplacedShards(Vec<(String, Vec<u8>)>);
+
+impl ReplacedShards {
+    /// Stage again what the refresh replaced, so a command that refuses after it leaves the
+    /// staging as it found it. A shard that only got fresh stat data keeps it. No rollup is put
+    /// back: the next stack works them out again.
+    pub fn put_back(self) -> Result<(), String> {
+        let mut ledger = ShardLedger::read()?;
+        let mut writes = BTreeMap::new();
+
+        for (key, bytes) in self.0 {
+            let before = parser::inventory::inventory_parser::parse_inventory(&bytes)?;
+            let now = ledger.inventory(&key)?;
+
+            if !now.is_some_and(|now| inventory_content_matches(&before, &now)) {
+                writes.insert(key, before);
+            }
+        }
+
+        publish_shards(&mut ledger, ShardPublish::of(writes))
+    }
+}
+
 /// Refresh every *tracked* entry of the inventory from the working directory: modified
 /// files are re-hashed (their blobs stored) and re-staged, files gone from disk become
 /// staged removals. Untracked files are deliberately left alone — this is `park`'s way of
@@ -1599,30 +1636,16 @@ fn directory_has_no_untracked_content(
 /// A file whose content a redaction removes, in a shard this pass would publish, refuses the whole
 /// pass before any shard lands, with `refuse_redacted(path, hash)`; nothing is staged.
 ///
-/// Shards are decided in parallel, and taken up in metadata order. If deciding one fails (an
-/// unreadable file, a corrupt shard), the first such shard in that order ends the pass there:
-/// neither it nor any shard after it is published, though those were decided too, and any blob they
-/// rebuilt was staged and becomes durable with the batch, unreferenced. That failure alone does not
-/// cost the whole pass: every shard *before* it in metadata order is still handed to the publish
-/// step below, the same keep-whatever-was-decided resilience `create_inventory_for_directory` gives
-/// `load` (see its own doc comment). But every rebuilt file's blob this pass stages shares one
-/// batch, and if finishing that batch fails — including the leaked-reservation case where a
-/// producer won a reservation but never finished staging it — `WriteBatch::finish` refuses to
-/// publish the whole batch (see the blob-batch comment below), so nothing this pass decided is
-/// published, not just the shards after that failure. Because every shard is decided, a shard
-/// *after* the first failure can be the one that leaks, and then the shards before the failure
-/// are not published either. A retry after a decide-loop failure only has to redo the shards from
-/// the failure onward when the batch finished; otherwise it has to redo the whole tracked set.
+/// Shards are decided in parallel. If deciding one fails (an unreadable file, a corrupt shard), the
+/// first failure in metadata order is the pass's, and no shard is published.
 ///
 /// # Returns
-/// * `Ok(())`      - If the refresh completed.
-/// * `Err(String)` - If a shard or file could not be processed, or the blob batch failed to
-///   publish. Every shard before the first failure in metadata order is handed
-///   to the publish step when the blob batch finishes; a blob-batch failure
-///   publishes nothing from this pass — see the doc comment above.
+/// * `Ok(ReplacedShards)` - What the refresh replaced, for a caller that stops after it.
+/// * `Err(String)`        - If a shard or file could not be processed, or a blob or shard not
+///   published. Only a failed shard publish can leave some of them staged.
 pub fn refresh_tracked_entries(
     refuse_redacted: impl Fn(&str, &str) -> String,
-) -> Result<(), String> {
+) -> Result<ReplacedShards, String> {
     refresh_tracked(None, refuse_redacted)
 }
 
@@ -1632,7 +1655,7 @@ pub fn refresh_tracked_entries(
 pub fn refresh_tracked_entries_under(
     paths: &[String],
     refuse_redacted: impl Fn(&str, &str) -> String,
-) -> Result<(), String> {
+) -> Result<ReplacedShards, String> {
     refresh_tracked(Some(paths), refuse_redacted)
 }
 
@@ -1640,11 +1663,11 @@ pub fn refresh_tracked_entries_under(
 fn refresh_tracked(
     under: Option<&[String]>,
     refuse_redacted: impl Fn(&str, &str) -> String,
-) -> Result<(), String> {
+) -> Result<ReplacedShards, String> {
     let (_, metadata_opt) = file_utils::retrieve_inventory_metadata_or_none()?;
 
     let Some(metadata) = metadata_opt else {
-        return Ok(());
+        return Ok(ReplacedShards(Vec::new()));
     };
 
     // Every key this pass decides is one it read from the metadata.
@@ -1655,15 +1678,9 @@ fn refresh_tracked(
     // immediate-write loop. Every rebuilt file's blob is staged into one shared batch instead of
     // paying its own atomic-write barrier, finished below before any decision is published.
     let blob_batch = file_utils::WriteBatch::new();
-    let mut writes: BTreeMap<String, Inventory> = BTreeMap::new();
-
-    // The first failure in metadata order, if any — recorded instead of propagated immediately
-    // (see the function's own doc comment on why: every shard before it in metadata order must
-    // still reach the publish step below).
-    let mut result: Result<(), String> = Ok(());
 
     // Every shard is decided across every core; each decision is independent of the others (its
-    // own anchor, its own shard, its own files), and they are taken up below in metadata order.
+    // own anchor, its own shard, its own files), and the first failure in metadata order is taken.
     // Restricted, only a shard that can list a path at or under `under` is read: one at or under
     // a path, or an ancestor of one.
     let keys: Vec<&str> = metadata
@@ -1680,79 +1697,45 @@ fn refresh_tracked(
     let decisions =
         fanout_utils::fanout_map(&keys, |key| decide_tracked_refresh(key, under, &blob_batch));
 
+    let mut writes: BTreeMap<String, Inventory> = BTreeMap::new();
+    let mut replaced = Vec::new();
+
     for (key, decision) in keys.iter().zip(decisions) {
-        match decision {
-            // Whether only stat data went stale (the rollup kept) or content changed (every
-            // rollup above cleared) is the publish's to decide, against the shard on disk.
-            Ok(Some(inventory)) => {
-                writes.insert(key.to_string(), inventory);
-            }
-            Ok(None) => {}
-            // The first failure in metadata order ends the pass there: no shard after it is
-            // published, though the fan-out decided them too (see the function's doc comment).
-            Err(e) => {
-                result = Err(e);
-                break;
-            }
+        // Whether only stat data went stale (the rollup kept) or content changed (every rollup
+        // above cleared) is the publish's to decide, against the shard on disk.
+        if let Some((inventory, bytes)) = decision? {
+            writes.insert(key.to_string(), inventory);
+            replaced.push((key.to_string(), bytes));
         }
     }
 
-    // Every rebuilt file's blob decided above becomes durable now, in its own barrier — strictly
-    // before `publish_shards` below even stages any shard content (DESIGN.html §5.0 D
-    // item 10, finding #7): a published shard's entries may carry one of these blobs' hashes, so
-    // the blob must already be durable — not merely staged — before that shard's rename can land.
-    //
-    // A failure here skips `publish_shards` entirely, rather than the "keep whatever was
-    // decided" resilience the decide loop above gives a per-shard failure. `WriteBatch::finish` can
-    // fail more than one way (see its own `# Returns`; `run_write_barrier` for why a rename-partway
-    // or trailing-sync failure is not all-or-nothing) — no failure mode leaves a per-hash way to
-    // tell which of this pass's blobs actually landed, and some leave a subset durable and the rest
-    // not, so publishing any shard content below could durably name a blob that never actually
-    // landed — see `create_inventory_for_directory`'s identical phase-0 gating for the same
-    // reasoning (and the leaked-reservation blast radius) in more detail. The decisions run
-    // concurrently, so a shard decided cleanly can name a blob whose reservation another decision
-    // won and then failed to stage; that leak fails `finish`, which keeps this pass from
-    // publishing the clean shard over a blob that never landed.
-    let blob_batch_published = match blob_batch.finish() {
-        Ok(()) => true,
-        Err(e) => {
-            if result.is_ok() {
-                result = Err(e);
-            }
-            false
-        }
-    };
+    // Every rebuilt file's blob is durable before a shard naming it is staged. A failure publishes
+    // no shard: it does not say which blobs landed. That covers a blob whose reservation another
+    // decision won and then failed to stage.
+    blob_batch.finish()?;
 
-    // Publish every shard this pass decided to rewrite — see `shard_write::publish_shards`'s doc
-    // comment for the exact ordering (and how it closes finding #1, per this function's own doc
-    // comment above).
-    if blob_batch_published {
-        if let Some((path, hash)) = staged_redacted(&writes)? {
-            return Err(refuse_redacted(&path, &hash));
-        }
-
-        if let Err(e) = publish_shards(&mut ledger, ShardPublish::of(writes)) {
-            if result.is_ok() {
-                result = Err(e);
-            }
-        }
+    if let Some((path, hash)) = staged_redacted(&writes)? {
+        return Err(refuse_redacted(&path, &hash));
     }
 
-    result
+    publish_shards(&mut ledger, ShardPublish::of(writes))?;
+
+    Ok(ReplacedShards(replaced))
 }
 
 /// Decide one tracked shard's refreshed content for [`refresh_tracked_entries`], writing nothing
 /// but staging every rebuilt file's blob into `blob_batch`.
 ///
 /// # Returns
-/// * `Ok(Some(Inventory))` - The shard's new content, when any entry changed (stat data included).
-/// * `Ok(None)`            - When nothing about the shard changed, or it has no shard file.
-/// * `Err(String)`         - If the shard could not be read or parsed, or a file not processed.
+/// * `Ok(Some((Inventory, Vec<u8>)))` - The shard's new content, when any entry changed (stat data
+///   included), and the bytes it replaces.
+/// * `Ok(None)`    - When nothing about the shard changed, or it has no shard file.
+/// * `Err(String)` - If the shard could not be read or parsed, or a file not processed.
 fn decide_tracked_refresh(
     key: &str,
     under: Option<&[String]>,
     blob_batch: &file_utils::WriteBatch,
-) -> Result<Option<Inventory>, String> {
+) -> Result<Option<(Inventory, Vec<u8>)>, String> {
     // Before this decision stats anything below — see `refresh_tracked_entries`'s doc comment.
     let anchor = file_utils::take_stat_anchor()?;
 
@@ -1767,6 +1750,8 @@ fn decide_tracked_refresh(
 
     let names: Vec<String> = inventory.get_items().map(|(name, _)| name.clone()).collect();
     let mut changed = false;
+    // A link at the folder's path leads to files that are not the folder's, so none is read.
+    let folder_replaced = non_directory_stands_over(key);
 
     for name in names {
         let item = inventory.get_item_by_name(&name).unwrap();
@@ -1784,15 +1769,16 @@ fn decide_tracked_refresh(
 
         let file_path = std::path::PathBuf::from(&entry_key);
 
-        let Ok(metadata) = file_utils::get_symlink_metadata_for_path(&file_path) else {
-            // An entry not checked out stays so: no load turns it into a removal.
-            if item.state == InventoryItemState::Unavailable {
-                continue;
-            }
+        let on_disk = if folder_replaced { None } else { metadata_if_present(&entry_key)? };
+        let folder_in_place = on_disk.as_ref().is_some_and(|metadata| metadata.is_dir());
 
-            // The file is gone from disk: its removal becomes staged.
-            inventory.mark_item_deleted(&name);
-            changed = true;
+        let Some(metadata) = on_disk.filter(|metadata| !metadata.is_dir()) else {
+            // As in `carry_over_missing_entries_as_deleted`, an entry not checked out is a removal
+            // only where something else stands in its place.
+            if item.state != InventoryItemState::Unavailable || folder_replaced || folder_in_place {
+                inventory.mark_item_deleted(&name);
+                changed = true;
+            }
             continue;
         };
 
@@ -1825,7 +1811,7 @@ fn decide_tracked_refresh(
         inventory.add_item(rebuilt);
     }
 
-    Ok(changed.then_some(inventory))
+    Ok(changed.then_some((inventory, bytes)))
 }
 
 /// One read-and-parse pass over the inventory shards a tree build can need.
@@ -3886,9 +3872,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refresh_publishes_the_shards_before_a_failing_one_and_none_after() {
-        // Every shard is decided in parallel, but they are taken up in metadata order: the corrupt
-        // "bbb" ends the pass, so "aaa"'s refresh is published and "ccc"'s is not.
+    fn a_refresh_that_fails_on_one_shard_publishes_none() {
         let _scratch = Scratch::new("refresh-stops-at-failure");
 
         for key in ["aaa", "ccc"] {
@@ -3907,7 +3891,8 @@ mod tests {
         write_metadata_to_file(&metadata_path, &metadata).unwrap();
 
         let error = refresh_tracked_entries(|_, _| String::new())
-            .expect_err("the corrupt shard must fail the refresh");
+            .err()
+            .expect("the corrupt shard must fail the refresh");
         assert!(error.contains("bbb"), "the error should name \"bbb\", got: {error}");
 
         let state_of = |key: &str| {
@@ -3916,14 +3901,9 @@ mod tests {
                 parser::inventory::inventory_parser::parse_inventory(&bytes.unwrap()).unwrap();
             shard.get_item_by_name("gone-from-disk.txt").unwrap().state
         };
-        assert!(
-            state_of("aaa") == InventoryItemState::Deleted,
-            "the shard before the failure must be published"
-        );
-        assert!(
-            state_of("ccc") == InventoryItemState::Normal,
-            "no shard after the failure may be published"
-        );
+        for key in ["aaa", "ccc"] {
+            assert!(state_of(key) == InventoryItemState::Normal, "\"{key}\" was staged");
+        }
     }
 
     /// Write a shard straight to `key`'s address, registered or not: a fixture placing one, never

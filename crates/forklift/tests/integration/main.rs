@@ -51,3 +51,4 @@ mod trust_reads;
 mod warehouse_format;
 mod warehouse_marker;
 mod withheld_checkout;
+mod working_file_writes;

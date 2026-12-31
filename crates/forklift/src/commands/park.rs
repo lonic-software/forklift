@@ -5,7 +5,7 @@ use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
 use forklift_core::enums::dir_entry_type::DirEntryType;
 use forklift_core::enums::inventory_item_state::InventoryItemState;
 use forklift_core::enums::parcel_action_type::ParcelActionType;
-use forklift_core::error::sanitize;
+use forklift_core::error::{append_to_message, sanitize};
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::parcel_action::ParcelAction;
 use forklift_core::util::lock_utils::ParkedLock;
@@ -29,7 +29,33 @@ use std::collections::BTreeSet;
 /// parked parcel listed as `name`, or under a default name, and reset the warehouse to the pallet
 /// head. Untracked files are left alone. Given `paths`, only the changes at or under them are
 /// parked and reset; every other file keeps its working content and its staging.
+///
+/// A park that refuses leaves the staging as it found it.
 pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), String> {
+    let mut replaced = None;
+    let result = refresh_and_park(name, paths, &mut replaced).await;
+
+    let (Err(refusal), Some(replaced)) = (&result, replaced) else {
+        return result;
+    };
+
+    replaced.put_back().map_err(|failed| {
+        append_to_message(
+            refusal.clone(),
+            &format!("What was staged could not be put back either: {}", failed),
+        )
+    })?;
+
+    result
+}
+
+/// [`park_changes`]. `replaced` holds what the refresh replaced in the staging, until the operation
+/// marker stands: from there `heal` finishes the park or clears its marker.
+async fn refresh_and_park(
+    name: Option<&str>,
+    paths: &[String],
+    replaced: &mut Option<inventory_utils::ReplacedShards>,
+) -> Result<(), String> {
     if let Some(name) = name {
         park_utils::validate_name(name)?;
     }
@@ -96,11 +122,11 @@ pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), St
     // rebuild below anchors before it, so a file edited after the refresh is never trusted.
     let anchor = file_utils::take_stat_anchor()?;
 
-    if paths.is_empty() {
-        inventory_utils::refresh_tracked_entries(park_refusal)?;
+    *replaced = Some(if paths.is_empty() {
+        inventory_utils::refresh_tracked_entries(park_refusal)?
     } else {
-        inventory_utils::refresh_tracked_entries_under(&paths, park_refusal)?;
-    }
+        inventory_utils::refresh_tracked_entries_under(&paths, park_refusal)?
+    });
 
     // In a scoped (sparse) bay the inventory holds only the in-scope subtree(s); splice it
     // onto the head's spine exactly like `stack` does (§3.2), so the parked parcel commits the
@@ -303,6 +329,7 @@ pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), St
         operation.park_name = Some(name.clone());
         operation.pathspec = paths.clone();
         operation_utils::raise(&operation)?;
+        *replaced = None;
 
         #[cfg(test)]
         tests::BEFORE_PARKED_WRITE.with(|seam| seam.take().map(|seam| seam())).transpose()?;
@@ -821,8 +848,7 @@ async fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
             return Err(format!(
                 "{}\nThe parked changes applied before this error are in the working directory and \
                 staged. The parcel is still parked, so once the cause is fixed, un-parking it again \
-                applies the rest. If a file was left partly written, first put it back with \
-                \"forklift restore --confirm <path>\", or delete it if it is new.",
+                applies the rest.",
                 e
             ));
         }
