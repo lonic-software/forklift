@@ -1,12 +1,13 @@
 # Code rules
 
 These rules hold for all new and changed code in Forklift, whoever or whatever writes it. The
-performance rules are numbered P1 to P8 and the style rules S1 to S15, so a review can point to
-one. [`CLAUDE.md`](../../CLAUDE.md) repeats each title with a one-line summary, because Claude
-Code loads that file into every session; this page is the full text.
+data rules are numbered D1 to D5, the performance rules P1 to P8 and the style rules S1 to S15, so a
+review can point to one. [`CLAUDE.md`](../../CLAUDE.md) repeats each title with a one-line summary,
+because Claude Code loads that file into every session; this page is the full text.
 
 Contents:
 - [How they apply](#how-they-apply)
+- [Data rules](#data-rules)
 - [Performance rules](#performance-rules)
 - [Style rules](#style-rules)
 - [Exceptions](#exceptions)
@@ -19,9 +20,61 @@ Contents:
   that was already over a size limit, but it does not make it longer either.
 - **The rest of the file** can wait. Do not clean it up in the same pull request.
 - **A design** names the P rules it touches and says how the cost of the operation grows.
+- **A review** also asks what no single function shows: is there a second way to do this, and does it
+  give the same result? `load <path>` and `load .`, a full and a scoped checkout, and a command and
+  its undo are such pairs.
 
-When rules conflict, safety comes first, then readability, then speed. Speed goes ahead of
+When rules conflict, safety comes first (the D rules), then readability, then speed. Speed goes ahead of
 readability only where a measurement shows that it matters.
+
+## Data rules
+
+These protect the user's files and history. Breaking one can lose work, so an exception needs a
+reason why it cannot.
+
+### D1. Replace a user's file, never write into it
+
+Write the new content to a temporary file and rename it into place. Keep the permissions the user
+chose: change only the executable bit, and give a new file what the user's umask allows.
+
+- **Example:** writing into the file also changes every hard link to it, fails on a read-only file,
+  and leaves half a file after a crash.
+- **Fine when:** the file was just created by the same step and nothing else can see it yet.
+
+### D2. Check everything that can refuse before the first change
+
+An operation that touches many files finds every reason to stop first: names the platform cannot
+hold, links, missing objects, collisions. A check that also runs during a write has a twin before the
+first write, or a comment that says why it cannot.
+
+- **Example:** a bad file name found halfway through a `shift` leaves the working folder half moved.
+- **Fine when:** only the write itself can tell, as with a full disk. Then a marker lets `heal` finish
+  or undo the operation.
+
+### D3. Keep the old state until the new one is safe
+
+Remove or replace a record only after what takes its place is durable, or while a marker says that the
+operation is unfinished.
+
+- **Example:** if the staging data of a folder is deleted before its replacement is written, a crash in
+  between reads as an empty folder, and the next `stack` records the folder as deleted.
+- **Fine when:** the data can be rebuilt and its absence is noticed, as with a cache.
+
+### D4. Only "not found" means gone
+
+When a failed read decides something, name the errors that mean absent. Any other error stops the
+operation and changes nothing.
+
+- **Example:** a folder without read permission is not a folder whose files were deleted.
+- **Fine when:** a wrong answer costs only time, as when a cache is skipped.
+
+### D5. Never write what the reader refuses
+
+A writer checks what the reader of the same record checks, before anything points to the record. Where
+a comment says that a state cannot happen, and data would be lost if it did, the code refuses that
+state.
+
+- **Example:** the tree reader refuses two entries with one name, so the tree writer does too.
 
 ## Performance rules
 
@@ -152,7 +205,8 @@ steps are at one level of detail.
 
 ### S5. Command files read input, call core and show the result
 
-Decisions live in `forklift-core`, where every head can use them and a unit test can reach them.
+Decisions live in `forklift-core`, where every head can use them and a unit test can reach them. A
+command never calls another command's module: what two commands share is in core.
 
 - **Fine when:** the decision is only about how to show something.
 
@@ -200,8 +254,9 @@ Return the error. Where it truly cannot happen, use `expect("why it cannot")`.
 ### S11. Comments say why, and stay short
 
 Aim for 4 lines inside a function and 8 above one. Leave out what the names, types and the lines
-below already say, and list arguments and results only when they need explaining. These are
-guidelines: a comment may be longer when it explains
+below already say. A `# Arguments` or `# Returns` list holds only the entries that say something the
+name and type do not, and is left out when there are none. A comment may be longer than the aim, up to
+the limit below, when it explains
 
 - why steps must happen in this order for safety, security or crash recovery;
 - what callers must do or may rely on, when the types cannot show it;
@@ -209,8 +264,10 @@ guidelines: a comment may be longer when it explains
 - an obvious alternative that was tried and measured worse, so nobody tries it again;
 - a small example or table that is clearer than a sentence.
 
-Over about 20 lines, the explanation usually belongs at the top of the file or in `docs/`, with a
-one-line pointer to it. Comments at the top of a file have no length limit.
+**20 lines is the limit, whatever the reason.** CI fails on a new comment that is longer. The rest of the
+explanation goes to the top of the file or into `docs/`, with a one-line pointer to it. An argument about
+order or safety is written once, where the order is enforced, and other places point to it.
+Comments at the top of a file have no length limit.
 
 ### S12. Comments describe the code as it is now
 
@@ -262,7 +319,7 @@ calls `clippy.toml` bans are the one case that keeps `#[allow]`, as [the
 conventions](contributing.md#3-conventions) say.
 
 A rule's "Fine when" cases do not break it, so they need no note, unless the rule asks for a
-comment. Nor does a long comment (S11).
+comment. Nor does a comment over the aim of S11; its limit has no exceptions.
 
 - **Good reasons:** a measurement shows that the rule makes it slower; safety, crash order or a
   file format demands it.
@@ -280,7 +337,9 @@ Most rules are checked in review for now. These parts are automatic:
 - `proof load perf` compares Forklift with git, on pull requests that change the code and more
   widely once a week.
 - `bin/comment-report` lists the comments that are mostly new on a branch and longer than S11 aims
-  for, holding every `//` comment to 4 lines. It never fails because of them.
+  for, holding every `//` comment to 4 lines, and the new `# Arguments` and `# Returns` lists. With
+  `--check`, as CI runs it, it fails on a comment over 20 lines. A comment moved to another file counts
+  as new.
   `bin/comment-report --history 20` shows the same numbers for the last 20 commits on `main`.
 - The `code_rules` test in `crates/forklift/tests/integration/` fails when this page and
   `CLAUDE.md` do not list the same rules.

@@ -2,17 +2,17 @@
 # Lists the comments that are mostly new on a branch and longer than docs/guide/code-rules.md (S11)
 # aims for: over 4 lines for //, over 8 for ///. A // comment above an item is held to 4 as well,
 # since its marker is all this script goes by. A comment ends at the first line with another marker
-# or none; //! and /* */ are not measured. It informs the author and the reviewer, and never fails
-# because of what it finds.
+# or none; //! and /* */ are not measured. It also lists the new "# Arguments" and "# Returns"
+# headings. It never fails because of what it finds, unless --check is given.
 #
-#   bin/comment-report [<base>]       committed changes since the merge base with <base>
-#                                     (default origin/main)
+#   bin/comment-report [--check] [<base>]  committed changes since the merge base with <base> (default
+#                                     origin/main); --check fails on a comment over the 20-line limit
 #   bin/comment-report --history <n>  one line for each of the last <n> commits on origin/main
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-    sed -n '8,10s/^# *//p' "$0" >&2
+    sed -n '8,11s/^# *//p' "$0" >&2
     exit 2
 }
 
@@ -23,8 +23,9 @@ added_ranges() {
         awk '/^@@ / { n = split(substr($3, 2), at, ",") == 1 ? 1 : at[2]; if (n > 0) printf "%s:%s ", at[1], n }'
 }
 
-# Reads one file on stdin and prints "sum\t<code>\t<comment>" for its added lines and
-# "long\t<file>:<line>\t<lines>" for each over-long comment of which at least half is added.
+# Reads one file on stdin and prints "sum\t<code>\t<comment>" for its added lines,
+# "long\t<file>:<line>\t<lines>" for each over-long comment of which at least half is added, and
+# "list\t<file>:<line>" for each added heading of an argument or result list.
 measure() {
     awk -v ranges="$2" '
         BEGIN { name = ARGV[1]; ARGV[1] = ""
@@ -38,6 +39,7 @@ measure() {
           is = line ~ /^\/\/!/ ? "file" : line ~ /^\/\/\// ? "doc" : line ~ /^\/\// ? "inline" : ""
           if (len && is != kind) close_run()
           if (is == "doc" || is == "inline") { if (!len) start = NR; kind = is; len++; if (NR in added) fresh++ }
+          if (NR in added && line ~ /^\/\/\/ # (Arguments|Returns)[ \t]*$/) print "list\t" name ":" NR
           if (NR in added && line != "" && is != "file") { if (is == "") code++; else comment++ } }
         END { if (len) close_run(); print "sum\t" code + 0 "\t" comment + 0 }' "$1"
 }
@@ -77,6 +79,11 @@ if [ "${1:-}" = "--history" ]; then
     exit 0
 fi
 
+check=false
+if [ "${1:-}" = "--check" ]; then
+    check=true
+    shift
+fi
 case "${1:-}" in -*) usage ;; esac
 [ $# -le 1 ] || usage
 base="$(git merge-base "${1:-origin/main}" HEAD)"
@@ -84,3 +91,15 @@ found="$(report "$base" HEAD)"
 read -r code comment long <<<"$(printf '%s\n' "$found" | totals)"
 echo "comment-report: $comment comment lines added beside $code lines of code; $long longer than S11 aims for"
 printf '%s\n' "$found" | awk -F '\t' '$1 == "long" { print "  " $2 " (" $3 " lines)" }'
+lists="$(printf '%s\n' "$found" | awk -F '\t' '$1 == "list" { print "  " $2 }')"
+if [ -n "$lists" ]; then
+    echo "New argument and result lists; keep only entries that say more than the name and type:"
+    printf '%s\n' "$lists"
+fi
+
+over="$(printf '%s\n' "$found" | awk -F '\t' '$1 == "long" && $3 > 20' | wc -l)"
+if [ "$check" = true ] && [ "$over" -gt 0 ]; then
+    echo "comment-report: a comment is over the 20-line limit of S11. Shorten it, or move the explanation" \
+        "to the top of the file or into docs/." >&2
+    exit 1
+fi
