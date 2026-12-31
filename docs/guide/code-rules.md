@@ -19,7 +19,7 @@ Contents:
 - **A function you change** meets them too. A small fix does not have to split a function or file
   that was already over a size limit, but it does not make it longer either.
 - **The rest of the file** can wait. Do not clean it up in the same pull request.
-- **A design** names the P rules it touches and says how the cost of the operation grows.
+- **A design** names the D and P rules it touches and says how the cost of the operation grows.
 - **A review** also asks what no single function shows: is there a second way to do this, and does it
   give the same result? `load <path>` and `load .`, a full and a scoped checkout, and a command and
   its undo are such pairs.
@@ -74,7 +74,8 @@ A writer checks what the reader of the same record checks, before anything point
 a comment says that a state cannot happen, and data would be lost if it did, the code refuses that
 state.
 
-- **Example:** the tree reader refuses two entries with one name, so the tree writer does too.
+- **Example:** the tree reader refuses two entries with one name, so the tree writer must
+  refuse them too.
 
 ## Performance rules
 
@@ -206,7 +207,8 @@ steps are at one level of detail.
 ### S5. Command files read input, call core and show the result
 
 Decisions live in `forklift-core`, where every head can use them and a unit test can reach them. A
-command never calls another command's module: what two commands share is in core.
+command never calls another command's module: logic that two commands share is in core, and shared
+display code is in a module of the CLI that is not a command.
 
 - **Fine when:** the decision is only about how to show something.
 
@@ -264,10 +266,11 @@ the limit below, when it explains
 - an obvious alternative that was tried and measured worse, so nobody tries it again;
 - a small example or table that is clearer than a sentence.
 
-**20 lines is the limit, whatever the reason.** CI fails on a new comment that is longer. The rest of the
-explanation goes to the top of the file or into `docs/`, with a one-line pointer to it. An argument about
-order or safety is written once, where the order is enforced, and other places point to it.
-Comments at the top of a file have no length limit.
+**20 lines is the limit, whatever the reason.** CI fails on a new comment that is longer, and
+on one that new lines take past it. The rest of the explanation goes to the top of the file or into
+`docs/`, with a one-line pointer to it. An argument about order or safety is written once, where the
+order is enforced, and other places point to it.
+`//!` comments at the top of a file have no length limit.
 
 ### S12. Comments describe the code as it is now
 
@@ -338,8 +341,9 @@ Most rules are checked in review for now. These parts are automatic:
   widely once a week.
 - `bin/comment-report` lists the comments that are mostly new on a branch and longer than S11 aims
   for, holding every `//` comment to 4 lines, and the new `# Arguments` and `# Returns` lists. With
-  `--check`, as CI runs it, it fails on a comment over 20 lines. A comment moved to another file counts
-  as new.
+  `--check`, as CI runs it, it fails on a comment over 20 lines that is mostly new or that the new
+  lines take past the limit. A comment moved to another file, or only indented differently, counts as
+  new.
   `bin/comment-report --history 20` shows the same numbers for the last 20 commits on `main`.
 - The `code_rules` test in `crates/forklift/tests/integration/` fails when this page and
   `CLAUDE.md` do not list the same rules.

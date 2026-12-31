@@ -25,7 +25,8 @@ added_ranges() {
 
 # Reads one file on stdin and prints "sum\t<code>\t<comment>" for its added lines,
 # "long\t<file>:<line>\t<lines>" for each over-long comment of which at least half is added, and
-# "list\t<file>:<line>" for each added heading of an argument or result list.
+# "list\t<file>:<line>" for each added heading of an argument or result list. "over", with the fields of
+# "long", is a comment past the 20-line limit that is mostly new or was within it without its new lines.
 measure() {
     awk -v ranges="$2" '
         BEGIN { name = ARGV[1]; ARGV[1] = ""
@@ -33,6 +34,7 @@ measure() {
                 for (i = 1; i <= n; i++) { split(r[i], p, ":"); for (j = 0; j < p[2]; j++) added[p[1] + j] = 1 } }
         function close_run() {
             if (fresh * 2 >= len && len > (kind == "doc" ? 8 : 4)) print "long\t" name ":" start "\t" len
+            if (fresh && len > 20 && (fresh * 2 >= len || len - fresh <= 20)) print "over\t" name ":" start "\t" len
             len = 0; fresh = 0; kind = ""
         }
         { sub(/\r$/, ""); line = $0; sub(/^[ \t]+/, "", line)
@@ -97,9 +99,10 @@ if [ -n "$lists" ]; then
     printf '%s\n' "$lists"
 fi
 
-over="$(printf '%s\n' "$found" | awk -F '\t' '$1 == "long" && $3 > 20' | wc -l)"
-if [ "$check" = true ] && [ "$over" -gt 0 ]; then
-    echo "comment-report: a comment is over the 20-line limit of S11. Shorten it, or move the explanation" \
-        "to the top of the file or into docs/." >&2
+over="$(printf '%s\n' "$found" | awk -F '\t' '$1 == "over" { print "  " $2 " (" $3 " lines)" }')"
+if [ "$check" = true ] && [ -n "$over" ]; then
+    echo "comment-report: over the 20-line limit of S11. Shorten the comment, or move the explanation to" \
+        "the top of the file or into docs/:" >&2
+    printf '%s\n' "$over" >&2
     exit 1
 fi
