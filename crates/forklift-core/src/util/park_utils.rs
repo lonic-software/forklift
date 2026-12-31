@@ -232,7 +232,7 @@ fn written_by_newer(bytes: &[u8]) -> bool {
 /// # Returns
 /// * `Ok(Vec<ParkedEntry>)` - The parked work.
 /// * `Err(String)`          - The record is missing, damaged, of a version this build does not
-///                            know, or a bay still holds a leftover of its own.
+///   know, or a bay still holds a leftover of its own.
 pub fn read_parked() -> Result<Vec<ParkedEntry>, String> {
     let forklift = forklift_root();
     let path = forklift.join(FILE_NAME_PARKED);
@@ -552,7 +552,7 @@ fn parked_at(hash: &str) -> Option<DateTime<Utc>> {
 /// * `Ok(Some(Rebuilt))` - The record wanted a rebuild, and is rebuilt.
 /// * `Ok(None)`          - It reads, or a newer Forklift wrote it.
 /// * `Err(String)`       - The record, a leftover or the store could not be read, or the record
-///                         could not be written.
+///   could not be written.
 pub fn rebuild() -> Result<Option<Rebuilt>, String> {
     let forklift = forklift_root();
 

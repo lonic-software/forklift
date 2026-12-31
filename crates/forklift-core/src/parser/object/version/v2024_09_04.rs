@@ -15,7 +15,7 @@ struct ObjectHeader {
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after*
-/// the loose object format version.
+///   the loose object format version.
 /// * `content` - The bytes of the loose object.
 ///
 /// # Returns
@@ -34,7 +34,7 @@ pub fn parse_parcel(offset: usize, content: &[u8]) -> Result<Parcel, String> {
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after*
-/// the loose object format version.
+///   the loose object format version.
 /// * `content` - The bytes of the loose object.
 ///
 /// # Returns
@@ -53,7 +53,7 @@ pub fn parse_blob(offset: usize, content: &[u8]) -> Result<Blob, String> {
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after*
-/// the loose object format version.
+///   the loose object format version.
 /// * `content` - The bytes of the loose object.
 ///
 /// # Returns
@@ -72,7 +72,7 @@ pub fn parse_tree(offset: usize, content: &[u8]) -> Result<TreeItem, String> {
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after*
-/// the loose object format version.
+///   the loose object format version.
 /// * `content` - The bytes of the loose object.
 ///
 /// # Returns
@@ -141,7 +141,7 @@ pub fn check(offset: usize, content: &[u8]) -> Result<(), String> {
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after*
-/// the object format version.
+///   the object format version.
 /// * `content` - The bytes of the loose object.
 ///
 /// # Returns
@@ -193,7 +193,7 @@ fn read_header(offset: usize, content: &[u8]) -> Result<(ObjectHeader, usize), S
 ///
 /// # Arguments
 /// * `offset`        - The offset to start parsing at
-/// (this should be the byte *after* the object type).
+///   (this should be the byte *after* the object type).
 /// * `content`       - The bytes of the loose object.
 /// * `expected_type` - The expected object type.
 ///

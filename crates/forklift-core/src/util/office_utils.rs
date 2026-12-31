@@ -609,7 +609,7 @@ fn is_hfs_ignorable(c: char) -> bool {
 /// # Returns
 /// * `Ok(bool)`    - Whether `name` opens a metadata folder.
 /// * `Err(String)` - If the volume could not say: an entry that cannot be identified is never
-///                   taken for a different one.
+///   taken for a different one.
 pub fn opens_metadata_folder(parent: &std::path::Path, name: &str) -> Result<bool, String> {
     use crate::globals::FOLDER_NAME_FORKLIFT_ROOT;
 
@@ -632,7 +632,7 @@ pub fn opens_metadata_folder(parent: &std::path::Path, name: &str) -> Result<boo
 ///
 /// # Returns
 /// * `Ok(Some((depth, component)))` - The first component that names a metadata folder, and its
-///                                    depth: 0 for the top level, where it is this warehouse's own.
+///   depth: 0 for the top level, where it is this warehouse's own.
 /// * `Ok(None)`                     - If none does.
 /// * `Err(String)`                  - If the volume could not say for some component.
 pub fn metadata_folder_component(path: &str) -> Result<Option<(usize, &str)>, String> {
@@ -693,9 +693,9 @@ pub fn ensure_not_metadata_root(root: &TreeItem) -> Result<(), String> {
 /// * `Ok(Some(TrustAnchor))` - The anchor.
 /// * `Ok(None)`              - If signing has not been established.
 /// * `Err(String)`           - A [`RefusalCode::TrustDamaged`] refusal if the trust file is lost,
-///                             is not a file, does not parse, or names an older version; an
-///                             uncoded error if it could not be read, or a newer version of
-///                             Forklift wrote it.
+///   is not a file, does not parse, or names an older version; an
+///   uncoded error if it could not be read, or a newer version of
+///   Forklift wrote it.
 pub fn read_trust_anchor() -> Result<Option<TrustAnchor>, String> {
     Ok(read_trust_anchor_with_bytes()?.map(|(anchor, _)| anchor))
 }
@@ -881,8 +881,8 @@ fn trust_copy_stands() -> Result<bool, String> {
 /// # Returns
 /// * `Ok(None)` - Nothing stands at the trust file's path.
 /// * `Err`      - `trust_damaged` if something other than a file stands there (a folder, or a link
-///                that reaches no file, a dangling one included); an uncoded error if it could not
-///                be read.
+///   that reaches no file, a dangling one included); an uncoded error if it could not
+///   be read.
 pub(crate) fn read_trust_anchor_bytes() -> Result<Option<Vec<u8>>, String> {
     read_trust_anchor_bytes_judged().map_err(String::from)
 }
@@ -936,11 +936,11 @@ pub(crate) fn observe_trust_files()
 ///
 /// # Returns
 /// * `Ok((AnchorPrecondition::Files, anchor))`
-///                                   - Both files, as judged, and the anchor that verified
-///                                     `head`, which what is judged beside the office is
-///                                     verified against.
+///   Both files, as judged, and the anchor that verified
+///   `head`, which what is judged beside the office is
+///   verified against.
 /// * `Err((String, AnchorRefusal))`  - Why the head is not written, as a refusal's reason, and
-///                                     whose that is ([`AnchorRefusal`]).
+///   whose that is ([`AnchorRefusal`]).
 pub(crate) fn office_rebuild_anchor(
     head: &str,
 ) -> Result<(pallet_utils::AnchorPrecondition, TrustAnchor), (String, AnchorRefusal)> {
@@ -1087,7 +1087,7 @@ const UNVERIFIED_ANCHOR: &str = "holds an anchor it does not verify against";
 /// # Returns
 /// * `Ok(bool)`             - Whether it serves.
 /// * `Err(ChainUnjudged)`   - The office chain could not be judged ([`judge_trust_bytes`]),
-///                            which says nothing of the anchor.
+///   which says nothing of the anchor.
 fn anchor_serves(
     bytes: &Result<Vec<u8>, String>,
     anchor: &TrustAnchor,
@@ -1382,9 +1382,9 @@ pub struct TrustPinRootsOutcome {
 ///
 /// # Returns
 /// * `Ok(TrustPinRootsOutcome)` - The pin hashes this call could establish, plus (under
-///                                `Tolerate`) a note if the office record itself was unreadable.
+///   `Tolerate`) a note if the office record itself was unreadable.
 /// * `Err(String)`              - If the trust file could not be read, or (under `FailClosed`)
-///                                the office record could not be read.
+///   the office record could not be read.
 pub fn collect_trust_pin_roots(policy: TrustPinReadPolicy) -> Result<TrustPinRootsOutcome, String> {
     let Some(anchor) = read_trust_anchor()? else {
         return Ok(TrustPinRootsOutcome { roots: Vec::new(), degraded: None });
@@ -1865,16 +1865,16 @@ pub enum TrustInstalled {
 ///
 /// # Returns
 /// * `Ok(Written)`                        - This call wrote the install; the anchor and the office
-///                                          both carry it.
+///   both carry it.
 /// * `Ok(AlreadyInPlace(TrustCopyLevel))` - The anchor and the office already carried the install;
-///                                          neither was written and no precondition was checked.
-///                                          The level says whether the copy was.
+///   neither was written and no precondition was checked.
+///   The level says whether the copy was.
 /// * `Err(RefUpdateError)`                - `OfficeMoved`, `AnchorMoved` or `PalletsMoved` if what
-///                                          the caller read moved (nothing was written); `Failed`
-///                                          if the chain of custody does not match or a write
-///                                          failed (the anchor and the office are as before, unless
-///                                          the message says otherwise; a copy left behind may
-///                                          already be level with the anchor).
+///   the caller read moved (nothing was written); `Failed`
+///   if the chain of custody does not match or a write
+///   failed (the anchor and the office are as before, unless
+///   the message says otherwise; a copy left behind may
+///   already be level with the anchor).
 pub fn install_trust(install: &TrustInstall) -> Result<TrustInstalled, RefUpdateError> {
     if let Some(replaced) = install.replaces {
         let replaced = std::str::from_utf8(replaced)
@@ -2328,9 +2328,9 @@ fn refuse_unwritable_copy_in(copy: Result<Option<Vec<u8>>, TrustFileError>) -> R
 ///
 /// # Returns
 /// * `Ok(Some(String))` - The refusal, for the trust file when both were written by a newer
-///                        version.
+///   version.
 /// * `Ok(None)`         - Neither file asked about is one a newer version wrote, or neither
-///                        stands.
+///   stands.
 /// * `Err(String)`      - A file asked about could not be read.
 pub fn trust_written_by_newer(first_serve: bool) -> Result<Option<String>, String> {
     let Some(trust) = read_trust_entry(FILE_NAME_TRUST)? else {
@@ -2429,7 +2429,7 @@ impl ChainUnjudged {
 /// # Returns
 /// * `Ok(TrustJudged)`       - The judgement.
 /// * `Err(ChainUnjudged)`    - The office chain could not be judged, which says nothing about the
-///                             trust file, so it is neither used nor written over.
+///   trust file, so it is neither used nor written over.
 fn judge_trust_bytes(
     bytes: &Result<Vec<u8>, String>,
     office_head: &str,
@@ -2478,15 +2478,15 @@ fn judge_trust_bytes(
 ///
 /// # Returns
 /// * `Ok(())`      - No trust file and no trace of established trust; a trust file and an equal
-///                   copy, both readable, beside an unborn office; or a trust file that verifies
-///                   the office, with any copy matching it.
+///   copy, both readable, beside an unborn office; or a trust file that verifies
+///   the office, with any copy matching it.
 /// * `Err(String)` - A [`RefusalCode::TrustDamaged`] refusal (a lost trust file is the coded
-///                   trust read's), a [`RefusalCode::TombstonesDamaged`] one for a server's
-///                   re-genesis (one that succeeds a genesis and adopts the office head) standing,
-///                   in both files, where the served witnesses were lost, or a
-///                   [`RefusalCode::RefDamaged`] one for a trust file beside an unborn office; a
-///                   newer version's refusal of a file it wrote; or why the store or a file could
-///                   not be read.
+///   trust read's), a [`RefusalCode::TombstonesDamaged`] one for a server's
+///   re-genesis (one that succeeds a genesis and adopts the office head) standing,
+///   in both files, where the served witnesses were lost, or a
+///   [`RefusalCode::RefDamaged`] one for a trust file beside an unborn office; a
+///   newer version's refusal of a file it wrote; or why the store or a file could
+///   not be read.
 pub(crate) fn refuse_unsettled_trust(
     _lock: &crate::util::lock_utils::RefLock,
 ) -> Result<(), String> {
@@ -2757,13 +2757,13 @@ pub struct TrustRepair {
 ///
 /// # Returns
 /// * `Ok(TrustRepair)` - What was written, and notes for what was left: the ref lock, a file or
-///                       the store that could not be read (nothing is written then), an unborn
-///                       office beside an anchor on a client, and two equal files that do not
-///                       verify the office.
+///   the store that could not be read (nothing is written then), an unborn
+///   office beside an anchor on a client, and two equal files that do not
+///   verify the office.
 /// * `Err(String)`     - A [`RefusalCode::TrustDamaged`] refusal of two files heal cannot choose
-///                       between or restore from, or of a file it will not write over; a newer
-///                       version's refusal; or why a file could not be written. Each carries the
-///                       notes made before it.
+///   between or restore from, or of a file it will not write over; a newer
+///   version's refusal; or why a file could not be written. Each carries the
+///   notes made before it.
 pub fn repair_trust() -> Result<TrustRepair, String> {
     let mut repair = TrustRepair::default();
     match repair_trust_noting(&mut repair) {
@@ -3815,15 +3815,15 @@ fn read_office_state_of_faulted(office_parcel_hash: &str) -> Result<OfficeState,
 /// * `description`    - The parcel description (the audit line).
 /// * `signing_key_id` - The key to sign with (its private half must be local).
 /// * `base`           - The office head `state` was read from (`None`: the office is unborn). It
-///                      is the new parcel's parent, and the office ref moves only while it still
-///                      holds it.
+///   is the new parcel's parent, and the office ref moves only while it still
+///   holds it.
 /// * `preconditions`  - What the change's decision consumed besides the office: the anchor it
-///                      was judged under, and the boundary it records.
+///   was judged under, and the boundary it records.
 ///
 /// # Returns
 /// * `Ok(String)`          - The hash of the new office parcel.
 /// * `Err(RefUpdateError)` - `Failed` if an object could not be built, stored or signed, or the
-///                           office ref write's refusal or failure.
+///   office ref write's refusal or failure.
 pub fn stack_office_parcel(
     state: &OfficeState,
     actor: &Operator,
