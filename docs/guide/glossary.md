@@ -159,7 +159,7 @@ inventory and current pallet. See [`bay`](cli.md#bay--parallel-working-directori
 **Position.** The parcel a bay's files currently stand on. A bay whose pallet another bay moved is
 **behind**.
 
-**Incomplete load.** A `load` that was interrupted. Recording a parcel is refused while it stands,
+**Incomplete load.** A `load`, or an `unload` of a folder, that was interrupted. Recording a parcel is refused while it stands,
 so a half-staged change is never stacked. See [`load`](cli.md#load--stage-changes-l).
 
 **Ignore file** (git: `.gitignore`). Every `.gitignore`, read as git reads it, plus an optional

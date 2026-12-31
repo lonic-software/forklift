@@ -7,7 +7,8 @@ use crate::util::scope_utils::{self, PathScope, ScopeClass};
 use crate::util::stocktake_utils;
 use crate::util::{
     alias_utils, audit_utils, cache_miss, config_utils, fanout_utils, file_utils, inventory_utils,
-    object_utils, office_utils, path_utils, tree_utils, unavailable, warehouse_utils,
+    load_guard_utils, object_utils, office_utils, path_utils, tree_utils, unavailable,
+    warehouse_utils,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
@@ -1653,7 +1654,12 @@ pub struct CarriedItem {
 /// an untracked file, which the rebuild leaves out whether carried with no entry or not carried.
 /// A caller that must refuse a file in the way of its writes judges the new path as any untracked
 /// file, not through [`carried_overlaps`].
+///
+/// Refuses over an unfinished `load` or `unload`: the rebuild would carry its half-staged state
+/// across and clear the record of it.
 pub async fn collect_carried(head_tree: Option<&str>) -> Result<Vec<CarriedEntry>, String> {
+    load_guard_utils::check_no_incomplete_load()?;
+
     let (staged, unstaged) = tokio::try_join!(
         stocktake_utils::collect_staged_changes(head_tree),
         stocktake_utils::collect_unstaged_tracked_changes()
@@ -1832,6 +1838,9 @@ pub fn reset_staging_under(
 
         if !shards.is_empty() || ledger.keys().any(|key| path_utils::covers(path, key)) {
             ledger.replace_subtree(path, &shards)?;
+        } else {
+            // A replacement stopped after its last removal leaves only its marker.
+            load_guard_utils::clear_recorded_under(path);
         }
     }
 
@@ -2493,6 +2502,35 @@ mod tests {
         })
         .expect("a move another bay already made must stand");
         assert_eq!(crate::util::pallet_utils::get_pallet_head("main").unwrap(), Some(new));
+
+        drop(scope);
+        file_utils::remove_dir_all(&root).ok();
+    }
+
+    /// A reset stopped after its last removal leaves its record and nothing else of the folder.
+    ///
+    /// Revert: drop the `else` arm in `reset_staging_under` → the record stays, red.
+    #[test]
+    fn resetting_a_folder_that_is_already_gone_clears_its_record() {
+        let root = std::env::temp_dir().join(format!("forklift-reset-gone-{}", std::process::id()));
+        let _ = file_utils::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        let scope = crate::globals::StorageRootScope::enter(&root);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
+        inventory_utils::ShardLedger::read()
+            .unwrap()
+            .replace_subtree("", &BTreeMap::from([(String::new(), Inventory::new())]))
+            .unwrap();
+        let batch = file_utils::WriteBatch::new();
+        load_guard_utils::stage_start_marker(&batch, "new").unwrap();
+        batch.finish().unwrap();
+
+        let tree = object_utils::empty_tree_hash().unwrap();
+        reset_staging_under(&tree, &["new".to_string()], TreeProvenance::Verify).unwrap();
+
+        assert!(load_guard_utils::check_no_incomplete_load().is_ok());
 
         drop(scope);
         file_utils::remove_dir_all(&root).ok();
