@@ -461,7 +461,10 @@ forklift load src              # stage a directory
 `load` reconciles each directory against its inventory shard: new files become
 tracked, modified files are re-hashed, deleted files are staged as removals. It
 is incremental — unchanged files are recognized by their stat data and never
-re-read. `load` (like every mutating command) holds the warehouse lock while it
+re-read. Loading a file that replaced a folder of the same name also stages the removal of what the
+folder held, and loading a folder, or anything in it, stages the removal of the file it replaced.
+A path behind a symbolic link is refused: Forklift stores the link itself, never what is behind it.
+`load` (like every mutating command) holds the warehouse lock while it
 runs, so two forklift processes never interleave.
 
 `load` records a small marker (beside the inventory) before it starts walking, and
@@ -510,6 +513,9 @@ A folder below the warehouse root that holds its own `.forklift` (say you ran `p
 files on disk, then `stack` (re-run the `load` first if a `load` was what refused). Or move the
 inner `.forklift` out of the folder.
 
+`load` never follows a symbolic link. A link is staged as a link, and a path that passes through one
+(`load link/file`) refuses.
+
 A path you name must be spelled the way its folder lists it, as it would on a case-sensitive file
 system. On a case-insensitive one (the default on macOS and Windows), or one that ignores Unicode
 normalization, `load readme` would otherwise open a file listed as `README` and stage a second
@@ -543,7 +549,9 @@ forklift unload src/main.rs
 The inverse of `load`: resets the path's inventory entries to the pallet head,
 so the next parcel won't record the staged change. The working directory is
 **not** touched — your edits stay, they're just no longer staged. (git spells this
-`restore --staged`.) To stage a removal instead, use `remove`.
+`restore --staged`.) To stage a removal instead, use `remove`. Where a file and a folder of one
+name replaced each other, unloading that name resets both, and unloading the last path staged inside
+the new folder brings the old file back.
 
 ### `remove` — stage a removal (`rm`)
 
@@ -1826,9 +1834,9 @@ like `stack` commits into a stacked one — so it refuses under the same
 `incomplete_load` guard (see the note under `load` above) if a previous `load`
 never finished cleanly, and under the same `staged_content_missing` refusal (exit 25, see
 `stack`) if the store lost a staged file's content. Here it matters more: the push resets the
-working copy, so a parked parcel naming lost content could never be popped back. That check,
-and the damage it can run into (see `stack`), comes after `park` has staged your tracked
-changes, as `load` would have, so they stay staged when it stops.
+working copy, so a parked parcel naming lost content could never be popped back.
+
+A `park` that refuses leaves what is staged as it was.
 
 ---
 

@@ -1064,6 +1064,19 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   merge or a folder's `restore` that would change something in a folder you may not write to
   refuses before it starts.
 
+- **`load` and `park` no longer take in files from outside the working directory.** When a folder was
+  a symbolic link, `load` of a path through it staged the file the link led to, and `park` did the
+  same after a tracked folder had been replaced by a link. `load` now refuses such a path, and
+  `park` treats the folder's files as removed.
+
+- **`park` no longer takes a file it cannot look at for a deleted one.** A folder without search
+  permission, for example, left removals of its files staged. `park` now stops and names the file. A
+  tracked file replaced by a folder counts as removed, where it used to fail with "Is a directory".
+
+- **A `park` that refuses leaves what is staged as it was.** It staged every change to a tracked file
+  before it checked whether it could reset them, so after a refusal the next `stack` could record a
+  deletion or an edit you had not loaded.
+
 - **An interrupted `unload <folder>` can no longer turn into a deletion.** Killed at the wrong moment,
   it left the folder's files unstaged, and the next `stack` recorded them as deleted. `stack`,
   `park`, `consolidate`, `pick` and `lower` now refuse until the `unload` or a `load` of the folder
@@ -1089,6 +1102,14 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   with few cores and slow storage, writing or checking the objects just fetched could keep Forklift
   from reading its other downloads. One left unread for longer than the silence limit could be
   reported as a remote that had stopped answering, although its data had arrived.
+
+- **A file swapped for a folder of the same name can be loaded and unloaded by name.** `load` staged
+  the new one and left the old one staged beside it, and `stack` then refused with advice to run a
+  fetch. `load` now stages the old one's removal too, and `unload` resets both. If the staging area
+  holds a name both ways all the same, `stack` says so and names the commands that settle it.
+
+- **`load` refuses a path behind a symbolic link.** `load link/file` staged the file under a folder
+  that only exists as a link. It now names the link, which is what Forklift stores.
 
 - **`park pop` and `park apply` no longer overwrite a file changed since the park.** They replaced it
   with the parked version, or deleted it, without a word. They now name such files and apply
