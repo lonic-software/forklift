@@ -2387,8 +2387,8 @@ mod tests {
 
     /// The streaming store's memory bound, measured: a blob streams in memory that does not
     /// grow with its size, a tree of many entries holds little beside the buffer of its bytes, and a
-    /// recipe, which is parsed whole, holds about four times its bytes. A caller that needs the tree itself holds it at up
-    /// to [`PARSED_TREE_FACTOR`] times its bytes.
+    /// recipe, which is parsed whole, holds about four times its bytes. A caller that needs the
+    /// tree itself holds it at up to [`PARSED_TREE_FACTOR`] times its bytes.
     ///
     /// Revert: have `enforce_structured_body` parse a tree instead of checking it → the streamed
     /// tree is past its bound.

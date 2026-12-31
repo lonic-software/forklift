@@ -180,7 +180,7 @@ measured in `forklift-core` at about four times its size.
   overhead, not one 8 MiB buffer. What it parses from a tree comes on top, and for a very large
   directory that is the larger part (the recommended default, below).
 
-  The `batch` endpoint is the third sink, and the largest unless a directory is very large: the bundle it answers with is held
+  The `batch` endpoint is the third sink: the bundle it answers with is held
   whole until it is offloaded. `Head::batch` stops adding objects once the bundle holds
   `BATCH_BYTE_BUDGET` (32 MiB) of object data and marks the answer cut at its budget, so the
   client asks again for the rest and a bundle is at most 32 MiB plus the one object that crossed
