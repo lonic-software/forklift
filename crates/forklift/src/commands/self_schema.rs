@@ -1504,7 +1504,7 @@ mod tests {
     }
 
     /// The positional arg each word of `base`'s positional values lands in.
-    fn slot_args<'a>(leaf: &'a Command, count: usize) -> Vec<&'a Arg> {
+    fn slot_args(leaf: &Command, count: usize) -> Vec<&Arg> {
         let positionals = positionals(leaf);
         (0..count).map(|index| positionals[index.min(positionals.len() - 1)]).collect()
     }

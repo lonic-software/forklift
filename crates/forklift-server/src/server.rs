@@ -5960,7 +5960,7 @@ async fn watch_withheld(
             Served::Gone => return,
         };
 
-        let now = match blocking(Arc::clone(&warehouse), || read_withheld()).await {
+        let now = match blocking(Arc::clone(&warehouse), read_withheld).await {
             Ok(withheld) => withheld_hashes(&withheld),
             Err((_, error)) => {
                 tracing::error!(
@@ -9634,8 +9634,7 @@ mod tests {
                     outer_ceiling
                 )
             })
-            .err()
-            .expect("a hook that never answers must fail closed, not appear to succeed");
+            .expect_err("a hook that never answers must fail closed, not appear to succeed");
 
         assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
         assert!(
@@ -11720,7 +11719,7 @@ mod tests {
             let _scope = StorageRootScope::enter(&root);
             unavailable::record([("1".repeat(64), "DMCA notice 5".to_string())]).unwrap();
             let pack =
-                std::path::PathBuf::from(forklift_core::util::file_utils::get_path_objects_root())
+                forklift_core::util::file_utils::get_path_objects_root()
                     .join("pack");
             std::fs::create_dir_all(&pack).unwrap();
             std::fs::write(pack.join("pack-garbage.idx"), b"not an index").unwrap();
@@ -11758,7 +11757,7 @@ mod tests {
             let _scope = StorageRootScope::enter(&base.join("w"));
             unavailable::record([("1".repeat(64), "DMCA notice 5".to_string())]).unwrap();
             let pack =
-                std::path::PathBuf::from(forklift_core::util::file_utils::get_path_objects_root())
+                forklift_core::util::file_utils::get_path_objects_root()
                     .join("pack");
             std::fs::create_dir_all(&pack).unwrap();
             std::fs::write(pack.join("pack-garbage.idx"), b"not an index").unwrap();
@@ -13101,7 +13100,7 @@ mod tests {
 
         std::fs::write(base.join("file"), b"not a folder").unwrap();
         assert_eq!(
-            create_warehouse(&base, "file").err().expect("a file is refused").0,
+            create_warehouse(&base, "file").expect_err("a file is refused").0,
             StatusCode::CONFLICT
         );
         assert_eq!(std::fs::read(base.join("file")).unwrap(), b"not a folder", "never replaced");
@@ -13132,8 +13131,7 @@ mod tests {
         assert_eq!(error.0, StatusCode::CONFLICT, "{}", error.1);
 
         let error = create_warehouse(&base, "bay")
-            .err()
-            .expect("a bay must not read as an existing warehouse");
+            .expect_err("a bay must not read as an existing warehouse");
         assert_eq!(error.0, StatusCode::CONFLICT, "{}", error.1);
         assert_eq!(
             std::fs::read_dir(&forklift).unwrap().count(),
@@ -13159,8 +13157,7 @@ mod tests {
             .expect("a broken entry must not be served");
         assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR, "{}", error.1);
         let error = create_warehouse(&base, "broken")
-            .err()
-            .expect("a broken entry must not read as a warehouse");
+            .expect_err("a broken entry must not read as a warehouse");
         assert_eq!(error.0, StatusCode::CONFLICT, "{}", error.1);
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);

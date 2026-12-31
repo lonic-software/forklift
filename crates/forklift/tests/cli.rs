@@ -12849,7 +12849,7 @@ fn mcp_lists_tools_and_calls_them_returning_the_same_envelopes() {
 
     // initialize
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "forklift");
-    assert_eq!(replies[0]["result"]["capabilities"]["tools"].is_object(), true);
+    assert!(replies[0]["result"]["capabilities"]["tools"].is_object());
 
     // tools/list
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
@@ -13987,7 +13987,7 @@ fn cherry_pick_applies_a_parcel_diff_preserving_authorship() {
     assert!(warehouse.root.join("bob.txt").exists());
     let head = json(&warehouse.run(&["--json", "history"]));
     let top = &head["data"]["entries"][0];
-    assert!(top["consolidates"].as_array().map_or(true, |c| c.is_empty()), "must be single-parent");
+    assert!(top["consolidates"].as_array().is_none_or(|c| c.is_empty()), "must be single-parent");
     let actions: Vec<(String, String)> = top["actions"]
         .as_array()
         .unwrap()
@@ -14046,7 +14046,7 @@ fn cherry_pick_conflicts_are_marked_and_completed_by_stacking() {
     let head = json(&warehouse.run(&["--json", "history"]));
     let top = &head["data"]["entries"][0];
     assert_eq!(top["description"], "feature edits beta", "{}", head);
-    assert!(top["consolidates"].as_array().map_or(true, |c| c.is_empty()), "must be single-parent");
+    assert!(top["consolidates"].as_array().is_none_or(|c| c.is_empty()), "must be single-parent");
     assert!(
         !warehouse.root.join(".forklift/cherry-pick").exists(),
         "the cherry-pick state must be cleared"
@@ -17480,7 +17480,7 @@ fn show_reports_chunked_metadata_without_assembling_the_file() {
     assert_eq!(data["binary"], true);
     assert_eq!(data["size"], giant.len());
     assert!(data.get("content").is_none(), "a chunked file is never assembled just to show it");
-    assert!(data["content_hash"].as_str().unwrap().len() > 0);
+    assert!(!data["content_hash"].as_str().unwrap().is_empty());
     assert!(data["chunk_count"].as_u64().unwrap() > 0);
 
     let human = warehouse.run(&["show", "main:big.bin"]);

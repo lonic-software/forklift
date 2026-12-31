@@ -20,7 +20,7 @@ fn a_low_open_file_limit_is_raised() {
     let original = read();
     assert_eq!(
         reported,
-        Some(u64::from(original.rlim_cur)),
+        Some(original.rlim_cur),
         "the raise reports the limit in force"
     );
     assert!(original.rlim_cur >= inherited.rlim_cur, "a raise never lowers the limit");
@@ -37,5 +37,5 @@ fn a_low_open_file_limit_is_raised() {
 
     let raised = read().rlim_cur;
     assert!(raised > low, "the soft limit was raised above {}: it is {}", low, raised);
-    assert_eq!(reported, Some(u64::from(raised)), "the raise reports the limit now in force");
+    assert_eq!(reported, Some(raised), "the raise reports the limit now in force");
 }

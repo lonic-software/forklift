@@ -568,12 +568,11 @@ fn start_attempt(
     // clone passes no open gate, so nothing else takes the lease here.
     lock_utils::FormatLease::shared(&attempt.forklift).map_err(String::from)?.hold_until_exit();
 
-    let kept = franchise_utils::prepare_resume(absolute_target, previous, keep).map_err(|e| {
+    let kept = franchise_utils::prepare_resume(absolute_target, previous, keep).inspect_err(|_e| {
         // Clearing stopped partway: the bundle counts as kept only if what it needs still is.
         let held = franchise_utils::held_bundle(&attempt.forklift, keep);
         attempt.record.bundle = held.clone();
         attempt.bundle_at_start = held;
-        e
     })?;
 
     attempt.record.bundle = kept.clone();

@@ -216,7 +216,8 @@ fn heal_writes_a_damaged_merge_record_back_from_its_copy() {
         let merge =
             stacked["data"]["parcel"].as_str().unwrap_or_else(|| panic!("{}", stacked)).to_string();
         let peek = text(&area.ok(&["store", "peek", &merge]).stdout);
-        for pallet in ["other"] {
+        {
+            let pallet = "other";
             assert!(
                 peek.contains(&format!("parent {}", area.head(pallet))),
                 "{}: the merge records {}: {}",

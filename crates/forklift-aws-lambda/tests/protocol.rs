@@ -3122,16 +3122,16 @@ fn hash_taking_endpoints_refuse_an_uppercase_hash_as_unprocessable() {
                 .err()
                 .expect("upload-targets"),
         ),
-        ("batch", head.batch(&batch).err().expect("batch")),
-        ("object get", head.object_get(&upper).err().expect("object get")),
+        ("batch", head.batch(&batch).expect_err("batch")),
+        ("object get", head.object_get(&upper).expect_err("object get")),
         (
             "object put",
-            head.object_put(&Principal::Static, None, &upper, &bytes).err().expect("object put"),
+            head.object_put(&Principal::Static, None, &upper, &bytes).expect_err("object put"),
         ),
-        ("signature get", head.signature_get(&upper).err().expect("signature get")),
+        ("signature get", head.signature_get(&upper).expect_err("signature get")),
         (
             "signature put",
-            head.signature_put(&Principal::Static, &upper, b"sig").err().expect("signature put"),
+            head.signature_put(&Principal::Static, &upper, b"sig").expect_err("signature put"),
         ),
     ];
     for (endpoint, err) in errors {
@@ -6504,7 +6504,7 @@ fn racing_lift(from: String, to: String) -> RacingWrite {
                 None,
                 None,
                 None,
-                &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
+                &forklift_aws_lambda::format::gate(store).expect("format gate"),
                 &request_token(),
             )
             .expect("the racing lift");
@@ -6546,7 +6546,7 @@ fn of_two_racing_deletes_the_loser_answers_200() {
                     &from,
                     OfficePrecondition::Unborn,
                     None,
-                    &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
+                    &forklift_aws_lambda::format::gate(store).expect("format gate"),
                     &request_token(),
                 )
                 .expect("the racing delete");
@@ -8503,7 +8503,7 @@ fn an_applied_redaction_wins_over_a_withhold() {
     head.objects.stage("lift-1", &leak, b"leaked\n".to_vec());
     assert_gone(
         &head
-            .commit_lift(&Principal::Static, "lift-1", &[], &[leak.clone()], false)
+            .commit_lift(&Principal::Static, "lift-1", &[], std::slice::from_ref(&leak), false)
             .expect_err("refused"),
         &leak,
     );
@@ -9430,8 +9430,7 @@ fn a_direct_upload_of_a_respelled_blob_or_chunk_is_refused() {
         let hash = object_utils::hash_object_bytes(&respelled);
         let err = head
             .object_put(&Principal::Static, Some("lift-1"), &hash, &respelled)
-            .err()
-            .expect(what);
+            .expect_err(what);
         assert_eq!(err.status, Status::Unprocessable, "{}: {}", what, err.message);
         assert!(err.message.contains("not a well-formed object"), "{}: {}", what, err.message);
         assert!(
@@ -9555,7 +9554,7 @@ fn a_batch_refuses_a_held_object_core_does_not_take_in() {
     store.plant_unreadable(&hash, &respelled);
     let head = Head::new(store, MemoryRefStore::new());
 
-    let err = head.batch(std::slice::from_ref(&hash)).err().expect("batch");
+    let err = head.batch(std::slice::from_ref(&hash)).expect_err("batch");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(
         err.message.contains("cannot serve") && err.message.contains("not a well-formed object"),
