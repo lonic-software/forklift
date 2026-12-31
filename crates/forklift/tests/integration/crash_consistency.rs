@@ -469,6 +469,113 @@ fn stopping_load_at_every_rename_never_leaves_a_shard_referencing_a_missing_or_t
     );
 }
 
+/// Stop `unload <folder>` at every rename. A `stack` right after a stop must refuse or keep every
+/// file, and so must one after the refusal's `remedy` is run: a tracked file an ignore rule covers
+/// is the one a `load` drops if the stop forgot that it is tracked.
+fn stop_a_folder_unload(remedy: &str) {
+    let area = Area::new(&format!("unload-{remedy}"));
+    let warehouse = area.warehouse();
+    let files = spread_corpus(&warehouse, 2, 1);
+    std::fs::create_dir_all(warehouse.join("dir0/inner")).unwrap();
+    std::fs::write(warehouse.join("dir0/inner/deep.dat"), "deep\n").unwrap();
+
+    assert!(area.run(&["prepare"]).status.success());
+    assert!(area.run(&["config", "set", "operator.identifier", "crash@forklift"]).status.success());
+    std::fs::write(warehouse.join("dir0/kept.log"), "kept\n").unwrap();
+    settle(&area, "base");
+    std::fs::write(warehouse.join(".forkliftignore"), "*.log\n").unwrap();
+
+    let mut refused = 0usize;
+
+    let stopped = crash_at_every_rename(
+        &area,
+        &["unload", "dir0"],
+        |at| {
+            rewrite_corpus(&files, &format!("unload {at}"));
+            assert!(area.run(&["load", "."]).status.success());
+        },
+        |at, stopped| {
+            let stack = area.run(&["stack", "-m", &format!("unload {at}")]);
+            let stderr = String::from_utf8_lossy(&stack.stderr).into_owned();
+
+            if !stack.status.success() {
+                assert!(stopped, "a finished unload must not refuse a stack: {stderr}");
+                assert!(stderr.contains("did not finish cleanly"), "at {at}: {stderr}");
+                refused += 1;
+
+                assert!(area.run(&[remedy, "dir0"]).status.success());
+                assert!(area.run(&["stack", "-m", "after the remedy"]).status.success());
+            }
+
+            // Everything the parcel holds, put back over an emptied folder.
+            forklift_core::util::file_utils::remove_dir_all(warehouse.join("dir0")).unwrap();
+            let restore = area.run(&["restore", "--confirm", "dir0"]);
+            assert!(
+                restore.status.success(),
+                "at {at}: {}",
+                String::from_utf8_lossy(&restore.stderr)
+            );
+            assert!(files[0].is_file(), "a stop at {at} deleted dir0/file0.dat");
+            assert!(warehouse.join("dir0/inner/deep.dat").is_file(), "at {at}");
+            assert!(warehouse.join("dir0/kept.log").is_file(), "at {at}");
+        },
+    );
+
+    assert!(stopped >= 2, "unload must have been stopped at its renames: {stopped}");
+    assert!(refused >= 1, "no stop left the folder half reset");
+    area.assert_consistent("final");
+}
+
+/// Revert: do not stage the marker in `ShardLedger::replace_subtree` → no `stack` refuses, red.
+#[test]
+fn a_stopped_folder_unload_never_becomes_a_deletion() {
+    stop_a_folder_unload("unload");
+}
+
+/// Revert: remove the replaced shards before the new ones are written → `kept.log` goes, red.
+#[test]
+fn loading_after_a_stopped_folder_unload_keeps_every_tracked_file() {
+    stop_a_folder_unload("load");
+}
+
+/// An edit deep in the folder stays in sight at every stop: after the `load` a refusal names, the
+/// next `stack` records it. A folder marked as the head's while a folder below it still holds the
+/// staged entries would hide it, and a `shift` would then write over it.
+///
+/// Revert: publish the stamps with the content in `ShardLedger::replace_subtree` → "Nothing to
+/// stack", red.
+#[test]
+fn a_stopped_folder_unload_never_hides_a_nested_edit() {
+    let area = Area::new("unload-nested");
+    let warehouse = area.warehouse();
+    let deep = warehouse.join("dir0/inner/deep.dat");
+    spread_corpus(&warehouse, 1, 1);
+    std::fs::create_dir_all(deep.parent().unwrap()).unwrap();
+    std::fs::write(&deep, "deep\n").unwrap();
+
+    assert!(area.run(&["prepare"]).status.success());
+    assert!(area.run(&["config", "set", "operator.identifier", "crash@forklift"]).status.success());
+    settle(&area, "base");
+
+    crash_at_every_rename(
+        &area,
+        &["unload", "dir0"],
+        |at| {
+            std::fs::write(&deep, format!("deep {at}\n")).unwrap();
+            assert!(area.run(&["load", "."]).status.success());
+        },
+        |at, _| {
+            assert!(area.run(&["load", "dir0"]).status.success());
+            let stack = area.run(&["stack", "-m", &format!("deep {at}")]);
+            assert!(
+                stack.status.success(),
+                "a stop at {at} hid the edit: {}",
+                String::from_utf8_lossy(&stack.stderr)
+            );
+        },
+    );
+}
+
 /// The number of parked parcels currently recorded, read directly via `forklift-core` (not the
 /// CLI) so a torn or malformed `.forklift/parked` file panics this test loudly instead of being
 /// silently swallowed by output parsing.
@@ -892,6 +999,15 @@ fn park_pop_whose_staging_fails_keeps_the_parcel_parked() {
         Some(1),
         "the parcel is still parked: {list_json}"
     );
+
+    // With the folder writable again, the retry the message promises goes through.
+    let retried = area.run(&["park", "pop"]);
+    assert!(retried.status.success(), "{}", String::from_utf8_lossy(&retried.stderr));
+
+    let status = area.run(&["--json", "stocktake"]);
+    let status_json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status_json["data"]["staged_count"], 2, "{status_json}");
+    assert_eq!(status_json["data"]["unstaged_count"], 0, "{status_json}");
 }
 
 /// A `consolidate` one of whose actions fails stages none of the actions applied before it, and

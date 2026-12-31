@@ -468,11 +468,12 @@ runs, so two forklift processes never interleave.
 clears it only once that walk finishes cleanly — so a load that fails partway (or is
 interrupted outright, e.g. a crash) leaves it behind. Several independent failed loads
 over different paths are all recorded at once — healing one never silently clears
-another. `stack` and `park` both check for these markers and refuse while any is
+another. `stack`, `park` and `lower` check for these markers and refuse while any is
 present (see below), rather than silently commit whatever happened to make it into the
 inventory. Two remedies clear an affected marker: re-running `load` over the same
 path, or `unload` over a path that covers it — the second one
-abandons the incomplete load instead of finishing it. Any command that resets the
+abandons the incomplete load instead of finishing it. An `unload` of a folder leaves the same marker
+while it runs, so one that was cut off is refused and remedied the same way. Any command that resets the
 whole staging area (`shift`, `park`'s own reset back to the pallet head, and the
 like) clears every recorded marker at once, the same way. A directory that failed
 before anything of its own ever got staged has nothing to reset — `unload`
@@ -657,9 +658,9 @@ top-level entry that some file system opens as the warehouse's `.forklift` folde
 `.forklift.`, …), since no working directory there could check it out: rename it, or unload it
 and add it to `.forkliftignore`. Below the top level it refuses the same spellings, since
 checking one out would plant another working tree inside this one. It also
-refuses if a previous `load` over any recorded path never finished cleanly
+refuses if a previous `load` or `unload` over any recorded path never finished cleanly
 (`incomplete_load`, exit 20) — see the note under `load` above; either re-run the
-named `load`(s), or `unload` the affected path(s) to abandon them, then
+named `load`(s), or `unload` the affected path(s) to reset them to the pallet head, then
 stack again. The same code covers a command that rewrites the whole staging area (a shift, park,
 merge, pick, fast-forward, `lower`, `git import` or bay creation) and was interrupted
 before it finished: then the message names that command, and `forklift heal` is the way out (see
@@ -753,6 +754,9 @@ journaled), the current pallet's head moved (a merged haul, a fast-forwarding `l
 consolidation or pick was started or finished. It also refuses to undo the `stack` that
 completed a pick once the picked parcel is gone from the warehouse (a `gc` can collect it
 when no pallet reaches it), since the pick it would put back could never complete. Continue forward instead.
+Once `scope narrow` has taken files out of the checkout, it refuses every operation from before
+that but a `shift` or a pallet delete: those files could hold part of the change, which would be
+lost.
 In a warehouse that `forklift-server` has served, it refuses to undo a `stack`, `consolidate` or
 `pick` that would move a pallet back off the head it left, keeping the entry: the remote's
 clones may already rely on the parcel it would take off, and with no ref holding it the server's
@@ -1795,7 +1799,11 @@ file keeps its working content and its staging, and the parked parcel holds the 
 everywhere else. A path where no tracked file or folder is, in the head or in the work in progress,
 refuses (an untracked file is never parked), and so does one outside a scoped bay's scope. A path spelled like a
 subcommand is written `./list`. `park apply` and `park pop` re-apply a park's changes as a clean re-apply
-— it must be applied onto the head it was parked on, or it reports a conflict. If
+— it must be applied onto the head it was parked on, or it reports a conflict. A file you changed
+again since the park, staged or not, is never overwritten: the command names it and applies nothing.
+Stack that change and `forklift pick <parcel>` (in a full bay) merges the parked work into it. What
+an earlier run already applied is skipped, so an un-park that was interrupted can be run again; a
+file it left half written counts as changed, so restore it first, or delete it if it is new. If
 staging the re-applied changes fails, the parcel stays parked, and the error says that the
 working directory already holds the changes. Without a name, `show`, `apply`, `pop` and `drop`
 take the newest park. `drop` leaves the working files alone; until gc frees the parked parcel,
@@ -2213,7 +2221,8 @@ unstaged changes, or untracked files), and one holding another working
 tree (a folder with its own `.forklift`) at any depth, whatever the ignore rules say. Ignored files
 under a dropped path are not uncommitted work: they are removed with it.
 While a merge is in progress it is refused too: the merge fits the scope it started with, so
-complete it or run `forklift abort` first.
+complete it or run `forklift abort` first. Once files have left the
+checkout, `undo` cannot reach a `stack`, `consolidate` or `pick` from before that.
 
 ### `scope prune` — reclaim disk from a sparse warehouse
 

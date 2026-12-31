@@ -1507,6 +1507,55 @@ fn a_lower_keeps_the_local_changes_the_remote_left_alone() {
     );
 }
 
+/// A half-finished `unload` is not a local change to carry: the lower refuses until it is run
+/// again, and the bay stays where it was.
+///
+/// Revert: drop the check in `shift_utils::collect_carried` → the lower succeeds and clears the
+/// record, red.
+#[test]
+fn a_lower_over_a_stopped_unload_refuses() {
+    let area = TestArea::new("lower-stopped-unload");
+    let server = Server::start(&area, None);
+
+    prepare_warehouse(&area, "a", &server.url);
+    area.write_file("a/app.txt", "app v1\n");
+    area.write_file("a/dir/kept.txt", "kept\n");
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "first"]));
+    assert_success(&area.forklift("a", &["lift"]));
+    assert_success(&area.forklift(".", &["clone", &server.url, "b"]));
+
+    area.write_file("a/app.txt", "app v2\n");
+    assert_success(&area.forklift("a", &["load", "app.txt"]));
+    assert_success(&area.forklift("a", &["stack", "-m", "second"]));
+    assert_success(&area.forklift("a", &["lift"]));
+
+    area.write_file("b/dir/kept.txt", "kept, edited\n");
+    assert_success(&area.forklift("b", &["load", "."]));
+    let marker = forklift_core::util::load_guard_utils::marker_path_under(&area.path("b"));
+    for at in 1..20 {
+        forklift_command()
+            .args(["unload", "dir"])
+            .current_dir(area.path("b"))
+            .env("FORKLIFT_GLOBAL_CONFIG", area.path("area-global.toml"))
+            .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+            .output()
+            .unwrap();
+        if marker.exists() {
+            break;
+        }
+    }
+    assert!(marker.exists(), "no stop left the unload unfinished");
+
+    let refused = area.forklift("b", &["lower"]);
+    assert_eq!(refused.status.code(), Some(20), "{}", stderr(&refused));
+    assert_eq!(area.read_file("b/app.txt"), "app v1\n");
+
+    assert_success(&area.forklift("b", &["unload", "dir"]));
+    assert_success(&area.forklift("b", &["lower"]));
+    assert_eq!(area.read_file("b/app.txt"), "app v2\n");
+}
+
 /// A lower carries local changes across without reading the ignore file, so one the current
 /// dialect refuses does not stop it: here the bay's own unstaged edit of `.forkliftignore` to an
 /// old regex-dialect line. The edit comes through as it was, and stocktake still refuses the line.

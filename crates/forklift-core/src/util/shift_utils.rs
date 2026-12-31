@@ -7,7 +7,8 @@ use crate::util::scope_utils::{self, PathScope, ScopeClass};
 use crate::util::stocktake_utils;
 use crate::util::{
     alias_utils, audit_utils, cache_miss, config_utils, fanout_utils, file_utils, inventory_utils,
-    object_utils, office_utils, path_utils, tree_utils, unavailable, warehouse_utils,
+    load_guard_utils, object_utils, office_utils, path_utils, tree_utils, unavailable,
+    warehouse_utils,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[cfg(unix)]
@@ -691,9 +692,8 @@ pub fn collect_collisions(
             alias_utils::Verdict::Proceed => {}
             alias_utils::Verdict::Refuse(collision) => collisions.push(collision),
             alias_utils::Verdict::Exists => {
-                let fs_path = Path::new(path);
-
-                if fs_path.is_dir()
+                // Unfollowed: a symlink to a folder is not one.
+                if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
                     && inventory_utils::directory_is_safe_to_replace(check.ledger()?, path)?
                 {
                     continue;
@@ -1058,6 +1058,46 @@ pub fn write_tracked_file_from(
     }
 
     write_regular_file(fs_path, path, &content, item_type, create)
+}
+
+/// Whether no file or link is listed at `path`: nothing is there, a folder is, or what opens there
+/// is another entry (one listed under another spelling, or below a symlink).
+pub fn no_working_file_at(check: &mut alias_utils::AliasCheck, path: &str) -> Result<bool, String> {
+    if check.resolve(path)?.as_deref() != Some(path) {
+        return Ok(true);
+    }
+
+    let metadata = file_utils::get_symlink_metadata_for_path(Path::new(path))?;
+
+    Ok(metadata.is_dir())
+}
+
+/// Whether the file at `path` holds the content `hash` names, as a file of kind `item_type`. Reads
+/// and hashes the file.
+pub fn working_file_holds(
+    check: &mut alias_utils::AliasCheck,
+    path: &str,
+    hash: &str,
+    item_type: DirEntryType,
+) -> Result<bool, String> {
+    if no_working_file_at(check, path)? {
+        return Ok(false);
+    }
+
+    let fs_path = Path::new(path);
+    let metadata = file_utils::get_symlink_metadata_for_path(fs_path)?;
+    if !metadata.is_file() && !metadata.is_symlink() {
+        return Ok(false);
+    }
+
+    let kind = file_utils::get_type_of_dir_entry(&metadata)?;
+    if file_utils::effective_kind(&metadata, kind, item_type)? != item_type.on_disk_kind() {
+        return Ok(false);
+    }
+
+    let hashed = object_utils::hash_file_as_entry(path, fs_path, item_type, kind)?;
+
+    Ok(hashed.is_some_and(|hashed| hashed.hash == hash))
 }
 
 /// The error for a failed write of a new path: an occupant names the backstop that caught it.
@@ -1768,8 +1808,9 @@ fn copy_into_place(
 pub fn remove_empty_directories(removed_dirs: &[String]) {
     for dir in removed_dirs {
         // A refused path is left alone. A failure means the directory is not empty (untracked
-        // content) or already gone; both are fine.
-        if check_working_path(dir).is_ok() {
+        // content) or already gone; both are fine. A link is not ours: Windows would delete it.
+        let is_folder = std::fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir());
+        if is_folder && check_working_path(dir).is_ok() {
             let _ = file_utils::remove_dir(dir);
         }
     }
@@ -1810,7 +1851,12 @@ pub struct CarriedItem {
 /// an untracked file, which the rebuild leaves out whether carried with no entry or not carried.
 /// A caller that must refuse a file in the way of its writes judges the new path as any untracked
 /// file, not through [`carried_overlaps`].
+///
+/// Refuses over an unfinished `load` or `unload`: the rebuild would carry its half-staged state
+/// across and clear the record of it.
 pub async fn collect_carried(head_tree: Option<&str>) -> Result<Vec<CarriedEntry>, String> {
+    load_guard_utils::check_no_incomplete_load()?;
+
     let (staged, unstaged) = tokio::try_join!(
         stocktake_utils::collect_staged_changes(head_tree),
         stocktake_utils::collect_unstaged_tracked_changes()
@@ -1989,6 +2035,9 @@ pub fn reset_staging_under(
 
         if !shards.is_empty() || ledger.keys().any(|key| path_utils::covers(path, key)) {
             ledger.replace_subtree(path, &shards)?;
+        } else {
+            // A replacement stopped after its last removal leaves only its marker.
+            load_guard_utils::clear_recorded_under(path);
         }
     }
 
@@ -2650,6 +2699,35 @@ mod tests {
         })
         .expect("a move another bay already made must stand");
         assert_eq!(crate::util::pallet_utils::get_pallet_head("main").unwrap(), Some(new));
+
+        drop(scope);
+        file_utils::remove_dir_all(&root).ok();
+    }
+
+    /// A reset stopped after its last removal leaves its record and nothing else of the folder.
+    ///
+    /// Revert: drop the `else` arm in `reset_staging_under` → the record stays, red.
+    #[test]
+    fn resetting_a_folder_that_is_already_gone_clears_its_record() {
+        let root = std::env::temp_dir().join(format!("forklift-reset-gone-{}", std::process::id()));
+        let _ = file_utils::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        let scope = crate::globals::StorageRootScope::enter(&root);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
+        inventory_utils::ShardLedger::read()
+            .unwrap()
+            .replace_subtree("", &BTreeMap::from([(String::new(), Inventory::new())]))
+            .unwrap();
+        let batch = file_utils::WriteBatch::new();
+        load_guard_utils::stage_start_marker(&batch, "new").unwrap();
+        batch.finish().unwrap();
+
+        let tree = object_utils::empty_tree_hash().unwrap();
+        reset_staging_under(&tree, &["new".to_string()], TreeProvenance::Verify).unwrap();
+
+        assert!(load_guard_utils::check_no_incomplete_load().is_ok());
 
         drop(scope);
         file_utils::remove_dir_all(&root).ok();
