@@ -18,7 +18,7 @@
 //! content either way.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use toml_edit::{value, Table};
+use crate::util::cell_value::Table;
 use crate::enums::dir_entry_type::DirEntryType;
 use crate::enums::object_type::ObjectType;
 use crate::model::operator::Operator;
@@ -135,11 +135,11 @@ fn validate_reason(reason: &str) -> Result<(), String> {
 /// A `redactions.redaction 1` value table.
 fn redaction_value(redaction: &Redaction) -> Table {
     let mut table = Table::new();
-    table.insert(FIELD_REASON, value(redaction.reason.as_str()));
-    table.insert(FIELD_REDACTED_AT, value(redaction.redacted_at));
+    table.insert(FIELD_REASON, redaction.reason.as_str());
+    table.insert(FIELD_REDACTED_AT, redaction.redacted_at);
 
     if let Some(chunks) = &redaction.chunks {
-        table.insert(FIELD_CHUNKS, value(chunks.as_str()));
+        table.insert(FIELD_CHUNKS, chunks.as_str());
     }
 
     table
@@ -1854,7 +1854,7 @@ mod tests {
         let hash = "a".repeat(64);
 
         let mut extra = redaction_value(&redaction());
-        extra.insert("redactor", value("mallory"));
+        extra.insert("redactor", "mallory");
         assert!(parse_value(&hash, &extra).unwrap_err().contains("unexpected field \"redactor\""));
 
         let mut empty = redaction();
@@ -1871,7 +1871,7 @@ mod tests {
         assert!(error.contains("not a full hash"), "{}", error);
 
         let mut untimed = redaction_value(&redaction());
-        untimed.insert(FIELD_REDACTED_AT, value("yesterday"));
+        untimed.insert(FIELD_REDACTED_AT, "yesterday");
         assert!(parse_value(&hash, &untimed).unwrap_err().contains("not an integer"));
     }
 

@@ -13,7 +13,7 @@
 //! cell's stamp; the pallet rule below lets a parcel write or remove cells only under its own
 //! writer's `<op>`, whatever schema a cell carries, so no writer can occupy another's path.
 
-use toml_edit::{value, Table};
+use crate::util::cell_value::Table;
 use crate::model::operator::Operator;
 use crate::util::meta_tree::{
     MetaCheckError, broken,
@@ -281,10 +281,10 @@ fn parse_cell_path(path: &str) -> Result<CellPath<'_>, String> {
 /// The value table of an entry.
 fn entry_value(entry: &ManifestEntry) -> Table {
     let mut table = Table::new();
-    table.insert(FIELD_BODY, value(entry.body.as_str()));
+    table.insert(FIELD_BODY, entry.body.as_str());
 
     if let Some(provenance) = &entry.provenance {
-        table.insert(FIELD_MODEL, value(provenance.model.as_str()));
+        table.insert(FIELD_MODEL, provenance.model.as_str());
 
         for (field, text) in [
             (FIELD_TOOL, &provenance.tool),
@@ -292,19 +292,19 @@ fn entry_value(entry: &ManifestEntry) -> Table {
             (FIELD_TRANSCRIPT, &provenance.transcript),
         ] {
             if let Some(text) = text {
-                table.insert(field, value(text.as_str()));
+                table.insert(field, text.as_str());
             }
         }
     }
 
     if let Some(recorded_at) = entry.recorded_at {
-        table.insert(FIELD_RECORDED_AT, value(recorded_at));
+        table.insert(FIELD_RECORDED_AT, recorded_at);
     }
 
     if let Some(delivery) = &entry.delivery {
-        table.insert(FIELD_SOURCE, value(delivery.source.as_str()));
-        table.insert(FIELD_TRAIL_HEAD, value(delivery.trail_head.as_str()));
-        table.insert(FIELD_CHECKPOINTS, value(delivery.checkpoints));
+        table.insert(FIELD_SOURCE, delivery.source.as_str());
+        table.insert(FIELD_TRAIL_HEAD, delivery.trail_head.as_str());
+        table.insert(FIELD_CHECKPOINTS, delivery.checkpoints);
     }
 
     table
@@ -591,7 +591,7 @@ mod tests {
     #[test]
     fn a_value_is_parsed_strictly() {
         let mut extra = entry_value(&entry(ManifestKind::Note, "x"));
-        extra.insert(FIELD_MODEL, value("m"));
+        extra.insert(FIELD_MODEL, "m");
         let error = parse_value(&subject(), ManifestKind::Note, &extra).unwrap_err();
         assert!(error.contains("unexpected field \"model\""), "{}", error);
 
@@ -599,7 +599,7 @@ mod tests {
         // would otherwise miss an entry that carries one.
         for field in [FIELD_TOOL, FIELD_SESSION, FIELD_TRANSCRIPT] {
             let mut wrong = entry_value(&provenance(None));
-            wrong.insert(field, value(7));
+            wrong.insert(field, 7);
             let error = parse_value(&subject(), ManifestKind::Provenance, &wrong).unwrap_err();
             assert!(error.contains(field) && error.contains("not a string"), "{}", error);
         }

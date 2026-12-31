@@ -68,8 +68,9 @@ operator identifier — plus `schema` and `[value]`, and no timestamp. A writer 
 therefore always produces the same bytes, and two writers of the same value produce different
 cells. A cell with both stamps, or neither, is malformed.
 
-A cell takes at most 512 KiB (524288 bytes), its stamp and schema included. No writer stores a
-larger one, and a reader treats one as malformed without parsing it.
+A cell takes at most 512 KiB (524288 bytes), its stamp and schema included, and its value nests
+arrays and tables at most 32 deep (`a = []` is one deep). No writer stores a cell over either
+limit, and a reader treats one as malformed, a cell that is too large without parsing it.
 
 ### One spelling per record
 A cell is content named by its hash and signed through its parcel, and an office record is
@@ -102,6 +103,10 @@ A cell value holds only strings, integers, booleans, arrays and tables. Floats a
 have several spellings of one value, so a cell cannot hold one, and a time is written as integer
 seconds instead. This binds future schemas too: a schema that needs another kind of value comes
 with a new `format` marker, which older readers refuse as written by a newer forklift.
+
+The spelling is TOML, but Forklift does not read cells with a general TOML parser: such a parser
+accepts far more than the rules above, some of it at several hundred times the memory of its text.
+A reader should accept only these rules, and stop at the first byte they do not allow.
 
 Reads are tolerant per cell. A cell with an unknown schema, or one that does not parse or is
 not in its one spelling, is reported as that cell's row, and the other cells still read. A

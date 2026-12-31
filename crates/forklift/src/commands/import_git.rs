@@ -607,7 +607,7 @@ impl Converter {
     /// converted, since a tag never brings history of its own. An annotated tag is peeled to its
     /// commit and keeps its tagger, date and message; a lightweight tag has none, so it is recorded
     /// by the importing operator, now, with no message. A name Forklift refuses, one `taken` holds,
-    /// and a tag whose message does not fit in a metadata entry are left out.
+    /// and a tag that does not fit in a metadata entry are left out.
     ///
     /// # Returns
     /// * `Ok((Vec<PlannedTag>, Vec<SkippedTag>))` - The tags to record, and the tags left out.
@@ -661,8 +661,8 @@ impl Converter {
 
                     if recorder.is_some_and(|recorder| !tag_utils::unsigned_tag_fits(&tag, &recorder)) {
                         skipped.push(skip(format!(
-                            "its message is too long: with it, the tag takes more than the {} bytes one \
-                            metadata entry may take",
+                            "it is too long: with its message and its tagger it takes more than the {} \
+                            bytes one metadata entry may take",
                             MAX_CELL_BYTES
                         )));
                         continue;

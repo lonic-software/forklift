@@ -40,6 +40,7 @@ use forklift_core::model::chunk::Chunk;
 use forklift_core::model::recipe::{Recipe, RecipeChunk};
 use forklift_core::util::byte_utils::{number_from_vlq_bytes, number_to_vlq_bytes};
 use forklift_core::util::chunk_utils::MAX_CHUNK_BYTES;
+use forklift_core::util::cell_value::{Table, Value as CellValue, MAX_NESTING};
 use forklift_core::util::meta_tree::{encode_cell, parse_cell, Stamp, MAX_CELL_BYTES};
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::util::query_utils::{
@@ -293,18 +294,18 @@ fn cell_bytes(rng: &mut Rng) -> Vec<u8> {
 
 fn cell_bytes_up_to(rng: &mut Rng, max_keys: usize) -> Vec<u8> {
     let stamp = if rng.bool() { Stamp::Signer(random_hash(rng)) } else { Stamp::Operator(random_name(rng)) };
-    let mut value = toml_edit::Table::new();
+    let mut value = Table::new();
 
     for _ in 0..rng.below(max_keys) {
-        let item = match rng.below(5) {
-            0 => toml_edit::value(random_name(rng)),
-            1 => toml_edit::value(rng.next_u64() as i64),
-            2 => toml_edit::value(rng.bool()),
-            3 => toml_edit::value(toml_edit::Array::from_iter((0..rng.below(3)).map(|_| random_name(rng)))),
+        let item: CellValue = match rng.below(5) {
+            0 => random_name(rng).into(),
+            1 => (rng.next_u64() as i64).into(),
+            2 => rng.bool().into(),
+            3 => (0..rng.below(3)).map(|_| random_name(rng).into()).collect::<Vec<CellValue>>().into(),
             _ => {
-                let mut nested = toml_edit::Table::new();
-                nested.insert(&random_name(rng), toml_edit::value(random_name(rng)));
-                toml_edit::Item::Table(nested)
+                let mut nested = Table::new();
+                nested.insert(&random_name(rng), random_name(rng));
+                nested.into()
             }
         };
         value.insert(&random_name(rng), item);
@@ -1245,35 +1246,68 @@ fn predicate_text_never_panics_the_decoder() {
     assert_eq!(decode_predicate(&deep), Ok(false));
 }
 
-/// The costliest cells known, at the size limit. Each either stays under 512 times its size, which
-/// makes 256 MiB the most one cell can take, or is refused before a TOML parser sees it. The shapes
-/// are found by measurement, not derived, so this is no proof that none costs more.
+/// Every shape a cell's value can take, at the size limit and in its shortest spelling, stays under 64
+/// times its size, which makes 32 MiB the most one cell can take.
+///
+/// The bound follows from the format. A value takes 32 bytes and an entry 56, over at least two bytes
+/// of text for each array or table and three for each element after the first. An array grows by
+/// doubling, so it holds at most three slots per element while it does, and gives the spare ones back
+/// when it ends; at most 32 are open at once. The shapes below are the ones where each of those costs
+/// is the largest: the shortest values, nested to the limit, and lengths just past a doubling.
+///
+/// Revert: keep the spare room of a finished array or table and the nested shapes go over.
 #[test]
 fn a_costly_cell_stays_within_its_bound() {
+    const FACTOR: usize = 64;
     let head = format!("signer = \"{}\"\nschema = \"fuzz.shape 1\"\n[value]\n", "a".repeat(64));
-    let filled = |unit: &str| unit.repeat((MAX_CELL_BYTES - head.len() - 200) / unit.len());
+    let room = MAX_CELL_BYTES - head.len() - 200;
+    let filled = |unit: &str| unit.repeat(room / unit.len());
     let array = |element: &str| format!("{head}a = [{}{element}]\n", filled(&format!("{element}, ")));
-    let nested = |depth: usize, open: &str, close: &str| format!("{}0{}", open.repeat(depth), close.repeat(depth));
+    let nested = |depth: usize, open: &str, inner: &str, close: &str| format!("{}{inner}{}", open.repeat(depth), close.repeat(depth));
+    let inline = |width: usize| format!("{{ {} }}", (0..width).map(|key| format!("{} = 0", (b'a' + key as u8) as char)).collect::<Vec<_>>().join(", "));
+    let wide = |count: usize, open: &str, separator: &str, close: &str|
+        format!("{head}{open}{}{close}", (0..count).map(|key| format!("{key:05} = 0")).collect::<Vec<_>>().join(separator));
+    // The longest array of zeros whose length is just past a power of two.
+    let doubled = format!("{head}a = [{}0]\n", "0, ".repeat(131_072));
 
-    let accepted = [
+    let deepest = MAX_NESTING - 1;
+    let mut accepted = vec![
+        ("integers", array("0")),
+        ("integers just past a doubling", doubled),
+        ("empty strings", array("\"\"")),
+        ("short strings", array("\"a\"")),
+        ("booleans", array("true")),
+        ("empty arrays", array("[]")),
+        ("empty tables", array("{}")),
         ("arrays of one", array("[0]")),
-        ("deep arrays", array(&nested(70, "[", "]"))),
-        ("deep tables", array(&nested(20, "{ a = ", " }"))),
+        ("arrays of one to the limit", array(&nested(deepest, "[", "0", "]"))),
+        ("arrays of five", array("[0, 0, 0, 0, 0]")),
+        ("tables of one to the limit", array(&nested(deepest, "{ a = ", "0", " }"))),
+        ("arrays and tables to the limit", array(&nested(deepest / 2, "[{ a = ", "[]", " }]"))),
+        ("a wide value", wide(room / 10, "", "\n", "\n")),
+        ("a wide inline table", wide(room / 11, "a = { ", ", ", " }\n")),
+        ("one string of escapes", format!("{head}a = \"{}\"\n", "\\n".repeat(room / 2))),
     ];
+    accepted.extend([1, 2, 4, 5, 9].map(|width| ("narrow tables", array(&inline(width)))));
+
     for (shape, cell) in &accepted {
+        assert!(cell.len() <= MAX_CELL_BYTES, "{shape} takes {} bytes", cell.len());
         let (parsed, peak) = peak_alloc::measure(|| parse_cell(cell.as_bytes()).map(drop));
         assert_eq!(parsed, Ok(()), "{shape}");
-        peak_alloc::assert_within("meta_cell", shape, cell.len(), peak, 512, 64 * 1024);
+        println!("{shape}: {} times its {} bytes", peak / cell.len(), cell.len());
+        peak_alloc::assert_within("meta_cell", shape, cell.len(), peak, FACTOR, 64 * 1024);
     }
 
+    // What a TOML parser reads at several hundred times its size is refused where it stands: at the
+    // front of the value, before anything is built.
     let dotted = format!("{{ {}a = 0 }}, ", "a.".repeat(69));
     let refused = [
         ("dotted keys", format!("{head}a = [{}0]\n", filled(&dotted))),
         ("table headers", format!("{head}{}", filled("[a]\n"))),
-        // One string each and no newline at the end: a second string would put the scan back in step
-        // with the parser, and a newline would be refused as part of the string.
         ("dotted keys after a multi-line string", format!("{head}a = [\"\"\"a\"\"\"\", {}0]", filled(&dotted))),
         ("dotted keys after a broken string", format!("{head}a = [\"a\n, {}0]", filled(&dotted))),
+        ("dotted keys after a quote in a word", format!("{head}a = [x\", {}0]\n", filled(&dotted))),
+        ("dotted keys with no value", format!("{head}{}", filled(&format!("x\"{}a\n", "a.".repeat(78))))),
         ("packed tables", array("{a={a=0}}")),
         ("packed arrays", format!("{head}a = [{}[0]]\n", filled("[0],"))),
         ("over the limit", format!("{head}a = \"{}\"\n", "x".repeat(MAX_CELL_BYTES))),
@@ -1281,6 +1315,12 @@ fn a_costly_cell_stays_within_its_bound() {
     for (shape, cell) in &refused {
         let (parsed, peak) = peak_alloc::measure(|| parse_cell(cell.as_bytes()).map(drop));
         assert!(parsed.is_err(), "{shape}");
-        peak_alloc::assert_within("meta_cell", shape, cell.len(), peak, 0, 1024);
+        peak_alloc::assert_within("meta_cell", shape, cell.len(), peak, 0, 2048);
     }
+
+    // Refused only at its last byte, a cell costs what an accepted one does.
+    let late = array("[0]").replace("]\n", "]");
+    let (parsed, peak) = peak_alloc::measure(|| parse_cell(late.as_bytes()).map(drop));
+    assert!(parsed.is_err());
+    peak_alloc::assert_within("meta_cell", "a last byte missing", late.len(), peak, FACTOR, 64 * 1024);
 }

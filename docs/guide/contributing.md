@@ -337,12 +337,13 @@ Not fuzzed, and why:
 - **Local state** Forklift wrote itself (bay files, journals, sealed and withheld lists, record
   files, config, a head's own DynamoDB items) is out of scope: it is not chosen by another party.
 
-Meta cells are the decoder with the largest factor: a cell of deeply nested arrays holds about 440
-times its bytes while `parse_cell` reads it. Two checks before the TOML parser keep that bounded: a
-cell over `meta_tree::MAX_CELL_BYTES` (512 KiB) is refused, and so is text the one spelling can
-never contain (`toml_spelling::may_be_written`), such as dotted keys, which cost about 1000 times
-their bytes. The costliest shapes known stay under 256 MiB, which
-`a_costly_cell_stays_within_its_bound` checks.
+A decoder that hands untrusted text to a general parser takes on that parser's memory, for every
+input the parser accepts and not only for the ones the format allows. toml_edit holds about 1000
+times the bytes of a dotted key, so meta cells have a reader of their own (`cell_value`), which
+accepts only the one spelling Forklift writes. A cell is at most `meta_tree::MAX_CELL_BYTES`
+(512 KiB) and takes under 64 times its size, which `a_costly_cell_stays_within_its_bound` checks
+over the costliest value shapes the format has. Office user and key records still go through
+toml_edit, under the object ceiling only.
 
 ### Keeping tests fast
 
