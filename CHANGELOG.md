@@ -159,6 +159,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   take hundreds of times its size in memory to read. Forklift now reads these records with its own
   reader too, which takes a small multiple of a record's size. Which records it accepts has not changed;
   the wording of some refusals has.
+- **A very large directory takes much less memory to receive and to read.** Checking a tree that
+  arrives from a remote or a bundle used to take eight to nine times the tree's size, over 512 MiB for
+  the largest directory Forklift stores. It now takes about the tree's own size, and reading a tree
+  takes under three times its size beside its bytes. Which trees are accepted has not changed.
 - **A file Forklift writes with the remote token in it is readable by its owner alone (Unix).** A
   configuration write that leaves `remote.token` in the file clears its group and other permission
   bits, and a new file holding one is created `0600`, whatever the umask. A file that already holds

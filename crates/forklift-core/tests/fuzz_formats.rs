@@ -30,7 +30,7 @@ use forklift_core::model::parcel::Parcel;
 use forklift_core::model::parcel_action::ParcelAction;
 use forklift_core::model::tree_item::TreeItem;
 use forklift_core::parser::inventory::inventory_parser::parse_inventory;
-use forklift_core::parser::object::loose_object_parser::parse as parse_loose_object;
+use forklift_core::parser::object::loose_object_parser::{check as check_loose_object, parse as parse_loose_object};
 use forklift_core::enums::object::compact_parcel_version::CompactParcelVersion;
 use forklift_core::enums::object::loose_object_version::LooseObjectVersion;
 use forklift_core::enums::object::recipe_version::RecipeVersion;
@@ -397,13 +397,13 @@ fn parsers_never_panic_on_mutated_or_random_input() {
 /// first such input.
 ///
 /// The first two factors are measured ones with headroom, not derived limits:
-/// * a loose object: a blob holds about its bytes once, a tree about 7.4 times (each parsed entry
-///   owns its name twice, as the entry's and as its map key, and its hash as 64 hex characters);
+/// * a loose object: a blob holds about its bytes once, a tree under three times (each parsed entry
+///   owns its name and its hash as 64 hex characters), a recipe about four;
 /// * an inventory: about 2.2 times;
 /// * a meta cell: the 64 times that `docs/guide/contributing.md` states. The cells generated here
 ///   stay far below it; `a_costly_cell_stays_within_its_bound` holds the costly ones.
 const ENTRY_POINT_BOUNDS: [(&str, usize, usize); 3] = [
-    ("loose_object", 10, 16 * 1024),
+    ("loose_object", 5, 16 * 1024),
     ("inventory", 3, 16 * 1024),
     ("meta_cell", 64, 64 * 1024),
 ];
@@ -851,7 +851,10 @@ fn every_accepted_object_is_in_its_canonical_form() {
             } else {
                 mutate(&mut bytes, &mut rng);
             }
-            let Ok(parsed) = parse_loose_object(&bytes) else { continue };
+            let parsed = parse_loose_object(&bytes);
+            assert_eq!(check_loose_object(&bytes).err(), parsed.as_ref().err().cloned(),
+                "{}: the check and the parser disagree on {:02x?}", label, bytes);
+            let Ok(parsed) = parsed else { continue };
             let rebuilt = rebuild(&bytes, &parsed);
             assert!(rebuilt == bytes, "{} mutated to a second spelling\n  in : {:02x?}\n  out: {:02x?}",
                 label, bytes, rebuilt);

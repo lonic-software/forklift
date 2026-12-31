@@ -31,22 +31,23 @@ pub fn read_line(offset: usize, content: &[u8]) -> Option<(Vec<u8>, usize)> {
 pub fn read_until_byte_value(offset: usize,
                              content: &[u8],
                              byte_value: u8) -> Option<(Vec<u8>, usize)> {
-    let mut cursor = 0;
-    let mut read_bytes = Vec::new();
+    slice_until_byte_value(offset, content, byte_value)
+        .map(|(bytes, bytes_read)| (bytes.to_vec(), bytes_read))
+}
 
-    while offset + cursor < content.len() {
-        let byte = content[offset + cursor];
-        cursor += 1;
+/// [`read_until_byte_value`], returning the bytes where they lie instead of a copy of them.
+///
+/// As there, input that ends before the byte value is found is not an error: everything left is
+/// returned, and the number of bytes read is then the length of the slice.
+pub fn slice_until_byte_value(offset: usize,
+                              content: &[u8],
+                              byte_value: u8) -> Option<(&[u8], usize)> {
+    let rest = content.get(offset..).filter(|rest| !rest.is_empty())?;
 
-        if byte == byte_value {
-            break;
-        }
-
-        read_bytes.push(byte);
-    }
-
-    // Return "None" if there were no remaining bytes to read.
-    if offset >= content.len() { None } else { Some((read_bytes, cursor)) }
+    Some(match rest.iter().position(|byte| *byte == byte_value) {
+        Some(length) => (&rest[..length], length + 1),
+        None => (rest, rest.len()),
+    })
 }
 
 /// Encode a number as a variable-length quantity (VLQ) byte sequence.

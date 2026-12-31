@@ -92,6 +92,20 @@ impl LooseObjectVersion {
         move |offset: usize, content: &[u8]| parser_fn(offset, content)
     }
 
+    /// Get the object check function for the version: whether the generic parser reads the object,
+    /// without building a tree.
+    ///
+    /// # Returns
+    /// * `impl Fn(usize, &[u8]) -> Result<(), String>` - The object check function.
+    pub fn get_checker(&self) -> impl Fn(usize, &[u8]) -> Result<(), String> + '_ {
+        let checker_fn = match self {
+            LooseObjectVersion::V2024_09_04 =>
+                parser::object::version::v2024_09_04::check
+        };
+
+        move |offset: usize, content: &[u8]| checker_fn(offset, content)
+    }
+
     /// Get the latest version of the loose object format.
     ///
     /// # Returns

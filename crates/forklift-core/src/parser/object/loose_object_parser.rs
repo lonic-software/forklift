@@ -93,6 +93,24 @@ pub fn parse(input: &[u8]) -> Result<ParsedObject, String> {
     object
 }
 
+/// Check that [`parse`] reads the given bytes, for a caller that does not need the object. A tree
+/// is checked without being built, so it costs almost no memory beside its bytes; the other types
+/// are parsed.
+///
+/// # Arguments
+/// * `input` - The bytes of the loose object.
+///
+/// # Returns
+/// * `Ok(())`      - If the object parses.
+/// * `Err(String)` - The error message [`parse`] gives.
+pub fn check(input: &[u8]) -> Result<(), String> {
+    let (object_format_version, bytes_read) = read_version(input)?;
+
+    let verdict = object_format_version.get_checker()(bytes_read, input);
+
+    verdict
+}
+
 /// Read the object format version from the given loose object bytes.
 ///
 /// # Arguments

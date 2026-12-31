@@ -1003,7 +1003,21 @@ fn store_object_bytes_impl(claimed_hash: &str, bytes: &[u8], check_presence: boo
 /// * `Ok(())`      - If they are the same bytes.
 /// * `Err(String)` - If they are not.
 pub fn check_canonical(kind: &str, rebuilt: &[u8], body: &[u8]) -> Result<(), String> {
-    if rebuilt != body {
+    canonical_or_refused(kind, rebuilt == body)
+}
+
+/// [`check_canonical`]'s verdict and refusal, for a parser that compares as it reads instead of
+/// rebuilding the whole body.
+///
+/// # Arguments
+/// * `kind`      - The object kind, for the message.
+/// * `canonical` - Whether the bytes the format writes are the stored ones.
+///
+/// # Returns
+/// * `Ok(())`      - If they are.
+/// * `Err(String)` - If they are not.
+pub fn canonical_or_refused(kind: &str, canonical: bool) -> Result<(), String> {
+    if !canonical {
         return Err(format!(
             "The {} is not in its canonical form: the bytes its format writes for it differ from the \
              stored ones.",
@@ -1232,10 +1246,10 @@ fn check_blob_version(body: &[u8]) -> Result<(), String> {
 }
 
 /// Refuse a tree, parcel or recipe whose bytes the object parser does not read, its canonical-form
-/// check included.
+/// check included. A tree is checked without being built (`loose_object_parser::check`): it can hold
+/// hundreds of thousands of entries, and nothing here needs them.
 fn enforce_structured_body(claimed_hash: &str, bytes: &[u8]) -> Result<(), String> {
-    crate::parser::object::loose_object_parser::parse(bytes)
-        .map(|_| ())
+    crate::parser::object::loose_object_parser::check(bytes)
         .map_err(|reason| malformed_object_error(claimed_hash, &reason))
 }
 
@@ -1485,11 +1499,10 @@ impl ObjectFormCheck {
 }
 
 /// Store an object streamed from `reader`, bounding memory to a small constant for a blob or a
-/// chunk whatever its size or declared length, and for a tree, parcel or recipe, which is parsed
-/// whole, to a multiple of its bytes (its bytes, the parsed value and the rebuilt bytes it is
-/// compared against): measured at about eight to nine times for a tree, whose parsed entries
-/// outweigh its bytes (nine with the shortest names), and about four for a recipe, so over 512 MiB
-/// for a tree at the whole-object ceiling — the unconditional defense behind the bundle-import
+/// chunk whatever its size or declared length, for a tree, which is held whole and checked where it
+/// lies, to a buffer of its bytes (at most twice them while the buffer grows), and for a parcel or
+/// recipe, which is parsed whole, to a multiple of its bytes (its bytes, the parsed value and the
+/// rebuilt bytes it is compared against; about four for a recipe) — the unconditional defense behind the bundle-import
 /// bomb ceiling (DESIGN.html §9.4b, §5.0 row D item 7). Exactly `expected_len` bytes are read (a
 /// shorter stream is reported as truncation), hashed through an incremental Blake3, and
 /// zstd-encoded incrementally to a temp file in the object's own shard folder; the temp file is
@@ -1611,8 +1624,7 @@ pub fn store_object_stream(claimed_hash: &str,
 /// `reader`, hash them, zstd-encode them to `temp_path`, and enforce the per-chunk ceiling on a
 /// `Chunk`-typed object mid-stream. Returns what it observed; the caller verifies length + hash and
 /// form, then promotes or discards the temp file. Peak memory is one read block plus zstd's own
-/// window, and for a tree, parcel or recipe the object itself, under the whole-object ceiling (its
-/// parse and rebuild then take about as much again each).
+/// window, and for a tree, parcel or recipe the object itself, under the whole-object ceiling.
 fn stream_to_temp(claimed_hash: &str,
                   reader: &mut impl Read,
                   expected_len: u64,
@@ -2359,15 +2371,25 @@ mod tests {
     /// allocator sees (not zstd's C-side context), with room to spare over the measured ~170 KiB.
     const STREAMED_BLOB_PEAK_BYTES: usize = 512 * 1024;
 
-    /// The multiple of its bytes a streamed tree, parcel or recipe may hold at its peak: the
-    /// bytes themselves, the parsed value and the rebuilt bytes compared against them. Measured
-    /// at about 8.8 for a tree of the shortest names, whose parsed entries each own their name
-    /// twice and their hash as hex; `store_object_stream`'s doc states the same figure.
-    const STREAMED_STRUCTURED_FACTOR: usize = 10;
+    /// The multiple of its bytes a streamed tree may hold at its peak: the bytes alone, in a
+    /// buffer that doubles as it grows. A tree is checked where it lies, so nothing is built.
+    const STREAMED_TREE_FACTOR: usize = 2;
+
+    /// The multiple of its bytes a streamed recipe may hold at its peak: the bytes, the parsed
+    /// value and the rebuilt bytes compared against them. Measured at about four.
+    const STREAMED_RECIPE_FACTOR: usize = 5;
+
+    /// The multiple of its bytes a parsed tree may hold, its bytes not included. Measured at 2.5,
+    /// and at 2.7 with the shortest names, whose parsed entries outweigh their bytes most.
+    const PARSED_TREE_FACTOR: usize = 3;
 
     /// The streaming store's memory bound, measured: a blob streams in memory that does not
-    /// grow with its size, and a tree or recipe, which is parsed whole, holds a stated multiple of
-    /// its bytes. A tree measured about 8 times, 8.8 with the shortest names, and a recipe about 4.
+    /// grow with its size, a tree holds its own bytes and no more, and a recipe, which is parsed
+    /// whole, holds about four times its bytes. A caller that needs the tree itself holds it at up
+    /// to [`PARSED_TREE_FACTOR`] times its bytes.
+    ///
+    /// Revert: have `enforce_structured_body` parse a tree instead of checking it → the streamed
+    /// tree is past its bound.
     #[test]
     fn store_object_stream_holds_the_memory_its_doc_states() {
         use crate::enums::dir_entry_type::DirEntryType;
@@ -2379,6 +2401,11 @@ mod tests {
             let (stored, peak) = crate::util::peak_alloc::measure(|| store_object_stream(hash, &mut reader, raw.len() as u64));
             assert_eq!(stored, Ok(true), "{} streams", name);
             peak
+        };
+        let assert_parsed_within = |case: &str, object: &crate::model::object::loose_object::LooseObject| {
+            let (tree, peak) = crate::util::peak_alloc::measure(|| parse_tree_bytes(&object.hash, &object.content));
+            assert!(tree.is_ok(), "the tree parses");
+            crate::util::peak_alloc::assert_within("a parsed tree", case, object.content.len(), peak, PARSED_TREE_FACTOR, 1 << 20);
         };
 
         // A blob is hashed and compressed as it arrives, so what it holds does not grow with its
@@ -2402,7 +2429,8 @@ mod tests {
         assert!(object.content.len() > STREAM_STORE_THRESHOLD_BYTES, "the tree is large enough to stream");
         let peak = streamed_peak("stream-bound-tree", &object.content, &object.hash);
         crate::util::peak_alloc::assert_within("a streamed tree", "60,000 entries", object.content.len(), peak,
-            STREAMED_STRUCTURED_FACTOR, 1 << 20);
+            STREAMED_TREE_FACTOR, 1 << 20);
+        assert_parsed_within("60,000 entries", &object);
 
         // The shortest names a tree can hold, where each parsed entry outweighs its bytes most.
         let short_name = |mut index: usize| {
@@ -2421,7 +2449,8 @@ mod tests {
         assert!(object.content.len() > STREAM_STORE_THRESHOLD_BYTES, "the short-named tree is large enough to stream");
         let peak = streamed_peak("stream-bound-short-tree", &object.content, &object.hash);
         crate::util::peak_alloc::assert_within("a streamed tree", "240,000 short names", object.content.len(), peak,
-            STREAMED_STRUCTURED_FACTOR, 1 << 20);
+            STREAMED_TREE_FACTOR, 1 << 20);
+        assert_parsed_within("240,000 short names", &object);
 
         let chunks = (0..200_000u64).map(|index| RecipeChunk { hash: format!("{:064x}", index), size: 1000 }).collect();
         let recipe = Recipe { content_hash: format!("{:064x}", 7), total_size: 200_000 * 1000, chunks };
@@ -2429,7 +2458,7 @@ mod tests {
         assert!(object.content.len() > STREAM_STORE_THRESHOLD_BYTES, "the recipe is large enough to stream");
         let peak = streamed_peak("stream-bound-recipe", &object.content, &object.hash);
         crate::util::peak_alloc::assert_within("a streamed recipe", "200,000 chunks", object.content.len(), peak,
-            STREAMED_STRUCTURED_FACTOR, 1 << 20);
+            STREAMED_RECIPE_FACTOR, 1 << 20);
     }
 
     /// Fire-site d (durable-taint wiring): `store_object_stream`'s own promote-then-sync — the
