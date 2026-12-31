@@ -16509,7 +16509,8 @@ fn scope_narrow_is_refused_while_a_merge_is_in_progress() {
     std::fs::write(bay.join("src/api/a.txt"), "ours\n").unwrap();
     assert_success(&warehouse.run_at(&bay, &["load", "."]));
     assert_success(&warehouse.run_at(&bay, &["stack", "-m", "ours"]));
-    warehouse.run_at(&bay, &["consolidate", "theirs"]);
+    let merge = warehouse.run_at(&bay, &["consolidate", "theirs"]);
+    assert!(String::from_utf8_lossy(&merge.stdout).contains("conflict: src/api/a.txt"));
 
     let narrow = warehouse.run_at(&bay, &["scope", "narrow", "docs/x"]);
     assert_eq!(narrow.status.code(), Some(1));

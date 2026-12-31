@@ -780,7 +780,7 @@ not yet the merge, `stack` and `park` refuse with `undo_unfinished` and name `fo
 stack would record the merge's output as an ordinary parcel, losing the second parent or the picked
 parcel's author, and a park would take that output away from the merge the undo puts back.
 `pallet create`, `deliver`, `lower` and `shift` refuse the same way, since once the bay has moved
-the undo can no longer finish. `consolidate` and `haul` refuse too, most often as a dirty bay, the
+the undo can no longer finish, and so does `scope narrow`. `consolidate` and `haul` refuse too, most often as a dirty bay, the
 merge's output being uncommitted; `lift` merges nothing over uncommitted files, and against a
 diverged remote it refuses, as diverged or as `behind`. None of them refuse when the undo could not finish (the picked
 parcel gone from the warehouse, or the pallet moved on by another bay), nor when a pallet delete
@@ -2198,6 +2198,8 @@ It refuses (`narrow_unclean`) a subtree or such a `.gitignore` holding uncommitt
 unstaged changes, or untracked files), and one holding another working
 tree (a folder with its own `.forklift`) at any depth, whatever the ignore rules say. Ignored files
 under a dropped path are not uncommitted work: they are removed with it.
+While a `consolidate` is in progress it is refused too: the merge fits the scope it started with, so
+complete it or run `forklift abort` first.
 
 ### `scope prune` — reclaim disk from a sparse warehouse
 

@@ -1079,14 +1079,14 @@ pub fn merge_in_progress() -> Result<bool, String> {
         || cherry_pick_utils::read_state()?.is_some())
 }
 
-/// Refuse a switch of the current pallet while a consolidation or cherry-pick is in progress: it
-/// is completed on the pallet it started on (`stack` refuses it anywhere else). Also refused, as
+/// Refuse a command that would move the bay, start another merge or change its scope while a
+/// consolidation or cherry-pick is in progress. The merge is completed on the pallet it started on,
+/// and what it recorded outside the scope fits only the scope it started with. Also refused, as
 /// `undo_unfinished`, while an undo that is putting such a merge back has stopped before the merge
-/// state: the bay then holds the merge's output with no merge recorded, and moved elsewhere, the
-/// undo could no longer resume.
+/// state: the bay then holds the merge's output with no merge recorded.
 ///
 /// # Arguments
-/// * `doing` - The switch, as a gerund for the message (e.g. "shifting").
+/// * `doing` - What the command does, as a gerund for the message (e.g. "shifting").
 pub fn refuse_mid_merge(doing: &str) -> Result<(), String> {
     if merge_utils::read_consolidation_state()?.is_some() {
         return Err(format!(
@@ -1115,7 +1115,7 @@ pub fn refuse_mid_merge(doing: &str) -> Result<(), String> {
 /// put back the consolidation or pick its entry records: a stack there would record the merge's
 /// output as an ordinary parcel, dropping the pick source's authorship or the merge parent; a park
 /// would take the merged output away from under the merge state the undo then writes back; and a
-/// command that moves the bay to another pallet or head ([`refuse_mid_merge`]'s callers)
+/// command that moves the bay or changes its scope ([`refuse_mid_merge`]'s callers)
 /// leaves the undo unable to resume, since it puts the merge back only where the bay stood, so the
 /// next stack drops the merge the same way. `not_done` is the refusal's sentence on what the
 /// command left undone, which the caller states because only it knows what it did before this
