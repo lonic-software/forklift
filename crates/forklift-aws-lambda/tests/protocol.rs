@@ -2423,11 +2423,11 @@ fn a_batch_over_a_slow_store_reads_ahead() {
     let hashes: Vec<String> = objects.iter().map(|(hash, _)| hash.clone()).collect();
 
     let head = seeded_head(MemoryObjectStore::new().with_read_delay(std::time::Duration::from_millis(300)), &objects)
-        .with_batch_limits(u64::MAX, std::time::Duration::ZERO)
+        .with_batch_limits(u64::MAX, std::time::Duration::from_secs(1))
         .with_deadline(std::time::SystemTime::now() + std::time::Duration::from_secs(6));
 
     let answer = head.batch(&hashes).expect("batch");
-    assert_eq!(answer.cut, None, "forty reads in turn take 12 s; read ahead, they fit in 6");
+    assert_eq!(answer.cut, None, "forty reads in turn take 12 s; read ahead, they fit in 5");
     assert_eq!(bundled(&area, "ahead", answer, &hashes), hashes, "every object, in request order");
     assert_eq!(head.objects.reads(), hashes.len(), "each object is read once");
     assert_eq!(head.objects.signature_reads(), 0, "a bundle carries no signatures");
