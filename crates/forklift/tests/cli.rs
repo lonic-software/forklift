@@ -14583,7 +14583,7 @@ fn a_pallet_switch_over_a_stopped_undo_of_a_consolidation_names_the_undo() {
 #[test]
 fn a_stack_over_an_unparsable_journal_goes_through() {
     let warehouse = a_stopped_undo_of_a_consolidation("stack-over-unparsable-journal");
-    std::fs::write(warehouse.root.join(".forklift/journal.json"), "{\"version\":5,\"entries\":[")
+    std::fs::write(warehouse.root.join(".forklift/journal.json"), "{\"version\":6,\"entries\":[")
         .unwrap();
 
     assert_success(&warehouse.run(&["--json", "stack", "-m", "restacked"]));
@@ -16523,6 +16523,84 @@ fn scope_narrow_is_refused_while_a_merge_is_in_progress() {
     assert_success(&warehouse.run_at(&bay, &["stack", "-m", "merge"]));
     path_object_hash(&warehouse, &pallet_head_hash(&warehouse, "scoped"), "docs/note.txt");
     assert_success(&warehouse.run_at(&bay, &["scope", "narrow", "docs/x"]));
+}
+
+/// An undo keeps the working files, so what it undid in a folder narrowed away since would be
+/// gone: from the merge another stack then completes, or from the changes it calls staged again.
+#[test]
+fn an_undo_is_refused_once_the_scope_was_narrowed() {
+    for merge in [true, false] {
+        let warehouse = TestWarehouse::new(&format!("undo-after-narrow-{merge}"));
+        warehouse.write_file("src/a.txt", "base\n");
+        warehouse.write_file("docs/x.txt", "base\n");
+        assert_success(&warehouse.run(&["prepare"]));
+        configure_operator(&warehouse);
+        assert_success(&warehouse.run(&["load", "."]));
+        assert_success(&warehouse.run(&["stack", "-m", "base"]));
+        assert_success(&warehouse.run(&["pallet", "create", "theirs"]));
+        warehouse.write_file("src/a.txt", "theirs\n");
+        warehouse.write_file("docs/x.txt", "theirs\n");
+        assert_success(&warehouse.run(&["load", "."]));
+        assert_success(&warehouse.run(&["stack", "-m", "theirs"]));
+        assert_success(&warehouse.run(&["shift", "main"]));
+
+        let bay = warehouse.home.join("bay");
+        let add = ["bay", "add", "s", bay.to_str().unwrap(), "--scope", "src", "--scope", "docs"];
+        assert_success(&warehouse.run(&add));
+        let stack = |files: &[&str], text: &str| {
+            for file in files {
+                std::fs::write(bay.join(file), text).unwrap();
+            }
+            assert_success(&warehouse.run_at(&bay, &["load", "."]));
+            assert_success(&warehouse.run_at(&bay, &["stack", "-m", text]));
+        };
+
+        if merge {
+            stack(&["src/a.txt"], "ours\n");
+            let merged = stdout(&warehouse.run_at(&bay, &["consolidate", "theirs"]));
+            assert!(merged.contains("conflict: src/a.txt"), "{merged}");
+            stack(&["src/a.txt"], "both\n");
+        } else {
+            stack(&["src/a.txt", "docs/x.txt"], "theirs\n");
+        }
+        assert_success(&warehouse.run_at(&bay, &["scope", "narrow", "docs"]));
+        let head = pallet_head_hash(&warehouse, "s");
+
+        let undo = warehouse.run_at(&bay, &["undo"]);
+
+        assert_eq!(undo.status.code(), Some(1), "merge {merge}: {}", stdout(&undo));
+        let error = String::from_utf8_lossy(&undo.stderr).to_string();
+        assert!(error.contains("held docs, src when \"stack\" ran"), "{error}");
+        assert_eq!(pallet_head_hash(&warehouse, "s"), head);
+
+        // What ran since the narrow is undone as ever.
+        stack(&["src/a.txt"], "later\n");
+        assert_success(&warehouse.run_at(&bay, &["undo"]));
+        assert_eq!(pallet_head_hash(&warehouse, "s"), head);
+    }
+}
+
+/// Shifting back writes what the scope holds now, so nothing can be lost.
+#[test]
+fn a_shift_is_undone_after_a_narrow() {
+    let warehouse = TestWarehouse::new("undo-shift-after-narrow");
+    warehouse.write_file("src/a.txt", "base\n");
+    warehouse.write_file("docs/x.txt", "base\n");
+    assert_success(&warehouse.run(&["prepare"]));
+    configure_operator(&warehouse);
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "base"]));
+    assert_success(&warehouse.run(&["pallet", "create", "other"]));
+    assert_success(&warehouse.run(&["shift", "main"]));
+    let bay = warehouse.home.join("bay");
+    let add = ["bay", "add", "s", bay.to_str().unwrap(), "--scope", "src", "--scope", "docs"];
+    assert_success(&warehouse.run(&add));
+    assert_success(&warehouse.run_at(&bay, &["shift", "other"]));
+    assert_success(&warehouse.run_at(&bay, &["scope", "narrow", "docs"]));
+
+    assert_success(&warehouse.run_at(&bay, &["undo"]));
+
+    assert!(!bay.join("docs").exists());
 }
 
 #[test]
@@ -19560,13 +19638,13 @@ fn an_older_journal_is_refused_by_its_version() {
 
     let path = warehouse.root.join(".forklift/journal.json");
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("\"version\":5"), "{}", text);
-    std::fs::write(&path, text.replace("\"version\":5", "\"version\":4")).unwrap();
+    assert!(text.contains("\"version\":6"), "{}", text);
+    std::fs::write(&path, text.replace("\"version\":6", "\"version\":5")).unwrap();
 
     let refused = warehouse.run(&["undo"]);
     assert!(!refused.status.success());
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("has format version 4"),
+        String::from_utf8_lossy(&refused.stderr).contains("has format version 5"),
         "{:?}",
         refused
     );

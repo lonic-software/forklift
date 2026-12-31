@@ -430,7 +430,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   as the full scope. Such a record now refuses as damaged. A full scope is no longer the empty
   file, so an empty scope file refuses too. **Breaking:** these records written before this
   change refuse as an older version's, so clone or make the warehouse again. The undo journal
-  moves to version 5 as well, and an older one is refused, so undo history from before the
+  moves to version 6 as well, and an older one is refused, so undo history from before the
   upgrade is lost.
 - **A server's withheld record, tombstone list and served mark carry a digest.** Damage that still
   parsed, such as a flipped digit in a hash, was read as true: a takedown was served again under
@@ -1052,6 +1052,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   Where our side had deleted the last file under a folder that leads to the checked-out one, and the
   other side added files beside it, the merge succeeded but the merged parcel lacked those files.
   `scope narrow` is now refused during a merge, because it could lose changes in the same way.
+
+- **`undo` after `scope narrow` no longer loses the change it undoes.** Files the undone operation
+  had changed in the folders narrowed away were gone from the checkout, so its changes there were
+  neither staged nor on disk, and the next `stack` recorded a parcel without them. Such an undo is
+  now refused. Undoing a `shift`, or anything done after the narrowing, works as before.
 
 - **A slow disk no longer makes a download that is still arriving time out.** On a machine
   with few cores and slow storage, writing or checking the objects just fetched could keep Forklift

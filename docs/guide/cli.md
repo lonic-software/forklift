@@ -753,6 +753,8 @@ journaled), the current pallet's head moved (a merged haul, a fast-forwarding `l
 consolidation or pick was started or finished. It also refuses to undo the `stack` that
 completed a pick once the picked parcel is gone from the warehouse (a `gc` can collect it
 when no pallet reaches it), since the pick it would put back could never complete. Continue forward instead.
+After `scope narrow` it refuses every operation from before the narrowing but a `shift`: the files
+that left the checkout could hold part of the change, which would be lost.
 In a warehouse that `forklift-server` has served, it refuses to undo a `stack`, `consolidate` or
 `pick` that would move a pallet back off the head it left, keeping the entry: the remote's
 clones may already rely on the parcel it would take off, and with no ref holding it the server's
@@ -2199,7 +2201,8 @@ unstaged changes, or untracked files), and one holding another working
 tree (a folder with its own `.forklift`) at any depth, whatever the ignore rules say. Ignored files
 under a dropped path are not uncommitted work: they are removed with it.
 While a merge is in progress it is refused too: the merge fits the scope it started with, so
-complete it or run `forklift abort` first.
+complete it or run `forklift abort` first. `undo` cannot reach a `stack`, `consolidate` or `pick`
+from before the narrowing.
 
 ### `scope prune` — reclaim disk from a sparse warehouse
 
