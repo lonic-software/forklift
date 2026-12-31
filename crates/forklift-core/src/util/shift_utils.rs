@@ -1303,11 +1303,9 @@ fn check_folder_is_writable(path: &str, folder: &Path) -> Result<(), String> {
 
     // `EPERM` is an immutable folder on macOS, but on Linux also what an old container sandbox
     // answers to a system call it does not know.
-    let refused = match std::io::Error::last_os_error().raw_os_error() {
-        Some(libc::EACCES | libc::EROFS) => true,
-        Some(libc::EPERM) => cfg!(target_os = "macos"),
-        _ => false,
-    };
+    let error = std::io::Error::last_os_error().raw_os_error();
+    let refused = matches!(error, Some(libc::EACCES | libc::EROFS))
+        || (cfg!(target_os = "macos") && error == Some(libc::EPERM));
     if answer != 0 && refused {
         return Err(format!(
             "Refusing to change {:?}: you have no permission to write to its folder {:?}. Make \
