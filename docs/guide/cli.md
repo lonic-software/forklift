@@ -1126,7 +1126,8 @@ without their key, and only you can change or remove your own entries. Recording
 enrolled signing key and a writer or admin role — an approval is evidence, not an annotation.
 The subject is any revision (a pallet name or a parcel hash). You hold one approval per parcel
 (approving again replaces it); notes, provenance and deliveries accumulate, and recording the
-same note twice changes nothing. An entry this forklift cannot read (a newer kind, say) is
+same note twice changes nothing. Each entry can take at most 512 KiB as stored, and a longer one
+is refused. An entry this forklift cannot read (a newer kind, say) is
 listed as `unreadable` rather than hidden or failing the listing.
 
 The manifest **syncs with the office and the working pallets**: `lift` pushes it, `lower`

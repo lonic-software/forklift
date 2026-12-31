@@ -4,10 +4,11 @@
 //! built, so everything built has a spelling: a float or a date-time has several for one value, and
 //! TOML's other ways to write a table would each be a second one.
 //!
-//! The reader accepts only what the writer writes. A cell may come from anyone's remote, and a
-//! general TOML parser accepts far more than a cell holds, some of it at several hundred times the
-//! memory of its text. Here every value takes at least one byte of text and every entry at least
-//! five, so what is built is bounded by the length of the text.
+//! The reader accepts what the writer writes and little else, and its caller settles the rest by
+//! comparing the text with what the writer writes for it ([`Reader`]). A cell may come from anyone's
+//! remote, and a general TOML parser accepts far more than a cell holds, some of it at several
+//! hundred times the memory of its text. Here every value takes at least one byte of text and every
+//! entry at least five, so what is built is bounded by the length of the text.
 //!
 //! The rules are those in `docs/format/TRACKED_METADATA.md` ("One spelling per record"); strings and
 //! keys are written by `toml_spelling`, which the office records share.
@@ -223,12 +224,12 @@ pub(crate) enum Refusal {
     TooDeep,
 }
 
-/// Reads the writer's spelling from the front of a text, and refuses at the first byte the writer
-/// could not have put there.
+/// Reads the writer's spelling from the front of a text, and refuses where the text leaves it. A key
+/// out of order is the one thing refused later, once its value has been read.
 ///
-/// It leaves four things to the caller, who compares the text with what the writer writes for the
-/// value read: a quoted key that needs no quotes, an escape for a character that needs none, an
-/// escape in lower-case hex, and an integer with a leading zero or `-0`.
+/// It leaves these to the caller, who compares the text with what the writer writes for the value
+/// read: a quoted key that needs no quotes, a `\u` escape for a character that needs none or has a
+/// short one, an escape in lower-case hex, and an integer with a leading zero or `-0`.
 pub(crate) struct Reader<'a> {
     rest: &'a str,
 }
@@ -346,8 +347,8 @@ impl<'a> Reader<'a> {
             .map_err(|_| Refusal::AnotherSpelling)
     }
 
-    /// An array, after its opening bracket. The first element makes room for four, 128 bytes for a
-    /// `[0]` that may take two of text, so what is spare at the end is given back.
+    /// An array, after its opening bracket. The first element makes room for four, 128 bytes for
+    /// brackets that take two of text, so what is spare at the end is given back.
     fn array(&mut self, levels: usize) -> Result<Value, Refusal> {
         let mut values = Vec::new();
 

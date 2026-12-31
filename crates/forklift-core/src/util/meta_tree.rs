@@ -3302,6 +3302,7 @@ mod tests {
             (good.replace("text", "\"text\""), SPELLING),
             (good.replace("\"x\"", "\"\\u0078\""), SPELLING),
             (good.replace("\"x\"", "\"\\u001f\""), SPELLING),
+            (good.replace("\"x\"", "\"\\u000A\""), SPELLING),
             (good.replace("\"x\"", "007"), SPELLING),
             (good.replace("\"x\"", "-0"), SPELLING),
         ];

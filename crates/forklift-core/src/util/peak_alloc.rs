@@ -13,7 +13,7 @@
 //! decoder must do its work on the calling thread. Allocations a decoder makes on a thread it
 //! hands work to are not seen.
 //!
-//! Two more things it does not see, which a bound measured with it must not claim:
+//! Three more things it does not see, which a bound measured with it must not claim:
 //! * Memory C code allocates with its own `malloc`. zstd's decoder context and window are such
 //!   memory, so a bound on a zstd-reading decoder covers only its Rust side; the window is
 //!   bounded separately, by the decoders' window limit and the tests that refuse a frame past it.
@@ -21,6 +21,8 @@
 //!   bytes live since the measurement began, so a decoder that drops `n` bytes it was handed can
 //!   then allocate `n` uncounted. Measure a decoder that borrows its input, or keep the input
 //!   alive outside the measurement.
+//! * The old copy of a buffer that grows. A reallocation counts as the difference in size, though
+//!   the system may hold both buffers while it moves the bytes.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

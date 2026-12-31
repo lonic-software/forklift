@@ -311,7 +311,7 @@ fn cell_bytes_up_to(rng: &mut Rng, max_keys: usize) -> Vec<u8> {
         value.insert(&random_name(rng), item);
     }
 
-    encode_cell(&stamp, "fuzz.shape 1", &value).expect("the generator writes only kinds a cell holds")
+    encode_cell(&stamp, "fuzz.shape 1", &value).expect("a generated cell is within the size and depth limits")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -396,13 +396,12 @@ fn parsers_never_panic_on_mutated_or_random_input() {
 /// number in its input, rather than from the bytes behind it, would exceed the overhead on the
 /// first such input.
 ///
-/// The factors are measured ones with headroom, not derived limits:
+/// The first two factors are measured ones with headroom, not derived limits:
 /// * a loose object: a blob holds about its bytes once, a tree about 7.4 times (each parsed entry
 ///   owns its name twice, as the entry's and as its map key, and its hash as 64 hex characters);
 /// * an inventory: about 2.2 times;
-/// * a meta cell: about 55 times on the cells generated here, since every value becomes a TOML
-///   value that outweighs the bytes that spell it. A cell built to be costly reaches several times
-///   that; `a_costly_cell_stays_within_its_bound` holds those.
+/// * a meta cell: the 64 times that `docs/guide/contributing.md` states. The cells generated here
+///   stay far below it; `a_costly_cell_stays_within_its_bound` holds the costly ones.
 const ENTRY_POINT_BOUNDS: [(&str, usize, usize); 3] = [
     ("loose_object", 10, 16 * 1024),
     ("inventory", 3, 16 * 1024),
@@ -1250,8 +1249,9 @@ fn predicate_text_never_panics_the_decoder() {
 /// under 32 times its size: half the 64 that `docs/guide/contributing.md` states.
 ///
 /// The bound follows from the format. A value takes 32 bytes, and every element after an array's first
-/// takes at least three of text. An array grows by doubling, so while it does it holds at most three
-/// slots per element; it gives the spare ones back when it ends, and at most 32 are open at once. A
+/// takes at least three of text. An array grows by doubling, so it holds at most two slots per element,
+/// and three while its elements are moved, which the test allocator counts as two (`peak_alloc`). It
+/// gives the spare ones back when it ends, and at most 32 are open at once. A
 /// table's entry takes 56 bytes, and a table keeps room for at least four, over the eight bytes that
 /// the shortest table with an entry adds around its value. The shapes below are the ones where each of
 /// those costs is the largest: the shortest values, nested to the limit, and lengths just past a
