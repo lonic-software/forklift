@@ -461,7 +461,10 @@ forklift load src              # stage a directory
 `load` reconciles each directory against its inventory shard: new files become
 tracked, modified files are re-hashed, deleted files are staged as removals. It
 is incremental — unchanged files are recognized by their stat data and never
-re-read. `load` (like every mutating command) holds the warehouse lock while it
+re-read. Loading a file that replaced a folder of the same name also stages the removal of what the
+folder held, and loading a folder, or anything in it, stages the removal of the file it replaced.
+A path behind a symbolic link is refused: Forklift stores the link itself, never what is behind it.
+`load` (like every mutating command) holds the warehouse lock while it
 runs, so two forklift processes never interleave.
 
 `load` records a small marker (beside the inventory) before it starts walking, and
@@ -546,7 +549,9 @@ forklift unload src/main.rs
 The inverse of `load`: resets the path's inventory entries to the pallet head,
 so the next parcel won't record the staged change. The working directory is
 **not** touched — your edits stay, they're just no longer staged. (git spells this
-`restore --staged`.) To stage a removal instead, use `remove`.
+`restore --staged`.) To stage a removal instead, use `remove`. Where a file and a folder of one
+name replaced each other, unloading that name resets both, and unloading the last path staged inside
+the new folder brings the old file back.
 
 ### `remove` — stage a removal (`rm`)
 

@@ -136,8 +136,9 @@ pub(super) struct ShardPublish<'a> {
     /// every key of `writes` mapped to the bytes it read (`None` for no shard). `None` for a
     /// producer with no such window.
     pub(super) expected: Option<BTreeMap<String, Option<Vec<u8>>>>,
-    /// One other, unrelated file published in the same barrier as the shards' content: see
-    /// `inventory_utils::add_file_to_inventory`'s incomplete-load marker.
+    /// The marker of the operation these shards belong to (see
+    /// `inventory_utils::add_file_to_inventory`), durable no later than the first of them: in the
+    /// barrier before them when there are several, so none lands without it.
     pub(super) extra: Option<(&'a DurablePath, &'a [u8])>,
 }
 
@@ -180,11 +181,12 @@ impl<'a> ShardPublish<'a> {
 /// 1. **Phase A** — every ancestor owed a clear is cleared on disk, as one batched barrier. That
 ///    includes an ancestor that is itself a shard of `writes`: phase B renames its shards in no
 ///    order, so an ancestor whose clear waited for phase B could still stand, with its rollup,
-///    over a descendant's new content that landed first.
+///    over a descendant's new content that landed first. With several shards to write, `extra`
+///    lands here too.
 /// 2. **Registration** — `removed` is unregistered and `register` registered, in one metadata
 ///    write: a removal lands only once every rollup above it is gone, and a shard only ever lands
 ///    at a registered key.
-/// 3. **Phase B** — every shard of `writes`, and `extra`, as a second barrier.
+/// 3. **Phase B** — every shard of `writes`, and `extra` beside a single one, as a second barrier.
 ///
 /// The phases are never one shared batch: a single `WriteBatch::finish` gives no ordering between
 /// the renames inside it, only that all of them are durable before it returns. Any blob a shard of
@@ -279,6 +281,11 @@ pub(super) fn publish_shards(
         stage_rollup_clear(ledger, key, &phase_a_batch)?;
     }
 
+    let marks_first = writes.len() > 1;
+    if let (Some(extra), true) = (extra, marks_first) {
+        stage_extra(extra, &phase_a_batch)?;
+    }
+
     phase_a_batch.finish()?;
 
     ledger.update(&removed, &register)?;
@@ -289,16 +296,23 @@ pub(super) fn publish_shards(
         stage_shard_at(&ledger.shard_path_for_write(key)?, inventory, &phase_b_batch)?;
     }
 
-    if let Some((extra_path, extra_content)) = extra {
-        if let Some(parent) = extra_path.as_path().parent() {
-            if !parent.as_os_str().is_empty() {
-                file_utils::create_folder_if_not_exists(parent)?;
-            }
-        }
-        phase_b_batch.stage(extra_path, extra_content)?;
+    if let (Some(extra), false) = (extra, marks_first) {
+        stage_extra(extra, &phase_b_batch)?;
     }
 
     phase_b_batch.finish()
+}
+
+/// Stage [`ShardPublish::extra`] into `batch`.
+fn stage_extra(
+    (path, content): (&DurablePath, &[u8]),
+    batch: &file_utils::WriteBatch,
+) -> Result<(), String> {
+    if let Some(parent) = path.as_path().parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        file_utils::create_folder_if_not_exists(parent)?;
+    }
+
+    batch.stage(path, content)
 }
 
 impl ShardLedger {

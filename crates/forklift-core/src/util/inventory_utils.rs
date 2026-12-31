@@ -165,6 +165,8 @@ pub async fn add_changes_to_inventory(
     // spelling it is registered by, whatever spelling was typed.
     let opened = check.resolve(path.as_key())?;
 
+    refuse_load_through_link(opened.as_deref().unwrap_or(path.as_key()))?;
+
     // A named path never meets the walk's nested-working-tree boundary as an entry of its parent
     // (`load sub` walks from `sub` itself, and `load sub/x` does not walk), so test every
     // directory down to it here.
@@ -222,6 +224,28 @@ pub async fn add_changes_to_inventory(
     // the load landed: the record then only stays larger than it needs to be, which `heal` or a
     // prune shrinks, and a listed hash the store holds is never left out of a checkout.
     let _ = unavailable::drop_present();
+
+    Ok(())
+}
+
+/// Refuse a named path with a symbolic link above it. No walk enters a link, and what is behind one
+/// would be staged under a folder this working tree does not have.
+fn refuse_load_through_link(key: &str) -> Result<(), String> {
+    for (end, _) in key.match_indices(file_utils::PATH_SEPARATOR_CHAR) {
+        let above = &key[..end];
+
+        match std::fs::symlink_metadata(above) {
+            Ok(metadata) if metadata.is_symlink() => {
+                return Err(format!(
+                    "Refusing to load \"{key}\": \"{above}\" is a symbolic link, and Forklift stores \
+                    a link itself, never what is behind it. Load \"{above}\" to stage the link."
+                ));
+            }
+            Ok(_) => {}
+            // Nothing below it can be opened either, which the load reports.
+            Err(_) => return Ok(()),
+        }
+    }
 
     Ok(())
 }
@@ -734,6 +758,11 @@ pub async fn create_inventory_for_directory(path: &WarehousePath) -> Result<(), 
             }
         }
     }
+
+    // The walk settles every name below its root; the root's own, and those above it, are here.
+    result = result.and_then(|()| {
+        Ok(stage_removal_of_files_above(&ShardLedger::read()?, path.as_key(), &mut writes)?)
+    });
 
     // Phase A ancestor clears, then registration, then phase B shard content — all in
     // `shard_write::publish_shards`. Every directory whose task finished is registered in one
@@ -3386,10 +3415,19 @@ fn add_file_to_inventory(path: &WarehousePath) -> Result<(), String> {
 
     inventory.add_item(item);
 
-    // The incomplete-load marker for `path` rides this shard's own content-write barrier
-    // (below) instead of paying a second, standalone one — this shard write is the first of this
-    // load's durable mutations that stages anything, so folding the marker into it is free. See
-    // `load_guard_utils`'s doc comment (folding section) for the crash-ordering argument.
+    let mut writes = BTreeMap::from([(parent.as_key().to_string(), inventory)]);
+    stage_removal_of_files_above(&ledger, parent.as_key(), &mut writes)?;
+    for key in ledger.keys().filter(|key| path_utils::covers(path.as_key(), key)) {
+        if let Some(mut inside) = ledger.inventory(key)? {
+            if inside.mark_all_items_deleted() {
+                writes.insert(key.to_string(), inside);
+            }
+        }
+    }
+
+    // The incomplete-load marker for `path` rides one of this publish's barriers: see
+    // `ShardPublish::extra`, and `load_guard_utils`'s doc comment (folding section) for the
+    // crash-ordering argument.
     //
     // The parent is registered before its shard is written (see `ShardLedger`). A crash between
     // the two leaves it registered with no shard, which stages nothing.
@@ -3402,9 +3440,36 @@ fn add_file_to_inventory(path: &WarehousePath) -> Result<(), String> {
         ShardPublish {
             register: BTreeSet::from([parent.as_key().to_string()]),
             extra,
-            ..ShardPublish::one(parent.as_key(), inventory)
+            ..ShardPublish::of(writes)
         },
     )
+}
+
+/// Stage for removal, in `writes`, each file the inventory holds under the name of `folder` or of a
+/// folder above it: a load just found folders there, and a parcel holds a name once.
+fn stage_removal_of_files_above(
+    ledger: &ShardLedger,
+    folder: &str,
+    writes: &mut BTreeMap<String, Inventory>,
+) -> Result<(), String> {
+    for key in ancestor_keys_root_first(folder).iter().map(String::as_str).chain([folder]) {
+        if key.is_empty() {
+            continue;
+        }
+
+        let (parent, name) = split_path_key(key);
+        let inventory = match writes.remove(parent) {
+            Some(inventory) => Some(inventory),
+            None => ledger.inventory(parent)?.filter(|inventory| has_live_entry(inventory, name)),
+        };
+
+        if let Some(mut inventory) = inventory {
+            inventory.mark_item_deleted(name);
+            writes.insert(parent.to_string(), inventory);
+        }
+    }
+
+    Ok(())
 }
 
 /// The first live entry of `writes`, shards a load is about to publish keyed by directory, whose
