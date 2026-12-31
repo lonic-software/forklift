@@ -4956,6 +4956,27 @@ fn a_pop_finishes_one_that_turned_a_folder_into_a_symlink() {
     assert_eq!(status["data"]["unstaged_count"], 0, "{status}");
 }
 
+/// Windows deletes a link to a folder where it is asked to remove an empty folder.
+#[test]
+fn an_unpark_leaves_a_link_made_where_it_removed_a_folder() {
+    let warehouse = with_parked("park-link-kept", &["dir/a.txt", "other/b.txt"], |warehouse| {
+        forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("dir")).unwrap();
+    });
+    assert_success(&warehouse.run(&["park", "apply"]));
+    let link = warehouse.root.join("dir");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("other", &link).unwrap();
+    // Without the right to make links there is nothing to test.
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_dir("other", &link).is_err() {
+        return;
+    }
+
+    assert_success(&warehouse.run(&["park", "pop"]));
+
+    assert!(link.is_symlink());
+}
+
 /// On a volume that ignores case the old name still opens the renamed file, which must survive.
 #[test]
 fn a_pop_finishes_one_that_changed_only_the_case_of_a_name() {

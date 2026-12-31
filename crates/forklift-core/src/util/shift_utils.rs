@@ -1610,8 +1610,9 @@ fn set_file_mode(fs_path: &Path, path: &str, item_type: DirEntryType) -> Result<
 pub fn remove_empty_directories(removed_dirs: &[String]) {
     for dir in removed_dirs {
         // A refused path is left alone. A failure means the directory is not empty (untracked
-        // content) or already gone; both are fine.
-        if check_working_path(dir).is_ok() {
+        // content) or already gone; both are fine. A link is not ours: Windows would delete it.
+        let is_folder = std::fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir());
+        if is_folder && check_working_path(dir).is_ok() {
             let _ = file_utils::remove_dir(dir);
         }
     }
