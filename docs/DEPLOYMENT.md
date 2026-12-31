@@ -189,14 +189,17 @@ measured in `forklift-core` at about four times its size.
   37.5 MiB bundle in about 1.4 s cold and 0.9 s warm,
   peaking at 188 MB. The same requests at 1024 MB ran 20–30% faster at the same peak, so the
   larger size is not needed for memory, and the time it saves is far inside the 29 s limit.
+  Those figures are from a head that read one object at a time. It now reads several ahead of the
+  bundle, at most 16 MiB together or one larger object, never more than the budget has room for,
+  so the peak can be somewhat higher; it has not been measured on a deployed function since.
 
   The batch also stops when its invocation is within `BATCH_ANSWER_RESERVE` (10 s) of its
   deadline, so it needs a `control_plane_timeout_s` well above 10 s to batch usefully. At 10 s or
-  less every batch answer stops after looking for its first object, and just above that each
-  carries only what it reads in the few seconds left; either way the first answer cut at the
-  deadline sends clients to fetching one object at a time for the rest of the command. The
-  default of 29 s leaves about 19 s per answer for its store reads — each requested object, and
-  its signature sidecar when the scratch lacks one.
+  less every batch answer stops after its first round of reads, at most eight objects, and just
+  above that each carries only what it reads in the few seconds left; either way the first
+  answer cut at the deadline sends clients to fetching one object at a time for the rest of the
+  command. The default of 29 s leaves about 19 s per answer for its store reads: up to 64 small objects at
+  once, and only those its scratch lacks.
 
   Recommended default: **512 MB**, which also buys proportionally more CPU (Lambda ties CPU
   allocation to configured memory) for the audit's own work. The 512 MB default cannot take

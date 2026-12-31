@@ -586,6 +586,11 @@ impl BundleWriter {
         !self.is_empty() && self.object_bytes >= byte_budget
     }
 
+    /// How many more object bytes the bundle takes before it [`is_full`](Self::is_full).
+    pub fn room(&self, byte_budget: u64) -> u64 {
+        byte_budget.saturating_sub(self.object_bytes)
+    }
+
     /// Append the object `hash` whose bytes are `object_bytes`, which the caller has verified
     /// against the hash. A hash already in the bundle is not written again: the importer admits
     /// each requested hash at most once (see [`import_streamed_bundle`]), so a repeat would fail the

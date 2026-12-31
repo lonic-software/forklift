@@ -914,7 +914,8 @@ fn batch_offloads_or_streams_by_store() {
 /// values → each cut names the other.
 #[test]
 fn a_cut_batch_is_marked_with_why_on_both_answers() {
-    let objects: Vec<(String, Vec<u8>)> = (0..2)
+    // More than the first round of reads takes, so the late answer has some left to skip.
+    let objects: Vec<(String, Vec<u8>)> = (0..20)
         .map(|i| {
             let bytes = object_utils::blob_bytes(format!("truncated-batch-{i}").as_bytes());
             (object_utils::hash_object_bytes(&bytes), bytes)

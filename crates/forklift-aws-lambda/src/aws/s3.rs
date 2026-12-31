@@ -128,6 +128,7 @@
 
 use std::time::{Duration, SystemTime};
 
+use aws_sdk_s3::operation::get_object::GetObjectOutput;
 use aws_sdk_s3::operation::head_object::HeadObjectError;
 use aws_sdk_s3::presigning::PresigningConfig;
 use aws_sdk_s3::primitives::ByteStream;
@@ -198,6 +199,32 @@ const MISSING_PROBE_CONCURRENCY: usize = 64;
 /// `HEAD` it already makes for presence. S3 sends it as `x-amz-meta-forklift-kind`. A canonical
 /// object without it is refused as unreadable, never read as present.
 pub(crate) const KIND_METADATA: &str = "forklift-kind";
+
+/// The body of an opened key, whole.
+async fn read_body(key: &str, output: GetObjectOutput) -> Result<Vec<u8>, String> {
+    let bytes = output.body.collect().await.map_err(|err| format!("S3 read of {} failed: {}", key, err))?;
+
+    Ok(bytes.to_vec())
+}
+
+/// How many of the leading `opened` objects are at most `byte_limit` bytes together: at least one,
+/// where there is one.
+fn fitting(opened: &[Result<Option<GetObjectOutput>, String>], byte_limit: u64) -> usize {
+    let mut held: u64 = 0;
+
+    opened.iter()
+        .enumerate()
+        .take_while(|(index, opened)| {
+            let size = match opened {
+                Ok(Some(output)) => output.content_length().and_then(|size| u64::try_from(size).ok()).unwrap_or(u64::MAX),
+                _ => 0,
+            };
+            held = held.saturating_add(size);
+
+            *index == 0 || held <= byte_limit
+        })
+        .count()
+}
 
 /// The canonical key of `warehouse`'s object — the only prefix `exists`/`get`/`access` read,
 /// and the only prefix hash-verified writes target.
@@ -512,16 +539,17 @@ impl S3ObjectStore {
     /// The bytes at a key, or `None` when it is absent (`NoSuchKey` is `Ok(None)`; any other
     /// failure — including `NoSuchBucket` — is a genuine error, per [`is_no_such_key`]).
     async fn key_bytes(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
-        match self.client.get_object().bucket(&self.bucket).key(key).send().await {
-            Ok(output) => {
-                let bytes = output
-                    .body
-                    .collect()
-                    .await
-                    .map_err(|err| format!("S3 read of {} failed: {}", key, err))?;
+        match self.open_key(key).await? {
+            Some(output) => read_body(key, output).await.map(Some),
+            None => Ok(None),
+        }
+    }
 
-                Ok(Some(bytes.to_vec()))
-            }
+    /// Start reading a key: S3's answer with the body still to come, or `None` when the key is
+    /// absent. Dropped, the rest of the body is never read.
+    async fn open_key(&self, key: &str) -> Result<Option<GetObjectOutput>, String> {
+        match self.client.get_object().bucket(&self.bucket).key(key).send().await {
+            Ok(output) => Ok(Some(output)),
             Err(err) if is_no_such_key(&err) => Ok(None),
             Err(err) => Err(describe("S3 get_object", err)),
         }
@@ -848,6 +876,34 @@ impl ObjectStore for S3ObjectStore {
         self.bridge.block_on(async {
             stream::iter(hashes.iter())
                 .map(|hash| async move { self.key_bytes(&object_key(&self.warehouse, hash)).await })
+                .buffered(MISSING_PROBE_CONCURRENCY)
+                .collect()
+                .await
+        })
+    }
+
+    /// Opens every object at once, then reads the bodies of the ones that fit, also at once: S3
+    /// names an object's size ahead of its body. An object it names no size for is read alone.
+    fn get_within(&self, hashes: &[String], byte_limit: u64) -> Vec<Result<Option<Vec<u8>>, String>> {
+        use futures::stream::{self, StreamExt};
+
+        self.bridge.block_on(async {
+            let keys: Vec<String> = hashes.iter().map(|hash| object_key(&self.warehouse, hash)).collect();
+            let mut opened: Vec<Result<Option<GetObjectOutput>, String>> = stream::iter(keys.iter())
+                .map(|key| self.open_key(key))
+                .buffered(MISSING_PROBE_CONCURRENCY)
+                .collect()
+                .await;
+
+            opened.truncate(fitting(&opened, byte_limit));
+
+            stream::iter(keys.iter().zip(opened))
+                .map(|(key, opened)| async move {
+                    match opened? {
+                        Some(output) => read_body(key, output).await.map(Some),
+                        None => Ok(None),
+                    }
+                })
                 .buffered(MISSING_PROBE_CONCURRENCY)
                 .collect()
                 .await
@@ -1237,6 +1293,22 @@ impl ObjectStore for S3ObjectStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The objects read together are the leading ones that fit the limit, never none, with absent
+    /// and failed ones counted as no bytes and one of unstated size as too large to share a round.
+    /// Revert: drop the `index == 0` arm → nothing fits a zero limit.
+    #[test]
+    fn a_round_takes_the_leading_objects_that_fit() {
+        let sized = |size: i64| Ok(Some(GetObjectOutput::builder().content_length(size).build()));
+        let unstated = || Ok(Some(GetObjectOutput::builder().build()));
+
+        assert_eq!(fitting(&[sized(40), sized(60), sized(1)], 100), 2);
+        assert_eq!(fitting(&[sized(40), Ok(None), Err("refused".to_string()), sized(61), sized(1)], 100), 3);
+        assert_eq!(fitting(&[sized(500), sized(1)], 0), 1);
+        assert_eq!(fitting(&[sized(1), unstated(), sized(1)], 100), 1);
+        assert_eq!(fitting(&[unstated(), sized(1)], 100), 1);
+        assert_eq!(fitting(&[], 100), 0);
+    }
 
     #[test]
     fn the_canonical_and_staging_prefixes_never_collide() {

@@ -568,6 +568,32 @@ pub trait ObjectStore {
         hashes.iter().map(|hash| self.get(hash)).collect()
     }
 
+    /// The leading objects of `hashes` that are at most `byte_limit` bytes together, read as
+    /// [`get_many`](ObjectStore::get_many) reads them: one result per object looked for, in the
+    /// order given. The first is always answered for, whatever its size, and an answer shorter
+    /// than `hashes` stopped at an object that did not fit, for the caller to ask again. An absent
+    /// or failed object counts as no bytes.
+    ///
+    /// The default reads serially and drops the object that did not fit, which is right for a
+    /// store whose read is cheap. The S3 backend overrides it to read concurrently, and learns each
+    /// size before it reads the body.
+    fn get_within(&self, hashes: &[String], byte_limit: u64) -> Vec<Result<Option<Vec<u8>>, String>> {
+        let mut held = 0;
+        let mut answers = Vec::new();
+
+        for hash in hashes {
+            let read = self.get(hash);
+            held += read.as_ref().ok().and_then(Option::as_ref).map_or(0, |bytes| bytes.len() as u64);
+
+            if held > byte_limit && !answers.is_empty() {
+                break;
+            }
+            answers.push(read);
+        }
+
+        answers
+    }
+
     /// Verify `Blake3(bytes) == hash` and the object's form, as core's own store does
     /// (`object_utils::check_object_form`), and store the object; nothing unverified may ever
     /// become fetchable (invariant 1). Storing an already-present hash is a no-op.
