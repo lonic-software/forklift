@@ -506,9 +506,10 @@ struct Plan {
 
 /// Judge `ops` against the head and the bay's own changes. The file on disk and the staged entry
 /// must each be the head's or the operation's result; anything else is a change of the bay's own,
-/// and refuses. A result already on disk is not written again and one already staged not staged
-/// again, so an un-park can be run again after an apply or an interruption. A file put back where
-/// its removal is staged is kept, as untracked. Walks the bay's tracked files, as `stocktake` does.
+/// and refuses, as does the head's file put back over a staged result. A result already on disk is
+/// not written again and one already staged not staged again, so an un-park can be run again after
+/// an apply or an interruption. A file put back where its removal is staged is kept, as untracked.
+/// Walks the bay's tracked files, as `stocktake` does.
 async fn plan(
     ops: Vec<FileOp>,
     removed_dirs: &[String],
