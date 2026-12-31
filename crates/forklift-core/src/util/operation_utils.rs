@@ -24,7 +24,7 @@
 //! progress".
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::enums::dir_entry_type::DirEntryType;
@@ -969,42 +969,13 @@ fn put_back(from: &str, to: &str, carried: &[CarriedEntry]) -> Result<(), String
         }
     }
 
-    // An origin that cannot be reached refuses here, before anything changes.
-    let mut to_fetch = found.due(&writes)?;
-    to_fetch.extend(waiting_on(&removals, &writes));
-    shift_utils::ensure_writes_present(&to_fetch)?;
+    // Every write, due or not, since a removal can make one due: an origin that cannot be reached
+    // refuses here, before anything changes.
+    shift_utils::ensure_writes_present(&writes)?;
     shift_utils::apply_ops(&removals, &removed_dirs)?;
 
-    // Judged again: what stood in a write's way may have been one of the removals.
-    let due = found.due(&writes)?;
-    shift_utils::ensure_writes_present(&due)?;
-    shift_utils::apply_ops(&due, &[])
-}
-
-/// The writes among `writes` that a file of `removals` may stand in the way of: at the same path,
-/// in any spelling the volume may take for it, or above or below it.
-fn waiting_on(removals: &[FileOp], writes: &[FileOp]) -> Vec<FileOp> {
-    let removed: BTreeSet<String> = removals
-        .iter()
-        .filter_map(|op| match op {
-            FileOp::Remove { path } => Some(alias_utils::fold_key(path)),
-            FileOp::Write { .. } => None,
-        })
-        .collect();
-    let waits = |path: &str| {
-        let path = alias_utils::fold_key(path);
-        let below = format!("{path}/");
-
-        removed.contains(&path)
-            || path.match_indices('/').any(|(end, _)| removed.contains(&path[..end]))
-            || removed.range(below.clone()..).next().is_some_and(|next| next.starts_with(&below))
-    };
-
-    writes
-        .iter()
-        .filter(|op| matches!(op, FileOp::Write { path, .. } if waits(path)))
-        .cloned()
-        .collect()
+    // Judged only now: what stood in a write's way may have been one of the removals.
+    shift_utils::apply_ops(&found.due(&writes)?, &[])
 }
 
 /// The paths of the carried entries, by [`alias_utils::fold_key`].

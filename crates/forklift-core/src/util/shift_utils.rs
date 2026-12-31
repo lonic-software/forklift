@@ -17,7 +17,6 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 /// A single file operation needed to turn one tree into another in the working directory.
-#[derive(Clone)]
 pub enum FileOp {
     /// Write the blob with the given hash to the given path.
     Write {
