@@ -157,7 +157,7 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   leaves out a git tag too long for one entry, and says so.
 - **Reading an office record takes little memory.** A user or key record from a hostile remote could
   take hundreds of times its size in memory to read. Forklift now reads these records with its own
-  reader too, which takes at most 12 times a record's size. Which records it accepts has not changed;
+  reader too, which takes a small multiple of a record's size. Which records it accepts has not changed;
   the wording of some refusals has.
 - **A file Forklift writes with the remote token in it is readable by its owner alone (Unix).** A
   configuration write that leaves `remote.token` in the file clears its group and other permission

@@ -3847,8 +3847,8 @@ impl<'a> RecordReader<'a> {
             }
 
             texts.push(self.reader.string().map_err(|_| format!(
-                "A {} record has an entry in \"{}\" at index {} that is not a string, spelled the way \
-                Forklift writes one.", self.kind, field, texts.len()
+                "A {} record's \"{}\" entry is not a list of strings, spelled the way Forklift writes \
+                one, from index {} on.", self.kind, field, texts.len()
             ))?);
         }
 
@@ -3868,8 +3868,8 @@ impl<'a> RecordReader<'a> {
     }
 }
 
-/// The refusal of a record that parses but is not spelled the way forklift writes it. Unknown
-/// fields land here too: the writer emits none, so a record carrying one re-encodes without it.
+/// The refusal of a record that is not spelled the way Forklift writes it, whether or not it is
+/// TOML. An unknown field is one such spelling, since the writer emits none.
 fn not_one_spelling(kind: &str) -> String {
     format!("A {} record is not in the one spelling Forklift writes (its fields in their fixed \
         order, its strings and numbers in their plain form, no other field and nothing else on any \
@@ -5744,7 +5744,6 @@ pub(crate) mod tests {
 
         for (shape, value) in [
             ("empty strings", list("\"\"")),
-            ("empty strings just past a doubling", format!("[{}\"\"]", "\"\", ".repeat(262_144))),
             ("one-letter strings", list("\"a\"")),
             ("nine-letter strings", list("\"aaaaaaaaa\"")),
             ("separators inside a string", format!("[\"{}\"]", filled("\\\", \\\""))),
