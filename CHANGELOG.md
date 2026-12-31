@@ -1058,10 +1058,24 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   other side added files beside it, the merge succeeded but the merged parcel lacked those files.
   `scope narrow` is now refused during a merge, because it could lose changes in the same way.
 
+- **Files over 20,000 lines merge line by line.** When both sides had changed one, the whole file
+  became a conflict, however far apart the changes were. A merge now matches lines as `blame`
+  does and as git's diff would, so its memory no longer grows with the square of a file's length,
+  and where a changed line repeats nearby it conflicts where git does.
+
 - **A slow disk no longer makes a download that is still arriving time out.** On a machine
   with few cores and slow storage, writing or checking the objects just fetched could keep Forklift
   from reading its other downloads. One left unread for longer than the silence limit could be
   reported as a remote that had stopped answering, although its data had arrived.
+
+- **`park pop` and `park apply` no longer overwrite a file changed since the park.** They replaced it
+  with the parked version, or deleted it, without a word. They now name such files and apply
+  nothing. A parked file where a folder stands now, or the reverse, is refused up front too instead
+  of stopping halfway, and running either command again skips what is already applied.
+
+- **A file on one side of a merge no longer replaces a folder of the same name on the other.** In a
+  bay that checks out only some folders, such a merge outside them dropped our side without a
+  conflict; in a full bay it could stop halfway. Both are now refused before anything is written.
 
 - **A remote of another protocol version is refused with the side to update.** The message said
   "Update the older side." without saying which side that was. It now says either to update this

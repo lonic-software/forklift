@@ -690,9 +690,8 @@ pub fn collect_collisions(
             alias_utils::Verdict::Proceed => {}
             alias_utils::Verdict::Refuse(collision) => collisions.push(collision),
             alias_utils::Verdict::Exists => {
-                let fs_path = Path::new(path);
-
-                if fs_path.is_dir()
+                // Unfollowed: a symlink to a folder is not one.
+                if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
                     && inventory_utils::directory_is_safe_to_replace(check.ledger()?, path)?
                 {
                     continue;
@@ -1069,6 +1068,46 @@ pub fn write_tracked_file_from(
     }
 
     write_regular_file(fs_path, path, &content, item_type)
+}
+
+/// Whether no file or link is listed at `path`: nothing is there, a folder is, or what opens there
+/// is another entry (one listed under another spelling, or below a symlink).
+pub fn no_working_file_at(check: &mut alias_utils::AliasCheck, path: &str) -> Result<bool, String> {
+    if check.resolve(path)?.as_deref() != Some(path) {
+        return Ok(true);
+    }
+
+    let metadata = file_utils::get_symlink_metadata_for_path(Path::new(path))?;
+
+    Ok(metadata.is_dir())
+}
+
+/// Whether the file at `path` holds the content `hash` names, as a file of kind `item_type`. Reads
+/// and hashes the file.
+pub fn working_file_holds(
+    check: &mut alias_utils::AliasCheck,
+    path: &str,
+    hash: &str,
+    item_type: DirEntryType,
+) -> Result<bool, String> {
+    if no_working_file_at(check, path)? {
+        return Ok(false);
+    }
+
+    let fs_path = Path::new(path);
+    let metadata = file_utils::get_symlink_metadata_for_path(fs_path)?;
+    if !metadata.is_file() && !metadata.is_symlink() {
+        return Ok(false);
+    }
+
+    let kind = file_utils::get_type_of_dir_entry(&metadata)?;
+    if file_utils::effective_kind(&metadata, kind, item_type)? != item_type.on_disk_kind() {
+        return Ok(false);
+    }
+
+    let hashed = object_utils::hash_file_as_entry(path, fs_path, item_type, kind)?;
+
+    Ok(hashed.is_some_and(|hashed| hashed.hash == hash))
 }
 
 /// The error for a failed write of a new path: an occupant names the backstop that caught it.
@@ -1572,8 +1611,9 @@ fn set_file_mode(fs_path: &Path, path: &str, item_type: DirEntryType) -> Result<
 pub fn remove_empty_directories(removed_dirs: &[String]) {
     for dir in removed_dirs {
         // A refused path is left alone. A failure means the directory is not empty (untracked
-        // content) or already gone; both are fine.
-        if check_working_path(dir).is_ok() {
+        // content) or already gone; both are fine. A link is not ours: Windows would delete it.
+        let is_folder = std::fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir());
+        if is_folder && check_working_path(dir).is_ok() {
             let _ = file_utils::remove_dir(dir);
         }
     }

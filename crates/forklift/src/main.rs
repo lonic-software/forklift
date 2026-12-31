@@ -626,8 +626,8 @@ async fn dispatch(
             Some(PalletAction::Restore { name, remote: false }) => commands::pallet::restore_pallet(&name),
         },
         Command::Park { name, paths, action } => match action {
-            Some(ParkAction::Pop { name }) => commands::park::pop_parked(name.as_deref()),
-            Some(ParkAction::Apply { name }) => commands::park::apply_parked(name.as_deref()),
+            Some(ParkAction::Pop { name }) => commands::park::pop_parked(name.as_deref()).await,
+            Some(ParkAction::Apply { name }) => commands::park::apply_parked(name.as_deref()).await,
             Some(ParkAction::Drop { name }) => commands::park::drop_parked(name.as_deref()),
             Some(ParkAction::Show { name }) => commands::park::show_parked(name.as_deref()),
             Some(ParkAction::List) => commands::park::list_parked(),

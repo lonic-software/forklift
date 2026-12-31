@@ -998,6 +998,15 @@ fn park_pop_whose_staging_fails_keeps_the_parcel_parked() {
         Some(1),
         "the parcel is still parked: {list_json}"
     );
+
+    // With the folder writable again, the retry the message promises goes through.
+    let retried = area.run(&["park", "pop"]);
+    assert!(retried.status.success(), "{}", String::from_utf8_lossy(&retried.stderr));
+
+    let status = area.run(&["--json", "stocktake"]);
+    let status_json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status_json["data"]["staged_count"], 2, "{status_json}");
+    assert_eq!(status_json["data"]["unstaged_count"], 0, "{status_json}");
 }
 
 /// A `consolidate` one of whose actions fails stages none of the actions applied before it, and
