@@ -431,8 +431,8 @@ pub enum BatchOutcome {
     /// The bundle was read to its end and imported.
     Imported(bundle_utils::ImportStats),
     /// The bundle was read to its end and imported, but the remote marked it cut at its byte
-    /// budget ([`BATCH_CUT_BUDGET`]): it stopped before looking for everything asked, and the rest
-    /// is worth asking for again.
+    /// budget ([`BATCH_CUT_BUDGET`]): it stopped before it had sent or ruled out everything asked,
+    /// and the rest is worth asking for again.
     Partial(bundle_utils::ImportStats),
     /// The bundle was read to its end and imported, but the remote marked it cut for running short
     /// of time ([`BATCH_CUT_DEADLINE`]).

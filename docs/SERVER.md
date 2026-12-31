@@ -584,11 +584,12 @@ proxy's job.
 process serves: ref updates (`POST /v1/pallets/{name}`), pallet deletions
 (`DELETE /v1/pallets/{name}`), trust installs (`PUT /v1/trust`) and batch fetches
 (`POST /v1/objects/batch`). Each of these can walk a whole history or build a bundle before it
-answers. The cap is also what bounds the memory batch fetches take while they are built: each one
-builds its answer whole, and stops it at 32 MiB of object data plus the one object that crossed
-the line (up to 64 MiB, and under 8 MiB for ordinary files, which are split into chunks above
-that). An answer already built and still being read by a slow client is held on top of that, and
-nothing caps how many of those there are. A request that finds the cap full waits up to 5 seconds, in arrival order, and is then
+answers. The cap also bounds how many batch answers are being built at once: each one is built whole
+in memory, and stops at 32 MiB of object data plus the one object that crossed the line (up to
+64 MiB, and under 8 MiB for ordinary files, which are split into chunks above that). Two things
+come on top of that. An answer already built and still being read by a slow client is held until it
+is read, and nothing caps how many of those there are. And the objects read for an answer go
+through the process's object cache, which every request shares and which grows to about 256 MiB. A request that finds the cap full waits up to 5 seconds, in arrival order, and is then
 refused with a `503` carrying `Retry-After`, before it has changed anything; the client waits it
 out and sends it again. The default is the host's available parallelism (4 when the host does not
 report one). It is uncalibrated: no benchmark of these routes exists yet, so size it to your
@@ -635,9 +636,10 @@ refused together are each told the same wait and come back together, so under a 
 well below what a lift sends most of them are refused again, and each one is given up after 30
 seconds of refusals: the lift fails, having sent each refused upload's body again on every try.
 Set the cheap limit well above the requests a busy lift sends in a minute. A clone that fetches
-objects in batches sends one batch fetch, a costly request, per 512 objects or 32 MiB of object
-data, whichever comes first, so a costly limit also bounds how fast such a clone can go: at 10 a
-minute, about 320 MiB a minute. A
+objects in batches sends one batch fetch, a costly request, per 512 objects, and
+one more each time an answer stops at 32 MiB of object data, so a costly limit also bounds how fast
+such a clone can go. At 10 a minute that is about 320 MiB a minute at the very most, and usually
+well below it, since the last answer of each 512 is rarely full. A
 `POST /v1/resolve` refused for its limit shows pseudonyms instead of display names, as any refusal
 of it does. No defaults are set because nothing has measured these routes yet; the serverless head
 has no per-caller limit, only API Gateway's throttle for all callers together.
