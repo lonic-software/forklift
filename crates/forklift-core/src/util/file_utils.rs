@@ -750,8 +750,7 @@ fn retry_while_held<T>(
 /// macOS, `renameat2` with `RENAME_NOREPLACE` on Linux, `MoveFileExW` without
 /// `MOVEFILE_REPLACE_EXISTING` on Windows, where a rename a handle blocks is retried as [`rename`]
 /// retries it). On another Unix, and on a volume that refuses the flag, a check runs just before a
-/// plain rename, so a file or an
-/// empty folder created between the two is replaced.
+/// plain rename, so a file or an empty folder created between the two is replaced.
 pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     crash_point();
 

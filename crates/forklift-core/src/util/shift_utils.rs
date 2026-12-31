@@ -765,6 +765,9 @@ pub fn first_blocked_rewrite(
 /// same-path removal would otherwise fail (`EISDIR`/`EEXIST`) for a type flip in either
 /// direction.
 ///
+/// It stops at the first failure, so its caller runs [`check_planned_paths`] over the operations
+/// first (the collision checks do). Only a recovery that can run again goes without.
+///
 /// # Arguments
 /// * `ops`          - The file operations to apply.
 /// * `removed_dirs` - The directories a diff found source-only (deepest first).
@@ -906,7 +909,8 @@ fn prefetched(blob: Option<(&str, DirEntryType)>) -> Option<&str> {
 /// Run a materializer's writes in order on this thread while their blobs load ahead on worker
 /// threads (see [`fanout_utils::prefetch_in_order`]): reconstructing a blob from its delta chain
 /// is CPU work that overlaps, while the file system serializes the writes themselves, so they
-/// stay on one thread. Below [`PREFETCH_THRESHOLD`] blobs to load, each write loads its own.
+/// stay on one thread. Below [`PREFETCH_THRESHOLD`] blobs to load, each write loads its own. The
+/// caller checks the paths first, as for [`apply_ops`].
 ///
 /// # Arguments
 /// * `items` - The writes, in the order they must land.
@@ -1297,13 +1301,14 @@ fn check_folder_is_writable(path: &str, folder: &Path) -> Result<(), String> {
         )
     };
 
-    // Not `EPERM`: an old container sandbox answers that to a system call it does not know.
-    if answer != 0
-        && matches!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::EACCES | libc::EROFS)
-        )
-    {
+    // `EPERM` is an immutable folder on macOS, but on Linux also what an old container sandbox
+    // answers to a system call it does not know.
+    let refused = match std::io::Error::last_os_error().raw_os_error() {
+        Some(libc::EACCES | libc::EROFS) => true,
+        Some(libc::EPERM) => cfg!(target_os = "macos"),
+        _ => false,
+    };
+    if answer != 0 && refused {
         return Err(format!(
             "Refusing to change {:?}: you have no permission to write to its folder {:?}. Make \
             that folder writable, then run the command again.",

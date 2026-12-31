@@ -308,10 +308,28 @@ fn a_change_in_a_read_only_folder_is_refused_before_anything_changes() {
         return;
     }
 
-    assert!(!refused.status.success(), "{}", text(&refused));
-    assert!(text(&refused).contains("no permission to write to its folder"), "{}", text(&refused));
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut refusals = vec![refused];
+
+    // An immutable folder takes no rename either, whatever its permission bits say.
+    #[cfg(target_os = "macos")]
+    {
+        let set_flag = |flag: &str| {
+            let status = Command::new("chflags").arg(flag).arg(warehouse.path("vendor")).status();
+            assert!(status.unwrap().success());
+        };
+        set_flag("uchg");
+        refusals.push(warehouse.command(&["shift", "feature"]).output().unwrap());
+        set_flag("nouchg");
+    }
+
+    for refused in refusals {
+        let said = text(&refused);
+        assert!(!refused.status.success(), "{said}");
+        assert!(said.contains("no permission to write to its folder"), "{said}");
+    }
     assert_eq!(std::fs::read(warehouse.path("a.txt")).unwrap(), b"old\n");
-    warehouse.assert_clean("after the refusal");
+    warehouse.assert_clean("after the refusals");
 
     warehouse.run_ok(&["shift", "feature"]);
     assert_eq!(std::fs::read(warehouse.path("vendor/lib.c")).unwrap(), b"new\n");

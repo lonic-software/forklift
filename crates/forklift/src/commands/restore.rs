@@ -304,7 +304,8 @@ fn skipped_by_directory_restore(
 
 /// The files under the directory at `key` whose changes restoring it would discard, refusing a
 /// file the restore could not write: one aliased by another spelling, one under a non-directory,
-/// one replaced by a folder, or one to rewrite in a folder this user cannot write to. Nothing is written, not even fresh stat data.
+/// one replaced by a folder, or one to rewrite in a folder this user cannot write to. Nothing is
+/// written, not even fresh stat data.
 ///
 /// # Arguments
 /// * `ledger` - The registered set.
