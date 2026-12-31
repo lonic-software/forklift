@@ -1492,6 +1492,9 @@ The executable bit merges like content: the side that changed a file's bit from 
 common ancestor wins, so a `chmod -x` on one side survives an edit on the other, for
 binary and large files too.
 
+A name that is a file on one side and a folder on the other, changed on both, is refused before
+anything is written. Rename it on one side, stack that, and consolidate again.
+
 Requires a clean warehouse before it starts.
 
 ### `deliver` — squash a draft onto a target, keeping the trail

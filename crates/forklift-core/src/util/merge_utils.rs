@@ -1608,6 +1608,41 @@ fn merge_skips_subtree(base: Option<&str>, ours: Option<&str>, theirs: Option<&s
     ours == theirs || theirs == base
 }
 
+/// Refuse a name that is a file on one side and a folder on the other when both sides changed it.
+/// [`merge_directory`] compares files and folders apart, and no merged tree can hold both.
+///
+/// # Arguments
+/// * `files`   - The file at `path` in the base, ours and theirs.
+/// * `folders` - The hash of the folder at `path` in the base, ours and theirs.
+fn refuse_file_against_folder(
+    path: &str,
+    files: [Option<&(String, DirEntryType)>; 3],
+    folders: [Option<&str>; 3],
+    scope: &PathScope,
+) -> Result<(), String> {
+    let [base, ours, theirs] = [0, 1, 2].map(|side| (files[side], folders[side]));
+
+    let (our_kind, their_kind) = match (ours, theirs) {
+        ((Some(_), None), (None, Some(_))) => ("file", "folder"),
+        ((None, Some(_)), (Some(_), None)) => ("folder", "file"),
+        _ => return Ok(()),
+    };
+
+    if ours == base || theirs == base {
+        return Ok(());
+    }
+
+    if scope.classify(path) == ScopeClass::OutOfScope {
+        return Err(scope_utils::out_of_scope_conflict_refusal(path).into());
+    }
+
+    Err(format!(
+        "\"{}\" is a {} on our side and a {} on theirs, and both sides changed it, so they cannot be \
+        merged. No file was changed. Rename it on one side, stack that, then try again.",
+        path, our_kind, their_kind
+    ))
+}
+
 /// Merge one directory level of the three trees (recursively).
 ///
 /// In a scoped bay the `scope` classifier gates every entry **before** any content is loaded:
@@ -1624,7 +1659,6 @@ fn merge_directory(
     scope: &PathScope,
     pending: &mut Vec<PendingAction>,
 ) -> Result<(), String> {
-    use crate::enums::dir_entry_type::DirEntryType;
     use crate::model::tree_item::TreeItem;
     use std::collections::BTreeMap;
 
@@ -1640,6 +1674,17 @@ fn merge_directory(
     let base_files = collect_files(base);
     let our_files = collect_files(ours);
     let their_files = collect_files(theirs);
+
+    let collect_subtrees = |tree: Option<&TreeItem>| -> BTreeMap<String, String> {
+        tree.map(|t| {
+            t.get_subtrees().map(|(name, item)| (name.clone(), item.hash.clone())).collect()
+        })
+        .unwrap_or_default()
+    };
+
+    let base_subtrees = collect_subtrees(base);
+    let our_subtrees = collect_subtrees(ours);
+    let their_subtrees = collect_subtrees(theirs);
 
     let mut names: std::collections::BTreeSet<&String> = std::collections::BTreeSet::new();
     names.extend(base_files.keys());
@@ -1660,6 +1705,13 @@ fn merge_directory(
         if scope.requires_directory(&path) {
             return Err(scope_utils::type_changed_refusal(&path).into());
         }
+
+        let folders = [
+            base_subtrees.get(name).map(String::as_str),
+            our_subtrees.get(name).map(String::as_str),
+            their_subtrees.get(name).map(String::as_str),
+        ];
+        refuse_file_against_folder(&path, [b, o, t], folders, scope)?;
 
         // Nothing to do when both sides agree, or their side is unchanged since the base.
         if o == t || t == b {
@@ -1849,17 +1901,6 @@ fn merge_directory(
     }
 
     // Recurse into subtrees.
-    let collect_subtrees = |tree: Option<&TreeItem>| -> BTreeMap<String, String> {
-        tree.map(|t| {
-            t.get_subtrees().map(|(name, item)| (name.clone(), item.hash.clone())).collect()
-        })
-        .unwrap_or_default()
-    };
-
-    let base_subtrees = collect_subtrees(base);
-    let our_subtrees = collect_subtrees(ours);
-    let their_subtrees = collect_subtrees(theirs);
-
     let mut subtree_names: std::collections::BTreeSet<&String> = std::collections::BTreeSet::new();
     subtree_names.extend(base_subtrees.keys());
     subtree_names.extend(our_subtrees.keys());

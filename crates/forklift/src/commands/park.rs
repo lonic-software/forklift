@@ -2,6 +2,7 @@ use crate::commands::merge_abort;
 use crate::output::{self, CommandOutput};
 use chrono::Utc;
 use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+use forklift_core::enums::dir_entry_type::DirEntryType;
 use forklift_core::enums::parcel_action_type::ParcelActionType;
 use forklift_core::error::sanitize;
 use forklift_core::model::parcel::Parcel;
@@ -440,6 +441,24 @@ enum Unpark {
     Pop,
 }
 
+/// What stands in the way of writing the new file `path`: a folder at `path`, or a file where one of
+/// its folders goes. One the parked work's base holds too is no obstacle, since the parked changes
+/// take it away.
+fn entry_in_the_way<'a>(base: &str, head: &str, path: &'a str) -> Result<Option<&'a str>, String> {
+    let above = path.match_indices('/').map(|(end, _)| (&path[..end], false));
+
+    for (place, is_the_file) in above.chain([(path, true)]) {
+        let Some(entry) = object_utils::resolve_tree_entry(head, place)? else { return Ok(None) };
+
+        if (entry.1 == DirEntryType::Tree) == is_the_file {
+            let in_base = object_utils::resolve_tree_entry(base, place)?;
+            return Ok((in_base != Some(entry)).then_some(place));
+        }
+    }
+
+    Ok(None)
+}
+
 /// The sentence an un-park of an entry `heal` recovered adds.
 const RECOVERED_NOTE: &str = "Heal recovered this park from the object store, so it may be work that was \
     already popped or dropped.";
@@ -521,6 +540,9 @@ fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
 
         if in_base != in_head {
             conflicts.push(path);
+        } else if let (FileOp::Write { .. }, None) = (op, &in_head) {
+            let blocker = entry_in_the_way(&parked_base_tree, &head_tree_hash, path)?;
+            conflicts.extend(blocker.filter(|path| !conflicts.contains(path)));
         }
     }
 
@@ -531,14 +553,6 @@ fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
         alias_utils::split_collisions(&shift_utils::collect_collisions(&ops, &removed_dirs)?);
     conflicts.extend(untracked.iter().map(String::as_str));
 
-    if !aliases.is_empty() {
-        return Err(format!(
-            "Un-parking would write two entries this file system treats as one file:\n  {}\n\
-            Rename one of them on a case-sensitive file system first.",
-            aliases.join("\n  ")
-        ));
-    }
-
     if !conflicts.is_empty() {
         return Err(format!(
             "The parked changes conflict with the current state of these files:\n  {}\n\
@@ -547,6 +561,14 @@ fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
             conflicts.join("\n  "),
             parked_base,
             if entry.recovered { format!(" {}", RECOVERED_NOTE) } else { String::new() }
+        ));
+    }
+
+    if !aliases.is_empty() {
+        return Err(format!(
+            "Un-parking would write two entries this file system treats as one file:\n  {}\n\
+            Rename one of them on a case-sensitive file system first.",
+            aliases.join("\n  ")
         ));
     }
 
@@ -1475,7 +1497,6 @@ mod tests {
     /// Store a tree of `folders` (each a name and its flat files) beside the flat `files`; returns
     /// the tree's hash.
     fn store_folders(folders: &[(&str, Files)], files: Files) -> String {
-        use forklift_core::enums::dir_entry_type::DirEntryType;
         use forklift_core::model::tree_item::TreeItem;
 
         let flat = object_utils::load_tree(&test_support::store_files(files)).unwrap();
