@@ -16,25 +16,35 @@ usage() {
     exit 2
 }
 
-# The added lines between two blobs, as "<first line>:<count> ...". Only the @@ lines are read, and a
-# line of content never starts with one.
-added_ranges() {
+# The changes between two blobs, as "<first line>:<added lines>:<removed comment lines> ...". A change
+# that only removes lines names the line before them.
+changes() {
     git diff --no-color --no-ext-diff --no-textconv --inter-hunk-context=0 -U0 "$1" "$2" |
-        awk '/^@@ / { n = split(substr($3, 2), at, ",") == 1 ? 1 : at[2]; if (n > 0) printf "%s:%s ", at[1], n }'
+        awk '/^@@ / { if (hunk) printf "%s:%d ", hunk, gone
+                      n = split(substr($3, 2), at, ",") == 1 ? 1 : at[2]; hunk = at[1] ":" n; gone = 0; next }
+             hunk && /^-[ \t]*\/\// { gone++ }
+             END { if (hunk) printf "%s:%d", hunk, gone }'
 }
 
 # Reads one file on stdin and prints "sum\t<code>\t<comment>" for its added lines,
 # "long\t<file>:<line>\t<lines>" for each over-long comment of which at least half is added, and
 # "list\t<file>:<line>" for each added heading of an argument or result list. "over", with the fields of
-# "long", is a comment past the 20-line limit that is mostly new or was within it without its new lines.
+# "long", is a comment past the 20-line limit that is mostly new or was within it before.
 measure() {
     awk -v ranges="$2" '
         BEGIN { name = ARGV[1]; ARGV[1] = ""
                 n = split(ranges, r, " ")
-                for (i = 1; i <= n; i++) { split(r[i], p, ":"); for (j = 0; j < p[2]; j++) added[p[1] + j] = 1 } }
+                for (i = 1; i <= n; i++) { split(r[i], p, ":"); for (j = 0; j < p[2]; j++) added[p[1] + j] = 1
+                    first[i] = p[1]; last[i] = p[1] + (p[2] ? p[2] - 1 : 1); gone[i] = p[3] } }
+        # The length before the change of the comment being closed.
+        function old_length(   i, was) {
+            was = len - fresh
+            for (i = 1; i <= n; i++) if (first[i] < start + len && last[i] >= start) was += gone[i]
+            return was
+        }
         function close_run() {
             if (fresh * 2 >= len && len > (kind == "doc" ? 8 : 4)) print "long\t" name ":" start "\t" len
-            if (fresh && len > 20 && (fresh * 2 >= len || len - fresh <= 20)) print "over\t" name ":" start "\t" len
+            if (fresh && len > 20 && (fresh * 2 >= len || old_length() <= 20)) print "over\t" name ":" start "\t" len
             len = 0; fresh = 0; kind = ""
         }
         { sub(/\r$/, ""); line = $0; sub(/^[ \t]+/, "", line)
@@ -56,8 +66,8 @@ report() {
             case "$status" in R*) IFS= read -r -d '' file ;; esac
             case "$mode" in 100*) ;; *) continue ;; esac # A link or a submodule has no code.
             case "$old" in
-                *[!0]*) ranges="$(added_ranges "$old" "$new")" || exit 1 ;;
-                *) ranges="1:$(git cat-file blob "$new" | awk 'END { print NR }')" || exit 1 ;;
+                *[!0]*) ranges="$(changes "$old" "$new")" || exit 1 ;;
+                *) ranges="1:$(git cat-file blob "$new" | awk 'END { print NR }'):0" || exit 1 ;;
             esac
             git cat-file blob "$new" | measure "$file" "$ranges" || exit 1
         done
