@@ -2077,6 +2077,15 @@ async fn a_head_untrusted_lift_commits_over_s3_and_dynamodb() {
         let stranger = "0".repeat(64);
         let read = head.objects.get_many(&[stranger.clone(), main_head.clone()]);
         assert!(matches!(read[0], Ok(None)) && matches!(read[1], Ok(Some(_))), "in order");
+
+        // A batch reads its rounds through `get_within`: the same reads, stopping at the first
+        // object that does not fit beside the ones before it.
+        let main_size = read[1].as_ref().expect("read").as_ref().expect("stored").len() as u64;
+        let asked = [stranger.clone(), main_head.clone(), main_head.clone()];
+        let whole = head.objects.get_within(&asked, 2 * main_size);
+        assert!(whole.len() == 3 && matches!(whole[0], Ok(None)) && whole[1] == read[1] && whole[2] == read[1]);
+        assert_eq!(head.objects.get_within(&asked, 2 * main_size - 1).len(), 2, "the third does not fit");
+        assert_eq!(head.objects.get_within(&asked[1..], 0).len(), 1, "the first is always read");
         let holds = head.holds("main", &[main_head.clone(), stranger.clone()]).expect("holds");
         assert_eq!(holds[&main_head], forklift_core::model::remote::HoldAnswer::Held);
         assert_eq!(holds[&stranger], forklift_core::model::remote::HoldAnswer::NotHeld);

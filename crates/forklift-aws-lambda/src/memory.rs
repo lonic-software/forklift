@@ -53,6 +53,9 @@ pub struct MemoryObjectStore {
     /// When set, `access`/`put_target` answer with a presigned-style URL under this base
     /// instead of serving bytes directly — the AWS deployment's behaviour.
     redirect_base: Option<String>,
+    /// How many signature sidecars have been looked for — each one an S3 `GET` in the real
+    /// backend.
+    signature_reads: AtomicUsize,
     /// How long each object read takes, standing in for a slow store.
     read_delay: Option<std::time::Duration>,
     /// Redaction work objects, keyed by name — the stand-in for the `redaction-work/{wh}/`
@@ -129,6 +132,11 @@ impl MemoryObjectStore {
         self.reads.load(Ordering::Relaxed)
     }
 
+    /// How many signature sidecars have been looked for — an S3 `GET` apiece.
+    pub fn signature_reads(&self) -> usize {
+        self.signature_reads.load(Ordering::Relaxed)
+    }
+
     /// Forget the read count, to measure one operation in isolation.
     pub fn reset_reads(&self) {
         self.reads.store(0, Ordering::Relaxed);
@@ -189,6 +197,30 @@ impl ObjectStore for MemoryObjectStore {
         Ok(self.objects.lock().unwrap().get(hash).cloned())
     }
 
+    /// Reads concurrently, as the S3 backend does: however many objects it answers for, it takes
+    /// the read delay once. Only those count as reads.
+    fn get_within(&self, hashes: &[String], byte_limit: u64) -> Vec<Result<Option<Vec<u8>>, String>> {
+        if let Some(delay) = self.read_delay {
+            std::thread::sleep(delay);
+        }
+
+        let objects = self.objects.lock().unwrap();
+        let mut held = 0;
+        let mut answers = Vec::new();
+
+        for hash in hashes {
+            let object = objects.get(hash);
+            held += object.map_or(0, |bytes| bytes.len() as u64);
+            if held > byte_limit && !answers.is_empty() {
+                break;
+            }
+            answers.push(Ok(object.cloned()));
+        }
+        self.reads.fetch_add(answers.len(), Ordering::Relaxed);
+
+        answers
+    }
+
     fn put_verified(&self, hash: &str, bytes: &[u8]) -> Result<PutOutcome, String> {
         let actual = object_utils::hash_object_bytes(bytes);
 
@@ -212,6 +244,8 @@ impl ObjectStore for MemoryObjectStore {
     }
 
     fn get_signature(&self, parcel_hash: &str) -> Result<Option<Vec<u8>>, String> {
+        self.signature_reads.fetch_add(1, Ordering::Relaxed);
+
         Ok(self.signatures.lock().unwrap().get(parcel_hash).cloned())
     }
 

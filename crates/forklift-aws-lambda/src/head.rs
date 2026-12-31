@@ -36,7 +36,7 @@
 //! See `blocking.rs`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -69,9 +69,12 @@ use crate::store::{
 };
 
 mod chunks;
+mod read_ahead;
 mod redaction;
 mod seal;
 mod withholding;
+
+use read_ahead::ReadAhead;
 
 pub use chunks::{fixture_items as chunk_fixture_items, items_read as chunk_items_read, refuses_promotion as chunk_promotion_refused, Withheld, ROUND_RETRY_AFTER_SECONDS};
 pub use redaction::{delete_if_applied_served as delete_if_redaction_applied, AppliedCopies, is_applied as redaction_applied, record_state as redaction_record};
@@ -173,10 +176,11 @@ const MAX_CACHED_OFFICE_STATES: usize = 32;
 /// read round already in flight to finish.
 const HOLDS_ANSWER_RESERVE: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// How long before the invocation deadline a `batch` stops mirroring objects, leaving the time to
-/// finish the one object already in flight, offload the bundle and answer. A 37.5 MiB answer took
-/// about 1.4 s cold on a 512 MB function (docs/DEPLOYMENT.md "Memory sizing"), so this covers the
-/// byte budget plus one maximal object several times over.
+/// How long before the invocation deadline a `batch` stops reading objects from the store, leaving
+/// the time to finish the round of reads already in flight, carry the objects in hand and those the
+/// scratch holds, offload the bundle and answer. A 37.5 MiB answer took about 1.4 s cold on a
+/// 512 MB function (docs/DEPLOYMENT.md "Memory sizing"), so this covers the byte budget plus one
+/// maximal object more than twice over.
 pub const BATCH_ANSWER_RESERVE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How many times a pallet delete decides afresh when its commit is refused because the office or
@@ -1722,17 +1726,20 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
     /// `POST /v1/objects/batch` — many objects in one bundle-format stream (forklift's
     /// packfile moment). Objects the store lacks are simply absent; the client falls back
-    /// to loose fetches. Each object is mirrored into the scratch and written into the bundle as
-    /// it arrives, in request order.
+    /// to loose fetches. Objects are read from the store several at a time ([`ReadAhead`]), then
+    /// each is mirrored into the scratch and written into the bundle, in request order. A bundle
+    /// carries no signatures, so none are read here.
     ///
     /// The answer stops early, with what it has, once the bundle holds [`BATCH_BYTE_BUDGET`]
     /// object bytes or the invocation deadline is within [`BATCH_ANSWER_RESERVE`] — a request
     /// may name 512 objects of up to 64 MiB each, and the function has neither the memory nor the
     /// time for that. It always looks for the first requested object, and the byte budget never
-    /// stops an answer that carries nothing. An answer that stopped before looking for every
-    /// requested object is marked with why it stopped — whether or not the store holds the ones it
-    /// skipped, which it did not stop to find out. A budget cut sends the client back for the rest;
-    /// a deadline cut sends it to fetching the rest one object at a time.
+    /// stops an answer that carries nothing. The deadline stops it only where it would read from
+    /// the store again: up to there, objects already read and objects the scratch holds are still
+    /// carried. An answer that stopped before looking for every requested object is marked with why
+    /// it stopped — whether or not the store holds the ones it skipped, which it did not stop to
+    /// find out. A budget cut sends the client back for the rest; a deadline cut sends it to
+    /// fetching the rest one object at a time.
     ///
     /// The bundle is the one *response* that has no small bound — it is as large as the
     /// objects asked for, up to that budget — so a store that can offload it hands back a
@@ -1760,14 +1767,20 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let (bundle, cut) = scratch.scoped(|| -> HeadResult<(Vec<u8>, Option<BatchCut>)> {
             let mut bundle = bundle_utils::BundleWriter::new().map_err(HeadError::internal)?;
             let mut seen: HashSet<&str> = HashSet::new();
+            let wanted: Vec<&String> = hashes.iter()
+                .filter(|hash| seen.insert(hash.as_str()) && !withheld(hash))
+                .collect();
+            let mut unread = VecDeque::new();
+            for hash in &wanted {
+                if !file_utils::does_object_exist(hash).map_err(HeadError::internal)? {
+                    unread.push_back((*hash).clone());
+                }
+            }
+            let mut ahead = ReadAhead::new(&self.objects, unread);
             let mut cut = None;
 
-            for hash in hashes {
-                if !seen.insert(hash.as_str()) || withheld(hash) {
-                    continue;
-                }
-
-                cut = self.batch_answer_cut(&bundle, seen.len() > 1);
+            for (index, hash) in wanted.into_iter().enumerate() {
+                cut = self.batch_answer_cut(&bundle, false);
                 if cut.is_some() {
                     break;
                 }
@@ -1788,9 +1801,20 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     None
                 };
 
+                // Neither in the scratch nor in hand, so it takes another read from the store.
+                if mirrored.is_none() && index > 0 && !ahead.holds(hash) {
+                    cut = self.batch_answer_cut(&bundle, true);
+                    if cut.is_some() {
+                        break;
+                    }
+                }
+
                 let object = match mirrored {
                     Some(bytes) => Some(bytes),
-                    None => match self.objects.get(hash).map_err(HeadError::internal)? {
+                    None => match ahead
+                        .take(hash, bundle.room(self.batch_byte_budget))
+                        .map_err(HeadError::internal)?
+                    {
                         Some(bytes) => {
                             // Bytes the store holds that core would not take in are refused by
                             // name, not answered as a failure of this head's own. Told apart only
@@ -1812,16 +1836,6 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 if let Some(object) = object {
                     bundle.push(hash, &object).map_err(HeadError::internal)?;
                 }
-
-                if sign_utils::load_raw_parcel_signature(hash).map_err(HeadError::internal)?.is_none()
-                {
-                    if let Some(sidecar) =
-                        self.objects.get_signature(hash).map_err(HeadError::internal)?
-                    {
-                        sign_utils::store_raw_parcel_signature(hash, &sidecar)
-                            .map_err(HeadError::internal)?;
-                    }
-                }
             }
 
             Ok((bundle.finish().map_err(HeadError::internal)?, cut))
@@ -1835,23 +1849,22 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         Ok(BatchResult { delivery, cut })
     }
 
-    /// Whether a `batch` answer holding `bundle` stops before looking for its next object, and
-    /// why: it has `looked` for an object already and the invocation deadline is within the answer
-    /// reserve, or it carries an object and is past the byte budget. The deadline counts lookups of
-    /// objects the store lacks too, since on a slow store those spend the time as surely as reads
-    /// do. It is judged first, so an answer that meets both rules says it ran short of time — the
-    /// cut that tells the client not to ask again.
-    fn batch_answer_cut(&self, bundle: &bundle_utils::BundleWriter, looked: bool) -> Option<BatchCut> {
-        let out_of_time = looked && self.deadline.is_some_and(|deadline| {
+    /// Whether a `batch` answer holding `bundle` stops here, and why: it carries an object and is
+    /// past the byte budget, or its next object `needs_read` from the store and the invocation
+    /// deadline is within the answer reserve. The deadline counts lookups of objects the store
+    /// lacks too, since on a slow store those spend the time as surely as reads do. An answer that
+    /// meets both bounds says it ran short of time — the cut that tells the client not to ask
+    /// again.
+    fn batch_answer_cut(&self, bundle: &bundle_utils::BundleWriter, needs_read: bool) -> Option<BatchCut> {
+        let short_of_time = self.deadline.is_some_and(|deadline| {
             deadline.duration_since(SystemTime::now()).unwrap_or_default() < self.batch_answer_reserve
         });
 
-        if out_of_time {
-            Some(BatchCut::Deadline)
-        } else if bundle.is_full(self.batch_byte_budget) {
-            Some(BatchCut::Budget)
-        } else {
-            None
+        match (bundle.is_full(self.batch_byte_budget), short_of_time) {
+            (true, false) => Some(BatchCut::Budget),
+            (true, true) => Some(BatchCut::Deadline),
+            (false, true) if needs_read => Some(BatchCut::Deadline),
+            (false, _) => None,
         }
     }
 

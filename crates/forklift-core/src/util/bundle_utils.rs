@@ -551,8 +551,8 @@ pub struct PartialBundle {
 
 /// A partial bundle written one object at a time, for a caller that has each object's bytes in
 /// hand already and so need not read them back from the store: a serverless head mirroring a
-/// batch from its object store pushes each object as it arrives, and stops when its answer is
-/// big enough.
+/// batch from its object store pushes each object once it has read it, and stops when its answer
+/// is big enough.
 pub struct BundleWriter {
     encoder: zstd::stream::Encoder<'static, Vec<u8>>,
     written: HashSet<String>,
@@ -584,6 +584,11 @@ impl BundleWriter {
     /// through and a client asking again for the rest always asks for less.
     pub fn is_full(&self, byte_budget: u64) -> bool {
         !self.is_empty() && self.object_bytes >= byte_budget
+    }
+
+    /// How many more object bytes the bundle takes before it [`is_full`](Self::is_full).
+    pub fn room(&self, byte_budget: u64) -> u64 {
+        byte_budget.saturating_sub(self.object_bytes)
     }
 
     /// Append the object `hash` whose bytes are `object_bytes`, which the caller has verified
