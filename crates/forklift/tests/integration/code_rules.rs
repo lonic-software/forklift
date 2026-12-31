@@ -2,7 +2,6 @@
 //! session, and `docs/guide/code-rules.md` holds the full text. This test keeps the two lists the
 //! same; it says nothing about whether the code follows them.
 
-#[allow(dead_code)] // The half of the module that launches binaries is not used here.
 use crate::common;
 
 use common::repository_root;

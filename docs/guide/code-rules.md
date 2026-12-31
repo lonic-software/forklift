@@ -232,9 +232,10 @@ long paths inside functions.
 
 ### S15. No warnings
 
-The compiler and Clippy report nothing, on any platform and with any feature set. `main` has no
-warnings and CI fails on the first one, so a warning you see comes from your change, and "it was
-there before" is never the answer.
+The compiler and Clippy report nothing: on Linux, macOS and Windows with the default features, and on
+Linux with every feature. CI fails on the first warning there, so `main` has none and a warning you
+see comes from your change. "It was there before" is never the answer: one that CI does not cover
+gets fixed too.
 
 - **Do:** fix what it points at. Code only one platform uses gets that platform's `#[cfg]`.
 - **Not:** `#[allow]`, a `_` in front of the name, or a call that only makes the item look used.

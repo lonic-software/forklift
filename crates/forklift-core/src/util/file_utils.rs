@@ -2575,6 +2575,10 @@ fn barrier_sync(
 #[cfg(unix)]
 fn sync_touched_directories(
     touched_parents: &BTreeSet<PathBuf>,
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_variables, reason = "only macOS flushes the device cache")
+    )]
     flush_via: &Path,
 ) -> Result<(), String> {
     let mut first_error: Option<String> = None;
@@ -2584,8 +2588,6 @@ fn sync_touched_directories(
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
-    let _ = flush_via;
     #[cfg(target_os = "macos")]
     if !touched_parents.is_empty() {
         if let Err(e) = macos_flush_device_cache(flush_via) {
