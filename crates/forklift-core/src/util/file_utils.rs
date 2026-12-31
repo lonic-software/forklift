@@ -3028,9 +3028,8 @@ fn create_object_folder(object: &DurablePath) -> Result<(), String> {
 /// * `Ok(Vec<u8>)` - The decompressed bytes of the object.
 /// * `Err(String)` - The error message.
 ///
-/// This owns-the-bytes form is for callers that keep the object (a network response body, a
-/// bundle sink, a value stored in a struct). Callers that only *borrow* the bytes to parse them
-/// (`object_utils::load_tree`/`load_blob`, the pack delta-base reads) should use
+/// This owns-the-bytes form is for callers that need a `Vec` of their own. Callers that only read
+/// the bytes, to parse them, bundle them or answer a request with them, should use
 /// [`retrieve_object_by_hash_shared`], which hands back the cached `Arc` so a hit is a pointer
 /// clone and the one cached allocation is shared instead of copied.
 pub fn retrieve_object_by_hash(hash: &str) -> Result<Vec<u8>, String> {

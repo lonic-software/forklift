@@ -363,11 +363,11 @@ for pointer-sized, in-memory work (milestone D, P1/P2):
 
 - **Read cache (`file_utils`).** Entries were already `Arc`-shared, but a hit `clone`d the *bytes*
   out under the lock. It now clones the `Arc` (a pointer bump) and returns it —
-  `retrieve_object_by_hash_shared` hands the shared allocation to the borrow-only readers
-  (`object_utils::load_tree`/`load_blob`, the pack delta-base reads in `pack_utils`), and
-  `retrieve_object_by_hash` still returns owned `Vec<u8>` for the callers that keep the bytes (the
-  server's object-GET, bundles) — but that one copy now happens **outside** the lock. So the
-  critical section is a pointer clone regardless of object size.
+  `retrieve_object_by_hash_shared` hands the shared allocation to the callers that only read it
+  (`object_utils::load_tree`/`load_blob`, the pack delta-base reads in `pack_utils`, bundles, the
+  server's object-GET), and `retrieve_object_by_hash` still returns an owned `Vec<u8>` to the
+  callers that take one — but that one copy now happens **outside** the lock. So the critical
+  section is a pointer clone regardless of object size.
 - **Graph cache (`graph_utils`).** `with_shard` took the cache lock and then did the shard-file
   `read`+`parse` inside it; `persist_records` and eviction wrote (fsync included) inside it. Now
   the lock is taken only to serve a resident shard or to install/mutate one: a cold shard is
@@ -400,8 +400,8 @@ worth recording honestly:
   **same** cached object at once, and these loops rarely do.
 
 So the lever's real beneficiary is **concurrency the single-process CLI cannot reproduce**: a
-multi-warehouse server serving the same hot objects to many clients (its object-GET now copies
-outside the cache lock), or many concurrent ancestry queries on one warehouse (each graph shard
+multi-warehouse server serving the same hot objects to many clients (its object-GET now sends
+the cached buffer itself), or many concurrent ancestry queries on one warehouse (each graph shard
 read/flush is now off the global lock). What the rework still does **not** help is unchanged:
 `checkout`/`materialize` (bound by the *filesystem* metadata wall) and `consolidate`'s write tail
 (that same wall) — a storage-format change (writing packs directly) is the only lever there, and

@@ -3883,24 +3883,26 @@ async fn post_objects_batch(State(state): State<Arc<AppState>>,
 
 /// `GET /v1/objects/{hash}` — the raw object bytes.
 ///
-/// This buffers the whole object in memory. `put_object` below buffers the whole request body too,
-/// and *that* side is bounded by the default-on body cap (`DefaultBodyLimit`, wired to
+/// This holds the whole object in memory. Downloads of an object the read cache holds share the
+/// cache's buffer instead of each taking a copy. `put_object` below buffers the whole request body
+/// too, and *that* side is bounded by the default-on body cap (`DefaultBodyLimit`, wired to
 /// `MAX_OBJECT_BYTES` — 64 MiB — unless `max_body_mb` overrides it): a request larger than the cap
 /// is rejected by the framework before this handler's body even runs. `get_object`'s bound is a
 /// different, write-side guarantee: `store_object_bytes`/`store_object_stream` refuse to *write* an
 /// over-ceiling object (W7), and post-chunking a blob is below the chunk threshold and a chunk is
 /// `<=` 4 MiB — so any object *authored under this policy* that a healthy GET can reach is already
-/// `<= MAX_OBJECT_BYTES` by construction, not because this handler enforces anything on the way out.
-/// **The one exception, by design:** a grandfathered pre-ceiling blob (imported from an old-version
-/// bundle before `MAX_OBJECT_BYTES` existed) stays readable forever — the ceiling gates writes and
-/// imports, never reads — so `get_object` serves it whole and genuinely unbounded; that is the
-/// documented cost of "old data stays readable," not an oversight here. True streaming of these two
-/// handlers (to match the AWS head's presigned-URL data plane) is deliberately not done: a streamed
-/// `GET` would have to bypass `retrieve_object_by_hash`, which content-verifies before returning and
-/// reconstructs packed/delta objects in memory — i.e. rework the store read API, not just the
-/// handler — and a streamed `PUT` would need a new ceiling-enforcing, EOF-terminated streaming store
-/// variant plus an async→sync body bridge. Neither is a handler-local change, and neither closes the
-/// grandfathered-blob gap above, so the boundedness is left as described rather than reworked here.
+/// `<= MAX_OBJECT_BYTES` by construction, not because this handler enforces anything on the way
+/// out. **The one exception, by design:** a grandfathered pre-ceiling blob (imported from an
+/// old-version bundle before `MAX_OBJECT_BYTES` existed) stays readable forever — the ceiling gates
+/// writes and imports, never reads — so `get_object` serves it whole and genuinely unbounded; that
+/// is the documented cost of "old data stays readable," not an oversight here. True streaming of
+/// these two handlers (to match the AWS head's presigned-URL data plane) is deliberately not done:
+/// a streamed `GET` would have to bypass `retrieve_object_by_hash_shared`, which content-verifies
+/// before returning and reconstructs packed/delta objects in memory — i.e. rework the store read
+/// API, not just the handler — and a streamed `PUT` would need a new ceiling-enforcing,
+/// EOF-terminated streaming store variant plus an async→sync body bridge. Neither is a
+/// handler-local change, and neither closes the grandfathered-blob gap above, so the boundedness is
+/// left as described rather than reworked here.
 async fn get_object(State(state): State<Arc<AppState>>,
                     Path(params): Path<PathParams>) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
@@ -3928,12 +3930,22 @@ async fn get_object(State(state): State<Arc<AppState>>,
             return Err((StatusCode::NOT_FOUND, format!("No object {} exists.", hash)));
         }
 
-        file_utils::retrieve_object_by_hash(&hash).map_err(internal)
+        file_utils::retrieve_object_by_hash_shared(&hash).map_err(internal)
     }).await;
 
     match result {
-        Ok(bytes) => bytes.into_response(),
+        Ok(object) => Bytes::from_owner(SharedObject(object)).into_response(),
         Err(error) => error_response(error),
+    }
+}
+
+/// An object's bytes as the store shares them, in the form [`Bytes::from_owner`] takes: an
+/// `Arc<Vec<u8>>` is not itself an `AsRef<[u8]>`.
+struct SharedObject(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedObject {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
     }
 }
 
@@ -6801,6 +6813,34 @@ mod tests {
                 .filter(|hash| forklift_core::util::file_utils::does_object_exist(hash).unwrap()).collect();
             assert_eq!(landed, carried, "{}", what);
         }
+    }
+
+    /// A downloaded object is answered from the buffer the read cache holds, not from a copy of it.
+    ///
+    /// Revert: answer from an owned copy of the object → the body starts at another address → red.
+    #[tokio::test]
+    async fn an_object_download_shares_the_cached_buffer() {
+        use tokio_stream::StreamExt;
+
+        let (root, _scope) = trust_warehouse("object-shared");
+        // Small enough for the read cache to keep: an object it does not keep has no shared buffer.
+        let mut blob = forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
+            &forklift_core::model::blob::Blob { content: vec![7u8; 64 * 1024] },
+        );
+        blob.store().unwrap();
+        let cached = forklift_core::util::file_utils::retrieve_object_by_hash_shared(&blob.hash).unwrap();
+        let mut params = PathParams::new();
+        params.insert("hash".to_string(), blob.hash.clone());
+
+        let response = get_object(State(Arc::new(single_mode_state(root))), Path(params)).await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "application/octet-stream");
+        let mut frames = response.into_body().into_data_stream();
+        let body = frames.next().await.expect("the object's bytes").unwrap();
+        assert_eq!(body.as_ref(), blob.content.as_slice());
+        assert_eq!(body.as_ptr(), cached.as_ptr(), "the answer must share the cached buffer");
+        assert!(frames.next().await.is_none(), "the whole object is one frame");
     }
 
     /// A plain (unframed) error passes through with no code — an older client ignores the absent
