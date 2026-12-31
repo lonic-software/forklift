@@ -256,13 +256,15 @@ fn put_back_file_above(
         }
     };
 
-    // A path with nothing staged and no stopped load has nothing to undo. One that cannot be read
-    // is reset all the same.
+    // A path that is no registered folder, with nothing staged and no stopped load, has nothing to
+    // undo. A folder may be empty, and one that cannot be read is reset all the same.
     let stopped = || {
         load_guard_utils::recorded()
-            .is_none_or(|roots| roots.iter().any(|root| path_utils::covers(path.as_key(), root)))
+            .is_some_and(|roots| roots.iter().any(|root| path_utils::covers(path.as_key(), root)))
     };
-    let untouched = matches!(nothing_staged_under(ledger, path), Ok(true)) && !stopped();
+    let untouched = !ledger.holds(path.as_key())
+        && matches!(nothing_staged_under(ledger, path), Ok(true))
+        && !stopped();
 
     if untouched || holds_live_beside(ledger, above.as_key(), path.as_key()) {
         return Ok(());

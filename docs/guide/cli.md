@@ -547,7 +547,8 @@ The inverse of `load`: resets the path's inventory entries to the pallet head,
 so the next parcel won't record the staged change. The working directory is
 **not** touched — your edits stay, they're just no longer staged. (git spells this
 `restore --staged`.) To stage a removal instead, use `remove`. Where a file and a folder of one
-name replaced each other, unloading that name resets both.
+name replaced each other, unloading that name resets both, and unloading the last path staged inside
+the new folder brings the old file back.
 
 ### `remove` — stage a removal (`rm`)
 

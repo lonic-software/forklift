@@ -151,6 +151,13 @@ fn unloading_inside_a_swapped_folder_undoes_the_load() {
     assert_stages("undo-deep", Form::File, &[&["load", "x/s/b"], &["unload", "x/s/b"]], &[]);
     assert_stages("undo-all", Form::File, &[&["load", "x"], drop_a, &["unload", "x/s"]], &[]);
 
+    let warehouse = Warehouse::swapped("undo-empty", Form::File);
+    std::fs::create_dir(warehouse.root.join("x/empty")).unwrap();
+    warehouse.run_ok(&["load", "x/empty"]);
+    assert_eq!(warehouse.staged(), ["removed x"]);
+    warehouse.run_ok(&["unload", "x/empty"]);
+    assert_eq!(warehouse.staged(), Vec::<String>::new());
+
     let warehouse = Warehouse::swapped("undo-then-stack", Form::File);
     warehouse.run_ok(&["load", "x/a"]);
     warehouse.run_ok(&["unload", "x/a"]);
@@ -159,7 +166,7 @@ fn unloading_inside_a_swapped_folder_undoes_the_load() {
     assert_eq!(warehouse.staged(), ["modified keep"]);
     warehouse.run_ok(&["stack", "-m", "keep"]);
 
-    // A removal staged by name is not a load's to undo.
+    // With no load below it, a removal staged by name stays.
     file_utils::remove_dir_all(warehouse.root.join("x")).unwrap();
     warehouse.run_ok(&["remove", "x"]);
     assert!(!warehouse.run(&["unload", "x/a"]).status.success());
