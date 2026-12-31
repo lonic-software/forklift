@@ -12073,7 +12073,9 @@ fn cache_heal_offline(name: &str, added: &str) {
     let (mut server, _) = three_signed_parcels(&area);
     assert_success(&area.forklift("a", &["pallet", "create", "feature"]));
     forklift_core::util::file_utils::remove_file(area.path("a/docs/one.txt")).unwrap();
+    let shown = format!("{}/shown.txt", added.rsplit_once('/').expect("a folder").0);
     area.write_file(&format!("a/{added}"), "added\n");
+    area.write_file(&format!("a/{shown}"), "shown\n");
     assert_success(&area.forklift("a", &["load", "."]));
     assert_success(&area.forklift("a", &["stack", "-m", "a feature"]));
     assert_success(&area.forklift("a", &["lift"]));
@@ -12081,8 +12083,8 @@ fn cache_heal_offline(name: &str, added: &str) {
     assert_success(&area.forklift(".", &["clone", &server.url, "cached", "--cache"]));
     assert_success(&area.forklift("cached", &["lower", "feature"]));
 
-    // Shows the trees to the cache, not the added file.
-    for file in ["src/code.txt", "docs/two.txt"] {
+    // The cache gets every tree this way, but not the added file.
+    for file in ["src/code.txt", shown.as_str()] {
         assert_success(&area.forklift("cached", &["show", &format!("{}:{}", feature, file)]));
     }
 
