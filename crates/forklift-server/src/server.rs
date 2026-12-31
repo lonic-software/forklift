@@ -6794,7 +6794,7 @@ mod tests {
             let mark = response.headers().get("forklift-batch").map(|value| value.to_str().unwrap().to_string());
             assert_eq!(mark.as_deref(), marked.then_some("budget"), "{}", what);
 
-            let bytes = response.bytes().await.unwrap();
+            let bytes = forklift_core::util::body_utils::read_body_capped(response, 1024 * 1024).await.ok().unwrap();
             let (_landing, _scope) = trust_warehouse("batch-budget-landing");
             bundle_utils::import_streamed_bundle(std::io::Cursor::new(&bytes), request.hashes.iter().cloned().collect()).unwrap();
             let landed: Vec<&String> = asked.into_iter()

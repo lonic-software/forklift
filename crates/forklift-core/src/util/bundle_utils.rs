@@ -2813,7 +2813,7 @@ mod tests {
 
         let giant_object = store_grandfathered_giant();
 
-        let error = build_partial_bundle(&[giant_object.hash.clone()], u64::MAX).err()
+        let error = build_partial_bundle(std::slice::from_ref(&giant_object.hash), u64::MAX).err()
             .expect("a grandfathered giant must refuse the partial bundle");
         let (code, message, _) = scope_utils::decode_refusal(&error)
             .expect("the refusal must decode via the shared sentinel framing");
