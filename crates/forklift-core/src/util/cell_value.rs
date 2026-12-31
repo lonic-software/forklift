@@ -224,7 +224,8 @@ pub(crate) enum Refusal {
     TooDeep,
 }
 
-/// Reads the writer's spelling from the front of a text, and refuses where the text leaves it. A key
+/// Reads the writer's spelling from the front of a text, a cell or an office record, and refuses where
+/// the text leaves it. A key
 /// out of order or repeated is refused later, once its value has been read.
 ///
 /// It leaves these to the caller, who compares the text with what the writer writes for the value
@@ -260,6 +261,16 @@ impl<'a> Reader<'a> {
         let (run, rest) = self.rest.split_at(end);
         self.rest = rest;
         run
+    }
+
+    /// How often `token` occurs before the end of the line.
+    pub(crate) fn count_in_line(&self, token: &str) -> usize {
+        self.rest.split('\n').next().unwrap_or_default().matches(token).count()
+    }
+
+    /// An integer.
+    pub(crate) fn integer(&mut self) -> Result<i64, Refusal> {
+        self.run(|b| b.is_ascii_digit() || b == b'-').parse().map_err(|_| Refusal::AnotherSpelling)
     }
 
     /// A quoted string.
@@ -342,9 +353,7 @@ impl<'a> Reader<'a> {
             return if self.eat("[") { self.array(within) } else { self.table(within) };
         }
 
-        self.run(|b| b.is_ascii_digit() || b == b'-').parse()
-            .map(Value::Integer)
-            .map_err(|_| Refusal::AnotherSpelling)
+        self.integer().map(Value::Integer)
     }
 
     /// An array, after its opening bracket. The first element makes room for four, 128 bytes for

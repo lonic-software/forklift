@@ -155,6 +155,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   deep, and Forklift reads entries with its own reader, which accepts only what Forklift writes and
   takes at most 64 times an entry's size, instead of a general TOML parser. `forklift git import`
   leaves out a git tag too long for one entry, and says so.
+- **Reading an office record takes little memory.** A user or key record from a hostile remote could
+  take hundreds of times its size in memory to read. Forklift now reads these records with its own
+  reader too, which takes a small multiple of a record's size. Which records it accepts has not changed;
+  the wording of some refusals has.
 - **A file Forklift writes with the remote token in it is readable by its owner alone (Unix).** A
   configuration write that leaves `remote.token` in the file clears its group and other permission
   bits, and a new file holding one is created `0600`, whatever the umask. A file that already holds

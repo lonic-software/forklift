@@ -104,8 +104,9 @@ have several spellings of one value, so a cell cannot hold one, and a time is wr
 seconds instead. This binds future schemas too: a schema that needs another kind of value comes
 with a new `format` marker, which older readers refuse as written by a newer forklift.
 
-The spelling is TOML, but Forklift does not read cells with a general TOML parser: such a parser
-accepts far more than the rules above, some of it at several hundred times the memory of its text.
+The spelling is TOML, but Forklift reads neither cells nor office records with a general TOML parser:
+such a parser accepts far more than the rules above, some of it at several hundred times the memory
+of its text.
 A reader should accept only these rules, and stop at the first byte they do not allow.
 
 Reads are tolerant per cell. A cell with an unknown schema, or one that does not parse or is

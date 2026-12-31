@@ -343,8 +343,12 @@ times the bytes of a dotted key, so meta cells have a reader of their own (`cell
 knows only the forms Forklift writes; `parse_cell` then compares the cell with what the writer
 writes for it. A cell is at most `meta_tree::MAX_CELL_BYTES`
 (512 KiB) and takes under 64 times its size, which `a_costly_cell_stays_within_its_bound` checks
-over the costliest value shapes the format has. Office user and key records still go through
-toml_edit, under the object ceiling only.
+over the costliest value shapes the format has. Office user and key records are read by the same
+reader, field by field in their fixed order (`office_utils::RecordReader`). They have no cap of their
+own, only the object ceiling, since a revoked key's boundary grows with the warehouse's pallets.
+Reading one asks the allocator for under 12 times its size, which
+`a_costly_office_record_stays_within_its_bound` checks; an allocator that rounds short strings up can
+take a little more.
 
 ### Keeping tests fast
 

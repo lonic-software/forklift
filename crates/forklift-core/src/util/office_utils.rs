@@ -20,7 +20,7 @@ use crate::model::operator::Operator;
 use crate::model::parcel::Parcel;
 use crate::model::parcel_action::ParcelAction;
 use crate::model::tree_item::TreeItem;
-use crate::util::{alias_utils, file_utils, object_utils, pallet_utils, sign_utils, toml_spelling};
+use crate::util::{alias_utils, cell_value, file_utils, object_utils, pallet_utils, sign_utils, toml_spelling};
 use crate::util::pallet_utils::{AnchorPrecondition, OfficePrecondition, PalletsPrecondition, RefPreconditions, RefUpdateError};
 use crate::util::taint_utils::DurablePath;
 
@@ -3672,59 +3672,27 @@ fn user_record_to_toml(user: &UserRecord) -> String {
     out
 }
 
-/// Parse a user record from TOML.
+/// Parse a user record, whose fields come in the order [`user_record_to_toml`] writes them.
 fn parse_user_record(toml: &str) -> Result<UserRecord, String> {
-    let doc: DocumentMut = toml.parse()
-        .map_err(|e| format!("A user record is not valid TOML: {}", e))?;
-
-    let role = Role::parse(&read_string(&doc, "role", "user record")?)?;
-
-    // Optional, strict (FORK-81 follow-up): `user_record_to_toml` omits `pallets` entirely for
-    // an unrestricted writer (the empty-list case), so an absent key must keep parsing as an
-    // empty list — that is the field's normal, expected shape, not an old/lenient one. But
-    // `may_write_pallet` reads an empty list as "may write ANY pallet" (`Role::Writer =>
-    // self.pallets.is_empty() || …`), so this is an authorization check: a *present* value that
-    // is not an array, or an array with a non-string entry, must never be silently downgraded to
-    // that same empty list the way the previous `.and_then(as_array).map(filter_map(as_str))
-    // .unwrap_or_default()` did — that would turn a writer meant to be restricted to one pallet
-    // into an unrestricted one the moment their grant record is damaged, exactly backwards from
-    // CLAUDE.md's fail-loudly rule for an authorization check. Mirrors `distrust_boundary`'s
-    // absent-vs-malformed split below (`parse_key_record`) — not `boundary`'s just above, which
-    // is required and has the opposite absent-case policy (a missing key is corruption, not a
-    // default).
-    let pallets = read_optional_string_array(&doc, "pallets", "user record")?;
-
-    // Optional, strict, same shape as `pallets`: `user_record_to_toml` omits `class` entirely
-    // for a human (the default), so an absent key legitimately means `Human`. A *present*
-    // non-string value must still error rather than silently collapse to that same default —
-    // `IdentityClass` gates admission rules (an agent record requires a supervisor, §7.1) and
-    // audit/query classification (`author.class`), so quietly misreading a damaged automated
-    // identity as human would hide exactly the provenance distinction the field exists to carry.
-    let class = match read_optional_string(&doc, "class", "user record")? {
-        Some(class) => IdentityClass::parse(&class)?,
-        None => IdentityClass::Human,
-    };
-
-    // Optional, strict, same shape again: absent means "no supervisor" (every human, and any
-    // unsupervised bot/service), which stays the parse of a missing key. A present non-string
-    // value must error instead of silently reading as "unsupervised" — that would quietly drop
-    // the one piece of accountability an automated identity's record carries.
-    let supervisor = read_optional_string(&doc, "supervisor", "user record")?;
+    let mut fields = RecordReader::new(toml, "user");
 
     let user = UserRecord {
-        identifier: read_string(&doc, "identifier", "user record")?,
-        enrolled_at: read_integer(&doc, "enrolled_at", "user record")?,
-        role,
-        pallets,
-        identity_root: read_string(&doc, "identity_root", "user record")?,
-        class,
-        supervisor,
+        identifier: fields.string("identifier")?,
+        enrolled_at: fields.integer("enrolled_at")?,
+        role: Role::parse(&fields.string("role")?)?,
+        identity_root: fields.string("identity_root")?,
+
+        // Absent means a human and no supervisor. A value that is there but is no string is an error:
+        // read as absent it would hide that the identity is automated, or who answers for it.
+        class: fields.optional_string("class")?.map_or(Ok(IdentityClass::Human), |class| IdentityClass::parse(&class))?,
+        supervisor: fields.optional_string("supervisor")?,
+
+        // Absent means a writer may write every pallet (`may_write_pallet`), so a damaged list must
+        // never read as absent.
+        pallets: fields.optional_strings("pallets")?,
     };
 
-    if user_record_to_toml(&user) != toml {
-        return Err(not_one_spelling("user"));
-    }
-
+    fields.finish(&user_record_to_toml(&user))?;
     Ok(user)
 }
 
@@ -3756,74 +3724,152 @@ fn key_record_to_toml(key: &KeyRecord) -> String {
     out
 }
 
-/// Parse a key record from TOML.
+/// Parse a key record, whose fields come in the order [`key_record_to_toml`] writes them.
 fn parse_key_record(toml: &str) -> Result<KeyRecord, String> {
-    let doc: DocumentMut = toml.parse()
-        .map_err(|e| format!("A key record is not valid TOML: {}", e))?;
+    let mut fields = RecordReader::new(toml, "key");
 
-    // Optional, strict, same absent-vs-malformed split as `distrust_boundary` below:
-    // `key_record_to_toml` omits `revocation_reason` for an active (never-revoked) key, so an
-    // absent key must keep parsing as `None`. A present non-string value must still error
-    // rather than fall through the same `None` arm — `verify_key_permanence` (audit_utils)
-    // treats a revoked key with `revocation_reason.is_none()` as "revoked without a reason" and
-    // refuses the parcel, so silently losing a present-but-damaged reason to `None` would turn a
-    // legitimately-reasoned revocation into a spurious rejection instead of a loud parse error
-    // naming the actual problem.
-    let revocation_reason = match read_optional_string(&doc, "revocation_reason", "key record")? {
-        Some(reason) => Some(RevocationReason::parse(&reason)?),
-        None => None,
-    };
-
-    // Optional, unlike the trust anchor's `boundary`: `key_record_to_toml` omits this key
-    // entirely for an active (never-revoked) key — the overwhelming majority of records — so a
-    // missing key here is the normal, expected shape and must parse as an empty boundary, not an
-    // error. What must still fail loudly is a *present* entry that is malformed: a non-array
-    // value, or any non-string element, silently dropped by the previous `filter_map` — exactly
-    // the same under-counting hazard `boundary`'s strict parse above closes, just for a field
-    // that is legitimately absent instead of always-present.
-    let distrust_boundary = read_optional_string_array(&doc, "distrust_boundary", "key record")?;
-
-    // A key's id is derived, never stored (see `key_id_of`). A record that still states one is
-    // not one this build wrote, and its id claim may disagree with the derived one; refuse it
-    // rather than drop the claim without a word.
-    if doc.contains_key("key_id") {
-        return Err("A key record has a \"key_id\" entry. Key records no longer store their id, \
-            which is derived from the public key, so this record was not written by this version \
-            of forklift.".to_string());
-    }
-
-    let public_key = read_string(&doc, "public_key", "key record")?;
+    let operator = fields.string("operator")?;
+    let public_key = fields.string("public_key")?;
 
     let key = KeyRecord {
         key_id: key_id_of(&public_key)?,
-        operator: read_string(&doc, "operator", "key record")?,
+        operator,
         public_key,
-        issued_at: read_integer(&doc, "issued_at", "key record")?,
-        // Optional, strict, same split: absent means the key is active (the common case;
-        // `key_record_to_toml` omits it), but a present non-integer value must error rather than
-        // silently read as "active". `retired_at` is documented as display metadata — validity
-        // is decided by the distrust boundary, never by time — but `is_active`/`active_keys_of`/
-        // `signing_key_of` still read it to pick which of an operator's own keys a local sign
-        // uses, and `verify_key_permanence`'s append-once check (audit_utils) compares it across
-        // parcels the same way it compares `revocation_reason`; silently collapsing a damaged
-        // present value to "active" would misinform both instead of naming the actual damage.
-        retired_at: read_optional_integer(&doc, "retired_at", "key record")?,
-        revocation_reason,
-        distrust_boundary,
-        authorized_by: read_string(&doc, "authorized_by", "key record")?,
-        endorsement: read_string(&doc, "endorsement", "key record")?,
-        proof_of_possession: read_string(&doc, "proof_of_possession", "key record")?,
+        issued_at: fields.integer("issued_at")?,
+
+        // Absent means the key is active, with no reason and no boundary. A value that is there but
+        // is damaged is an error: read as absent it would make a revoked key look active, its reason
+        // missing, or its boundary shorter than the one that was signed.
+        retired_at: fields.optional_integer("retired_at")?,
+        revocation_reason: fields.optional_string("revocation_reason")?
+            .map(|reason| RevocationReason::parse(&reason))
+            .transpose()?,
+        distrust_boundary: fields.optional_strings("distrust_boundary")?,
+
+        authorized_by: fields.string("authorized_by")?,
+        endorsement: fields.string("endorsement")?,
+        proof_of_possession: fields.string("proof_of_possession")?,
     };
 
-    if key_record_to_toml(&key) != toml {
-        return Err(not_one_spelling("key"));
-    }
-
+    fields.finish(&key_record_to_toml(&key))?;
     Ok(key)
 }
 
-/// The refusal of a record that parses but is not spelled the way forklift writes it. Unknown
-/// fields land here too: the writer emits none, so a record carrying one re-encodes without it.
+/// Reads the fields of a user or key record, one per line in the order they are written.
+///
+/// A record may come from anyone's remote, and a general TOML parser builds several hundred times
+/// the memory of some texts it accepts, so none reads one. What is built here is bounded by the
+/// length of the text.
+struct RecordReader<'a> {
+    text: &'a str,
+    reader: cell_value::Reader<'a>,
+
+    /// `user` or `key`.
+    kind: &'static str,
+}
+
+impl<'a> RecordReader<'a> {
+    fn new(text: &'a str, kind: &'static str) -> RecordReader<'a> {
+        RecordReader { text, reader: cell_value::Reader::new(text), kind }
+    }
+
+    /// Step over `field = ` if the next line starts with it.
+    fn at(&mut self, field: &str) -> bool {
+        self.reader.eat(&format!("{} = ", field))
+    }
+
+    /// The refusal of a record whose next line is not `field`, which every record has there.
+    fn missing(&mut self, field: &str) -> String {
+        self.stated_key_id().unwrap_or_else(|| format!("A {} record has no \"{}\" entry where Forklift writes it. {}", self.kind, field, not_one_spelling(self.kind)))
+    }
+
+    /// The refusal of a key record whose next line states a `key_id`. The id is derived, never stored
+    /// (see `key_id_of`), so a stated one may name another key. It is refused by name, since records
+    /// once had it.
+    fn stated_key_id(&mut self) -> Option<String> {
+        (self.kind == "key" && self.at("key_id")).then(|| "A key record has a \"key_id\" entry. Key \
+            records no longer store their id, which is derived from the public key, so this record was \
+            not written by this version of forklift.".to_string())
+    }
+
+    fn not_a(&self, field: &str, expected: &str) -> String {
+        format!("A {} record's \"{}\" entry is present but is not {}, spelled the way Forklift writes one.",
+            self.kind, field, expected)
+    }
+
+    fn end_line(&mut self) -> Result<(), String> {
+        self.reader.expect("\n").map_err(|_| not_one_spelling(self.kind))
+    }
+
+    fn optional_string(&mut self, field: &str) -> Result<Option<String>, String> {
+        if !self.at(field) {
+            return Ok(None);
+        }
+
+        let text = self.reader.string().map_err(|_| self.not_a(field, "a string"))?;
+        self.end_line()?;
+        Ok(Some(text))
+    }
+
+    fn string(&mut self, field: &str) -> Result<String, String> {
+        self.optional_string(field)?.ok_or_else(|| self.missing(field))
+    }
+
+    fn optional_integer(&mut self, field: &str) -> Result<Option<i64>, String> {
+        if !self.at(field) {
+            return Ok(None);
+        }
+
+        let number = self.reader.integer().map_err(|_| self.not_a(field, "an integer"))?;
+        self.end_line()?;
+        Ok(Some(number))
+    }
+
+    fn integer(&mut self, field: &str) -> Result<i64, String> {
+        self.optional_integer(field)?.ok_or_else(|| self.missing(field))
+    }
+
+    /// A list of strings, empty when the record does not have it.
+    fn optional_strings(&mut self, field: &str) -> Result<Vec<String>, String> {
+        if !self.at(field) {
+            return Ok(Vec::new());
+        }
+
+        self.reader.expect("[").map_err(|_| self.not_a(field, "a list"))?;
+
+        // Room for every entry at once: a list that grows holds up to three times its entries while
+        // it moves, and an entry takes six times its shortest text.
+        let mut texts = Vec::with_capacity(self.reader.count_in_line("\", \"") + 1);
+
+        while !self.reader.eat("]") {
+            if !texts.is_empty() {
+                self.reader.expect(", ").map_err(|_| not_one_spelling(self.kind))?;
+            }
+
+            texts.push(self.reader.string().map_err(|_| format!(
+                "A {} record's \"{}\" entry is not a list of strings, spelled the way Forklift writes \
+                one, from index {} on.", self.kind, field, texts.len()
+            ))?);
+        }
+
+        self.end_line()?;
+        Ok(texts)
+    }
+
+    /// Check that the record is exactly `written`, what the writer writes for the fields read. This
+    /// refuses what follows the last field and the few spellings the reader takes that the writer
+    /// does not use, such as a needless escape or an empty list.
+    fn finish(mut self, written: &str) -> Result<(), String> {
+        if self.text != written {
+            return Err(self.stated_key_id().unwrap_or_else(|| not_one_spelling(self.kind)));
+        }
+
+        Ok(())
+    }
+}
+
+/// The refusal of a record that is not spelled the way Forklift writes it, whether or not it is
+/// TOML. An unknown field is one such spelling, since the writer emits none.
 fn not_one_spelling(kind: &str) -> String {
     format!("A {} record is not in the one spelling Forklift writes (its fields in their fixed \
         order, its strings and numbers in their plain form, no other field and nothing else on any \
@@ -3935,8 +3981,7 @@ fn record_kind_prefix(record_kind: &str) -> String {
 /// naming the record kind and field ("has no ... entry"), and so does a *present* key
 /// that is not an integer — but with its own wording ("is present but is not an
 /// integer"), so a hand-edited, quoted `tagged_at = "1700000000"` is never reported as
-/// missing. Same two-arm shape as [`read_optional_integer`], for a field this record
-/// kind always writes.
+/// missing. For a field this record kind always writes.
 pub(crate) fn read_integer(doc: &DocumentMut, field: &str, record_kind: &str) -> Result<i64, String> {
     let Some(item) = doc.get(field) else {
         return Err(format!("{} has no \"{}\" entry.", record_kind_prefix(record_kind), field));
@@ -3963,18 +4008,6 @@ fn read_optional_string(doc: &DocumentMut, field: &str, record_kind: &str) -> Re
         ))
 }
 
-/// [`read_optional_string`]'s integer counterpart: an absent key is `None`, a present
-/// non-integer value errors naming the record kind and field.
-fn read_optional_integer(doc: &DocumentMut, field: &str, record_kind: &str) -> Result<Option<i64>, String> {
-    let Some(item) = doc.get(field) else { return Ok(None); };
-
-    item.as_integer()
-        .map(Some)
-        .ok_or_else(|| format!(
-            "{}'s \"{}\" entry is present but is not an integer.", record_kind_prefix(record_kind), field
-        ))
-}
-
 /// Read a required array-of-hashes field, strictly: the key must be present and every entry must
 /// be a string, or this errors naming the record kind, the field and (for a bad entry) its index
 /// — never silently drops an entry the way a `filter_map` would. For a field the writer always
@@ -3995,20 +4028,6 @@ fn read_required_string_array(doc: &DocumentMut, field: &str, record_kind: &str)
     strict_string_array(array, field, record_kind)
 }
 
-/// Read an optional array-of-hashes field, strictly: an absent key is a valid empty list (the
-/// field's normal, expected shape when the writer omits it), but a *present* key must be an
-/// array of strings, or this errors the same way [`read_required_string_array`] does — an absent
-/// field and a malformed one are never conflated.
-fn read_optional_string_array(doc: &DocumentMut, field: &str, record_kind: &str) -> Result<Vec<String>, String> {
-    let Some(item) = doc.get(field) else { return Ok(Vec::new()); };
-
-    let array = item.as_array()
-        .ok_or_else(|| format!(
-            "{}'s \"{}\" entry is present but is not an array.", record_kind_prefix(record_kind), field
-        ))?;
-
-    strict_string_array(array, field, record_kind)
-}
 
 /// Shared body: every entry of `array` must be a string, or this errors naming the record kind,
 /// the field and the offending entry's index — the strict counterpart of a `filter_map` that
@@ -4597,8 +4616,7 @@ pub(crate) mod tests {
 
     /// `read_integer` used to say "has no ... entry" for BOTH an absent key and a present,
     /// wrong-typed one — so a hand-edited, quoted `tagged_at = "1700000000"` was reported as
-    /// missing, misdirecting the fix. It must distinguish the two the same way
-    /// `read_optional_integer` already does.
+    /// missing, misdirecting the fix. It must distinguish the two.
     #[test]
     fn read_integer_reports_an_absent_key_as_missing() {
         let doc: DocumentMut = "other = 1\n".parse().unwrap();
@@ -5116,11 +5134,16 @@ pub(crate) mod tests {
         let (_, other_id) = bound_key(9);
 
         for stated in [own_id, other_id] {
-            let error = match parse_key_record(&key_record_for(&public_key, &format!("key_id = \"{}\"\n", stated))) {
-                Err(e) => e,
-                Ok(_) => panic!("a key record stating key_id {} must not parse", stated),
-            };
-            assert!(error.contains("\"key_id\""), "the error must name the entry: {}", error);
+            let entry = format!("key_id = \"{}\"\n", stated);
+            let record = key_record_for(&public_key, "");
+
+            for stating in [key_record_for(&public_key, &entry), format!("{entry}{record}"), format!("{record}{entry}")] {
+                let error = match parse_key_record(&stating) {
+                    Err(e) => e,
+                    Ok(_) => panic!("a key record stating key_id {} must not parse", stated),
+                };
+                assert!(error.contains("has a \"key_id\" entry"), "the error must name the entry: {}", error);
+            }
         }
     }
 
@@ -5645,10 +5668,9 @@ pub(crate) mod tests {
             } else {
                 parse_key_record(&candidate).map(|_| ())
             });
-            // Measured at about 16 KiB on these records: the TOML document and the record built
-            // from it.
+            // These records are short, so what one costs is mostly the fixed part.
             crate::util::peak_alloc::assert_within("an office record parser", &format!("iteration {}", iteration),
-                candidate.len(), peak, 64, 32 * 1024);
+                candidate.len(), peak, 12, 4096);
             if let Ok(rebuilt) = reencode(&candidate) {
                 assert!(rebuilt == candidate, "a second spelling of an office record was accepted\n  in : {:?}\n  out: {:?}",
                     candidate, rebuilt);
@@ -5660,5 +5682,88 @@ pub(crate) mod tests {
         for kind in RESPELLINGS.iter().filter(|kind| !["dotted keys", "inline table"].contains(kind)) {
             assert!(respelled.get(kind).copied().unwrap_or(0) >= 20, "too few {} respellings: {:?}", kind, respelled);
         }
+    }
+
+    /// A record without a field every record has is refused by that field's name, and so is one that
+    /// has the field in another place.
+    #[test]
+    fn an_office_record_without_a_required_field_is_refused_naming_it() {
+        let (public_key, _) = bound_key(7);
+        let user = "identifier = \"op@x\"\nenrolled_at = 1\nrole = \"writer\"\nidentity_root = \"r\"\n".to_string();
+        let user_fields: &[&str] = &["identifier", "enrolled_at", "role", "identity_root"];
+        let key_fields: &[&str] = &["operator", "public_key", "issued_at", "authorized_by", "endorsement", "proof_of_possession"];
+
+        for (kind, record, fields) in [("user", user, user_fields), ("key", key_record_for(&public_key, ""), key_fields)] {
+            let refusal = |text: &str| match kind {
+                "user" => parse_user_record(text).err(),
+                _ => parse_key_record(text).err(),
+            };
+            assert_eq!(refusal(&record), None, "the {} record itself must parse", kind);
+
+            for field in fields {
+                let (named, others): (Vec<&str>, Vec<&str>) = record.split_inclusive('\n')
+                    .partition(|line| line.starts_with(&format!("{} = ", field)));
+                assert_eq!(named.len(), 1);
+
+                let without = others.concat();
+                let error = refusal(&without).unwrap_or_else(|| panic!("a {} record without {} parsed", kind, field));
+                assert!(error.contains(&format!("A {} record has no \"{}\" entry", kind, field)), "{}", error);
+
+                let moved = format!("{}{}", without, named[0]);
+                assert_eq!(moved == record, refusal(&moved).is_none(), "{} moved to the end of a {} record", field, kind);
+            }
+        }
+    }
+
+    /// A record may come from anyone's remote under the object ceiling alone, so the memory it takes
+    /// has to stay a small multiple of its text, whether it is accepted or refused. The costly
+    /// records are lists of the shortest strings, with lengths just past a doubling, and what a
+    /// general TOML parser reads at several hundred times its size.
+    ///
+    /// Revert: let the list of strings grow as it is read, or parse the record with `toml_edit` first,
+    /// and a shape goes over.
+    #[test]
+    fn a_costly_office_record_stays_within_its_bound() {
+        use crate::util::peak_alloc;
+
+        const FACTOR: usize = 12;
+        const ROOM: usize = 1024 * 1024;
+        let filled = |unit: &str| unit.repeat(ROOM / unit.len());
+        let list = |element: &str| format!("[{}{}]", filled(&format!("{}, ", element)), element);
+        let (public_key, _) = bound_key(7);
+        let user = |pallets: &str| user_record_toml(&format!("pallets = {}\n", pallets));
+        let key = |boundary: &str| key_record_for(&public_key, &format!("distrust_boundary = {}\n", boundary));
+        let measured = |shape: &str, text: &str, parse: &dyn Fn(&str) -> bool, accepted: bool, factor: usize| {
+            let (parsed, peak) = peak_alloc::measure(|| parse(text));
+            assert_eq!(parsed, accepted, "{}", shape);
+            println!("{}: {:.1} times its {} bytes", shape, peak as f64 / text.len() as f64, text.len());
+            peak_alloc::assert_within("an office record parser", shape, text.len(), peak, factor, 4096);
+        };
+        let parse_user = |text: &str| parse_user_record(text).is_ok();
+        let parse_key = |text: &str| parse_key_record(text).is_ok();
+
+        for (shape, value) in [
+            ("empty strings", list("\"\"")),
+            ("one-letter strings", list("\"a\"")),
+            ("nine-letter strings", list("\"aaaaaaaaa\"")),
+            ("separators inside a string", format!("[\"{}\"]", filled("\\\", \\\""))),
+            ("one string of escapes", format!("[\"{}\"]", filled("\\n"))),
+        ] {
+            measured(&format!("pallets, {}", shape), &user(&value), &parse_user, true, FACTOR);
+            measured(&format!("distrust_boundary, {}", shape), &key(&value), &parse_key, true, FACTOR);
+        }
+
+        let dotted = filled(&format!("{{ {}a = 0 }}, ", "a.".repeat(69)));
+        for (shape, value) in [
+            ("dotted keys", format!("[{}0]", dotted)),
+            ("nested arrays", format!("[{}0]", filled("[0], "))),
+            ("a table", format!("{{ {}a = 0 }}", filled("a.a = 0, "))),
+        ] {
+            measured(&format!("pallets, {}", shape), &user(&value), &parse_user, false, 0);
+            measured(&format!("distrust_boundary, {}", shape), &key(&value), &parse_key, false, 0);
+        }
+
+        // Refused only at its end, a record costs what an accepted one does.
+        measured("a last byte missing", user(&list("\"\"")).trim_end(), &parse_user, false, FACTOR);
     }
 }
