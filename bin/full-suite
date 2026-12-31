@@ -11,7 +11,7 @@
 #   desktop    tools/proof-load-desktop, its own workspace: tests, then clippy -D warnings
 #   clippy     cargo clippy --workspace --all-targets, so clippy.toml's bans reach the tests too;
 #              report-only like CI, its log is what bin/clippy-changed reads
-#   guards     bin/fmt-guard, bin/gen-docs --check (which builds into target/gen-docs, so its
+#   guards     bin/fmt --check, bin/gen-docs --check (which builds into target/gen-docs, so its
 #              docgen build never replaces the tested binary) and bin/check-no-aws-lc
 #
 # usage: full-suite [--out DIR] [--only STEP,...]
@@ -38,13 +38,13 @@ test|3600|cargo test --workspace --no-fail-fast
 history|1800|set -o pipefail && PROOF_LOAD_FORKLIFT="$(cargo build -q --workspace --message-format=json-render-diagnostics | sed -n 's/.*"executable":"\([^"]*\/forklift\)".*/\1/p' | tail -1)" && [ -x "$PROOF_LOAD_FORKLIFT" ] && export PROOF_LOAD_FORKLIFT && cargo test -p proof-load --lib -- --ignored
 desktop|1800|cargo test --locked --no-fail-fast --manifest-path tools/proof-load-desktop/Cargo.toml && cargo clippy --locked --all-targets --manifest-path tools/proof-load-desktop/Cargo.toml -- -D warnings
 clippy|1800|cargo clippy --workspace --all-targets --message-format=short
-guards|900|./bin/fmt-guard && ./bin/gen-docs --check && ./bin/check-no-aws-lc
+guards|900|./bin/fmt --check && ./bin/gen-docs --check && ./bin/check-no-aws-lc
 EOF
 }
 
 # The patterns that say why a step failed, most telling first: the first pattern with a match in the
 # log names the step's failure. None is a bare word a passing test's name could hold.
-FAIL_RES=('^test .* FAILED$' 'panicked at' '^error(\[|:)' 'fmt-guard:' 'check-no-aws-lc:'
+FAIL_RES=('^test .* FAILED$' 'panicked at' '^error(\[|:)' '^fmt:' 'check-no-aws-lc:'
     'docs/generated/ is stale' '^diff ' '^failures:')
 
 # why LOG: the first line of LOG that the most telling matching pattern finds, else its last line.

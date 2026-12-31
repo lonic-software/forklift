@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Formats all Rust code with rustfmt, in both workspaces. See docs/guide/contributing.md,
+# "Formatting".
+#
+#   bin/fmt          formats the code
+#   bin/fmt --check  changes nothing, and fails when some code is not formatted
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+case "$*" in
+    "") ;;
+    --check) ;;
+    *) sed -n '5,6s/^# *//p' "$0" >&2; exit 2 ;;
+esac
+
+# The desktop app is a workspace of its own, which the first command does not reach.
+for manifest in Cargo.toml tools/proof-load-desktop/Cargo.toml; do
+    cargo fmt --all --manifest-path "$manifest" ${1:+-- --check} || {
+        [ -z "${1:-}" ] || echo "fmt: run bin/fmt and commit what it changes" >&2
+        exit 1
+    }
+done
