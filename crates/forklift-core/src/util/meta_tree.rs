@@ -3234,22 +3234,22 @@ mod tests {
         assert_eq!(largest.len(), 524_288);
         assert!(parse_cell(&largest).is_ok());
 
-        let why = encode_cell(&stamp, TEXT, &text(&"x".repeat(524_289 - overhead))).unwrap_err();
+        let why = encode_cell(&stamp, TEXT, &text(&"x".repeat(524_289 - overhead))).map(drop).unwrap_err();
         assert_eq!(why, "This metadata entry takes 524289 bytes to store; one entry may take at most 524288 bytes.");
 
         let over = String::from_utf8(largest).unwrap().replacen("\"x", "\"xx", 1);
-        let why = parse_cell(over.as_bytes()).unwrap_err();
+        let why = parse_cell(over.as_bytes()).map(drop).unwrap_err();
         assert_eq!(why, "the cell is 524289 bytes long; a cell may be at most 524288 bytes");
 
         // The longest custom value fits when its every character is escaped.
         let escaped = text(&"\u{1}".repeat(crate::util::kv_utils::MAX_VALUE_BYTES));
         let bytes = encode_cell(&stamp, TEXT, &escaped).unwrap();
-        assert_eq!(parse_cell(&bytes).unwrap().value.to_string(), escaped.to_string());
+        assert!(parse_cell(&bytes).unwrap().value.to_string() == escaped.to_string());
 
         // Within the limit as sent, over it as Forklift would write it: its spelling is what is wrong.
         let raw = format!("signer = \"{}\"\nschema = \"{}\"\n[value]\ntext = \"{}\"\n",
             "a".repeat(64), TEXT, "\t".repeat(300_000));
-        assert!(parse_cell(raw.as_bytes()).unwrap_err().contains("not spelled the one way"));
+        assert!(parse_cell(raw.as_bytes()).map(drop).unwrap_err().contains("not spelled the one way"));
     }
 
     #[test]
