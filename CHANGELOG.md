@@ -1057,6 +1057,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   permission, for example, left removals of its files staged. `park` now stops and names the file. A
   tracked file replaced by a folder counts as removed, where it used to fail with "Is a directory".
 
+- **A `park` that refuses leaves what is staged as it was.** It staged every change to a tracked file
+  before it checked whether it could reset them, so after a refusal the next `stack` could record a
+  deletion or an edit you had not loaded.
+
 - **A merge in a bay that checks out only some folders keeps everything the other side added.**
   Where our side had deleted the last file under a folder that leads to the checked-out one, and the
   other side added files beside it, the merge succeeded but the merged parcel lacked those files.

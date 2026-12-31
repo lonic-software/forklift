@@ -1809,9 +1809,9 @@ like `stack` commits into a stacked one — so it refuses under the same
 `incomplete_load` guard (see the note under `load` above) if a previous `load`
 never finished cleanly, and under the same `staged_content_missing` refusal (exit 25, see
 `stack`) if the store lost a staged file's content. Here it matters more: the push resets the
-working copy, so a parked parcel naming lost content could never be popped back. That check,
-and the damage it can run into (see `stack`), comes after `park` has staged your tracked
-changes, as `load` would have, so they stay staged when it stops.
+working copy, so a parked parcel naming lost content could never be popped back.
+
+A `park` that refuses leaves what is staged as it was.
 
 ---
 
