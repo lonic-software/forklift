@@ -16,7 +16,7 @@
       "bound_seconds": 10800
     },
     {
-      "pattern": "bin/(clippy-changed|gen-docs)([[:space:]]|$)",
+      "pattern": "bin/gen-docs([[:space:]]|$)",
       "bound_seconds": 1800
     },
     {

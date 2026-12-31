@@ -1,7 +1,7 @@
 # Code rules
 
 These rules hold for all new and changed code in Forklift, whoever or whatever writes it. The
-performance rules are numbered P1 to P8 and the style rules S1 to S14, so a review can point to
+performance rules are numbered P1 to P8 and the style rules S1 to S15, so a review can point to
 one. [`CLAUDE.md`](../../CLAUDE.md) repeats each title with a one-line summary, because Claude
 Code loads that file into every session; this page is the full text.
 
@@ -230,6 +230,21 @@ long paths inside functions.
 `a_link_to_a_missing_page_is_broken`, not `test_links_2`. Tests also follow
 [Keeping tests fast](contributing.md#keeping-tests-fast).
 
+### S15. No warnings
+
+The compiler and Clippy report nothing, on any platform and with any feature set. `main` has no
+warnings and CI fails on the first one, so a warning you see comes from your change, and "it was
+there before" is never the answer.
+
+- **Do:** fix what it points at. Code only one platform uses gets that platform's `#[cfg]`.
+- **Not:** `#[allow]`, a `_` in front of the name, or a call that only makes the item look used.
+- **Fine when:** the lint is wrong about this code. Use `#[expect]` with a reason, on the smallest
+  item that covers it.
+
+`rust-toolchain.toml` pins the Rust version, so a new release of Rust cannot add warnings to a
+change that has nothing to do with them. [Moving to a newer
+Rust](contributing.md#moving-to-a-newer-rust) is a pull request of its own.
+
 ## Exceptions
 
 A rule may be broken when following it would make the code worse. Write the exception next to the
@@ -259,6 +274,7 @@ If one rule keeps collecting exceptions, the rule is wrong. Propose a change to 
 
 Most rules are checked in review for now. These parts are automatic:
 
+- CI fails on any compiler or Clippy warning (S15).
 - `clippy.toml` bans calls that have a safer shared helper, and says which one to use.
 - `proof load perf` compares Forklift with git, on pull requests that change the code and more
   widely once a week.

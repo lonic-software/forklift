@@ -57,7 +57,7 @@ lockfile, and one CI run. A private-registry dependency (the retired
 ```sh
 cargo build --workspace          # build everything (heads locate each other in target/)
 cargo test  --workspace          # the whole suite (core unit + CLI/remote integration)
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets   # must print no warnings; CI fails on any
 ```
 
 Notes:
@@ -103,7 +103,8 @@ Notes:
 - CI (`.github/workflows/ci.yml`) splits the Windows tests across four runners,
   each running its share with nextest's `--partition count:K/N`; Linux and macOS
   run theirs in one job each. The last share of each OS also runs the doc-tests
-  and Clippy; the formatting check runs on Linux and the split-debuginfo guard on
+  and Clippy, which fails on any warning (Linux runs it with every feature on too);
+  the formatting check runs on Linux and the split-debuginfo guard on
   macOS. The `ci passed` check is green only when every share and the
   generated-docs check passed, or the run was docs-only; gate a merge on it, not
   on the individual shares. To rerun a failed share, say
@@ -472,6 +473,15 @@ at the line's end, move a part of the macro call into a variable, or move the co
 Editors should format through `rustfmt`: RustRover's own formatter, its default,
 does not read `rustfmt.toml`.
 
+### Moving to a newer Rust
+
+`rust-toolchain.toml` names the one Rust version that local builds and CI use; rustup installs it on
+the first build. To move to a newer one, in a pull request of its own:
+
+1. Change `channel` there and the image tag in the `Dockerfile` (a test holds them equal).
+2. Run `bin/fmt` and `bin/full-suite`, and fix every warning the new version adds.
+3. Let CI find the warnings that only Linux or Windows builds show.
+
 ### Maintainer commands (pult)
 
 The repo ships a [pult](https://github.com/lonic-software/pult) manifest (`pult.yaml`)
@@ -491,8 +501,8 @@ so the operational commands are one launcher away; the real logic lives in `bin/
 Before opening or pushing to a pull request, run `bin/full-suite`. It runs every local suite
 CI would, each step under a watchdog: the build, the workspace tests, proof-load's history
 tests, the desktop tool, clippy and the guards. `bin/full-suite --list` names the steps, and
-`--only` runs a subset. Afterwards, `bin/clippy-changed <out>/clippy.log` lists the clippy
-findings on the lines your branch changed. Both have a `--self-test`.
+`--only` runs a subset. It has a `--self-test`. A warning in code that only builds on another
+platform shows up in CI, on that platform's leg.
 
 Cutting a release: `pult release` picks the next patch/minor/major from the latest `v*`
 tag (or run `bin/release <x.y.z> --dry-run` to preflight without touching anything). It

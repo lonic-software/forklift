@@ -2,9 +2,7 @@
 # The formatting check (bin/fmt --check; CI runs it on its Linux leg), build, tests and
 # clippy CI runs (.github/workflows/ci.yml). CI runs the same tests under cargo-nextest,
 # one process per test, plus `cargo test --doc`;
-# `cargo test` here covers both in one go. CI's clippy is report-only (style-level lint
-# debt is tracked separately), so this doesn't fail on lint warnings — the
-# formatting check, the build and the tests are the gate.
+# `cargo test` here covers both in one go. Any warning fails the clippy step, as in CI.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -17,10 +15,10 @@ cargo build --workspace
 echo "── cargo test --workspace"
 cargo test --workspace
 
-echo "── cargo clippy --workspace (report-only, like CI)"
-cargo clippy --workspace --all-targets || true
+echo "── cargo clippy --workspace (any warning fails)"
+CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets
 
 echo "── docs freshness (bin/gen-docs --check)"
 ./bin/gen-docs --check
 
-echo "check: formatting + build + tests + docs green"
+echo "check: formatting + build + tests + clippy + docs green"

@@ -28,10 +28,10 @@ fn claude_md_and_the_guide_list_the_same_rules() {
 
     let numbers: Vec<&str> = guide.iter().map(|rule| rule.split('.').next().unwrap()).collect();
     let expected: Vec<String> =
-        (1..=8).map(|n| format!("P{}", n)).chain((1..=14).map(|n| format!("S{}", n))).collect();
+        (1..=8).map(|n| format!("P{}", n)).chain((1..=15).map(|n| format!("S{}", n))).collect();
     assert_eq!(
         numbers, expected,
-        "the guide's rules are not numbered P1 to P8 and S1 to S14 in order"
+        "the guide's rules are not numbered P1 to P8 and S1 to S15 in order"
     );
     assert_eq!(summary, guide, "CLAUDE.md (left) and docs/guide/code-rules.md (right) differ");
 }

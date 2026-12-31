@@ -6,4 +6,6 @@
 /.forklift
 /.idea
 /.github
+# The image tag in the Dockerfile picks the toolchain.
+/rust-toolchain.toml
 *.log
