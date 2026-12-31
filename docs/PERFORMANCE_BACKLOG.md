@@ -504,8 +504,8 @@ the cost. The second (per-version blob loads) was not.
   a randomized test checks it against the table on 20,000 inputs. Then `lcs::slide_changes`, git's
   hunk sliding (`xdl_change_compact`, without the indent heuristic), chooses among equally long
   subsequences the one git's diff shows. Without that step, Myers alone agreed with git's
-  blame less often than the old table did. The merge (diff3) keeps the exact table: it must
-  stay exact, and its inputs are already bounded.
+  blame less often than the old table did. The merge (diff3) kept the exact table then, and later
+  moved to the same two steps, for files over 20,000 lines and for git's choice of match.
 - **The guard moved from length to work.** The old table needed a 20,000-line cap per side.
   Myers on a long file edited lightly costs about its length, so blame now drops the lines only
   one side holds (exact: they can never match, and a version that rewrote most of the file is
