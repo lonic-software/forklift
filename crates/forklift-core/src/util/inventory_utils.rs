@@ -931,6 +931,12 @@ pub struct ShardMutationBatch<'l> {
     ledger: LazyLedger<'l>,
 }
 
+impl Default for ShardMutationBatch<'static> {
+    fn default() -> ShardMutationBatch<'static> {
+        ShardMutationBatch::new()
+    }
+}
+
 impl ShardMutationBatch<'static> {
     /// A batch that reads the registered set on its first touch.
     pub fn new() -> ShardMutationBatch<'static> {
@@ -1163,6 +1169,10 @@ impl<'l> ShardMutationBatch<'l> {
 /// # Returns
 /// * `Ok(())`      - If the directory was classified successfully.
 /// * `Err(String)` - If there was an error during the operation.
+#[expect(
+    clippy::manual_async_fn,
+    reason = "spawned from its own body: only the written-out `Send` lets the compiler accept that"
+)]
 fn build_inventory(
     context: Arc<InventoryBuilderContext>,
     path: Arc<WarehousePath>,
@@ -1913,7 +1923,7 @@ pub fn prepare_stack_inventory(
         metadata.iter().map(|entry| metadata_entry_to_key(entry)).collect();
     let (keys, children) = directory_relation(&registered);
 
-    let mut parsed: BTreeMap<String, Result<Option<(Inventory, bool)>, String>> = BTreeMap::new();
+    let mut parsed: BTreeMap<String, Result<StackShard, String>> = BTreeMap::new();
     let mut plan = RollupSkipPlan::default();
 
     match skip.filter(|_| rollup_skip_enabled()) {
@@ -2063,10 +2073,13 @@ pub fn nested_metadata_entry(prepared: &PreparedInventory) -> Result<Option<Stri
     Ok(None)
 }
 
+/// A parsed shard and whether it holds a conflict entry; `None` when its file does not exist.
+type StackShard = Option<(Inventory, bool)>;
+
 /// Read and parse one registered shard for [`prepare_stack_inventory`] and
 /// [`has_conflict_entries`], noting whether it holds a conflict entry. `Ok(None)` when the shard
 /// file does not exist.
-fn read_stack_shard(key: &str) -> Result<Option<(Inventory, bool)>, String> {
+fn read_stack_shard(key: &str) -> Result<StackShard, String> {
     let (_, bytes_opt) = file_utils::retrieve_inventory_or_none_by_key(key)?;
 
     let Some(bytes) = bytes_opt else {
@@ -2095,7 +2108,7 @@ fn read_unskipped_shards(
     children: &BTreeMap<String, Vec<String>>,
     head_root_tree_hash: &str,
     scope: &PathScope,
-    parsed: &mut BTreeMap<String, Result<Option<(Inventory, bool)>, String>>,
+    parsed: &mut BTreeMap<String, Result<StackShard, String>>,
     plan: &mut RollupSkipPlan,
 ) -> Result<(), String> {
     let scope_is_full = scope.is_full();

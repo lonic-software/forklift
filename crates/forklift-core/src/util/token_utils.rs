@@ -39,7 +39,7 @@ impl TokenDigest {
             return Err(malformed());
         }
 
-        let bytes = sign_utils::from_hex(hex).map_err(|()| malformed())?;
+        let bytes = sign_utils::from_hex(hex).ok_or_else(&malformed)?;
         let digest = TokenDigest(bytes.try_into().map_err(|_| malformed())?);
         if digest == TokenDigest::hash("") {
             return Err("a token digest must not be the SHA-256 of the empty string".to_string());

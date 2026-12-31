@@ -397,7 +397,7 @@ pub fn endorse_key(
     issued_at: i64,
 ) -> Result<KeyRecord, String> {
     let pop_signature = sign_utils::from_hex(pop_hex)
-        .map_err(|_| "The proof-of-possession is not lower-case hex.".to_string())?;
+        .ok_or_else(|| "The proof-of-possession is not lower-case hex.".to_string())?;
 
     let pop_valid = sign_utils::verify_message(
         public_key_hex,
@@ -3372,9 +3372,12 @@ const SERVED_UNVERIFIED_OFFICE_WAYS_OUT: &str = "Nothing here tells whether the 
     \"forklift prepare\" in another folder, which starts without this warehouse's history, enroll \
     there, and serve that.";
 
+/// The step that repairs the trust state, empty when no single one does, and the ways out.
+pub(crate) type TrustRemedy = (String, std::borrow::Cow<'static, str>);
+
 /// The next step and the ways out a refusal of the trust file names, as heal would answer the
 /// same state ([`heal_trust_verdict`]).
-pub(crate) fn trust_remedy() -> (String, std::borrow::Cow<'static, str>) {
+pub(crate) fn trust_remedy() -> TrustRemedy {
     let ways_out = heal_trust_verdict();
     (ways_out.next_step(), ways_out.ways_out())
 }
@@ -4297,7 +4300,7 @@ fn not_one_spelling(kind: &str) -> String {
 /// endorsement and proof-of-possession sign only the public key, so a stored id could name
 /// one key over another's key material (FORK-74).
 fn key_id_of(public_key_hex: &str) -> Result<String, String> {
-    let key_bytes = sign_utils::from_hex(public_key_hex).map_err(|_| {
+    let key_bytes = sign_utils::from_hex(public_key_hex).ok_or_else(|| {
         let shown: String = public_key_hex.chars().take(80).collect();
         let more = if shown.len() < public_key_hex.len() { "…" } else { "" };
         format!("The public key {:?}{} is not lower-case hex.", shown, more)
@@ -4802,7 +4805,8 @@ pub(crate) mod tests {
         let other: &[u8] = b"an anchor nobody wrote";
 
         // (previous, what the trust file holds, the words the message must carry)
-        let cases: [(Option<&[u8]>, Option<&[u8]>, &str); 4] = [
+        type Case<'a> = (Option<&'a [u8]>, Option<&'a [u8]>, &'a str);
+        let cases: [Case; 4] = [
             (
                 Some(previous),
                 Some(previous),
@@ -5900,12 +5904,13 @@ pub(crate) mod tests {
         assert_eq!(parsed.public_key, public_key);
     }
 
+    /// Records as `(file name, record)` pairs.
+    pub(crate) type RecordEntries = Vec<(String, String)>;
+
     /// Each user and key record of `state`, as a `(file name, record)` pair filed under the
     /// id or identifier the record holds in memory — unchecked, unlike
     /// [`build_and_sign_office_parcel`], so a test can file a record where no writer would.
-    pub(crate) fn naive_record_entries(
-        state: &OfficeState,
-    ) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    pub(crate) fn naive_record_entries(state: &OfficeState) -> (RecordEntries, RecordEntries) {
         let users = state
             .users
             .iter()

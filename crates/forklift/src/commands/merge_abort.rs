@@ -142,7 +142,7 @@ pub(crate) async fn abort(
     }
 
     let our_tree = object_utils::load_parcel(&recorded.our_head)?.tree_hash;
-    let (written, unknown, their_tree) = merge_output(&recorded, &our_tree).map_err(|e| format!(
+    let MergeOutput { written, unknown, their_tree } = merge_output(&recorded, &our_tree).map_err(|e| format!(
         "Cannot abort the {}: what it wrote cannot be worked out ({}). Nothing was aborted. To abandon it \
         and leave every file as it is, {}.",
         kind.noun(), e, merge_utils::abandon_hint()
@@ -320,13 +320,22 @@ struct Written {
     entry: Option<(String, DirEntryType)>,
 }
 
+/// What a merge wrote.
+struct MergeOutput {
+    /// What it wrote at each in-scope path it touched.
+    written: BTreeMap<String, Written>,
+
+    /// The paths whose output needs content this warehouse now leaves out.
+    unknown: Vec<String>,
+
+    /// The tree of the other side.
+    their_tree: String,
+}
+
 /// Recompute the merge `recorded` describes on `our_tree`, as `consolidate` and `pick` built it,
 /// and return what it wrote at each in-scope path it touched, beside the paths whose output needs
 /// content this warehouse now leaves out (each still touched, its output unknown).
-fn merge_output(
-    recorded: &Recorded,
-    our_tree: &str,
-) -> Result<(BTreeMap<String, Written>, Vec<String>, String), String> {
+fn merge_output(recorded: &Recorded, our_tree: &str) -> Result<MergeOutput, String> {
     let (base_tree, their_tree, label, scope) = match &recorded.source {
         Source::Pallet(their_head) => {
             let their_tree = object_utils::load_parcel(their_head)?.tree_hash;
@@ -374,7 +383,7 @@ fn merge_output(
         |content: &[u8]| LooseObjectBuilder::build_blob(&Blob { content: content.to_vec() }).hash;
     let written = actions.into_iter().filter_map(|action| written_by(action, blob_hash)).collect();
 
-    Ok((written, unknown, their_tree))
+    Ok(MergeOutput { written, unknown, their_tree })
 }
 
 /// What `action` wrote at its path; `None` for an action that touches no in-scope path. A file left

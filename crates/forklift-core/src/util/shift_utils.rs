@@ -1939,7 +1939,7 @@ fn build_inventories(
                     entry.item_type,
                 )
             };
-            shards.entry(dir.to_string()).or_insert_with(Inventory::new).add_item(item);
+            shards.entry(dir.to_string()).or_default().add_item(item);
         }
 
         for key in
@@ -2193,24 +2193,49 @@ pub fn ensure_tree_present(to_tree: &str, scope: &PathScope) -> Result<(), Strin
     ensure_writes_present(&diff_trees_in(None, to_tree, scope)?.0)
 }
 
-/// Move `pallet` from `expected` (the bay's base) to `new` after `written_tree` (the tree of `new`)
-/// was already materialized, recording `new` as the bay's base once it stands, and putting the working tree and inventory back at `start_tree` (the tree of
-/// `expected`, or the empty tree for an unborn pallet) if the pallet did not end up at `new` (see
-/// [`settle_head_write`], which decides that). The write carries `preconditions`, so a refused one
-/// rolls back too. `carried` is what the materialize carried, which a rollback carries back.
-/// `served`, what the remote served in the same command, makes the write an adoption of it (see
-/// [`adopt_pallet_head`](crate::util::pallet_utils::adopt_pallet_head)).
-pub fn write_head_or_roll_back(
-    pallet: &str,
-    expected: Option<&str>,
-    new: &str,
-    served: Option<crate::util::redaction_utils::Served>,
-    preconditions: &crate::util::pallet_utils::RefPreconditions,
-    written_tree: &str,
-    start_tree: Option<&str>,
-    anchor: file_utils::StatAnchor,
-    carried: &[CarriedEntry],
-) -> Result<(), String> {
+/// A move of `pallet` to a head whose tree the bay already holds, for [`write_head_or_roll_back`].
+pub struct MaterializedMove<'a> {
+    pub pallet: &'a str,
+
+    /// The head the move starts from: the bay's base.
+    pub expected: Option<&'a str>,
+
+    pub new: &'a str,
+
+    /// What the remote served in the same command, which makes the write an adoption of it (see
+    /// [`adopt_pallet_head`](crate::util::pallet_utils::adopt_pallet_head)).
+    pub served: Option<crate::util::redaction_utils::Served<'a>>,
+
+    pub preconditions: &'a crate::util::pallet_utils::RefPreconditions,
+
+    /// The tree of `new`, already materialized.
+    pub written_tree: &'a str,
+
+    /// The tree of `expected`; `None` for an unborn pallet, whose tree is the empty one.
+    pub start_tree: Option<&'a str>,
+
+    pub anchor: file_utils::StatAnchor,
+
+    /// What the materialize carried, which a rollback carries back.
+    pub carried: &'a [CarriedEntry],
+}
+
+/// Move the pallet's head once its tree is materialized, recording it as the bay's base when it
+/// stands. If the pallet did not end up there (see [`settle_head_write`], which decides that), or
+/// a precondition refused the write, the working tree and inventory go back to `start_tree`.
+pub fn write_head_or_roll_back(head_move: MaterializedMove<'_>) -> Result<(), String> {
+    let MaterializedMove {
+        pallet,
+        expected,
+        new,
+        served,
+        preconditions,
+        written_tree,
+        start_tree,
+        anchor,
+        carried,
+    } = head_move;
+
     let written = match served {
         Some(served) => crate::util::pallet_utils::adopt_pallet_head(
             pallet,
@@ -2415,17 +2440,17 @@ mod tests {
         .unwrap();
 
         // The trees name no stored objects: a rollback would fail loudly, so Ok proves none ran.
-        write_head_or_roll_back(
-            "main",
-            Some(&start),
-            &new,
-            None,
-            &crate::util::pallet_utils::RefPreconditions::NONE,
-            &"c".repeat(64),
-            Some(&"d".repeat(64)),
-            file_utils::StatAnchor::Unproven,
-            &[],
-        )
+        write_head_or_roll_back(MaterializedMove {
+            pallet: "main",
+            expected: Some(&start),
+            new: &new,
+            served: None,
+            preconditions: &crate::util::pallet_utils::RefPreconditions::NONE,
+            written_tree: &"c".repeat(64),
+            start_tree: Some(&"d".repeat(64)),
+            anchor: file_utils::StatAnchor::Unproven,
+            carried: &[],
+        })
         .expect("a move another bay already made must stand");
         assert_eq!(crate::util::pallet_utils::get_pallet_head("main").unwrap(), Some(new));
 

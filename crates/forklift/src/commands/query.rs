@@ -1,3 +1,4 @@
+use crate::cli::QueryArgs;
 use crate::color;
 use crate::output::{self, CommandOutput};
 use chrono::{DateTime, Utc};
@@ -11,30 +12,6 @@ use forklift_core::util::{office_utils, pallet_utils, scope_utils};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
-
-/// The query command's flag inputs, one struct so the CLI arm stays readable.
-pub struct QueryArgs {
-    pub revisions: Vec<String>,
-    pub from: Option<String>,
-    pub class: Option<String>,
-    pub unsupervised: bool,
-    pub supervisor: Option<String>,
-    pub signer: Option<String>,
-    pub author_after: Option<String>,
-    pub author_before: Option<String>,
-    pub merges: bool,
-    pub no_merges: bool,
-    pub grep: Option<String>,
-    pub recorded: bool,
-    pub model: Option<String>,
-    pub tool: Option<String>,
-    pub tag: Option<String>,
-    pub touches: Option<String>,
-    pub r#where: Option<String>,
-    pub limit: Option<usize>,
-    pub after: Option<String>,
-    pub oneline: bool,
-}
 
 /// Handle the query command: filter parcel history on its signed dimensions (identity
 /// class, supervisor, signing key) and parcel-local facts.

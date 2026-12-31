@@ -554,21 +554,20 @@ async fn dispatch(
         Command::Diff { staged, targets } => commands::diff::handle_command(staged, &targets, cli.verbose).await,
         Command::Help { .. } => unreachable!("help is answered in `forklift`, before dispatch"),
         Command::Clone { url, directory, pallet, token, only, cache, expect, repair } =>
-            commands::clone::handle_command(&url, &directory, pallet, token, only, cache, expect, repair).await,
+            commands::clone::handle_command(&url, &directory, commands::clone::CloneOptions { pallet, token, only, cache, expect, repair }).await,
         Command::Heal { set_ref, remove_ref, fetch_scope, scope, position, config, inventory } => {
             // Without its shared hold only under --fetch-scope, which takes the exclusive one.
             if store_access.is_none() && fetch_scope.is_empty() {
                 return Err("heal ran without its store-access hold.".into());
             }
-            commands::heal::handle_command(store_access.as_ref(), &set_ref, &remove_ref, &fetch_scope, &scope, position.as_deref(), config, inventory).await
+            let options = commands::heal::HealOptions {
+                set_ref, remove_ref, fetch_scope, scope, position,
+                accept_config_loss: config, accept_inventory_loss: inventory,
+            };
+            commands::heal::handle_command(store_access.as_ref(), options).await
         }
         Command::History { revision, limit, after, oneline } => commands::history::handle_command(revision, limit, after, oneline).await,
-        Command::Query { revisions, from, class, unsupervised, supervisor, signer, author_after, author_before, merges, no_merges, grep, model, tool, tag, touches, verify: _, recorded, r#where, limit, after, oneline } =>
-            commands::query::handle_command(commands::query::QueryArgs {
-                revisions, from, class, unsupervised, supervisor, signer, author_after,
-                author_before, merges, no_merges, grep, recorded, model, tool, tag, touches,
-                r#where, limit, after, oneline,
-            }).await,
+        Command::Query(args) => commands::query::handle_command(*args).await,
         Command::Git { action } => match action {
             GitAction::Import { path, no_compact } => commands::import_git::handle_command(&path, no_compact),
             GitAction::Export { path } => commands::export_git::handle_command(&path).await,

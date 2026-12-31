@@ -302,6 +302,12 @@ pub struct AliasCheck<'l> {
     ledger: inventory_utils::LazyLedger<'l>,
 }
 
+impl Default for AliasCheck<'static> {
+    fn default() -> AliasCheck<'static> {
+        AliasCheck::new()
+    }
+}
+
 impl AliasCheck<'static> {
     /// A check with nothing read yet: the registered set is read on first use.
     pub fn new() -> AliasCheck<'static> {

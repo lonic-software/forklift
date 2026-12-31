@@ -3110,13 +3110,13 @@ fn trust_step(gap: crate::util::meta_tree::TrustGap) -> String {
 
 thread_local! {
     /// The trust state's remedy while a [`RemedyScope`] stands: `Some(None)` until first read.
-    static TRUST_REMEDY: std::cell::RefCell<Option<Option<(String, std::borrow::Cow<'static, str>)>>> = const { std::cell::RefCell::new(None) };
+    static TRUST_REMEDY: std::cell::RefCell<Option<Option<crate::util::office_utils::TrustRemedy>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// [`office_utils::trust_remedy`](crate::util::office_utils::trust_remedy), which rereads both
 /// trust files and verifies their anchors against the office chain: read once while a
 /// [`RemedyScope`] stands, at the first refusal that needs it, and afresh outside one.
-fn trust_remedy() -> (String, std::borrow::Cow<'static, str>) {
+fn trust_remedy() -> crate::util::office_utils::TrustRemedy {
     if let Some(remedy) = TRUST_REMEDY.with(|cell| cell.borrow().clone().flatten()) {
         return remedy;
     }
@@ -3451,7 +3451,7 @@ fn is_redactions(state: &MetaState) -> bool {
 ///   what the trust file repair wrote and noted.
 /// * `Err(TrustStopped)`   - The trust file repair's refusal, with the office rebuild that
 ///   landed before it.
-pub fn repair_meta(pass: Pass) -> Result<MetaRepair, TrustStopped> {
+pub fn repair_meta(pass: Pass) -> Result<MetaRepair, Box<TrustStopped>> {
     let mut report = Repair::default();
     let mut tainted = None;
 
@@ -3491,7 +3491,7 @@ pub fn repair_meta(pass: Pass) -> Result<MetaRepair, TrustStopped> {
             }
             // The run ends on the trust refusal, and what landed not durable is said beside it.
             notes.append(&mut report.undurable);
-            Err(TrustStopped {
+            Err(Box::new(TrustStopped {
                 error,
                 rebuilt: std::mem::take(&mut report.rebuilt),
                 deferred: std::mem::take(&mut report.deferred),
@@ -3499,7 +3499,7 @@ pub fn repair_meta(pass: Pass) -> Result<MetaRepair, TrustStopped> {
                 unjudged: std::mem::take(&mut report.unjudged),
                 held: report.held.take(),
                 notes,
-            })
+            }))
         }
     }
 }
@@ -6094,7 +6094,6 @@ mod tests {
         // A file at an object's path that reads as no kind of object: an unknown match.
         let unreadable = format!("ab{}", "c".repeat(HASH_LENGTH - 2));
         let (folder, file) = crate::util::file_utils::get_path_for_object(&unreadable).unwrap();
-        let folder = folder;
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join(file), b"not an object").unwrap();
         let judged = salvage(&unreadable.as_bytes()[..12], &Tainted::read(&mut Vec::new()));
@@ -6205,7 +6204,8 @@ mod tests {
         // Each row: its state, as the ref's bytes and the copy's (None: no copy), and whose heal
         // judges the refusal (None: not Unrebuildable, so no verdict on the ref).
         type Row = (Vec<u8>, Option<String>, Option<Owner>);
-        let rows: Vec<(&str, Box<dyn Fn() -> Row>)> = vec![
+        type MakeRow<'a> = Box<dyn Fn() -> Row + 'a>;
+        let rows: Vec<(&str, MakeRow<'_>)> = vec![
             ("nothing names a head", Box::new(|| (lost.clone(), None, Some(Owner::Unrebuildable)))),
             (
                 "the copy and the ref's bytes diverge",

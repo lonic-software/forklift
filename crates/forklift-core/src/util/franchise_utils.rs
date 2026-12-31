@@ -635,7 +635,7 @@ pub enum Admission {
     /// An unfinished clone: its record, or `None` for a run that stopped before its record was
     /// durable (its `.forklift` holds nothing but the lock, record temps, an unreadable record, and the git ignore file
     /// the claim wrote and its temps).
-    Resume(Option<FranchiseRecord>),
+    Resume(Option<Box<FranchiseRecord>>),
 }
 
 /// Judge `target` for a clone: a fresh one, a resume, or a refusal. Read-only.
@@ -684,7 +684,7 @@ pub fn admit(target: &Path) -> Result<Admission, String> {
     let only_debris = names.len() == 1 && holds_only_debris(&forklift)?;
 
     match read(&forklift) {
-        Ok(Some(record)) => Ok(Admission::Resume(Some(record))),
+        Ok(Some(record)) => Ok(Admission::Resume(Some(Box::new(record)))),
         Ok(None) if only_debris => Ok(Admission::Resume(None)),
         Ok(None) => Err(not_empty()),
         Err(MarkerError::Torn(_)) if only_debris => Ok(Admission::Resume(None)),
@@ -1584,7 +1584,7 @@ mod tests {
         std::fs::create_dir(&forklift).unwrap();
         std::fs::write(dir.join("half-written"), b"x").unwrap();
         write(&forklift, &record()).unwrap();
-        assert_eq!(admit(&dir), Ok(Admission::Resume(Some(record()))));
+        assert_eq!(admit(&dir), Ok(Admission::Resume(Some(Box::new(record())))));
 
         // A torn record is debris only while nothing else stands.
         std::fs::write(record_path(&forklift), b"/forklift-franchise 4\nurl=x").unwrap();

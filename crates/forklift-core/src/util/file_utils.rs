@@ -1384,7 +1384,7 @@ static SELF_TRIP_EXEMPTION_COUNT: std::sync::atomic::AtomicUsize =
 /// remote refetch, so the refetch's exemption does not depend on which caller reached the
 /// recovery; inside a heal run it nests in the run's own, which the counter makes compose.
 ///
-/// Construct with [`SelfTripExemptionGuard::new`] and hold it for the guard's entire lifetime;
+/// Construct with [`SelfTripExemptionGuard::arm`] and hold it for the guard's entire lifetime;
 /// `Drop` decrements the count automatically.
 ///
 /// **Must be process-global, not thread-local.** A refetch's stores do not all run on the thread
@@ -1434,7 +1434,7 @@ impl SelfTripExemptionGuard {
     /// Arm the exemption, nesting inside any guard already held: the exemption lasts until the
     /// last guard drops.
     #[must_use = "the exemption ends when the guard drops: bind it to a named variable for the scope it covers"]
-    pub fn new() -> Self {
+    pub fn arm() -> Self {
         SELF_TRIP_EXEMPTION_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         SelfTripExemptionGuard
     }
@@ -2219,7 +2219,7 @@ mod replacement_mode_tests {
 /// name, and the temp joins the list only once they are. If the write fails, the guard removes the
 /// temp and the list never holds it.
 fn stage_write(
-    pending: &mut Vec<(PathBuf, PathBuf)>,
+    pending: &mut StagedWrites,
     temp: UnpublishedTemp,
     file_path: &Path,
     content: &[u8],
@@ -2229,12 +2229,15 @@ fn stage_write(
     Ok(())
 }
 
+/// Writes staged but not yet published, each as its temp path and its final path.
+type StagedWrites = Vec<(PathBuf, PathBuf)>;
+
 /// The process-global bulk-store session registry: `Some(pending)` while a session is active,
 /// where `pending` is the recorded `(temp_path, final_path)` writes staged so far. Behind a
 /// `Mutex` so [`write_file_atomically`] and [`BulkStoreSession`] can share it without either
 /// side needing to pass a handle around.
-fn bulk_session_registry() -> &'static std::sync::Mutex<Option<Vec<(PathBuf, PathBuf)>>> {
-    static SESSION: std::sync::OnceLock<std::sync::Mutex<Option<Vec<(PathBuf, PathBuf)>>>> =
+fn bulk_session_registry() -> &'static std::sync::Mutex<Option<StagedWrites>> {
+    static SESSION: std::sync::OnceLock<std::sync::Mutex<Option<StagedWrites>>> =
         std::sync::OnceLock::new();
     SESSION.get_or_init(|| std::sync::Mutex::new(None))
 }
@@ -2357,7 +2360,6 @@ impl BulkStoreSession {
     /// `sync_result_or_taint` — though both halves stay dormant (no taint file, no re-check, no
     /// behavior change at all) unless `taint_utils::activate` has been called in this process.
     ///
-
     /// Unlike the *pack* folder, the loose store has no sweeper *dedicated* to `.tmp` names
     /// (`pack_utils` has one, for its own `.compact-*.tmp` staging files — see
     /// `remove_stale_temp_files`) — but a loose-store temp left behind by a hard kill (rather
@@ -2874,7 +2876,7 @@ pub struct WriteBatch {
 /// guard, not just a racy best-effort hint.
 #[derive(Default)]
 struct WriteBatchState {
-    pending: Vec<(PathBuf, PathBuf)>,
+    pending: StagedWrites,
 
     /// Every final path staged (or reserved) into this batch so far — see
     /// [`WriteBatch::reserve_final_path`].
@@ -7660,7 +7662,9 @@ pub(crate) mod tests {
     ];
 
     /// (case, its ignore files as (path, content), the files git ignores)
-    const GIT_CASES: &[(&str, &[(&str, &str)], &[&str])] = &[
+    type GitCase = (&'static str, &'static [(&'static str, &'static str)], &'static [&'static str]);
+
+    const GIT_CASES: &[GitCase] = &[
         (
             "basename-build",
             &[(".gitignore", "build\n")],
@@ -10409,9 +10413,9 @@ pub(crate) mod tests {
         let target = target_path.as_path();
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
 
-        let outer = SelfTripExemptionGuard::new();
+        let outer = SelfTripExemptionGuard::arm();
         {
-            let _inner = SelfTripExemptionGuard::new();
+            let _inner = SelfTripExemptionGuard::arm();
             write_file_atomically(&target_path, b"inner").expect("exempt under both guards");
         }
         write_file_atomically(&target_path, b"outer").expect("still exempt under the outer guard");
@@ -10467,7 +10471,7 @@ pub(crate) mod tests {
 
         // (b) Guarded: succeeds.
         {
-            let _guard = SelfTripExemptionGuard::new();
+            let _guard = SelfTripExemptionGuard::arm();
             write_file_atomically(&target_path, b"content").expect(
                 "a write made while the exemption guard is armed must succeed despite the standing taint");
         }
@@ -10527,7 +10531,7 @@ pub(crate) mod tests {
 
         // Armed on the main thread. Held across the spawn/join below so it is still armed for
         // the entire lifetime of the child thread's own write.
-        let _guard = SelfTripExemptionGuard::new();
+        let _guard = SelfTripExemptionGuard::arm();
 
         let child_temp = temp.clone();
         let child_target = target_path.clone();

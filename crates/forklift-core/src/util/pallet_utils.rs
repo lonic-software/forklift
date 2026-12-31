@@ -1957,20 +1957,10 @@ pub fn update_meta_pallet_head_served(
 ) -> Result<(), RefUpdateError> {
     let served = crate::util::redaction_utils::Served::chain(served);
 
-    update_pallet_head_checked(
-        PalletNamespace::Meta,
-        name,
-        expected,
-        new,
-        preconditions,
-        ClosureSource::Verify,
-        None,
-        Some(served),
-        None,
-        None,
-        None,
-        WriteOrder::Forward,
-    )
+    update_pallet_head_checked(HeadWrite {
+        served: Some(served),
+        ..HeadWrite::new(PalletNamespace::Meta, name, expected, new, preconditions)
+    })
 }
 
 /// [`update_pallet_head`] for a client adopting `served`, what the remote served for this user
@@ -1987,20 +1977,10 @@ pub fn adopt_pallet_head(
     served: crate::util::redaction_utils::Served,
     preconditions: &RefPreconditions,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        PalletNamespace::User,
-        name,
-        expected,
-        new,
-        preconditions,
-        ClosureSource::Verify,
-        None,
-        Some(served),
-        None,
-        None,
-        None,
-        WriteOrder::Forward,
-    )
+    update_pallet_head_checked(HeadWrite {
+        served: Some(served),
+        ..HeadWrite::new(PalletNamespace::User, name, expected, new, preconditions)
+    })
 }
 
 /// Move the head of a pallet from `expected` to `new`: a compare-and-set, and the only way a
@@ -2058,20 +2038,7 @@ pub fn update_pallet_head_in(
     new: &str,
     preconditions: &RefPreconditions,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        namespace,
-        name,
-        expected,
-        new,
-        preconditions,
-        ClosureSource::Verify,
-        None,
-        None,
-        None,
-        None,
-        None,
-        WriteOrder::Forward,
-    )
+    update_pallet_head_checked(HeadWrite::new(namespace, name, expected, new, preconditions))
 }
 
 /// [`update_pallet_head_in`] for undo's put-back, which moves a ref back from the head its
@@ -2083,20 +2050,10 @@ pub(crate) fn put_back_pallet_head_in(
     expected: &str,
     new: &str,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        namespace,
-        name,
-        Some(expected),
-        new,
-        &RefPreconditions::NONE,
-        ClosureSource::Verify,
-        None,
-        None,
-        None,
-        None,
-        None,
-        WriteOrder::Backward,
-    )
+    update_pallet_head_checked(HeadWrite {
+        order: WriteOrder::Backward,
+        ..HeadWrite::new(namespace, name, Some(expected), new, &RefPreconditions::NONE)
+    })
 }
 
 /// What a compensating write of user pallet `name` back to the head it holds now is judged
@@ -2194,20 +2151,10 @@ pub(crate) fn compensating_head_write(
     // Undo's put-back moved the ref back to `expected`; this write moves it on to `new`, the head
     // the operation left, so it takes the forward order: the copy is written first, as a
     // compensating write too, and never left behind the ref (see `write_head_locked`).
-    update_pallet_head_checked(
-        PalletNamespace::User,
-        name,
-        Some(expected),
-        new,
-        &RefPreconditions::NONE,
+    update_pallet_head_checked(HeadWrite {
         source,
-        None,
-        None,
-        None,
-        None,
-        None,
-        WriteOrder::Forward,
-    )
+        ..HeadWrite::new(PalletNamespace::User, name, Some(expected), new, &RefPreconditions::NONE)
+    })
 }
 
 /// Where a head write's judgement of the new head's closure comes from.
@@ -2240,20 +2187,10 @@ pub fn recreate_pallet_head(
     preconditions: &RefPreconditions,
     tombstone: &str,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        PalletNamespace::User,
-        name,
-        None,
-        new,
-        preconditions,
-        ClosureSource::Verify,
-        Some(tombstone),
-        None,
-        None,
-        None,
-        None,
-        WriteOrder::Forward,
-    )
+    update_pallet_head_checked(HeadWrite {
+        acknowledged: Some(tombstone),
+        ..HeadWrite::new(PalletNamespace::User, name, None, new, preconditions)
+    })
 }
 
 /// [`update_pallet_head_in`] for a caller that has just verified `new`'s closure itself (a
@@ -2270,20 +2207,11 @@ pub fn update_pallet_head_verified(
     verified: &VerifiedClosure,
     tombstone: Option<&str>,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        namespace,
-        name,
-        expected,
-        new,
-        preconditions,
-        ClosureSource::Verified(verified),
-        tombstone,
-        None,
-        None,
-        None,
-        None,
-        WriteOrder::Forward,
-    )
+    update_pallet_head_checked(HeadWrite {
+        source: ClosureSource::Verified(verified),
+        acknowledged: tombstone,
+        ..HeadWrite::new(namespace, name, expected, new, preconditions)
+    })
 }
 
 /// How a pallet's ref is damaged, as the repairs expect to find it.
@@ -2319,20 +2247,11 @@ pub fn repair_pallet_head(
     new: &str,
     preconditions: &RefPreconditions,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        PalletNamespace::User,
-        name,
-        None,
-        new,
-        preconditions,
-        ClosureSource::Verify,
-        None,
-        None,
-        Some(damage),
+    update_pallet_head_checked(HeadWrite {
+        damaged: Some(damage),
         copy,
-        None,
-        WriteOrder::Forward,
-    )
+        ..HeadWrite::new(PalletNamespace::User, name, None, new, preconditions)
+    })
 }
 
 /// Set damaged meta pallet `name` to `new`: heal's rebuild of a meta ref that is missing or does
@@ -2360,20 +2279,12 @@ pub fn repair_meta_pallet_head(
     preconditions: &RefPreconditions,
     judged: Option<&crate::util::redaction_utils::JudgedRedactions>,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(
-        PalletNamespace::Meta,
-        name,
-        None,
-        new,
-        preconditions,
-        ClosureSource::Verify,
-        None,
-        None,
-        Some(damage),
-        Some(copy),
+    update_pallet_head_checked(HeadWrite {
+        damaged: Some(damage),
+        copy: Some(copy),
         judged,
-        WriteOrder::Forward,
-    )
+        ..HeadWrite::new(PalletNamespace::Meta, name, None, new, preconditions)
+    })
 }
 
 /// Whether the ref of meta pallet `name` is still damaged as `damage` says and its copy still
@@ -2615,6 +2526,63 @@ impl VerifiedClosure {
     }
 }
 
+/// A ref's move from `expected` to `new`, for [`update_pallet_head_checked`].
+struct HeadWrite<'a> {
+    namespace: PalletNamespace,
+    name: &'a str,
+
+    /// The head the ref must hold; `None` for a creation or a repair.
+    expected: Option<&'a str>,
+
+    new: &'a str,
+    preconditions: &'a RefPreconditions,
+    source: ClosureSource<'a>,
+
+    /// The tombstone head a re-creation acknowledges.
+    acknowledged: Option<&'a str>,
+
+    /// What the remote served in the same command, when the write adopts it.
+    served: Option<crate::util::redaction_utils::Served<'a>>,
+
+    /// The damage a repair expects to find the ref in.
+    damaged: Option<&'a RefDamage>,
+
+    /// The copy of the ref a meta repair expects to find.
+    copy: Option<&'a MetaCopyState>,
+
+    /// The `@redactions` head a meta repair is judged against.
+    judged: Option<&'a crate::util::redaction_utils::JudgedRedactions>,
+
+    order: WriteOrder,
+}
+
+impl<'a> HeadWrite<'a> {
+    /// A forward move that verifies `new`'s closure, with nothing acknowledged, adopted or
+    /// repaired.
+    fn new(
+        namespace: PalletNamespace,
+        name: &'a str,
+        expected: Option<&'a str>,
+        new: &'a str,
+        preconditions: &'a RefPreconditions,
+    ) -> HeadWrite<'a> {
+        HeadWrite {
+            namespace,
+            name,
+            expected,
+            new,
+            preconditions,
+            source: ClosureSource::Verify,
+            acknowledged: None,
+            served: None,
+            damaged: None,
+            copy: None,
+            judged: None,
+            order: WriteOrder::Forward,
+        }
+    }
+}
+
 /// The compare-and-set behind [`update_pallet_head_in`] and [`update_pallet_head_verified`].
 ///
 /// A user-pallet ref moving to a new parcel first has that parcel's closure verified (see
@@ -2640,20 +2608,22 @@ impl VerifiedClosure {
 /// head is walked before the lock, and the hold re-reads the tombstone, starting over when it
 /// changed meanwhile. So does a served warehouse's refusal of a move off a head `new` does not
 /// descend from: the hold re-reads the served mark.
-fn update_pallet_head_checked(
-    namespace: PalletNamespace,
-    name: &str,
-    expected: Option<&str>,
-    new: &str,
-    preconditions: &RefPreconditions,
-    source: ClosureSource,
-    acknowledged: Option<&str>,
-    served: Option<crate::util::redaction_utils::Served>,
-    damaged: Option<&RefDamage>,
-    copy: Option<&MetaCopyState>,
-    judged: Option<&crate::util::redaction_utils::JudgedRedactions>,
-    order: WriteOrder,
-) -> Result<(), RefUpdateError> {
+fn update_pallet_head_checked(write: HeadWrite<'_>) -> Result<(), RefUpdateError> {
+    let HeadWrite {
+        namespace,
+        name,
+        expected,
+        new,
+        preconditions,
+        mut source,
+        acknowledged,
+        served,
+        damaged,
+        copy,
+        judged,
+        order,
+    } = write;
+
     // A repair judges the write as a creation: nothing it replaces is a head.
     debug_assert!(damaged.is_none() || expected.is_none(), "a repair expects no head");
     debug_assert!(copy.is_none() || damaged.is_some(), "only a repair expects a copy");
@@ -2666,7 +2636,6 @@ fn update_pallet_head_checked(
             || (namespace == PalletNamespace::User && expected.is_some()),
         "only a user ref's put-back over a head is judged against a basis"
     );
-    let mut source = source;
 
     // Checked before the lock too, so an invalid write never waits for it.
     validate_head_write(name, new)?;
@@ -7101,20 +7070,24 @@ pub(crate) mod tests {
             crate::util::audit_utils::verify_parcel_closure_with(
                 head,
                 base,
-                &|hash| {
-                    file_utils::does_object_exist(hash)
-                        .map(crate::util::audit_utils::ObjectProbe::presence)
+                crate::util::audit_utils::ClosureReads {
+                    probe: &|hash| {
+                        file_utils::does_object_exist(hash)
+                            .map(crate::util::audit_utils::ObjectProbe::presence)
+                    },
+                    chunks_probe: &|_| Ok(Default::default()),
+                    load_recipe_chunks: &|hash| {
+                        crate::util::object_utils::recipe_chunk_hashes(hash)
+                    },
+                    load_base_tree: &|hash| crate::util::object_utils::load_tree(hash),
+                    load_parcel: &|hash| crate::util::object_utils::load_parcel(hash),
                 },
-                &|_| Ok(Default::default()),
-                &|hash| crate::util::object_utils::recipe_chunk_hashes(hash),
-                &|hash| crate::util::object_utils::load_tree(hash),
                 &|| {
                     Ok(crate::util::sealed_utils::Tolerated::removed_only(
                         removed.0.clone(),
                         removed.1.clone(),
                     ))
                 },
-                &|hash| crate::util::object_utils::load_parcel(hash),
             )
         }
 

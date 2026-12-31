@@ -227,6 +227,10 @@ fn rollup_skip_matches(key: &str, head_subtree_hash: &str) -> Result<bool, Strin
 /// # Returns
 /// * `Ok(())`      - If the directory was compared.
 /// * `Err(String)` - If a shard or tree object could not be read.
+#[expect(
+    clippy::manual_async_fn,
+    reason = "spawned from its own body: only the written-out `Send` lets the compiler accept that"
+)]
 fn walk_directory_staged(
     context: Arc<ChangeWalkContext>,
     key: String,
@@ -575,6 +579,10 @@ fn untracked_directory_has_content(
 /// # Returns
 /// * `Ok(())`      - If the directory was compared.
 /// * `Err(String)` - If the directory or a shard could not be read.
+#[expect(
+    clippy::manual_async_fn,
+    reason = "spawned from its own body: only the written-out `Send` lets the compiler accept that"
+)]
 fn walk_directory_unstaged(
     context: Arc<ChangeWalkContext>,
     key: String,

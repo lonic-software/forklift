@@ -107,11 +107,13 @@ pub fn handle_command(pallet: Option<String>, full: bool) -> Result<(), String> 
                 is_sparse.then(|| fetch_scope.prefixes().to_vec()),
                 is_cache,
                 full,
-                sealed.held(),
-                sealed.redacted(),
-                sealed.withheld(),
-                sealed.unavailable(),
-                sealed_utils::present_recorded(&tolerated.sealed)?.len(),
+                Exceptions {
+                    held: sealed.held(),
+                    redacted: sealed.redacted(),
+                    withheld: sealed.withheld(),
+                    unavailable: sealed.unavailable(),
+                    present: sealed_utils::present_recorded(&tolerated.sealed)?.len(),
+                },
             ));
         }
     }
@@ -230,26 +232,37 @@ pub(crate) struct AuditScope {
     enforcement: Option<&'static str>,
 }
 
+/// How many objects an audit's walk did not judge as it does the rest.
+struct Exceptions {
+    /// Absent objects the sealed record held by hash alone.
+    held: usize,
+
+    /// Absent objects a redaction applied here held.
+    redacted: usize,
+
+    /// Absent objects the host's withholding held.
+    withheld: usize,
+
+    /// Absent objects the unavailable record held.
+    unavailable: usize,
+
+    /// Objects the sealed record names that the store holds.
+    present: usize,
+}
+
 impl AuditScope {
     /// * `fetch_scope` - `Some(prefixes)` on a sparse warehouse (the sealed boundary), `None` on a
     ///   full clone.
     /// * `cache`       - Whether the warehouse is a cache.
     /// * `full`        - Whether `--full` re-read and re-verified chunks (vs. presence-checked).
-    /// * `held`        - How many absent objects the sealed record held by hash alone.
-    /// * `redacted`    - How many absent objects a redaction applied here held.
-    /// * `withheld`    - How many absent objects the host's withholding held.
-    /// * `unavailable` - How many absent objects the unavailable record held.
-    /// * `present`     - How many objects the sealed record names that the store holds.
+    /// * `exceptions`  - What the walk passed over.
     fn new(
         fetch_scope: Option<Vec<String>>,
         cache: bool,
         full: bool,
-        held: usize,
-        redacted: usize,
-        withheld: usize,
-        unavailable: usize,
-        present: usize,
+        exceptions: Exceptions,
     ) -> AuditScope {
+        let Exceptions { held, redacted, withheld, unavailable, present } = exceptions;
         let sparse = fetch_scope.is_some();
 
         AuditScope {

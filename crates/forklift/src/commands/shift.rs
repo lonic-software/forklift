@@ -345,11 +345,13 @@ pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
 
 #[cfg(test)]
 mod tests {
+    /// A step a test arms, whose error stands for a crash.
+    type CrashSeam = std::cell::Cell<Option<Box<dyn FnOnce() -> Result<(), String>>>>;
+
     thread_local! {
         /// Runs once after a shift rewrote staging, before it records its position: an error
         /// stands for a crash there.
-        pub(crate) static BEFORE_SHIFT_POSITION_WRITE: std::cell::Cell<Option<Box<dyn FnOnce() -> Result<(), String>>>> =
-            std::cell::Cell::new(None);
+        pub(crate) static BEFORE_SHIFT_POSITION_WRITE: CrashSeam = CrashSeam::new(None);
     }
 
     use super::*;

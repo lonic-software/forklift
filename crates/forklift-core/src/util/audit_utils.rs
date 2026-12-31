@@ -466,7 +466,7 @@ fn verify_new_key_proofs(
             (&key.authorized_by, &key.endorsement, &key.proof_of_possession);
 
         // The proof-of-possession: the key holder signed for this operator themselves.
-        let pop_signature = sign_utils::from_hex(pop).map_err(|_| {
+        let pop_signature = sign_utils::from_hex(pop).ok_or_else(|| {
             format!("carries a malformed proof-of-possession on key {}.", key.key_id)
         })?;
 
@@ -505,7 +505,7 @@ fn verify_new_key_proofs(
         }
 
         let endorsement_signature = sign_utils::from_hex(endorsement)
-            .map_err(|_| format!("carries a malformed endorsement on key {}.", key.key_id))?;
+            .ok_or_else(|| format!("carries a malformed endorsement on key {}.", key.key_id))?;
 
         let endorsement_valid = sign_utils::verify_message(
             &authorizer.public_key,
@@ -1429,6 +1429,9 @@ pub fn new_parcels(head: &str, known_verified: Option<&str>) -> Result<Vec<Strin
     Ok(new_parcels_with_edges(head, known_verified.as_ref().map(std::slice::from_ref))?.0)
 }
 
+/// Parcels in walk order, and each one's parents.
+type ParcelsWithEdges = (Vec<String>, HashMap<String, Vec<String>>);
+
 /// [`new_parcels`], also returning the parent edges the walk read on its way.
 ///
 /// The edges are not a convenience: `graph_utils::parents` falls back to decoding the parcel when
@@ -1439,7 +1442,7 @@ pub fn new_parcels(head: &str, known_verified: Option<&str>) -> Result<Vec<Strin
 fn new_parcels_with_edges(
     head: &str,
     known_verified: Option<&[&str]>,
-) -> Result<(Vec<String>, HashMap<String, Vec<String>>), String> {
+) -> Result<ParcelsWithEdges, String> {
     let fresh: Option<HashSet<String>> = match known_verified {
         None => None,
         Some(bounds) if bounds.contains(&head) => return Ok((Vec::new(), HashMap::new())),
@@ -2115,12 +2118,14 @@ fn verify_local_closure_kinded(
         verify_parcel_closure_with(
             head,
             known_complete,
-            &|hash| kind_of(hash).map(ObjectProbe::kind),
-            &chunks_probe,
-            &|hash| object_utils::recipe_chunk_hashes(hash),
-            &|hash| object_utils::load_tree(hash),
+            ClosureReads {
+                probe: &|hash| kind_of(hash).map(ObjectProbe::kind),
+                chunks_probe: &chunks_probe,
+                load_recipe_chunks: &|hash| object_utils::recipe_chunk_hashes(hash),
+                load_base_tree: &|hash| object_utils::load_tree(hash),
+                load_parcel: &|hash| object_utils::load_parcel(hash),
+            },
             removed,
-            &|hash| object_utils::load_parcel(hash),
         )
     };
 
@@ -2499,6 +2504,56 @@ pub fn head_not_materializable_message(path: &str) -> String {
     )
 }
 
+/// How [`verify_parcel_closure_with`] reads the store it judges, which differs by head.
+pub struct ClosureReads<'a> {
+    /// Probes the object a file entry names, a blob or, at a chunked entry, a recipe: absent,
+    /// present, or present of a kind ([`ObjectProbe`]). A presence-only probe checks no kind. The
+    /// many-per-recipe chunk probe goes through `chunks_probe` instead.
+    pub probe: &'a dyn Fn(&str) -> Result<ObjectProbe, String>,
+
+    /// The bulk chunk seam (§9.4b W4): given a recipe's full chunk-hash list, returns the subset
+    /// the store lacks and those it holds as another kind ([`ChunkProbe`]). A `*Chunked` file
+    /// entry names a recipe whose chunks are reachable only *through* it, so the closure walk
+    /// hands the whole list here in one call and fails **non-tolerantly** if any come back missing
+    /// — a ref must never advance over a chunked file whose chunks never reached the store. A
+    /// local head answers it with a serial filesystem scan; the AWS head answers it with a
+    /// bounded-concurrency batch of S3 `HEAD`s, so a changed multi-gigabyte file's thousands of
+    /// chunks verify in a second or two rather than one slow round trip apiece under API Gateway's
+    /// hard timeout.
+    pub chunks_probe: &'a dyn Fn(&[String]) -> Result<ChunkProbe, String>,
+
+    /// Returns the ordered chunk hashes of a recipe (the list `chunks_probe` probes). The local
+    /// path reads the recipe from the object store; so does the AWS head, which is why the read is
+    /// a parameter and not a hard-coded load. A recipe is a file-entry object, so the audit
+    /// scratch holds one only when the mirror was told to take file blobs — which it is for a meta
+    /// pallet and is not for a working one. Reading through the parameter is correct in both
+    /// modes; assuming either is not.
+    pub load_recipe_chunks: &'a dyn Fn(&str) -> Result<Vec<String>, String>,
+
+    /// Reads a **candidate base's** tree for the subtree prune (§9.4b W1): a new parcel's subtree
+    /// that some candidate carries at the same path is skipped whole. The candidates are
+    /// `known_complete`'s subtree and the parcel's own immediate parents' — already-audited
+    /// history in the first case, a member of this same call that the parents-first order has
+    /// already audited in the second. On the AWS head, a working pallet's `known_complete` tree is
+    /// *not* in the audit scratch — the mirror clears its full-expansion flag at that one *hash*,
+    /// so the bound alone is spared — and this must read it from object storage. An in-segment
+    /// parent's trees *are* mirrored, and the re-fetch is the accepted price of one seam rather
+    /// than two. Neither half is a rule to lean on: the office chain gets its own unbounded
+    /// mirror, so on a meta push the bound's tree may be present after all. Read through this
+    /// parameter and the mode stops mattering. On the self-host head everything comes from the
+    /// local store. Never called for a creation (`known_complete: None`), which takes no
+    /// candidates at all.
+    pub load_base_tree: &'a dyn Fn(&str) -> Result<TreeItem, String>,
+
+    /// Reads the expected head's parcel, the one read the judgement of withheld content makes
+    /// beyond the walk's: absent withheld content the walk holds at a chunked entry is tolerated
+    /// only where the withheld set records its digest or the expected head (`known_complete`)
+    /// names it at a chunked entry, and is otherwise refused as [`ClosureRefusal::Uncomparable`].
+    /// The expected head's trees are read through `load_base_tree`. On the AWS head the parcel is
+    /// in object storage, not the audit scratch, which is why this is a parameter.
+    pub load_parcel: &'a dyn Fn(&str) -> Result<crate::model::parcel::Parcel, String>,
+}
+
 /// [`verify_parcel_closure`], with the leaf-blob presence check made pluggable.
 ///
 /// Parcels and trees are always read (and parsed) from the object store — the walk
@@ -2515,44 +2570,7 @@ pub fn head_not_materializable_message(path: &str) -> String {
 /// * `known_complete`     - A head whose history is already known complete (`None` verifies
 ///   all the way down).
 /// * `namespace`          - The namespace of the pallet whose ref is to hold `head`.
-/// * `probe`              - Probes the object a file entry names, a blob or, at a chunked entry, a
-///   recipe: absent, present, or present of a kind ([`ObjectProbe`]). A
-///   presence-only probe checks no kind. The many-per-recipe chunk probe
-///   goes through `chunks_probe` instead.
-/// * `chunks_probe`       - The bulk chunk seam (§9.4b W4): given a recipe's full chunk-hash
-///   list, returns the subset the store lacks and those it holds as another
-///   kind ([`ChunkProbe`]). A `*Chunked` file
-///   entry names a recipe whose chunks are reachable only *through* it, so
-///   the closure walk hands the whole list here in one call and fails
-///   **non-tolerantly** if any come back missing — a ref must never advance
-///   over a chunked file whose chunks never reached the store. A local head
-///   answers it with a serial filesystem scan; the AWS head answers it with a
-///   bounded-concurrency batch of S3 `HEAD`s, so a changed multi-gigabyte
-///   file's thousands of chunks verify in a second or two rather than one
-///   slow round trip apiece under API Gateway's hard timeout.
-/// * `load_recipe_chunks` - Returns the ordered chunk hashes of a recipe (the list `chunks_probe`
-///   probes). The local path reads the recipe from the object store; so does
-///   the AWS head, which is why the read is a parameter and not a hard-coded
-///   load. A recipe is a file-entry object, so the audit scratch holds one
-///   only when the mirror was told to take file blobs — which it is for a
-///   meta pallet and is not for a working one. Reading through the parameter
-///   is correct in both modes; assuming either is not.
-/// * `load_base_tree`     - Reads a **candidate base's** tree for the subtree prune (§9.4b W1): a
-///   new parcel's subtree that some candidate carries at the same path is
-///   skipped whole. The candidates are `known_complete`'s subtree and the
-///   parcel's own immediate parents' — already-audited history in the first
-///   case, a member of this same call that the parents-first order has
-///   already audited in the second. On the AWS head, a working pallet's
-///   `known_complete` tree is *not* in the audit scratch — the mirror
-///   clears its full-expansion flag at that one *hash*, so the bound
-///   alone is spared — and this must read it from object storage. An
-///   in-segment parent's trees *are* mirrored, and the re-fetch is the
-///   accepted price of one seam rather than two. Neither half is a rule
-///   to lean on: the office chain gets its own unbounded mirror, so on a
-///   meta push the bound's tree may be present after all. Read through
-///   this parameter and the mode stops mattering. On the self-host head
-///   everything comes from the local store. Never called for a creation
-///   (`known_complete: None`), which takes no candidates at all.
+/// * `reads`              - How the walk reads the store ([`ClosureReads`]).
 /// * `removed`            - Reads the redactions the remote applied and the content it withholds.
 ///   A remote must hold the whole closure of every head it accepts but for
 ///   the content it redacted or withholds, so an absent file's content one
@@ -2561,14 +2579,6 @@ pub fn head_not_materializable_message(path: &str) -> String {
 ///   refusal naming withheld content says the host withholds it
 ///   ([`withheld_beyond_files`]). Called only once the walk without it has
 ///   failed, so a remote holding the whole closure never depends on it.
-/// * `load_parcel`        - Reads the expected head's parcel, the one read the judgement of
-///   withheld content makes beyond the walk's: absent withheld content the
-///   walk holds at a chunked entry is tolerated only where the withheld set
-///   records its digest or the expected head (`known_complete`) names it at
-///   a chunked entry, and is otherwise refused as
-///   [`ClosureRefusal::Uncomparable`]. The expected head's trees are read
-///   through `load_base_tree`. On the AWS head the parcel is in object
-///   storage, not the audit scratch, which is why this is a parameter.
 ///
 /// # Returns
 /// * `Ok(())`                - Everything is present, or absent only where `removed` tolerates it.
@@ -2578,13 +2588,11 @@ pub fn head_not_materializable_message(path: &str) -> String {
 pub fn verify_parcel_closure_with(
     head: &str,
     known_complete: Option<&str>,
-    probe: &dyn Fn(&str) -> Result<ObjectProbe, String>,
-    chunks_probe: &dyn Fn(&[String]) -> Result<ChunkProbe, String>,
-    load_recipe_chunks: &dyn Fn(&str) -> Result<Vec<String>, String>,
-    load_base_tree: &dyn Fn(&str) -> Result<TreeItem, String>,
+    reads: ClosureReads<'_>,
     removed: &dyn Fn() -> Result<Tolerated, String>,
-    load_parcel: &dyn Fn(&str) -> Result<crate::model::parcel::Parcel, String>,
 ) -> Result<(), ClosureRefusal> {
+    let ClosureReads { probe, chunks_probe, load_recipe_chunks, load_base_tree, load_parcel } =
+        reads;
     let bounds = known_complete.as_ref().map(std::slice::from_ref);
     let mis_kinded = RefCell::new(None);
     let seams = ClosureSeams {
@@ -2731,7 +2739,7 @@ fn chunked_named(
 }
 
 /// The object-store reads [`verify_closure_core`] varies by head (see
-/// [`verify_parcel_closure_with`] for each one).
+/// [`ClosureReads`] for each one).
 #[derive(Clone, Copy)]
 struct ClosureSeams<'a> {
     probe: &'a dyn Fn(&str) -> Result<ObjectProbe, String>,
@@ -3748,6 +3756,9 @@ fn local_chunks_presence(chunks: &[String]) -> Result<ChunkProbe, String> {
     Ok(ChunkProbe { missing: local_chunks_missing(chunks)?, mis_kinded: Vec::new() })
 }
 
+/// Given a recipe's full chunk list, the chunks the store lacks, in any order.
+type ChunksMissing<'a> = dyn Fn(&[String]) -> Result<Vec<String>, String> + 'a;
+
 /// Presence-check a recipe's chunks non-tolerantly, in **one bulk probe**: load the recipe's chunk
 /// list (via the caller's store-appropriate reader) and hand the whole list to `chunks_missing`,
 /// which returns the subset the store lacks. Any missing chunk fails the walk, naming the absent
@@ -3774,7 +3785,7 @@ fn local_chunks_presence(chunks: &[String]) -> Result<ChunkProbe, String> {
 fn verify_recipe_chunks_present(
     recipe_hash: &str,
     load_recipe_chunks: &dyn Fn(&str) -> Result<Vec<String>, String>,
-    chunks_missing: &dyn Fn(&[String]) -> Result<Vec<String>, String>,
+    chunks_missing: &ChunksMissing<'_>,
 ) -> Result<(), String> {
     let chunks = load_recipe_chunks(recipe_hash)
         .map_err(|e| format!("Recipe {} is missing or unreadable: {}", recipe_hash, e))?;
@@ -3788,7 +3799,7 @@ fn verify_recipe_chunks_present(
 pub(crate) fn report_missing_chunks(
     recipe_hash: &str,
     chunks: &[String],
-    chunks_missing: &dyn Fn(&[String]) -> Result<Vec<String>, String>,
+    chunks_missing: &ChunksMissing<'_>,
 ) -> Result<(), String> {
     let mut missing = chunks_missing(chunks)?;
 
@@ -5310,7 +5321,7 @@ pub(crate) mod tests {
             kv_utils::KV_PALLET_NAME,
             &kv_utils::KvRules,
             &meta_tree::MetaWriter::Signed {
-                office,
+                office: Box::new(office),
                 signer: meta_tree::MetaSigner::local(&fixture.admin_key_id),
             },
             &[edit],

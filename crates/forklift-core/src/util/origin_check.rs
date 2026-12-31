@@ -263,6 +263,9 @@ pub async fn check_new_origin(
     Ok(checked)
 }
 
+/// The recipes settled at once, and each chunk asked about, mapped to the recipes naming it.
+type LeanedAsks = (Vec<String>, HashMap<String, Vec<String>>);
+
 /// Sorts the withheld recipes held here beneath a tree leaned on. A chunk of such a recipe is
 /// held on the new server while another recipe names it, and that server lists as missing a
 /// chunk only withheld recipes name, so the chunks absent here are asked about, each mapped to
@@ -271,7 +274,7 @@ pub async fn check_new_origin(
 fn leaned_asks(
     recipes: &HashSet<String>,
     withheld: &HashMap<&str, &str>,
-) -> Result<(Vec<String>, HashMap<String, Vec<String>>), CoreError> {
+) -> Result<LeanedAsks, CoreError> {
     let (mut settled, mut asked) = (Vec::new(), HashMap::<String, Vec<String>>::new());
     for recipe in recipes {
         let mut absent = Vec::new();
@@ -509,13 +512,14 @@ impl ServerWalk<'_> {
                 }
                 // Beneath a tree leaned on: an absent file is leaned on, and a recipe held here is
                 // if the new server lacks one of its chunks, which it is asked once the walk ends.
-                if leaned && !present && self.found.insert(file.hash.clone()) {
-                    self.sought.remove(&file.hash);
-                } else if leaned
-                    && present
-                    && file.item_type.is_chunked()
-                    && self.leaned_recipes.insert(file.hash.clone())
-                {
+                let newly_leaned_on = match (leaned, present) {
+                    (false, _) => false,
+                    (true, false) => self.found.insert(file.hash.clone()),
+                    (true, true) => {
+                        file.item_type.is_chunked() && self.leaned_recipes.insert(file.hash.clone())
+                    }
+                };
+                if newly_leaned_on {
                     self.sought.remove(&file.hash);
                 }
                 continue;

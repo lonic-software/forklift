@@ -76,6 +76,8 @@ const CENSUS_VERSION: u64 = 1;
 /// that read the fence down before the round started.
 pub(super) const ROUND_WAIT: u64 = INVOCATION_CEILING + LATE_SWEEP_MARGIN;
 
+const _: () = assert!(ROUND_WAIT >= 900 + 60, "a round waits out an invocation and a margin");
+
 /// How long after a refused delete its recipe is next due, in seconds, doubled per refusal.
 const REFUSAL_BACKOFF: u64 = 3_600;
 
@@ -368,11 +370,14 @@ fn recipe_chunks<O: ObjectStore + ?Sized>(
     Ok(Some(chunks))
 }
 
+/// Recipes' chunk lists by recipe, and the recipes whose object the store lacks.
+type ChunkLists = (HashMap<String, Arc<Vec<String>>>, Vec<String>);
+
 /// The union of the chunk lists of `recipes`, and the recipes whose object the store lacks.
 fn round_chunks<O: ObjectStore + ?Sized>(
     objects: &O,
     recipes: &[String],
-) -> Result<(HashMap<String, Arc<Vec<String>>>, Vec<String>), String> {
+) -> Result<ChunkLists, String> {
     let mut lists = HashMap::new();
     let mut lacking = Vec::new();
 
@@ -1215,10 +1220,5 @@ mod tests {
             decode::<Fence>("chunk-fence", current, FENCE_VERSION).unwrap().phase,
             Phase::Census
         );
-    }
-
-    #[test]
-    fn the_round_waits_out_an_invocation_and_a_margin() {
-        assert!(ROUND_WAIT >= 900 + 60);
     }
 }

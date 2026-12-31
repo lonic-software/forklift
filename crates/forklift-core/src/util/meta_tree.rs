@@ -659,12 +659,15 @@ pub fn set_cell(
     })
 }
 
+/// Signs a parcel hash.
+type SignParcel<'a> = dyn Fn(&str) -> Result<ParcelSignature, String> + 'a;
+
 /// Who signs a new meta parcel. Injected, so a write never assumes where the private key is.
 pub struct MetaSigner<'a> {
     /// The id of the signing key; every cell a parcel writes must carry it.
     pub key_id: String,
 
-    sign: Box<dyn Fn(&str) -> Result<ParcelSignature, String> + 'a>,
+    sign: Box<SignParcel<'a>>,
 }
 
 impl<'a> MetaSigner<'a> {
@@ -690,7 +693,7 @@ impl<'a> MetaSigner<'a> {
 /// Who writes a meta parcel, by the trust state of the warehouse writing it.
 pub enum MetaWriter<'a> {
     /// The warehouse holds trust: the parcel is signed, and checked against the verified office.
-    Signed { office: VerifiedOffice, signer: MetaSigner<'a> },
+    Signed { office: Box<VerifiedOffice>, signer: MetaSigner<'a> },
 
     /// The warehouse never enrolled (no anchor, an unborn office): the parcel carries no
     /// signature and its cells are stamped with the writing operator.
@@ -3096,7 +3099,7 @@ mod tests {
     /// A writer signing as `key` under `office`, as a client with established trust.
     fn signed_writer<'a>(office: &OfficeState, key: &'a Key) -> MetaWriter<'a> {
         MetaWriter::Signed {
-            office: VerifiedOffice::unconditioned(office.clone()),
+            office: Box::new(VerifiedOffice::unconditioned(office.clone())),
             signer: key.signer(),
         }
     }

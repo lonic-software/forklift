@@ -64,6 +64,9 @@ pub(crate) enum TableError {
     Corrupt(String),
 }
 
+/// A parcel's hash and its signature entry.
+pub(crate) type TableEntry<'a> = ([u8; HASH_LEN], &'a [u8]);
+
 /// What a lookup in one table found.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Lookup<'a> {
@@ -329,8 +332,8 @@ impl<B: AsRef<[u8]>> SignatureTable<B> {
         Lookup::Missing
     }
 
-    /// Every entry, validating the whole table first: `Err` names the first check that fails.
-    pub(crate) fn all_entries(&self) -> Result<Vec<([u8; HASH_LEN], &[u8])>, String> {
+    /// Every entry, with its parcel's hash, validating the whole table first: `Err` names the first check that fails.
+    pub(crate) fn all_entries(&self) -> Result<Vec<TableEntry<'_>>, String> {
         let mut entries = Vec::with_capacity(self.count);
         for bucket in 0..BUCKETS {
             if !self.bucket_is_valid(bucket) {
