@@ -4266,6 +4266,10 @@ mod tests {
 
         let bobs = forge(&[], &kv(), cells(&[("x", &cell(bob.id(), "mine"))]).as_deref(), &bob.signer());
         assert!(matches!(replay(&before, &ours, &bobs, &[], &old), Err(ReplayError::Conflicts(_))));
+
+        // The same operator's cell with another value is another cell.
+        let other = forge(&[], &kv(), cells(&[("x", &cell(old.id(), "other"))]).as_deref(), &old.signer());
+        assert!(matches!(replay(&before, &ours, &other, &[], &old), Err(ReplayError::Conflicts(_))));
     }
 
     #[test]

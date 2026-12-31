@@ -1246,8 +1246,8 @@ fn predicate_text_never_panics_the_decoder() {
     assert_eq!(decode_predicate(&deep), Ok(false));
 }
 
-/// Every shape a cell's value can take, at the size limit and in its shortest spelling, stays under 64
-/// times its size, which makes 32 MiB the most one cell can take.
+/// The costliest shapes a cell's value can take, at the size limit and in their shortest spelling, stay
+/// under 32 times its size: half the 64 that `docs/guide/contributing.md` states.
 ///
 /// The bound follows from the format. A value takes 32 bytes, and every element after an array's first
 /// takes at least three of text. An array grows by doubling, so while it does it holds at most three
@@ -1260,7 +1260,7 @@ fn predicate_text_never_panics_the_decoder() {
 /// Revert: keep the spare room of a finished array and the nested arrays go over.
 #[test]
 fn a_costly_cell_stays_within_its_bound() {
-    const FACTOR: usize = 64;
+    const FACTOR: usize = 32;
     let head = format!("signer = \"{}\"\nschema = \"fuzz.shape 1\"\n[value]\n", "a".repeat(64));
     let room = MAX_CELL_BYTES - head.len() - 200;
     let filled = |unit: &str| unit.repeat(room / unit.len());

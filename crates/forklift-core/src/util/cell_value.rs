@@ -37,7 +37,8 @@ pub struct Table {
 }
 
 // The memory a cell takes is these sizes over the shortest text for one value: a change here moves
-// the bound that `a_costly_cell_stays_within_its_bound` measures and the format document states.
+// the bound that `a_costly_cell_stays_within_its_bound` measures and `docs/guide/contributing.md`
+// states.
 const _: () = assert!(size_of::<Value>() <= 32 && size_of::<(String, Value)>() <= 56);
 
 impl Value {
