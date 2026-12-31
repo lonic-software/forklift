@@ -512,15 +512,18 @@ version. What earns an entry is listed in [§8](#8-keeping-docs-in-sync).
 
 ## 3. Conventions
 
-These are load-bearing — most of them are enforced by tests and are the reason
+[Code rules](code-rules.md) says how code is written here: eight performance rules and fourteen
+style rules, with their valid exceptions. Read it before writing or reviewing code.
+
+The conventions below are load-bearing — most of them are enforced by tests and are the reason
 forklift behaves predictably. From `DESIGN.html` §2:
 
 - **Bounded memory.** The inventory (staging) is sharded per directory; whole-repo
   operations *stream* shards rather than accumulating them. No operation should
   need RAM proportional to repository size.
-- **Parallelism first.** Independent work (per-directory scans, per-file hashing,
-  compression) fans out over the shared `TaskExecutor` worker pool (sized to core
-  count). Reuse it; never spin up a second pool.
+- **Shared parallelism.** Independent work (per-directory scans, per-file hashing,
+  compression) fans out through `TaskExecutor` or `fanout_utils`; never spin up a
+  pool of your own. It comes after avoiding and batching the work ([P7](code-rules.md#p7-run-in-parallel-last-through-the-shared-helpers)).
 - **One runtime: tokio.** Networking is async; the file walker shares the runtime,
   so filesystem calls that would block go through `spawn_blocking`/`tokio::fs`.
 - **Versioned formats, length-prefixed strings.** Every payload leads with a VLQ
@@ -687,7 +690,9 @@ deploys them (`infra/aws-serverless`) require the
 
 Commit subjects follow `Area - Topic: short description`, e.g.
 `Trust - Revocation: reason + distrust boundary`. The body explains the *why* and
-the invariants touched, not just the *what*. When a feature lands, flip its status
+the invariants touched, not just the *what*. A pull request's description names any
+[code rule](code-rules.md) it takes an exception to, and gives the first line `bin/comment-report`
+prints. When a feature lands, flip its status
 chip in `DESIGN.html` §5 and add a dated changelog row in §9 — the doc is
 maintained alongside the code.
 
@@ -714,6 +719,8 @@ it touched, or that none applied. When a change alters:
   user-visible effect, and docs-only changes. Many small fixes of one kind share one line. Write
   for someone deciding whether to upgrade, not as a diff summary; a pull request title is not an
   entry;
+- **a code rule** → update [`code-rules.md`](code-rules.md) and its one-line version in
+  [`CLAUDE.md`](../../CLAUDE.md); the `code_rules` test fails when their titles differ;
 - **a command's flags, name, or behavior** → update [`cli.md`](cli.md), and run `bin/gen-docs`
   when its name, alias or one-line help changed;
 - **anything [`tutorial.md`](tutorial.md), [`concepts.md`](concepts.md), [`team.md`](team.md),

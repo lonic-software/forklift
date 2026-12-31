@@ -20,6 +20,7 @@ mod alias_pairs;
 mod audit_bounds;
 mod boundary_gc;
 mod case_aliases;
+mod code_rules;
 mod crash_consistency;
 mod determinism;
 mod doc_links;
