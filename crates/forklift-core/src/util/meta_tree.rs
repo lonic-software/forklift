@@ -35,7 +35,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::OnceLock;
 use chrono::Utc;
-use toml_edit::{DocumentMut, Item, Table};
 use crate::builder::object::loose_object_builder::LooseObjectBuilder;
 use crate::enums::dir_entry_type::DirEntryType;
 use crate::enums::parcel_action_type::ParcelActionType;
@@ -44,6 +43,7 @@ use crate::model::operator::Operator;
 use crate::model::parcel::Parcel;
 use crate::model::parcel_action::ParcelAction;
 use crate::model::tree_item::TreeItem;
+use crate::util::cell_value::{Reader, Refusal, Table, MAX_NESTING};
 use crate::util::toml_spelling;
 use crate::util::audit_utils::{self, DistrustBoundaryMemo, SignatureTrust, VerifiedOffice};
 use crate::util::office_utils::{KeyRecord, OfficeState, RevocationReason, TrustAnchor};
@@ -72,7 +72,7 @@ const FORMAT_VERSION: u32 = 1;
 const FIELD_SIGNER: &str = "signer";
 const FIELD_OPERATOR: &str = "operator";
 const FIELD_SCHEMA: &str = "schema";
-const FIELD_VALUE: &str = "value";
+const VALUE_HEADER: &str = "[value]\n";
 
 /// Every meta pallet name a remote stores: the office, and the five kinds below. A meta ref
 /// update for any other name is refused, so a newer client's new pallet fails loudly against
@@ -240,6 +240,12 @@ impl Stamp {
     }
 }
 
+/// The most bytes one cell may take, its stamp and schema included: refused where a cell is written
+/// and, before it is parsed, where one is read. It is part of the format, since every reader has to
+/// accept what any writer may write. It leaves room for the longest `kv.text 1` value
+/// ([`crate::util::kv_utils::MAX_VALUE_BYTES`]) with every character escaped, six bytes for one.
+pub const MAX_CELL_BYTES: usize = 512 * 1024;
+
 /// A parsed cell envelope.
 #[derive(Clone, Debug)]
 pub struct CellEnvelope {
@@ -253,14 +259,32 @@ pub struct CellEnvelope {
     pub value: Table,
 }
 
-/// Encode a cell envelope in its one spelling (`toml_spelling`): the stamp line, the `schema`
-/// line, then `[value]` and its entries, keys sorted and every nested table written inline. The
-/// same stamp, schema and value therefore always give the same bytes, which is what lets the
-/// sync walk read identical cells as agreement and [`parse_cell`] refuse every other spelling.
+/// Encode a cell envelope in its one spelling: the stamp line, the `schema` line, then `[value]`
+/// and its entries, keys sorted and every nested table written inline (`cell_value`). The same
+/// stamp, schema and value therefore always give the same bytes, which is what lets the sync walk
+/// read identical cells as agreement and [`parse_cell`] refuse every other spelling.
 ///
-/// A value holding a float or a date-time is refused: each has more than one spelling of one
-/// value (`1.0` and `1e0`, `Z` and `+00:00`), and a time is written as integer seconds instead.
+/// A cell over [`MAX_CELL_BYTES`] or nested deeper than [`MAX_NESTING`] is refused, since no reader
+/// would accept it.
 pub fn encode_cell(stamp: &Stamp, schema: &str, value: &Table) -> Result<Vec<u8>, String> {
+    if !value.nests_within(MAX_NESTING) {
+        return Err(format!("This metadata entry nests more than {} levels deep.", MAX_NESTING));
+    }
+
+    let cell = spell_cell(stamp, schema, value);
+
+    if cell.len() > MAX_CELL_BYTES {
+        return Err(format!(
+            "This metadata entry takes {} bytes to store; one entry may take at most {} bytes.",
+            cell.len(), MAX_CELL_BYTES
+        ));
+    }
+
+    Ok(cell)
+}
+
+/// [`encode_cell`] without its limits.
+fn spell_cell(stamp: &Stamp, schema: &str, value: &Table) -> Vec<u8> {
     let mut out = String::new();
 
     match stamp {
@@ -269,75 +293,81 @@ pub fn encode_cell(stamp: &Stamp, schema: &str, value: &Table) -> Result<Vec<u8>
     }
 
     toml_spelling::write_string_line(&mut out, FIELD_SCHEMA, schema);
-    out.push_str("[value]\n");
-    toml_spelling::write_sorted_entries(&mut out, value)
-        .map_err(|(key, kind)| format!("the value's field \"{}\" holds {}, which a cell cannot hold", key, kind))?;
+    out.push_str(VALUE_HEADER);
+    value.write_lines(&mut out);
 
-    Ok(out.into_bytes())
+    out.into_bytes()
 }
 
-/// Parse a cell envelope, strictly: exactly one stamp — a 64-hex `signer` or a non-empty
-/// `operator` — a non-empty schema string and a `[value]` table, no other field, and spelled
-/// exactly as [`encode_cell`] writes it. A cell is content named by its hash, so any second
-/// spelling of one envelope would be a second cell with the first one's meaning.
+/// Parse a cell envelope, strictly: one stamp, a 64-hex `signer` or a non-empty `operator`, then a
+/// non-empty schema, then the value, spelled exactly as [`encode_cell`] writes them. A cell is
+/// content named by its hash, so any second spelling of one envelope would be a second cell with the
+/// first one's meaning.
+///
+/// The bytes may come from anyone's remote, so no general TOML parser reads them. A cell over
+/// [`MAX_CELL_BYTES`] is refused first, then `cell_value` reads it, and the cell must match what
+/// [`encode_cell`] writes for what was read.
 pub fn parse_cell(bytes: &[u8]) -> Result<CellEnvelope, String> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| "the cell is not valid UTF-8".to_string())?;
-
-    let document: DocumentMut = text.parse()
-        .map_err(|error: toml_edit::TomlError| format!("the cell is not valid TOML ({})", error.message()))?;
-
-    if let Some((key, _)) = document.iter()
-        .find(|(key, _)| ![FIELD_SIGNER, FIELD_OPERATOR, FIELD_SCHEMA, FIELD_VALUE].contains(key)) {
-        return Err(format!("the cell has an unexpected field \"{}\"", key));
+    if bytes.len() > MAX_CELL_BYTES {
+        return Err(format!(
+            "the cell is {} bytes long; a cell may be at most {} bytes", bytes.len(), MAX_CELL_BYTES
+        ));
     }
 
-    let stamp = match (document.get(FIELD_SIGNER), document.get(FIELD_OPERATOR)) {
-        (Some(_), Some(_)) => return Err("the cell names both a signer and an operator".to_string()),
-        (None, None) => return Err("the cell names no signer and no operator".to_string()),
-        (Some(item), None) => {
-            let signer = item.as_str().ok_or("the cell's signer is not a string".to_string())?;
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "the cell is not valid UTF-8".to_string())?;
+    let envelope = read_envelope(text).map_err(refused_cell)?;
 
-            if signer.len() != 64 || !signer.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
-                return Err(format!("the cell's signer \"{}\" is not a key id", signer));
-            }
+    match &envelope.stamp {
+        Stamp::Signer(signer) if signer.len() != 64 || !signer.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) =>
+            return Err(format!("the cell's signer \"{}\" is not a key id", signer)),
+        Stamp::Operator(operator) if operator.is_empty() => return Err("the cell's operator is empty".to_string()),
+        _ => {}
+    }
 
-            Stamp::Signer(signer.to_string())
-        }
-        (None, Some(item)) => {
-            let operator = item.as_str().ok_or("the cell's operator is not a string".to_string())?;
-
-            if operator.is_empty() {
-                return Err("the cell's operator is empty".to_string());
-            }
-
-            Stamp::Operator(operator.to_string())
-        }
-    };
-
-    let schema = match document.get(FIELD_SCHEMA) {
-        Some(item) => item.as_str().ok_or("the cell's schema is not a string".to_string())?,
-        None => return Err("the cell names no schema".to_string()),
-    };
-
-    if schema.is_empty() {
+    if envelope.schema.is_empty() {
         return Err("the cell's schema is empty".to_string());
     }
 
-    let value = match document.get(FIELD_VALUE) {
-        Some(Item::Table(table)) => table.clone(),
-        Some(_) => return Err("the cell's value is not a table".to_string()),
-        None => return Err("the cell has no value table".to_string()),
-    };
-
-    let envelope = CellEnvelope { stamp, schema: schema.to_string(), value };
-
-    if encode_cell(&envelope.stamp, &envelope.schema, &envelope.value)? != bytes {
-        return Err("the cell is not spelled the one way Forklift writes it (its keys sorted, its \
-            strings and numbers in their plain form, nothing else on any line)".to_string());
+    // The reader takes a few spellings the writer does not use, such as a needless escape.
+    if spell_cell(&envelope.stamp, &envelope.schema, &envelope.value) != bytes {
+        return Err(refused_cell(Refusal::AnotherSpelling));
     }
 
     Ok(envelope)
+}
+
+/// Read an envelope's three parts, whatever they hold.
+fn read_envelope(text: &str) -> Result<CellEnvelope, Refusal> {
+    let mut reader = Reader::new(text);
+    let mut string_line = |field: &str| -> Result<Option<String>, Refusal> {
+        if !reader.eat(field) {
+            return Ok(None);
+        }
+
+        reader.expect(" = ")?;
+        let text = reader.string()?;
+        reader.expect("\n")?;
+        Ok(Some(text))
+    };
+
+    let stamp = match string_line(FIELD_SIGNER)? {
+        Some(key_id) => Stamp::Signer(key_id),
+        None => Stamp::Operator(string_line(FIELD_OPERATOR)?.ok_or(Refusal::AnotherSpelling)?),
+    };
+    let schema = string_line(FIELD_SCHEMA)?.ok_or(Refusal::AnotherSpelling)?;
+    reader.expect(VALUE_HEADER)?;
+
+    Ok(CellEnvelope { stamp, schema, value: reader.lines()? })
+}
+
+fn refused_cell(refusal: Refusal) -> String {
+    match refusal {
+        Refusal::AnotherSpelling => "the cell is not spelled the one way Forklift writes it (a signer or an \
+            operator, a schema, then its value with the keys sorted and the strings and numbers in their \
+            plain form)".to_string(),
+        Refusal::TooDeep => format!("the cell nests more than {} levels deep", MAX_NESTING),
+    }
 }
 
 /// The per-pallet half of the content check, and of reading. Each meta pallet supplies
@@ -1141,10 +1171,9 @@ pub fn value_string(table: &Table, field: &str) -> Result<String, String> {
 /// an error, never an absence.
 pub fn value_optional_string(table: &Table, field: &str) -> Result<Option<String>, String> {
     match table.get(field) {
-        Some(Item::Value(item)) => item.as_str()
+        Some(value) => value.as_str()
             .map(|text| Some(text.to_string()))
             .ok_or(format!("has a {} field that is not a string", field)),
-        Some(_) => Err(format!("has a {} field that is not a string", field)),
         None => Ok(None),
     }
 }
@@ -1152,8 +1181,7 @@ pub fn value_optional_string(table: &Table, field: &str) -> Result<Option<String
 /// A value table's integer field, which must be present.
 pub fn value_integer(table: &Table, field: &str) -> Result<i64, String> {
     match table.get(field) {
-        Some(Item::Value(item)) => item.as_integer().ok_or(format!("has a {} field that is not an integer", field)),
-        Some(_) => Err(format!("has a {} field that is not an integer", field)),
+        Some(value) => value.as_integer().ok_or(format!("has a {} field that is not an integer", field)),
         None => Err(format!("has no {} field", field)),
     }
 }
@@ -1992,14 +2020,7 @@ pub fn same_cell_re_signed(ours: &str, theirs: &str, office: &OfficeState) -> Re
 
     Ok(ours_operator == theirs_operator
         && ours.schema == theirs.schema
-        && matches!((value_spelling(&ours.value), value_spelling(&theirs.value)), (Some(a), Some(b)) if a == b))
-}
-
-/// A cell value's entries in their one spelling, or `None` when it holds a kind no cell can.
-fn value_spelling(value: &Table) -> Option<String> {
-    let mut out = String::new();
-    toml_spelling::write_sorted_entries(&mut out, value).ok()?;
-    Some(out)
+        && ours.value == theirs.value)
 }
 
 /// The operator a cell's stamp lets a replay re-sign for: the one an unsigned cell declares, or
@@ -2382,9 +2403,16 @@ pub fn restamp_for_replay(changes: &[CellChange],
             }
         }
 
+        // A signer stamp can be longer than the operator stamp it replaces.
+        let restamped = encode_cell(&own, &envelope.schema, &envelope.value).map_err(|why| format!(
+            "The cell {} cannot be re-signed under your key. {} Keep theirs at this path to discard \
+            the local change.",
+            change.path, why
+        ))?;
+
         edits.push(CellEdit::Set {
             path: change.path.clone(),
-            blob: store_blob(&encode_cell(&own, &envelope.schema, &envelope.value)?)?,
+            blob: store_blob(&restamped)?,
         });
     }
 
@@ -2539,6 +2567,7 @@ pub fn linear_common_ancestor(a: &str, b: &str) -> Result<Option<String>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::cell_value::Value;
     use ed25519_dalek::{Signer, SigningKey};
 
     const PALLET: &str = "kv";
@@ -2655,7 +2684,7 @@ mod tests {
 
     fn text(content: &str) -> Table {
         let mut table = Table::new();
-        table.insert("text", toml_edit::value(content));
+        table.insert("text", content);
 
         table
     }
@@ -3078,34 +3107,119 @@ mod tests {
 
         // Re-encoding a parsed cell reproduces it, so a re-stamp changes only the signer.
         assert_eq!(encode_cell(&parsed.stamp, &parsed.schema, &parsed.value).unwrap(), first);
-        assert_eq!(parse_cell(&encode_cell(&key_stamp(&signer), TEXT, &Table::new()).unwrap()).unwrap().value.len(), 0);
+        assert_eq!(parse_cell(&encode_cell(&key_stamp(&signer), TEXT, &Table::new()).unwrap()).unwrap().value, Table::new());
     }
 
-    /// A random cell value: keys that need quoting and keys that do not, and strings, integers,
-    /// booleans, arrays and nested tables, including the characters a string must escape.
-    fn random_value(rng: &mut crate::util::fuzz_bytes::Rng, depth: usize) -> Table {
-        const KEYS: [&str; 8] = ["text", "body", "opened_at", "a b", "ü", "x-y", "head", "n_2"];
-        const TEXTS: [&str; 9] = ["", "hello", "two\nlines", "quote \" and back \\ slash", "tab\there",
-            "\u{1}control", "ünïcödé", "'single'", "#not a comment"];
+    /// A random cell value: keys that need quoting and keys that do not, side by side in the order of
+    /// their text and not of their spelling, and strings, integers, booleans, arrays and tables nested
+    /// in each other, including the characters a string must escape.
+    fn random_table(rng: &mut crate::util::fuzz_bytes::Rng, depth: usize) -> Table {
+        const KEYS: [&str; 12] = ["text", "body", "opened_at", "a b", "ü", "x-y", "head", "n_2", "", "\u{7f}", "\"", "~"];
         let mut table = Table::new();
-
-        for _ in 0..rng.below(5) {
-            let key = KEYS[rng.below(KEYS.len())];
-            let item = match rng.below(if depth == 0 { 7 } else { 6 }) {
-                0 | 1 => toml_edit::value(TEXTS[rng.below(TEXTS.len())]),
-                2 | 3 => toml_edit::value([0, 7, -3, 1_782_205_234, i64::MAX, i64::MIN][rng.below(6)]),
-                4 => toml_edit::value(rng.below(2) == 0),
-                5 => {
-                    let mut array = toml_edit::Array::new();
-                    (0..rng.below(3)).for_each(|_| array.push(TEXTS[rng.below(TEXTS.len())]));
-                    toml_edit::value(array)
-                }
-                _ => Item::Table(random_value(rng, depth + 1)),
-            };
-            table.insert(key, item);
-        }
+        (0..rng.below(5)).for_each(|_| table.insert(KEYS[rng.below(KEYS.len())], random_value(rng, depth)));
 
         table
+    }
+
+    fn random_value(rng: &mut crate::util::fuzz_bytes::Rng, depth: usize) -> Value {
+        const TEXTS: [&str; 11] = ["", "hello", "two\nlines", "quote \" and back \\ slash", "tab\there",
+            "\u{1}control\u{7f}", "ünïcödé", "'single'", "#not a comment", "\u{85}", "\r\u{8}\u{c}"];
+
+        match rng.below(if depth < 3 { 7 } else { 5 }) {
+            0 | 1 => TEXTS[rng.below(TEXTS.len())].into(),
+            2 | 3 => [0, 7, -3, 1_782_205_234, i64::MAX, i64::MIN][rng.below(6)].into(),
+            4 => (rng.below(2) == 0).into(),
+            5 => (0..rng.below(4)).map(|_| random_value(rng, depth + 1)).collect::<Vec<_>>().into(),
+            _ => random_table(rng, depth + 1).into(),
+        }
+    }
+
+    /// What a cell is by the general definition: TOML that a TOML parser reads as one stamp, a schema
+    /// and a value a cell can hold, and that is spelled as Forklift writes that envelope.
+    fn cell_by_definition(bytes: &[u8]) -> Option<CellEnvelope> {
+        use toml_edit::Item;
+
+        fn value_of(item: &toml_edit::Value) -> Option<Value> {
+            Some(match item {
+                toml_edit::Value::String(text) => Value::String(text.value().clone()),
+                toml_edit::Value::Integer(number) => Value::Integer(*number.value()),
+                toml_edit::Value::Boolean(flag) => Value::Boolean(*flag.value()),
+                toml_edit::Value::Array(array) => Value::Array(array.iter().map(value_of).collect::<Option<_>>()?),
+                toml_edit::Value::InlineTable(inline) => {
+                    let mut table = Table::new();
+                    for (key, item) in inline.iter() {
+                        table.insert(key, value_of(item)?);
+                    }
+                    Value::Table(table)
+                }
+                toml_edit::Value::Float(_) | toml_edit::Value::Datetime(_) => return None,
+            })
+        }
+
+        fn levels(item: &toml_edit::Value) -> usize {
+            match item {
+                toml_edit::Value::Array(array) => 1 + array.iter().map(levels).max().unwrap_or(0),
+                toml_edit::Value::InlineTable(inline) => 1 + inline.iter().map(|(_, item)| levels(item)).max().unwrap_or(0),
+                _ => 0,
+            }
+        }
+
+        let document: toml_edit::DocumentMut = std::str::from_utf8(bytes).ok()?.parse().ok()?;
+        let text = |field: &str| document.get(field).and_then(Item::as_str).map(str::to_string);
+        let stamp = match (text("signer"), text("operator")) {
+            (Some(key_id), None) if key_id.len() == 64 && key_id.bytes().all(|b| b"0123456789abcdef".contains(&b)) => Stamp::Signer(key_id),
+            (None, Some(operator)) if !operator.is_empty() => Stamp::Operator(operator),
+            _ => return None,
+        };
+        let schema = text("schema").filter(|schema| !schema.is_empty())?;
+
+        // A nested table with a header of its own, or an array of them, is never Forklift's spelling.
+        let mut value = Table::new();
+        for (key, item) in document.get("value")?.as_table()?.iter() {
+            let item = item.as_value().filter(|item| levels(item) <= 32)?;
+            value.insert(key, value_of(item)?);
+        }
+
+        let envelope = CellEnvelope { stamp, schema, value };
+        (bytes.len() <= 524_288 && spell_cell(&envelope.stamp, &envelope.schema, &envelope.value) == bytes).then_some(envelope)
+    }
+
+    /// An envelope's data as `toml_data` words it, walked without the writer under test.
+    fn cell_data(envelope: &CellEnvelope) -> String {
+        fn of_value(value: &Value) -> String {
+            match value {
+                Value::String(text) => format!("s{:?}", text),
+                Value::Integer(number) => format!("i{}", number),
+                Value::Boolean(flag) => format!("b{}", flag),
+                Value::Array(values) => format!("[{}]", values.iter().map(of_value).collect::<Vec<_>>().join(",")),
+                Value::Table(table) => of_table(table),
+            }
+        }
+
+        fn of_table(table: &Table) -> String {
+            format!("{{{}}}", table.iter().map(|(key, value)| format!("{:?}:{}", key, of_value(value))).collect::<Vec<_>>().join(","))
+        }
+
+        let value = of_table(&envelope.value);
+        match &envelope.stamp {
+            Stamp::Signer(id) => format!("{{\"schema\":s{:?},\"signer\":s{:?},\"value\":{}}}", envelope.schema, id, value),
+            Stamp::Operator(id) => format!("{{\"operator\":s{:?},\"schema\":s{:?},\"value\":{}}}", id, envelope.schema, value),
+        }
+    }
+
+    /// `parse_cell` accepts `bytes` exactly when the general definition does, and reads the same data
+    /// from them. Answers whether it did.
+    fn reads_as_defined(bytes: &[u8]) -> bool {
+        let shown = String::from_utf8_lossy(bytes);
+        let read = parse_cell(bytes);
+        let defined = cell_by_definition(bytes);
+        assert_eq!(read.is_ok(), defined.is_some(), "{:?}: {:?}", shown, read);
+
+        if let Ok(read) = &read {
+            assert_eq!(cell_data(read), crate::util::fuzz_bytes::toml_data(&shown).unwrap(), "{:?}", shown);
+        }
+
+        read.is_ok()
     }
 
     /// Any bytes `parse_cell` accepts are exactly what `encode_cell` writes for the envelope they
@@ -3114,8 +3228,10 @@ mod tests {
     /// as a disagreement in the sync walk, and slip past anything naming the first.
     ///
     /// Each fixture is re-spelled by a rewrite that keeps its data (checked independently with
-    /// `toml_data`), or damaged at random. Revert: let `parse_cell` accept a cell that does not
-    /// re-encode to its own bytes → a respelling parses and the property fails.
+    /// `toml_data`), damaged at random, or cut short, and every text is also held to what a general
+    /// TOML parser makes of it ([`reads_as_defined`]), since the reader is Forklift's own. Revert: let
+    /// `parse_cell` accept a cell that does not re-encode to its own bytes → a respelling parses and
+    /// the property fails.
     #[test]
     fn every_accepted_cell_is_in_its_canonical_form() {
         use crate::util::fuzz_bytes::{mutate, respell_toml, toml_data, Rng, RESPELLINGS};
@@ -3123,18 +3239,22 @@ mod tests {
         let mut rng = Rng::new(0xCE11_0001);
         let mut respelled: BTreeMap<&str, usize> = BTreeMap::new();
 
-        for _ in 0..4000 {
+        for _ in 0..12_000 {
             let stamp = if rng.below(2) == 0 { key_stamp(&format!("{:064x}", rng.next_u64())) } else { Stamp::Operator("alice".to_string()) };
             let schema = ["kv.text 1", "haul.opened 1", "newer.shape 9"][rng.below(3)];
-            let fixture = encode_cell(&stamp, schema, &random_value(&mut rng, 0)).unwrap();
+            let fixture = encode_cell(&stamp, schema, &random_table(&mut rng, 0)).unwrap();
             let parsed = parse_cell(&fixture).unwrap_or_else(|e| panic!("{}: {}", String::from_utf8_lossy(&fixture), e));
             assert_eq!(encode_cell(&parsed.stamp, &parsed.schema, &parsed.value).unwrap(), fixture, "a written cell does not round-trip");
+            assert!(reads_as_defined(&fixture));
 
             let text = String::from_utf8(fixture.clone()).unwrap();
-            let bytes = if rng.below(4) == 0 {
+            let form = rng.below(8);
+            let bytes = if form < 2 {
                 let mut bytes = fixture.clone();
                 mutate(&mut bytes, &mut rng);
                 bytes
+            } else if form == 2 {
+                fixture[..rng.below(fixture.len())].to_vec()
             } else {
                 let (kind, rewritten) = respell_toml(&text, &mut rng);
                 if rewritten != text && toml_data(&rewritten).is_some() && toml_data(&rewritten) == toml_data(&text) {
@@ -3143,6 +3263,7 @@ mod tests {
                 rewritten.into_bytes()
             };
 
+            reads_as_defined(&bytes);
             let Ok(parsed) = parse_cell(&bytes) else { continue };
             let rebuilt = encode_cell(&parsed.stamp, &parsed.schema, &parsed.value).unwrap();
             assert!(rebuilt == bytes, "a second spelling of a cell was accepted\n  in : {:?}\n  out: {:?}",
@@ -3161,21 +3282,79 @@ mod tests {
         let good = format!("signer = \"{}\"\nschema = \"{}\"\n[value]\ntext = \"x\"\n", signer, TEXT);
         assert!(parse_cell(good.as_bytes()).is_ok());
 
+        const SPELLING: &str = "the cell is not spelled the one way Forklift writes it (a signer or an operator, \
+            a schema, then its value with the keys sorted and the strings and numbers in their plain form)";
         let bad = [
-            ("not toml", "signer = [".to_string()),
-            ("no signer", format!("schema = \"{}\"\n[value]\n", TEXT)),
-            ("short signer", format!("signer = \"abc\"\nschema = \"{}\"\n[value]\n", TEXT)),
-            ("uppercase signer", format!("signer = \"{}\"\nschema = \"{}\"\n[value]\n", "A".repeat(64), TEXT)),
-            ("no schema", format!("signer = \"{}\"\n[value]\n", signer)),
-            ("empty schema", format!("signer = \"{}\"\nschema = \"\"\n[value]\n", signer)),
-            ("no value", format!("signer = \"{}\"\nschema = \"{}\"\n", signer, TEXT)),
-            ("scalar value", format!("signer = \"{}\"\nschema = \"{}\"\nvalue = 1\n", signer, TEXT)),
-            ("extra field", format!("signer = \"{}\"\nschema = \"{}\"\nat = 1\n[value]\n", signer, TEXT)),
+            ("signer = [".to_string(), SPELLING),
+            (format!("schema = \"{}\"\n[value]\n", TEXT), SPELLING),
+            (format!("signer = \"{}\"\noperator = \"alice\"\nschema = \"{}\"\n[value]\n", signer, TEXT), SPELLING),
+            (format!("schema = \"{}\"\nsigner = \"{}\"\n[value]\n", TEXT, signer), SPELLING),
+            (format!("signer = \"abc\"\nschema = \"{}\"\n[value]\n", TEXT), "the cell's signer \"abc\" is not a key id"),
+            (format!("signer = \"{}\"\nschema = \"{}\"\n[value]\n", "A".repeat(64), TEXT),
+                &format!("the cell's signer \"{}\" is not a key id", "A".repeat(64))),
+            (format!("operator = \"\"\nschema = \"{}\"\n[value]\n", TEXT), "the cell's operator is empty"),
+            (format!("signer = \"{}\"\n[value]\n", signer), SPELLING),
+            (format!("signer = \"{}\"\nschema = \"\"\n[value]\n", signer), "the cell's schema is empty"),
+            (format!("signer = \"{}\"\nschema = \"{}\"\n", signer, TEXT), SPELLING),
+            (format!("signer = \"{}\"\nschema = \"{}\"\nvalue = 1\n", signer, TEXT), SPELLING),
+            (format!("signer = \"{}\"\nschema = \"{}\"\nat = 1\n[value]\n", signer, TEXT), SPELLING),
+            (format!("{}[value]\n", good), SPELLING),
+            // What the reader takes and the comparison with the writer refuses.
+            (good.replace("text", "\"text\""), SPELLING),
+            (good.replace("\"x\"", "\"\\u0078\""), SPELLING),
+            (good.replace("\"x\"", "\"\\u001f\""), SPELLING),
+            (good.replace("\"x\"", "\"\\u000A\""), SPELLING),
+            (good.replace("\"x\"", "007"), SPELLING),
+            (good.replace("\"x\"", "-0"), SPELLING),
         ];
 
-        for (name, bytes) in bad {
-            assert!(parse_cell(bytes.as_bytes()).is_err(), "{} should not parse", name);
+        for (cell, why) in bad {
+            assert_eq!(parse_cell(cell.as_bytes()).map(drop).unwrap_err(), why, "{:?}", cell);
+            assert!(!reads_as_defined(cell.as_bytes()));
         }
+    }
+
+    #[test]
+    fn a_cell_nested_too_deep_is_neither_written_nor_read() {
+        let stamp = Stamp::Operator("alice".to_string());
+        let nested = |depth: usize| {
+            let mut table = Table::new();
+            table.insert("a", (0..depth).fold(Value::from(0), |inner, _| Value::Array(vec![inner])));
+            table
+        };
+
+        let deepest = encode_cell(&stamp, TEXT, &nested(32)).unwrap();
+        assert!(reads_as_defined(&deepest));
+
+        assert_eq!(encode_cell(&stamp, TEXT, &nested(33)).map(drop).unwrap_err(), "This metadata entry nests more than 32 levels deep.");
+        let deeper = String::from_utf8(deepest).unwrap().replace("[0]", "[[0]]");
+        assert_eq!(parse_cell(deeper.as_bytes()).map(drop).unwrap_err(), "the cell nests more than 32 levels deep");
+        assert!(!reads_as_defined(deeper.as_bytes()));
+    }
+
+    #[test]
+    fn a_cell_over_the_size_limit_is_neither_written_nor_read() {
+        // The format's number: a reader with a lower one would refuse what another wrote.
+        assert_eq!(MAX_CELL_BYTES, 524_288);
+
+        let stamp = key_stamp(&"a".repeat(64));
+        let overhead = encode_cell(&stamp, TEXT, &text("")).unwrap().len();
+
+        let largest = encode_cell(&stamp, TEXT, &text(&"x".repeat(524_288 - overhead))).unwrap();
+        assert_eq!(largest.len(), 524_288);
+        assert!(parse_cell(&largest).is_ok());
+
+        let why = encode_cell(&stamp, TEXT, &text(&"x".repeat(524_289 - overhead))).map(drop).unwrap_err();
+        assert_eq!(why, "This metadata entry takes 524289 bytes to store; one entry may take at most 524288 bytes.");
+
+        let over = String::from_utf8(largest).unwrap().replacen("\"x", "\"xx", 1);
+        let why = parse_cell(over.as_bytes()).map(drop).unwrap_err();
+        assert_eq!(why, "the cell is 524289 bytes long; a cell may be at most 524288 bytes");
+
+        // The longest custom value fits when its every character is escaped.
+        let escaped = text(&"\u{1}".repeat(crate::util::kv_utils::MAX_VALUE_BYTES));
+        let bytes = encode_cell(&stamp, TEXT, &escaped).unwrap();
+        assert!(parse_cell(&bytes).unwrap().value.to_string() == escaped.to_string());
     }
 
     #[test]
@@ -4038,6 +4217,22 @@ mod tests {
     }
 
     #[test]
+    fn a_cell_that_outgrows_the_limit_when_re_signed_is_refused_with_its_way_out() {
+        let _scratch = Scratch::new("replay-outgrown");
+        let alice = Key::new("alice", 1);
+        let office = office(&[&alice.record]);
+
+        // At the limit under the short operator stamp, over it under a key's.
+        let overhead = encode_cell(&Stamp::Operator("alice".to_string()), TEXT, &text("")).unwrap().len();
+        let full = declared_cell("alice", &"x".repeat(MAX_CELL_BYTES - overhead));
+
+        let changes = [CellChange { path: "x".to_string(), before: None, after: Some(full) }];
+        let why = restamp_for_replay(&changes, &signed_writer(&office, &alice), &actor("alice")).unwrap_err();
+        assert!(why.starts_with("The cell x cannot be re-signed under your key. This metadata entry takes "), "{}", why);
+        assert!(why.ends_with("Keep theirs at this path to discard the local change."), "{}", why);
+    }
+
+    #[test]
     fn a_cell_the_remote_already_holds_re_signed_is_no_conflict() {
         let _scratch = Scratch::new("replay-re-signed");
         let (old, new, bob) = (Key::new("alice", 1), Key::new("alice", 4), Key::new("bob", 2));
@@ -4073,6 +4268,10 @@ mod tests {
 
         let bobs = forge(&[], &kv(), cells(&[("x", &cell(bob.id(), "mine"))]).as_deref(), &bob.signer());
         assert!(matches!(replay(&before, &ours, &bobs, &[], &old), Err(ReplayError::Conflicts(_))));
+
+        // The same operator's cell with another value is another cell.
+        let other = forge(&[], &kv(), cells(&[("x", &cell(old.id(), "other"))]).as_deref(), &old.signer());
+        assert!(matches!(replay(&before, &ours, &other, &[], &old), Err(ReplayError::Conflicts(_))));
     }
 
     #[test]
@@ -4186,9 +4385,9 @@ mod tests {
     /// Store a `tags.tag 1` cell stamped with `key_id`, pointing at `subject`.
     fn tag_cell(key_id: &str, subject: &str) -> String {
         let mut table = Table::new();
-        table.insert("subject", toml_edit::value(subject));
-        table.insert("message", toml_edit::value("release"));
-        table.insert("tagged_at", toml_edit::value(7));
+        table.insert("subject", subject);
+        table.insert("message", "release");
+        table.insert("tagged_at", 7);
 
         store_blob(&encode_cell(&key_stamp(key_id), tag_utils::TAG_SCHEMA, &table).unwrap()).unwrap()
     }
@@ -4231,8 +4430,8 @@ mod tests {
     /// Store a `redactions.redaction 1` cell stamped with `key_id`, with `reason`.
     fn redaction_cell(key_id: &str, reason: &str) -> String {
         let mut table = Table::new();
-        table.insert("reason", toml_edit::value(reason));
-        table.insert("redacted_at", toml_edit::value(7));
+        table.insert("reason", reason);
+        table.insert("redacted_at", 7);
 
         store_blob(&encode_cell(&key_stamp(key_id), redaction_utils::REDACTION_SCHEMA, &table).unwrap()).unwrap()
     }
@@ -4323,9 +4522,9 @@ mod tests {
 
         // Bob tagged before the warehouse enrolled, when there were no roles.
         let mut table = Table::new();
-        table.insert("subject", toml_edit::value(&subject));
-        table.insert("message", toml_edit::value("release"));
-        table.insert("tagged_at", toml_edit::value(7));
+        table.insert("subject", subject.as_str());
+        table.insert("message", "release");
+        table.insert("tagged_at", 7);
         let declared = store_blob(&encode_cell(&Stamp::Operator("bob".to_string()), tag_utils::TAG_SCHEMA, &table).unwrap()).unwrap();
         let cells = cells(&[("v1.0", &declared)]);
         let tree = store_meta_tree(MetaKind::Tags.format_marker().as_bytes(), cells.as_deref()).unwrap();
@@ -4385,7 +4584,7 @@ mod tests {
     /// Store a manifest cell of `kind` with only a body, stamped with `key_id`.
     fn note_cell(key_id: &str, kind: manifest_utils::ManifestKind, body: &str) -> String {
         let mut table = Table::new();
-        table.insert("body", toml_edit::value(body));
+        table.insert("body", body);
 
         store_blob(&encode_cell(&key_stamp(key_id), kind.schema(), &table).unwrap()).unwrap()
     }
@@ -4573,7 +4772,7 @@ mod tests {
         // A newer forklift's state may name a head this build cannot see: refused, never skipped.
         let newer = haul_utils::haul_dir(&haul("newer").id());
         let mut value = Table::new();
-        value.insert("head", toml_edit::value("b1".repeat(32)));
+        value.insert("head", "b1".repeat(32));
         let unreadable = haul_parcel(Some(&head), &alice, &[set(&format!("{}/state", newer), &haul_cell(alice.id(), "haul.state 2", &value))]);
         pallet_utils::update_meta_pallet_head("haul", Some(&head), &unreadable, &pallet_utils::RefPreconditions::NONE).unwrap();
 

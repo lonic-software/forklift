@@ -129,8 +129,9 @@ says how many tags carried one. A lightweight tag has no tagger, date or message
 recorded by your configured operator, dated by the import. The import leaves out, naming each
 with why (`skipped_tags` under `--json`; the recorded names are `tags`): a tag Forklift cannot
 name (a name with `/`, say), a tag over a tree or a blob, a tag over a commit on no local branch
-(a tag never brings history of its own), and a name a tag already here holds, since tag names are
-immutable. `office enroll` keeps the imported tags, as it keeps the history.
+(a tag never brings history of its own), a name a tag already here holds, since tag names are
+immutable, and a tag that does not fit in the 512 KiB one metadata entry may take. `office enroll`
+keeps the imported tags, as it keeps the history.
 
 Forklift stores a file's bytes as they are and converts nothing on checkout, so the history
 keeps the bytes git stored. Git rewrites some files as it checks them out: LF to CRLF under
@@ -1125,7 +1126,8 @@ without their key, and only you can change or remove your own entries. Recording
 enrolled signing key and a writer or admin role — an approval is evidence, not an annotation.
 The subject is any revision (a pallet name or a parcel hash). You hold one approval per parcel
 (approving again replaces it); notes, provenance and deliveries accumulate, and recording the
-same note twice changes nothing. An entry this forklift cannot read (a newer kind, say) is
+same note twice changes nothing. Each entry can take at most 512 KiB as stored, and a longer one
+is refused. An entry this forklift cannot read (a newer kind, say) is
 listed as `unreadable` rather than hidden or failing the listing.
 
 The manifest **syncs with the office and the working pallets**: `lift` pushes it, `lower`
@@ -1190,8 +1192,9 @@ who cut it is its **signature**, not a self-declared field, so it is verifiable 
 the office chain. The release convention: a tag is signed by an **admin** key, so creating one
 requires an admin — an authoritative act, which the remote enforces too. Tag names are
 **immutable**: a name already in use is refused, and no one, the remote included, can move or
-delete a tag. Tags live on the `@tags` meta pallet, reserving no user pallet name; without a
-revision, `tag create` tags the current pallet's head. If two admins cut the same name
+delete a tag. A tag takes at most 512 KiB as stored, message included. Tags live on the `@tags`
+meta pallet, reserving no user pallet name; without a revision, `tag create` tags the current
+pallet's head. If two admins cut the same name
 concurrently, `lower` reports the conflict: `--keep @tags:<name>=theirs --confirm` drops your tag, and
 keeping yours is refused, since that would move theirs. An admin demoted before lifting a tag
 they cut is left holding a tag the remote refuses; `lift` says so, and
@@ -1244,6 +1247,8 @@ lifts/lowers/clones with your warehouse, and a diverged `@haul` replays your cha
 the remote's like the other meta pallets. Because every cell is signed, authorship —
 **including who approved** — is forge-proof and carries the reviewer's identity class, so a
 human's approval is distinguishable from an agent's (`haul show` tags automated reviewers).
+Each entry (a description, a comment, a review) can take at most 512 KiB as stored; a longer one
+is refused and leaves the haul as it was.
 Only the haul's opener runs `haul update`; a rewound or rebased source moves the haul with it. A
 review records the head it reviewed: after `haul update` moves the haul to new work, an
 earlier approval is still shown, marked with the head it was of, but no longer counts. A merged

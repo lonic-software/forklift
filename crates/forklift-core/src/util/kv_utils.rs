@@ -5,7 +5,7 @@
 //! about, and holds a `kv.text 1` value: one `text` field of UTF-8. Any writer may set or unset
 //! any cell; who wrote a value is its cell's stamp, which the content check keeps honest.
 
-use toml_edit::{value, Item, Table};
+use crate::util::cell_value::Table;
 use crate::model::operator::Operator;
 use crate::util::meta_tree::{
     MetaCheckError, broken,
@@ -150,7 +150,7 @@ pub fn parse_cell_path(path: &str) -> Result<(String, String), String> {
 /// A `kv.text 1` value table.
 pub fn text_value(text: &str) -> Table {
     let mut table = Table::new();
-    table.insert(FIELD_TEXT, value(text));
+    table.insert(FIELD_TEXT, text);
 
     table
 }
@@ -162,8 +162,7 @@ fn text_of(table: &Table) -> Result<String, String> {
     }
 
     let text = match table.get(FIELD_TEXT) {
-        Some(Item::Value(item)) => item.as_str().ok_or("has a text field that is not a string".to_string())?,
-        Some(_) => return Err("has a text field that is not a string".to_string()),
+        Some(value) => value.as_str().ok_or("has a text field that is not a string".to_string())?,
         None => return Err("has no text field".to_string()),
     };
 
@@ -377,11 +376,11 @@ mod tests {
         assert_eq!(text_of(&text_value("multi\nline")).unwrap(), "multi\nline");
 
         let mut extra = text_value("x");
-        extra.insert("other", value("y"));
+        extra.insert("other", "y");
         assert!(text_of(&extra).unwrap_err().contains("unexpected field"));
 
         let mut not_text = Table::new();
-        not_text.insert(FIELD_TEXT, value(7));
+        not_text.insert(FIELD_TEXT, 7);
         assert!(text_of(&not_text).unwrap_err().contains("not a string"));
 
         assert!(text_of(&Table::new()).unwrap_err().contains("no text field"));

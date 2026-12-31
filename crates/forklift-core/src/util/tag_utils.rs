@@ -16,7 +16,7 @@
 //! there are no roles, so an unsigned tag is checked for none.
 
 use std::collections::BTreeMap;
-use toml_edit::{value, Table};
+use crate::util::cell_value::Table;
 use crate::model::operator::Operator;
 use crate::util::meta_tree::{
     MetaCheckError, broken,
@@ -108,12 +108,18 @@ pub fn validate_tag_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `tag`, recorded unsigned by `operator`, fits in one metadata entry
+/// ([`meta_tree::MAX_CELL_BYTES`]).
+pub fn unsigned_tag_fits(tag: &Tag, operator: &Operator) -> bool {
+    meta_tree::encode_cell(&MetaWriter::Unsigned.stamp(operator), TAG_SCHEMA, &tag_value(tag)).is_ok()
+}
+
 /// A `tags.tag 1` value table.
 fn tag_value(tag: &Tag) -> Table {
     let mut table = Table::new();
-    table.insert(FIELD_SUBJECT, value(tag.subject.as_str()));
-    table.insert(FIELD_MESSAGE, value(tag.message.as_str()));
-    table.insert(FIELD_TAGGED_AT, value(tag.tagged_at));
+    table.insert(FIELD_SUBJECT, tag.subject.as_str());
+    table.insert(FIELD_MESSAGE, tag.message.as_str());
+    table.insert(FIELD_TAGGED_AT, tag.tagged_at);
 
     table
 }
@@ -398,7 +404,7 @@ mod tests {
     #[test]
     fn a_value_is_parsed_strictly() {
         let mut extra = tag_value(&tag());
-        extra.insert("tagger", value("mallory"));
+        extra.insert("tagger", "mallory");
         assert!(parse_value("v1.0", &extra).unwrap_err().contains("unexpected field \"tagger\""));
 
         let mut short = tag();
@@ -406,7 +412,7 @@ mod tests {
         assert!(parse_value("v1.0", &tag_value(&short)).unwrap_err().contains("full parcel hash"));
 
         let mut untimed = tag_value(&tag());
-        untimed.insert(FIELD_TAGGED_AT, value("yesterday"));
+        untimed.insert(FIELD_TAGGED_AT, "yesterday");
         assert!(parse_value("v1.0", &untimed).unwrap_err().contains("not an integer"));
     }
 

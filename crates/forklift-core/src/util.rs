@@ -12,6 +12,7 @@ pub mod pack_utils;
 pub(crate) mod fuzz_bytes;
 #[cfg(test)]
 pub(crate) mod peak_alloc;
+pub mod cell_value;
 pub(crate) mod toml_spelling;
 pub(crate) mod signature_table;
 pub mod config_salvage;

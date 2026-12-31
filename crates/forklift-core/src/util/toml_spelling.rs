@@ -17,9 +17,8 @@
 //! - an integer in decimal, `-` for a negative one and no `+`; a boolean as `true` or `false`;
 //! - an array as `[a, b]`, an inline table as `{ k = v, k2 = v2 }`, empty ones as `[]` and `{}`.
 //!
-//! Floats and date-times have more than one spelling of one value, so they are refused.
-
-use toml_edit::{Item, Table, Value};
+//! This module writes keys, strings and the lines both records use. A cell's value, with its nested
+//! arrays and tables, is written and read by `cell_value`.
 
 /// Append `key` in its one spelling.
 pub(crate) fn write_key(out: &mut String, key: &str) {
@@ -81,115 +80,6 @@ pub(crate) fn write_strings_line<'a>(out: &mut String, key: &str, texts: impl In
     out.push_str("]\n");
 }
 
-/// Append every entry of `table` as a `key = value` line, keys sorted by their text and every
-/// nested table written inline. `Err` names the kind of value that has no one spelling (`"a
-/// float"`, `"a date-time"`) and the top-level key holding it.
-pub(crate) fn write_sorted_entries(out: &mut String, table: &Table) -> Result<(), (String, &'static str)> {
-    for (key, item) in sorted_items(table) {
-        let mut value = String::new();
-        write_item(&mut value, item).map_err(|kind| (key.to_string(), kind))?;
-        write_key(out, key);
-        out.push_str(" = ");
-        out.push_str(&value);
-        out.push('\n');
-    }
-
-    Ok(())
-}
-
-/// A table's entries, `Item::None` left out, sorted by their key's text: the one order for every
-/// table a record holds, top-level or nested, header or inline.
-fn sorted<'a, T>(entries: impl Iterator<Item = (&'a str, T)>) -> Vec<(&'a str, T)> {
-    let mut entries: Vec<(&str, T)> = entries.collect();
-    entries.sort_by(|a, b| a.0.cmp(b.0));
-    entries
-}
-
-fn sorted_items(table: &Table) -> Vec<(&str, &Item)> {
-    sorted(table.iter().filter(|(_, item)| !item.is_none()))
-}
-
-/// A nested table's entry: a header or dotted table holds items, an inline table holds values.
-enum Node<'a> {
-    Item(&'a Item),
-    Value(&'a Value),
-}
-
-fn write_item(out: &mut String, item: &Item) -> Result<(), &'static str> {
-    match item {
-        Item::None => Ok(()),
-        Item::Value(value) => write_value(out, value),
-        Item::Table(table) => write_inline(out, sorted_items(table).into_iter().map(|(key, item)| (key, Node::Item(item))).collect()),
-        Item::ArrayOfTables(tables) => {
-            out.push('[');
-
-            for (index, table) in tables.iter().enumerate() {
-                if index > 0 {
-                    out.push_str(", ");
-                }
-
-                write_inline(out, sorted_items(table).into_iter().map(|(key, item)| (key, Node::Item(item))).collect())?;
-            }
-
-            out.push(']');
-            Ok(())
-        }
-    }
-}
-
-/// Sorted entries written as an inline table.
-fn write_inline(out: &mut String, entries: Vec<(&str, Node)>) -> Result<(), &'static str> {
-    if entries.is_empty() {
-        out.push_str("{}");
-        return Ok(());
-    }
-
-    out.push_str("{ ");
-
-    for (index, (key, node)) in entries.into_iter().enumerate() {
-        if index > 0 {
-            out.push_str(", ");
-        }
-
-        write_key(out, key);
-        out.push_str(" = ");
-
-        match node {
-            Node::Item(item) => write_item(out, item)?,
-            Node::Value(value) => write_value(out, value)?,
-        }
-    }
-
-    out.push_str(" }");
-    Ok(())
-}
-
-fn write_value(out: &mut String, value: &Value) -> Result<(), &'static str> {
-    match value {
-        Value::String(text) => write_string(out, text.value()),
-        Value::Integer(number) => out.push_str(&number.value().to_string()),
-        Value::Boolean(flag) => out.push_str(if *flag.value() { "true" } else { "false" }),
-        Value::Array(array) => {
-            out.push('[');
-
-            for (index, value) in array.iter().enumerate() {
-                if index > 0 {
-                    out.push_str(", ");
-                }
-
-                write_value(out, value)?;
-            }
-
-            out.push(']');
-        }
-        Value::InlineTable(table) => return write_inline(out, sorted(table.iter()).into_iter().map(|(key, value)| (key, Node::Value(value))).collect()),
-        Value::Float(_) => return Err("a float"),
-        Value::Datetime(_) => return Err("a date-time"),
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,23 +108,5 @@ mod tests {
         let mut key = String::new();
         ["bare_KEY-9", "a b", "", "ü"].iter().for_each(|k| { write_key(&mut key, k); key.push(' '); });
         assert_eq!(key, "bare_KEY-9 \"a b\" \"\" \"ü\" ");
-    }
-
-    /// Whatever this writer emits parses back to the same data.
-    #[test]
-    fn written_entries_parse_back() {
-        let source = "z = [1, -2]\n\"a b\" = { y = true, x = \"q\\\"\\u0001\" }\nm = {}\n";
-        let table = source.parse::<toml_edit::DocumentMut>().unwrap().as_table().clone();
-        let mut out = String::new();
-        write_sorted_entries(&mut out, &table).unwrap();
-        assert_eq!(out, "\"a b\" = { x = \"q\\\"\\u0001\", y = true }\nm = {}\nz = [1, -2]\n");
-
-        let again = out.parse::<toml_edit::DocumentMut>().unwrap().as_table().clone();
-        let mut twice = String::new();
-        write_sorted_entries(&mut twice, &again).unwrap();
-        assert_eq!(twice, out);
-
-        let floats = "f = 1.0\n".parse::<toml_edit::DocumentMut>().unwrap().as_table().clone();
-        assert_eq!(write_sorted_entries(&mut String::new(), &floats), Err(("f".to_string(), "a float")));
     }
 }

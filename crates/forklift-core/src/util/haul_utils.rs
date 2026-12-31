@@ -24,7 +24,7 @@
 
 use std::collections::BTreeMap;
 use chrono::Utc;
-use toml_edit::{value, Table};
+use crate::util::cell_value::Table;
 use crate::model::operator::Operator;
 use crate::util::manifest_utils::operator_leaf;
 use crate::util::meta_tree::{
@@ -334,12 +334,12 @@ fn value_hash(table: &Table, field: &str) -> Result<String, String> {
 
 pub(crate) fn opened_value(opened: &Opened) -> Table {
     let mut table = Table::new();
-    table.insert(FIELD_SOURCE, value(opened.source.as_str()));
-    table.insert(FIELD_TARGET, value(opened.target.as_str()));
-    table.insert(FIELD_TITLE, value(opened.title.as_str()));
-    table.insert(FIELD_DESCRIPTION, value(opened.description.as_str()));
-    table.insert(FIELD_OPENER, value(opened.opener.as_str()));
-    table.insert(FIELD_OPENED_AT, value(opened.opened_at));
+    table.insert(FIELD_SOURCE, opened.source.as_str());
+    table.insert(FIELD_TARGET, opened.target.as_str());
+    table.insert(FIELD_TITLE, opened.title.as_str());
+    table.insert(FIELD_DESCRIPTION, opened.description.as_str());
+    table.insert(FIELD_OPENER, opened.opener.as_str());
+    table.insert(FIELD_OPENED_AT, opened.opened_at);
 
     table
 }
@@ -361,11 +361,11 @@ fn parse_opened(table: &Table) -> Result<Opened, String> {
 
 pub(crate) fn state_value(status: &HaulStatus, head: &str) -> Table {
     let mut table = Table::new();
-    table.insert(FIELD_STATE, value(status.as_str()));
-    table.insert(FIELD_HEAD, value(head));
+    table.insert(FIELD_STATE, status.as_str());
+    table.insert(FIELD_HEAD, head);
 
     if let HaulStatus::Merged(parcel) = status {
-        table.insert(FIELD_MERGE_PARCEL, value(parcel.as_str()));
+        table.insert(FIELD_MERGE_PARCEL, parcel.as_str());
     }
 
     table
@@ -391,10 +391,10 @@ fn parse_state(table: &Table) -> Result<(HaulStatus, String), String> {
 
 pub(crate) fn review_value(verdict: ReviewVerdict, body: &str, head: &str, reviewed_at: i64) -> Table {
     let mut table = Table::new();
-    table.insert(FIELD_VERDICT, value(verdict.as_str()));
-    table.insert(FIELD_BODY, value(body));
-    table.insert(FIELD_HEAD, value(head));
-    table.insert(FIELD_REVIEWED_AT, value(reviewed_at));
+    table.insert(FIELD_VERDICT, verdict.as_str());
+    table.insert(FIELD_BODY, body);
+    table.insert(FIELD_HEAD, head);
+    table.insert(FIELD_REVIEWED_AT, reviewed_at);
 
     table
 }
@@ -416,8 +416,8 @@ fn parse_review(table: &Table) -> Result<Review, String> {
 
 pub(crate) fn comment_value(body: &str, commented_at: i64) -> Table {
     let mut table = Table::new();
-    table.insert(FIELD_BODY, value(body));
-    table.insert(FIELD_COMMENTED_AT, value(commented_at));
+    table.insert(FIELD_BODY, body);
+    table.insert(FIELD_COMMENTED_AT, commented_at);
 
     table
 }
@@ -1336,7 +1336,7 @@ mod tests {
     #[test]
     fn values_are_parsed_strictly() {
         let mut extra = opened_value(&opened());
-        extra.insert("recorded_at", value(1));
+        extra.insert("recorded_at", 1);
         assert!(parse_opened(&extra).unwrap_err().contains("unexpected field \"recorded_at\""));
 
         let head = "a".repeat(64);
@@ -1347,7 +1347,7 @@ mod tests {
         assert!(parse_state(&headless).is_err(), "every state names its head");
 
         let mut open_with_parcel = state_value(&HaulStatus::Open, &head);
-        open_with_parcel.insert(FIELD_MERGE_PARCEL, value("b".repeat(64)));
+        open_with_parcel.insert(FIELD_MERGE_PARCEL, "b".repeat(64));
         assert!(parse_state(&open_with_parcel).is_err(), "only a merged state names a parcel");
 
         let mut merged_without = state_value(&HaulStatus::Merged("b".repeat(64)), &head);
@@ -1355,11 +1355,11 @@ mod tests {
         assert!(parse_state(&merged_without).is_err(), "a merged state names its parcel");
 
         let mut unknown_state = state_value(&HaulStatus::Open, &head);
-        unknown_state.insert(FIELD_STATE, value("draft"));
+        unknown_state.insert(FIELD_STATE, "draft");
         assert!(parse_state(&unknown_state).unwrap_err().contains("\"draft\""));
 
         let mut bad_verdict = review_value(ReviewVerdict::Approve, "", &"a".repeat(64), 1);
-        bad_verdict.insert(FIELD_VERDICT, value("lgtm"));
+        bad_verdict.insert(FIELD_VERDICT, "lgtm");
         assert!(parse_review(&bad_verdict).is_err());
 
         let mut unpinned = review_value(ReviewVerdict::Approve, "", &"a".repeat(64), 1);
