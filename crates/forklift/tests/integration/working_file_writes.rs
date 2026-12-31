@@ -481,6 +481,7 @@ fn set_executable(path: &Path, executable: bool) {
 #[cfg(not(unix))]
 fn set_executable(_: &Path, _: bool) {}
 
+#[cfg(unix)]
 fn on_other(warehouse: &Warehouse) -> bool {
     text(&warehouse.run_ok(&["stocktake"])).contains("other")
 }
