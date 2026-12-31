@@ -63,7 +63,9 @@ pub enum RecordError {
 /// it holds, so only a header this returns a higher version for was written by a newer Forklift.
 pub fn header_version(header: &str, kind: &str) -> Option<u32> {
     let digits = header.strip_prefix(&format!("/forklift-{} ", kind))?;
-    let plain = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) && (digits == "0" || !digits.starts_with('0'));
+    let plain = !digits.is_empty()
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'));
 
     if plain { digits.parse().ok() } else { None }
 }
@@ -79,9 +81,12 @@ impl RecordError {
     pub fn describe(&self) -> String {
         match self {
             RecordError::NotUtf8 => "is not valid UTF-8.".to_string(),
-            RecordError::Unversioned => "has no format header; an older version of Forklift wrote it.".to_string(),
+            RecordError::Unversioned => {
+                "has no format header; an older version of Forklift wrote it.".to_string()
+            }
             RecordError::OtherVersion(header) => format!(
-                "is in a format this version of Forklift does not know (\"{}\").", header.escape_debug()
+                "is in a format this version of Forklift does not know (\"{}\").",
+                header.escape_debug()
             ),
             RecordError::BadEscape { line } => format!("has a malformed escape on line {}.", line),
             RecordError::Damaged => "is damaged: it does not match its digest.".to_string(),
@@ -172,8 +177,11 @@ pub fn from_bytes(bytes: &[u8], kind: &str, version: u32) -> Result<Vec<String>,
         // judged by its header; a current record with a damaged digest line is damaged either way.
         None if without_digest_line(bytes).len() != bytes.len() => Err(RecordError::Damaged),
         None => Err(match read_header(bytes, kind, version) {
-            Err(RecordError::OtherVersion(found)) if header_number(&found, kind).is_some_and(|n| n < version) =>
-                RecordError::OtherVersion(found),
+            Err(RecordError::OtherVersion(found))
+                if header_number(&found, kind).is_some_and(|n| n < version) =>
+            {
+                RecordError::OtherVersion(found)
+            }
             Err(RecordError::Unversioned) => RecordError::Unversioned,
             _ => RecordError::Damaged,
         }),
@@ -217,7 +225,8 @@ fn parse_body(bytes: &[u8], kind: &str, version: u32) -> Result<Vec<String>, Rec
 /// The version a header of `kind` names, when it is written as [`to_bytes`] writes one: the tag,
 /// one space, and a number without a leading zero.
 fn header_number(header: &str, kind: &str) -> Option<u32> {
-    header.strip_prefix(&format!("/forklift-{} ", kind))
+    header
+        .strip_prefix(&format!("/forklift-{} ", kind))
         .and_then(|text| text.parse::<u32>().ok().filter(|found| found.to_string() == text))
 }
 
@@ -227,7 +236,8 @@ fn header_number(header: &str, kind: &str) -> Option<u32> {
 pub fn written_by_newer(bytes: &[u8], kind: &str, version: u32) -> bool {
     verified_body(bytes).is_some_and(|body| {
         let first = body.split(|byte| *byte == b'\n').next().unwrap_or_default();
-        std::str::from_utf8(first).ok()
+        std::str::from_utf8(first)
+            .ok()
             .and_then(|header| header_number(header, kind))
             .is_some_and(|found| found > version)
     })
@@ -307,7 +317,8 @@ pub(crate) fn salvage<T>(bytes: &[u8], parse: impl Fn(&str) -> Option<T>) -> (Ve
 
         // The piece after the last newline is a line the record was cut inside.
         let terminated = index + 1 < lines.len();
-        let parsed = std::str::from_utf8(raw).ok()
+        let parsed = std::str::from_utf8(raw)
+            .ok()
             .filter(|_| terminated)
             .and_then(unescape)
             .and_then(|entry| parse(&entry));
@@ -333,9 +344,22 @@ mod tests {
     fn only_a_newer_header_of_the_same_kind_reads_as_written_by_newer() {
         assert!(written_by_newer(&with_digest(b"/forklift-k 3\n\xff\n".to_vec()), "k", 2));
         assert!(written_by_newer(&with_digest(b"/forklift-k 10\n".to_vec()), "k", 2));
-        for bytes in [&b"/forklift-k 2\n"[..], b"/forklift-k 1\n", b"/forklift-j 3\n", b"/forklift-k 03\n",
-                      b"/forklift-k  3\n", b"/forklift-k 3x\n", b"\xff/forklift-k 3\n", b"", b"/forklift-k \n"] {
-            assert!(!written_by_newer(&with_digest(bytes.to_vec()), "k", 2), "{:?}", String::from_utf8_lossy(bytes));
+        for bytes in [
+            &b"/forklift-k 2\n"[..],
+            b"/forklift-k 1\n",
+            b"/forklift-j 3\n",
+            b"/forklift-k 03\n",
+            b"/forklift-k  3\n",
+            b"/forklift-k 3x\n",
+            b"\xff/forklift-k 3\n",
+            b"",
+            b"/forklift-k \n",
+        ] {
+            assert!(
+                !written_by_newer(&with_digest(bytes.to_vec()), "k", 2),
+                "{:?}",
+                String::from_utf8_lossy(bytes)
+            );
         }
 
         // A newer header without its digest is damage, never a newer build's.
@@ -355,7 +379,17 @@ mod tests {
 
     /// Every character an entry could hold that the escape has to handle, alone and together.
     const ENTRIES: [&str; 11] = [
-        "", "plain", "with space", "a\nb", "\n", "c\rd", "e\r", "\r\n", "\\", "f\\ng", "\\\\n\n\r\\",
+        "",
+        "plain",
+        "with space",
+        "a\nb",
+        "\n",
+        "c\rd",
+        "e\r",
+        "\r\n",
+        "\\",
+        "f\\ng",
+        "\\\\n\n\r\\",
     ];
 
     #[test]
@@ -369,7 +403,12 @@ mod tests {
     fn an_escaped_entry_holds_no_line_break() {
         for entry in ENTRIES {
             let escaped = escape(entry);
-            assert!(!escaped.contains('\n') && !escaped.contains('\r'), "{:?} -> {:?}", entry, escaped);
+            assert!(
+                !escaped.contains('\n') && !escaped.contains('\r'),
+                "{:?} -> {:?}",
+                entry,
+                escaped
+            );
         }
     }
 
@@ -378,7 +417,10 @@ mod tests {
         let body = b"/forklift-test 1\na\\nb\n\nc\\\\\n".to_vec();
         let digest = format!("digest {}\n", blake3::hash(&body).to_hex());
         assert_eq!(to_bytes("test", 1, ["a\nb", "", "c\\"]), [body, digest.into_bytes()].concat());
-        assert_eq!(from_bytes(&to_bytes("test", 1, Vec::<String>::new()), "test", 1).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            from_bytes(&to_bytes("test", 1, Vec::<String>::new()), "test", 1).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     /// With no digest line at all, the header alone is judged: another kind's file or none is
@@ -392,12 +434,27 @@ mod tests {
         assert_eq!(from_bytes(b"", "test", 2), Err(RecordError::Unversioned));
         assert_eq!(from_bytes(b"src\n", "test", 2), Err(RecordError::Unversioned));
         assert_eq!(from_bytes(b"\xff\nsrc\n", "test", 2), Err(RecordError::Unversioned));
-        assert_eq!(from_bytes(b"/forklift-other 2\nsrc\n", "test", 2), Err(RecordError::Unversioned));
-        assert_eq!(from_bytes(b"/forklift-test 1\nsrc\n", "test", 2),
-            Err(RecordError::OtherVersion("/forklift-test 1".to_string())));
-        for damaged in [&b"/forklift-test 2\nsrc\n"[..], b"/forklift-test 3\nsrc\n", b"/forklift-test 01\n",
-                        b"/forklift-test 1\r\nsrc\n", b"/forklift-test 2"] {
-            assert_eq!(from_bytes(damaged, "test", 2), Err(RecordError::Damaged), "{:?}", String::from_utf8_lossy(damaged));
+        assert_eq!(
+            from_bytes(b"/forklift-other 2\nsrc\n", "test", 2),
+            Err(RecordError::Unversioned)
+        );
+        assert_eq!(
+            from_bytes(b"/forklift-test 1\nsrc\n", "test", 2),
+            Err(RecordError::OtherVersion("/forklift-test 1".to_string()))
+        );
+        for damaged in [
+            &b"/forklift-test 2\nsrc\n"[..],
+            b"/forklift-test 3\nsrc\n",
+            b"/forklift-test 01\n",
+            b"/forklift-test 1\r\nsrc\n",
+            b"/forklift-test 2",
+        ] {
+            assert_eq!(
+                from_bytes(damaged, "test", 2),
+                Err(RecordError::Damaged),
+                "{:?}",
+                String::from_utf8_lossy(damaged)
+            );
         }
     }
 
@@ -405,8 +462,10 @@ mod tests {
     #[test]
     fn read_header_judges_the_first_line_alone() {
         assert_eq!(read_header(b"/forklift-test 2\n", "test", 2), Ok(()));
-        assert_eq!(read_header(b"/forklift-test 3\nanything", "test", 2),
-            Err(RecordError::OtherVersion("/forklift-test 3".to_string())));
+        assert_eq!(
+            read_header(b"/forklift-test 3\nanything", "test", 2),
+            Err(RecordError::OtherVersion("/forklift-test 3".to_string()))
+        );
         assert_eq!(read_header(b"/forklift-tests 2\n", "test", 2), Err(RecordError::Unversioned));
     }
 
@@ -415,16 +474,29 @@ mod tests {
     #[test]
     fn a_verified_body_no_writer_produces_is_refused() {
         let framed = |body: &[u8]| with_digest(body.to_vec());
-        assert_eq!(from_bytes(&framed(b"/forklift-test 1\r\nsrc\n"), "test", 1),
-            Err(RecordError::OtherVersion("/forklift-test 1\r".to_string())));
-        assert_eq!(from_bytes(&framed(b"/forklift-other 1\nsrc\n"), "test", 1), Err(RecordError::Unversioned));
+        assert_eq!(
+            from_bytes(&framed(b"/forklift-test 1\r\nsrc\n"), "test", 1),
+            Err(RecordError::OtherVersion("/forklift-test 1\r".to_string()))
+        );
+        assert_eq!(
+            from_bytes(&framed(b"/forklift-other 1\nsrc\n"), "test", 1),
+            Err(RecordError::Unversioned)
+        );
         for (line, bad) in [("a\\", 2), ("a\\t", 2), ("a\rb", 2), ("\\x41", 2)] {
             let bytes = framed(format!("/forklift-test 1\n{}\n", line).as_bytes());
-            assert_eq!(from_bytes(&bytes, "test", 1), Err(RecordError::BadEscape { line: bad }), "{:?}", line);
+            assert_eq!(
+                from_bytes(&bytes, "test", 1),
+                Err(RecordError::BadEscape { line: bad }),
+                "{:?}",
+                line
+            );
         }
         let later = from_bytes(&framed(b"/forklift-test 1\nok\nok\nbad\\\n"), "test", 1);
         assert_eq!(later, Err(RecordError::BadEscape { line: 4 }));
-        assert_eq!(from_bytes(&framed(b"/forklift-test 1\n\xff\n"), "test", 1), Err(RecordError::NotUtf8));
+        assert_eq!(
+            from_bytes(&framed(b"/forklift-test 1\n\xff\n"), "test", 1),
+            Err(RecordError::NotUtf8)
+        );
     }
 
     /// The digest is checked before the header, at any version, and covers every byte before it:
@@ -445,17 +517,29 @@ mod tests {
         let mut hex_flip = bytes.clone();
         hex_flip[at] = b'b';
         let line_cut = [&bytes[..at + 3], &bytes[at + 6..]].concat();
-        for damaged in [&newer[..], &hex_flip[..], &line_cut[..], &bytes[..bytes.len() - 1],
-                        &bytes[..bytes.len() - 10], &bytes[..at + 6]] {
-            assert_eq!(from_bytes(damaged, "test", 2), Err(RecordError::Damaged),
-                "{:?}", String::from_utf8_lossy(damaged));
+        for damaged in [
+            &newer[..],
+            &hex_flip[..],
+            &line_cut[..],
+            &bytes[..bytes.len() - 1],
+            &bytes[..bytes.len() - 10],
+            &bytes[..at + 6],
+        ] {
+            assert_eq!(
+                from_bytes(damaged, "test", 2),
+                Err(RecordError::Damaged),
+                "{:?}",
+                String::from_utf8_lossy(damaged)
+            );
             assert!(!written_by_newer(damaged, "test", 2));
         }
 
         // A newer build's record, whole, reads as newer, not as damage.
         let theirs = to_bytes("test", 3, ["a"]);
-        assert_eq!(from_bytes(&theirs, "test", 2),
-            Err(RecordError::OtherVersion("/forklift-test 3".to_string())));
+        assert_eq!(
+            from_bytes(&theirs, "test", 2),
+            Err(RecordError::OtherVersion("/forklift-test 3".to_string()))
+        );
         assert!(written_by_newer(&theirs, "test", 2));
     }
 
@@ -464,31 +548,48 @@ mod tests {
     fn the_digest_line_is_left_out_of_a_salvage() {
         let bytes = to_bytes("test", 2, ["aa", "bb"]);
         let parse = |line: &str| Some(line.to_string());
-        assert_eq!(salvage(without_digest_line(&bytes), parse), (vec!["aa".to_string(), "bb".to_string()], 0));
-        assert_eq!(salvage(without_digest_line(&bytes[..bytes.len() - 5]), parse),
-            (vec!["aa".to_string(), "bb".to_string()], 0));
+        assert_eq!(
+            salvage(without_digest_line(&bytes), parse),
+            (vec!["aa".to_string(), "bb".to_string()], 0)
+        );
+        assert_eq!(
+            salvage(without_digest_line(&bytes[..bytes.len() - 5]), parse),
+            (vec!["aa".to_string(), "bb".to_string()], 0)
+        );
         assert_eq!(without_digest_line(b"/forklift-test 2\naa\n"), b"/forklift-test 2\naa\n");
         // An entry that only opens as a digest line is an entry. Revert: judge the prefix alone
         // → a cut record's last entry is dropped as its digest line.
-        for entry in [&b"digest notes\n"[..], b"digest \n", b"digest abc\n",
-                      &[b"digest ".as_slice(), &[b'a'; 65], b"\n"].concat(),
-                      &[b"digest ".as_slice(), &[b'z'; 64], b"\n"].concat()] {
+        for entry in [
+            &b"digest notes\n"[..],
+            b"digest \n",
+            b"digest abc\n",
+            &[b"digest ".as_slice(), &[b'a'; 65], b"\n"].concat(),
+            &[b"digest ".as_slice(), &[b'z'; 64], b"\n"].concat(),
+        ] {
             let bytes = [b"/forklift-test 2\n".as_slice(), entry].concat();
             assert_eq!(without_digest_line(&bytes), bytes, "{:?}", String::from_utf8_lossy(entry));
         }
         // A whole digest line whose hex is damaged is no digest by shape, but still a digest line
         // that failed. Revert: judge it by shape → a repair drops its unverified warning.
         let good = to_bytes("test", 2, ["aa"]);
-        for damaged in [good[..good.len() - 2].iter().chain(b"\n").copied().collect::<Vec<u8>>(),
-                        [&good[..good.len() - 2], b"q\n"].concat()] {
+        for damaged in [
+            good[..good.len() - 2].iter().chain(b"\n").copied().collect::<Vec<u8>>(),
+            [&good[..good.len() - 2], b"q\n"].concat(),
+        ] {
             assert!(has_digest_line(&damaged), "{:?}", String::from_utf8_lossy(&damaged));
             assert_eq!(from_bytes(&damaged, "test", 2), Err(RecordError::Damaged));
         }
         // An older record, from before the digest, whose last entry opens as a digest line is
         // judged by its header. Revert: judge by the prefix → it reads as damaged.
-        for older in [&b"/forklift-test 1\nsrc\ndigest notes\n"[..], b"/forklift-test 1\ndigest abc\n"] {
-            assert_eq!(from_bytes(older, "test", 2), Err(RecordError::OtherVersion("/forklift-test 1".to_string())),
-                       "{:?}", String::from_utf8_lossy(older));
+        for older in
+            [&b"/forklift-test 1\nsrc\ndigest notes\n"[..], b"/forklift-test 1\ndigest abc\n"]
+        {
+            assert_eq!(
+                from_bytes(older, "test", 2),
+                Err(RecordError::OtherVersion("/forklift-test 1".to_string())),
+                "{:?}",
+                String::from_utf8_lossy(older)
+            );
         }
     }
 }

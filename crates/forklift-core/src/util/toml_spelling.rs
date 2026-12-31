@@ -65,7 +65,11 @@ pub(crate) fn write_integer_line(out: &mut String, key: &str, number: i64) {
 }
 
 /// Append `key = ["a", "b"]` and a newline.
-pub(crate) fn write_strings_line<'a>(out: &mut String, key: &str, texts: impl IntoIterator<Item = &'a str>) {
+pub(crate) fn write_strings_line<'a>(
+    out: &mut String,
+    key: &str,
+    texts: impl IntoIterator<Item = &'a str>,
+) {
     write_key(out, key);
     out.push_str(" = [");
 
@@ -106,7 +110,10 @@ mod tests {
         assert_eq!(string("ünï €"), "\"ünï €\"");
 
         let mut key = String::new();
-        ["bare_KEY-9", "a b", "", "ü"].iter().for_each(|k| { write_key(&mut key, k); key.push(' '); });
+        ["bare_KEY-9", "a b", "", "ü"].iter().for_each(|k| {
+            write_key(&mut key, k);
+            key.push(' ');
+        });
         assert_eq!(key, "bare_KEY-9 \"a b\" \"\" \"ü\" ");
     }
 }

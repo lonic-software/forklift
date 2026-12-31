@@ -14,12 +14,11 @@
 //! 3. Regions where every shared line is too common to anchor fall back to an **exact
 //!    LCS** when small enough, and to a plain replacement when not.
 
-use std::collections::HashMap;
-use std::ops::Range;
 use crate::enums::diff_type::DiffType;
 use crate::model::diff::Diff;
 use crate::util::lcs;
-
+use std::collections::HashMap;
+use std::ops::Range;
 
 /// The maximum number of occurrences (within the current region, on either side) a line
 /// may have and still serve as an anchor. Lines more common than this — think braces and
@@ -109,11 +108,13 @@ fn split_lines(content: &[u8]) -> Vec<Line<'_>> {
 ///
 /// # Returns
 /// * `Vec<u32>` - The file's lines as ids.
-fn intern_side<'a>(lines: &[Line<'a>],
-                   ids: &mut HashMap<(&'a [u8], bool), u32>,
-                   old_positions: &mut Vec<Vec<u32>>,
-                   new_positions: &mut Vec<Vec<u32>>,
-                   is_old: bool) -> Vec<u32> {
+fn intern_side<'a>(
+    lines: &[Line<'a>],
+    ids: &mut HashMap<(&'a [u8], bool), u32>,
+    old_positions: &mut Vec<Vec<u32>>,
+    new_positions: &mut Vec<Vec<u32>>,
+    is_old: bool,
+) -> Vec<u32> {
     let mut line_ids: Vec<u32> = Vec::with_capacity(lines.len());
 
     for (index, line) in lines.iter().enumerate() {
@@ -181,7 +182,8 @@ impl DiffState<'_> {
 
         while old.start + prefix < old.end
             && new.start + prefix < new.end
-            && self.old_ids[old.start + prefix] == self.new_ids[new.start + prefix] {
+            && self.old_ids[old.start + prefix] == self.new_ids[new.start + prefix]
+        {
             prefix += 1;
         }
 
@@ -196,7 +198,8 @@ impl DiffState<'_> {
 
         while old.end > old.start
             && new.end > new.start
-            && self.old_ids[old.end - 1] == self.new_ids[new.end - 1] {
+            && self.old_ids[old.end - 1] == self.new_ids[new.end - 1]
+        {
             suffix += 1;
             old.end -= 1;
             new.end -= 1;
@@ -222,10 +225,7 @@ impl DiffState<'_> {
                     new: anchor_new + len..new.end,
                 });
                 stack.push(Task::Common { old_start: anchor_old, new_start: anchor_new, len });
-                stack.push(Task::Diff {
-                    old: old.start..anchor_old,
-                    new: new.start..anchor_new,
-                });
+                stack.push(Task::Diff { old: old.start..anchor_old, new: new.start..anchor_new });
             }
             None => {
                 if old.len() <= LCS_FALLBACK_LIMIT && new.len() <= LCS_FALLBACK_LIMIT {
@@ -259,8 +259,8 @@ impl DiffState<'_> {
             let id = self.new_ids[j] as usize;
 
             let old_occurrences = occurrences_in_range(&self.old_positions[id], old);
-            let cost = old_occurrences.len()
-                .max(occurrences_in_range(&self.new_positions[id], new).len());
+            let cost =
+                old_occurrences.len().max(occurrences_in_range(&self.new_positions[id], new).len());
 
             let is_anchor_material = !old_occurrences.is_empty()
                 && cost <= MAX_ANCHOR_OCCURRENCES
@@ -276,7 +276,8 @@ impl DiffState<'_> {
 
                     while run_old > old.start
                         && run_new > new.start
-                        && self.old_ids[run_old - 1] == self.new_ids[run_new - 1] {
+                        && self.old_ids[run_old - 1] == self.new_ids[run_new - 1]
+                    {
                         run_old -= 1;
                         run_new -= 1;
                     }
@@ -286,7 +287,8 @@ impl DiffState<'_> {
 
                     while end_old < old.end
                         && end_new < new.end
-                        && self.old_ids[end_old] == self.new_ids[end_new] {
+                        && self.old_ids[end_old] == self.new_ids[end_new]
+                    {
                         end_old += 1;
                         end_new += 1;
                     }
@@ -311,8 +313,9 @@ impl DiffState<'_> {
 
                     let is_better = match best {
                         None => true,
-                        Some((best_cost, _, _, best_len)) =>
-                            run_cost < best_cost || (run_cost == best_cost && len > best_len),
+                        Some((best_cost, _, _, best_len)) => {
+                            run_cost < best_cost || (run_cost == best_cost && len > best_len)
+                        }
                     };
 
                     if is_better {
@@ -332,7 +335,8 @@ impl DiffState<'_> {
     /// A line's occurrence count within a region pair: the larger of its counts on the two
     /// sides.
     fn line_cost(&self, id: usize, old: &Range<usize>, new: &Range<usize>) -> usize {
-        occurrences_in_range(&self.old_positions[id], old).len()
+        occurrences_in_range(&self.old_positions[id], old)
+            .len()
             .max(occurrences_in_range(&self.new_positions[id], new).len())
     }
 
@@ -387,10 +391,8 @@ impl DiffState<'_> {
     /// Emit one changed region: the old lines as removals, the new lines as additions,
     /// all flagged when the change is whitespace-only.
     fn emit_change(&mut self, old: Range<usize>, new: Range<usize>) {
-        let is_whitespace_only = is_whitespace_only_change(
-            &self.old_lines[old.clone()],
-            &self.new_lines[new.clone()],
-        );
+        let is_whitespace_only =
+            is_whitespace_only_change(&self.old_lines[old.clone()], &self.new_lines[new.clone()]);
 
         for index in old {
             self.diffs.push(Diff {
@@ -445,9 +447,11 @@ fn occurrences_in_range<'a>(positions: &'a [u32], range: &Range<usize>) -> &'a [
 /// blank-line insertions and missing-final-newline changes.
 fn is_whitespace_only_change(removed: &[Line<'_>], added: &[Line<'_>]) -> bool {
     let normalize = |lines: &[Line<'_>]| -> Vec<Vec<u8>> {
-        lines.iter()
+        lines
+            .iter()
             .map(|line| {
-                line.content.iter()
+                line.content
+                    .iter()
                     .copied()
                     .filter(|byte| !byte.is_ascii_whitespace())
                     .collect::<Vec<u8>>()
@@ -464,7 +468,8 @@ mod tests {
     use super::*;
 
     fn changed_lines(diffs: &[Diff], diff_type: DiffType) -> Vec<String> {
-        diffs.iter()
+        diffs
+            .iter()
             .filter(|d| d.diff_type == diff_type)
             .map(|d| String::from_utf8(d.line.clone()).unwrap())
             .collect()

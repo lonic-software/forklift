@@ -18,14 +18,14 @@
 //! atomically, so a lock-free reader sees one whole version. A file that does not parse is an
 //! error, never an empty record.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
 use crate::globals;
 use crate::model::remote::HoldAnswer;
 use crate::util::lock_utils::RefLock;
 use crate::util::remote_utils::RemoteClient;
-use crate::util::{file_utils, merge_utils, object_utils, origin_move, pallet_utils, record_utils};
 use crate::util::taint_utils::DurablePath;
+use crate::util::{file_utils, merge_utils, object_utils, origin_move, pallet_utils, record_utils};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// The record's file name in the shared forklift root, and its [`record_utils`] kind and version.
 pub(crate) const FILE_NAME: &str = "held-heads";
@@ -108,17 +108,25 @@ pub fn record_held_head(pallet: &str, head: &str) -> Result<(), String> {
     // An ancestry walk that cannot finish keeps the entry: it may still be the one the remote holds.
     let superseded: Vec<String> = candidates(pallet)?
         .into_iter()
-        .filter(|recorded| recorded != head && matches!(merge_utils::is_ancestor(recorded, head), Ok(true)))
+        .filter(|recorded| {
+            recorded != head && matches!(merge_utils::is_ancestor(recorded, head), Ok(true))
+        })
         .collect();
 
     let lock = RefLock::acquire()?;
     let mut entries = read_held_heads()?;
     let before = entries.clone();
 
-    entries.retain(|entry| entry.pallet != pallet || (entry.head != head && !superseded.contains(&entry.head)));
+    entries.retain(|entry| {
+        entry.pallet != pallet || (entry.head != head && !superseded.contains(&entry.head))
+    });
     entries.push(HeldHead { head: head.to_string(), pallet: pallet.to_string() });
 
-    let mut excess = entries.iter().filter(|entry| entry.pallet == pallet).count().saturating_sub(CAP_PER_PALLET);
+    let mut excess = entries
+        .iter()
+        .filter(|entry| entry.pallet == pallet)
+        .count()
+        .saturating_sub(CAP_PER_PALLET);
     entries.retain(|entry| {
         if excess > 0 && entry.pallet == pallet {
             excess -= 1;
@@ -155,7 +163,10 @@ pub fn record_held_head(pallet: &str, head: &str) -> Result<(), String> {
 /// * `remote_pallets` - The remote's heads by pallet wire name, from that handshake: each live
 ///                      head, else the tombstone's
 ///                      ([`crate::model::remote::WarehouseInfo::held_pallet_heads`]).
-pub async fn confirmed_heads(client: &RemoteClient, remote_pallets: &BTreeMap<String, String>) -> Result<Confirmation, String> {
+pub async fn confirmed_heads(
+    client: &RemoteClient,
+    remote_pallets: &BTreeMap<String, String>,
+) -> Result<Confirmation, String> {
     let mut confirmation = Confirmation::default();
 
     // One call after another: prune is not a hot path, and a server walks only a few holds
@@ -196,7 +207,10 @@ pub struct Confirmation {
 
 /// The candidates to ask about, by pallet: the recorded heads of every pallet in `remote_pallets`,
 /// less its head there, which the caller already counts.
-fn to_ask(entries: &[HeldHead], remote_pallets: &BTreeMap<String, String>) -> BTreeMap<String, Vec<String>> {
+fn to_ask(
+    entries: &[HeldHead],
+    remote_pallets: &BTreeMap<String, String>,
+) -> BTreeMap<String, Vec<String>> {
     let mut to_ask: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
     for entry in entries {
@@ -210,7 +224,8 @@ fn to_ask(entries: &[HeldHead], remote_pallets: &BTreeMap<String, String>) -> BT
 
 /// The candidates answered [`HoldAnswer::Held`]; every other answer, and none, confirms nothing.
 fn held(candidates: &[String], answers: &BTreeMap<String, HoldAnswer>) -> Vec<String> {
-    candidates.iter()
+    candidates
+        .iter()
         .filter(|candidate| answers.get(*candidate) == Some(&HoldAnswer::Held))
         .cloned()
         .collect()
@@ -218,8 +233,11 @@ fn held(candidates: &[String], answers: &BTreeMap<String, HoldAnswer>) -> Vec<St
 
 /// How many `candidates` the remote neither confirmed nor denied: answered `unknown`, or left out.
 fn undecided(candidates: &[String], answers: &BTreeMap<String, HoldAnswer>) -> usize {
-    candidates.iter()
-        .filter(|candidate| !matches!(answers.get(*candidate), Some(HoldAnswer::Held | HoldAnswer::NotHeld)))
+    candidates
+        .iter()
+        .filter(|candidate| {
+            !matches!(answers.get(*candidate), Some(HoldAnswer::Held | HoldAnswer::NotHeld))
+        })
         .count()
 }
 
@@ -227,7 +245,10 @@ fn undecided(candidates: &[String], answers: &BTreeMap<String, HoldAnswer>) -> u
 fn write_held_heads(_lock: &RefLock, entries: &[HeldHead]) -> Result<(), String> {
     let lines = entries.iter().map(|entry| format!("{} {}", entry.head, entry.pallet));
 
-    file_utils::write_file_atomically(&DurablePath::held_heads(), &record_utils::to_bytes(RECORD, VERSION, lines))
+    file_utils::write_file_atomically(
+        &DurablePath::held_heads(),
+        &record_utils::to_bytes(RECORD, VERSION, lines),
+    )
 }
 
 #[cfg(test)]
@@ -242,7 +263,11 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let root = std::env::temp_dir().join(format!("forklift-held-heads-test-{}-{}", name, std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "forklift-held-heads-test-{}-{}",
+                name,
+                std::process::id()
+            ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
@@ -273,10 +298,14 @@ mod tests {
         record_held_head("@manifest", &hash(3)).unwrap();
         record_held_head("@office", &hash(4)).unwrap();
 
-        assert_eq!(read_held_heads().unwrap(), vec![
-            HeldHead { head: hash(2), pallet: "feature/x".to_string() },
-            HeldHead { head: hash(1), pallet: "main".to_string() },
-        ], "recording a head again keeps one entry, moved to the newest");
+        assert_eq!(
+            read_held_heads().unwrap(),
+            vec![
+                HeldHead { head: hash(2), pallet: "feature/x".to_string() },
+                HeldHead { head: hash(1), pallet: "main".to_string() },
+            ],
+            "recording a head again keeps one entry, moved to the newest"
+        );
         assert_eq!(candidates("main").unwrap(), vec![hash(1)]);
         assert_eq!(candidates("feature/x").unwrap(), vec![hash(2)]);
     }
@@ -293,7 +322,11 @@ mod tests {
 
         let expected: Vec<String> = (2..CAP_PER_PALLET + 2).map(hash).collect();
         assert_eq!(candidates("main").unwrap(), expected, "the two oldest went, in order");
-        assert_eq!(candidates("other").unwrap(), vec![hash(1000)], "another pallet's head is not dropped");
+        assert_eq!(
+            candidates("other").unwrap(),
+            vec![hash(1000)],
+            "another pallet's head is not dropped"
+        );
     }
 
     #[test]
@@ -306,10 +339,13 @@ mod tests {
             ("other".to_string(), hash(8)),
         ]);
 
-        assert_eq!(to_ask(&entries, &remote), BTreeMap::from([
-            ("main".to_string(), vec![hash(1)]),
-            ("side".to_string(), vec![hash(4)]),
-        ]));
+        assert_eq!(
+            to_ask(&entries, &remote),
+            BTreeMap::from([
+                ("main".to_string(), vec![hash(1)]),
+                ("side".to_string(), vec![hash(4)]),
+            ])
+        );
     }
 
     #[test]
@@ -323,23 +359,36 @@ mod tests {
             (hash(6), HoldAnswer::Held),
         ]);
 
-        assert_eq!(held(&candidates, &answers), vec![hash(1), hash(5)],
-            "not_held, unknown and no answer confirm nothing, and an answer for a hash not asked is not taken");
-        assert_eq!(undecided(&candidates, &answers), 2, "an unknown answer and a missing one are undecided");
+        assert_eq!(
+            held(&candidates, &answers),
+            vec![hash(1), hash(5)],
+            "not_held, unknown and no answer confirm nothing, and an answer for a hash not asked is not taken"
+        );
+        assert_eq!(
+            undecided(&candidates, &answers),
+            2,
+            "an unknown answer and a missing one are undecided"
+        );
     }
 
     #[test]
     fn a_malformed_entry_or_an_unknown_version_is_refused_not_read_as_empty() {
         let _scratch = Scratch::new("malformed");
 
-        std::fs::write(record_path(), record_utils::to_bytes(RECORD, VERSION, ["nothash main"])).unwrap();
+        std::fs::write(record_path(), record_utils::to_bytes(RECORD, VERSION, ["nothash main"]))
+            .unwrap();
         let error = read_held_heads().unwrap_err();
         assert!(error.contains("not a parcel hash"), "{}", error);
         let error = record_held_head("main", &hash(1)).unwrap_err();
-        assert!(error.contains("not a parcel hash"), "a write over a malformed record refuses: {}", error);
+        assert!(
+            error.contains("not a parcel hash"),
+            "a write over a malformed record refuses: {}",
+            error
+        );
 
         let line = format!("{} main", hash(1));
-        std::fs::write(record_path(), record_utils::to_bytes(RECORD, VERSION + 1, [line.as_str()])).unwrap();
+        std::fs::write(record_path(), record_utils::to_bytes(RECORD, VERSION + 1, [line.as_str()]))
+            .unwrap();
         assert!(read_held_heads().is_err(), "a newer version is not guessed at");
     }
 }

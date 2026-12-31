@@ -20,8 +20,6 @@ impl RecipeObjectBuilder {
         let version = RecipeVersion::latest();
         let builder_fn = version.get_builder();
 
-        RecipeObject {
-            content: builder_fn(recipe),
-        }
+        RecipeObject { content: builder_fn(recipe) }
     }
 }

@@ -145,7 +145,8 @@ use crate::aws::sdk::{
 };
 use crate::blocking::AsyncBridge;
 use crate::store::{
-    IntakeCopy, ObjectAccess, ObjectStore, OffloadedResponse, PromoteOutcome, PutOutcome, PutTarget, SignatureOutcome,
+    IntakeCopy, ObjectAccess, ObjectStore, OffloadedResponse, PromoteOutcome, PutOutcome,
+    PutTarget, SignatureOutcome,
 };
 
 /// How long a presigned URL is valid. Short and constant, the same for a read and a staged
@@ -202,7 +203,8 @@ pub(crate) const KIND_METADATA: &str = "forklift-kind";
 
 /// The body of an opened key, whole.
 async fn read_body(key: &str, output: GetObjectOutput) -> Result<Vec<u8>, String> {
-    let bytes = output.body.collect().await.map_err(|err| format!("S3 read of {} failed: {}", key, err))?;
+    let bytes =
+        output.body.collect().await.map_err(|err| format!("S3 read of {} failed: {}", key, err))?;
 
     Ok(bytes.to_vec())
 }
@@ -212,11 +214,15 @@ async fn read_body(key: &str, output: GetObjectOutput) -> Result<Vec<u8>, String
 fn fitting(opened: &[Result<Option<GetObjectOutput>, String>], byte_limit: u64) -> usize {
     let mut held: u64 = 0;
 
-    opened.iter()
+    opened
+        .iter()
         .enumerate()
         .take_while(|(index, opened)| {
             let size = match opened {
-                Ok(Some(output)) => output.content_length().and_then(|size| u64::try_from(size).ok()).unwrap_or(u64::MAX),
+                Ok(Some(output)) => output
+                    .content_length()
+                    .and_then(|size| u64::try_from(size).ok())
+                    .unwrap_or(u64::MAX),
                 _ => 0,
             };
             held = held.saturating_add(size);
@@ -417,7 +423,10 @@ async fn stream_hash_capped(
         }
 
         if !holds_structured
-            && matches!(form.object_type(), Some(ObjectType::Tree | ObjectType::Parcel | ObjectType::Recipe))
+            && matches!(
+                form.object_type(),
+                Some(ObjectType::Tree | ObjectType::Parcel | ObjectType::Recipe)
+            )
         {
             return Ok(StreamHash::Structured);
         }
@@ -431,7 +440,9 @@ async fn stream_hash_capped(
 async fn read_capped(mut body: ByteStream, cap: u64) -> Result<Option<Vec<u8>>, String> {
     let mut bytes = Vec::new();
 
-    while let Some(chunk) = body.try_next().await.map_err(|err| format!("reading the intake copy failed: {}", err))? {
+    while let Some(chunk) =
+        body.try_next().await.map_err(|err| format!("reading the intake copy failed: {}", err))?
+    {
         if bytes.len() as u64 + chunk.len() as u64 > cap {
             return Ok(None);
         }
@@ -528,10 +539,15 @@ impl S3ObjectStore {
         let recorded = output.metadata().and_then(|metadata| metadata.get(KIND_METADATA));
 
         match recorded {
-            None => Err(format!("Object {} records no kind: it has no {} metadata.", key, KIND_METADATA)),
+            None => Err(format!(
+                "Object {} records no kind: it has no {} metadata.",
+                key, KIND_METADATA
+            )),
             Some(kind) => kind.parse::<ObjectType>().map(Some).map_err(|_| {
-                format!("Object {} records a kind this head does not know in its {} metadata: \"{}\".",
-                        key, KIND_METADATA, kind)
+                format!(
+                    "Object {} records a kind this head does not know in its {} metadata: \"{}\".",
+                    key, KIND_METADATA, kind
+                )
             }),
         }
     }
@@ -565,11 +581,21 @@ impl S3ObjectStore {
     /// [`put_if_absent`](Self::put_if_absent) for a canonical object, recording its kind in its
     /// [`KIND_METADATA`]. Every canonical object is written through here or through
     /// [`copy_staged_to_canonical`](Self::copy_staged_to_canonical), which records it too.
-    async fn put_object_if_absent(&self, key: &str, bytes: Vec<u8>, kind: ObjectType) -> Result<Conditional, String> {
+    async fn put_object_if_absent(
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        kind: ObjectType,
+    ) -> Result<Conditional, String> {
         self.put_if_absent_as(key, bytes, Some(kind)).await
     }
 
-    async fn put_if_absent_as(&self, key: &str, bytes: Vec<u8>, kind: Option<ObjectType>) -> Result<Conditional, String> {
+    async fn put_if_absent_as(
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        kind: Option<ObjectType>,
+    ) -> Result<Conditional, String> {
         let mut request = self
             .client
             .put_object()
@@ -610,23 +636,33 @@ impl S3ObjectStore {
     /// time). Listing versions rather than keys is what makes the delete complete on a bucket
     /// with versioning enabled or suspended; on an unversioned bucket each key lists as one
     /// `null` version, and deleting that version deletes the object.
-    async fn delete_every_version(&self, prefix: &str, wanted: impl Fn(&str, Option<SystemTime>) -> bool) -> Result<(), String> {
+    async fn delete_every_version(
+        &self,
+        prefix: &str,
+        wanted: impl Fn(&str, Option<SystemTime>) -> bool,
+    ) -> Result<(), String> {
         let mut markers: Option<(String, Option<String>)> = None;
 
         loop {
-            let mut request = self.client.list_object_versions().bucket(&self.bucket).prefix(prefix);
+            let mut request =
+                self.client.list_object_versions().bucket(&self.bucket).prefix(prefix);
 
             if let Some((key, version)) = markers.take() {
                 request = request.key_marker(key).set_version_id_marker(version);
             }
 
-            let page = request.send().await.map_err(|err| describe("S3 list_object_versions", err))?;
+            let page =
+                request.send().await.map_err(|err| describe("S3 list_object_versions", err))?;
 
             let listed = page
                 .versions()
                 .iter()
                 .map(|version| (version.key(), version.version_id(), version.last_modified()))
-                .chain(page.delete_markers().iter().map(|marker| (marker.key(), marker.version_id(), marker.last_modified())));
+                .chain(
+                    page.delete_markers()
+                        .iter()
+                        .map(|marker| (marker.key(), marker.version_id(), marker.last_modified())),
+                );
 
             for (key, version, modified) in listed {
                 let (Some(key), Some(version)) = (key, version) else {
@@ -652,8 +688,14 @@ impl S3ObjectStore {
             }
 
             match page.next_key_marker() {
-                Some(key) => markers = Some((key.to_string(), page.next_version_id_marker().map(str::to_string))),
-                None => return Err("S3 list_object_versions was truncated but named no marker to continue from.".to_string()),
+                Some(key) => {
+                    markers =
+                        Some((key.to_string(), page.next_version_id_marker().map(str::to_string)))
+                }
+                None => return Err(
+                    "S3 list_object_versions was truncated but named no marker to continue from."
+                        .to_string(),
+                ),
             }
         }
     }
@@ -769,11 +811,7 @@ impl S3ObjectStore {
             .metadata_directive(aws_sdk_s3::types::MetadataDirective::Replace)
             .metadata(KIND_METADATA, kind.to_string())
             .bucket(&self.bucket)
-            .copy_source(format!(
-                "{}/{}",
-                self.bucket,
-                percent_encode_copy_source_key(staged_key)
-            ))
+            .copy_source(format!("{}/{}", self.bucket, percent_encode_copy_source_key(staged_key)))
             .key(canonical_key)
             .if_none_match("*");
 
@@ -812,7 +850,10 @@ impl ObjectStore for S3ObjectStore {
         self.bridge.block_on(async {
             stream::iter(hashes.iter())
                 .map(|hash| async move {
-                    Ok::<_, String>((hash.clone(), self.key_kind(&object_key(&self.warehouse, hash)).await?))
+                    Ok::<_, String>((
+                        hash.clone(),
+                        self.key_kind(&object_key(&self.warehouse, hash)).await?,
+                    ))
                 })
                 .buffer_unordered(MISSING_PROBE_CONCURRENCY)
                 .try_collect()
@@ -852,7 +893,8 @@ impl ObjectStore for S3ObjectStore {
         self.bridge.block_on(async {
             stream::iter(hashes.iter())
                 .map(|hash| async move {
-                    let present = self.key_exists(&staging_key(&self.warehouse, session, hash)).await?;
+                    let present =
+                        self.key_exists(&staging_key(&self.warehouse, session, hash)).await?;
 
                     Ok::<Option<String>, String>(present.then(|| hash.clone()))
                 })
@@ -884,16 +926,22 @@ impl ObjectStore for S3ObjectStore {
 
     /// Opens every object at once, then reads the bodies of the ones that fit, also at once: S3
     /// names an object's size ahead of its body. An object it names no size for is read alone.
-    fn get_within(&self, hashes: &[String], byte_limit: u64) -> Vec<Result<Option<Vec<u8>>, String>> {
+    fn get_within(
+        &self,
+        hashes: &[String],
+        byte_limit: u64,
+    ) -> Vec<Result<Option<Vec<u8>>, String>> {
         use futures::stream::{self, StreamExt};
 
         self.bridge.block_on(async {
-            let keys: Vec<String> = hashes.iter().map(|hash| object_key(&self.warehouse, hash)).collect();
-            let mut opened: Vec<Result<Option<GetObjectOutput>, String>> = stream::iter(keys.iter())
-                .map(|key| self.open_key(key))
-                .buffered(MISSING_PROBE_CONCURRENCY)
-                .collect()
-                .await;
+            let keys: Vec<String> =
+                hashes.iter().map(|hash| object_key(&self.warehouse, hash)).collect();
+            let mut opened: Vec<Result<Option<GetObjectOutput>, String>> =
+                stream::iter(keys.iter())
+                    .map(|key| self.open_key(key))
+                    .buffered(MISSING_PROBE_CONCURRENCY)
+                    .collect()
+                    .await;
 
             opened.truncate(fitting(&opened, byte_limit));
 
@@ -925,7 +973,10 @@ impl ObjectStore for S3ObjectStore {
         let kind = object_utils::peek_object_type(bytes)?;
 
         self.bridge.block_on(async {
-            match self.put_object_if_absent(&object_key(&self.warehouse, hash), bytes.to_vec(), kind).await? {
+            match self
+                .put_object_if_absent(&object_key(&self.warehouse, hash), bytes.to_vec(), kind)
+                .await?
+            {
                 Conditional::Written => Ok(PutOutcome::Created),
                 Conditional::AlreadyExists => Ok(PutOutcome::AlreadyPresent),
             }
@@ -1003,8 +1054,7 @@ impl ObjectStore for S3ObjectStore {
                 // 2. Fetch the staged object's metadata and body. The body is *not* consumed
                 //    yet — nothing is buffered until we decide which strategy applies.
                 let output =
-                    match self.client.get_object().bucket(&self.bucket).key(&staged).send().await
-                    {
+                    match self.client.get_object().bucket(&self.bucket).key(&staged).send().await {
                         Ok(output) => output,
                         Err(err) if is_no_such_key(&err) => {
                             // Absent means either "never uploaded" or "a racing promoter
@@ -1070,8 +1120,13 @@ impl ObjectStore for S3ObjectStore {
                 // Large, or a length S3 did not declare: never buffer a blob or a chunk.
                 // Stream-hash with a hard cap, so memory use is bounded by chunk size — not by
                 // whatever a client claims or actually uploaded.
-                match stream_hash_capped(output.body, MAX_STAGED_OBJECT_BYTES, hash, self.holds_large_structured)
-                    .await?
+                match stream_hash_capped(
+                    output.body,
+                    MAX_STAGED_OBJECT_BYTES,
+                    hash,
+                    self.holds_large_structured,
+                )
+                .await?
                 {
                     // Left for the lift commit to promote: the staged copy stays.
                     StreamHash::Structured => return Ok(PromoteOutcome::LeftStaged),
@@ -1155,10 +1210,8 @@ impl ObjectStore for S3ObjectStore {
                     request = request.continuation_token(token);
                 }
 
-                let page = request
-                    .send()
-                    .await
-                    .map_err(|err| describe("S3 list_objects_v2", err))?;
+                let page =
+                    request.send().await.map_err(|err| describe("S3 list_objects_v2", err))?;
 
                 for object in page.contents() {
                     if let Some(key) = object.key() {
@@ -1207,7 +1260,8 @@ impl ObjectStore for S3ObjectStore {
 
         // Every session's copy of it, and nothing else under the prefix.
         self.bridge.block_on(self.delete_every_version(&prefix, |listed, _| {
-            parse_staging_key(listed).is_some_and(|staged| staged.warehouse == self.warehouse && staged.hash == hash)
+            parse_staging_key(listed)
+                .is_some_and(|staged| staged.warehouse == self.warehouse && staged.hash == hash)
         }))
     }
 
@@ -1219,9 +1273,11 @@ impl ObjectStore for S3ObjectStore {
 
     fn delete_responses_before(&self, cutoff: SystemTime) -> Result<(), String> {
         // A version S3 names no time for is deleted: it may be from before the cutoff.
-        self.bridge.block_on(self.delete_every_version(&response_prefix(&self.warehouse), |_, modified| {
-            modified.is_none_or(|modified| modified < cutoff)
-        }))
+        self.bridge.block_on(
+            self.delete_every_version(&response_prefix(&self.warehouse), |_, modified| {
+                modified.is_none_or(|modified| modified < cutoff)
+            }),
+        )
     }
 
     fn work_get(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
@@ -1247,7 +1303,8 @@ impl ObjectStore for S3ObjectStore {
     fn work_delete_under(&self, prefix: &str) -> Result<(), String> {
         let prefix = work_key(&self.warehouse, prefix);
 
-        self.bridge.block_on(self.delete_every_version(&prefix, |listed, _| listed.starts_with(&prefix)))
+        self.bridge
+            .block_on(self.delete_every_version(&prefix, |listed, _| listed.starts_with(&prefix)))
     }
 
     fn intake_target(&self, hash: &str) -> Result<String, String> {
@@ -1303,7 +1360,10 @@ mod tests {
         let unstated = || Ok(Some(GetObjectOutput::builder().build()));
 
         assert_eq!(fitting(&[sized(40), sized(60), sized(1)], 100), 2);
-        assert_eq!(fitting(&[sized(40), Ok(None), Err("refused".to_string()), sized(61), sized(1)], 100), 3);
+        assert_eq!(
+            fitting(&[sized(40), Ok(None), Err("refused".to_string()), sized(61), sized(1)], 100),
+            3
+        );
         assert_eq!(fitting(&[sized(500), sized(1)], 0), 1);
         assert_eq!(fitting(&[sized(1), unstated(), sized(1)], 100), 1);
         assert_eq!(fitting(&[unstated(), sized(1)], 100), 1);
@@ -1343,7 +1403,10 @@ mod tests {
         assert!(!object_key(b, &hash).starts_with(&a_objects), "{}", a_objects);
         assert!(!signature_key(b, &hash).starts_with(&signature_key(a, "")));
         assert!(!staging_key(b, "s", &hash).starts_with(&staging_prefix(a, "s")));
-        assert!(!response_key(b, &hash).starts_with(&response_prefix(a)), "a response sweep keeps to its warehouse");
+        assert!(
+            !response_key(b, &hash).starts_with(&response_prefix(a)),
+            "a response sweep keeps to its warehouse"
+        );
 
         assert_ne!(object_key(a, &hash), format!("objects/{}", hash), "the format 1 key");
     }
@@ -1354,7 +1417,11 @@ mod tests {
         let key = work_key("wh-a", &format!("{}/pallets", hash));
 
         assert_eq!(key, format!("redaction-work/wh-a/{}/pallets", hash));
-        assert!(!key.starts_with("objects/") && !key.starts_with("staging/") && !key.starts_with("responses/"));
+        assert!(
+            !key.starts_with("objects/")
+                && !key.starts_with("staging/")
+                && !key.starts_with("responses/")
+        );
     }
 
     /// An intake copy is keyed by its warehouse, and is neither an object, a staged upload the
@@ -1368,8 +1435,15 @@ mod tests {
         let key = intake_key("wh-a", &hash);
 
         assert_eq!(key, format!("intake/wh-a/{}", hash));
-        assert!(parse_staging_key(&key).is_none(), "the staging verifier never reads an intake copy");
-        assert_ne!(intake_key("wh-b", &hash), key, "each warehouse has its own intake key for a hash");
+        assert!(
+            parse_staging_key(&key).is_none(),
+            "the staging verifier never reads an intake copy"
+        );
+        assert_ne!(
+            intake_key("wh-b", &hash),
+            key,
+            "each warehouse has its own intake key for a hash"
+        );
         for other in ["objects/", "staging/", "signatures/", "responses/", "redaction-work/"] {
             assert!(!key.starts_with(other), "{}", other);
         }
@@ -1378,7 +1452,10 @@ mod tests {
     /// A body at the cap is read whole; one byte over stops the read.
     #[tokio::test]
     async fn a_capped_read_takes_a_body_at_the_cap_and_refuses_one_over() {
-        assert_eq!(read_capped(ByteStream::from(vec![7u8; 16]), 16).await.unwrap(), Some(vec![7u8; 16]));
+        assert_eq!(
+            read_capped(ByteStream::from(vec![7u8; 16]), 16).await.unwrap(),
+            Some(vec![7u8; 16])
+        );
         assert_eq!(read_capped(ByteStream::from(vec![7u8; 17]), 16).await.unwrap(), None);
     }
 
@@ -1483,7 +1560,10 @@ mod tests {
 
         // Already-safe characters (hex hashes, the fixed prefixes) round-trip unchanged.
         let hash = "e".repeat(64);
-        assert_eq!(percent_encode_copy_source_key(&object_key("wh", &hash)), object_key("wh", &hash));
+        assert_eq!(
+            percent_encode_copy_source_key(&object_key("wh", &hash)),
+            object_key("wh", &hash)
+        );
     }
 
     /// The soundness property the whole streaming fix rests on: hashing a body in chunks
@@ -1498,11 +1578,15 @@ mod tests {
         let expected = object_utils::hash_object_bytes(&payload);
 
         let body = ByteStream::from(payload);
-        let outcome = stream_hash_capped(body, MAX_STAGED_OBJECT_BYTES, &expected, true).await.expect("stream");
+        let outcome = stream_hash_capped(body, MAX_STAGED_OBJECT_BYTES, &expected, true)
+            .await
+            .expect("stream");
 
         match outcome {
             StreamHash::Hash { actual, .. } => assert_eq!(actual, expected),
-            StreamHash::TooLarge | StreamHash::Refused(_) | StreamHash::Structured => panic!("well under the cap"),
+            StreamHash::TooLarge | StreamHash::Refused(_) | StreamHash::Structured => {
+                panic!("well under the cap")
+            }
         }
     }
 
@@ -1533,7 +1617,9 @@ mod tests {
 
         match outcome {
             StreamHash::Hash { actual, .. } => assert_eq!(actual, expected),
-            StreamHash::TooLarge | StreamHash::Refused(_) | StreamHash::Structured => panic!("exactly at the cap must still be accepted"),
+            StreamHash::TooLarge | StreamHash::Refused(_) | StreamHash::Structured => {
+                panic!("exactly at the cap must still be accepted")
+            }
         }
     }
 
@@ -1545,7 +1631,9 @@ mod tests {
     async fn a_store_that_does_not_hold_a_tree_stops_at_its_header() {
         let tree = |len: u64| {
             let mut bytes = forklift_core::util::byte_utils::number_to_vlq_bytes(1);
-            bytes.extend(forklift_core::util::byte_utils::number_to_vlq_bytes(ObjectType::Tree.get_code()));
+            bytes.extend(forklift_core::util::byte_utils::number_to_vlq_bytes(
+                ObjectType::Tree.get_code(),
+            ));
             bytes.extend(forklift_core::util::byte_utils::number_to_vlq_bytes(len));
             bytes.push(0);
             bytes.extend(vec![0u8; len as usize]);
@@ -1553,14 +1641,26 @@ mod tests {
         };
         let blob = object_utils::blob_bytes(b"a file's content");
 
-        let outcome = stream_hash_capped(ByteStream::from(tree(64)), MAX_STAGED_OBJECT_BYTES, "t", false).await.expect("stream");
+        let outcome =
+            stream_hash_capped(ByteStream::from(tree(64)), MAX_STAGED_OBJECT_BYTES, "t", false)
+                .await
+                .expect("stream");
         assert!(matches!(outcome, StreamHash::Structured), "a tree is read on");
 
-        let outcome = stream_hash_capped(ByteStream::from(blob.clone()), MAX_STAGED_OBJECT_BYTES, "b", false).await.expect("stream");
+        let outcome =
+            stream_hash_capped(ByteStream::from(blob.clone()), MAX_STAGED_OBJECT_BYTES, "b", false)
+                .await
+                .expect("stream");
         assert!(matches!(outcome, StreamHash::Hash { .. }), "a blob is not hashed");
 
-        let outcome = stream_hash_capped(ByteStream::from(tree(64)), MAX_STAGED_OBJECT_BYTES, "t", true).await.expect("stream");
-        assert!(matches!(outcome, StreamHash::Hash { .. }), "a store that holds trees stops at one");
+        let outcome =
+            stream_hash_capped(ByteStream::from(tree(64)), MAX_STAGED_OBJECT_BYTES, "t", true)
+                .await
+                .expect("stream");
+        assert!(
+            matches!(outcome, StreamHash::Hash { .. }),
+            "a store that holds trees stops at one"
+        );
     }
 
     /// Builds a synthetic `HeadObject` `SdkError` carrying `status` and `code` — no S3 client, no

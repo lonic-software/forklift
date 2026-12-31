@@ -1,7 +1,7 @@
-use serde::Serialize;
+use crate::output::{self, CommandOutput};
 use forklift_core::util::stocktake_utils::{Change, ChangeKind};
 use forklift_core::util::{merge_utils, object_utils, pallet_utils, stocktake_utils};
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 /// Handle the stocktake command (git's "status"): report the current pallet, the staged
 /// changes (inventory vs pallet head — what the next `stack` records) and the unstaged
@@ -19,8 +19,7 @@ pub async fn handle_command(summary: bool) -> Result<(), String> {
     let pallet = position.pallet.clone();
     let head = position.base.clone();
 
-    let consolidation = merge_utils::read_consolidation_state()?
-        .map(|state| state.their_pallet);
+    let consolidation = merge_utils::read_consolidation_state()?.map(|state| state.their_pallet);
 
     // The two comparisons read disjoint sources (pallet head vs working directory) against the
     // same inventory, so they overlap: the unstaged walk's tasks fan out over the runtime's
@@ -41,8 +40,8 @@ pub async fn handle_command(summary: bool) -> Result<(), String> {
 
     // A file not checked out because its content is unavailable is no change to stage; it is
     // reported apart.
-    let (unavailable, unstaged): (Vec<Change>, Vec<Change>) = unstaged.into_iter()
-        .partition(|change| change.kind == ChangeKind::Unavailable);
+    let (unavailable, unstaged): (Vec<Change>, Vec<Change>) =
+        unstaged.into_iter().partition(|change| change.kind == ChangeKind::Unavailable);
     let unavailable: Vec<String> = unavailable.into_iter().map(|change| change.path).collect();
 
     // Another bay or process may have moved the pallet past the tree this bay holds.
@@ -146,7 +145,10 @@ impl CommandOutput for StocktakeReport {
             println!("{} staged, {} not loaded.", self.staged_count, self.unstaged_count);
 
             if self.unavailable_count > 0 {
-                println!("{} file(s) not checked out: the remote's host withholds their content.", self.unavailable_count);
+                println!(
+                    "{} file(s) not checked out: the remote's host withholds their content.",
+                    self.unavailable_count
+                );
             }
 
             return;
@@ -201,7 +203,9 @@ pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
 fn print_changes(changes: &[Change]) {
     for change in changes {
         match &change.moved_from {
-            Some(from) => println!("  {:<10} {} -> {}", format!("{}:", change.kind), from, change.path),
+            Some(from) => {
+                println!("  {:<10} {} -> {}", format!("{}:", change.kind), from, change.path)
+            }
             None => println!("  {:<10} {}", format!("{}:", change.kind), change.path),
         }
     }

@@ -26,7 +26,11 @@ impl Drop for Area {
 
 impl Area {
     fn new(name: &str) -> Area {
-        let base = std::env::temp_dir().join(format!("forklift-tombstone-repair-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-tombstone-repair-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("home")).unwrap();
         let base = std::fs::canonicalize(&base).unwrap();
@@ -51,7 +55,14 @@ impl Area {
 
     fn run_ok(&self, dir: &Path, args: &[&str]) -> Output {
         let output = self.run(dir, args);
-        assert!(output.status.success(), "{:?} in {:?} failed: {}{}", args, dir, text(&output.stdout), text(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{:?} in {:?} failed: {}{}",
+            args,
+            dir,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         output
     }
 
@@ -66,7 +77,13 @@ impl Area {
 
     fn server_ok(&self, root: &Path, args: &[&str]) -> String {
         let output = self.server(root, args);
-        assert!(output.status.success(), "{:?} failed: {}{}", args, text(&output.stdout), text(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{:?} failed: {}{}",
+            args,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         text(&output.stdout)
     }
 
@@ -119,7 +136,10 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn head(root: &Path, pallet: &str) -> String {
-    std::fs::read_to_string(root.join(".forklift").join("pallets").join(pallet)).unwrap().trim_end().to_string()
+    std::fs::read_to_string(root.join(".forklift").join("pallets").join(pallet))
+        .unwrap()
+        .trim_end()
+        .to_string()
 }
 
 fn mark_served(root: &Path) {
@@ -133,7 +153,8 @@ fn list_path(root: &Path) -> PathBuf {
 
 /// Forget every undo journal, as when a delete's entry has fallen off the end.
 fn forget_journals(root: &Path) {
-    forklift_core::util::file_utils::remove_file(root.join(".forklift").join("journal.json")).unwrap();
+    forklift_core::util::file_utils::remove_file(root.join(".forklift").join("journal.json"))
+        .unwrap();
 }
 
 /// Whether the store still holds `hash`, loose or packed.
@@ -142,7 +163,8 @@ fn holds(area: &Area, root: &Path, hash: &str) -> bool {
 }
 
 fn json_of(output: &Output) -> serde_json::Value {
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{}: {}{}", e, text(&output.stdout), text(&output.stderr)))
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{}: {}{}", e, text(&output.stdout), text(&output.stderr)))
 }
 
 /// Revert: read an absent list in a served root as empty → gc and compaction run → red.
@@ -155,15 +177,28 @@ fn a_served_root_whose_list_is_lost_refuses_whatever_frees_history() {
 
     let gc = area.server(&root, &["gc", "--grace-hours", "0"]);
     assert!(!gc.status.success(), "{}", text(&gc.stdout));
-    assert!(text(&gc.stderr).contains("forklift-server tombstone repair --root"), "{}", text(&gc.stderr));
+    assert!(
+        text(&gc.stderr).contains("forklift-server tombstone repair --root"),
+        "{}",
+        text(&gc.stderr)
+    );
 
     let compact = area.run(&root, &["--json", "store", "compact", "--all"]);
-    assert_eq!(compact.status.code(), Some(TOMBSTONES_DAMAGED_EXIT), "{}{}", text(&compact.stdout), text(&compact.stderr));
+    assert_eq!(
+        compact.status.code(),
+        Some(TOMBSTONES_DAMAGED_EXIT),
+        "{}{}",
+        text(&compact.stdout),
+        text(&compact.stderr)
+    );
     let error = json_of(&compact)["error"].clone();
     assert_eq!(error["code"], "tombstones_damaged", "{}", error);
     assert_eq!(
         error["next_step"].as_str().unwrap(),
-        format!("forklift-server tombstone repair --root {}", forklift_core::util::franchise_utils::quote(root.to_str().unwrap())),
+        format!(
+            "forklift-server tombstone repair --root {}",
+            forklift_core::util::franchise_utils::quote(root.to_str().unwrap())
+        ),
         "the warehouse is named whole, wherever the remedy is run from"
     );
 }
@@ -202,7 +237,10 @@ fn a_repair_keeps_a_head_held_only_in_a_pack() {
     area.run_ok(&root, &["store", "compact"]);
     forget_journals(&root);
     forklift_core::util::file_utils::remove_file(list_path(&root)).unwrap();
-    assert!(!root.join(".forklift").join("objects").join(&side[..2]).join(&side[2..]).exists(), "the tip is packed only");
+    assert!(
+        !root.join(".forklift").join("objects").join(&side[..2]).join(&side[2..]).exists(),
+        "the tip is packed only"
+    );
 
     area.server_ok(&root, &["tombstone", "repair"]);
     area.collect_everything(&root);
@@ -233,13 +271,16 @@ fn a_repair_refuses_a_fan_out_folder_it_cannot_list() {
 
     // The tip's folder must hold nothing else: a reachable object there would be read by the
     // walk before the listing, and refuse for a different reason.
-    let (side, folder) = (0..20).find_map(|attempt| {
-        let side = area.deleted(&root, &format!("side{}", attempt));
-        let folder = objects.join(&side[..2]);
-        let alone = std::fs::read_dir(&folder).unwrap()
-            .all(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(&side[2..]));
-        alone.then_some((side, folder))
-    }).expect("a deleted tip alone in its fan-out folder");
+    let (side, folder) = (0..20)
+        .find_map(|attempt| {
+            let side = area.deleted(&root, &format!("side{}", attempt));
+            let folder = objects.join(&side[..2]);
+            let alone = std::fs::read_dir(&folder)
+                .unwrap()
+                .all(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(&side[2..]));
+            alone.then_some((side, folder))
+        })
+        .expect("a deleted tip alone in its fan-out folder");
     forget_journals(&root);
     forklift_core::util::file_utils::remove_file(list_path(&root)).unwrap();
 
@@ -276,14 +317,27 @@ fn a_repair_names_a_deletion_only_where_the_journals_settle_it() {
     let gone = area.deleted(&root, "gone");
     {
         let _scope = forklift_core::globals::StorageRootScope::enter(&root);
-        pallet_utils::remove_pallet_head_in(PalletNamespace::User, "side", &h2, &RefPreconditions::NONE, None).unwrap();
+        pallet_utils::remove_pallet_head_in(
+            PalletNamespace::User,
+            "side",
+            &h2,
+            &RefPreconditions::NONE,
+            None,
+        )
+        .unwrap();
     }
     forklift_core::util::file_utils::remove_file(list_path(&root)).unwrap();
 
     let report = area.server_ok(&root, &["tombstone", "repair"]);
 
     let listed = area.server_ok(&root, &["tombstone", "list"]);
-    let line_of = |head: &str| listed.lines().find(|line| line.contains(head)).unwrap_or_else(|| panic!("{} is not kept: {}\n{}", head, listed, report)).to_string();
+    let line_of = |head: &str| {
+        listed
+            .lines()
+            .find(|line| line.contains(head))
+            .unwrap_or_else(|| panic!("{} is not kept: {}\n{}", head, listed, report))
+            .to_string()
+    };
     assert!(line_of(&gone).contains("gone"), "{}", listed);
     assert!(line_of(&h1).contains("(kept, no name)"), "the journals do not settle H1: {}", listed);
     assert!(line_of(&h2).contains("(kept, no name)"), "no journal names H2 deleted: {}", listed);
@@ -310,7 +364,13 @@ fn a_repair_names_a_deleted_head_that_unheld_history_descends_from() {
     let report = area.server_ok(&root, &["tombstone", "repair"]);
 
     let listed = area.server_ok(&root, &["tombstone", "list"]);
-    let line_of = |head: &str| listed.lines().find(|line| line.contains(head)).unwrap_or_else(|| panic!("{} is not kept: {}\n{}", head, listed, report)).to_string();
+    let line_of = |head: &str| {
+        listed
+            .lines()
+            .find(|line| line.contains(head))
+            .unwrap_or_else(|| panic!("{} is not kept: {}\n{}", head, listed, report))
+            .to_string()
+    };
     assert!(line_of(&gone).contains("gone"), "{}", listed);
     assert!(line_of(&side).contains("side"), "{}", listed);
 }
@@ -369,8 +429,16 @@ fn a_repair_over_a_lost_mark_beside_a_whole_list_writes_only_the_mark() {
     assert_eq!(std::fs::read(list_path(&root)).unwrap(), before, "a whole list is left as it was");
     // Revert: report a mark-only repair as a salvage → "Kept 0 entries of the old list" over a
     // list that still holds "side" → red.
-    assert!(report.contains("The tombstone list reads whole, so it was left as it was."), "{}", report);
-    assert!(!report.contains("Kept 0 entries") && !report.contains("no head was kept"), "nothing was salvaged: {}", report);
+    assert!(
+        report.contains("The tombstone list reads whole, so it was left as it was."),
+        "{}",
+        report
+    );
+    assert!(
+        !report.contains("Kept 0 entries") && !report.contains("no head was kept"),
+        "nothing was salvaged: {}",
+        report
+    );
     assert!(root.join(".forklift").join("served").exists());
     let listed = area.server_ok(&root, &["tombstone", "list"]);
     assert!(listed.contains(&side) && !listed.contains(&gone), "{}", listed);
@@ -385,8 +453,16 @@ fn a_repair_over_a_lost_mark_beside_a_whole_list_writes_only_the_mark() {
     // The damaged mark is set aside, and the whole list beside it is reported as left alone.
     // Revert: report the set-aside mark's repair as a salvage → "Kept 0 entries" → red.
     assert_eq!(std::fs::read(list_path(&root)).unwrap(), before, "a whole list is left as it was");
-    assert!(report.contains("Moved the damaged") && report.contains("served.damaged-"), "{}", report);
-    assert!(report.contains("The tombstone list reads whole, so it was left as it was."), "{}", report);
+    assert!(
+        report.contains("Moved the damaged") && report.contains("served.damaged-"),
+        "{}",
+        report
+    );
+    assert!(
+        report.contains("The tombstone list reads whole, so it was left as it was."),
+        "{}",
+        report
+    );
     assert!(report.contains("Wrote the served mark."), "{}", report);
     assert!(!report.contains("Kept 0 entries"), "nothing was salvaged: {}", report);
 }
@@ -405,16 +481,29 @@ fn a_repair_keeps_what_a_damaged_list_still_says_and_sets_the_original_aside() {
 
     let report = area.server_ok(&root, &["tombstone", "repair"]);
 
-    assert!(report.contains("Kept 1 entry") && report.contains("1 line did not read"), "{}", report);
-    assert!(!report.contains("did not match its digest"), "the list matched its digest: {}", report);
+    assert!(
+        report.contains("Kept 1 entry") && report.contains("1 line did not read"),
+        "{}",
+        report
+    );
+    assert!(
+        !report.contains("did not match its digest"),
+        "the list matched its digest: {}",
+        report
+    );
     let listed = area.server_ok(&root, &["tombstone", "list"]);
     assert!(listed.lines().any(|line| line.contains(&side) && line.contains("side")), "{}", listed);
-    let aside: Vec<_> = std::fs::read_dir(root.join(".forklift")).unwrap()
+    let aside: Vec<_> = std::fs::read_dir(root.join(".forklift"))
+        .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.starts_with("tombstones.damaged-"))
         .collect();
     assert_eq!(aside.len(), 1, "{:?}", aside);
-    assert_eq!(std::fs::read(root.join(".forklift").join(&aside[0])).unwrap(), damaged, "the original is kept as it was");
+    assert_eq!(
+        std::fs::read(root.join(".forklift").join(&aside[0])).unwrap(),
+        damaged,
+        "the original is kept as it was"
+    );
 }
 
 /// A digit of a tombstone's head flipped: the list still parses, so only its digest tells. Revert:
@@ -433,20 +522,32 @@ fn a_flipped_head_in_the_list_is_refused_and_its_repair_says_a_kept_entry_may_be
 
     let listed = area.server(&root, &["tombstone", "list"]);
     assert!(!listed.status.success(), "{}", String::from_utf8_lossy(&listed.stdout));
-    assert!(String::from_utf8_lossy(&listed.stderr).contains("does not match its digest"),
-            "{}", String::from_utf8_lossy(&listed.stderr));
+    assert!(
+        String::from_utf8_lossy(&listed.stderr).contains("does not match its digest"),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
 
     let report = area.server_ok(&root, &["tombstone", "repair"]);
-    assert!(report.contains("Kept 1 entry") && report.contains("did not match its digest"), "{}", report);
+    assert!(
+        report.contains("Kept 1 entry") && report.contains("did not match its digest"),
+        "{}",
+        report
+    );
     let listed = area.server_ok(&root, &["tombstone", "list"]);
     assert!(listed.contains(&side), "the real head comes back, kept with no name: {}", listed);
 
     // A list from before the digest has none to fail, so nothing says an entry was altered.
     // Revert: take every damaged list for one that failed its digest → a false alarm → red.
-    let old = forklift_core::util::record_utils::to_bytes("tombstones", 2, [format!("{} side", side)]);
+    let old =
+        forklift_core::util::record_utils::to_bytes("tombstones", 2, [format!("{} side", side)]);
     std::fs::write(list_path(&root), old).unwrap();
     let report = area.server_ok(&root, &["tombstone", "repair"]);
-    assert!(report.contains("Kept 1 entry") && !report.contains("did not match its digest"), "{}", report);
+    assert!(
+        report.contains("Kept 1 entry") && !report.contains("did not match its digest"),
+        "{}",
+        report
+    );
 }
 
 /// Revert: let a rebuild's write fail into heal's list of refused refs → exit 53, the damage
@@ -462,7 +563,10 @@ fn heal_over_damaged_tombstones_answers_with_the_repair_and_rebuilds_once_it_is_
 
     let damages: [Damage; 2] = [
         ("a damaged list", |root| std::fs::write(list_path(root), b"\xff\xfe not a list").unwrap()),
-        ("a lost mark", |root| forklift_core::util::file_utils::remove_file(root.join(".forklift").join("served")).unwrap()),
+        ("a lost mark", |root| {
+            forklift_core::util::file_utils::remove_file(root.join(".forklift").join("served"))
+                .unwrap()
+        }),
     ];
 
     for (what, damage) in damages {
@@ -471,11 +575,32 @@ fn heal_over_damaged_tombstones_answers_with_the_repair_and_rebuilds_once_it_is_
         let set = format!("main={}", main);
         for args in [vec!["--json", "heal"], vec!["--json", "heal", "--ref", set.as_str()]] {
             let refused = area.run(&root, &args);
-            assert_eq!(refused.status.code(), Some(TOMBSTONES_DAMAGED_EXIT), "{}: {:?}: {}{}", what, args, text(&refused.stdout), text(&refused.stderr));
+            assert_eq!(
+                refused.status.code(),
+                Some(TOMBSTONES_DAMAGED_EXIT),
+                "{}: {:?}: {}{}",
+                what,
+                args,
+                text(&refused.stdout),
+                text(&refused.stderr)
+            );
             let error = json_of(&refused)["error"].clone();
             assert_eq!(error["code"], "tombstones_damaged", "{}: {}", what, error);
-            assert!(error["next_step"].as_str().unwrap().starts_with("forklift-server tombstone repair --root"), "{}: {}", what, error);
-            assert_eq!(std::fs::read(&main_ref).unwrap(), main.as_bytes()[..20].to_vec(), "{}: the ref is left alone", what);
+            assert!(
+                error["next_step"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("forklift-server tombstone repair --root"),
+                "{}: {}",
+                what,
+                error
+            );
+            assert_eq!(
+                std::fs::read(&main_ref).unwrap(),
+                main.as_bytes()[..20].to_vec(),
+                "{}: the ref is left alone",
+                what
+            );
         }
 
         // The ref whose rebuild the damage refused is said, not left out of the answer, and so is
@@ -486,9 +611,19 @@ fn heal_over_damaged_tombstones_answers_with_the_repair_and_rebuilds_once_it_is_
         std::fs::write(&zeta_ref, b"not a head\n").unwrap();
         let refused = area.run(&root, &["--json", "heal"]);
         let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
-        let said = format!("The ref of pallet \"main\" was not rebuilt: the rebuild at {} was not attempted: the tombstones are damaged, which stop the run;", main);
+        let said = format!(
+            "The ref of pallet \"main\" was not rebuilt: the rebuild at {} was not attempted: the tombstones are damaged, which stop the run;",
+            main
+        );
         assert!(message.contains(&said), "{}: {}", what, message);
-        assert!(message.contains("The ref of pallet \"zeta\" is lost or damaged; this run stopped before judging it."), "{}: {}", what, message);
+        assert!(
+            message.contains(
+                "The ref of pallet \"zeta\" is lost or damaged; this run stopped before judging it."
+            ),
+            "{}: {}",
+            what,
+            message
+        );
         forklift_core::util::file_utils::remove_file(&zeta_ref).unwrap();
 
         // A repair of a damaged list walks the refs: it keeps what the damaged ref reaches, and
@@ -497,10 +632,21 @@ fn heal_over_damaged_tombstones_answers_with_the_repair_and_rebuilds_once_it_is_
         // → red.
         let report = area.server_ok(&root, &["tombstone", "repair"]);
         if what == "a damaged list" {
-            assert!(report.contains("that does not read: the ref of pallet \"main\" could not be read this run ("), "{}: {}", what, report);
+            assert!(
+                report.contains(
+                    "that does not read: the ref of pallet \"main\" could not be read this run ("
+                ),
+                "{}: {}",
+                what,
+                report
+            );
             assert!(report.contains("does not hold a parcel hash. Nothing was changed. (Next step: forklift heal)); what only it reaches"), "{}: {}", what, report);
         }
-        assert!(area.server_ok(&root, &["tombstone", "list"]).contains("side"), "{}: the repair keeps side", what);
+        assert!(
+            area.server_ok(&root, &["tombstone", "list"]).contains("side"),
+            "{}: the repair keeps side",
+            what
+        );
     }
 
     area.run_ok(&root, &["heal"]);
@@ -528,32 +674,59 @@ fn heal_over_damaged_tombstones_after_the_taint_recovery_names_every_ref_it_judg
     let taint = forklift_core::util::taint_utils::taint_dir_path_under(&root);
     std::fs::create_dir_all(&taint).unwrap();
     // A staged shard the taint names that is gone is a note of the taint recovery's own.
-    let shard = std::path::Path::new("inventory").join(forklift_core::util::file_utils::shard_folder_relative("gone")).join("data");
-    std::fs::write(taint.join("taint-1-0"), forklift_core::util::taint_utils::taint_file_bytes(
-        [
+    let shard = std::path::Path::new("inventory")
+        .join(forklift_core::util::file_utils::shard_folder_relative("gone"))
+        .join("data");
+    std::fs::write(
+        taint.join("taint-1-0"),
+        forklift_core::util::taint_utils::taint_file_bytes([
             format!("objects/{}/{}", &main[..2], &main[2..]),
             format!("objects/{}/{}", &tags[..2], &tags[2..]),
             shard.to_string_lossy().replace('\\', "/"),
-        ],
-    )).unwrap();
+        ]),
+    )
+    .unwrap();
     std::fs::write(list_path(&root), b"\xff\xfe not a list").unwrap();
 
     let refused = area.run(&root, &["--json", "heal"]);
-    assert_eq!(refused.status.code(), Some(TOMBSTONES_DAMAGED_EXIT), "{}{}", text(&refused.stdout), text(&refused.stderr));
-    assert_eq!(std::fs::read_dir(&taint).map(|entries| entries.count()).unwrap_or(0), 0, "the taint recovery ran first");
+    assert_eq!(
+        refused.status.code(),
+        Some(TOMBSTONES_DAMAGED_EXIT),
+        "{}{}",
+        text(&refused.stdout),
+        text(&refused.stderr)
+    );
+    assert_eq!(
+        std::fs::read_dir(&taint).map(|entries| entries.count()).unwrap_or(0),
+        0,
+        "the taint recovery ran first"
+    );
     let message = json_of(&refused)["error"]["message"].as_str().unwrap().to_string();
-    let said = format!("The ref of pallet \"main\" was not rebuilt: the rebuild at {} was not attempted: the tombstones are damaged, which stop the run;", main);
+    let said = format!(
+        "The ref of pallet \"main\" was not rebuilt: the rebuild at {} was not attempted: the tombstones are damaged, which stop the run;",
+        main
+    );
     assert!(message.contains(&said), "{}", message);
-    assert!(message.contains("The ref of pallet \"zeta\" was not rebuilt: nothing in this warehouse names its head"), "{}", message);
+    assert!(
+        message.contains(
+            "The ref of pallet \"zeta\" was not rebuilt: nothing in this warehouse names its head"
+        ),
+        "{}",
+        message
+    );
     assert!(!message.contains("this run stopped before judging it"), "{}", message);
     // The taint it cleared is said too, before the notes on the run: its files are gone, so no
     // later run reports it. The shard's path is read with "/" between its parts on every platform.
     let message = message.replace('\\', "/");
-    let mut restaged = [format!("objects/{}/{}", &main[..2], &main[2..]), format!("objects/{}/{}", &tags[..2], &tags[2..])];
+    let mut restaged = [
+        format!("objects/{}/{}", &main[..2], &main[2..]),
+        format!("objects/{}/{}", &tags[..2], &tags[2..]),
+    ];
     restaged.sort();
     let cleared = format!(
         "Durability taint cleared: restaged {}; resolved (absent and unreferenced) {}.",
-        restaged.join(", "), shard.to_string_lossy().replace('\\', "/"),
+        restaged.join(", "),
+        shard.to_string_lossy().replace('\\', "/"),
     );
     let at = message.find(&cleared).unwrap_or_else(|| panic!("{}", message));
     let note = message.find("Note: ").unwrap_or_else(|| panic!("{}", message));

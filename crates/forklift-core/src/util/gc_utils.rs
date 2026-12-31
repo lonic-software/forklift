@@ -18,9 +18,11 @@
 //! reachable is a separate, deliberate, destructive operation — never something this
 //! reachability sweep does.
 
+use crate::util::{
+    audit_utils, bay_utils, file_utils, lock_utils, object_utils, pack_utils, redaction_deleter,
+};
 use std::collections::{HashSet, VecDeque};
 use std::time::SystemTime;
-use crate::util::{audit_utils, bay_utils, file_utils, lock_utils, object_utils, pack_utils, redaction_deleter};
 // Test-only: `collect_live_set`'s own pallet-head root gathering moved into the shared
 // `recovery_utils::gc_root_sources`, so this module's non-test code no
 // longer calls `pallet_utils` directly — only its own test fixtures still build pallet refs by
@@ -75,11 +77,14 @@ pub fn collect_garbage(grace_seconds: u64) -> Result<GcStats, String> {
     // Read at the first object the sweep would delete: most collections delete nothing.
     let mut delta_bases: Option<pack_utils::PackedDeltaBases> = None;
 
-    let folders = std::fs::read_dir(&objects_root)
-        .map_err(|e| format!("Error while reading the objects folder {}: {}", objects_root.display(), e))?;
+    let folders = std::fs::read_dir(&objects_root).map_err(|e| {
+        format!("Error while reading the objects folder {}: {}", objects_root.display(), e)
+    })?;
 
     for folder in folders {
-        let folder = folder.map_err(|e| format!("Error while listing the objects folder {}: {}", objects_root.display(), e))?;
+        let folder = folder.map_err(|e| {
+            format!("Error while listing the objects folder {}: {}", objects_root.display(), e)
+        })?;
 
         if !folder.path().is_dir() {
             continue;
@@ -94,11 +99,14 @@ pub fn collect_garbage(grace_seconds: u64) -> Result<GcStats, String> {
             continue;
         }
 
-        let files = std::fs::read_dir(folder.path())
-            .map_err(|e| format!("Error while reading the objects folder {}: {}", folder.path().display(), e))?;
+        let files = std::fs::read_dir(folder.path()).map_err(|e| {
+            format!("Error while reading the objects folder {}: {}", folder.path().display(), e)
+        })?;
 
         for file in files {
-            let file = file.map_err(|e| format!("Error while listing the objects folder {}: {}", folder.path().display(), e))?;
+            let file = file.map_err(|e| {
+                format!("Error while listing the objects folder {}: {}", folder.path().display(), e)
+            })?;
             let listed = file.file_name().to_string_lossy().to_string();
 
             // Sidecars are swept with their object, never on their own.
@@ -109,7 +117,8 @@ pub fn collect_garbage(grace_seconds: u64) -> Result<GcStats, String> {
             // The live set holds lowercase hashes, so an entry spelled otherwise is judged under
             // the spelling that reaches it, or not at all: on a case-insensitive file system
             // `AB/…` is a live object that reads open, and its listed name would mark it garbage.
-            let Some((prefix, name)) = file_utils::canonical_loose_entry(&folder.path(), &listed) else {
+            let Some((prefix, name)) = file_utils::canonical_loose_entry(&folder.path(), &listed)
+            else {
                 continue;
             };
 
@@ -121,7 +130,8 @@ pub fn collect_garbage(grace_seconds: u64) -> Result<GcStats, String> {
                 continue;
             }
 
-            let age_is_protected = file.metadata()
+            let age_is_protected = file
+                .metadata()
                 .ok()
                 .and_then(|meta| meta.modified().ok())
                 .and_then(|modified| now.duration_since(modified).ok())
@@ -136,8 +146,10 @@ pub fn collect_garbage(grace_seconds: u64) -> Result<GcStats, String> {
 
             let bases = match &mut delta_bases {
                 Some(bases) => bases,
-                unread => unread.insert(pack_utils::packed_delta_bases()
-                    .map_err(|error| error.refusal("gc", "nothing more was deleted"))?),
+                unread => unread.insert(
+                    pack_utils::packed_delta_bases()
+                        .map_err(|error| error.refusal("gc", "nothing more was deleted"))?,
+                ),
             };
 
             if bases.contains(&hash) {
@@ -240,7 +252,9 @@ impl LiveSet {
 /// tree entry or a staged shard names is not marked, nor descended; one a live recipe names as a
 /// chunk stays live,
 /// since a redaction's ban never extends to the chunks of another file.
-pub(crate) fn collect_live_set_excluding(excluded: &HashSet<String>) -> Result<HashSet<String>, String> {
+pub(crate) fn collect_live_set_excluding(
+    excluded: &HashSet<String>,
+) -> Result<HashSet<String>, String> {
     Ok(walk_live_set(excluded)?.live)
 }
 
@@ -280,7 +294,10 @@ fn walk_live_set(excluded: &HashSet<String>) -> Result<LiveWalk, String> {
     )?;
 
     // The parcel walk `collect_reachable_for_sweep` runs, keeping its gaps.
-    let (parcels, parcel_gaps) = audit_utils::collect_reachable_noting_gaps(&sources.heads(), file_utils::is_present_for_sweep)?;
+    let (parcels, parcel_gaps) = audit_utils::collect_reachable_noting_gaps(
+        &sources.heads(),
+        file_utils::is_present_for_sweep,
+    )?;
     let mut met_absent_tree = false;
 
     let mut live: HashSet<String> = HashSet::new();
@@ -428,7 +445,8 @@ fn mark_recipe_chunks_live(recipe_hash: &str, live: &mut HashSet<String>) -> Res
 /// * `Err(String)`         - A present parcel could not be read, or a parcel may be present but
 ///                           cannot be read.
 pub(crate) fn collect_reachable_for_sweep(heads: &[String]) -> Result<HashSet<String>, String> {
-    let (reachable, _gaps) = audit_utils::collect_reachable_noting_gaps(heads, file_utils::is_present_for_sweep)?;
+    let (reachable, _gaps) =
+        audit_utils::collect_reachable_noting_gaps(heads, file_utils::is_present_for_sweep)?;
 
     Ok(reachable)
 }
@@ -442,7 +460,9 @@ pub(crate) mod tests {
     use crate::model::blob::Blob;
     use crate::model::parcel::Parcel;
     use crate::model::tree_item::TreeItem;
-    use crate::util::pack_utils::tests::{for_each_unreadable, pack_alone, pack_as_unreadable, refusal_problem, Unreadable};
+    use crate::util::pack_utils::tests::{
+        Unreadable, for_each_unreadable, pack_alone, pack_as_unreadable, refusal_problem,
+    };
     use std::path::{Path, PathBuf};
 
     /// A fresh warehouse root for one test, entered as the active storage-root scope for its
@@ -463,13 +483,14 @@ pub(crate) mod tests {
             static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-            let root = base.join(format!(
-                "forklift-gc-test-{}-{}-{}", name, std::process::id(), id
-            ));
+            let root =
+                base.join(format!("forklift-gc-test-{}-{}-{}", name, std::process::id(), id));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
             Scratch { _scope: scope, root }
@@ -490,14 +511,25 @@ pub(crate) mod tests {
     #[test]
     fn gc_keeps_an_unreachable_base_of_a_packed_delta_until_a_repack_re_encodes_it() {
         let _scratch = Scratch::new("delta-base");
-        let lines: String = (0..200).map(|line| format!("{}\n", blake3::hash(format!("line {}", line).as_bytes()).to_hex())).collect();
-        let blob = |tail: &str| LooseObjectBuilder::build_blob(&Blob { content: format!("{}{}\n", lines, tail).into_bytes() });
+        let lines: String = (0..200)
+            .map(|line| format!("{}\n", blake3::hash(format!("line {}", line).as_bytes()).to_hex()))
+            .collect();
+        let blob = |tail: &str| {
+            LooseObjectBuilder::build_blob(&Blob {
+                content: format!("{}{}\n", lines, tail).into_bytes(),
+            })
+        };
         let (mut base, mut other, live) = (blob("base"), blob("other"), blob("live"));
         base.store().unwrap();
         other.store().unwrap();
 
         let mut ingest = pack_utils::StoreIngest::new().unwrap();
-        let stored = ingest.store_with_base(&live, Some(pack_utils::IngestBase { hash: &base.hash, bytes: &base.content, depth: 0 })).unwrap();
+        let stored = ingest
+            .store_with_base(
+                &live,
+                Some(pack_utils::IngestBase { hash: &base.hash, bytes: &base.content, depth: 0 }),
+            )
+            .unwrap();
         assert!(matches!(stored, pack_utils::IngestStored::Delta { .. }), "the fixture's shape");
         ingest.finish().unwrap();
 
@@ -506,22 +538,38 @@ pub(crate) mod tests {
         let mut tree = LooseObjectBuilder::build_tree(&tree);
         tree.store().unwrap();
         let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: tree.hash.clone(), parents: Vec::new(), actions: Vec::new(), description: Some("p".to_string()),
+            tree_hash: tree.hash.clone(),
+            parents: Vec::new(),
+            actions: Vec::new(),
+            description: Some("p".to_string()),
         });
         parcel.store().unwrap();
-        crate::util::pallet_utils::update_pallet_head("main", None, &parcel.hash, &crate::util::pallet_utils::RefPreconditions::NONE).unwrap();
+        crate::util::pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &parcel.hash,
+            &crate::util::pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         let stats = collect_garbage(0).unwrap();
         assert_eq!((stats.deleted, stats.kept_for_deltas), (1, 1));
-        assert!(read_fresh(&live.hash).unwrap() == live.content, "the live delta reads back as written");
+        assert!(
+            read_fresh(&live.hash).unwrap() == live.content,
+            "the live delta reads back as written"
+        );
         assert!(read_fresh(&base.hash).is_ok(), "its base stays");
         assert!(read_fresh(&other.hash).is_err(), "other garbage goes");
 
-        pack_utils::compact(true, false, false, &crate::util::progress_utils::Progress::NONE).unwrap();
+        pack_utils::compact(true, false, false, &crate::util::progress_utils::Progress::NONE)
+            .unwrap();
         let stats = collect_garbage(0).unwrap();
         assert_eq!((stats.deleted, stats.kept_for_deltas), (1, 0));
         assert!(read_fresh(&base.hash).is_err(), "the base goes once nothing stands on it");
-        assert!(read_fresh(&live.hash).unwrap() == live.content, "the re-encoded delta needs no base");
+        assert!(
+            read_fresh(&live.hash).unwrap() == live.content,
+            "the re-encoded delta needs no base"
+        );
     }
 
     /// A pack that cannot be read refuses a sweep that would delete something, and deletes nothing.
@@ -532,17 +580,23 @@ pub(crate) mod tests {
     fn gc_refuses_to_delete_past_an_unreadable_pack() {
         for_each_unreadable(|how| {
             let _scratch = Scratch::new("delta-unreadable");
-            let mut stray = LooseObjectBuilder::build_blob(&Blob { content: b"packed and damaged\n".to_vec() });
+            let mut stray =
+                LooseObjectBuilder::build_blob(&Blob { content: b"packed and damaged\n".to_vec() });
             stray.store().unwrap();
             pack_as_unreadable(&stray.hash, how);
-            let mut garbage = LooseObjectBuilder::build_blob(&Blob { content: b"loose and unreachable\n".to_vec() });
+            let mut garbage = LooseObjectBuilder::build_blob(&Blob {
+                content: b"loose and unreachable\n".to_vec(),
+            });
             garbage.store().unwrap();
 
-            let Err(error) = collect_garbage(0) else { return Some(format!("{:?}: a pack that cannot be read refuses", how)) };
+            let Err(error) = collect_garbage(0) else {
+                return Some(format!("{:?}: a pack that cannot be read refuses", how));
+            };
             if let Some(problem) = refusal_problem(how, &error) {
                 return Some(problem);
             }
-            (!loose_path(&garbage.hash).exists()).then(|| format!("{:?}: the garbage must stay", how))
+            (!loose_path(&garbage.hash).exists())
+                .then(|| format!("{:?}: the garbage must stay", how))
         });
     }
 
@@ -554,21 +608,40 @@ pub(crate) mod tests {
 
     /// The path of user pallet `name`'s ref's copy.
     fn user_copy(name: &str) -> PathBuf {
-        pallet_utils::copy_durable_path(pallet_utils::PalletNamespace::User, name).as_path().to_path_buf()
+        pallet_utils::copy_durable_path(pallet_utils::PalletNamespace::User, name)
+            .as_path()
+            .to_path_buf()
     }
 
     /// `main` at a parcel stacked on another, each over its own tree and blob, plus a loose blob
     /// nothing names. Returns (the lower parcel, the upper parcel's closure, the garbage).
     fn two_stacked_parcels() -> (String, Vec<String>, String) {
-        let lower = store_root_parcel(&store_tree(&[("a.txt", &store_blob("lower\n"), DirEntryType::Normal)]));
+        let lower = store_root_parcel(&store_tree(&[(
+            "a.txt",
+            &store_blob("lower\n"),
+            DirEntryType::Normal,
+        )]));
         let blob = store_blob("only the upper parcel names me\n");
         let tree = store_tree(&[("b.txt", &blob, DirEntryType::Normal)]);
         let mut upper = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: tree.clone(), parents: vec![lower.clone()], actions: Vec::new(), description: Some("upper".to_string()),
+            tree_hash: tree.clone(),
+            parents: vec![lower.clone()],
+            actions: Vec::new(),
+            description: Some("upper".to_string()),
         });
         upper.store().unwrap();
-        pallet_utils::tests::update_pallet_head_unverified("main", Some(&lower), &upper.hash, &pallet_utils::RefPreconditions::NONE).unwrap();
-        assert_eq!(std::fs::read_to_string(user_copy("main")).unwrap(), format!("{}\n", upper.hash), "the write kept the copy");
+        pallet_utils::tests::update_pallet_head_unverified(
+            "main",
+            Some(&lower),
+            &upper.hash,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(user_copy("main")).unwrap(),
+            format!("{}\n", upper.hash),
+            "the write kept the copy"
+        );
         (lower, vec![upper.hash, tree, blob], store_blob("garbage\n"))
     }
 
@@ -586,23 +659,35 @@ pub(crate) mod tests {
         type Stand = fn(&Path, &str);
         let rows: [(&str, Stand, bool); 3] = [
             ("ref lost", |ref_path, _| file_utils::remove_file(ref_path).unwrap(), true),
-            ("folder at the ref", |ref_path, _| {
-                file_utils::remove_file(ref_path).unwrap();
-                std::fs::create_dir(ref_path).unwrap();
-            }, false),
-            ("copy ahead of its ref", |ref_path, lower| std::fs::write(ref_path, format!("{}\n", lower)).unwrap(), false),
+            (
+                "folder at the ref",
+                |ref_path, _| {
+                    file_utils::remove_file(ref_path).unwrap();
+                    std::fs::create_dir(ref_path).unwrap();
+                },
+                false,
+            ),
+            (
+                "copy ahead of its ref",
+                |ref_path, lower| std::fs::write(ref_path, format!("{}\n", lower)).unwrap(),
+                false,
+            ),
         ];
 
         let mut failures = Vec::new();
         for (row, stand, kept) in rows {
             let _scratch = Scratch::new("gc-copy-heads");
             let (lower, upper, garbage) = two_stacked_parcels();
-            stand(&pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "main"), &lower);
+            stand(
+                &pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "main"),
+                &lower,
+            );
 
             match collect_garbage(0) {
                 Err(error) => failures.push(format!("{}: gc refused: {}", row, error)),
                 Ok(_) => {
-                    let present: Vec<_> = upper.iter().filter(|hash| loose_path(hash).exists()).collect();
+                    let present: Vec<_> =
+                        upper.iter().filter(|hash| loose_path(hash).exists()).collect();
                     let as_expected = match kept {
                         true => present.len() == upper.len(),
                         false => present.is_empty(),
@@ -640,29 +725,46 @@ pub(crate) mod tests {
         let folder_step = "Put a folder where the link stands, moving the link aside (with what it points to copied into \
             the folder, if it belongs to this warehouse), then run the command again.";
         let readable_step = "Make it readable, then run the command again.";
-        let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let mode = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
 
         let mut failures = Vec::new();
-        let rows = ["unreadable folder", "link at the folder", "link in the folder", "unsearchable folder in it", "unreadable copy", "copy beneath a ref file"];
+        let rows = [
+            "unreadable folder",
+            "link at the folder",
+            "link in the folder",
+            "unsearchable folder in it",
+            "unreadable copy",
+            "copy beneath a ref file",
+        ];
         for row in rows {
             let base = std::env::temp_dir().canonicalize().unwrap();
             let scratch = Scratch::new_in(&base, "gc-copy-faults");
             let (_, _, garbage) = two_stacked_parcels();
-            let folder = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
+            let folder =
+                crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
             let outside = scratch.root.join("outside");
             std::fs::create_dir_all(&outside).unwrap();
 
             let expected = match row {
                 "unreadable folder" => {
                     mode(&folder, 0o000);
-                    format!("{}\"{}\" could not be read: Permission denied (os error 13). {}", opening, folder.to_string_lossy(), readable_step)
+                    format!(
+                        "{}\"{}\" could not be read: Permission denied (os error 13). {}",
+                        opening,
+                        folder.to_string_lossy(),
+                        readable_step
+                    )
                 }
                 "link at the folder" => {
                     file_utils::rename(&folder, outside.join("copies")).unwrap();
                     std::os::unix::fs::symlink(outside.join("copies"), &folder).unwrap();
                     format!(
                         "{}a link stands at \"{}\", the folder that holds them, and no copy is read through a link. {}",
-                        opening, folder.to_string_lossy(), folder_step
+                        opening,
+                        folder.to_string_lossy(),
+                        folder_step
                     )
                 }
                 "link in the folder" => {
@@ -670,24 +772,30 @@ pub(crate) mod tests {
                     std::os::unix::fs::symlink(&outside, &team).unwrap();
                     format!(
                         "{}a link stands at \"{}\", in the folder that holds them, and no copy is read through a link. {}",
-                        opening, team.to_string_lossy(), folder_step
+                        opening,
+                        team.to_string_lossy(),
+                        folder_step
                     )
                 }
                 "unsearchable folder in it" => {
                     // Listed, but no entry in it can be judged: its copy may be any pallet's.
                     std::fs::create_dir_all(folder.join("team")).unwrap();
-                    std::fs::write(folder.join("team/x"), format!("{}\n", "ab".repeat(32))).unwrap();
+                    std::fs::write(folder.join("team/x"), format!("{}\n", "ab".repeat(32)))
+                        .unwrap();
                     mode(&folder.join("team"), 0o444);
                     format!(
                         "{}\"{}\" could not be read: Permission denied (os error 13). {}",
-                        opening, folder.join("team/x").to_string_lossy(), readable_step
+                        opening,
+                        folder.join("team/x").to_string_lossy(),
+                        readable_step
                     )
                 }
                 "copy beneath a ref file" => {
                     // A copy "a/b" beside pallet "a"'s ref file: whether its own ref is gone
                     // cannot be read, since a file stands on the way to it.
                     let head = std::fs::read_to_string(user_copy("main")).unwrap();
-                    let ref_a = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a");
+                    let ref_a =
+                        pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a");
                     std::fs::write(&ref_a, &head).unwrap();
                     std::fs::create_dir_all(folder.join("a")).unwrap();
                     std::fs::write(user_copy("a/b"), &head).unwrap();
@@ -695,17 +803,23 @@ pub(crate) mod tests {
                         "The ref of pallet \"a/b\" could not be read, so what its copy at \"{}\" names cannot be kept: Error while \
                         reading \"{}\": Not a directory (os error 20). If pallet \"a/b\" is not wanted, move its copy out of the \
                         warehouse folder, then run the command again.",
-                        user_copy("a/b").to_string_lossy(), ref_a.join("b").to_string_lossy()
+                        user_copy("a/b").to_string_lossy(),
+                        ref_a.join("b").to_string_lossy()
                     )
                 }
                 _ => {
                     // Only the copy of a ref whose file is gone is read.
-                    file_utils::remove_file(pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "main")).unwrap();
+                    file_utils::remove_file(pallet_utils::get_pallet_ref_path(
+                        pallet_utils::PalletNamespace::User,
+                        "main",
+                    ))
+                    .unwrap();
                     mode(&user_copy("main"), 0o000);
                     format!(
                         "{}Error while reading \"{}\": Permission denied (os error 13). Make the copy and the folders on the way \
                         to it readable, moving aside anything that stands where one of those folders goes, then run the command again.",
-                        opening, user_copy("main").to_string_lossy()
+                        opening,
+                        user_copy("main").to_string_lossy()
                     )
                 }
             };
@@ -720,8 +834,12 @@ pub(crate) mod tests {
             }
             match result {
                 Ok(_) => failures.push(format!("{}: gc ran", row)),
-                Err(error) if error != expected => failures.push(format!("{}: refused with {:?}, not {:?}", row, error, expected)),
-                Err(_) if !loose_path(&garbage).exists() => failures.push(format!("{}: the garbage was deleted", row)),
+                Err(error) if error != expected => {
+                    failures.push(format!("{}: refused with {:?}, not {:?}", row, error, expected))
+                }
+                Err(_) if !loose_path(&garbage).exists() => {
+                    failures.push(format!("{}: the garbage was deleted", row))
+                }
                 Err(_) => {}
             }
         }
@@ -749,13 +867,18 @@ pub(crate) mod tests {
 
             match row {
                 "link at the copy folder" => {
-                    let folder = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
+                    let folder = crate::globals::forklift_root()
+                        .join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
                     let outside = scratch.root.join("outside");
                     std::fs::create_dir_all(&outside).unwrap();
                     file_utils::rename(&folder, outside.join("copies")).unwrap();
                     std::os::unix::fs::symlink(outside.join("copies"), &folder).unwrap();
                 }
-                _ => std::fs::write(pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "main"), "not a hash\n").unwrap(),
+                _ => std::fs::write(
+                    pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "main"),
+                    "not a hash\n",
+                )
+                .unwrap(),
             }
 
             if collect_garbage(0).is_ok() {
@@ -763,12 +886,15 @@ pub(crate) mod tests {
             }
             match recovery_utils::meta_root_heads() {
                 Ok(after) if after == before => {}
-                Ok(after) => failures.push(format!("{}: the meta roots moved: {:?}, not {:?}", row, after, before)),
+                Ok(after) => failures
+                    .push(format!("{}: the meta roots moved: {:?}, not {:?}", row, after, before)),
                 Err(error) => failures.push(format!("{}: the meta roots refused: {}", row, error)),
             }
             let tolerated = recovery_utils::gc_root_sources(
-                &bay_utils::all_bay_state_dirs().unwrap(), bay_utils::BayReadPolicy::Tolerate,
-                crate::util::office_utils::TrustPinReadPolicy::Tolerate, recovery_utils::NotedIn::Heal,
+                &bay_utils::all_bay_state_dirs().unwrap(),
+                bay_utils::BayReadPolicy::Tolerate,
+                crate::util::office_utils::TrustPinReadPolicy::Tolerate,
+                recovery_utils::NotedIn::Heal,
             );
             if let Err(error) = tolerated {
                 failures.push(format!("{}: heal's read refused: {}", row, error));
@@ -786,7 +912,11 @@ pub(crate) mod tests {
     #[test]
     fn gc_refuses_a_copy_naming_a_parcel_an_unreadable_index_may_hold() {
         let _scratch = Scratch::new("gc-copy-presence");
-        let held = store_root_parcel(&store_tree(&[("a.txt", &store_blob("held\n"), DirEntryType::Normal)]));
+        let held = store_root_parcel(&store_tree(&[(
+            "a.txt",
+            &store_blob("held\n"),
+            DirEntryType::Normal,
+        )]));
         let packed = store_blob("packed behind an index that does not parse\n");
         pack_as_unreadable(&packed, Unreadable::Unparseable);
         collect_garbage(0).expect("with no copy naming an unknown parcel, gc collects");
@@ -798,14 +928,24 @@ pub(crate) mod tests {
         std::fs::write(&copy, format!("{}\n", absent)).unwrap();
         let garbage = store_blob("garbage\n");
 
-        let Err(error) = collect_garbage(0) else { panic!("gc returned Ok beside a copy whose head it cannot tell absent") };
-        assert!(error.starts_with(&format!("Object {} may be in the store but cannot be read (", absent)), "{}", error);
+        let Err(error) = collect_garbage(0) else {
+            panic!("gc returned Ok beside a copy whose head it cannot tell absent")
+        };
+        assert!(
+            error.starts_with(&format!(
+                "Object {} may be in the store but cannot be read (",
+                absent
+            )),
+            "{}",
+            error
+        );
         assert!(loose_path(&garbage).exists(), "gc deleted nothing");
     }
 
     /// Store a blob and return its hash.
     pub(crate) fn store_blob(content: &str) -> String {
-        let mut object = LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
+        let mut object =
+            LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
         object.store().unwrap();
         object.hash
     }
@@ -827,7 +967,10 @@ pub(crate) mod tests {
             // gc never verifies `content_hash`; any valid 64-hex value is fine here.
             content_hash: "0".repeat(64),
             total_size,
-            chunks: chunks.iter().map(|(hash, size)| RecipeChunk { hash: hash.clone(), size: *size }).collect(),
+            chunks: chunks
+                .iter()
+                .map(|(hash, size)| RecipeChunk { hash: hash.clone(), size: *size })
+                .collect(),
         };
         let mut object = LooseObjectBuilder::build_recipe(&recipe);
         object.store().unwrap();
@@ -860,7 +1003,8 @@ pub(crate) mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
         object.hash
     }
 
@@ -911,10 +1055,7 @@ pub(crate) mod tests {
 
         let parcel = store_root_parcel(&root_tree);
 
-        Fixture {
-            parcel, root_tree, src_tree, api_tree, api_blob,
-            web_tree, web_blob, readme_blob,
-        }
+        Fixture { parcel, root_tree, src_tree, api_tree, api_blob, web_tree, web_blob, readme_blob }
     }
 
     #[test]
@@ -943,11 +1084,17 @@ pub(crate) mod tests {
 
         // An absent blob referenced by a *present* tree (the root's out-of-scope `README.md`) is
         // marked live without ever being loaded.
-        assert!(live.contains(&f.readme_blob), "an absent blob under a present tree is still marked live");
+        assert!(
+            live.contains(&f.readme_blob),
+            "an absent blob under a present tree is still marked live"
+        );
 
         // The blob *beneath* the sealed boundary is never reached (the boundary was not descended)
         // — correct, and by the store invariant it is absent locally anyway.
-        assert!(!live.contains(&f.web_blob), "nothing beneath a sealed boundary is individually marked");
+        assert!(
+            !live.contains(&f.web_blob),
+            "nothing beneath a sealed boundary is individually marked"
+        );
 
         // So the walk says it was not whole: a hash it left unmarked may sit below the boundary.
         // Revert: never clear `whole` at an absent tree → true here.
@@ -962,15 +1109,28 @@ pub(crate) mod tests {
         let _scratch = Scratch::new("live-set-whole");
         let f = build_fixture();
         delete_object(&f.readme_blob);
-        pallet_utils::tests::update_pallet_head_unverified("gone", None, &"9".repeat(64), &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::tests::update_pallet_head_unverified(
+            "gone",
+            None,
+            &"9".repeat(64),
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         let live = collect_live_set().unwrap();
-        assert!(live.contains(&f.web_blob) && live.whole, "an absent blob under a present tree leaves the walk whole");
+        assert!(
+            live.contains(&f.web_blob) && live.whole,
+            "an absent blob under a present tree leaves the walk whole"
+        );
 
         // A gap the sealed record holds can be refilled with its tree, so it bounds the walk.
         // Revert: ignore the sealed record → still whole.
         crate::util::origin_utils::write_for_tests("http://origin.test");
-        crate::util::sealed_utils::append(&[(crate::util::sealed_utils::SealOp::Record, &"9".repeat(64))]).unwrap();
+        crate::util::sealed_utils::append(&[(
+            crate::util::sealed_utils::SealOp::Record,
+            &"9".repeat(64),
+        )])
+        .unwrap();
         assert!(!collect_live_set().unwrap().whole, "a refillable parcel gap is a boundary");
     }
 
@@ -994,14 +1154,22 @@ pub(crate) mod tests {
         let none = pallet_utils::RefPreconditions::NONE;
         assert!(crate::util::tombstone_utils::mark_served(false).unwrap());
         pallet_utils::update_pallet_head("gone", None, &parcel.hash, &none).unwrap();
-        pallet_utils::remove_pallet_head_in(pallet_utils::PalletNamespace::User, "gone", &parcel.hash, &none, None).unwrap();
+        pallet_utils::remove_pallet_head_in(
+            pallet_utils::PalletNamespace::User,
+            "gone",
+            &parcel.hash,
+            &none,
+            None,
+        )
+        .unwrap();
 
         let live = collect_live_set().unwrap();
         for hash in [&parcel.hash, &tree, &blob] {
             assert!(live.contains(hash), "the tombstone's history must be live: {}", hash);
         }
 
-        std::fs::write(crate::globals::forklift_root().join("tombstones"), b"not a record\n").unwrap();
+        std::fs::write(crate::globals::forklift_root().join("tombstones"), b"not a record\n")
+            .unwrap();
         let error = collect_live_set().unwrap_err();
         assert!(error.contains("tombstones"), "an unreadable list refuses the walk: {}", error);
     }
@@ -1017,14 +1185,22 @@ pub(crate) mod tests {
         let _scratch = Scratch::new("gc-store-access");
         let garbage = store_blob("unreachable, and found present by another bay's dedup\n");
 
-        let writer = lock_utils::StoreAccessLock::shared(|| panic!("nothing holds the store exclusively"))
-            .expect("hold the store shared, as a writer in another bay does");
+        let writer =
+            lock_utils::StoreAccessLock::shared(|| panic!("nothing holds the store exclusively"))
+                .expect("hold the store shared, as a writer in another bay does");
         let error = match collect_garbage(0) {
             Ok(_) => panic!("gc must refuse beside a writer"),
             Err(error) => error,
         };
-        assert!(error.contains("using the object store"), "the refusal should say the store is in use: {}", error);
-        assert!(loose_path(&garbage).exists(), "the refused sweep must leave the unreachable object");
+        assert!(
+            error.contains("using the object store"),
+            "the refusal should say the store is in use: {}",
+            error
+        );
+        assert!(
+            loose_path(&garbage).exists(),
+            "the refused sweep must leave the unreachable object"
+        );
         drop(writer);
 
         let stats = collect_garbage(0).expect("gc runs once no writer holds the store");
@@ -1067,16 +1243,24 @@ pub(crate) mod tests {
 
         // A live blob whose fan-out folder has an uppercase spelling distinct from its own (two
         // letters), sharing that folder with neither its tree nor its parcel.
-        let letters = |hash: &str| hash[..2].bytes().all(|b| b.is_ascii_alphabetic())
-            && hash[2..].bytes().any(|b| b.is_ascii_alphabetic());
+        let letters = |hash: &str| {
+            hash[..2].bytes().all(|b| b.is_ascii_alphabetic())
+                && hash[2..].bytes().any(|b| b.is_ascii_alphabetic())
+        };
         let (blob, tree, parcel) = (0..)
             .find_map(|i| {
-                let blob = LooseObjectBuilder::build_blob(&Blob { content: format!("blob {}\n", i).into_bytes() });
+                let blob = LooseObjectBuilder::build_blob(&Blob {
+                    content: format!("blob {}\n", i).into_bytes(),
+                });
                 if !letters(&blob.hash) {
                     return None;
                 }
                 let mut item = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-                item.add_child(TreeItem::new("a.txt".to_string(), blob.hash.clone(), DirEntryType::Normal));
+                item.add_child(TreeItem::new(
+                    "a.txt".to_string(),
+                    blob.hash.clone(),
+                    DirEntryType::Normal,
+                ));
                 let tree = LooseObjectBuilder::build_tree(&item);
                 let parcel = LooseObjectBuilder::build_parcel(&Parcel {
                     tree_hash: tree.hash.clone(),
@@ -1093,7 +1277,13 @@ pub(crate) mod tests {
         tree.store().unwrap();
         parcel.store().unwrap();
         let main = pallet_utils::get_pallet_head("main").unwrap();
-        pallet_utils::update_pallet_head("main", main.as_deref(), &parcel.hash, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            main.as_deref(),
+            &parcel.hash,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         let moved = respell(&loose_path(&blob.hash));
         assert!(moved.exists(), "the blob sits under the respelled entry");
@@ -1101,9 +1291,16 @@ pub(crate) mod tests {
 
         collect_garbage(0).expect("gc runs");
 
-        assert!(moved.exists(), "gc must not sweep a live blob by its listed spelling (folds: {})", folds);
+        assert!(
+            moved.exists(),
+            "gc must not sweep a live blob by its listed spelling (folds: {})",
+            folds
+        );
         if folds {
-            assert!(file_utils::does_object_exist(&blob.hash).unwrap(), "the live blob still reads back");
+            assert!(
+                file_utils::does_object_exist(&blob.hash).unwrap(),
+                "the live blob still reads back"
+            );
         }
     }
 
@@ -1122,7 +1319,8 @@ pub(crate) mod tests {
         delete_object(&f.readme_blob);
 
         // gc completes (no error on the absent, still-reachable subtree) and collects the garbage.
-        let stats = collect_garbage(0).expect("gc must tolerate the absent subtree and still sweep");
+        let stats =
+            collect_garbage(0).expect("gc must tolerate the absent subtree and still sweep");
         assert_eq!(stats.deleted, 1, "exactly the one unreferenced object is collected");
         assert!(!loose_path(&garbage).exists(), "the garbage object must be gone");
 
@@ -1191,7 +1389,10 @@ pub(crate) mod tests {
         // The walk completes (no error) and the sealed recipe hash stays live.
         let live = collect_live_set().expect("an absent recipe must be tolerated, not error");
         assert!(live.contains(&recipe), "the sealed recipe hash must stay live");
-        assert!(!live.contains(&chunk_a), "nothing beneath an absent recipe is individually marked");
+        assert!(
+            !live.contains(&chunk_a),
+            "nothing beneath an absent recipe is individually marked"
+        );
     }
 
     #[test]
@@ -1204,11 +1405,18 @@ pub(crate) mod tests {
 
         // Corrupt a present, reachable tree object in place (wrong bytes for its hash), leaving it
         // present so `does_object_exist` still reports it — distinguishing corruption from absence.
-        std::fs::write(loose_path(&f.api_tree), zstd::encode_all(&b"not a tree"[..], 0).unwrap()).unwrap();
+        std::fs::write(loose_path(&f.api_tree), zstd::encode_all(&b"not a tree"[..], 0).unwrap())
+            .unwrap();
 
         let result = collect_garbage(0);
-        assert!(result.is_err(), "a present-but-corrupt object must surface as an error, not be tolerated");
-        assert!(loose_path(&garbage).exists(), "gc must delete nothing when the live set cannot be computed");
+        assert!(
+            result.is_err(),
+            "a present-but-corrupt object must surface as an error, not be tolerated"
+        );
+        assert!(
+            loose_path(&garbage).exists(),
+            "gc must delete nothing when the live set cannot be computed"
+        );
     }
 
     /// (v) gc keeps what parked work holds. The blob below is reachable from **no** pallet head —
@@ -1223,7 +1431,12 @@ pub(crate) mod tests {
         let blob = store_blob("only a parked parcel reaches me\n");
         let tree = store_tree(&[("f.txt", &blob, DirEntryType::Normal)]);
         let parcel = {
-            let parcel = Parcel { tree_hash: tree.clone(), parents: Vec::new(), actions: Vec::new(), description: None };
+            let parcel = Parcel {
+                tree_hash: tree.clone(),
+                parents: Vec::new(),
+                actions: Vec::new(),
+                description: None,
+            };
             let mut object = LooseObjectBuilder::build_parcel(&parcel);
             object.store().unwrap();
             object.hash
@@ -1233,9 +1446,18 @@ pub(crate) mod tests {
 
         let stats = collect_garbage(0).expect("gc reads the parked-work record");
 
-        assert_eq!(stats.deleted, 0, "nothing reachable only through a parked parcel may be deleted");
-        assert!(loose_path(&blob).exists(), "a blob referenced only by a parked parcel must survive gc");
-        assert!(loose_path(&tree).exists(), "a tree referenced only by a parked parcel must survive gc");
+        assert_eq!(
+            stats.deleted, 0,
+            "nothing reachable only through a parked parcel may be deleted"
+        );
+        assert!(
+            loose_path(&blob).exists(),
+            "a blob referenced only by a parked parcel must survive gc"
+        );
+        assert!(
+            loose_path(&tree).exists(),
+            "a tree referenced only by a parked parcel must survive gc"
+        );
         assert!(loose_path(&parcel).exists(), "a parked parcel must survive gc");
     }
 
@@ -1254,20 +1476,33 @@ pub(crate) mod tests {
 
         let bay_b_dir = bay_utils::bay_state_dir("b");
         std::fs::create_dir_all(&bay_b_dir).unwrap();
-        crate::util::pallet_utils::write_position_for(&crate::util::taint_utils::Checkout::Bay("b".to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &crate::util::taint_utils::Checkout::Bay("b".to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
 
         let mut damaged = std::fs::read(crate::util::park_utils::parked_path()).unwrap();
         damaged[0] ^= 1;
         let leftover = bay_b_dir.join(crate::util::park_utils::FILE_NAME_PARKED);
-        for (record, bay_file) in [(&damaged[..], None), (&crate::util::park_utils::parked_bytes(&[])[..], Some(&leftover))] {
+        for (record, bay_file) in [
+            (&damaged[..], None),
+            (&crate::util::park_utils::parked_bytes(&[])[..], Some(&leftover)),
+        ] {
             std::fs::write(crate::util::park_utils::parked_path(), record).unwrap();
             if let Some(bay_file) = bay_file {
                 std::fs::write(bay_file, b"/forklift-parked 1\n").unwrap();
             }
 
-            assert!(collect_live_set().is_err(), "an unreadable parked record must fail the live set, not be skipped");
+            assert!(
+                collect_live_set().is_err(),
+                "an unreadable parked record must fail the live set, not be skipped"
+            );
             assert!(collect_garbage(0).is_err(), "gc must refuse rather than reclaim");
-            assert!(loose_path(&garbage).exists(), "gc must delete nothing, even unrelated garbage");
+            assert!(
+                loose_path(&garbage).exists(),
+                "gc must delete nothing, even unrelated garbage"
+            );
         }
     }
 
@@ -1301,7 +1536,11 @@ pub(crate) mod tests {
             .join(file_utils::shard_folder_relative(""))
             .join(file_utils::FILE_NAME_INVENTORY_DATA);
         std::fs::create_dir_all(shard_path.parent().unwrap()).unwrap();
-        crate::util::pallet_utils::write_position_for(&crate::util::taint_utils::Checkout::Bay(bay.to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &crate::util::taint_utils::Checkout::Bay(bay.to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         std::fs::write(&shard_path, InventoryBuilder::build(&inventory)).unwrap();
 
         shard_path
@@ -1323,10 +1562,13 @@ pub(crate) mod tests {
         let recipe = store_recipe(&[(chunk_a.clone(), 14), (chunk_b.clone(), 14)]);
         let garbage = store_blob("nothing stages or stacks me\n");
 
-        plant_staged_shard("b", &[
-            ("wip.txt", &staged_blob, DirEntryType::Normal),
-            ("big.bin", &recipe, DirEntryType::NormalChunked),
-        ]);
+        plant_staged_shard(
+            "b",
+            &[
+                ("wip.txt", &staged_blob, DirEntryType::Normal),
+                ("big.bin", &recipe, DirEntryType::NormalChunked),
+            ],
+        );
 
         let stats = collect_garbage(0).expect("gc runs");
 
@@ -1373,20 +1615,26 @@ pub(crate) mod tests {
             prior_genesis: None,
             adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         let never_stored_office_head = "f".repeat(64);
         pallet_utils::update_meta_pallet_head(
             crate::util::office_utils::OFFICE_PALLET_NAME,
-            pallet_utils::get_meta_pallet_head(crate::util::office_utils::OFFICE_PALLET_NAME).unwrap().as_deref(),
+            pallet_utils::get_meta_pallet_head(crate::util::office_utils::OFFICE_PALLET_NAME)
+                .unwrap()
+                .as_deref(),
             &never_stored_office_head,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let result = collect_live_set();
-        assert!(result.is_err(),
+        assert!(
+            result.is_err(),
             "an unreadable office record must fail collect_live_set closed, not silently narrow \
-             the trust-pin roots");
+             the trust-pin roots"
+        );
     }
 
     /// Finding 5 (round 2, PR #120): `office_utils::collect_trust_pin_roots` only ever consumes a
@@ -1411,7 +1659,10 @@ pub(crate) mod tests {
         let mut pinned_tree_object = LooseObjectBuilder::build_tree(&pinned_tree);
         pinned_tree_object.store().unwrap();
         let mut pinned_object = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: pinned_tree_object.hash, parents: Vec::new(), actions: Vec::new(), description: None,
+            tree_hash: pinned_tree_object.hash,
+            parents: Vec::new(),
+            actions: Vec::new(),
+            description: None,
         });
         pinned_object.store().unwrap();
         let pinned_hash = pinned_object.hash;
@@ -1433,7 +1684,11 @@ pub(crate) mod tests {
         let key_blob = store_blob(&valid_key_toml);
 
         let mut users_tree = TreeItem::new("users".to_string(), String::new(), DirEntryType::Tree);
-        users_tree.add_child(TreeItem::new("broken.toml".to_string(), user_blob, DirEntryType::Normal));
+        users_tree.add_child(TreeItem::new(
+            "broken.toml".to_string(),
+            user_blob,
+            DirEntryType::Normal,
+        ));
         let mut users_object = LooseObjectBuilder::build_tree(&users_tree);
         users_object.store().unwrap();
         users_tree.hash = users_object.hash;
@@ -1444,14 +1699,16 @@ pub(crate) mod tests {
         keys_object.store().unwrap();
         keys_tree.hash = keys_object.hash;
 
-        let mut tracked_tree = TreeItem::new("tracked".to_string(), String::new(), DirEntryType::Tree);
+        let mut tracked_tree =
+            TreeItem::new("tracked".to_string(), String::new(), DirEntryType::Tree);
         tracked_tree.add_child(users_tree);
         tracked_tree.add_child(keys_tree);
         let mut tracked_object = LooseObjectBuilder::build_tree(&tracked_tree);
         tracked_object.store().unwrap();
         tracked_tree.hash = tracked_object.hash;
 
-        let mut forklift_tree = TreeItem::new(".forklift".to_string(), String::new(), DirEntryType::Tree);
+        let mut forklift_tree =
+            TreeItem::new(".forklift".to_string(), String::new(), DirEntryType::Tree);
         forklift_tree.add_child(tracked_tree);
         let mut forklift_object = LooseObjectBuilder::build_tree(&forklift_tree);
         forklift_object.store().unwrap();
@@ -1463,7 +1720,9 @@ pub(crate) mod tests {
         root_object.store().unwrap();
 
         let office_parcel = Parcel {
-            tree_hash: root_object.hash, parents: Vec::new(), actions: Vec::new(),
+            tree_hash: root_object.hash,
+            parents: Vec::new(),
+            actions: Vec::new(),
             description: Some("office with a malformed user record".to_string()),
         };
         let mut office_parcel_object = LooseObjectBuilder::build_parcel(&office_parcel);
@@ -1476,24 +1735,33 @@ pub(crate) mod tests {
             prior_genesis: None,
             adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
         pallet_utils::update_meta_pallet_head(
             crate::util::office_utils::OFFICE_PALLET_NAME,
-            pallet_utils::get_meta_pallet_head(crate::util::office_utils::OFFICE_PALLET_NAME).unwrap().as_deref(),
+            pallet_utils::get_meta_pallet_head(crate::util::office_utils::OFFICE_PALLET_NAME)
+                .unwrap()
+                .as_deref(),
             &office_parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // Sanity: the malformed user record really would abort the FULL office-state reader.
-        assert!(crate::util::office_utils::read_office_state().is_err(),
-            "sanity: the fixture's user record must actually be malformed");
+        assert!(
+            crate::util::office_utils::read_office_state().is_err(),
+            "sanity: the fixture's user record must actually be malformed"
+        );
 
         let live = collect_live_set().expect(
             "a malformed user record must never abort collect_live_set — the trust-pin walk only \
-             needs the office record's keys, never its users"
+             needs the office record's keys, never its users",
         );
-        assert!(live.contains(&pinned_hash),
-            "the valid key's own distrust_boundary pin must still be found live: {:?}", live);
+        assert!(
+            live.contains(&pinned_hash),
+            "the valid key's own distrust_boundary pin must still be found live: {:?}",
+            live
+        );
     }
 
     /// DESIGN.html §5.0 D item 10, finding #3: a `WriteBatch`-staged write that never reaches
@@ -1518,13 +1786,16 @@ pub(crate) mod tests {
         // without going through `WriteBatch` itself — a `WriteBatch` still owned by a live
         // process cleans up after itself on `Drop`; this simulates what a hard kill leaves
         // behind instead, when nothing ever runs `Drop` at all.
-        let stray_temp = Path::new(&folder).join(format!("{}.tmp~{}-0", file_name, std::process::id()));
+        let stray_temp =
+            Path::new(&folder).join(format!("{}.tmp~{}-0", file_name, std::process::id()));
         std::fs::write(&stray_temp, b"partial content, never finished").unwrap();
         assert!(stray_temp.exists(), "the stray temp must exist before gc runs");
 
         let stats = collect_garbage(0).expect("gc must tolerate an unrecognized loose file");
-        assert!(!stray_temp.exists(),
-            "gc's ordinary reachability sweep must remove a stranded WriteBatch temp past the grace period");
+        assert!(
+            !stray_temp.exists(),
+            "gc's ordinary reachability sweep must remove a stranded WriteBatch temp past the grace period"
+        );
         assert_eq!(stats.deleted, 1);
     }
 
@@ -1541,11 +1812,15 @@ pub(crate) mod tests {
         let (folder, file_name) = file_utils::get_path_for_object(&hash).unwrap();
         std::fs::create_dir_all(&folder).unwrap();
 
-        let stray_temp = Path::new(&folder).join(format!("{}.tmp~{}-0", file_name, std::process::id()));
+        let stray_temp =
+            Path::new(&folder).join(format!("{}.tmp~{}-0", file_name, std::process::id()));
         std::fs::write(&stray_temp, b"partial content, never finished").unwrap();
 
         let stats = collect_garbage(3600).expect("gc must tolerate an unrecognized loose file");
-        assert!(stray_temp.exists(), "a recently stranded temp must survive gc within the grace period");
+        assert!(
+            stray_temp.exists(),
+            "a recently stranded temp must survive gc within the grace period"
+        );
         assert_eq!(stats.kept_recent, 1);
     }
 
@@ -1558,7 +1833,10 @@ pub(crate) mod tests {
         let result = collect_garbage(0);
 
         if !loose_path(child).exists() {
-            return Some(format!("{:?}: gc deleted {}, which the unreadable object references", how, child));
+            return Some(format!(
+                "{:?}: gc deleted {}, which the unreadable object references",
+                how, child
+            ));
         }
 
         match result {
@@ -1631,17 +1909,27 @@ pub(crate) mod tests {
             // Without salvage, as auto-maintenance repacks: salvage would recover a corrupt-bucket
             // tree whose data is intact, and this hazard is the walk's. A refusal salvage could not
             // prevent is covered beside the salvage tests in `pack_utils`.
-            let result = pack_utils::compact(true, false, false, &crate::util::progress_utils::Progress::NONE);
+            let result = pack_utils::compact(
+                true,
+                false,
+                false,
+                &crate::util::progress_utils::Progress::NONE,
+            );
 
             if !file_utils::does_object_exist(&f.web_blob).unwrap() {
-                return Some(format!("{:?}: compact --all lost {}, a child of the unreadable tree", how, f.web_blob));
+                return Some(format!(
+                    "{:?}: compact --all lost {}, a child of the unreadable tree",
+                    how, f.web_blob
+                ));
             }
             if !child_pack.data_path.exists() {
                 return Some(format!("{:?}: the child's pack must survive", how));
             }
 
             match result {
-                Ok(_) => Some(format!("{:?}: compact --all must refuse past an unreadable tree", how)),
+                Ok(_) => {
+                    Some(format!("{:?}: compact --all must refuse past an unreadable tree", how))
+                }
                 Err(error) if !error.contains(&f.web_tree) => {
                     Some(format!("{:?}: the error must name the unreadable tree: {}", how, error))
                 }

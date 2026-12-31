@@ -37,7 +37,8 @@ const VARIABLE: &str = "PULT_EVENTS";
 
 /// The channel opened at startup, if there is a usable one. Unset until [`init`] runs.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-static CHANNEL: std::sync::OnceLock<Option<std::sync::Arc<channel::Channel>>> = std::sync::OnceLock::new();
+static CHANNEL: std::sync::OnceLock<Option<std::sync::Arc<channel::Channel>>> =
+    std::sync::OnceLock::new();
 
 /// Validate and open the channel `PULT_EVENTS` names. Call once, first thing in `main`: the
 /// validation is only sound before this process has opened any file descriptor of its own,
@@ -191,12 +192,12 @@ fn enqueue(queue: &mut std::collections::VecDeque<Entry>, entry: Entry, capacity
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod channel {
+    use super::{Entry, QUEUE_CAPACITY, enqueue};
     use std::collections::VecDeque;
     use std::ffi::OsStr;
     use std::os::unix::io::RawFd;
     use std::sync::{Arc, Condvar, Mutex, MutexGuard};
     use std::time::{Duration, Instant};
-    use super::{enqueue, Entry, QUEUE_CAPACITY};
 
     /// `fcntl` command: never raise `SIGPIPE` for a write to this fd, return `EPIPE` instead.
     /// The value is Darwin's `sys/fcntl.h`; the `libc` crate (0.2.186) defines it only for
@@ -266,10 +267,15 @@ mod channel {
         unsafe {
             match stream {
                 Stream::Pipe => libc::fcntl(fd, F_SETNOSIGPIPE, 1) != -1,
-                Stream::Socket => libc::setsockopt(
-                    fd, libc::SOL_SOCKET, libc::SO_NOSIGPIPE,
-                    (&on as *const libc::c_int).cast(), std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-                ) == 0,
+                Stream::Socket => {
+                    libc::setsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_NOSIGPIPE,
+                        (&on as *const libc::c_int).cast(),
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    ) == 0
+                }
             }
         }
     }
@@ -373,7 +379,9 @@ mod channel {
                     return;
                 }
 
-                state = self.written.wait_timeout(state, deadline - now)
+                state = self
+                    .written
+                    .wait_timeout(state, deadline - now)
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .0;
             }
@@ -391,7 +399,10 @@ mod channel {
                     let mut state = self.lock();
 
                     while state.queue.is_empty() {
-                        state = self.queued.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+                        state = self
+                            .queued
+                            .wait(state)
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
                     }
 
                     state.writing = true;
@@ -469,8 +480,8 @@ mod channel {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
     use super::*;
+    use std::collections::VecDeque;
 
     fn progress(percent: Option<u8>, text: &str) -> Entry {
         Entry::from_event(Event::Progress { percent, text })
@@ -501,7 +512,8 @@ mod tests {
 
     #[test]
     fn line_separators_and_bidi_controls_never_reach_a_line() {
-        let line = progress(None, "a\u{2028}b\u{2029}c\u{202E}d\u{2067}e\u{200F}f").line().to_string();
+        let line =
+            progress(None, "a\u{2028}b\u{2029}c\u{202E}d\u{2067}e\u{200F}f").line().to_string();
         assert_eq!(line, "progress ? a b c d e f\n");
     }
 
@@ -567,17 +579,20 @@ mod tests {
         enqueue(&mut queue, progress(Some(50), "second"), 3);
         enqueue(&mut queue, status("third"), 3);
         enqueue(&mut queue, progress(Some(10), "fourth"), 3);
-        assert_eq!(lines(&queue), vec!["progress 50 second\n", "status third\n", "progress 10 fourth\n"]);
+        assert_eq!(
+            lines(&queue),
+            vec!["progress 50 second\n", "status third\n", "progress 10 fourth\n"]
+        );
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     mod fd {
+        use super::super::channel::{Stream, open, parse_fd, start, writable_stream};
+        use super::*;
         use std::ffi::OsStr;
         use std::io::Read;
         use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
         use std::time::{Duration, Instant};
-        use super::super::channel::{open, parse_fd, start, writable_stream, Stream};
-        use super::*;
 
         /// A fresh pipe as (read end, write end), both closed on drop.
         fn pipe() -> (std::fs::File, std::fs::File) {
@@ -590,7 +605,9 @@ mod tests {
 
         #[test]
         fn only_bare_digits_above_stderr_name_a_channel() {
-            for rejected in ["", "0", "1", "2", "-3", "+3", " 3", "3 ", "3a", "0x3", "99999999999999999999"] {
+            for rejected in
+                ["", "0", "1", "2", "-3", "+3", " 3", "3 ", "3a", "0x3", "99999999999999999999"]
+            {
                 assert_eq!(parse_fd(OsStr::new(rejected)), None, "{:?} was accepted", rejected);
             }
             assert_eq!(parse_fd(OsStr::new("3")), Some(3));
@@ -628,7 +645,10 @@ mod tests {
         fn a_socket_is_a_channel() {
             let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
             assert_eq!(writable_stream(ours.as_raw_fd()), Some(Stream::Socket));
-            assert!(open(OsStr::new(&ours.as_raw_fd().to_string())).is_some(), "a socket channel was refused");
+            assert!(
+                open(OsStr::new(&ours.as_raw_fd().to_string())).is_some(),
+                "a socket channel was refused"
+            );
         }
 
         #[test]
@@ -636,7 +656,11 @@ mod tests {
             let (_reader, writer) = pipe();
             let fd = writer.as_raw_fd();
             // SAFETY: reads the descriptor flags of an fd we own.
-            assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC, 0, "a fresh pipe was already close-on-exec");
+            assert_eq!(
+                unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
+                0,
+                "a fresh pipe was already close-on-exec"
+            );
             assert!(open(OsStr::new(&fd.to_string())).is_some());
             // SAFETY: as above.
             assert_ne!(unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
@@ -647,7 +671,11 @@ mod tests {
             let (reader, _writer) = pipe();
             let fd = reader.as_raw_fd();
             // SAFETY: reads the descriptor flags of an fd we own.
-            assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC, 0, "a fresh pipe was already close-on-exec");
+            assert_eq!(
+                unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
+                0,
+                "a fresh pipe was already close-on-exec"
+            );
             assert!(open(OsStr::new(&fd.to_string())).is_none(), "a read end was accepted");
             // SAFETY: as above.
             assert_ne!(unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
@@ -664,8 +692,13 @@ mod tests {
                 let mut size = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
                 // SAFETY: `getsockopt` writes at most `size` bytes into `value`, which we own.
                 let got = unsafe {
-                    libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_NOSIGPIPE,
-                                     (&mut value as *mut libc::c_int).cast(), &mut size)
+                    libc::getsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_NOSIGPIPE,
+                        (&mut value as *mut libc::c_int).cast(),
+                        &mut size,
+                    )
                 };
                 assert_eq!(got, 0);
                 value
@@ -685,7 +718,11 @@ mod tests {
             let (_reader, writer) = pipe();
             let fd = writer.as_raw_fd();
             // SAFETY: reads a flag of an fd we own.
-            assert_eq!(unsafe { libc::fcntl(fd, F_GETNOSIGPIPE) }, 0, "a fresh pipe already had it");
+            assert_eq!(
+                unsafe { libc::fcntl(fd, F_GETNOSIGPIPE) },
+                0,
+                "a fresh pipe already had it"
+            );
             assert!(open(OsStr::new(&fd.to_string())).is_some());
             // SAFETY: as above.
             assert_ne!(unsafe { libc::fcntl(fd, F_GETNOSIGPIPE) }, 0);
@@ -729,8 +766,14 @@ mod tests {
 
         /// An open regular file, unlinked as soon as it is open.
         fn regular_file() -> std::fs::File {
-            let path = std::env::temp_dir().join(format!("forklift-events-test-{}", std::process::id()));
-            let file = std::fs::OpenOptions::new().create(true).truncate(true).write(true).open(&path).unwrap();
+            let path =
+                std::env::temp_dir().join(format!("forklift-events-test-{}", std::process::id()));
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
             let _ = forklift_core::util::file_utils::remove_file(&path);
             file
         }

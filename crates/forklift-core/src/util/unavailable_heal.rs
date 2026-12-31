@@ -12,12 +12,12 @@
 //! not part of that premise; the caller passes only lost user file content, so nothing is recorded
 //! that no history names, and no tree, chunk, parcel or meta content.
 
-use std::collections::BTreeSet;
 use crate::model::remote::WarehouseInfo;
 use crate::util::applied_redactions::RemoteReport;
 use crate::util::remote_utils::{self, HandshakeError, RemoteClient};
 use crate::util::unavailable::{self, Unavailable};
 use crate::util::{applied_redactions, file_utils};
+use std::collections::BTreeSet;
 
 /// Why the remote's handshake, or a step after it, gave `heal` nothing to act on.
 #[derive(Debug)]
@@ -61,7 +61,13 @@ pub async fn handshake() -> Result<Option<Answered>, RemoteError> {
         HandshakeError::NoResponse(why) => RemoteError::NoResponse(why),
         HandshakeError::Answered(why) => RemoteError::Refused(why),
     })?;
-    remote_utils::check_remote_trust(&client, &info, None, crate::util::office_utils::TrustReadMode::Checked).map_err(refused)?;
+    remote_utils::check_remote_trust(
+        &client,
+        &info,
+        None,
+        crate::util::office_utils::TrustReadMode::Checked,
+    )
+    .map_err(refused)?;
 
     Ok(Some(Answered { client, info }))
 }
@@ -76,7 +82,10 @@ pub async fn handshake() -> Result<Option<Answered>, RemoteError> {
 /// * `Err(RemoteError)`  - The record of applied redactions, the store or the unavailable record
 ///                         could not be read, or the record could not be written. Nothing was
 ///                         recorded, unless a write failed after its rename.
-pub fn record_withheld_lost(lost: &BTreeSet<String>, remote: &Answered) -> Result<Vec<String>, RemoteError> {
+pub fn record_withheld_lost(
+    lost: &BTreeSet<String>,
+    remote: &Answered,
+) -> Result<Vec<String>, RemoteError> {
     let refused = RemoteError::Refused;
 
     // The handshake set what a walk through this client leaves out as withheld, on the filters a

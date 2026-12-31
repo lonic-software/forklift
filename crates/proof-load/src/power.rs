@@ -43,8 +43,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::corpus::Rng;
 use crate::faulted::{self, Graded, Programs};
@@ -143,13 +143,26 @@ pub struct Model {
 impl Model {
     /// A model of `image`, all of it durable: the fixture, written and synced whole.
     pub fn of(image: &Image) -> Result<Model, String> {
-        let Some(Entry::Dir { mode }) = image.get("") else { return Err("the fixture has no root folder".to_string()) };
-        let mut model = Model { volatile: BTreeMap::new(), durable: BTreeMap::new(), root: 0, next: 1, version: 0, now: 0, changed: BTreeMap::new(), truncated: BTreeMap::new() };
+        let Some(Entry::Dir { mode }) = image.get("") else {
+            return Err("the fixture has no root folder".to_string());
+        };
+        let mut model = Model {
+            volatile: BTreeMap::new(),
+            durable: BTreeMap::new(),
+            root: 0,
+            next: 1,
+            version: 0,
+            now: 0,
+            changed: BTreeMap::new(),
+            truncated: BTreeMap::new(),
+        };
         model.volatile.insert(0, Node::Dir { entries: BTreeMap::new(), mode: *mode });
         // A parent sorts before everything below it, so it is always made first.
         for (path, entry) in image.iter().filter(|(path, _)| !path.is_empty()) {
             let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-            let parent = model.lookup(parent).ok_or_else(|| format!("the fixture lists {} without its folder", path))?;
+            let parent = model
+                .lookup(parent)
+                .ok_or_else(|| format!("the fixture lists {} without its folder", path))?;
             let node = match entry {
                 Entry::File { data, mode } => Node::File { data: data.clone(), mode: *mode },
                 Entry::Dir { mode } => Node::Dir { entries: BTreeMap::new(), mode: *mode },
@@ -192,7 +205,10 @@ impl Model {
             None => self.changed.values().any(late),
         };
         if overlapping {
-            return Err("a sync overlapped a change to what it syncs, which the model does not decide".to_string());
+            return Err(
+                "a sync overlapped a change to what it syncs, which the model does not decide"
+                    .to_string(),
+            );
         }
         Ok(())
     }
@@ -221,7 +237,9 @@ impl Model {
         if let Some(node) = self.volatile.get(&ino) {
             if !matches!(node, Node::Link { .. }) {
                 let mut node = node.clone();
-                if let (true, Node::File { mode, .. }, Some(Node::File { mode: kept, .. })) = (data_only, &mut node, self.durable.get(&ino)) {
+                if let (true, Node::File { mode, .. }, Some(Node::File { mode: kept, .. })) =
+                    (data_only, &mut node, self.durable.get(&ino))
+                {
                     *mode = *kept;
                 }
                 self.truncated.remove(&ino);
@@ -269,11 +287,15 @@ impl Model {
         while let Some((path, ino)) = stack.pop() {
             let (durable, volatile) = (self.durable.get(&ino), self.volatile.get(&ino));
             match (durable, volatile) {
-                (Some(Node::Dir { entries: kept, mode: synced }), Some(Node::Dir { entries: made, mode: changed })) => {
+                (
+                    Some(Node::Dir { entries: kept, mode: synced }),
+                    Some(Node::Dir { entries: made, mode: changed }),
+                ) => {
                     if !seen.insert(ino) {
                         continue;
                     }
-                    let mode = if synced == changed || rng.below(2) == 0 { synced } else { changed };
+                    let mode =
+                        if synced == changed || rng.below(2) == 0 { synced } else { changed };
                     out.insert(path.clone(), Entry::Dir { mode: *mode });
                     let names: BTreeSet<&String> = kept.keys().chain(made.keys()).collect();
                     for name in names {
@@ -284,12 +306,16 @@ impl Model {
                         }
                     }
                 }
-                (Some(Node::File { data: kept, mode: synced }), Some(Node::File { data: made, mode: changed })) => {
+                (
+                    Some(Node::File { data: kept, mode: synced }),
+                    Some(Node::File { data: made, mode: changed }),
+                ) => {
                     if let Some((data, mode)) = files.get(&ino) {
                         out.insert(path, Entry::File { data: data.clone(), mode: *mode });
                         continue;
                     }
-                    let mode = if synced == changed || rng.below(2) == 0 { synced } else { changed };
+                    let mode =
+                        if synced == changed || rng.below(2) == 0 { synced } else { changed };
                     let data = if kept == made {
                         kept.clone()
                     } else {
@@ -299,7 +325,8 @@ impl Model {
                             _ if self.truncated.contains_key(&ino) => {
                                 // What lay below the cut was synced only up to the synced length.
                                 let floor = self.truncated[&ino].min(kept.len()).min(made.len());
-                                made[..floor + rng.below((made.len() - floor) as u64 + 1) as usize].to_vec()
+                                made[..floor + rng.below((made.len() - floor) as u64 + 1) as usize]
+                                    .to_vec()
                             }
                             _ => grown(kept, made, rng),
                         }
@@ -361,7 +388,9 @@ impl Model {
     fn torn(&self, files: &Names) -> Vec<(Ino, Vec<Torn>)> {
         let mut out = Vec::new();
         for &ino in files.keys() {
-            if let (Some(Node::File { data: kept, .. }), Some(Node::File { data: made, .. })) = (self.durable.get(&ino), self.volatile.get(&ino)) {
+            if let (Some(Node::File { data: kept, .. }), Some(Node::File { data: made, .. })) =
+                (self.durable.get(&ino), self.volatile.get(&ino))
+            {
                 // A file cut and written back to its synced bytes still tears at the cut.
                 if kept != made || self.truncated.contains_key(&ino) {
                     let forms = torn_forms(kept, made, self.truncated.get(&ino).copied());
@@ -579,29 +608,69 @@ pub(crate) const SYNCS: &[&str] = &["fsync", "fdatasync", "sync", "syncfs"];
 /// Calls that change only what the model does not hold: times, owners, extended attributes, and a
 /// range writeback that promises nothing durable.
 const IGNORED: &[&str] = &[
-    "utimensat", "utimes", "futimesat", "utime", "fchownat", "chown", "lchown", "fchown", "setxattr", "lsetxattr",
-    "removexattr", "lremovexattr", "fsetxattr", "fremovexattr", "sync_file_range",
+    "utimensat",
+    "utimes",
+    "futimesat",
+    "utime",
+    "fchownat",
+    "chown",
+    "lchown",
+    "fchown",
+    "setxattr",
+    "lsetxattr",
+    "removexattr",
+    "lremovexattr",
+    "fsetxattr",
+    "fremovexattr",
+    "sync_file_range",
 ];
 
 impl Replay {
     /// A replay over `model` of commands started under `umask`.
     pub fn new(model: Model, root: Root, umask: u32) -> Replay {
-        Replay { model, root, descriptions: Vec::new(), tables: BTreeMap::new(), table_of: BTreeMap::new(), umask, umasks: BTreeMap::new(), threaded: BTreeSet::new(), mapped: false }
+        Replay {
+            model,
+            root,
+            descriptions: Vec::new(),
+            tables: BTreeMap::new(),
+            table_of: BTreeMap::new(),
+            umask,
+            umasks: BTreeMap::new(),
+            threaded: BTreeSet::new(),
+            mapped: false,
+        }
     }
 
     /// Replays one traced line, run in the folder `start`. `before` sees the model before each
     /// call, by the call's index.
-    pub fn line(&mut self, calls: &[Call], start: &str, before: impl FnMut(usize, &Model)) -> Result<(), String> {
+    pub fn line(
+        &mut self,
+        calls: &[Call],
+        start: &str,
+        before: impl FnMut(usize, &Model),
+    ) -> Result<(), String> {
         self.grouped(calls, trace::thread_groups(calls), start, before)
     }
 
     /// [`Replay::line`] of a trace attached to the running process `pid`: every thread the trace
     /// shows that no traced clone made is one of that process's own, sharing its descriptors.
-    pub fn attached(&mut self, calls: &[Call], pid: u32, start: &str, before: impl FnMut(usize, &Model)) -> Result<(), String> {
+    pub fn attached(
+        &mut self,
+        calls: &[Call],
+        pid: u32,
+        start: &str,
+        before: impl FnMut(usize, &Model),
+    ) -> Result<(), String> {
         self.grouped(calls, trace::attached_groups(calls, pid), start, before)
     }
 
-    fn grouped(&mut self, calls: &[Call], groups: BTreeMap<u32, u32>, start: &str, mut before: impl FnMut(usize, &Model)) -> Result<(), String> {
+    fn grouped(
+        &mut self,
+        calls: &[Call],
+        groups: BTreeMap<u32, u32>,
+        start: &str,
+        mut before: impl FnMut(usize, &Model),
+    ) -> Result<(), String> {
         // Every line is a new set of processes.
         self.descriptions.clear();
         self.tables.clear();
@@ -616,10 +685,14 @@ impl Replay {
         }
         self.threaded = threads.into_keys().collect();
         let mut parents: BTreeMap<u32, (u32, bool)> = BTreeMap::new();
-        for call in calls.iter().filter(|call| matches!(call.name.as_str(), "clone" | "clone3" | "fork" | "vfork")) {
+        for call in calls
+            .iter()
+            .filter(|call| matches!(call.name.as_str(), "clone" | "clone3" | "fork" | "vfork"))
+        {
             let Returned::Value(child) = &call.returned else { continue };
             let Ok(child) = child.parse::<u32>() else { continue };
-            if child == 0 || call.arguments.iter().any(|argument| argument.contains("CLONE_THREAD")) {
+            if child == 0 || call.arguments.iter().any(|argument| argument.contains("CLONE_THREAD"))
+            {
                 continue;
             }
             let parent = groups.get(&call.tid).copied().unwrap_or(call.tid);
@@ -633,9 +706,12 @@ impl Replay {
             let group = directories.group(call.tid);
             self.ensure(group, &parents, 0);
             // A close frees its number even when it fails (EINTR, EIO).
-            if matches!(call.returned, Returned::Value(_)) || (call.name == "close" && matches!(call.returned, Returned::Failed(_))) {
-                self.apply(call, group, &directories, &parents)
-                    .map_err(|why| format!("{}({}): {}", call.name, call.arguments.join(", "), why))?;
+            if matches!(call.returned, Returned::Value(_))
+                || (call.name == "close" && matches!(call.returned, Returned::Failed(_)))
+            {
+                self.apply(call, group, &directories, &parents).map_err(|why| {
+                    format!("{}({}): {}", call.name, call.arguments.join(", "), why)
+                })?;
             }
             directories.follow(call);
         }
@@ -683,7 +759,9 @@ impl Replay {
         let Some(text) = text else { return Err("no descriptor".to_string()) };
         let (fd, target) = match trace::argument(text) {
             Argument::Descriptor { fd, target } => (fd, Some(target)),
-            Argument::Other(number) => (number.parse().map_err(|_| format!("no descriptor in {}", text))?, None),
+            Argument::Other(number) => {
+                (number.parse().map_err(|_| format!("no descriptor in {}", text))?, None)
+            }
             _ => return Err(format!("no descriptor in {}", text)),
         };
         let into_area = target.as_deref().map(|target| self.root.holds(target));
@@ -701,25 +779,38 @@ impl Replay {
                 // An unlinked file is no longer at its path: what is there now, a file renamed
                 // over it, is another, and the table's is the one held.
                 let named = match target.as_deref() {
-                    Some(target) if into_area == Some(true) && !text.contains(" (deleted)>") => match self.locate(target, true)? {
-                        Located::At { ino: Some(ino), .. } => Some(ino),
-                        Located::Root => Some(self.model.root),
-                        _ => None,
-                    },
+                    Some(target) if into_area == Some(true) && !text.contains(" (deleted)>") => {
+                        match self.locate(target, true)? {
+                            Located::At { ino: Some(ino), .. } => Some(ino),
+                            Located::Root => Some(self.model.root),
+                            _ => None,
+                        }
+                    }
                     _ => None,
                 };
                 match named {
-                    Some(ino) if Some(ino) != self.descriptions[description].ino => {
-                        Err(format!("descriptor {} names {}, which is not the file the replay saw opened under it", fd, self.root.tokenized(target.as_deref().unwrap_or_default())))
-                    }
+                    Some(ino) if Some(ino) != self.descriptions[description].ino => Err(format!(
+                        "descriptor {} names {}, which is not the file the replay saw opened under it",
+                        fd,
+                        self.root.tokenized(target.as_deref().unwrap_or_default())
+                    )),
                     _ => Ok(Some(description)),
                 }
             }
-            Some(_) if into_area == Some(true) => Err(format!("descriptor {} names {}, which is not the file the replay saw opened under it", fd, self.root.tokenized(target.as_deref().unwrap_or_default()))),
-            _ if into_area == Some(true) => Err(format!("descriptor {} into the area was never seen opened", fd)),
+            Some(_) if into_area == Some(true) => Err(format!(
+                "descriptor {} names {}, which is not the file the replay saw opened under it",
+                fd,
+                self.root.tokenized(target.as_deref().unwrap_or_default())
+            )),
+            _ if into_area == Some(true) => {
+                Err(format!("descriptor {} into the area was never seen opened", fd))
+            }
             // A descriptor strace could not name and the replay never saw opened may be a file in
             // the area.
-            None if target.is_none() && fd >= 0 => Err(format!("descriptor {} strace could not name, which the replay never saw opened", fd)),
+            None if target.is_none() && fd >= 0 => Err(format!(
+                "descriptor {} strace could not name, which the replay never saw opened",
+                fd
+            )),
             _ => Ok(None),
         }
     }
@@ -741,7 +832,11 @@ impl Replay {
                 let last = index + 1 == parts.len();
                 let Some(entries) = self.model.entries(at) else { return Ok(Located::Missing) };
                 let Some(&child) = entries.get(*part) else {
-                    return Ok(if last { Located::At { parent: at, name: part.to_string(), ino: None } } else { Located::Missing });
+                    return Ok(if last {
+                        Located::At { parent: at, name: part.to_string(), ino: None }
+                    } else {
+                        Located::Missing
+                    });
                 };
                 match self.model.volatile.get(&child) {
                     Some(Node::Link { target }) if !last || follow => {
@@ -757,7 +852,13 @@ impl Replay {
                         pending = next;
                         continue 'path;
                     }
-                    _ if last => return Ok(Located::At { parent: at, name: part.to_string(), ino: Some(child) }),
+                    _ if last => {
+                        return Ok(Located::At {
+                            parent: at,
+                            name: part.to_string(),
+                            ino: Some(child),
+                        });
+                    }
                     Some(Node::Dir { .. }) => at = child,
                     _ => return Ok(Located::Missing),
                 }
@@ -781,8 +882,12 @@ impl Replay {
         match self.locate(absolute, false)? {
             Located::Outside => Ok(None),
             Located::At { parent, name, ino: None } => Ok(Some((parent, name))),
-            Located::At { .. } | Located::Root => Err(format!("the replay already holds {}", self.root.tokenized(absolute))),
-            Located::Missing => Err(format!("the replay holds no folder for {}", self.root.tokenized(absolute))),
+            Located::At { .. } | Located::Root => {
+                Err(format!("the replay already holds {}", self.root.tokenized(absolute)))
+            }
+            Located::Missing => {
+                Err(format!("the replay holds no folder for {}", self.root.tokenized(absolute)))
+            }
         }
     }
 
@@ -794,7 +899,13 @@ impl Replay {
         }
     }
 
-    fn apply(&mut self, call: &Call, group: u32, directories: &Directories, parents: &BTreeMap<u32, (u32, bool)>) -> Result<(), String> {
+    fn apply(
+        &mut self,
+        call: &Call,
+        group: u32,
+        directories: &Directories,
+        parents: &BTreeMap<u32, (u32, bool)>,
+    ) -> Result<(), String> {
         let text = |index: usize| call.arguments.get(index);
         let raw = |index: usize| call.arguments.get(index).map(String::as_str).unwrap_or_default();
         // A path argument made absolute against its directory descriptor or the working directory.
@@ -807,7 +918,12 @@ impl Replay {
                 Some(Argument::Cwd(Some(cwd))) => cwd,
                 None | Some(Argument::Cwd(None)) => directories.of(call.tid),
                 // A folder descriptor strace could not name: where a relative path lands is not known.
-                Some(_) if !traced.starts_with('/') => return Err(format!("{} of {:?} is relative to a folder strace could not name", call.name, traced)),
+                Some(_) if !traced.starts_with('/') => {
+                    return Err(format!(
+                        "{} of {:?} is relative to a folder strace could not name",
+                        call.name, traced
+                    ));
+                }
                 Some(_) => String::new(),
             };
             Ok(trace::resolve(&traced, &base))
@@ -827,10 +943,19 @@ impl Replay {
                     "open" => (raw(1).to_string(), mode_of(raw(2))),
                     "creat" => ("O_CREAT|O_WRONLY|O_TRUNC".to_string(), mode_of(raw(1))),
                     "openat" => (raw(2).to_string(), mode_of(raw(3))),
-                    _ => (raw(2).to_string(), raw(2).split_once("mode=").map_or_else(|| Err(format!("no mode in {}", raw(2))), |(_, rest)| mode_of(rest))),
+                    _ => (
+                        raw(2).to_string(),
+                        raw(2).split_once("mode=").map_or_else(
+                            || Err(format!("no mode in {}", raw(2))),
+                            |(_, rest)| mode_of(rest),
+                        ),
+                    ),
                 };
                 let Argument::Descriptor { fd, target } = trace::argument(&returned) else {
-                    return Err(format!("an open returned {}, a descriptor strace could not name", returned));
+                    return Err(format!(
+                        "an open returned {}, a descriptor strace could not name",
+                        returned
+                    ));
                 };
                 let ino = if self.root.holds(&target) {
                     if flags.contains("O_TMPFILE") {
@@ -838,14 +963,19 @@ impl Replay {
                     }
                     // Each write through it is durable once it returns, which the model does not hold.
                     if ["O_SYNC", "O_DSYNC", "O_RSYNC"].iter().any(|flag| flags.contains(flag)) {
-                        return Err(format!("a synchronous open of {}, whose writes the model does not make durable", self.root.tokenized(&target)));
+                        return Err(format!(
+                            "a synchronous open of {}, whose writes the model does not make durable",
+                            self.root.tokenized(&target)
+                        ));
                     }
                     match self.locate(&target, false)? {
                         Located::Root => Some(self.model.root),
                         Located::At { ino: Some(ino), .. } => {
                             if flags.contains("O_TRUNC") {
                                 self.model.touch(ino);
-                                if let Node::File { data, .. } = self.model.volatile.get_mut(&ino).expect("located") {
+                                if let Node::File { data, .. } =
+                                    self.model.volatile.get_mut(&ino).expect("located")
+                                {
                                     if !data.is_empty() {
                                         self.model.truncated.insert(ino, 0);
                                     }
@@ -855,14 +985,27 @@ impl Replay {
                             Some(ino)
                         }
                         Located::At { parent, name, ino: None } if flags.contains("O_CREAT") => {
-                            Some(self.model.create(parent, &name, Node::File { data: Vec::new(), mode: mode? & !self.umasks[&group] })?)
+                            Some(self.model.create(
+                                parent,
+                                &name,
+                                Node::File { data: Vec::new(), mode: mode? & !self.umasks[&group] },
+                            )?)
                         }
-                        _ => return Err(format!("the replay holds nothing at {}", self.root.tokenized(&target))),
+                        _ => {
+                            return Err(format!(
+                                "the replay holds nothing at {}",
+                                self.root.tokenized(&target)
+                            ));
+                        }
                     }
                 } else {
                     None
                 };
-                self.descriptions.push(Description { ino, offset: 0, append: flags.contains("O_APPEND") });
+                self.descriptions.push(Description {
+                    ino,
+                    offset: 0,
+                    append: flags.contains("O_APPEND"),
+                });
                 let description = self.descriptions.len() - 1;
                 let now = self.model.now;
                 self.table(group).insert(fd, (description, now));
@@ -870,7 +1013,9 @@ impl Replay {
             "dup" | "dup2" | "dup3" | "fcntl" => {
                 if call.name == "fcntl" && raw(1) == "F_SETFL" {
                     // The status flags belong to the open file description, shared by every dup.
-                    if let Some((description, _)) = fd_of(raw(0)).and_then(|fd| self.table(group).get(&fd).copied()) {
+                    if let Some((description, _)) =
+                        fd_of(raw(0)).and_then(|fd| self.table(group).get(&fd).copied())
+                    {
                         self.descriptions[description].append = raw(2).contains("O_APPEND");
                     }
                     return Ok(());
@@ -891,7 +1036,11 @@ impl Replay {
             // handed under that number while the close ran is not the one it closed.
             "close" => {
                 if let Some(fd) = fd_of(raw(0)) {
-                    if self.table(group).get(&fd).is_some_and(|(_, installed)| *installed < call.entered) {
+                    if self
+                        .table(group)
+                        .get(&fd)
+                        .is_some_and(|(_, installed)| *installed < call.entered)
+                    {
                         self.table(group).remove(&fd);
                     }
                 }
@@ -903,19 +1052,29 @@ impl Replay {
                     // The kernel unshares the calling thread alone, and the replay keeps one
                     // table per process.
                     if self.threaded.contains(&group) {
-                        return Err("an unsharing close_range in a process of many threads is not modelled".to_string());
+                        return Err(
+                            "an unsharing close_range in a process of many threads is not modelled"
+                                .to_string(),
+                        );
                     }
                     let copy = self.table(group).clone();
                     // A fresh id: the caller's own may be the one the others still share.
-                    let id = self.tables.keys().next_back().map_or(0, |last| last + 1).max(u32::MAX / 2);
+                    let id =
+                        self.tables.keys().next_back().map_or(0, |last| last + 1).max(u32::MAX / 2);
                     self.tables.insert(id, copy);
                     self.table_of.insert(group, id);
                 }
                 if !raw(2).contains("CLOSE_RANGE_CLOEXEC") {
                     let first = fd_of(raw(0)).unwrap_or(0);
-                    let last = if raw(1).starts_with('~') { i64::MAX } else { fd_of(raw(1)).unwrap_or(i64::MAX) };
+                    let last = if raw(1).starts_with('~') {
+                        i64::MAX
+                    } else {
+                        fd_of(raw(1)).unwrap_or(i64::MAX)
+                    };
                     let entered = call.entered;
-                    self.table(group).retain(|fd, (_, installed)| *fd < first || *fd > last || *installed >= entered);
+                    self.table(group).retain(|fd, (_, installed)| {
+                        *fd < first || *fd > last || *installed >= entered
+                    });
                 }
             }
             // A preadv2 at offset -1 reads at the file offset and moves it, as a readv does.
@@ -928,7 +1087,8 @@ impl Replay {
             // Writing into the area is not replayed; reading from it with no offset given moves
             // the source's file offset.
             "sendfile" | "copy_file_range" => {
-                let (source, given, target) = if call.name == "sendfile" { (1, raw(2), 0) } else { (0, raw(1), 2) };
+                let (source, given, target) =
+                    if call.name == "sendfile" { (1, raw(2), 0) } else { (0, raw(1), 2) };
                 if self.held(group, text(target))?.is_some() {
                     return Err("a change the power-loss model does not replay".to_string());
                 }
@@ -961,7 +1121,8 @@ impl Replay {
                 }
             }
             "mprotect" if self.mapped && raw(2).contains("PROT_WRITE") => {
-                return Err("a mapping made writable after a file in the area was mapped shared".to_string());
+                return Err("a mapping made writable after a file in the area was mapped shared"
+                    .to_string());
             }
             "read" | "readv" | "lseek" => {
                 if let Some(description) = self.held(group, text(0))? {
@@ -977,11 +1138,16 @@ impl Replay {
                     return Err(why.clone());
                 }
                 if call.data.len() < count {
-                    return Err(format!("the trace dumped {} of its {} bytes: trace with -e write=all", call.data.len(), count));
+                    return Err(format!(
+                        "the trace dumped {} of its {} bytes: trace with -e write=all",
+                        call.data.len(),
+                        count
+                    ));
                 }
                 // pwritev2 at offset -1 writes at the description's offset, like writev; with
                 // RWF_APPEND it appends whatever the description's own flag says.
-                let positioned = call.name.starts_with('p') && !(call.name == "pwritev2" && raw(3) == "-1");
+                let positioned =
+                    call.name.starts_with('p') && !(call.name == "pwritev2" && raw(3) == "-1");
                 let appending = call.name == "pwritev2" && raw(4).contains("RWF_APPEND");
                 let held = self.descriptions[description].clone();
                 let ino = held.ino.expect("held returns only descriptions into the area");
@@ -1004,7 +1170,8 @@ impl Replay {
             }
             "ftruncate" | "truncate" => {
                 let ino = if call.name == "ftruncate" {
-                    self.held(group, text(0))?.and_then(|description| self.descriptions[description].ino)
+                    self.held(group, text(0))?
+                        .and_then(|description| self.descriptions[description].ino)
                 } else {
                     self.existing(&path(None, 0)?, true)?
                 };
@@ -1014,14 +1181,17 @@ impl Replay {
                     let cut = length < data.len();
                     data.resize(length, 0);
                     if cut {
-                        let shortest = self.model.truncated.get(&ino).map_or(length, |&was| was.min(length));
+                        let shortest =
+                            self.model.truncated.get(&ino).map_or(length, |&was| was.min(length));
                         self.model.truncated.insert(ino, shortest);
                     }
                 }
             }
             "fsync" | "fdatasync" => {
                 if let Some(description) = self.held(group, text(0))? {
-                    let ino = self.descriptions[description].ino.expect("held returns only descriptions into the area");
+                    let ino = self.descriptions[description]
+                        .ino
+                        .expect("held returns only descriptions into the area");
                     self.model.overlapped(Some(ino), call.entered)?;
                     self.model.sync(ino, call.name == "fdatasync");
                 }
@@ -1036,14 +1206,25 @@ impl Replay {
                 self.model.sync_all();
             }
             "mkdir" | "mkdirat" => {
-                let (target, mode) = if call.name == "mkdir" { (path(None, 0)?, mode_of(raw(1))?) } else { (path(Some(0), 1)?, mode_of(raw(2))?) };
+                let (target, mode) = if call.name == "mkdir" {
+                    (path(None, 0)?, mode_of(raw(1))?)
+                } else {
+                    (path(Some(0), 1)?, mode_of(raw(2))?)
+                };
                 if let Some((parent, name)) = self.free(&target)? {
                     // A folder made in a setgid folder is setgid too, as Linux makes it.
                     let inherited = match self.model.volatile.get(&parent) {
                         Some(Node::Dir { mode, .. }) => mode & 0o2000,
                         _ => 0,
                     };
-                    self.model.create(parent, &name, Node::Dir { entries: BTreeMap::new(), mode: (mode & 0o1777 & !self.umasks[&group]) | inherited })?;
+                    self.model.create(
+                        parent,
+                        &name,
+                        Node::Dir {
+                            entries: BTreeMap::new(),
+                            mode: (mode & 0o1777 & !self.umasks[&group]) | inherited,
+                        },
+                    )?;
                 }
             }
             "rename" | "renameat" | "renameat2" => {
@@ -1055,13 +1236,19 @@ impl Replay {
                 self.rename(&from, &to, flags)?;
             }
             "unlink" | "unlinkat" | "rmdir" => {
-                let target = if call.name == "unlinkat" { path(Some(0), 1)? } else { path(None, 0)? };
+                let target =
+                    if call.name == "unlinkat" { path(Some(0), 1)? } else { path(None, 0)? };
                 match self.locate(&target, false)? {
                     Located::Outside => {}
                     Located::At { parent, name, ino: Some(_) } => {
                         self.model.entries_mut(parent)?.remove(&name);
                     }
-                    _ => return Err(format!("the replay holds nothing at {}", self.root.tokenized(&target))),
+                    _ => {
+                        return Err(format!(
+                            "the replay holds nothing at {}",
+                            self.root.tokenized(&target)
+                        ));
+                    }
                 }
             }
             "link" | "linkat" => {
@@ -1080,7 +1267,9 @@ impl Replay {
                 }
             }
             "symlink" | "symlinkat" => {
-                let Some(Argument::Text(target)) = text(0).map(|text| trace::argument(text)) else { return Err("no link target".to_string()) };
+                let Some(Argument::Text(target)) = text(0).map(|text| trace::argument(text)) else {
+                    return Err("no link target".to_string());
+                };
                 let at = if call.name == "symlink" { path(None, 1)? } else { path(Some(1), 2)? };
                 if let Some((parent, name)) = self.free(&at)? {
                     self.model.create(parent, &name, Node::Link { target })?;
@@ -1088,35 +1277,50 @@ impl Replay {
             }
             "chmod" | "fchmodat" | "fchmodat2" | "fchmod" => {
                 let (ino, mode) = match call.name.as_str() {
-                    "fchmod" => (self.held(group, text(0))?.and_then(|description| self.descriptions[description].ino), mode_of(raw(1))?),
+                    "fchmod" => (
+                        self.held(group, text(0))?
+                            .and_then(|description| self.descriptions[description].ino),
+                        mode_of(raw(1))?,
+                    ),
                     "chmod" => (self.existing(&path(None, 0)?, true)?, mode_of(raw(1))?),
-                    _ => (self.existing(&path(Some(0), 1)?, !raw(3).contains("AT_SYMLINK_NOFOLLOW"))?, mode_of(raw(2))?),
+                    _ => (
+                        self.existing(&path(Some(0), 1)?, !raw(3).contains("AT_SYMLINK_NOFOLLOW"))?,
+                        mode_of(raw(2))?,
+                    ),
                 };
                 if let Some(ino) = ino {
                     self.model.touch(ino);
                 }
-                if let Some(Node::File { mode: held, .. } | Node::Dir { mode: held, .. }) = ino.and_then(|ino| self.model.volatile.get_mut(&ino)) {
+                if let Some(Node::File { mode: held, .. } | Node::Dir { mode: held, .. }) =
+                    ino.and_then(|ino| self.model.volatile.get_mut(&ino))
+                {
                     *held = mode;
                 }
             }
             "clone" | "clone3" | "fork" | "vfork" => {
                 // The child's table is its parent's as of now, unless the child already ran.
                 if let Ok(child) = returned.parse::<u32>() {
-                    if child != 0 && !call.arguments.iter().any(|argument| argument.contains("CLONE_THREAD")) {
+                    if child != 0
+                        && !call.arguments.iter().any(|argument| argument.contains("CLONE_THREAD"))
+                    {
                         let child = directories.group(child);
                         self.ensure(child, parents, 0);
                     }
                 }
             }
             "umask" => {
-                let mask = u32::from_str_radix(raw(0).trim_start_matches("0o"), 8).map_err(|_| format!("no mask in {}", raw(0)))?;
+                let mask = u32::from_str_radix(raw(0).trim_start_matches("0o"), 8)
+                    .map_err(|_| format!("no mask in {}", raw(0)))?;
                 self.umasks.insert(group, mask & 0o777);
             }
             name if IGNORED.contains(&name) => {}
             _ => match trace::touch(call) {
                 Ok(touched) if touched.class == Class::Inert => {}
                 Ok(touched) => {
-                    let inside = touched.operands.iter().any(|operand| self.root.holds(&directories.resolved(operand, call.tid)));
+                    let inside = touched
+                        .operands
+                        .iter()
+                        .any(|operand| self.root.holds(&directories.resolved(operand, call.tid)));
                     if inside || touched.operands.is_empty() {
                         return Err("a change the power-loss model does not replay".to_string());
                     }
@@ -1131,7 +1335,9 @@ impl Replay {
         let (source, target) = (self.locate(from, false)?, self.locate(to, false)?);
         match (&source, &target) {
             (Located::Outside, Located::Outside) => return Ok(()),
-            (Located::Outside, _) | (_, Located::Outside) => return Err("a rename across the edge of the area".to_string()),
+            (Located::Outside, _) | (_, Located::Outside) => {
+                return Err("a rename across the edge of the area".to_string());
+            }
             _ => {}
         }
         if flags.contains("RENAME_WHITEOUT") {
@@ -1162,7 +1368,9 @@ impl Replay {
 /// A mode as strace prints it, octal; one it printed none of is not guessed.
 fn mode_of(text: &str) -> Result<u32, String> {
     let digits: String = text.trim().chars().take_while(|c| c.is_digit(8)).collect();
-    u32::from_str_radix(&digits, 8).map(|mode| mode & 0o7777).map_err(|_| format!("no octal mode in {:?}", text))
+    u32::from_str_radix(&digits, 8)
+        .map(|mode| mode & 0o7777)
+        .map_err(|_| format!("no octal mode in {:?}", text))
 }
 
 /// A descriptor or a number, as the argument's leading digits.
@@ -1189,20 +1397,36 @@ pub(crate) fn scan_except(root: &Path, unscanned: &[String]) -> std::io::Result<
         let kind = metadata.file_type();
         if kind.is_symlink() {
             let target = std::fs::read_link(&at)?;
-            let target = target.to_str().ok_or_else(|| std::io::Error::other(format!("{} links to a path that is not UTF-8, which the model does not hold", at.display())))?;
+            let target = target.to_str().ok_or_else(|| {
+                std::io::Error::other(format!(
+                    "{} links to a path that is not UTF-8, which the model does not hold",
+                    at.display()
+                ))
+            })?;
             out.insert(path, Entry::Link { target: target.to_string() });
         } else if kind.is_dir() {
             for entry in std::fs::read_dir(&at)? {
                 let entry = entry?;
                 let name = entry.file_name();
-                let name = name.to_str().ok_or_else(|| std::io::Error::other(format!("{} is not UTF-8, which the model does not hold", entry.path().display())))?;
+                let name = name.to_str().ok_or_else(|| {
+                    std::io::Error::other(format!(
+                        "{} is not UTF-8, which the model does not hold",
+                        entry.path().display()
+                    ))
+                })?;
                 stack.push((entry.path(), join(&path, name)));
             }
             out.insert(path, Entry::Dir { mode: mode(&metadata, 0o755) });
         } else if kind.is_file() {
-            out.insert(path, Entry::File { data: std::fs::read(&at)?, mode: mode(&metadata, 0o644) });
+            out.insert(
+                path,
+                Entry::File { data: std::fs::read(&at)?, mode: mode(&metadata, 0o644) },
+            );
         } else {
-            return Err(std::io::Error::other(format!("{} is neither file, folder nor link", at.display())));
+            return Err(std::io::Error::other(format!(
+                "{} is neither file, folder nor link",
+                at.display()
+            )));
         }
     }
     Ok(out)
@@ -1229,18 +1453,35 @@ pub fn difference(replayed: &Image, ran: &Image) -> Option<String> {
         let differs = match (replayed.get(path), ran.get(path)) {
             (Some(_), None) => Some("the replay holds it and the run had none".to_string()),
             (None, Some(_)) => Some("the run had it and the replay holds none".to_string()),
-            (Some(Entry::Dir { mode: m }), Some(Entry::Dir { mode: n })) => (permissions(m) != permissions(n))
-                .then(|| format!("the replay makes it mode {:o} and the run had {:o}", permissions(m), permissions(n))),
+            (Some(Entry::Dir { mode: m }), Some(Entry::Dir { mode: n })) => {
+                (permissions(m) != permissions(n)).then(|| {
+                    format!(
+                        "the replay makes it mode {:o} and the run had {:o}",
+                        permissions(m),
+                        permissions(n)
+                    )
+                })
+            }
             (Some(Entry::File { data: a, mode: m }), Some(Entry::File { data: b, mode: n })) => {
                 if a != b {
-                    Some(format!("the replay holds {} bytes and the run had {} different ones", a.len(), b.len()))
+                    Some(format!(
+                        "the replay holds {} bytes and the run had {} different ones",
+                        a.len(),
+                        b.len()
+                    ))
                 } else if permissions(m) != permissions(n) {
-                    Some(format!("the replay makes it mode {:o} and the run had {:o}", permissions(m), permissions(n)))
+                    Some(format!(
+                        "the replay makes it mode {:o} and the run had {:o}",
+                        permissions(m),
+                        permissions(n)
+                    ))
                 } else {
                     None
                 }
             }
-            (Some(Entry::Link { target: a }), Some(Entry::Link { target: b })) => (a != b).then(|| format!("the replay links it to {} and the run to {}", a, b)),
+            (Some(Entry::Link { target: a }), Some(Entry::Link { target: b })) => {
+                (a != b).then(|| format!("the replay links it to {} and the run to {}", a, b))
+            }
             _ => Some("the replay and the run hold different kinds there".to_string()),
         };
         if let Some(why) = differs {
@@ -1258,7 +1499,8 @@ pub fn materialize(image: &Image, root: &Path) -> std::io::Result<()> {
         if entry.file_type()?.is_dir() {
             remove_tree(&entry.path())?;
         } else {
-            #[allow(clippy::disallowed_methods)] // a scratch copy the harness made itself; no retry is wanted
+            #[allow(clippy::disallowed_methods)]
+            // a scratch copy the harness made itself; no retry is wanted
             std::fs::remove_file(entry.path())?;
         }
     }
@@ -1273,7 +1515,12 @@ pub fn materialize(image: &Image, root: &Path) -> std::io::Result<()> {
             #[cfg(unix)]
             Entry::Link { target } => std::os::unix::fs::symlink(target, &at)?,
             #[cfg(not(unix))]
-            Entry::Link { .. } => return Err(std::io::Error::other(format!("a link at {} is not written on this platform", path))),
+            Entry::Link { .. } => {
+                return Err(std::io::Error::other(format!(
+                    "a link at {} is not written on this platform",
+                    path
+                )));
+            }
         }
     }
     for (path, entry) in image.iter().rev() {
@@ -1310,7 +1557,10 @@ pub(crate) fn remove_tree(path: &Path) -> std::io::Result<()> {
         Ok(())
     }
     open_up(path)?;
-    #[allow(clippy::disallowed_methods, reason = "a scratch copy the harness made itself, under its own output directory")]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a scratch copy the harness made itself, under its own output directory"
+    )]
     std::fs::remove_dir_all(path)
 }
 
@@ -1351,19 +1601,36 @@ impl Moment {
     pub fn line(&self) -> Option<usize> {
         match self {
             Moment::During { point } => Some(point.line),
-            Moment::Synced { line, .. } | Moment::Ending { line, .. } | Moment::After { line, .. } => Some(*line),
+            Moment::Synced { line, .. }
+            | Moment::Ending { line, .. }
+            | Moment::After { line, .. } => Some(*line),
             Moment::Served { .. } => None,
         }
     }
 
     pub fn label(&self) -> String {
         match self {
-            Moment::During { point } => format!("line {} {} {}#{} {}", point.line + 1, point.command, point.name, point.when, point.base),
-            Moment::Synced { line, command, call, name } => format!("line {} {} before {} at traced call {}", line + 1, command, name, call + 1),
-            Moment::Ending { line, command } => format!("line {} {} after its last call, before it exited", line + 1, command),
+            Moment::During { point } => format!(
+                "line {} {} {}#{} {}",
+                point.line + 1,
+                point.command,
+                point.name,
+                point.when,
+                point.base
+            ),
+            Moment::Synced { line, command, call, name } => {
+                format!("line {} {} before {} at traced call {}", line + 1, command, name, call + 1)
+            }
+            Moment::Ending { line, command } => {
+                format!("line {} {} after its last call, before it exited", line + 1, command)
+            }
             Moment::After { line, command } => format!("after line {} {}", line + 1, command),
-            Moment::Served { request: Some(request), route, when } => format!("server, run cut at request {} {}: {}", request + 1, route, when),
-            Moment::Served { request: None, when, .. } => format!("server, run to its end: {}", when),
+            Moment::Served { request: Some(request), route, when } => {
+                format!("server, run cut at request {} {}: {}", request + 1, route, when)
+            }
+            Moment::Served { request: None, when, .. } => {
+                format!("server, run to its end: {}", when)
+            }
         }
     }
 }
@@ -1430,14 +1697,25 @@ pub struct Requested {
 
 impl Requested {
     pub(crate) fn add(&mut self, other: Requested) {
-        for (mine, theirs) in [(&mut self.ordered, other.ordered), (&mut self.torn, other.torn), (&mut self.seeded, other.seeded)] {
+        for (mine, theirs) in [
+            (&mut self.ordered, other.ordered),
+            (&mut self.torn, other.torn),
+            (&mut self.seeded, other.seeded),
+        ] {
             (mine.0, mine.1) = (mine.0 + theirs.0, mine.1 + theirs.1);
         }
     }
 
     pub fn label(&self) -> String {
-        let one = |name: &str, (requested, graded): (usize, usize)| format!("{}: requested {}, graded {} distinct", name, requested, graded);
-        [one("metadata committed, data not", self.ordered), one("one file torn", self.torn), one("seeded variants", self.seeded)].join("; ")
+        let one = |name: &str, (requested, graded): (usize, usize)| {
+            format!("{}: requested {}, graded {} distinct", name, requested, graded)
+        };
+        [
+            one("metadata committed, data not", self.ordered),
+            one("one file torn", self.torn),
+            one("seeded variants", self.seeded),
+        ]
+        .join("; ")
     }
 }
 
@@ -1465,13 +1743,29 @@ pub struct Found {
 /// one that [`Collector`] adds, and `variants` seeded states drawn at seeded moments. A state is
 /// acknowledged once the first `acknowledging` lines have exited.
 #[allow(clippy::too_many_arguments)]
-pub fn crashes(fixture: &Image, root: &Root, start: &str, umask: u32, lines: &[Line], acknowledging: usize, variants: usize, seed: u64) -> Result<Found, String> {
+pub fn crashes(
+    fixture: &Image,
+    root: &Root,
+    start: &str,
+    umask: u32,
+    lines: &[Line],
+    acknowledging: usize,
+    variants: usize,
+    seed: u64,
+) -> Result<Found, String> {
     let mut replay = Replay::new(Model::of(fixture)?, root.clone(), umask);
     let synced = |line: &Line| -> BTreeSet<usize> {
         let at_points: BTreeSet<usize> = line.points.iter().map(|point| point.call).collect();
-        line.calls.iter().enumerate()
-            .filter(|(index, call)| SYNCS.contains(&call.name.as_str()) && matches!(call.returned, Returned::Value(_)) && !at_points.contains(index))
-            .map(|(index, _)| index).collect()
+        line.calls
+            .iter()
+            .enumerate()
+            .filter(|(index, call)| {
+                SYNCS.contains(&call.name.as_str())
+                    && matches!(call.returned, Returned::Value(_))
+                    && !at_points.contains(index)
+            })
+            .map(|(index, _)| index)
+            .collect()
     };
     let moments: usize = lines.iter().map(|line| line.points.len() + synced(line).len() + 2).sum();
     let mut collector = Collector::new(moments, variants, seed);
@@ -1482,21 +1776,42 @@ pub fn crashes(fixture: &Image, root: &Root, start: &str, umask: u32, lines: &[L
         // Line `index` still running: acknowledged once every line acknowledging the record has
         // exited before it.
         let running = index >= acknowledging;
-        let here: BTreeMap<usize, &Point> = line.points.iter().map(|point| (point.call, *point)).collect();
+        let here: BTreeMap<usize, &Point> =
+            line.points.iter().map(|point| (point.call, *point)).collect();
         let syncs = synced(line);
         if let Some(why) = difference(&replay.model.volatile_image(), line.before) {
-            return Err(format!("line {} {}: the replay does not reproduce the run before it: {}", index + 1, line.command, why));
+            return Err(format!(
+                "line {} {}: the replay does not reproduce the run before it: {}",
+                index + 1,
+                line.command,
+                why
+            ));
         }
-        replay.line(line.calls, start, |call, model| {
-            if let Some(point) = here.get(&call) {
-                collector.record(Moment::During { point: (*point).clone() }, model, running);
-            } else if syncs.contains(&call) {
-                let moment = Moment::Synced { line: index, command: line.command.clone(), call, name: line.calls[call].name.clone() };
-                collector.record(moment, model, running);
-            }
-        }).map_err(|why| format!("line {} {}: {}", index + 1, line.command, why))?;
-        collector.record(Moment::Ending { line: index, command: line.command.clone() }, &replay.model, running);
-        collector.record(Moment::After { line: index, command: line.command.clone() }, &replay.model, index + 1 >= acknowledging);
+        replay
+            .line(line.calls, start, |call, model| {
+                if let Some(point) = here.get(&call) {
+                    collector.record(Moment::During { point: (*point).clone() }, model, running);
+                } else if syncs.contains(&call) {
+                    let moment = Moment::Synced {
+                        line: index,
+                        command: line.command.clone(),
+                        call,
+                        name: line.calls[call].name.clone(),
+                    };
+                    collector.record(moment, model, running);
+                }
+            })
+            .map_err(|why| format!("line {} {}: {}", index + 1, line.command, why))?;
+        collector.record(
+            Moment::Ending { line: index, command: line.command.clone() },
+            &replay.model,
+            running,
+        );
+        collector.record(
+            Moment::After { line: index, command: line.command.clone() },
+            &replay.model,
+            index + 1 >= acknowledging,
+        );
     }
     let (crashes, requested) = collector.finish();
     Ok(Found { crashes, requested, replayed: replay.model.volatile_image() })
@@ -1547,7 +1862,14 @@ impl Collector {
             }
         }
         Collector {
-            crashes: Vec::new(), seen: BTreeMap::new(), cached: None, pending: None, draws, rng, moment: 0, drawn: 0,
+            crashes: Vec::new(),
+            seen: BTreeMap::new(),
+            cached: None,
+            pending: None,
+            draws,
+            rng,
+            moment: 0,
+            drawn: 0,
             requested: Requested::default(),
         }
     }
@@ -1578,7 +1900,12 @@ impl Collector {
         if self.cached.as_ref().is_none_or(|(version, ..)| *version != model.version) {
             let image = model.durable_image();
             let key = digest(&image);
-            self.cached = Some((model.version, std::sync::Arc::new(image), key, std::sync::Arc::new(model.durable_files())));
+            self.cached = Some((
+                model.version,
+                std::sync::Arc::new(image),
+                key,
+                std::sync::Arc::new(model.durable_files()),
+            ));
         }
         let (_, image, key, files) = self.cached.as_ref().expect("cached above");
         let (image, key, files) = (image.clone(), key.clone(), files.clone());
@@ -1594,7 +1921,12 @@ impl Collector {
         self.requested.ordered.0 += 1;
         self.add(moment.clone(), std::sync::Arc::new(ordered), key, acknowledged, State::Ordered);
 
-        let pending = self.pending.get_or_insert_with(|| Span { key: span, image, files, torn: BTreeMap::new() });
+        let pending = self.pending.get_or_insert_with(|| Span {
+            key: span,
+            image,
+            files,
+            torn: BTreeMap::new(),
+        });
         for (ino, forms) in model.torn(&pending.files) {
             for (form, data) in forms {
                 pending.torn.insert((ino, form), (moment.clone(), data));
@@ -1606,14 +1938,23 @@ impl Collector {
             let key = digest(&image);
             self.requested.seeded.0 += 1;
             self.drawn += 1;
-            self.add(moment.clone(), std::sync::Arc::new(image), key, acknowledged, State::Seeded { number: self.drawn });
+            self.add(
+                moment.clone(),
+                std::sync::Arc::new(image),
+                key,
+                acknowledged,
+                State::Seeded { number: self.drawn },
+            );
         }
         self.moment += 1;
     }
 
     /// Adds the torn states of the span recorded so far.
     fn flush(&mut self) {
-        let Some(Span { key: (_, acknowledged, _), image, files, torn }) = self.pending.take() else { return };
+        let Some(Span { key: (_, acknowledged, _), image, files, torn }) = self.pending.take()
+        else {
+            return;
+        };
         for ((ino, form), (moment, data)) in torn {
             let Some(paths) = files.get(&ino) else { continue };
             let mut state = (*image).clone();
@@ -1625,14 +1966,27 @@ impl Collector {
             let key = digest(&state);
             self.requested.torn.0 += 1;
             let path = paths.iter().min().cloned().unwrap_or_default();
-            self.add(moment, std::sync::Arc::new(state), key, acknowledged, State::Torn { path, form });
+            self.add(
+                moment,
+                std::sync::Arc::new(state),
+                key,
+                acknowledged,
+                State::Torn { path, form },
+            );
         }
     }
 
     /// Records a state, or another moment that leaves one already found. A more realistic kind
     /// takes over a state a less realistic one found first: it happens with less going wrong, so
     /// it is reported as that, under its own moment, where that kind finds it.
-    fn add(&mut self, moment: Moment, image: std::sync::Arc<Image>, digest: String, acknowledged: bool, state: State) {
+    fn add(
+        &mut self,
+        moment: Moment,
+        image: std::sync::Arc<Image>,
+        digest: String,
+        acknowledged: bool,
+        state: State,
+    ) {
         let key = (digest, acknowledged, moment.trail());
         if let Some(&at) = self.seen.get(&key) {
             let crash = self.crashes[at].as_mut().expect("a seen state holds its crash");
@@ -1647,7 +2001,8 @@ impl Collector {
             }
             // The moments that already left this state still do; a seeded draw is not a moment.
             let before = self.crashes[at].take().expect("a seen state holds its crash");
-            let shared = if matches!(before.state, State::Seeded { .. }) { 1 } else { before.shared + 1 };
+            let shared =
+                if matches!(before.state, State::Seeded { .. }) { 1 } else { before.shared + 1 };
             self.seen.insert(key, self.crashes.len());
             self.crashes.push(Some(Crash { moment, acknowledged, shared, state, image }));
             return;
@@ -1695,8 +2050,22 @@ pub struct ScenarioPower {
 /// dumped. Each state is written into its own area beside the template, `<template>-power-<n>`.
 /// `tool` is the subject `counting` ran as.
 #[allow(clippy::too_many_arguments)]
-pub fn run(scenario: &Scenario, programs: &Programs, settings: &Settings, template: &Scratch, counting: &Counting, variants: usize, seed: u64, tool: Tool) -> Result<ScenarioPower, RunError> {
-    let mut power = ScenarioPower { scenario: scenario.id.clone(), subject: tool, paired: kill::paired(scenario), ..Default::default() };
+pub fn run(
+    scenario: &Scenario,
+    programs: &Programs,
+    settings: &Settings,
+    template: &Scratch,
+    counting: &Counting,
+    variants: usize,
+    seed: u64,
+    tool: Tool,
+) -> Result<ScenarioPower, RunError> {
+    let mut power = ScenarioPower {
+        scenario: scenario.id.clone(),
+        subject: tool,
+        paired: kill::paired(scenario),
+        ..Default::default()
+    };
     let counted = match counting {
         Counting::Counted(counted) => counted,
         Counting::NotRun(reason) => {
@@ -1715,39 +2084,73 @@ pub fn run(scenario: &Scenario, programs: &Programs, settings: &Settings, templa
             power.refusals.push(format!("the counting area cannot be read whole: {}", why));
             return Ok(power);
         }
-        None => return Err(RunError::Io("the faulted command was counted without its writes dumped".to_string())),
+        None => {
+            return Err(RunError::Io(
+                "the faulted command was counted without its writes dumped".to_string(),
+            ));
+        }
     };
     let mut lines = Vec::new();
     for (index, line) in counted.lines.iter().enumerate() {
-        let command = kill::command_of(counted.tool, settings.schema, &line.arguments).map_err(RunError::Io)?;
+        let command = kill::command_of(counted.tool, settings.schema, &line.arguments)
+            .map_err(RunError::Io)?;
         // The first line starts from the fixture, scanned once.
         let before = match (&line.start, index) {
             (_, 0) => fixture,
             (Some(Ok(start)), _) => start,
             (Some(Err(why)), _) => {
-                power.refusals.push(format!("the counting area cannot be read whole before line {}: {}", index + 1, why));
+                power.refusals.push(format!(
+                    "the counting area cannot be read whole before line {}: {}",
+                    index + 1,
+                    why
+                ));
                 return Ok(power);
             }
-            (None, _) => return Err(RunError::Io("the faulted command was counted without its writes dumped".to_string())),
+            (None, _) => {
+                return Err(RunError::Io(
+                    "the faulted command was counted without its writes dumped".to_string(),
+                ));
+            }
         };
-        lines.push(Line { calls: &line.calls, command, points: points.iter().filter(|point| point.line == index).collect(), before });
+        lines.push(Line {
+            calls: &line.calls,
+            command,
+            points: points.iter().filter(|point| point.line == index).collect(),
+            before,
+        });
     }
     let start = counted.counting.work().to_string_lossy().into_owned();
     let umask = harness_umask().map_err(RunError::Io)?;
     // Each scenario draws its own variants, not the same corners of every scenario.
-    let drawn = seed ^ u64::from_le_bytes(blake3::hash(scenario.id.as_bytes()).as_bytes()[..8].try_into().expect("eight bytes"));
+    let drawn = seed
+        ^ u64::from_le_bytes(
+            blake3::hash(scenario.id.as_bytes()).as_bytes()[..8].try_into().expect("eight bytes"),
+        );
     // A client's copy is read back from its own work tree, as [`kill::context_of`] reads it.
-    let acknowledging = faulted::acknowledging(counted.tool, &scenario.then, false).map_err(RunError::Io)?;
-    let Found { crashes, requested, replayed } = match crashes(fixture, &counted.counting_root, &start, umask, &lines, acknowledging, variants, drawn) {
+    let acknowledging =
+        faulted::acknowledging(counted.tool, &scenario.then, false).map_err(RunError::Io)?;
+    let Found { crashes, requested, replayed } = match crashes(
+        fixture,
+        &counted.counting_root,
+        &start,
+        umask,
+        &lines,
+        acknowledging,
+        variants,
+        drawn,
+    ) {
         Ok(found) => found,
         Err(refusal) => {
             power.refusals.push(refusal);
             return Ok(power);
         }
     };
-    let ran = scan_except(counted.counting.root(), &counted.unscanned).map_err(|error| RunError::Io(error.to_string()))?;
+    let ran = scan_except(counted.counting.root(), &counted.unscanned)
+        .map_err(|error| RunError::Io(error.to_string()))?;
     // The same roots the counting run's final tree was checked for.
-    let needles = [&counted.original_root, &counted.counting_root].map(|root| [root.given.as_str(), root.canonical.as_str()]).concat();
+    let needles = [&counted.original_root, &counted.counting_root]
+        .map(|root| [root.given.as_str(), root.canonical.as_str()])
+        .concat();
     if let Some((refusals, not_run)) = stopped(&replayed, &ran, &crashes, &needles) {
         (power.refusals, power.not_run) = (refusals, not_run);
         return Ok(power);
@@ -1758,21 +2161,32 @@ pub fn run(scenario: &Scenario, programs: &Programs, settings: &Settings, templa
     let results: Mutex<Vec<(usize, Result<GradedCrash, String>)>> = Mutex::new(Vec::new());
     let workers = settings.jobs.clamp(1, crashes.len().max(1));
     // Each state is taken out to be graded, so its tree is freed once it is.
-    let slots: Vec<Mutex<Option<Crash>>> = crashes.into_iter().map(|crash| Mutex::new(Some(crash))).collect();
+    let slots: Vec<Mutex<Option<Crash>>> =
+        crashes.into_iter().map(|crash| Mutex::new(Some(crash))).collect();
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                let at = next.fetch_add(1, Ordering::SeqCst);
-                let Some(slot) = slots.get(at) else { break };
-                let mut crash = slot.lock().expect("no worker panics holding the lock").take().expect("each state is taken once");
-                let result = grade(scenario, counted, programs, settings, template, &crash, at);
-                crash.image = std::sync::Arc::default();
-                let op = crash.moment.line().and_then(|line| counted.lines.get(line)).map(|line| line.op.clone());
-                let result = match result {
-                    Ok((graded, unwatched)) => Ok(GradedCrash { crash, op, graded, unwatched }),
-                    Err(error) => Err(format!("{}: {}", crash.moment.label(), error)),
-                };
-                results.lock().expect("no worker panics holding the lock").push((at, result));
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(slot) = slots.get(at) else { break };
+                    let mut crash = slot
+                        .lock()
+                        .expect("no worker panics holding the lock")
+                        .take()
+                        .expect("each state is taken once");
+                    let result = grade(scenario, counted, programs, settings, template, &crash, at);
+                    crash.image = std::sync::Arc::default();
+                    let op = crash
+                        .moment
+                        .line()
+                        .and_then(|line| counted.lines.get(line))
+                        .map(|line| line.op.clone());
+                    let result = match result {
+                        Ok((graded, unwatched)) => Ok(GradedCrash { crash, op, graded, unwatched }),
+                        Err(error) => Err(format!("{}: {}", crash.moment.label(), error)),
+                    };
+                    results.lock().expect("no worker panics holding the lock").push((at, result));
+                }
             });
         }
     });
@@ -1791,9 +2205,25 @@ pub fn run(scenario: &Scenario, programs: &Programs, settings: &Settings, templa
 /// replay does not reproduce the run, else not run when a state records the counting area's root.
 /// The run's final tree was checked for that root when counted; a state between holds files the
 /// run later removed, and one naming the counting area would tie its copy to that area.
-fn stopped(replayed: &Image, ran: &Image, crashes: &[Crash], needles: &[&str]) -> Option<(Vec<String>, Option<String>)> {
-    let refusals: Vec<String> = difference(replayed, ran).map(|difference| format!("the replay does not reproduce the run: {}", difference)).into_iter().collect();
-    let bound = crashes.iter().find_map(|crash| bound(&crash.image, needles).map(|path| format!("path-bound: the crash state {} records the scratch area's root in {}", crash.moment.label(), path)));
+fn stopped(
+    replayed: &Image,
+    ran: &Image,
+    crashes: &[Crash],
+    needles: &[&str],
+) -> Option<(Vec<String>, Option<String>)> {
+    let refusals: Vec<String> = difference(replayed, ran)
+        .map(|difference| format!("the replay does not reproduce the run: {}", difference))
+        .into_iter()
+        .collect();
+    let bound = crashes.iter().find_map(|crash| {
+        bound(&crash.image, needles).map(|path| {
+            format!(
+                "path-bound: the crash state {} records the scratch area's root in {}",
+                crash.moment.label(),
+                path
+            )
+        })
+    });
     kill::stopped(refusals, bound.as_ref())
 }
 
@@ -1813,15 +2243,22 @@ fn bound(image: &Image, needles: &[&str]) -> Option<String> {
 /// The umask this process runs under, which every traced command inherits; read from /proc, since
 /// the call that reads it sets it too.
 pub(crate) fn harness_umask() -> Result<u32, String> {
-    let status = std::fs::read_to_string("/proc/self/status").map_err(|error| format!("reading /proc/self/status for the umask: {}", error))?;
-    status.lines().find_map(|line| line.strip_prefix("Umask:")).and_then(|mask| u32::from_str_radix(mask.trim(), 8).ok())
+    let status = std::fs::read_to_string("/proc/self/status")
+        .map_err(|error| format!("reading /proc/self/status for the umask: {}", error))?;
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Umask:"))
+        .and_then(|mask| u32::from_str_radix(mask.trim(), 8).ok())
         .ok_or_else(|| "/proc/self/status names no umask".to_string())
 }
 
 /// What a graded copy watches under, from what starting its daemon gave: the daemon, and for a
 /// state no daemon would watch, a guard from `stops` and why. What failed the harness stays its.
 #[allow(clippy::type_complexity)]
-fn watching<D, S>(started: Result<Result<Option<D>, String>, RunError>, stops: impl FnOnce() -> S) -> Result<(Option<D>, Option<S>, Option<String>), RunError> {
+fn watching<D, S>(
+    started: Result<Result<Option<D>, String>, RunError>,
+    stops: impl FnOnce() -> S,
+) -> Result<(Option<D>, Option<S>, Option<String>), RunError> {
     Ok(match started? {
         Ok(daemon) => (daemon, None, None),
         Err(why) => (None, Some(stops()), Some(why)),
@@ -1831,24 +2268,46 @@ fn watching<D, S>(started: Result<Result<Option<D>, String>, RunError>, stops: i
 /// One crash state written into a fresh copy and graded: the lines before the crash stand as the
 /// counting run ran them, a line the crash cut short as killed. Beside the grade, why a tuned git's
 /// copy was graded without its daemon, when the state let none watch.
-fn grade(scenario: &Scenario, counted: &kill::Counted, programs: &Programs, settings: &Settings, template: &Scratch, crash: &Crash, at: usize) -> Result<(Graded, Option<String>), RunError> {
+fn grade(
+    scenario: &Scenario,
+    counted: &kill::Counted,
+    programs: &Programs,
+    settings: &Settings,
+    template: &Scratch,
+    crash: &Crash,
+    at: usize,
+) -> Result<(Graded, Option<String>), RunError> {
     let io = |error: std::io::Error| RunError::Io(error.to_string());
     // The state is the whole area, so the copy starts empty rather than as the template.
-    let copy = Scratch::create(Path::new(&format!("{}-power-{}", template.root().display(), at))).map_err(|error| RunError::Io(error.to_string()))?;
+    let copy = Scratch::create(Path::new(&format!("{}-power-{}", template.root().display(), at)))
+        .map_err(|error| RunError::Io(error.to_string()))?;
     materialize(&crash.image, copy.root()).map_err(io)?;
     let environment = kill::environment_of(settings, &copy)?;
-    let context = kill::context_of(scenario, &counted.corpus, programs, settings, &copy, &environment, counted.tool);
+    let context = kill::context_of(
+        scenario,
+        &counted.corpus,
+        programs,
+        settings,
+        &copy,
+        &environment,
+        counted.tool,
+    );
     // A tuned copy's daemon watches from before its first step until it is graded, as the run's.
     // A state no daemon would watch, a torn HEAD among them, is graded as it stands, without one:
     // the daemon's exit is git's, and its commands meet the same damage. Any daemon a command then
     // starts on its own is stopped as the grade ends, however it ends. What failed the harness
     // stays its error.
-    let (daemon, stops, unwatched) = watching(kill::daemon_over(&context), || crate::runner::StopsDaemon {
-        program: context.program().to_path_buf(), work: copy.work(), environment: environment.clone(),
-    })?;
+    let (daemon, stops, unwatched) =
+        watching(kill::daemon_over(&context), || crate::runner::StopsDaemon {
+            program: context.program().to_path_buf(),
+            work: copy.work(),
+            environment: environment.clone(),
+        })?;
     let mut steps: Vec<Outcome> = Vec::new();
     match &crash.moment {
-        Moment::During { point: Point { line, .. } } | Moment::Synced { line, .. } | Moment::Ending { line, .. } => {
+        Moment::During { point: Point { line, .. } }
+        | Moment::Synced { line, .. }
+        | Moment::Ending { line, .. } => {
             steps.extend(counted.lines[..*line].iter().map(|line| line.outcome.clone()));
             let mut cut = counted.lines[*line].outcome.clone();
             (cut.exit, cut.failure) = (None, None);
@@ -1856,14 +2315,25 @@ fn grade(scenario: &Scenario, counted: &kill::Counted, programs: &Programs, sett
             cut.stderr.clear();
             steps.push(cut);
         }
-        Moment::After { line, .. } => steps.extend(counted.lines[..=*line].iter().map(|line| line.outcome.clone())),
-        Moment::Served { .. } => return Err(RunError::Io("a server's crash state is graded through its host, not a client's copy".to_string())),
+        Moment::After { line, .. } => {
+            steps.extend(counted.lines[..=*line].iter().map(|line| line.outcome.clone()))
+        }
+        Moment::Served { .. } => {
+            return Err(RunError::Io(
+                "a server's crash state is graded through its host, not a client's copy"
+                    .to_string(),
+            ));
+        }
     }
     // The state was keyed by whether it owes the record; the grade reads that off the steps it
     // is given, and the two must agree.
-    let made = faulted::Made::of(&steps, context.acknowledging()?, context.lines(counted.faulted)?.len());
+    let made =
+        faulted::Made::of(&steps, context.acknowledging()?, context.lines(counted.faulted)?.len());
     if made.acknowledged != crash.acknowledged {
-        return Err(RunError::Io(format!("the state was found {}acknowledged, and its steps say otherwise", if crash.acknowledged { "" } else { "un" })));
+        return Err(RunError::Io(format!(
+            "the state was found {}acknowledged, and its steps say otherwise",
+            if crash.acknowledged { "" } else { "un" }
+        )));
     }
     let graded = faulted::grade_after(&context, &counted.expected, counted.faulted, |_, first| {
         first.append(&mut steps);
@@ -1915,12 +2385,19 @@ pub fn details_file_of(side: kill::Side, subject: Tool, scenario: &str) -> Strin
 /// beside its states, each run that never reached its cut.
 pub fn summarize_as(all: &[ScenarioPower], side: kill::Side) -> Summary {
     // Forklift's checks stand even over no scenario, so an empty lane reads as unmeasured.
-    let mut subjects: Vec<Tool> = std::iter::once(Tool::Forklift).chain(all.iter().map(|scenario| scenario.subject)).collect();
+    let mut subjects: Vec<Tool> = std::iter::once(Tool::Forklift)
+        .chain(all.iter().map(|scenario| scenario.subject))
+        .collect();
     subjects.sort();
     subjects.dedup();
-    let mut summary = Summary { cell: Cell::not_run("no power-loss state was graded"), rows: Vec::new(), completeness: Vec::new() };
+    let mut summary = Summary {
+        cell: Cell::not_run("no power-loss state was graded"),
+        rows: Vec::new(),
+        completeness: Vec::new(),
+    };
     for subject in subjects {
-        let of: Vec<&ScenarioPower> = all.iter().filter(|scenario| scenario.subject == subject).collect();
+        let of: Vec<&ScenarioPower> =
+            all.iter().filter(|scenario| scenario.subject == subject).collect();
         let one = summarize_subject(&of, side, subject);
         if subject == Tool::Forklift {
             summary.cell = one.cell;
@@ -1947,22 +2424,47 @@ fn summarize_subject(all: &[&ScenarioPower], side: kill::Side, subject: Tool) ->
         _ => None,
     };
     let (mut unreached, mut between) = (Vec::new(), Vec::new());
-    let (mut rows, mut refusals, mut errors, mut not_run, mut missing) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut rows, mut refusals, mut errors, mut not_run, mut missing) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for scenario in all {
         if let Some(reason) = &scenario.not_run {
-            not_run.push(Completeness { subject: Some(subject), check: named(format!("{}power loss of {}", prefix, scenario.scenario)), cell: Cell::not_run(reason), missing: vec![] });
+            not_run.push(Completeness {
+                subject: Some(subject),
+                check: named(format!("{}power loss of {}", prefix, scenario.scenario)),
+                cell: Cell::not_run(reason),
+                missing: vec![],
+            });
             continue;
         }
-        refusals.extend(scenario.refusals.iter().map(|refusal| format!("{}: {}", scenario.scenario, refusal)));
-        errors.extend(scenario.errors.iter().map(|error| format!("{}: {}", scenario.scenario, error)));
-        unreached.extend(scenario.not_reached.iter().map(|why| format!("{}: {}", scenario.scenario, why)));
-        if scenario.refusals.is_empty() && scenario.errors.is_empty() && scenario.crashes.is_empty() {
+        refusals.extend(
+            scenario.refusals.iter().map(|refusal| format!("{}: {}", scenario.scenario, refusal)),
+        );
+        errors.extend(
+            scenario.errors.iter().map(|error| format!("{}: {}", scenario.scenario, error)),
+        );
+        unreached.extend(
+            scenario.not_reached.iter().map(|why| format!("{}: {}", scenario.scenario, why)),
+        );
+        if scenario.refusals.is_empty() && scenario.errors.is_empty() && scenario.crashes.is_empty()
+        {
             missing.push(format!("{}: no crash state was graded", scenario.scenario));
         }
         if !scenario.crashes.is_empty() {
-            between.push(Completeness { subject: Some(subject), check: named(format!("{}power loss of {}, states between durable and volatile: {}", prefix, scenario.scenario, scenario.requested.label())), cell: Cell::Run, missing: vec![] });
+            between.push(Completeness {
+                subject: Some(subject),
+                check: named(format!(
+                    "{}power loss of {}, states between durable and volatile: {}",
+                    prefix,
+                    scenario.scenario,
+                    scenario.requested.label()
+                )),
+                cell: Cell::Run,
+                missing: vec![],
+            });
         }
-        for (index, GradedCrash { crash, op, graded, unwatched }) in scenario.crashes.iter().enumerate() {
+        for (index, GradedCrash { crash, op, graded, unwatched }) in
+            scenario.crashes.iter().enumerate()
+        {
             let mut notes = vec![CAVEAT.to_string(), REWRITTEN.to_string()];
             if let Some(why) = unwatched {
                 notes.push(format!("graded without the fsmonitor daemon: {}", why));
@@ -1973,17 +2475,32 @@ fn summarize_subject(all: &[&ScenarioPower], side: kill::Side, subject: Tool) ->
             if !graded.unextractable.is_empty() {
                 notes.push(format!("unextractable remedies: {}", graded.unextractable.join("; ")));
             }
-            let pairing = op.as_ref().filter(|_| scenario.paired && side == kill::Side::Client).map(|op| Pairing {
-                scenario: scenario.scenario.clone(), target: Target::Fault { lane: FaultLane::Power, op: op.clone() }, directions: Vec::new(),
-            });
-            rows.push(Row { subject,
-                scenario: format!("{} power {}{}", scenario.scenario, crash.moment.label(), crash.state.label()),
+            let pairing = op
+                .as_ref()
+                .filter(|_| scenario.paired && side == kill::Side::Client)
+                .map(|op| Pairing {
+                    scenario: scenario.scenario.clone(),
+                    target: Target::Fault { lane: FaultLane::Power, op: op.clone() },
+                    directions: Vec::new(),
+                });
+            rows.push(Row {
+                subject,
+                scenario: format!(
+                    "{} power {}{}",
+                    scenario.scenario,
+                    crash.moment.label(),
+                    crash.state.label()
+                ),
                 category,
                 binding: binding.to_string(),
                 grade: graded.grade,
                 recoverability: graded.recoverability.clone(),
                 note: Some(notes.join("; ")),
-                detail: Some(format!("{}#/crashes/{}/graded", details_file_of(side, subject, &scenario.scenario), index)),
+                detail: Some(format!(
+                    "{}#/crashes/{}/graded",
+                    details_file_of(side, subject, &scenario.scenario),
+                    index
+                )),
                 pairing,
             });
         }
@@ -1992,16 +2509,40 @@ fn summarize_subject(all: &[&ScenarioPower], side: kill::Side, subject: Tool) ->
         missing.push(format!("no scenario's {}power loss ran", prefix));
     }
     let mut completeness = vec![
-        Completeness { subject: Some(subject), check: named(format!("{}power-loss states", prefix)), cell: Cell::Run, missing },
-        Completeness { subject: harness, check: named(format!("{}power-loss soundness", prefix)), cell: Cell::Run, missing: refusals },
-        Completeness { subject: harness, check: named(format!("{}power-loss states ran", prefix)), cell: Cell::Run, missing: errors },
+        Completeness {
+            subject: Some(subject),
+            check: named(format!("{}power-loss states", prefix)),
+            cell: Cell::Run,
+            missing,
+        },
+        Completeness {
+            subject: harness,
+            check: named(format!("{}power-loss soundness", prefix)),
+            cell: Cell::Run,
+            missing: refusals,
+        },
+        Completeness {
+            subject: harness,
+            check: named(format!("{}power-loss states ran", prefix)),
+            cell: Cell::Run,
+            missing: errors,
+        },
     ];
     if side == kill::Side::Server {
-        completeness.push(Completeness { subject: Some(subject), check: "server power-loss cuts reached".to_string(), cell: Cell::Run, missing: unreached });
+        completeness.push(Completeness {
+            subject: Some(subject),
+            check: "server power-loss cuts reached".to_string(),
+            cell: Cell::Run,
+            missing: unreached,
+        });
     }
     completeness.extend(between);
     completeness.extend(not_run);
-    let cell = if rows.is_empty() { Cell::not_run(&format!("no {}power-loss state was graded", prefix)) } else { Cell::Run };
+    let cell = if rows.is_empty() {
+        Cell::not_run(&format!("no {}power-loss state was graded", prefix))
+    } else {
+        Cell::Run
+    };
     Summary { cell, rows, completeness }
 }
 
@@ -2024,22 +2565,38 @@ mod tests {
 
     /// strace's dump rows for `bytes`.
     fn dump(bytes: &[u8]) -> String {
-        bytes.chunks(16).enumerate().map(|(row, chunk)| {
-            let mut hex = String::new();
-            for (index, byte) in chunk.iter().enumerate() {
-                hex.push_str(&format!("{:02x} ", byte));
-                if index == 7 {
-                    hex.push(' ');
+        bytes
+            .chunks(16)
+            .enumerate()
+            .map(|(row, chunk)| {
+                let mut hex = String::new();
+                for (index, byte) in chunk.iter().enumerate() {
+                    hex.push_str(&format!("{:02x} ", byte));
+                    if index == 7 {
+                        hex.push(' ');
+                    }
                 }
-            }
-            let text: String = chunk.iter().map(|byte| if byte.is_ascii_graphic() { *byte as char } else { '.' }).collect();
-            format!(" | {:05x}  {:<49} {:<16} |\n", row * 16, hex, text)
-        }).collect()
+                let text: String = chunk
+                    .iter()
+                    .map(|byte| if byte.is_ascii_graphic() { *byte as char } else { '.' })
+                    .collect();
+                format!(" | {:05x}  {:<49} {:<16} |\n", row * 16, hex, text)
+            })
+            .collect()
     }
 
     /// A write of `bytes` through descriptor `fd` on `path`, with its dump.
     fn write(tid: u32, fd: u32, path: &str, bytes: &[u8]) -> String {
-        format!("{} write({}<{}>, \"{}\", {}) = {}\n{}", tid, fd, path, String::from_utf8_lossy(bytes), bytes.len(), bytes.len(), dump(bytes))
+        format!(
+            "{} write({}<{}>, \"{}\", {}) = {}\n{}",
+            tid,
+            fd,
+            path,
+            String::from_utf8_lossy(bytes),
+            bytes.len(),
+            bytes.len(),
+            dump(bytes)
+        )
     }
 
     /// The model after replaying `lines`, each a trace's text, from /s/w.
@@ -2069,8 +2626,11 @@ mod tests {
     }
 
     fn rewrite(sync: bool) -> String {
-        format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_TRUNC) = 3</s/w/a>\n{}{}1 close(3</s/w/a>) = 0\n",
-            write(1, 3, "/s/w/a", b"new"), if sync { "1 fsync(3</s/w/a>) = 0\n" } else { "" })
+        format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_TRUNC) = 3</s/w/a>\n{}{}1 close(3</s/w/a>) = 0\n",
+            write(1, 3, "/s/w/a", b"new"),
+            if sync { "1 fsync(3</s/w/a>) = 0\n" } else { "" }
+        )
     }
 
     /// A write with no fsync comes back reverted, though the run left it.
@@ -2099,14 +2659,17 @@ mod tests {
     /// `f` comes back before `n` is synced.
     #[test]
     fn a_file_synced_under_a_new_folder_never_synced_comes_back_absent() {
-        let made = format!("1 mkdir(\"n\", 0755) = 0\n\
+        let made = format!(
+            "1 mkdir(\"n\", 0755) = 0\n\
             1 mkdirat(AT_FDCWD</s/w>, \"n/m\", 0755) = 0\n\
             1 openat(AT_FDCWD</s/w>, \"n/m/f\", O_WRONLY|O_CREAT|O_EXCL, 0644) = 3</s/w/n/m/f>\n{}\
             1 fsync(3</s/w/n/m/f>) = 0\n\
             1 openat(AT_FDCWD</s/w>, \"n/m\", O_RDONLY|O_DIRECTORY) = 4</s/w/n/m>\n\
             1 fsync(4</s/w/n/m>) = 0\n\
             1 openat(AT_FDCWD</s/w>, \".\", O_RDONLY|O_DIRECTORY) = 5</s/w>\n\
-            1 fsync(5</s/w>) = 0\n", write(1, 3, "/s/w/n/m/f", b"f"));
+            1 fsync(5</s/w>) = 0\n",
+            write(1, 3, "/s/w/n/m/f", b"f")
+        );
         let durable = replayed(std::slice::from_ref(&made)).unwrap().durable_image();
         assert!(durable.contains_key("w/n"), "n's own entry was synced");
         assert!(!durable.contains_key("w/n/m"), "m's entry in n never was");
@@ -2123,16 +2686,24 @@ mod tests {
     /// `obj` comes back after the second line.
     #[test]
     fn a_file_one_line_left_unsynced_is_absent_after_a_second_that_syncs() {
-        let first = format!("1 openat(AT_FDCWD</s/w>, \"obj\", O_WRONLY|O_CREAT|O_EXCL, 0644) = 3</s/w/obj>\n{}1 fsync(3</s/w/obj>) = 0\n",
-            write(1, 3, "/s/w/obj", b"o"));
-        let second = format!("2 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_TRUNC) = 3</s/w/a>\n{}2 fsync(3</s/w/a>) = 0\n",
-            write(2, 3, "/s/w/a", b"obj"));
+        let first = format!(
+            "1 openat(AT_FDCWD</s/w>, \"obj\", O_WRONLY|O_CREAT|O_EXCL, 0644) = 3</s/w/obj>\n{}1 fsync(3</s/w/obj>) = 0\n",
+            write(1, 3, "/s/w/obj", b"o")
+        );
+        let second = format!(
+            "2 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_TRUNC) = 3</s/w/a>\n{}2 fsync(3</s/w/a>) = 0\n",
+            write(2, 3, "/s/w/a", b"obj")
+        );
         let durable = replayed(&[first.clone(), second.clone()]).unwrap().durable_image();
         assert_eq!(data(&durable, "w/a").unwrap(), b"obj");
         assert!(!durable.contains_key("w/obj"));
         let third = "3 openat(AT_FDCWD</s/w>, \".\", O_RDONLY|O_DIRECTORY) = 4</s/w>\n3 fsync(4</s/w>) = 0\n".to_string();
         let durable = replayed(&[first, second, third]).unwrap().durable_image();
-        assert_eq!(data(&durable, "w/obj").unwrap(), b"o", "a folder's fsync promotes an earlier line's entries");
+        assert_eq!(
+            data(&durable, "w/obj").unwrap(),
+            b"o",
+            "a folder's fsync promotes an earlier line's entries"
+        );
     }
 
     /// A temp written, synced and renamed over an existing name comes back with the new contents
@@ -2142,13 +2713,19 @@ mod tests {
     /// by path) → `old` comes back after the folder's fsync.
     #[test]
     fn a_temp_renamed_over_a_name_is_new_only_once_its_folder_is_synced() {
-        let renamed = format!("1 openat(AT_FDCWD</s/w>, \"a.tmp\", O_WRONLY|O_CREAT|O_EXCL, 0644) = 3</s/w/a.tmp>\n{}\
+        let renamed = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a.tmp\", O_WRONLY|O_CREAT|O_EXCL, 0644) = 3</s/w/a.tmp>\n{}\
             1 fsync(3</s/w/a.tmp>) = 0\n1 close(3</s/w/a.tmp>) = 0\n\
-            1 renameat2(AT_FDCWD</s/w>, \"a.tmp\", AT_FDCWD</s/w>, \"a\", 0) = 0\n", write(1, 3, "/s/w/a.tmp", b"new"));
+            1 renameat2(AT_FDCWD</s/w>, \"a.tmp\", AT_FDCWD</s/w>, \"a\", 0) = 0\n",
+            write(1, 3, "/s/w/a.tmp", b"new")
+        );
         let durable = replayed(std::slice::from_ref(&renamed)).unwrap().durable_image();
         assert_eq!(data(&durable, "w/a").unwrap(), b"old");
         assert!(!durable.contains_key("w/a.tmp"));
-        let synced = format!("{}1 openat(AT_FDCWD</s/w>, \".\", O_RDONLY|O_DIRECTORY) = 4</s/w>\n1 fsync(4</s/w>) = 0\n", renamed);
+        let synced = format!(
+            "{}1 openat(AT_FDCWD</s/w>, \".\", O_RDONLY|O_DIRECTORY) = 4</s/w>\n1 fsync(4</s/w>) = 0\n",
+            renamed
+        );
         let durable = replayed(&[synced]).unwrap().durable_image();
         assert_eq!(data(&durable, "w/a").unwrap(), b"new");
         assert!(!durable.contains_key("w/a.tmp"));
@@ -2161,11 +2738,17 @@ mod tests {
     /// Revert: give every process an empty table → the child's write refuses as never opened.
     #[test]
     fn a_child_writes_through_what_it_inherited() {
-        let line = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_APPEND) = 3</s/w/a>\n\
+        let line = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_APPEND) = 3</s/w/a>\n\
             {}1 clone(child_stack=NULL, flags=CLONE_CHILD_SETTID|SIGCHLD) = 2\n{}\
             1 openat(AT_FDCWD</s/w>, \"b\", O_RDWR|O_CREAT, 0755) = 4</s/w/b>\n{}\
             1 pwrite64(4</s/w/b>, \"Z\", 1, 0) = 1\n{}{}",
-            write(2, 3, "/s/w/a", b"+child"), write(1, 3, "/s/w/a", b"+parent"), write(1, 4, "/s/w/b", b"xy"), dump(b"Z"), write(1, 4, "/s/w/b", b"!"));
+            write(2, 3, "/s/w/a", b"+child"),
+            write(1, 3, "/s/w/a", b"+parent"),
+            write(1, 4, "/s/w/b", b"xy"),
+            dump(b"Z"),
+            write(1, 4, "/s/w/b", b"!")
+        );
         let volatile = replayed(&[line]).unwrap().volatile_image();
         assert_eq!(data(&volatile, "w/a").unwrap(), b"old+child+parent");
         assert_eq!(data(&volatile, "w/b").unwrap(), b"Zy!");
@@ -2183,12 +2766,19 @@ mod tests {
     fn what_the_model_cannot_replay_refuses() {
         let short = "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n1 write(3</s/w/a>, \"new\", 3) = 3\n".to_string();
         assert!(replayed(&[short]).unwrap_err().contains("dumped 0 of its 3 bytes"));
-        assert!(replayed(&[write(1, 7, "/s/w/a", b"x")]).unwrap_err().contains("never seen opened"));
+        assert!(
+            replayed(&[write(1, 7, "/s/w/a", b"x")]).unwrap_err().contains("never seen opened")
+        );
         let allocated = "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n1 fallocate(3</s/w/a>, 0, 0, 4096) = 0\n".to_string();
         assert!(replayed(&[allocated]).unwrap_err().contains("does not replay"));
-        let unnamed = "1 openat(AT_FDCWD</s/w>, \".\", O_RDWR|O_TMPFILE, 0600) = 3</s/w/#123 (deleted)>\n".to_string();
+        let unnamed =
+            "1 openat(AT_FDCWD</s/w>, \".\", O_RDWR|O_TMPFILE, 0600) = 3</s/w/#123 (deleted)>\n"
+                .to_string();
         assert!(replayed(&[unnamed]).unwrap_err().contains("unnamed temp"));
-        let outside = format!("1 openat(AT_FDCWD</s/w>, \"/t/x\", O_WRONLY|O_CREAT, 0644) = 3</t/x>\n{}1 fallocate(3</t/x>, 0, 0, 1) = 0\n1 write(1<pipe:[5]>, \"y\", 1) = 1\n", write(1, 3, "/t/x", b"x"));
+        let outside = format!(
+            "1 openat(AT_FDCWD</s/w>, \"/t/x\", O_WRONLY|O_CREAT, 0644) = 3</t/x>\n{}1 fallocate(3</t/x>, 0, 0, 1) = 0\n1 write(1<pipe:[5]>, \"y\", 1) = 1\n",
+            write(1, 3, "/t/x", b"x")
+        );
         assert_eq!(replayed(&[outside]).unwrap().volatile_image(), fixture());
     }
 
@@ -2200,9 +2790,14 @@ mod tests {
     /// new entry reads as durable.
     #[test]
     fn a_sync_another_thread_overlapped_refuses() {
-        let threaded = |between: &str, before: &str| format!("1 openat(AT_FDCWD</s/w>, \".\", O_RDONLY|O_DIRECTORY) = 3</s/w>\n\
+        let threaded = |between: &str, before: &str| {
+            format!(
+                "1 openat(AT_FDCWD</s/w>, \".\", O_RDONLY|O_DIRECTORY) = 3</s/w>\n\
             1 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM) = 2\n\
-            {}2 fsync(3</s/w> <unfinished ...>\n{}2 <... fsync resumed>) = 0\n", before, between);
+            {}2 fsync(3</s/w> <unfinished ...>\n{}2 <... fsync resumed>) = 0\n",
+                before, between
+            )
+        };
         let made = "1 mkdir(\"n\", 0755) = 0\n";
         assert!(replayed(&[threaded(made, "")]).unwrap_err().contains("overlapped"));
         let model = replayed(&[threaded("", made)]).unwrap();
@@ -2219,7 +2814,10 @@ mod tests {
     /// open → it replays as nothing.
     #[test]
     fn a_reused_descriptor_follows_what_strace_names() {
-        let reused = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n1 write(3<pipe:[9]>, \"x\", 1) = 1\n{}", dump(b"x"));
+        let reused = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n1 write(3<pipe:[9]>, \"x\", 1) = 1\n{}",
+            dump(b"x")
+        );
         assert_eq!(data(&replayed(&[reused]).unwrap().volatile_image(), "w/a").unwrap(), b"old");
         let unnamed = "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3\n".to_string();
         assert!(replayed(&[unnamed]).unwrap_err().contains("could not name"));
@@ -2232,11 +2830,14 @@ mod tests {
     /// as a descriptor never seen opened.
     #[test]
     fn an_overlapped_close_leaves_the_descriptor_reopened_under_its_number() {
-        let text = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_RDONLY) = 3</s/w/a>\n\
+        let text = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_RDONLY) = 3</s/w/a>\n\
             1 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM) = 2\n\
             1 close(3</s/w/a> <unfinished ...>\n\
             2 openat(AT_FDCWD</s/w>, \"b\", O_WRONLY|O_CREAT, 0644) = 3</s/w/b>\n\
-            1 <... close resumed>) = 0\n{}", write(2, 3, "/s/w/b", b"x"));
+            1 <... close resumed>) = 0\n{}",
+            write(2, 3, "/s/w/b", b"x")
+        );
         let model = replayed(&[text]).unwrap();
         assert_eq!(data(&model.volatile_image(), "w/b").unwrap(), b"x");
     }
@@ -2259,7 +2860,10 @@ mod tests {
         assert!(difference(&replayed, &ran).unwrap().contains("mode 644 and the run had 600"));
         ran.insert("w/a".into(), Entry::File { data: b"new".to_vec(), mode: 0o644 });
         ran.insert("w".into(), Entry::Dir { mode: 0o700 });
-        assert_eq!(difference(&replayed, &ran).as_deref(), Some("w: the replay makes it mode 755 and the run had 700"));
+        assert_eq!(
+            difference(&replayed, &ran).as_deref(),
+            Some("w: the replay makes it mode 755 and the run had 700")
+        );
         ran.insert("w".into(), Entry::Dir { mode: 0o755 });
         ran.insert("w/a".into(), Entry::File { data: b"new".to_vec(), mode: 0o644 });
         ran.insert("w/z".into(), Entry::Link { target: "a".into() });
@@ -2275,22 +2879,57 @@ mod tests {
     /// drop the moment at a line's end → its synced state is never graded with the line cut short.
     #[test]
     fn crashes_land_before_each_point_and_after_each_line() {
-        let texts = [rewrite(true), "2 openat(AT_FDCWD</s/w>, \"a\", O_RDONLY) = 3</s/w/a>\n".to_string()];
+        let texts =
+            [rewrite(true), "2 openat(AT_FDCWD</s/w>, \"a\", O_RDONLY) = 3</s/w/a>\n".to_string()];
         let calls: Vec<Vec<Call>> = texts.iter().map(|text| trace::parse(text).unwrap()).collect();
-        let points: Vec<Vec<Point>> = calls.iter().enumerate()
-            .map(|(line, calls)| kill::enumerate(calls, line, "stack", &kill::Subject { binary: "/b/forklift".into(), exec_path: None }, &root(), "/s/w", |_| false).unwrap().points).collect();
-        assert_eq!(points[0].iter().map(|point| point.name.as_str()).collect::<Vec<_>>(), ["openat", "write", "fsync"]);
+        let points: Vec<Vec<Point>> = calls
+            .iter()
+            .enumerate()
+            .map(|(line, calls)| {
+                kill::enumerate(
+                    calls,
+                    line,
+                    "stack",
+                    &kill::Subject { binary: "/b/forklift".into(), exec_path: None },
+                    &root(),
+                    "/s/w",
+                    |_| false,
+                )
+                .unwrap()
+                .points
+            })
+            .collect();
+        assert_eq!(
+            points[0].iter().map(|point| point.name.as_str()).collect::<Vec<_>>(),
+            ["openat", "write", "fsync"]
+        );
         let starts = starts(&texts);
-        let lines: Vec<Line> = calls.iter().zip(&points).zip(&starts)
-            .map(|((calls, points), before)| Line { calls, command: "stack".into(), points: points.iter().collect(), before }).collect();
-        let Found { crashes, replayed, .. } = crashes(&fixture(), &root(), "/s/w", 0o022, &lines, lines.len(), 0, 7).unwrap();
+        let lines: Vec<Line> = calls
+            .iter()
+            .zip(&points)
+            .zip(&starts)
+            .map(|((calls, points), before)| Line {
+                calls,
+                command: "stack".into(),
+                points: points.iter().collect(),
+                before,
+            })
+            .collect();
+        let Found { crashes, replayed, .. } =
+            crashes(&fixture(), &root(), "/s/w", 0o022, &lines, lines.len(), 0, 7).unwrap();
         let crashes = durable(crashes);
         assert_eq!(data(&replayed, "w/a").unwrap(), b"new");
-        let found: Vec<(Vec<u8>, bool, usize)> = crashes.iter().map(|crash| (data(&crash.image, "w/a").unwrap(), crash.acknowledged, crash.shared)).collect();
+        let found: Vec<(Vec<u8>, bool, usize)> = crashes
+            .iter()
+            .map(|crash| (data(&crash.image, "w/a").unwrap(), crash.acknowledged, crash.shared))
+            .collect();
         // Before the open, the write and the fsync: old. At line 1's end and after it: new, the
         // first cut short. The same for line 2, its last acknowledged.
         let new = |acknowledged| (b"new".to_vec(), acknowledged, 1);
-        assert_eq!(found, vec![(b"old".to_vec(), false, 3), new(false), new(false), new(false), new(true)]);
+        assert_eq!(
+            found,
+            vec![(b"old".to_vec(), false, 3), new(false), new(false), new(false), new(true)]
+        );
         assert!(matches!(&crashes[0].moment, Moment::During { point } if point.name == "openat"));
         assert_eq!(crashes[1].moment, Moment::Ending { line: 0, command: "stack".into() });
         assert_eq!(crashes[2].moment, Moment::After { line: 0, command: "stack".into() });
@@ -2305,16 +2944,46 @@ mod tests {
     /// exited, owes the record.
     #[test]
     fn crashes_past_the_acknowledging_lines_owe_the_record() {
-        let texts = [rewrite(true), "2 openat(AT_FDCWD</s/w>, \"a\", O_RDONLY) = 3</s/w/a>\n".to_string()];
+        let texts =
+            [rewrite(true), "2 openat(AT_FDCWD</s/w>, \"a\", O_RDONLY) = 3</s/w/a>\n".to_string()];
         let calls: Vec<Vec<Call>> = texts.iter().map(|text| trace::parse(text).unwrap()).collect();
-        let points: Vec<Vec<Point>> = calls.iter().enumerate()
-            .map(|(line, calls)| kill::enumerate(calls, line, "stack", &kill::Subject { binary: "/b/forklift".into(), exec_path: None }, &root(), "/s/w", |_| false).unwrap().points).collect();
+        let points: Vec<Vec<Point>> = calls
+            .iter()
+            .enumerate()
+            .map(|(line, calls)| {
+                kill::enumerate(
+                    calls,
+                    line,
+                    "stack",
+                    &kill::Subject { binary: "/b/forklift".into(), exec_path: None },
+                    &root(),
+                    "/s/w",
+                    |_| false,
+                )
+                .unwrap()
+                .points
+            })
+            .collect();
         let starts = starts(&texts);
-        let lines: Vec<Line> = calls.iter().zip(&points).zip(&starts)
-            .map(|((calls, points), before)| Line { calls, command: "stack".into(), points: points.iter().collect(), before }).collect();
-        let crashes = durable(crashes(&fixture(), &root(), "/s/w", 0o022, &lines, 1, 0, 7).unwrap().crashes);
-        let found: Vec<(Moment, bool)> = crashes.iter().map(|crash| (crash.moment.clone(), crash.acknowledged)).collect();
-        assert_eq!(found.iter().map(|(_, acknowledged)| *acknowledged).collect::<Vec<_>>(), [false, false, true, true, true]);
+        let lines: Vec<Line> = calls
+            .iter()
+            .zip(&points)
+            .zip(&starts)
+            .map(|((calls, points), before)| Line {
+                calls,
+                command: "stack".into(),
+                points: points.iter().collect(),
+                before,
+            })
+            .collect();
+        let crashes =
+            durable(crashes(&fixture(), &root(), "/s/w", 0o022, &lines, 1, 0, 7).unwrap().crashes);
+        let found: Vec<(Moment, bool)> =
+            crashes.iter().map(|crash| (crash.moment.clone(), crash.acknowledged)).collect();
+        assert_eq!(
+            found.iter().map(|(_, acknowledged)| *acknowledged).collect::<Vec<_>>(),
+            [false, false, true, true, true]
+        );
         assert_eq!(found[1].0, Moment::Ending { line: 0, command: "stack".into() });
         assert_eq!(found[2].0, Moment::After { line: 0, command: "stack".into() });
         assert_eq!(found[3].0, Moment::Ending { line: 1, command: "stack".into() });
@@ -2326,19 +2995,46 @@ mod tests {
     /// Revert: record crashes at kill points only → the child's `new` is never a crash state.
     #[test]
     fn a_crash_lands_before_every_sync_a_child_makes() {
-        let text = format!("1 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD) = 9\n\
+        let text = format!(
+            "1 clone(child_stack=NULL, flags=CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD) = 9\n\
             9 execve(\"/usr/bin/git\", [], 0x1) = 0\n\
             9 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_TRUNC) = 3</s/w/a>\n{}9 fsync(3</s/w/a>) = 0\n{}9 fsync(3</s/w/a>) = 0\n",
-            write(9, 3, "/s/w/a", b"new"), write(9, 3, "/s/w/a", b"more"));
+            write(9, 3, "/s/w/a", b"new"),
+            write(9, 3, "/s/w/a", b"more")
+        );
         let calls = trace::parse(&text).unwrap();
-        let points = kill::enumerate(&calls, 0, "stack", &kill::Subject { binary: "/b/forklift".into(), exec_path: None }, &root(), "/s/w", |_| false).unwrap().points;
-        assert!(points.iter().all(|point| point.name != "fsync"), "the child's syncs are no kill points");
+        let points = kill::enumerate(
+            &calls,
+            0,
+            "stack",
+            &kill::Subject { binary: "/b/forklift".into(), exec_path: None },
+            &root(),
+            "/s/w",
+            |_| false,
+        )
+        .unwrap()
+        .points;
+        assert!(
+            points.iter().all(|point| point.name != "fsync"),
+            "the child's syncs are no kill points"
+        );
         let first = fixture();
-        let lines = [Line { calls: &calls, command: "stack".into(), points: points.iter().collect(), before: &first }];
-        let crashes = crashes(&fixture(), &root(), "/s/w", 0o022, &lines, lines.len(), 0, 7).unwrap().crashes;
-        let held: Vec<Vec<u8>> = crashes.iter().map(|crash| data(&crash.image, "w/a").unwrap()).collect();
+        let lines = [Line {
+            calls: &calls,
+            command: "stack".into(),
+            points: points.iter().collect(),
+            before: &first,
+        }];
+        let crashes =
+            crashes(&fixture(), &root(), "/s/w", 0o022, &lines, lines.len(), 0, 7).unwrap().crashes;
+        let held: Vec<Vec<u8>> =
+            crashes.iter().map(|crash| data(&crash.image, "w/a").unwrap()).collect();
         assert!(held.contains(&b"new".to_vec()), "{:?}", held);
-        assert!(crashes.iter().any(|crash| matches!(&crash.moment, Moment::Synced { name, .. } if name == "fsync")));
+        assert!(
+            crashes.iter().any(
+                |crash| matches!(&crash.moment, Moment::Synced { name, .. } if name == "fsync")
+            )
+        );
     }
 
     /// A crash state that records the counting area's root is found, in a file's bytes or a
@@ -2364,16 +3060,25 @@ mod tests {
     /// back, and the empty file never does.
     #[test]
     fn a_truncated_file_tears_to_a_prefix_of_its_new_contents() {
-        let rewritten = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_TRUNC) = 3</s/w/a>\n{}", write(1, 3, "/s/w/a", b"newer"));
+        let rewritten = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_TRUNC) = 3</s/w/a>\n{}",
+            write(1, 3, "/s/w/a", b"newer")
+        );
         let model = replayed(&[rewritten]).unwrap();
         let mut rng = Rng::new(3);
-        let torn: BTreeSet<Vec<u8>> = (0..200).map(|_| data(&model.variant(&mut rng), "w/a").unwrap()).collect();
+        let torn: BTreeSet<Vec<u8>> =
+            (0..200).map(|_| data(&model.variant(&mut rng), "w/a").unwrap()).collect();
         assert!(torn.contains(&Vec::new()), "{:?}", torn);
         assert!(torn.iter().all(|held| held == b"old" || b"newer".starts_with(held)), "{:?}", torn);
-        let appended = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_APPEND) = 3</s/w/a>\n{}", write(1, 3, "/s/w/a", b"er"));
+        let appended = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_APPEND) = 3</s/w/a>\n{}",
+            write(1, 3, "/s/w/a", b"er")
+        );
         let model = replayed(&[appended]).unwrap();
         let mut rng = Rng::new(3);
-        assert!((0..200).all(|_| data(&model.variant(&mut rng), "w/a").unwrap().starts_with(b"old")));
+        assert!(
+            (0..200).all(|_| data(&model.variant(&mut rng), "w/a").unwrap().starts_with(b"old"))
+        );
     }
 
     /// A file cut shorter and not rewritten keeps every byte below the cut: it comes back at its
@@ -2385,7 +3090,8 @@ mod tests {
         let cut = "1 truncate(\"a\", 2) = 0\n".to_string();
         let model = replayed(&[cut]).unwrap();
         let mut rng = Rng::new(9);
-        let torn: BTreeSet<Vec<u8>> = (0..200).map(|_| data(&model.variant(&mut rng), "w/a").unwrap()).collect();
+        let torn: BTreeSet<Vec<u8>> =
+            (0..200).map(|_| data(&model.variant(&mut rng), "w/a").unwrap()).collect();
         assert_eq!(torn, BTreeSet::from([b"old".to_vec(), b"ol".to_vec()]));
     }
 
@@ -2395,10 +3101,14 @@ mod tests {
     /// Revert: floor the tear at the cut → no state shorter than the cut but empty comes back.
     #[test]
     fn a_cut_keeps_only_the_synced_bytes_below_it() {
-        let born = format!("1 openat(AT_FDCWD</s/w>, \"n\", O_WRONLY|O_CREAT, 0644) = 3</s/w/n>\n{}1 ftruncate(3</s/w/n>, 4) = 0\n", write(1, 3, "/s/w/n", b"abcdef"));
+        let born = format!(
+            "1 openat(AT_FDCWD</s/w>, \"n\", O_WRONLY|O_CREAT, 0644) = 3</s/w/n>\n{}1 ftruncate(3</s/w/n>, 4) = 0\n",
+            write(1, 3, "/s/w/n", b"abcdef")
+        );
         let model = replayed(&[born]).unwrap();
         let mut rng = Rng::new(5);
-        let torn: BTreeSet<Vec<u8>> = (0..200).filter_map(|_| data(&model.variant(&mut rng), "w/n")).collect();
+        let torn: BTreeSet<Vec<u8>> =
+            (0..200).filter_map(|_| data(&model.variant(&mut rng), "w/n")).collect();
         assert!(torn.iter().any(|held| (1..4).contains(&held.len())), "{:?}", torn);
         assert!(torn.iter().all(|held| b"abcd".starts_with(held)), "{:?}", torn);
     }
@@ -2412,7 +3122,9 @@ mod tests {
         let mut fixture = fixture();
         fixture.insert("w".into(), Entry::Dir { mode: 0o2755 });
         let mut replay = Replay::new(Model::of(&fixture).unwrap(), root(), 0o022);
-        replay.line(&trace::parse("1 mkdir(\"n\", 0777) = 0\n").unwrap(), "/s/w", |_, _| {}).unwrap();
+        replay
+            .line(&trace::parse("1 mkdir(\"n\", 0777) = 0\n").unwrap(), "/s/w", |_, _| {})
+            .unwrap();
         assert_eq!(replay.model.volatile_image().get("w/n"), Some(&Entry::Dir { mode: 0o2755 }));
         let ran = Image::from([("w".to_string(), Entry::Dir { mode: 0o755 })]);
         let replayed = Image::from([("w".to_string(), Entry::Dir { mode: 0o2755 })]);
@@ -2436,8 +3148,11 @@ mod tests {
     /// Revert: leave the offset → `+` lands at 0 and the file reads `+ld`.
     #[test]
     fn a_splice_out_of_the_area_moves_the_offset() {
-        let spliced = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_RDWR) = 3</s/w/a>\n\
-            1 splice(3</s/w/a>, NULL, 5<pipe:[9]>, NULL, 2, 0) = 2\n{}", write(1, 3, "/s/w/a", b"+"));
+        let spliced = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_RDWR) = 3</s/w/a>\n\
+            1 splice(3</s/w/a>, NULL, 5<pipe:[9]>, NULL, 2, 0) = 2\n{}",
+            write(1, 3, "/s/w/a", b"+")
+        );
         let model = replayed(&[spliced]).unwrap();
         assert_eq!(data(&model.volatile_image(), "w/a").unwrap(), b"ol+");
         let into = "1 openat(AT_FDCWD</s/w>, \"a\", O_RDWR) = 3</s/w/a>\n1 splice(5<pipe:[9]>, NULL, 3</s/w/a>, NULL, 2, 0) = 2\n".to_string();
@@ -2453,11 +3168,13 @@ mod tests {
     fn a_shared_mapping_made_writable_and_a_synchronous_open_refuse() {
         let mapped = "1 openat(AT_FDCWD</s/w>, \"a\", O_RDWR) = 3</s/w/a>\n\
             1 mmap(NULL, 4096, PROT_READ, MAP_SHARED, 3</s/w/a>, 0) = 0x7f00\n\
-            1 mprotect(0x7f00, 4096, PROT_READ|PROT_WRITE) = 0\n".to_string();
+            1 mprotect(0x7f00, 4096, PROT_READ|PROT_WRITE) = 0\n"
+            .to_string();
         assert!(replayed(&[mapped]).err().unwrap().contains("made writable"));
         let private = "1 mmap(NULL, 4096, PROT_READ, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x7f00\n1 mprotect(0x7f00, 4096, PROT_READ|PROT_WRITE) = 0\n".to_string();
         assert!(replayed(&[private]).is_ok());
-        let synchronous = "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_DSYNC) = 3</s/w/a>\n".to_string();
+        let synchronous =
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_DSYNC) = 3</s/w/a>\n".to_string();
         assert!(replayed(&[synchronous]).err().unwrap().contains("synchronous open"));
     }
 
@@ -2470,10 +3187,19 @@ mod tests {
     #[test]
     fn the_replay_is_held_to_the_run_at_each_line() {
         let check = |texts: [String; 2], second: Image| {
-            let calls: Vec<Vec<Call>> = texts.iter().map(|text| trace::parse(text).unwrap()).collect();
+            let calls: Vec<Vec<Call>> =
+                texts.iter().map(|text| trace::parse(text).unwrap()).collect();
             let first = fixture();
-            let lines = [&first, &second].into_iter().zip(&calls)
-                .map(|(before, calls)| Line { calls, command: "stack".into(), points: Vec::new(), before }).collect::<Vec<_>>();
+            let lines = [&first, &second]
+                .into_iter()
+                .zip(&calls)
+                .map(|(before, calls)| Line {
+                    calls,
+                    command: "stack".into(),
+                    points: Vec::new(),
+                    before,
+                })
+                .collect::<Vec<_>>();
             crashes(&fixture(), &root(), "/s/w", 0o022, &lines, lines.len(), 0, 7).map(|_| ())
         };
         let made = ["1 mkdir(\"x\", 0755) = 0\n".to_string(), "1 rmdir(\"x\") = 0\n".to_string()];
@@ -2502,7 +3228,11 @@ mod tests {
     #[test]
     fn what_strace_did_not_name_refuses() {
         let unnamed = replayed(&["1 mkdirat(5, \"x\", 0777) = 0\n".to_string()]).err().unwrap();
-        assert!(unnamed.contains("mkdirat of \"x\" is relative to a folder strace could not name"), "{}", unnamed);
+        assert!(
+            unnamed.contains("mkdirat of \"x\" is relative to a folder strace could not name"),
+            "{}",
+            unnamed
+        );
         let unseen = replayed(&["1 fsync(7) = 0\n".to_string()]).err().unwrap();
         assert!(unseen.contains("strace could not name"), "{}", unseen);
     }
@@ -2523,10 +3253,12 @@ mod tests {
     fn a_variant_draws_an_unsynced_folder_mode() {
         let model = replayed(&["1 chmod(\"/s/w\", 0700) = 0\n".to_string()]).unwrap();
         let mut rng = Rng::new(1);
-        let modes: BTreeSet<u32> = (0..64).filter_map(|_| match model.variant(&mut rng).get("w") {
-            Some(Entry::Dir { mode }) => Some(*mode),
-            _ => None,
-        }).collect();
+        let modes: BTreeSet<u32> = (0..64)
+            .filter_map(|_| match model.variant(&mut rng).get("w") {
+                Some(Entry::Dir { mode }) => Some(*mode),
+                _ => None,
+            })
+            .collect();
         assert_eq!(modes, BTreeSet::from([0o700, 0o755]));
     }
 
@@ -2536,7 +3268,13 @@ mod tests {
     /// Revert: leave them to the inert calls → the write lands at offset 0.
     #[test]
     fn offset_moving_reads_move_the_offset() {
-        let after = |read: &str| format!("1 openat(AT_FDCWD</s/w>, \"a\", O_RDWR) = 3</s/w/a>\n{}{}", read, write(1, 3, "/s/w/a", b"x"));
+        let after = |read: &str| {
+            format!(
+                "1 openat(AT_FDCWD</s/w>, \"a\", O_RDWR) = 3</s/w/a>\n{}{}",
+                read,
+                write(1, 3, "/s/w/a", b"x")
+            )
+        };
         let preadv2 = after("1 preadv2(3</s/w/a>, [{iov_base=\"ol\", iov_len=2}], 1, -1, 0) = 2\n");
         assert_eq!(data(&replayed(&[preadv2]).unwrap().volatile_image(), "w/a").unwrap(), b"olx");
         let sent = after("1 sendfile(1<pipe:[4]>, 3</s/w/a>, NULL, 2) = 2\n");
@@ -2555,7 +3293,13 @@ mod tests {
         let mut held = fixture();
         held.insert("w/lock".into(), Entry::File { data: b"/s/w".to_vec(), mode: 0o644 });
         let moment = Moment::After { line: 0, command: "stack".into() };
-        let crashes = [Crash { moment, acknowledged: false, shared: 1, state: State::Durable, image: std::sync::Arc::new(held) }];
+        let crashes = [Crash {
+            moment,
+            acknowledged: false,
+            shared: 1,
+            state: State::Durable,
+            image: std::sync::Arc::new(held),
+        }];
         assert_eq!(stopped(&fixture(), &fixture(), &[], &["/s"]), None);
         let (refusals, not_run) = stopped(&fixture(), &fixture(), &crashes, &["/s"]).unwrap();
         assert!(refusals.is_empty() && not_run.unwrap().contains("w/lock"));
@@ -2599,7 +3343,10 @@ mod tests {
     /// thread's write refuses as never opened.
     #[test]
     fn an_attached_server_s_threads_share_its_descriptors() {
-        let text = format!("5 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_APPEND) = 3</s/w/a>\n{}", write(6, 3, "/s/w/a", b"+served"));
+        let text = format!(
+            "5 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_APPEND) = 3</s/w/a>\n{}",
+            write(6, 3, "/s/w/a", b"+served")
+        );
         let calls = trace::parse(&text).unwrap();
         let mut attached = Replay::new(Model::of(&fixture()).unwrap(), root(), 0o022);
         attached.attached(&calls, 4, "/", |_, _| {}).unwrap();
@@ -2617,30 +3364,79 @@ mod tests {
     #[test]
     fn a_server_s_power_loss_is_reported_as_the_server_s() {
         let graded = Graded {
-            grade: crate::oracle::Grade::Healed, evidence: Default::default(), recoverability: Default::default(),
-            steps: vec![], readbacks: vec![], probes: vec![], unextractable: vec![],
+            grade: crate::oracle::Grade::Healed,
+            evidence: Default::default(),
+            recoverability: Default::default(),
+            steps: vec![],
+            readbacks: vec![],
+            probes: vec![],
+            unextractable: vec![],
         };
-        let moment = Moment::Served { request: Some(1), route: "POST /v1/pallets/{name}".into(), when: "as the server died".into() };
-        let crash = Crash { moment, acknowledged: false, shared: 1, state: State::Durable, image: Default::default() };
+        let moment = Moment::Served {
+            request: Some(1),
+            route: "POST /v1/pallets/{name}".into(),
+            when: "as the server died".into(),
+        };
+        let crash = Crash {
+            moment,
+            acknowledged: false,
+            shared: 1,
+            state: State::Durable,
+            image: Default::default(),
+        };
         let all = vec![ScenarioPower {
-            scenario: "lifted".into(), not_reached: vec!["the run cut at request 3: never request 3".into()],
-            crashes: vec![GradedCrash { crash, op: None, graded, unwatched: None }], ..Default::default()
+            scenario: "lifted".into(),
+            not_reached: vec!["the run cut at request 3: never request 3".into()],
+            crashes: vec![GradedCrash { crash, op: None, graded, unwatched: None }],
+            ..Default::default()
         }];
         let summary = summarize_as(&all, kill::Side::Server);
         assert_eq!(summary.cell, Cell::Run);
         assert_eq!(summary.rows.len(), 1);
-        assert_eq!((summary.rows[0].category, summary.rows[0].binding.as_str()), (Category::PowerLossServer, "forklift-server"));
-        assert_eq!(summary.rows[0].scenario, "lifted power server, run cut at request 2 POST /v1/pallets/{name}: as the server died");
-        let checks: Vec<&str> = summary.completeness.iter().map(|check| check.check.as_str()).collect();
-        assert_eq!(checks[..4], ["server power-loss states", "server power-loss soundness", "server power-loss states ran", "server power-loss cuts reached"]);
-        assert_eq!(checks[4..], ["server power loss of lifted, states between durable and volatile: metadata committed, data not: requested 0, graded 0 distinct; one file torn: requested 0, graded 0 distinct; seeded variants: requested 0, graded 0 distinct"]);
-        assert_eq!(summary.completeness[3].missing, ["lifted: the run cut at request 3: never request 3"]);
+        assert_eq!(
+            (summary.rows[0].category, summary.rows[0].binding.as_str()),
+            (Category::PowerLossServer, "forklift-server")
+        );
+        assert_eq!(
+            summary.rows[0].scenario,
+            "lifted power server, run cut at request 2 POST /v1/pallets/{name}: as the server died"
+        );
+        let checks: Vec<&str> =
+            summary.completeness.iter().map(|check| check.check.as_str()).collect();
+        assert_eq!(
+            checks[..4],
+            [
+                "server power-loss states",
+                "server power-loss soundness",
+                "server power-loss states ran",
+                "server power-loss cuts reached"
+            ]
+        );
+        assert_eq!(
+            checks[4..],
+            [
+                "server power loss of lifted, states between durable and volatile: metadata committed, data not: requested 0, graded 0 distinct; one file torn: requested 0, graded 0 distinct; seeded variants: requested 0, graded 0 distinct"
+            ]
+        );
+        assert_eq!(
+            summary.completeness[3].missing,
+            ["lifted: the run cut at request 3: never request 3"]
+        );
         let client = summarize(&all);
         assert_eq!(client.rows[0].category, Category::PowerLossClient);
         assert_eq!(client.completeness.len(), 4, "a client's power loss has no cuts");
         // A scenario whose replay refused graded no state, so it claims no states between.
-        let refused = vec![ScenarioPower { scenario: "lifted".into(), refusals: vec!["unmodelled".into()], ..Default::default() }];
-        assert!(summarize(&refused).completeness.iter().all(|check| !check.check.contains("states between")));
+        let refused = vec![ScenarioPower {
+            scenario: "lifted".into(),
+            refusals: vec!["unmodelled".into()],
+            ..Default::default()
+        }];
+        assert!(
+            summarize(&refused)
+                .completeness
+                .iter()
+                .all(|check| !check.check.contains("states between"))
+        );
     }
 
     /// A crash moment's label names its line, so two lines' moments at the same call read apart.
@@ -2648,7 +3444,8 @@ mod tests {
     /// Revert: leave the line out → both read `stack before fsync at traced call 4`.
     #[test]
     fn a_moment_label_names_its_line() {
-        let moment = |line| Moment::Synced { line, command: "stack".into(), call: 3, name: "fsync".into() };
+        let moment =
+            |line| Moment::Synced { line, command: "stack".into(), call: 3, name: "fsync".into() };
         assert_eq!(moment(1).label(), "line 2 stack before fsync at traced call 4");
         assert_ne!(moment(0).label(), moment(1).label());
     }
@@ -2660,10 +3457,27 @@ mod tests {
     /// races the harness's daemon; take a harness failure for an exit → it grades unwatched.
     #[test]
     fn a_copy_no_daemon_would_watch_is_graded_unwatched_under_a_guard() {
-        let exited = watching::<(), _>(Ok(Err("the fsmonitor daemon exited with code 128 before it watched".into())), || "guard").unwrap();
-        assert_eq!(exited, (None, Some("guard"), Some("the fsmonitor daemon exited with code 128 before it watched".to_string())));
+        let exited = watching::<(), _>(
+            Ok(Err("the fsmonitor daemon exited with code 128 before it watched".into())),
+            || "guard",
+        )
+        .unwrap();
+        assert_eq!(
+            exited,
+            (
+                None,
+                Some("guard"),
+                Some("the fsmonitor daemon exited with code 128 before it watched".to_string())
+            )
+        );
         assert_eq!(watching(Ok(Ok(Some(()))), || "guard").unwrap(), (Some(()), None, None));
-        assert!(watching::<(), _>(Err(RunError::Io("starting the fsmonitor daemon: EAGAIN".into())), || "guard").is_err());
+        assert!(
+            watching::<(), _>(
+                Err(RunError::Io("starting the fsmonitor daemon: EAGAIN".into())),
+                || "guard"
+            )
+            .is_err()
+        );
     }
 
     /// A client's moment names the line it is in or after, which its row pairs by; a server's
@@ -2674,10 +3488,25 @@ mod tests {
     fn a_moment_names_its_line() {
         assert_eq!(Moment::After { line: 1, command: "stack".into() }.line(), Some(1));
         assert_eq!(Moment::Ending { line: 2, command: "stack".into() }.line(), Some(2));
-        assert_eq!(Moment::Synced { line: 3, command: "stack".into(), call: 0, name: "fsync".into() }.line(), Some(3));
-        assert_eq!(Moment::Served { request: None, route: String::new(), when: String::new() }.line(), None);
+        assert_eq!(
+            Moment::Synced { line: 3, command: "stack".into(), call: 0, name: "fsync".into() }
+                .line(),
+            Some(3)
+        );
+        assert_eq!(
+            Moment::Served { request: None, route: String::new(), when: String::new() }.line(),
+            None
+        );
         let point = kill::Point {
-            line: 4, call: 0, command: "stack".into(), op: String::new(), name: "write".into(), aim: kill::Aim::Position, when: 1, base: String::new(), sampled: false,
+            line: 4,
+            call: 0,
+            command: "stack".into(),
+            op: String::new(),
+            name: "write".into(),
+            aim: kill::Aim::Position,
+            when: 1,
+            base: String::new(),
+            sampled: false,
             target: kill::Identity { detail: String::new(), paths: vec![] },
         };
         assert_eq!(Moment::During { point }.line(), Some(4));
@@ -2693,32 +3522,99 @@ mod tests {
     #[test]
     fn a_git_subject_s_power_loss_is_its_own() {
         let graded = Graded {
-            grade: crate::oracle::Grade::DataLost, evidence: Default::default(), recoverability: Default::default(),
-            steps: vec![], readbacks: vec![], probes: vec![], unextractable: vec![],
+            grade: crate::oracle::Grade::DataLost,
+            evidence: Default::default(),
+            recoverability: Default::default(),
+            steps: vec![],
+            readbacks: vec![],
+            probes: vec![],
+            unextractable: vec![],
         };
-        let crash = Crash { moment: Moment::After { line: 0, command: "commit".into() }, acknowledged: true, shared: 1, state: State::Durable, image: Default::default() };
+        let crash = Crash {
+            moment: Moment::After { line: 0, command: "commit".into() },
+            acknowledged: true,
+            shared: 1,
+            state: State::Durable,
+            image: Default::default(),
+        };
         let all = vec![
-            ScenarioPower { scenario: "history".into(), subject: Tool::Forklift, paired: true, not_run: Some("path-bound".into()), ..Default::default() },
-            ScenarioPower { scenario: "history".into(), subject: Tool::Git, paired: true,
-                crashes: vec![GradedCrash { crash: crash.clone(), op: Some("record".into()), graded: graded.clone(), unwatched: Some("the fsmonitor daemon exited with code 128 before it watched".into()) }], ..Default::default() },
-            ScenarioPower { scenario: "branched".into(), subject: Tool::Git, paired: true, refusals: vec!["the replay does not reproduce the run".into()], ..Default::default() },
-            ScenarioPower { scenario: "parked".into(), subject: Tool::GitTuned, not_run: Some("background maintenance".into()), ..Default::default() },
+            ScenarioPower {
+                scenario: "history".into(),
+                subject: Tool::Forklift,
+                paired: true,
+                not_run: Some("path-bound".into()),
+                ..Default::default()
+            },
+            ScenarioPower {
+                scenario: "history".into(),
+                subject: Tool::Git,
+                paired: true,
+                crashes: vec![GradedCrash {
+                    crash: crash.clone(),
+                    op: Some("record".into()),
+                    graded: graded.clone(),
+                    unwatched: Some(
+                        "the fsmonitor daemon exited with code 128 before it watched".into(),
+                    ),
+                }],
+                ..Default::default()
+            },
+            ScenarioPower {
+                scenario: "branched".into(),
+                subject: Tool::Git,
+                paired: true,
+                refusals: vec!["the replay does not reproduce the run".into()],
+                ..Default::default()
+            },
+            ScenarioPower {
+                scenario: "parked".into(),
+                subject: Tool::GitTuned,
+                not_run: Some("background maintenance".into()),
+                ..Default::default()
+            },
         ];
         let summary = summarize(&all);
-        assert_eq!(summary.cell, Cell::not_run("no power-loss state was graded"), "the lane's cell is forklift's");
+        assert_eq!(
+            summary.cell,
+            Cell::not_run("no power-loss state was graded"),
+            "the lane's cell is forklift's"
+        );
         assert_eq!(summary.rows.len(), 1);
         let row = &summary.rows[0];
         assert_eq!((row.subject, row.binding.as_str()), (Tool::Git, "git"));
-        assert_eq!(row.pairing, Some(Pairing { scenario: "history".into(), target: Target::Fault { lane: FaultLane::Power, op: "record".into() }, directions: vec![] }));
+        assert_eq!(
+            row.pairing,
+            Some(Pairing {
+                scenario: "history".into(),
+                target: Target::Fault { lane: FaultLane::Power, op: "record".into() },
+                directions: vec![]
+            })
+        );
         assert_eq!(row.detail.as_deref(), Some("git-power-history.json#/crashes/0/graded"));
         assert!(row.note.as_deref().unwrap().contains("graded without the fsmonitor daemon: the fsmonitor daemon exited with code 128 before it watched"));
-        let check = |name: &str| summary.completeness.iter().find(|check| check.check == name).unwrap_or_else(|| panic!("no check {}", name));
-        assert_eq!(check("power-loss soundness, git").subject, None, "what refused git's replay is the run's");
-        assert_eq!(check("power-loss soundness, git").missing, ["branched: the replay does not reproduce the run"]);
+        let check = |name: &str| {
+            summary
+                .completeness
+                .iter()
+                .find(|check| check.check == name)
+                .unwrap_or_else(|| panic!("no check {}", name))
+        };
+        assert_eq!(
+            check("power-loss soundness, git").subject,
+            None,
+            "what refused git's replay is the run's"
+        );
+        assert_eq!(
+            check("power-loss soundness, git").missing,
+            ["branched: the replay does not reproduce the run"]
+        );
         assert_eq!(check("power-loss states ran, git").subject, None);
         assert_eq!(check("power-loss states, git").subject, Some(Tool::Git));
         assert_eq!(check("power loss of parked, git-tuned").subject, Some(Tool::GitTuned));
-        assert_eq!(check("power loss of parked, git-tuned").cell, Cell::not_run("background maintenance"));
+        assert_eq!(
+            check("power loss of parked, git-tuned").cell,
+            Cell::not_run("background maintenance")
+        );
         assert_eq!(check("power-loss states, git-tuned").missing, ["no scenario's power loss ran"]);
         assert_eq!(check("power loss of history").subject, Some(Tool::Forklift));
         assert!(check("power-loss soundness").missing.is_empty());
@@ -2726,7 +3622,17 @@ mod tests {
         assert_eq!(summarize(&all[..2]).cell, Cell::not_run("no power-loss state was graded"));
         // A server's state pairs with nothing, nor does an unpaired scenario's row.
         assert_eq!(summarize_as(&all[1..2], kill::Side::Server).rows[0].pairing, None);
-        let unpaired = vec![ScenarioPower { scenario: "compacted".into(), subject: Tool::Git, crashes: vec![GradedCrash { crash, op: Some("record".into()), graded, unwatched: None }], ..Default::default() }];
+        let unpaired = vec![ScenarioPower {
+            scenario: "compacted".into(),
+            subject: Tool::Git,
+            crashes: vec![GradedCrash {
+                crash,
+                op: Some("record".into()),
+                graded,
+                unwatched: None,
+            }],
+            ..Default::default()
+        }];
         assert_eq!(summarize(&unpaired).rows[0].pairing, None);
         assert_eq!(summarize_as(&unpaired, kill::Side::Server).rows[0].pairing, None);
     }
@@ -2740,24 +3646,57 @@ mod tests {
     #[test]
     fn a_daemon_s_own_files_are_left_out_of_the_scan() {
         let name = "git";
-        let git = std::env::split_paths(&std::env::var_os("PATH").expect("a PATH")).map(|folder| folder.join(name))
-            .find(|path| path.is_file()).expect("a git on PATH");
+        let git = std::env::split_paths(&std::env::var_os("PATH").expect("a PATH"))
+            .map(|folder| folder.join(name))
+            .find(|path| path.is_file())
+            .expect("a git on PATH");
         if !crate::runner::has_fsmonitor_daemon(&git) {
             return;
         }
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let scratch = Scratch::create(&std::env::temp_dir().join(format!("proof-load-daemon-scan-{}-{}", std::process::id(), nanos))).unwrap();
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let scratch = Scratch::create(&std::env::temp_dir().join(format!(
+            "proof-load-daemon-scan-{}-{}",
+            std::process::id(),
+            nanos
+        )))
+        .unwrap();
         let search = crate::scrub::search_path(Some(&git), std::env::var_os("PATH"));
-        let environment = crate::scrub::Environment::scrubbed(&scratch, search, &BTreeMap::new()).unwrap();
-        let init = crate::tool::run(&crate::tool::Invocation { program: git.clone(), arguments: vec!["init".into(), "-q".into()], directory: scratch.work(), limit: std::time::Duration::from_secs(30) }, &scratch, &environment).unwrap();
+        let environment =
+            crate::scrub::Environment::scrubbed(&scratch, search, &BTreeMap::new()).unwrap();
+        let init = crate::tool::run(
+            &crate::tool::Invocation {
+                program: git.clone(),
+                arguments: vec!["init".into(), "-q".into()],
+                directory: scratch.work(),
+                limit: std::time::Duration::from_secs(30),
+            },
+            &scratch,
+            &environment,
+        )
+        .unwrap();
         assert!(init.succeeded());
-        let (daemon, _) = crate::runner::FsmonitorDaemon::start(&git, &scratch.work(), &scratch, &environment, std::time::Duration::from_secs(60)).unwrap();
-        assert!(scan(scratch.root()).unwrap_err().to_string().contains("neither file, folder nor link"), "the daemon keeps no socket in the work tree");
+        let (daemon, _) = crate::runner::FsmonitorDaemon::start(
+            &git,
+            &scratch.work(),
+            &scratch,
+            &environment,
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap();
+        assert!(
+            scan(scratch.root()).unwrap_err().to_string().contains("neither file, folder nor link"),
+            "the daemon keeps no socket in the work tree"
+        );
         let unscanned = kill::daemon_owned(&scratch);
         assert_eq!(unscanned, ["work/.git/fsmonitor--daemon", "work/.git/fsmonitor--daemon.ipc"]);
         let scanned = scan_except(scratch.root(), &unscanned).unwrap();
         assert!(scanned.contains_key("work/.git/config"));
-        assert!(scanned.keys().all(|path| !path.contains("fsmonitor--daemon")), "{:?}", scanned.keys().filter(|path| path.contains("fsmonitor")).collect::<Vec<_>>());
+        assert!(
+            scanned.keys().all(|path| !path.contains("fsmonitor--daemon")),
+            "{:?}",
+            scanned.keys().filter(|path| path.contains("fsmonitor")).collect::<Vec<_>>()
+        );
         drop(daemon);
         let _ = remove_tree(scratch.root());
     }
@@ -2770,14 +3709,24 @@ mod tests {
     /// unshare a whole process for one thread → its other threads lose their descriptors.
     #[test]
     fn an_unsharing_close_range_leaves_the_shared_table_whole() {
-        let text = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n\
+        let text = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n\
             1 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|SIGCHLD) = 9\n\
-            9 close_range(3, 4294967295, CLOSE_RANGE_UNSHARE) = 0\n{}", write(1, 3, "/s/w/a", b"x"));
+            9 close_range(3, 4294967295, CLOSE_RANGE_UNSHARE) = 0\n{}",
+            write(1, 3, "/s/w/a", b"x")
+        );
         assert_eq!(data(&replayed(&[text]).unwrap().volatile_image(), "w/a").unwrap(), b"xld");
-        let owner = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n\
+        let owner = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n\
             1 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|SIGCHLD) = 9\n\
-            1 close_range(3, 4294967295, CLOSE_RANGE_UNSHARE) = 0\n{}", write(9, 3, "/s/w/a", b"x"));
-        assert_eq!(data(&replayed(&[owner]).unwrap().volatile_image(), "w/a").unwrap(), b"xld", "the owner unshared, the child keeps it");
+            1 close_range(3, 4294967295, CLOSE_RANGE_UNSHARE) = 0\n{}",
+            write(9, 3, "/s/w/a", b"x")
+        );
+        assert_eq!(
+            data(&replayed(&[owner]).unwrap().volatile_image(), "w/a").unwrap(),
+            b"xld",
+            "the owner unshared, the child keeps it"
+        );
         let threaded = "1 clone(child_stack=0x1, flags=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM) = 2\n\
             2 close_range(3, 4294967295, CLOSE_RANGE_UNSHARE) = 0\n".to_string();
         assert!(replayed(&[threaded]).unwrap_err().contains("many threads"));
@@ -2791,10 +3740,12 @@ mod tests {
         let changed = "1 chmod(\"a\", 0600) = 0\n".to_string();
         let model = replayed(&[changed]).unwrap();
         let mut rng = Rng::new(1);
-        let modes: BTreeSet<u32> = (0..64).filter_map(|_| match model.variant(&mut rng).get("w/a") {
-            Some(Entry::File { mode, .. }) => Some(*mode),
-            _ => None,
-        }).collect();
+        let modes: BTreeSet<u32> = (0..64)
+            .filter_map(|_| match model.variant(&mut rng).get("w/a") {
+                Some(Entry::File { mode, .. }) => Some(*mode),
+                _ => None,
+            })
+            .collect();
         assert_eq!(modes, BTreeSet::from([0o600, 0o644]));
     }
 
@@ -2804,7 +3755,10 @@ mod tests {
     /// Revert: draw each path on its own → `a` and `b` come back with different bytes.
     #[test]
     fn a_variant_draws_a_hard_linked_file_once() {
-        let linked = format!("1 link(\"a\", \"b\") = 0\n1 openat(AT_FDCWD</s/w>, \".\", O_RDONLY|O_DIRECTORY) = 4</s/w>\n1 fsync(4</s/w>) = 0\n{}", rewrite(false));
+        let linked = format!(
+            "1 link(\"a\", \"b\") = 0\n1 openat(AT_FDCWD</s/w>, \".\", O_RDONLY|O_DIRECTORY) = 4</s/w>\n1 fsync(4</s/w>) = 0\n{}",
+            rewrite(false)
+        );
         let model = replayed(&[linked]).unwrap();
         let mut rng = Rng::new(3);
         let mut both = 0;
@@ -2824,9 +3778,12 @@ mod tests {
     /// Revert: look the deleted path up → the fsync refuses as naming another file.
     #[test]
     fn a_descriptor_on_a_replaced_file_holds_the_old_one() {
-        let replaced = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_RDONLY) = 3</s/w/a>\n\
+        let replaced = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_RDONLY) = 3</s/w/a>\n\
             1 openat(AT_FDCWD</s/w>, \"a.tmp\", O_WRONLY|O_CREAT|O_EXCL, 0644) = 4</s/w/a.tmp>\n{}\
-            1 rename(\"a.tmp\", \"a\") = 0\n1 fsync(3</s/w/a (deleted)>) = 0\n", write(1, 4, "/s/w/a.tmp", b"new"));
+            1 rename(\"a.tmp\", \"a\") = 0\n1 fsync(3</s/w/a (deleted)>) = 0\n",
+            write(1, 4, "/s/w/a.tmp", b"new")
+        );
         let model = replayed(&[replaced]).unwrap();
         assert_eq!(data(&model.volatile_image(), "w/a").unwrap(), b"new");
     }
@@ -2836,7 +3793,8 @@ mod tests {
     /// Revert: fall back to 0644 → the replay goes on with a mode the trace never stated.
     #[test]
     fn a_create_with_no_mode_refuses() {
-        let unstated = "1 openat(AT_FDCWD</s/w>, \"n\", O_WRONLY|O_CREAT) = 3</s/w/n>\n".to_string();
+        let unstated =
+            "1 openat(AT_FDCWD</s/w>, \"n\", O_WRONLY|O_CREAT) = 3</s/w/n>\n".to_string();
         let refused = replayed(&[unstated]).err().unwrap();
         assert!(refused.contains("no octal mode"), "{}", refused);
     }
@@ -2846,7 +3804,13 @@ mod tests {
     /// Revert: promote the whole node on fdatasync → the crash keeps the new mode.
     #[test]
     fn an_fdatasync_keeps_the_synced_mode() {
-        let synced = |call: &str| format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n1 fchmod(3</s/w/a>, 0600) = 0\n{}1 {}(3</s/w/a>) = 0\n", write(1, 3, "/s/w/a", b"new"), call);
+        let synced = |call: &str| {
+            format!(
+                "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n1 fchmod(3</s/w/a>, 0600) = 0\n{}1 {}(3</s/w/a>) = 0\n",
+                write(1, 3, "/s/w/a", b"new"),
+                call
+            )
+        };
         let durable = replayed(&[synced("fdatasync")]).unwrap().durable_image();
         assert_eq!(durable.get("w/a"), Some(&Entry::File { data: b"new".to_vec(), mode: 0o644 }));
         let durable = replayed(&[synced("fsync")]).unwrap().durable_image();
@@ -2860,12 +3824,22 @@ mod tests {
     /// back.
     #[test]
     fn an_overwrite_in_place_tears_in_place() {
-        let overwritten = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n{}", write(1, 3, "/s/w/a", b"new"));
+        let overwritten = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n{}",
+            write(1, 3, "/s/w/a", b"new")
+        );
         let model = replayed(&[overwritten]).unwrap();
         let mut rng = Rng::new(5);
-        let torn: BTreeSet<Vec<u8>> = (0..200).map(|_| data(&model.variant(&mut rng), "w/a").unwrap()).collect();
+        let torn: BTreeSet<Vec<u8>> =
+            (0..200).map(|_| data(&model.variant(&mut rng), "w/a").unwrap()).collect();
         assert!(torn.iter().any(|held| held != b"old" && held != b"new"), "{:?}", torn);
-        assert!(torn.iter().all(|held| (0..=3).any(|landed| held[..landed] == b"new"[..landed] && held[landed..] == b"old"[landed..])), "{:?}", torn);
+        assert!(
+            torn.iter()
+                .all(|held| (0..=3).any(|landed| held[..landed] == b"new"[..landed]
+                    && held[landed..] == b"old"[landed..])),
+            "{:?}",
+            torn
+        );
     }
 
     /// Files and folders are made under the umask the command started under, or the one it set.
@@ -2892,9 +3866,20 @@ mod tests {
     /// outside one → it reads as promising nothing.
     #[test]
     fn a_syncfs_outside_the_area_refuses() {
-        let synced = |fd: &str| format!("{}1 openat(AT_FDCWD</s/w>, \"{}\", O_RDONLY) = 4<{}>\n1 syncfs(4<{}>) = 0\n", rewrite(false), fd, fd, fd);
+        let synced = |fd: &str| {
+            format!(
+                "{}1 openat(AT_FDCWD</s/w>, \"{}\", O_RDONLY) = 4<{}>\n1 syncfs(4<{}>) = 0\n",
+                rewrite(false),
+                fd,
+                fd,
+                fd
+            )
+        };
         assert!(replayed(&[synced("/t/x")]).unwrap_err().contains("may or may not cover"));
-        assert_eq!(data(&replayed(&[synced("/s/w/a")]).unwrap().durable_image(), "w/a").unwrap(), b"new");
+        assert_eq!(
+            data(&replayed(&[synced("/s/w/a")]).unwrap().durable_image(), "w/a").unwrap(),
+            b"new"
+        );
     }
 
     /// A failed close frees its number all the same, and a descriptor strace names as another file
@@ -2904,9 +3889,15 @@ mod tests {
     /// table → the byte meant for `b` lands in `a`.
     #[test]
     fn a_descriptor_is_held_only_while_it_names_its_file() {
-        let closed = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n1 close(3</s/w/a>) = -1 EINTR (Interrupted system call)\n{}", write(1, 3, "/s/w/a", b"x"));
+        let closed = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n1 close(3</s/w/a>) = -1 EINTR (Interrupted system call)\n{}",
+            write(1, 3, "/s/w/a", b"x")
+        );
         assert!(replayed(&[closed]).unwrap_err().contains("never seen opened"));
-        let other = format!("1 openat(AT_FDCWD</s/w>, \"b\", O_WRONLY|O_CREAT, 0644) = 4</s/w/b>\n1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n{}", write(1, 3, "/s/w/b", b"x"));
+        let other = format!(
+            "1 openat(AT_FDCWD</s/w>, \"b\", O_WRONLY|O_CREAT, 0644) = 4</s/w/b>\n1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n{}",
+            write(1, 3, "/s/w/b", b"x")
+        );
         assert!(replayed(&[other]).unwrap_err().contains("not the file the replay saw opened"));
     }
 
@@ -2920,12 +3911,38 @@ mod tests {
     fn one_state_on_two_trails_is_two_crashes() {
         let texts = [rewrite(false), rewrite(false)];
         let calls: Vec<Vec<Call>> = texts.iter().map(|text| trace::parse(text).unwrap()).collect();
-        let points: Vec<Vec<Point>> = calls.iter().enumerate()
-            .map(|(line, calls)| kill::enumerate(calls, line, "stack", &kill::Subject { binary: "/b/forklift".into(), exec_path: None }, &root(), "/s/w", |_| true).unwrap().points).collect();
+        let points: Vec<Vec<Point>> = calls
+            .iter()
+            .enumerate()
+            .map(|(line, calls)| {
+                kill::enumerate(
+                    calls,
+                    line,
+                    "stack",
+                    &kill::Subject { binary: "/b/forklift".into(), exec_path: None },
+                    &root(),
+                    "/s/w",
+                    |_| true,
+                )
+                .unwrap()
+                .points
+            })
+            .collect();
         let starts = starts(&texts);
-        let lines: Vec<Line> = calls.iter().zip(&points).zip(&starts)
-            .map(|((calls, points), before)| Line { calls, command: "stack".into(), points: points.iter().collect(), before }).collect();
-        let crashes = durable(crashes(&fixture(), &root(), "/s/w", 0o022, &lines, lines.len(), 0, 7).unwrap().crashes);
+        let lines: Vec<Line> = calls
+            .iter()
+            .zip(&points)
+            .zip(&starts)
+            .map(|((calls, points), before)| Line {
+                calls,
+                command: "stack".into(),
+                points: points.iter().collect(),
+                before,
+            })
+            .collect();
+        let crashes = durable(
+            crashes(&fixture(), &root(), "/s/w", 0o022, &lines, lines.len(), 0, 7).unwrap().crashes,
+        );
         assert!(crashes.iter().all(|crash| data(&crash.image, "w/a").unwrap() == b"old"));
         let trails: Vec<(usize, bool)> = crashes.iter().map(|crash| crash.moment.trail()).collect();
         assert_eq!(trails, [(0, true), (1, false), (1, true), (2, false)]);
@@ -2939,8 +3956,10 @@ mod tests {
     /// back `old` though its truncate landed.
     #[test]
     fn the_ordered_state_has_the_calls_names_and_the_synced_bytes() {
-        let created = format!("1 openat(AT_FDCWD</s/w>, \"b\", O_WRONLY|O_CREAT|O_EXCL, 0644) = 3</s/w/b>\n{}1 close(3</s/w/b>) = 0\n1 rename(\"a\", \"c\") = 0\n",
-            write(1, 3, "/s/w/b", b"bb"));
+        let created = format!(
+            "1 openat(AT_FDCWD</s/w>, \"b\", O_WRONLY|O_CREAT|O_EXCL, 0644) = 3</s/w/b>\n{}1 close(3</s/w/b>) = 0\n1 rename(\"a\", \"c\") = 0\n",
+            write(1, 3, "/s/w/b", b"bb")
+        );
         let model = replayed(&[created]).unwrap();
         let ordered = model.ordered_image();
         assert_eq!(data(&ordered, "w/b").unwrap(), b"");
@@ -2962,29 +3981,74 @@ mod tests {
     /// → the grown file's new header never tears, and neither does a cut file's.
     #[test]
     fn a_torn_file_is_never_cut_below_its_synced_bytes() {
-        let forms = |kept: &[u8], made: &[u8], cut| torn_forms(kept, made, cut).into_iter().map(|(form, data)| (form, String::from_utf8(data).unwrap())).collect::<Vec<_>>();
-        assert_eq!(forms(b"old", b"olders", None), [(Form::ZeroTail, "old\0\0\0".to_string()), (Form::HalfTail, "olde".to_string())]);
-        assert_eq!(forms(b"old", b"newer", Some(0)), [(Form::Cut, String::new()), (Form::ZeroTail, "\0\0\0\0\0".to_string()), (Form::HalfTail, "ne".to_string())]);
-        assert_eq!(forms(b"old", b"olx", Some(2)), [(Form::Cut, "ol".to_string()), (Form::ZeroTail, "ol\0".to_string())]);
+        let forms = |kept: &[u8], made: &[u8], cut| {
+            torn_forms(kept, made, cut)
+                .into_iter()
+                .map(|(form, data)| (form, String::from_utf8(data).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            forms(b"old", b"olders", None),
+            [(Form::ZeroTail, "old\0\0\0".to_string()), (Form::HalfTail, "olde".to_string())]
+        );
+        assert_eq!(
+            forms(b"old", b"newer", Some(0)),
+            [
+                (Form::Cut, String::new()),
+                (Form::ZeroTail, "\0\0\0\0\0".to_string()),
+                (Form::HalfTail, "ne".to_string())
+            ]
+        );
+        assert_eq!(
+            forms(b"old", b"olx", Some(2)),
+            [(Form::Cut, "ol".to_string()), (Form::ZeroTail, "ol\0".to_string())]
+        );
         assert_eq!(forms(b"old", b"new", None), [(Form::HalfOverwritten, "nld".to_string())]);
         // A change of one byte has no half: it lands whole or not at all.
         assert!(forms(b"old", b"olx", None).is_empty());
         // A file cut part way and rewritten below the cut tears in place on the cut base.
-        assert_eq!(forms(b"abcdefgh", b"XYcd", Some(4)), [(Form::Cut, "abcd".to_string()), (Form::HalfOverwritten, "Xbcd".to_string())]);
+        assert_eq!(
+            forms(b"abcdefgh", b"XYcd", Some(4)),
+            [(Form::Cut, "abcd".to_string()), (Form::HalfOverwritten, "Xbcd".to_string())]
+        );
         // A file rewritten in place and grown tears in place too, at its synced length.
-        assert_eq!(forms(b"HDR1body", b"NEW2bodyMORE", None),
-            [(Form::ZeroTail, "HDR1body\0\0\0\0".to_string()), (Form::HalfTail, "HDR1bodyMO".to_string()), (Form::HalfOverwritten, "NER1body".to_string())]);
+        assert_eq!(
+            forms(b"HDR1body", b"NEW2bodyMORE", None),
+            [
+                (Form::ZeroTail, "HDR1body\0\0\0\0".to_string()),
+                (Form::HalfTail, "HDR1bodyMO".to_string()),
+                (Form::HalfOverwritten, "NER1body".to_string())
+            ]
+        );
         // Only the changed bytes tear, wherever in the file they lie.
-        assert_eq!(forms(b"AAAAAAAA", b"AAAAAABB", None), [(Form::HalfOverwritten, "AAAAAABA".to_string())]);
+        assert_eq!(
+            forms(b"AAAAAAAA", b"AAAAAABB", None),
+            [(Form::HalfOverwritten, "AAAAAABA".to_string())]
+        );
         assert!(forms(b"old", b"old", None).is_empty());
     }
 
     /// The crash states of one line, every kind among them.
     fn found(text: &str) -> Found {
         let calls = trace::parse(text).unwrap();
-        let points = kill::enumerate(&calls, 0, "stack", &kill::Subject { binary: "/b/forklift".into(), exec_path: None }, &root(), "/s/w", |_| true).unwrap().points;
+        let points = kill::enumerate(
+            &calls,
+            0,
+            "stack",
+            &kill::Subject { binary: "/b/forklift".into(), exec_path: None },
+            &root(),
+            "/s/w",
+            |_| true,
+        )
+        .unwrap()
+        .points;
         let first = fixture();
-        let lines = [Line { calls: &calls, command: "stack".into(), points: points.iter().collect(), before: &first }];
+        let lines = [Line {
+            calls: &calls,
+            command: "stack".into(),
+            points: points.iter().collect(),
+            before: &first,
+        }];
         crashes(&fixture(), &root(), "/s/w", 0o022, &lines, lines.len(), 0, 0).unwrap()
     }
 
@@ -2997,10 +4061,18 @@ mod tests {
     #[test]
     fn a_file_is_torn_under_every_durable_name_of_its_inode() {
         // The rename is not synced, but the fsync of `d` after it moves the durable state on.
-        let text = format!("1 link(\"a\", \"b\") = 0\n1 openat(AT_FDCWD</s/w>, \".\", O_RDONLY|O_DIRECTORY) = 4</s/w>\n1 fsync(4</s/w>) = 0\n\
+        let text = format!(
+            "1 link(\"a\", \"b\") = 0\n1 openat(AT_FDCWD</s/w>, \".\", O_RDONLY|O_DIRECTORY) = 4</s/w>\n1 fsync(4</s/w>) = 0\n\
             1 rename(\"a\", \"c\") = 0\n1 openat(AT_FDCWD</s/w>, \"d\", O_WRONLY|O_CREAT|O_EXCL, 0644) = 5</s/w/d>\n{}1 fsync(5</s/w/d>) = 0\n\
-            1 openat(AT_FDCWD</s/w>, \"c\", O_WRONLY|O_APPEND) = 3</s/w/c>\n{}1 close(3</s/w/c>) = 0\n", write(1, 5, "/s/w/d", b"d"), write(1, 3, "/s/w/c", b"er"));
-        let torn: Vec<Crash> = found(&text).crashes.into_iter().filter(|crash| matches!(crash.state, State::Torn { .. })).collect();
+            1 openat(AT_FDCWD</s/w>, \"c\", O_WRONLY|O_APPEND) = 3</s/w/c>\n{}1 close(3</s/w/c>) = 0\n",
+            write(1, 5, "/s/w/d", b"d"),
+            write(1, 3, "/s/w/c", b"er")
+        );
+        let torn: Vec<Crash> = found(&text)
+            .crashes
+            .into_iter()
+            .filter(|crash| matches!(crash.state, State::Torn { .. }))
+            .collect();
         assert!(!torn.is_empty());
         for crash in &torn {
             assert!(!crash.image.contains_key("w/c"), "{:?}", crash.state);
@@ -3018,16 +4090,30 @@ mod tests {
     #[test]
     fn a_file_written_in_chunks_tears_once_per_form() {
         let chunks: String = (0..4).map(|_| write(1, 3, "/s/w/a", b"ab")).collect();
-        let text = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_APPEND) = 3</s/w/a>\n{}1 close(3</s/w/a>) = 0\n", chunks);
+        let text = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_APPEND) = 3</s/w/a>\n{}1 close(3</s/w/a>) = 0\n",
+            chunks
+        );
         let Found { crashes, requested, .. } = found(&text);
-        let torn: Vec<((usize, bool), Form, Vec<u8>)> = crashes.iter().filter_map(|crash| match &crash.state {
-            State::Torn { form, .. } => Some((crash.moment.trail(), *form, data(&crash.image, "w/a").unwrap())),
-            _ => None,
-        }).collect();
-        let kept: BTreeSet<((usize, bool), Form)> = torn.iter().map(|(trail, form, _)| (*trail, *form)).collect();
+        let torn: Vec<((usize, bool), Form, Vec<u8>)> = crashes
+            .iter()
+            .filter_map(|crash| match &crash.state {
+                State::Torn { form, .. } => {
+                    Some((crash.moment.trail(), *form, data(&crash.image, "w/a").unwrap()))
+                }
+                _ => None,
+            })
+            .collect();
+        let kept: BTreeSet<((usize, bool), Form)> =
+            torn.iter().map(|(trail, form, _)| (*trail, *form)).collect();
         assert_eq!(kept.len(), torn.len(), "{:?}", torn);
         // Inside the line, and after it.
-        assert_eq!(kept.iter().map(|(trail, _)| *trail).collect::<BTreeSet<_>>().len(), 2, "{:?}", torn);
+        assert_eq!(
+            kept.iter().map(|(trail, _)| *trail).collect::<BTreeSet<_>>().len(),
+            2,
+            "{:?}",
+            torn
+        );
         for (_, form, held) in &torn {
             match form {
                 Form::ZeroTail => assert_eq!(held, b"old\0\0\0\0\0\0\0\0"),
@@ -3046,11 +4132,22 @@ mod tests {
     #[test]
     fn a_state_two_kinds_leave_is_the_more_realistic_one() {
         let Found { crashes, requested, .. } = found(&rewrite(false));
-        let durable: BTreeSet<(String, bool, (usize, bool))> = crashes.iter().filter(|crash| crash.state == State::Durable)
-            .map(|crash| (digest(&crash.image), crash.acknowledged, crash.moment.trail())).collect();
+        let durable: BTreeSet<(String, bool, (usize, bool))> = crashes
+            .iter()
+            .filter(|crash| crash.state == State::Durable)
+            .map(|crash| (digest(&crash.image), crash.acknowledged, crash.moment.trail()))
+            .collect();
         let mut ordered = 0;
         for crash in crashes.iter().filter(|crash| crash.state == State::Ordered) {
-            assert!(!durable.contains(&(digest(&crash.image), crash.acknowledged, crash.moment.trail())), "{}", crash.moment.label());
+            assert!(
+                !durable.contains(&(
+                    digest(&crash.image),
+                    crash.acknowledged,
+                    crash.moment.trail()
+                )),
+                "{}",
+                crash.moment.label()
+            );
             ordered += 1;
         }
         assert!(ordered > 0, "the truncate leaves an ordered state of its own");
@@ -3066,12 +4163,21 @@ mod tests {
     #[test]
     fn a_file_rewritten_to_its_synced_bytes_tears_at_the_cut() {
         // The folder's fsync makes `d` durable; `m` after it keeps the ordered state apart.
-        let text = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_TRUNC) = 3</s/w/a>\n{}1 close(3</s/w/a>) = 0\n\
+        let text = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_TRUNC) = 3</s/w/a>\n{}1 close(3</s/w/a>) = 0\n\
             1 openat(AT_FDCWD</s/w>, \"d\", O_WRONLY|O_CREAT|O_EXCL, 0644) = 5</s/w/d>\n1 close(5</s/w/d>) = 0\n\
-            1 openat(AT_FDCWD</s/w>, \".\", O_RDONLY|O_DIRECTORY) = 4</s/w>\n1 fsync(4</s/w>) = 0\n1 mkdir(\"m\", 0755) = 0\n", write(1, 3, "/s/w/a", b"old"));
-        let later: Vec<Vec<u8>> = found(&text).crashes.iter()
-            .filter(|crash| matches!(crash.state, State::Torn { form: Form::Cut, .. }) && crash.image.contains_key("w/d"))
-            .map(|crash| data(&crash.image, "w/a").unwrap()).collect();
+            1 openat(AT_FDCWD</s/w>, \".\", O_RDONLY|O_DIRECTORY) = 4</s/w>\n1 fsync(4</s/w>) = 0\n1 mkdir(\"m\", 0755) = 0\n",
+            write(1, 3, "/s/w/a", b"old")
+        );
+        let later: Vec<Vec<u8>> = found(&text)
+            .crashes
+            .iter()
+            .filter(|crash| {
+                matches!(crash.state, State::Torn { form: Form::Cut, .. })
+                    && crash.image.contains_key("w/d")
+            })
+            .map(|crash| data(&crash.image, "w/a").unwrap())
+            .collect();
         assert!(!later.is_empty());
         assert!(later.iter().all(|held| held.is_empty()));
     }
@@ -3085,7 +4191,8 @@ mod tests {
     fn a_takeover_keeps_its_moments_and_a_span_is_reported_in_order() {
         let mut collector = Collector::new(0, 0, 0);
         let image = std::sync::Arc::new(fixture());
-        let moment = |call| Moment::Synced { line: 0, command: "stack".into(), call, name: "fsync".into() };
+        let moment =
+            |call| Moment::Synced { line: 0, command: "stack".into(), call, name: "fsync".into() };
         collector.add(moment(1), image.clone(), "x".into(), false, State::Ordered);
         collector.add(moment(2), image.clone(), "x".into(), false, State::Ordered);
         collector.add(moment(3), image.clone(), "x".into(), false, State::Durable);
@@ -3093,11 +4200,27 @@ mod tests {
         assert_eq!(crashes.len(), 1);
         assert_eq!((crashes[0].state.clone(), crashes[0].shared), (State::Durable, 3));
         let chunks: String = (0..2).map(|_| write(1, 3, "/s/w/a", b"ab")).collect();
-        let text = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_APPEND) = 3</s/w/a>\n{}1 fsync(3</s/w/a>) = 0\n1 close(3</s/w/a>) = 0\n", chunks);
+        let text = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_APPEND) = 3</s/w/a>\n{}1 fsync(3</s/w/a>) = 0\n1 close(3</s/w/a>) = 0\n",
+            chunks
+        );
         let crashes = found(&text).crashes;
-        let synced = crashes.iter().position(|crash| crash.state == State::Durable && data(&crash.image, "w/a").unwrap() == b"oldabab").unwrap();
-        let torn = crashes.iter().rposition(|crash| matches!(crash.state, State::Torn { .. })).unwrap();
-        assert!(torn < synced, "{:?}", crashes.iter().map(|crash| (crash.moment.label(), crash.state.label())).collect::<Vec<_>>());
+        let synced = crashes
+            .iter()
+            .position(|crash| {
+                crash.state == State::Durable && data(&crash.image, "w/a").unwrap() == b"oldabab"
+            })
+            .unwrap();
+        let torn =
+            crashes.iter().rposition(|crash| matches!(crash.state, State::Torn { .. })).unwrap();
+        assert!(
+            torn < synced,
+            "{:?}",
+            crashes
+                .iter()
+                .map(|crash| (crash.moment.label(), crash.state.label()))
+                .collect::<Vec<_>>()
+        );
     }
 
     /// A state found without a draw is never reported as a variant: drawing variants leaves every
@@ -3110,20 +4233,51 @@ mod tests {
     fn a_durable_state_a_variant_found_first_stays_durable() {
         // The fsync makes `new` durable; the mkdir after it leaves that state at its own point, so
         // a variant drawn at the fsync that takes `new` matches it.
-        let text = format!("{}1 mkdir(\"n\", 0755) = 0\n", rewrite(true).replace("1 close(3</s/w/a>) = 0\n", ""));
+        let text = format!(
+            "{}1 mkdir(\"n\", 0755) = 0\n",
+            rewrite(true).replace("1 close(3</s/w/a>) = 0\n", "")
+        );
         let calls = trace::parse(&text).unwrap();
-        let points = kill::enumerate(&calls, 0, "stack", &kill::Subject { binary: "/b/forklift".into(), exec_path: None }, &root(), "/s/w", |_| true).unwrap().points;
+        let points = kill::enumerate(
+            &calls,
+            0,
+            "stack",
+            &kill::Subject { binary: "/b/forklift".into(), exec_path: None },
+            &root(),
+            "/s/w",
+            |_| true,
+        )
+        .unwrap()
+        .points;
         let first = fixture();
-        let lines = [Line { calls: &calls, command: "stack".into(), points: points.iter().collect(), before: &first }];
+        let lines = [Line {
+            calls: &calls,
+            command: "stack".into(),
+            points: points.iter().collect(),
+            before: &first,
+        }];
         let durable = |crashes: &[Crash]| -> Vec<(String, usize)> {
-            crashes.iter().filter(|crash| !matches!(crash.state, State::Seeded { .. })).map(|crash| (crash.moment.label(), crash.shared)).collect()
+            crashes
+                .iter()
+                .filter(|crash| !matches!(crash.state, State::Seeded { .. }))
+                .map(|crash| (crash.moment.label(), crash.shared))
+                .collect()
         };
-        let plain = crashes(&fixture(), &root(), "/s/w", 0o022, &lines, lines.len(), 0, 0).unwrap().crashes;
+        let plain =
+            crashes(&fixture(), &root(), "/s/w", 0o022, &lines, lines.len(), 0, 0).unwrap().crashes;
         let mut matched = false;
         for seed in 0..64 {
-            let drawn = crashes(&fixture(), &root(), "/s/w", 0o022, &lines, lines.len(), 8, seed).unwrap().crashes;
+            let drawn = crashes(&fixture(), &root(), "/s/w", 0o022, &lines, lines.len(), 8, seed)
+                .unwrap()
+                .crashes;
             assert_eq!(durable(&drawn), durable(&plain), "seed {}", seed);
-            let numbers: Vec<usize> = drawn.iter().filter_map(|crash| match crash.state { State::Seeded { number } => Some(number), _ => None }).collect();
+            let numbers: Vec<usize> = drawn
+                .iter()
+                .filter_map(|crash| match crash.state {
+                    State::Seeded { number } => Some(number),
+                    _ => None,
+                })
+                .collect();
             assert_eq!(numbers, (1..=numbers.len()).collect::<Vec<_>>(), "seed {}", seed);
             matched |= drawn.len() < plain.len() + 8;
         }
@@ -3138,13 +4292,27 @@ mod tests {
     /// overwrites from the start; honour pwrite64's offset under O_APPEND → `?` lands at 0.
     #[test]
     fn positioned_and_appending_writes_land_where_the_kernel_puts_them() {
-        let vectored = |fd: u32, offset: &str, flags: &str, bytes: &[u8]| format!(
-            "1 pwritev2({}</s/w/a>, [{{iov_base=\"{}\", iov_len={}}}], 1, {}, {}) = {}\n{}",
-            fd, String::from_utf8_lossy(bytes), bytes.len(), offset, flags, bytes.len(), dump(bytes));
-        let text = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 4</s/w/a>\n{}{}\
+        let vectored = |fd: u32, offset: &str, flags: &str, bytes: &[u8]| {
+            format!(
+                "1 pwritev2({}</s/w/a>, [{{iov_base=\"{}\", iov_len={}}}], 1, {}, {}) = {}\n{}",
+                fd,
+                String::from_utf8_lossy(bytes),
+                bytes.len(),
+                offset,
+                flags,
+                bytes.len(),
+                dump(bytes)
+            )
+        };
+        let text = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 4</s/w/a>\n{}{}\
             1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY) = 3</s/w/a>\n\
             1 fcntl(3</s/w/a>, F_SETFL, O_WRONLY|O_APPEND) = 0\n{}{}",
-            vectored(4, "-1", "0", b"NE"), write(1, 4, "/s/w/a", b"W"), write(1, 3, "/s/w/a", b"+x"), vectored(4, "0", "RWF_APPEND", b"!"));
+            vectored(4, "-1", "0", b"NE"),
+            write(1, 4, "/s/w/a", b"W"),
+            write(1, 3, "/s/w/a", b"+x"),
+            vectored(4, "0", "RWF_APPEND", b"!")
+        );
         let positioned = format!("1 pwrite64(3</s/w/a>, \"?\", 1, 0) = 1\n{}", dump(b"?"));
         let model = replayed(&[format!("{}{}", text, positioned)]).unwrap();
         assert_eq!(data(&model.volatile_image(), "w/a").unwrap(), b"NEW+x!?");
@@ -3157,8 +4325,11 @@ mod tests {
     /// Revert: draw from an unseeded source → two runs of one seed differ.
     #[test]
     fn seeded_variants_lie_between_the_durable_and_the_volatile_state() {
-        let line = format!("1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_APPEND) = 3</s/w/a>\n{}\
-            1 openat(AT_FDCWD</s/w>, \"b\", O_WRONLY|O_CREAT, 0644) = 4</s/w/b>\n", write(1, 3, "/s/w/a", b"-appended"));
+        let line = format!(
+            "1 openat(AT_FDCWD</s/w>, \"a\", O_WRONLY|O_APPEND) = 3</s/w/a>\n{}\
+            1 openat(AT_FDCWD</s/w>, \"b\", O_WRONLY|O_CREAT, 0644) = 4</s/w/b>\n",
+            write(1, 3, "/s/w/a", b"-appended")
+        );
         let model = replayed(&[line]).unwrap();
         let mut seen = BTreeSet::new();
         let mut rng = Rng::new(3);
@@ -3167,12 +4338,19 @@ mod tests {
             let a = data(&variant, "w/a").unwrap();
             assert!(a.starts_with(b"old") && a.len() <= b"old-appended".len());
             let tail = &a[3..];
-            assert!(tail.iter().all(|byte| *byte == 0) || b"-appended".starts_with(tail), "{:?}", a);
+            assert!(
+                tail.iter().all(|byte| *byte == 0) || b"-appended".starts_with(tail),
+                "{:?}",
+                a
+            );
             assert!(variant.keys().all(|path| ["", "w", "w/a", "w/b"].contains(&path.as_str())));
             seen.insert((a, variant.contains_key("w/b")));
         }
         assert!(seen.len() > 3, "variants differ: {:?}", seen);
-        let draw = |seed| { let mut rng = Rng::new(seed); (0..8).map(|_| model.variant(&mut rng)).collect::<Vec<_>>() };
+        let draw = |seed| {
+            let mut rng = Rng::new(seed);
+            (0..8).map(|_| model.variant(&mut rng)).collect::<Vec<_>>()
+        };
         assert_eq!(draw(5), draw(5));
     }
 
@@ -3198,6 +4376,9 @@ mod tests {
         let scanned = scan(&scratch);
         remove_tree(&scratch).unwrap();
         assert_eq!(scanned.unwrap(), image);
-        assert!(std::fs::symlink_metadata(&scratch).is_err(), "the read-only folder is removed too");
+        assert!(
+            std::fs::symlink_metadata(&scratch).is_err(),
+            "the read-only folder is removed too"
+        );
     }
 }

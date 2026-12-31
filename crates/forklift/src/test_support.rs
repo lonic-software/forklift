@@ -1,14 +1,14 @@
 //! Shared fixtures for the binary crate's own unit tests: the in-process tests that reach the
 //! `#[cfg(test)]` fault-injection seams in the commands.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
 use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
 use forklift_core::enums::dir_entry_type::DirEntryType;
-use forklift_core::globals::{StorageRootScope, FOLDER_NAME_FORKLIFT_ROOT};
+use forklift_core::globals::{FOLDER_NAME_FORKLIFT_ROOT, StorageRootScope};
 use forklift_core::model::blob::Blob;
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::tree_item::TreeItem;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 /// The process working directory is shared by every test in this binary, and the working-tree
 /// writers resolve paths against it: a test that materializes files holds this for its duration.
@@ -36,13 +36,17 @@ impl Warehouse {
     }
 
     fn create(name: &str, cwd: Option<MutexGuard<'static, ()>>) -> Warehouse {
-        let root = std::env::temp_dir().join(format!("forklift-bin-{}-{}", name, std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-bin-{}-{}", name, std::process::id()));
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         // A bare full warehouse: its marker is what every ref write reads the mode from.
         let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
         std::fs::create_dir_all(&forklift).unwrap();
-        std::fs::write(forklift.join(forklift_core::util::warehouse_utils::FILE_NAME_WAREHOUSE_MARKER),
-            forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\nfull\n")).unwrap();
+        std::fs::write(
+            forklift.join(forklift_core::util::warehouse_utils::FILE_NAME_WAREHOUSE_MARKER),
+            forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\nfull\n"),
+        )
+        .unwrap();
         forklift_core::util::park_utils::create_if_not_exists(&forklift).unwrap();
 
         if cwd.is_some() {
@@ -91,7 +95,12 @@ pub(crate) fn configure_operator() {
     use forklift_core::enums::config_scope::ConfigScope;
     use forklift_core::util::config_utils;
 
-    config_utils::set_value(config_utils::KEY_OPERATOR_IDENTIFIER, "test-operator", ConfigScope::Warehouse).unwrap();
+    config_utils::set_value(
+        config_utils::KEY_OPERATOR_IDENTIFIER,
+        "test-operator",
+        ConfigScope::Warehouse,
+    )
+    .unwrap();
 }
 
 /// Store a parcel of `tree` on `parents`; returns its hash.
@@ -120,11 +129,22 @@ pub(crate) fn write_ref_unchecked(name: &str, head: &str) {
 /// marker of its own, since every wholesale rewrite of staging needs one.
 pub(crate) fn check_out(tree: &str) {
     use forklift_core::util::operation_utils::{self, Operation, OperationKind};
-    use forklift_core::util::{file_utils, pallet_utils::BayPosition, progress_utils::Progress, shift_utils};
+    use forklift_core::util::{
+        file_utils, pallet_utils::BayPosition, progress_utils::Progress, shift_utils,
+    };
 
     let position = BayPosition::new("main", None);
-    operation_utils::raise(&Operation::new(OperationKind::Shift, position.clone(), None, position)).unwrap();
-    shift_utils::materialize_tree(None, tree, "Test", file_utils::take_stat_anchor().unwrap(), &Progress::NONE, &[]).unwrap();
+    operation_utils::raise(&Operation::new(OperationKind::Shift, position.clone(), None, position))
+        .unwrap();
+    shift_utils::materialize_tree(
+        None,
+        tree,
+        "Test",
+        file_utils::take_stat_anchor().unwrap(),
+        &Progress::NONE,
+        &[],
+    )
+    .unwrap();
     operation_utils::finish().unwrap();
 }
 

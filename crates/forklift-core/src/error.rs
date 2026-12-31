@@ -615,14 +615,14 @@ impl CoreError {
         message: impl Into<String>,
         next_step: impl Into<String>,
     ) -> CoreError {
-        let (message, next_step) = (sanitize(&rendered_frames(&message.into())), sanitize(&next_step.into()));
-        debug_assert!(!restates_next_step(&message, &next_step), "A refusal's message restates its next step: {:?}", message);
-        CoreError::Refusal {
-            code,
-            message,
-            next_step,
-            details: None,
-        }
+        let (message, next_step) =
+            (sanitize(&rendered_frames(&message.into())), sanitize(&next_step.into()));
+        debug_assert!(
+            !restates_next_step(&message, &next_step),
+            "A refusal's message restates its next step: {:?}",
+            message
+        );
+        CoreError::Refusal { code, message, next_step, details: None }
     }
 
     /// Build a classified refusal that carries structured detail as well — see
@@ -635,14 +635,14 @@ impl CoreError {
         next_step: impl Into<String>,
         details: serde_json::Value,
     ) -> CoreError {
-        let (message, next_step) = (sanitize(&rendered_frames(&message.into())), sanitize(&next_step.into()));
-        debug_assert!(!restates_next_step(&message, &next_step), "A refusal's message restates its next step: {:?}", message);
-        CoreError::Refusal {
-            code,
-            message,
-            next_step,
-            details: Some(details),
-        }
+        let (message, next_step) =
+            (sanitize(&rendered_frames(&message.into())), sanitize(&next_step.into()));
+        debug_assert!(
+            !restates_next_step(&message, &next_step),
+            "A refusal's message restates its next step: {:?}",
+            message
+        );
+        CoreError::Refusal { code, message, next_step, details: Some(details) }
     }
 
     /// A refusal relaying a remote's own words — its message, or a caller's text built around it.
@@ -671,7 +671,9 @@ impl fmt::Display for CoreError {
     /// [`human_failure_text`] instead, which puts the next step on a line of its own.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CoreError::Refusal { message, next_step, .. } => f.write_str(&with_next_step(message, next_step)),
+            CoreError::Refusal { message, next_step, .. } => {
+                f.write_str(&with_next_step(message, next_step))
+            }
             CoreError::Other(message) => f.write_str(message),
         }
     }
@@ -684,7 +686,9 @@ impl CoreError {
     /// next step; one that degraded from a refusal already carries it, folded into its text.
     pub fn human_text(&self) -> String {
         match self {
-            CoreError::Refusal { message, next_step, .. } => human_failure_text(message, Some(next_step)),
+            CoreError::Refusal { message, next_step, .. } => {
+                human_failure_text(message, Some(next_step))
+            }
             CoreError::Other(message) => human_failure_text(message, None),
         }
     }
@@ -761,7 +765,8 @@ pub fn append_to_message(error: String, extra: &str) -> String {
             message: sanitize(&format!("{} {}", message, extra)),
             next_step,
             details,
-        }.into(),
+        }
+        .into(),
         CoreError::Other(message) => format!("{} {}", message, extra),
     }
 }
@@ -775,7 +780,8 @@ pub fn prefix_message(context: &str, error: String) -> String {
             message: sanitize(&format!("{}: {}", context, message)),
             next_step,
             details,
-        }.into(),
+        }
+        .into(),
         CoreError::Other(message) => format!("{}: {}", context, message),
     }
 }
@@ -803,7 +809,9 @@ fn render_frames(message: &str, steps: bool) -> Option<String> {
 
         match (fields.next(), fields.next(), fields.next()) {
             (Some(code), Some(human), Some(next_step))
-                if !code.is_empty() && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') => {
+                if !code.is_empty()
+                    && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') =>
+            {
                 match steps {
                     true => rendered.push_str(&with_next_step(human, next_step)),
                     false => rendered.push_str(human),
@@ -944,7 +952,12 @@ pub fn human_failure_text(message: &str, next_step: Option<&str>) -> String {
 /// always written, because it is where the next step ends: a caller that wraps the frame
 /// (`format!("…: {}. More.", e)`) writes after it, and without the field that text would read as
 /// part of the step.
-fn frame(code: &str, message: &str, next_step: &str, details: Option<&serde_json::Value>) -> String {
+fn frame(
+    code: &str,
+    message: &str,
+    next_step: &str,
+    details: Option<&serde_json::Value>,
+) -> String {
     let mut framed = format!(
         "{}{}{}{}{}{}",
         REFUSAL_PREFIX,
@@ -988,7 +1001,9 @@ pub fn deframe(message: &str) -> Option<(&str, Cow<'_, str>, &str)> {
 /// carries any — `Err(())` when it does not parse as JSON, for the caller to refuse to decode a
 /// refusal from (never a refusal quietly missing the details its code promises).
 #[allow(clippy::type_complexity)]
-fn deframe_with_details(message: &str) -> Option<(&str, Cow<'_, str>, &str, Result<Option<serde_json::Value>, ()>)> {
+fn deframe_with_details(
+    message: &str,
+) -> Option<(&str, Cow<'_, str>, &str, Result<Option<serde_json::Value>, ()>)> {
     let rest = message.strip_prefix(REFUSAL_PREFIX)?;
     let mut parts = rest.splitn(4, REFUSAL_FIELD_SEPARATOR);
 
@@ -1020,8 +1035,17 @@ mod tests {
     /// build the message without `rendered_frames` → `sealed_damaged` and `null` show → red.
     #[test]
     fn a_refusal_quoting_a_frame_renders_it_as_prose() {
-        let inner: String = CoreError::refusal(RefusalCode::SealedDamaged, "The record is damaged.", "forklift heal").into();
-        let outer = CoreError::refusal(RefusalCode::DurabilityTaint, format!("Heal cannot go on: {}", inner), "");
+        let inner: String = CoreError::refusal(
+            RefusalCode::SealedDamaged,
+            "The record is damaged.",
+            "forklift heal",
+        )
+        .into();
+        let outer = CoreError::refusal(
+            RefusalCode::DurabilityTaint,
+            format!("Heal cannot go on: {}", inner),
+            "",
+        );
         let CoreError::Refusal { message, .. } = outer else { panic!() };
         assert_eq!(message, "Heal cannot go on: The record is damaged. (Next step: forklift heal)");
         assert_eq!(rendered_frames("plain"), "plain");
@@ -1031,12 +1055,18 @@ mod tests {
     fn a_frame_whose_details_do_not_parse_is_not_decoded_as_a_refusal() {
         let framed = format!(
             "{}trust_changed{}changed{}verify{}{{not json",
-            REFUSAL_PREFIX, REFUSAL_FIELD_SEPARATOR, REFUSAL_FIELD_SEPARATOR, REFUSAL_FIELD_SEPARATOR,
+            REFUSAL_PREFIX,
+            REFUSAL_FIELD_SEPARATOR,
+            REFUSAL_FIELD_SEPARATOR,
+            REFUSAL_FIELD_SEPARATOR,
         );
 
         // The texts survive and the code is dropped, as for an unknown code; the raw frame never
         // reaches output.
-        assert_eq!(CoreError::from(framed), CoreError::Other("changed (Next step: verify)".to_string()));
+        assert_eq!(
+            CoreError::from(framed),
+            CoreError::Other("changed (Next step: verify)".to_string())
+        );
     }
 
     /// Proves the round trip for every variant the `refusal_codes!` invocation actually declares —
@@ -1125,9 +1155,8 @@ mod tests {
     fn append_to_message_extends_the_message_not_the_next_step() {
         // The extra text joins `message`, never `next_step`, where it would print under the
         // "Next step" label and reach a `--json` consumer as the recovery.
-        let original = CoreError::refusal(
-            RefusalCode::OversizedTransportUnsupported, "too big", "shrink it",
-        );
+        let original =
+            CoreError::refusal(RefusalCode::OversizedTransportUnsupported, "too big", "shrink it");
         let framed: String = original.into();
 
         let extended = append_to_message(framed, "(additionally, cleanup failed)");
@@ -1151,36 +1180,55 @@ mod tests {
     // none → the caller's closing sentence reads as part of the next step.
     #[test]
     fn a_wrapped_frame_reads_as_plain_text_and_claims_no_code() {
-        let framed: String = CoreError::refusal(RefusalCode::CacheMiss, "object x is missing", "Wait for it.").into();
+        let framed: String =
+            CoreError::refusal(RefusalCode::CacheMiss, "object x is missing", "Wait for it.")
+                .into();
         let wrapped = format!("The tree could not be read: {}. No parcel was made.", framed);
 
         match CoreError::from(wrapped) {
             CoreError::Other(message) => assert_eq!(
-                message, "The tree could not be read: object x is missing (Next step: Wait for it.). No parcel was made."
+                message,
+                "The tree could not be read: object x is missing (Next step: Wait for it.). No parcel was made."
             ),
             other => panic!("a wrapped frame claims no code: {:?}", other),
         }
 
         // A frame with detail keeps what the caller wrote after it, and the caller's lines.
         let detailed: String = CoreError::refusal_with_details(
-            RefusalCode::CacheMiss, "object y is missing", "Wait.", serde_json::json!({"hash": "y"})
-        ).into();
+            RefusalCode::CacheMiss,
+            "object y is missing",
+            "Wait.",
+            serde_json::json!({"hash": "y"}),
+        )
+        .into();
         let wrapped = format!("Two reads failed:\n{} Nothing was written.", detailed);
 
         match CoreError::from(wrapped) {
-            CoreError::Other(message) => assert_eq!(message, "Two reads failed:\nobject y is missing (Next step: Wait.) Nothing was written."),
+            CoreError::Other(message) => assert_eq!(
+                message,
+                "Two reads failed:\nobject y is missing (Next step: Wait.) Nothing was written."
+            ),
             other => panic!("a wrapped frame claims no code: {:?}", other),
         }
 
         // Each of two frames is rendered, and a prefix with no code word before them is left.
-        let first: String = CoreError::refusal(RefusalCode::CacheMiss, "a is missing", "Wait for A.").into();
-        let second: String = CoreError::refusal(RefusalCode::CacheMiss, "b is missing", "Wait for B.").into();
-        let not_a_frame = format!("{}Not A Code{}x{}y", REFUSAL_PREFIX, REFUSAL_FIELD_SEPARATOR, REFUSAL_FIELD_SEPARATOR);
+        let first: String =
+            CoreError::refusal(RefusalCode::CacheMiss, "a is missing", "Wait for A.").into();
+        let second: String =
+            CoreError::refusal(RefusalCode::CacheMiss, "b is missing", "Wait for B.").into();
+        let not_a_frame = format!(
+            "{}Not A Code{}x{}y",
+            REFUSAL_PREFIX, REFUSAL_FIELD_SEPARATOR, REFUSAL_FIELD_SEPARATOR
+        );
         let wrapped = format!("Read {} then:\n{}\n{}", not_a_frame, first, second);
 
         match CoreError::from(wrapped) {
             CoreError::Other(message) => assert_eq!(
-                message, format!("Read {} then:\na is missing (Next step: Wait for A.)\nb is missing (Next step: Wait for B.)", not_a_frame)
+                message,
+                format!(
+                    "Read {} then:\na is missing (Next step: Wait for A.)\nb is missing (Next step: Wait for B.)",
+                    not_a_frame
+                )
             ),
             other => panic!("wrapped frames claim no code: {:?}", other),
         }
@@ -1189,7 +1237,10 @@ mod tests {
     #[test]
     fn append_to_message_extends_a_plain_unframed_error() {
         let extended = append_to_message("plain error".to_string(), "(and more)");
-        assert_eq!(CoreError::from(extended), CoreError::Other("plain error (and more)".to_string()));
+        assert_eq!(
+            CoreError::from(extended),
+            CoreError::Other("plain error (and more)".to_string())
+        );
     }
 
     #[test]
@@ -1218,20 +1269,27 @@ mod tests {
         }
 
         // Every bidirectional formatting character, so text cannot display reordered.
-        for bidi in ['\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2066}', '\u{2069}'] {
+        for bidi in
+            ['\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2066}', '\u{2069}']
+        {
             assert_eq!(sanitize(&format!("a{}b", bidi)), "a b", "{:?}", bidi);
         }
 
         // Printable text passes untouched, non-ASCII included: this is not an ASCII filter, and
         // the neighbours of each excluded range survive.
-        for kept in ["héllo wörld", "日本語", "\u{2027}\u{202F}\u{2065}\u{206A}", "", "plain", "\tindented"] {
+        for kept in
+            ["héllo wörld", "日本語", "\u{2027}\u{202F}\u{2065}\u{206A}", "", "plain", "\tindented"]
+        {
             assert_eq!(sanitize(kept), kept);
         }
     }
 
     #[test]
     fn a_failure_prints_its_next_step_on_a_labelled_line_of_its_own() {
-        assert_eq!(human_failure_text("It failed.", Some("forklift lower")), "It failed.\nNext step: forklift lower");
+        assert_eq!(
+            human_failure_text("It failed.", Some("forklift lower")),
+            "It failed.\nNext step: forklift lower"
+        );
 
         // No step, or a blank one, adds no line: `ForkliftError::new` wraps any step in `Some`.
         assert_eq!(human_failure_text("It failed.", None), "It failed.");
@@ -1242,7 +1300,10 @@ mod tests {
         assert_eq!(human_failure_text("a\x1b[2J", Some("b\x1b[2J")), "a [2J\nNext step: b [2J");
 
         // The step keeps to its one labelled line; the message keeps its lines.
-        assert_eq!(human_failure_text("one\ntwo", Some("three\nfour")), "one\ntwo\nNext step: three four");
+        assert_eq!(
+            human_failure_text("one\ntwo", Some("three\nfour")),
+            "one\ntwo\nNext step: three four"
+        );
     }
 
     #[test]
@@ -1260,46 +1321,83 @@ mod tests {
     /// as it is → a second frame in it prints its framing words and `null`.
     #[test]
     fn text_after_a_leading_frame_joins_its_message() {
-        let framed: String = CoreError::refusal(RefusalCode::CacheMiss, "object x is missing.", "Wait for it.").into();
+        let framed: String =
+            CoreError::refusal(RefusalCode::CacheMiss, "object x is missing.", "Wait for it.")
+                .into();
 
         assert_eq!(
             CoreError::from(format!("{} The undo entry is kept.\nRun it again.", framed)),
-            CoreError::refusal(RefusalCode::CacheMiss, "object x is missing. The undo entry is kept. Run it again.", "Wait for it."),
+            CoreError::refusal(
+                RefusalCode::CacheMiss,
+                "object x is missing. The undo entry is kept. Run it again.",
+                "Wait for it."
+            ),
         );
 
         let detailed: String = CoreError::refusal_with_details(
-            RefusalCode::CacheMiss, "object y is missing.", "Wait.", serde_json::json!({"hash": "y"})
-        ).into();
+            RefusalCode::CacheMiss,
+            "object y is missing.",
+            "Wait.",
+            serde_json::json!({"hash": "y"}),
+        )
+        .into();
 
         assert_eq!(
             CoreError::from(format!("{} Nothing was written.", detailed)),
             CoreError::refusal_with_details(
-                RefusalCode::CacheMiss, "object y is missing. Nothing was written.", "Wait.", serde_json::json!({"hash": "y"})
+                RefusalCode::CacheMiss,
+                "object y is missing. Nothing was written.",
+                "Wait.",
+                serde_json::json!({"hash": "y"})
             ),
         );
-        assert_eq!(deframe(&format!("{} More.", framed)).map(|(_, human, _)| human.into_owned()), Some("object x is missing. More.".to_string()));
+        assert_eq!(
+            deframe(&format!("{} More.", framed)).map(|(_, human, _)| human.into_owned()),
+            Some("object x is missing. More.".to_string())
+        );
 
         // A second frame in that text is rendered, never shown raw.
-        let second: String = CoreError::refusal(RefusalCode::OutOfScope, "b is missing.", "Wait for B.").into();
+        let second: String =
+            CoreError::refusal(RefusalCode::OutOfScope, "b is missing.", "Wait for B.").into();
         assert_eq!(
             CoreError::from(format!("{} Also: {}", framed, second)),
-            CoreError::refusal(RefusalCode::CacheMiss, "object x is missing. Also: b is missing. (Next step: Wait for B.)", "Wait for it."),
+            CoreError::refusal(
+                RefusalCode::CacheMiss,
+                "object x is missing. Also: b is missing. (Next step: Wait for B.)",
+                "Wait for it."
+            ),
         );
     }
 
     #[test]
     fn a_folded_next_step_keeps_its_label_on_the_message_line() {
-        assert_eq!(with_next_step("It failed.", "forklift lower"), "It failed. (Next step: forklift lower)");
+        assert_eq!(
+            with_next_step("It failed.", "forklift lower"),
+            "It failed. (Next step: forklift lower)"
+        );
         assert_eq!(with_next_step("It failed.", " "), "It failed.");
 
         // A frame a caller wrapped keeps the label too.
-        let wrapped = format!("Could not lift: {}", String::from(CoreError::refusal(RefusalCode::OutOfScope, "It failed.", "forklift lower")));
-        assert_eq!(CoreError::from(wrapped), CoreError::Other("Could not lift: It failed. (Next step: forklift lower)".to_string()));
+        let wrapped = format!(
+            "Could not lift: {}",
+            String::from(CoreError::refusal(
+                RefusalCode::OutOfScope,
+                "It failed.",
+                "forklift lower"
+            ))
+        );
+        assert_eq!(
+            CoreError::from(wrapped),
+            CoreError::Other("Could not lift: It failed. (Next step: forklift lower)".to_string())
+        );
     }
 
     #[test]
     fn sanitize_lines_keeps_the_lines_and_neutralizes_each() {
-        assert_eq!(sanitize_lines("one \x1b[2J\ntwo\r\n\tthree\u{202E}"), "one  [2J\ntwo\n\tthree ");
+        assert_eq!(
+            sanitize_lines("one \x1b[2J\ntwo\r\n\tthree\u{202E}"),
+            "one  [2J\ntwo\n\tthree "
+        );
         assert_eq!(sanitize_lines("single"), "single");
     }
 
@@ -1308,10 +1406,21 @@ mod tests {
     #[test]
     #[cfg(debug_assertions)]
     fn a_refusal_whose_message_restates_its_step_is_refused() {
-        let restated = || CoreError::refusal(RefusalCode::Behind, "Behind. Run \"forklift shift main\".", " forklift shift main ");
-        let detailed = || CoreError::refusal_with_details(
-            RefusalCode::TrustChanged, "Changed. Verify it.", "Verify it.", serde_json::json!({}),
-        );
+        let restated = || {
+            CoreError::refusal(
+                RefusalCode::Behind,
+                "Behind. Run \"forklift shift main\".",
+                " forklift shift main ",
+            )
+        };
+        let detailed = || {
+            CoreError::refusal_with_details(
+                RefusalCode::TrustChanged,
+                "Changed. Verify it.",
+                "Verify it.",
+                serde_json::json!({}),
+            )
+        };
 
         assert!(std::panic::catch_unwind(restated).is_err());
         assert!(std::panic::catch_unwind(detailed).is_err());
@@ -1326,11 +1435,19 @@ mod tests {
     // Revert: Display shows the message alone → text embedding a refusal loses its way out.
     #[test]
     fn an_embedded_refusal_keeps_its_next_step() {
-        let cause = CoreError::refusal(RefusalCode::IncompleteLoad, "Interrupted.", "forklift heal");
-        assert_eq!(format!("clone failed: {}", cause), "clone failed: Interrupted. (Next step: forklift heal)");
+        let cause =
+            CoreError::refusal(RefusalCode::IncompleteLoad, "Interrupted.", "forklift heal");
+        assert_eq!(
+            format!("clone failed: {}", cause),
+            "clone failed: Interrupted. (Next step: forklift heal)"
+        );
 
         // A refusal relaying a remote's words is built unchecked, whatever they say.
-        let remote = CoreError::remote_refusal(RefusalCode::Behind, "Behind. Run forklift lower.", "forklift lower");
+        let remote = CoreError::remote_refusal(
+            RefusalCode::Behind,
+            "Behind. Run forklift lower.",
+            "forklift lower",
+        );
         // Folded, a step the message already carries is not said twice.
         assert_eq!(remote.to_string(), "Behind. Run forklift lower.");
         assert_eq!(CoreError::Other("plain".into()).to_string(), "plain");

@@ -1,5 +1,5 @@
-use std::path::{Component, Path, PathBuf};
 use crate::util::warehouse_utils;
+use std::path::{Component, Path, PathBuf};
 
 /// Whether `ancestor` "covers" `key` under the warehouse's subtree-membership rule: `ancestor`
 /// is `key` itself, a strict ancestor of it (`key` starts with `"{ancestor}/"`), or the empty
@@ -72,7 +72,8 @@ impl WarehousePath {
             return Err(format!(
                 "Path \"{}\" contains a control character ({:?}), which is never valid in a \
                 warehouse path.",
-                raw.escape_debug(), control
+                raw.escape_debug(),
+                control
             ));
         }
 
@@ -84,7 +85,8 @@ impl WarehousePath {
             let root = std::env::current_dir()
                 .map_err(|e| format!("Error while getting the current directory: {}", e))?;
 
-            raw_path.strip_prefix(&root)
+            raw_path
+                .strip_prefix(&root)
                 .map_err(|_| format!("Path \"{}\" is outside of the warehouse.", raw))?
                 .to_path_buf()
         } else {
@@ -110,8 +112,8 @@ impl WarehousePath {
         for component in path.components() {
             match component {
                 Component::Normal(part) => {
-                    let part = part.to_str()
-                        .ok_or("Error while converting path to UTF-8.".to_string())?;
+                    let part =
+                        part.to_str().ok_or("Error while converting path to UTF-8.".to_string())?;
                     parts.push(part.to_string());
                 }
                 Component::CurDir => {}
@@ -143,11 +145,7 @@ impl WarehousePath {
     /// The path to use for file system operations, relative to the warehouse root
     /// (which is the current directory of the process, see `enter_warehouse`).
     pub fn to_fs_path(&self) -> PathBuf {
-        if self.is_root() {
-            PathBuf::from(".")
-        } else {
-            PathBuf::from(&self.relative)
-        }
+        if self.is_root() { PathBuf::from(".") } else { PathBuf::from(&self.relative) }
     }
 
     /// Split the path into its parent and the final component.
@@ -161,14 +159,10 @@ impl WarehousePath {
         }
 
         match self.relative.rsplit_once('/') {
-            Some((parent, name)) => Ok((
-                WarehousePath { relative: parent.to_string() },
-                name.to_string(),
-            )),
-            None => Ok((
-                WarehousePath { relative: String::new() },
-                self.relative.clone(),
-            )),
+            Some((parent, name)) => {
+                Ok((WarehousePath { relative: parent.to_string() }, name.to_string()))
+            }
+            None => Ok((WarehousePath { relative: String::new() }, self.relative.clone())),
         }
     }
 
@@ -237,17 +231,13 @@ mod tests {
 
     #[test]
     fn splits_into_parent_and_name() {
-        let (parent, name) = WarehousePath::from_user_input("src/util/file.rs")
-            .unwrap()
-            .split_parent()
-            .unwrap();
+        let (parent, name) =
+            WarehousePath::from_user_input("src/util/file.rs").unwrap().split_parent().unwrap();
         assert_eq!(parent.as_key(), "src/util");
         assert_eq!(name, "file.rs");
 
-        let (parent, name) = WarehousePath::from_user_input("file.rs")
-            .unwrap()
-            .split_parent()
-            .unwrap();
+        let (parent, name) =
+            WarehousePath::from_user_input("file.rs").unwrap().split_parent().unwrap();
         assert!(parent.is_root());
         assert_eq!(name, "file.rs");
 

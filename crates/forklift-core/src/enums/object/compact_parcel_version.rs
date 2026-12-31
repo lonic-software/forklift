@@ -63,10 +63,12 @@ impl CompactParcelVersion {
     /// * `impl Fn(usize, &[u8]) -> Result<Parcel, String>` - The object parser function.
     pub fn get_parser(&self) -> impl Fn(usize, &[u8]) -> Result<Parcel, String> + '_ {
         let parser_fn = match self {
-            CompactParcelVersion::V2024_09_04 =>
-                parser::object::parcel::version::v2024_09_04::parse,
-            CompactParcelVersion::V2026_07_02 =>
-                parser::object::parcel::version::v2026_07_02::parse,
+            CompactParcelVersion::V2024_09_04 => {
+                parser::object::parcel::version::v2024_09_04::parse
+            }
+            CompactParcelVersion::V2026_07_02 => {
+                parser::object::parcel::version::v2026_07_02::parse
+            }
         };
 
         move |offset, content| parser_fn(offset, content)

@@ -11,5 +11,5 @@ pub struct Diff {
     /// edits, a missing final new line, ...). The change is still real — the content hash
     /// changes — but presentation layers may dim or filter such lines.
     pub is_whitespace_only: bool,
-    pub line: Vec<u8>
+    pub line: Vec<u8>,
 }

@@ -11,19 +11,21 @@
 //! Because the delivered tree equals the draft head's tree, the working directory does not
 //! change: delivering only moves refs, never materializes.
 
-use std::collections::HashSet;
-use chrono::Utc;
-use crate::error::{CoreError, RefusalCode};
 use crate::builder::object::loose_object_builder::LooseObjectBuilder;
 use crate::enums::parcel_action_type::ParcelActionType;
+use crate::error::{CoreError, RefusalCode};
 use crate::model::operator::Operator;
 use crate::model::parcel::Parcel;
 use crate::model::parcel_action::ParcelAction;
 use crate::util::manifest_utils::{Delivery, ManifestEntry, ManifestKind};
 use crate::util::meta_tree::{MetaSigner, MetaWriter};
 use crate::util::office_utils::Role;
-use crate::util::{audit_utils, config_utils, manifest_utils, merge_utils, object_utils,
-                  office_utils, pallet_utils, sign_utils, stack_utils};
+use crate::util::{
+    audit_utils, config_utils, manifest_utils, merge_utils, object_utils, office_utils,
+    pallet_utils, sign_utils, stack_utils,
+};
+use chrono::Utc;
+use std::collections::HashSet;
 
 /// What a delivery produced.
 pub struct DeliverOutcome {
@@ -83,16 +85,21 @@ pub fn deliver(target: &str, description: Option<String>) -> Result<DeliverOutco
             if audit_utils::verified_local_trust()?.is_some() {
                 return Err(
                     "Trust was established for this warehouse while deliver ran; nothing was \
-                    changed. Run it again.".to_string()
+                    changed. Run it again."
+                        .to_string(),
                 );
             }
 
             (None, MetaWriter::Unsigned)
         }
         stack_utils::Signing::Signed { key_id, office, .. } => {
-            if office.find_user(&operator.identifier).is_some_and(|user| matches!(user.role, Role::Reader)) {
+            if office
+                .find_user(&operator.identifier)
+                .is_some_and(|user| matches!(user.role, Role::Reader))
+            {
                 return Err(format!(
-                    "\"{}\" is a reader in this office, and a reader cannot deliver.", operator.identifier
+                    "\"{}\" is a reader in this office, and a reader cannot deliver.",
+                    operator.identifier
                 ));
             }
 
@@ -108,7 +115,8 @@ pub fn deliver(target: &str, description: Option<String>) -> Result<DeliverOutco
     position.require_current("delivered")?;
 
     let draft_head = position.base.clone().ok_or(format!(
-        "Pallet \"{}\" has nothing stacked yet; there is nothing to deliver.", source
+        "Pallet \"{}\" has nothing stacked yet; there is nothing to deliver.",
+        source
     ))?;
 
     let draft_parcel = object_utils::load_parcel(&draft_head)?;
@@ -128,7 +136,8 @@ pub fn deliver(target: &str, description: Option<String>) -> Result<DeliverOutco
 
         if head == &draft_head
             || target_tree == draft_parcel.tree_hash
-            || merge_utils::is_ancestor(&draft_head, head)? {
+            || merge_utils::is_ancestor(&draft_head, head)?
+        {
             return Err(format!(
                 "\"{}\" is already delivered to \"{}\"; there is nothing to deliver.",
                 source, target
@@ -149,9 +158,8 @@ pub fn deliver(target: &str, description: Option<String>) -> Result<DeliverOutco
         Some(head) => audit_utils::collect_reachable(&[head.clone()])?,
         None => HashSet::new(),
     };
-    let trail: Vec<String> = draft_reachable.into_iter()
-        .filter(|hash| !target_reachable.contains(hash))
-        .collect();
+    let trail: Vec<String> =
+        draft_reachable.into_iter().filter(|hash| !target_reachable.contains(hash)).collect();
     let checkpoints = trail.len();
 
     // The delivered parcel preserves the trail's authors (the convention for re-apply
@@ -159,8 +167,14 @@ pub fn deliver(target: &str, description: Option<String>) -> Result<DeliverOutco
     let authors = collect_trail_authors(&trail, &operator)?;
     let timestamp = Utc::now();
 
-    let mut actions: Vec<ParcelAction> = authors.into_iter()
-        .map(|op| ParcelAction { operator: op, action: ParcelActionType::Author, description: None, timestamp })
+    let mut actions: Vec<ParcelAction> = authors
+        .into_iter()
+        .map(|op| ParcelAction {
+            operator: op,
+            action: ParcelActionType::Author,
+            description: None,
+            timestamp,
+        })
         .collect();
     actions.push(ParcelAction {
         operator: operator.clone(),
@@ -173,7 +187,9 @@ pub fn deliver(target: &str, description: Option<String>) -> Result<DeliverOutco
         tree_hash: draft_parcel.tree_hash.clone(),
         parents: target_head.iter().cloned().collect(),
         actions,
-        description: Some(description.clone().unwrap_or_else(|| format!("Delivered \"{}\".", source))),
+        description: Some(
+            description.clone().unwrap_or_else(|| format!("Delivered \"{}\".", source)),
+        ),
     };
 
     let mut object = LooseObjectBuilder::build_parcel(&parcel);
@@ -211,10 +227,16 @@ pub fn deliver(target: &str, description: Option<String>) -> Result<DeliverOutco
     let manifest_head = match recorded {
         Some(head) => head,
         // The record already stood: the head that holds it.
-        None => pallet_utils::get_meta_pallet_head(manifest_utils::MANIFEST_PALLET_NAME)?.unwrap_or_default(),
+        None => pallet_utils::get_meta_pallet_head(manifest_utils::MANIFEST_PALLET_NAME)?
+            .unwrap_or_default(),
     };
 
-    pallet_utils::update_pallet_head(target, target_head.as_deref(), &object.hash, &writer.preconditions())?;
+    pallet_utils::update_pallet_head(
+        target,
+        target_head.as_deref(),
+        &object.hash,
+        &writer.preconditions(),
+    )?;
 
     // The delivered tree equals the draft's, so switching the current pallet needs no
     // materialization — the working directory already matches, and the bay stands on the
@@ -251,10 +273,12 @@ pub fn deliver(target: &str, description: Option<String>) -> Result<DeliverOutco
 /// # Returns
 /// * `Ok(())`      - If the target holds nothing the draft has not seen.
 /// * `Err(String)` - If it does, or a parcel or the manifest could not be read.
-fn ensure_target_covered(target: &str,
-                         source: &str,
-                         target_head: &str,
-                         draft_reachable: &HashSet<String>) -> Result<(), String> {
+fn ensure_target_covered(
+    target: &str,
+    source: &str,
+    target_head: &str,
+    draft_reachable: &HashSet<String>,
+) -> Result<(), String> {
     if draft_reachable.contains(target_head) {
         return Ok(());
     }
@@ -268,7 +292,8 @@ fn ensure_target_covered(target: &str,
 
         if let Some(delivery) = attributed.entry.delivery {
             if draft_reachable.contains(&delivery.trail_head)
-                && object_utils::load_parcel(&delivery.trail_head)?.tree_hash == target_tree {
+                && object_utils::load_parcel(&delivery.trail_head)?.tree_hash == target_tree
+            {
                 return Ok(());
             }
         }
@@ -281,7 +306,8 @@ fn ensure_target_covered(target: &str,
             Consolidate \"{target}\" into \"{source}\" first, then deliver."
         ),
         format!("forklift consolidate {target}"),
-    ).into())
+    )
+    .into())
 }
 
 /// The distinct authors of the trail parcels, in first-seen order (by identifier). Falls
@@ -299,7 +325,8 @@ fn collect_trail_authors(trail: &[String], deliverer: &Operator) -> Result<Vec<O
 
         for action in parcel.actions {
             if matches!(action.action, ParcelActionType::Author)
-                && seen.insert(action.operator.identifier.clone()) {
+                && seen.insert(action.operator.identifier.clone())
+            {
                 authors.push(action.operator);
             }
         }

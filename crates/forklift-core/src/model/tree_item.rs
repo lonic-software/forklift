@@ -1,8 +1,8 @@
+use crate::enums::dir_entry_type::DirEntryType;
 use std::borrow::Borrow;
 use std::cmp::Ordering;
-use std::collections::btree_set;
 use std::collections::BTreeSet;
-use crate::enums::dir_entry_type::DirEntryType;
+use std::collections::btree_set;
 
 /// Represents a tree item (i.e., a directory or file).
 ///
@@ -21,14 +21,14 @@ pub struct TreeItem {
     pub name: String,
     pub hash: String,
     pub item_type: DirEntryType,
-    children: Option<Box<ChildSets>>
+    children: Option<Box<ChildSets>>,
 }
 
 /// The children of a [`TreeItem`], subtrees apart from files, as the tree format stores them.
 #[derive(Clone, Default)]
 struct ChildSets {
     trees: BTreeSet<ByName>,
-    files: BTreeSet<ByName>
+    files: BTreeSet<ByName>,
 }
 
 /// A child, ordered and found by its name alone.
@@ -111,12 +111,7 @@ impl TreeItem {
     /// # Returns
     /// The tree item.
     pub fn new(name: String, hash: String, item_type: DirEntryType) -> TreeItem {
-        TreeItem {
-            name,
-            hash,
-            item_type,
-            children: None,
-        }
+        TreeItem { name, hash, item_type, children: None }
     }
 
     /// Check if the item is a tree (i.e., a directory).

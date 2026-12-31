@@ -1,6 +1,6 @@
-use serde::Serialize;
-use forklift_core::util::{object_utils, pallet_utils};
 use crate::output::{self, CommandOutput};
+use forklift_core::util::{object_utils, pallet_utils};
+use serde::Serialize;
 
 /// Handle the `show` command: print a file's content at a revision in one invocation
 /// (`git show <rev>:<path>`'s equivalent) — no separate "resolve the tree, find the blob,
@@ -17,10 +17,12 @@ use crate::output::{self, CommandOutput};
 /// * `Err(String)` - If the target is malformed, the revision does not resolve, or the
 ///                   path does not exist in that revision's tree.
 pub fn handle_command(target: &str) -> Result<(), String> {
-    let (revision, path) = target.split_once(':').ok_or_else(|| format!(
-        "\"{}\" is not \"<revision>:<path>\" — pass a revision, a colon, then the path.",
-        target
-    ))?;
+    let (revision, path) = target.split_once(':').ok_or_else(|| {
+        format!(
+            "\"{}\" is not \"<revision>:<path>\" — pass a revision, a colon, then the path.",
+            target
+        )
+    })?;
 
     if revision.is_empty() {
         return Err(format!("\"{}\" has no revision before the \":\".", target));
@@ -35,9 +37,8 @@ pub fn handle_command(target: &str) -> Result<(), String> {
 
     // A sparse warehouse that never fetched the path fails the read as a lost object: say what it
     // is and how to fetch it.
-    let shown = read_shown(parcel_hash, &tree_hash, path, revision).map_err(|error| {
-        crate::commands::scope::explain_unfetched(&tree_hash, path, error)
-    })?;
+    let shown = read_shown(parcel_hash, &tree_hash, path, revision)
+        .map_err(|error| crate::commands::scope::explain_unfetched(&tree_hash, path, error))?;
 
     output::emit(&shown);
 
@@ -45,7 +46,12 @@ pub fn handle_command(target: &str) -> Result<(), String> {
 }
 
 /// Read the file `path` in the tree `tree_hash` of the parcel `parcel_hash`, named `revision`.
-fn read_shown(parcel_hash: String, tree_hash: &str, path: &str, revision: &str) -> Result<Shown, String> {
+fn read_shown(
+    parcel_hash: String,
+    tree_hash: &str,
+    path: &str,
+    revision: &str,
+) -> Result<Shown, String> {
     let Some((hash, item_type)) = object_utils::resolve_tree_file(tree_hash, path)? else {
         return Err(format!(
             "\"{}\" was not found at revision \"{}\" ({}).",

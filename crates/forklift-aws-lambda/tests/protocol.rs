@@ -12,28 +12,32 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use forklift_aws_lambda::reissue::request_token;
 use forklift_aws_lambda::error::Status;
-use forklift_aws_lambda::head::{ObjectReadResult, ObjectWriteResult, TrustResult, SEAL_INSTALL_RESERVE, SEAL_LIFT_RESERVE};
+use forklift_aws_lambda::head::{
+    ObjectReadResult, ObjectWriteResult, SEAL_INSTALL_RESERVE, SEAL_LIFT_RESERVE, TrustResult,
+};
 use forklift_aws_lambda::memory::{MemoryObjectStore, MemoryRefStore};
+use forklift_aws_lambda::reissue::request_token;
 use forklift_aws_lambda::scratch::{MirroredObjects, Scratch};
 use forklift_aws_lambda::store::{
-    ExpectedHead, ItemKey, ItemWrite, RedactionWrite, RefHead, RefListing,
-    CasOutcome, ObjectStore, OfficePrecondition, RedactionsPrecondition, PromoteOutcome, PutOutcome, RefStore,
+    CasOutcome, ExpectedHead, ItemKey, ItemWrite, ObjectStore, OfficePrecondition, PromoteOutcome,
+    PutOutcome, RedactionWrite, RedactionsPrecondition, RefHead, RefListing, RefStore,
     SignatureOutcome, TransientCause, TrustOutcome, TrustWriteOutcome,
 };
 use forklift_aws_lambda::{AsyncBridge, BatchCut, BatchDelivery, BatchResult, Head};
 
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::globals::StorageRootScope;
+use forklift_core::model::remote::{
+    HoldAnswer, RefUpdateRequest, ServedRedactionState, ServedWithholdingState, TrustAnchorDto,
+};
 use forklift_core::util::authority_utils::Principal;
-use forklift_core::model::remote::{HoldAnswer, RefUpdateRequest, ServedRedactionState, ServedWithholdingState, TrustAnchorDto};
 use forklift_core::util::office_utils::{self, OFFICE_PALLET_NAME};
 use forklift_core::util::pallet_utils;
-use forklift_core::util::redaction_utils::{WalkObjects, REDACTIONS_PALLET_NAME};
+use forklift_core::util::redaction_utils::{REDACTIONS_PALLET_NAME, WalkObjects};
 use forklift_core::util::{bundle_utils, file_utils, object_utils, sign_utils};
 
 // ---------------------------------------------------------------------------------------
@@ -63,7 +67,11 @@ fn the_cli_is_found_above_a_test_executable_in_either_layout() {
     let profile = root.join("debug");
     let name = format!("forklift{}", std::env::consts::EXE_SUFFIX);
     let old = profile.join("deps").join("protocol-0123");
-    let new = profile.join("build").join("forklift-aws-lambda").join("0123").join("out")
+    let new = profile
+        .join("build")
+        .join("forklift-aws-lambda")
+        .join("0123")
+        .join("out")
         .join("protocol-0123");
     for exe in [&old, &new] {
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
@@ -259,7 +267,10 @@ fn prepare(area: &Area, dir: &str) {
 
 /// Upload every harvested object and signature to the head (the direct-store path
 /// verifies each object's hash on the way in).
-fn upload_all<O: forklift_aws_lambda::store::ObjectStore, R: forklift_aws_lambda::store::RefStore>(
+fn upload_all<
+    O: forklift_aws_lambda::store::ObjectStore,
+    R: forklift_aws_lambda::store::RefStore,
+>(
     head: &Head<O, R>,
     harvest: &Harvest,
 ) {
@@ -321,7 +332,8 @@ fn untrusted_lift_and_the_cas_guards() {
     let err = head.ref_update(&Principal::Static, "main", &request).expect_err("stale replay");
     assert_eq!(err.status, Status::Conflict);
     // Framed, so the entrypoint threads the code onto the wire for the client to branch on.
-    let (code, _, next_step) = forklift_core::error::deframe(&err.message).expect("a classified refusal");
+    let (code, _, next_step) =
+        forklift_core::error::deframe(&err.message).expect("a classified refusal");
     assert_eq!((code, next_step), ("remote_ahead", "forklift lower"), "{}", err.message);
 
     // A stale `old_head` conflicts too.
@@ -404,37 +416,58 @@ fn a_ref_update_with_a_missing_blob_is_refused() {
     assert!(skipped.is_some(), "a blob was found to withhold");
 
     let request = RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None };
-    let err = head.ref_update(&Principal::Static, "main", &request).expect_err("incomplete closure");
+    let err =
+        head.ref_update(&Principal::Static, "main", &request).expect_err("incomplete closure");
     assert_eq!(err.status, Status::Unprocessable);
     // Revert: answer the closure refusal as plain text → no code → the client cannot retry → red.
-    assert_eq!(refusal_code(&err.message), Some(RefusalCode::RemoteHistoryIncomplete), "{}", err.message);
+    assert_eq!(
+        refusal_code(&err.message),
+        Some(RefusalCode::RemoteHistoryIncomplete),
+        "{}",
+        err.message
+    );
 }
 
 /// A blob, tree or parcel built in memory and uploaded to `head` in its wire form.
-fn put_object<O: ObjectStore, R: RefStore>(head: &Head<O, R>,
-                                           object: forklift_core::model::object::loose_object::LooseObject) -> String {
-    head.object_put(&Principal::Static, None, &object.hash, &object.content).expect("upload object");
+fn put_object<O: ObjectStore, R: RefStore>(
+    head: &Head<O, R>,
+    object: forklift_core::model::object::loose_object::LooseObject,
+) -> String {
+    head.object_put(&Principal::Static, None, &object.hash, &object.content)
+        .expect("upload object");
     object.hash
 }
 
-fn gate_file<O: ObjectStore, R: RefStore>(head: &Head<O, R>, name: &str, content: &str) -> forklift_core::model::tree_item::TreeItem {
+fn gate_file<O: ObjectStore, R: RefStore>(
+    head: &Head<O, R>,
+    name: &str,
+    content: &str,
+) -> forklift_core::model::tree_item::TreeItem {
     use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
     use forklift_core::enums::dir_entry_type::DirEntryType;
     use forklift_core::model::blob::Blob;
 
-    let hash = put_object(head, LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() }));
+    let hash = put_object(
+        head,
+        LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() }),
+    );
     forklift_core::model::tree_item::TreeItem::new(name.to_string(), hash, DirEntryType::Normal)
 }
 
 /// An uploaded tree named `name` holding `children`.
-fn gate_dir<O: ObjectStore, R: RefStore>(head: &Head<O, R>,
-                                         name: &str,
-                                         children: Vec<forklift_core::model::tree_item::TreeItem>)
-                                         -> forklift_core::model::tree_item::TreeItem {
+fn gate_dir<O: ObjectStore, R: RefStore>(
+    head: &Head<O, R>,
+    name: &str,
+    children: Vec<forklift_core::model::tree_item::TreeItem>,
+) -> forklift_core::model::tree_item::TreeItem {
     use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
     use forklift_core::enums::dir_entry_type::DirEntryType;
 
-    let mut tree = forklift_core::model::tree_item::TreeItem::new(name.to_string(), String::new(), DirEntryType::Tree);
+    let mut tree = forklift_core::model::tree_item::TreeItem::new(
+        name.to_string(),
+        String::new(),
+        DirEntryType::Tree,
+    );
     for child in children {
         tree.add_child(child);
     }
@@ -443,34 +476,53 @@ fn gate_dir<O: ObjectStore, R: RefStore>(head: &Head<O, R>,
 }
 
 /// An uploaded parcel on `parents` whose root holds `children`.
-fn gate_parcel<O: ObjectStore, R: RefStore>(head: &Head<O, R>,
-                                            parents: &[&str],
-                                            children: Vec<forklift_core::model::tree_item::TreeItem>) -> String {
+fn gate_parcel<O: ObjectStore, R: RefStore>(
+    head: &Head<O, R>,
+    parents: &[&str],
+    children: Vec<forklift_core::model::tree_item::TreeItem>,
+) -> String {
     use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
     use forklift_core::model::parcel::Parcel;
 
     let root = gate_dir(head, "", children);
-    put_object(head, LooseObjectBuilder::build_parcel(&Parcel {
-        tree_hash: root.hash,
-        parents: parents.iter().map(|parent| parent.to_string()).collect(),
-        actions: Vec::new(),
-        description: Some("gate".to_string()),
-    }))
+    put_object(
+        head,
+        LooseObjectBuilder::build_parcel(&Parcel {
+            tree_hash: root.hash,
+            parents: parents.iter().map(|parent| parent.to_string()).collect(),
+            actions: Vec::new(),
+            description: Some("gate".to_string()),
+        }),
+    )
 }
 
 /// Plant `new` on user pallet `name` past the gate, as a writer from before it would have.
 fn plant(refs: &MemoryRefStore, name: &str, new: &str) {
     let fence = forklift_aws_lambda::format::gate(refs).expect("format gate");
-    let outcome = refs.compare_and_set_head(
-        pallet_utils::PalletNamespace::User, name, ExpectedHead::Unborn, new, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None,
-        None,
-        &fence, &request_token(),
-    ).expect("plant");
+    let outcome = refs
+        .compare_and_set_head(
+            pallet_utils::PalletNamespace::User,
+            name,
+            ExpectedHead::Unborn,
+            new,
+            OfficePrecondition::NotConsumed,
+            RedactionsPrecondition::NotConsumed,
+            None,
+            None,
+            None,
+            &fence,
+            &request_token(),
+        )
+        .expect("plant");
     assert_eq!(outcome, CasOutcome::Committed);
 }
 
 fn user_head(head: &Head<MemoryObjectStore, MemoryRefStore>, name: &str) -> Option<String> {
-    head.refs.get_head(pallet_utils::PalletNamespace::User, name).unwrap().live().map(str::to_string)
+    head.refs
+        .get_head(pallet_utils::PalletNamespace::User, name)
+        .unwrap()
+        .live()
+        .map(str::to_string)
 }
 
 /// A push of a head holding the metadata folder, at the root or below it, is refused, and a clean
@@ -479,18 +531,38 @@ fn user_head(head: &Head<MemoryObjectStore, MemoryRefStore>, name: &str) -> Opti
 #[test]
 fn a_ref_update_to_a_head_holding_the_metadata_folder_is_refused() {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
-    let at_root = gate_parcel(&head, &[], vec![gate_dir(&head, ".forklift", vec![gate_file(&head, "state", "x")])]);
-    let below = gate_parcel(&head, &[], vec![gate_dir(&head, "docs", vec![gate_file(&head, "a", "1"), gate_file(&head, ".ForkLift", "x")])]);
-    let clean = gate_parcel(&head, &[], vec![gate_dir(&head, "docs", vec![gate_file(&head, "a", "1")])]);
+    let at_root = gate_parcel(
+        &head,
+        &[],
+        vec![gate_dir(&head, ".forklift", vec![gate_file(&head, "state", "x")])],
+    );
+    let below = gate_parcel(
+        &head,
+        &[],
+        vec![gate_dir(
+            &head,
+            "docs",
+            vec![gate_file(&head, "a", "1"), gate_file(&head, ".ForkLift", "x")],
+        )],
+    );
+    let clean =
+        gate_parcel(&head, &[], vec![gate_dir(&head, "docs", vec![gate_file(&head, "a", "1")])]);
 
     let request = RefUpdateRequest { old_head: None, new_head: at_root, tombstone: None };
-    let err = head.ref_update(&Principal::Static, "main", &request).expect_err("the root holds .forklift");
+    let err = head
+        .ref_update(&Principal::Static, "main", &request)
+        .expect_err("the root holds .forklift");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(err.message.contains(r#"holds ".forklift""#), "{}", err.message);
 
     let request = RefUpdateRequest { old_head: None, new_head: below, tombstone: None };
-    let err = head.ref_update(&Principal::Static, "main", &request).expect_err("docs holds .ForkLift");
-    assert!(err.message.contains(r#"holds "docs/.ForkLift""#), "the path is named whole: {}", err.message);
+    let err =
+        head.ref_update(&Principal::Static, "main", &request).expect_err("docs holds .ForkLift");
+    assert!(
+        err.message.contains(r#"holds "docs/.ForkLift""#),
+        "the path is named whole: {}",
+        err.message
+    );
     assert_eq!(user_head(&head, "main"), None);
 
     let request = RefUpdateRequest { old_head: None, new_head: clean.clone(), tombstone: None };
@@ -503,23 +575,32 @@ fn gate_chunk<O: ObjectStore, R: RefStore>(head: &Head<O, R>, content: &str) -> 
     use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
     use forklift_core::model::chunk::Chunk;
 
-    put_object(head, LooseObjectBuilder::build_chunk(&Chunk { content: content.as_bytes().to_vec() }))
+    put_object(
+        head,
+        LooseObjectBuilder::build_chunk(&Chunk { content: content.as_bytes().to_vec() }),
+    )
 }
 
 fn gate_recipe<O: ObjectStore, R: RefStore>(head: &Head<O, R>, chunk: &str, size: u64) -> String {
     use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
     use forklift_core::model::recipe::{Recipe, RecipeChunk};
 
-    put_object(head, LooseObjectBuilder::build_recipe(&Recipe {
-        content_hash: "0".repeat(64),
-        total_size: size,
-        chunks: vec![RecipeChunk { hash: chunk.to_string(), size }],
-    }))
+    put_object(
+        head,
+        LooseObjectBuilder::build_recipe(&Recipe {
+            content_hash: "0".repeat(64),
+            total_size: size,
+            chunks: vec![RecipeChunk { hash: chunk.to_string(), size }],
+        }),
+    )
 }
 
 /// A tree entry `name` of `item_type` naming `hash`.
-fn gate_entry(name: &str, hash: &str, item_type: forklift_core::enums::dir_entry_type::DirEntryType)
-              -> forklift_core::model::tree_item::TreeItem {
+fn gate_entry(
+    name: &str,
+    hash: &str,
+    item_type: forklift_core::enums::dir_entry_type::DirEntryType,
+) -> forklift_core::model::tree_item::TreeItem {
     forklift_core::model::tree_item::TreeItem::new(name.to_string(), hash.to_string(), item_type)
 }
 
@@ -532,7 +613,9 @@ fn gate_entry(name: &str, hash: &str, item_type: forklift_core::enums::dir_entry
 /// red.
 #[test]
 fn a_ref_update_naming_an_object_as_another_kind_is_refused() {
-    use forklift_core::enums::dir_entry_type::DirEntryType::{Normal, NormalChunked, ExecutableChunked};
+    use forklift_core::enums::dir_entry_type::DirEntryType::{
+        ExecutableChunked, Normal, NormalChunked,
+    };
 
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     let blob = gate_file(&head, "x", "a blob").hash;
@@ -552,22 +635,42 @@ fn a_ref_update_naming_an_object_as_another_kind_is_refused() {
     ] {
         let new_head = gate_parcel(&head, &[], vec![gate_dir(&head, "docs", vec![entry])]);
         let request = RefUpdateRequest { old_head: None, new_head, tombstone: None };
-        let err = head.ref_update(&Principal::Static, "main", &request).expect_err("a mis-kinded entry");
+        let err =
+            head.ref_update(&Principal::Static, "main", &request).expect_err("a mis-kinded entry");
 
         assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
-        assert_eq!(refusal_code(&err.message), Some(RefusalCode::ObjectKindMismatch), "{}", err.message);
-        assert!(err.message.contains(&named) && err.message.contains("docs/a.txt"), "{}", err.message);
-        assert!(err.message.contains(&format!("needs a {}, but that object is a {}", expected, found)), "{}", err.message);
+        assert_eq!(
+            refusal_code(&err.message),
+            Some(RefusalCode::ObjectKindMismatch),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message.contains(&named) && err.message.contains("docs/a.txt"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message.contains(&format!("needs a {}, but that object is a {}", expected, found)),
+            "{}",
+            err.message
+        );
         assert_eq!(user_head(&head, "main"), None);
     }
 
     // The control: the same entries, each naming its own kind, commit.
-    let clean = gate_parcel(&head, &[], vec![gate_dir(&head, "docs", vec![
-        gate_entry("a.txt", &blob, Normal),
-        gate_entry("b.bin", &recipe, NormalChunked),
-    ])]);
+    let clean = gate_parcel(
+        &head,
+        &[],
+        vec![gate_dir(
+            &head,
+            "docs",
+            vec![gate_entry("a.txt", &blob, Normal), gate_entry("b.bin", &recipe, NormalChunked)],
+        )],
+    );
     let request = RefUpdateRequest { old_head: None, new_head: clean.clone(), tombstone: None };
-    head.ref_update(&Principal::Static, "main", &request).expect("the control: every entry names its kind");
+    head.ref_update(&Principal::Static, "main", &request)
+        .expect("the control: every entry names its kind");
     assert_eq!(user_head(&head, "main"), Some(clean));
 }
 
@@ -581,7 +684,8 @@ fn a_creation_is_judged_against_the_stored_tombstone_never_the_request() {
     let on_it = gate_parcel(&head, &[&wedged], wedged_tree);
 
     let request = RefUpdateRequest { old_head: None, new_head: on_it, tombstone: Some(wedged) };
-    let err = head.ref_update(&Principal::Static, "side", &request).expect_err("no tombstone stands");
+    let err =
+        head.ref_update(&Principal::Static, "side", &request).expect_err("no tombstone stands");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert_eq!(user_head(&head, "side"), None);
 }
@@ -596,7 +700,11 @@ fn a_restore_of_a_wedged_tombstone_head_is_accepted() {
     plant(&head.refs, "side", &wedged);
     head.delete_pallet(&Principal::Static, "side", &wedged).expect("delete side");
 
-    let restore = RefUpdateRequest { old_head: None, new_head: wedged.clone(), tombstone: Some(wedged.clone()) };
+    let restore = RefUpdateRequest {
+        old_head: None,
+        new_head: wedged.clone(),
+        tombstone: Some(wedged.clone()),
+    };
     head.ref_update(&Principal::Static, "side", &restore).expect("restore side");
     assert_eq!(user_head(&head, "side"), Some(wedged));
 }
@@ -608,19 +716,25 @@ fn a_restore_of_a_wedged_tombstone_head_is_accepted() {
 #[test]
 fn an_edit_beside_an_old_bad_name_is_refused_and_one_elsewhere_commits() {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
-    let d = |f: &str| gate_dir(&head, "d", vec![gate_file(&head, ".forklift", "x"), gate_file(&head, "f", f)]);
+    let d = |f: &str| {
+        gate_dir(&head, "d", vec![gate_file(&head, ".forklift", "x"), gate_file(&head, "f", f)])
+    };
     let e = |g: &str| gate_dir(&head, "e", vec![gate_file(&head, "g", g)]);
     let wedged = gate_parcel(&head, &[], vec![d("1"), e("1")]);
     plant(&head.refs, "side", &wedged);
 
     let beside = gate_parcel(&head, &[&wedged], vec![d("2"), e("1")]);
-    let request = RefUpdateRequest { old_head: Some(wedged.clone()), new_head: beside, tombstone: None };
-    let err = head.ref_update(&Principal::Static, "side", &request).expect_err("an edit beside .forklift");
+    let request =
+        RefUpdateRequest { old_head: Some(wedged.clone()), new_head: beside, tombstone: None };
+    let err = head
+        .ref_update(&Principal::Static, "side", &request)
+        .expect_err("an edit beside .forklift");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(err.message.contains(r#"holds "d/.forklift""#), "{}", err.message);
 
     let elsewhere = gate_parcel(&head, &[&wedged], vec![d("1"), e("2")]);
-    let request = RefUpdateRequest { old_head: Some(wedged), new_head: elsewhere.clone(), tombstone: None };
+    let request =
+        RefUpdateRequest { old_head: Some(wedged), new_head: elsewhere.clone(), tombstone: None };
     head.ref_update(&Principal::Static, "side", &request).expect("an edit elsewhere commits");
     assert_eq!(user_head(&head, "side"), Some(elsewhere));
 }
@@ -631,7 +745,9 @@ fn an_edit_beside_an_old_bad_name_is_refused_and_one_elsewhere_commits() {
 #[test]
 fn the_gate_reads_the_new_heads_trees_from_the_audit_scratch() {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
-    let dirs = (0..40).map(|i| gate_dir(&head, &format!("d{}", i), vec![gate_file(&head, "f", &i.to_string())])).collect();
+    let dirs = (0..40)
+        .map(|i| gate_dir(&head, &format!("d{}", i), vec![gate_file(&head, "f", &i.to_string())]))
+        .collect();
     let wide = gate_parcel(&head, &[], dirs);
 
     head.objects.reset_reads();
@@ -666,7 +782,8 @@ fn recorded_redactions(area: &Area, dir: &str, contents: &[&str]) -> (Vec<String
         area.forklift(dir, &["load", "loaded.txt"]);
         area.forklift(dir, &["redact", "record", &blob_hash(content), "-m", "a leak"]);
         area.forklift(dir, &["unload", "loaded.txt"]);
-        file_utils::remove_file(area.path(&format!("{}/loaded.txt", dir))).expect("remove the loaded file");
+        file_utils::remove_file(area.path(&format!("{}/loaded.txt", dir)))
+            .expect("remove the loaded file");
         heads.push(harvest(&area.path(dir)).head_of("@redactions").expect("a @redactions head"));
     }
 
@@ -676,10 +793,21 @@ fn recorded_redactions(area: &Area, dir: &str, contents: &[&str]) -> (Vec<String
 /// Plant `new` on meta pallet `name` past every check, as `plant` does a user pallet.
 fn plant_meta(refs: &MemoryRefStore, name: &str, expected: Option<&str>, new: &str) {
     let fence = forklift_aws_lambda::format::gate(refs).expect("format gate");
-    let outcome = refs.compare_and_set_head(
-        pallet_utils::PalletNamespace::Meta, name, expected.map_or(ExpectedHead::Unborn, ExpectedHead::At), new,
-        OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &fence, &request_token(),
-    ).expect("plant");
+    let outcome = refs
+        .compare_and_set_head(
+            pallet_utils::PalletNamespace::Meta,
+            name,
+            expected.map_or(ExpectedHead::Unborn, ExpectedHead::At),
+            new,
+            OfficePrecondition::NotConsumed,
+            RedactionsPrecondition::NotConsumed,
+            None,
+            None,
+            None,
+            &fence,
+            &request_token(),
+        )
+        .expect("plant");
     assert_eq!(outcome, CasOutcome::Committed);
 }
 
@@ -701,19 +829,27 @@ fn a_user_head_naming_redacted_content_deep_in_an_unchanged_subtree_is_refused()
     upload_all(&head, &recorded);
 
     // Pushed before the redaction is recorded: once it applies, the content is not taken again.
-    let deep = gate_dir(&head, "a", vec![gate_dir(&head, "b", vec![gate_file(&head, "secret.env", "leaked\n")])]);
+    let deep = gate_dir(
+        &head,
+        "a",
+        vec![gate_dir(&head, "b", vec![gate_file(&head, "secret.env", "leaked\n")])],
+    );
     let before = gate_parcel(&head, &[], vec![deep.clone(), gate_file(&head, "x", "1")]);
     plant(&head.refs, "main", &before);
     plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions[0]);
 
     let edit = gate_parcel(&head, &[&before], vec![deep, gate_file(&head, "x", "2")]);
-    let request = RefUpdateRequest { old_head: Some(before.clone()), new_head: edit, tombstone: None };
-    let err = head.ref_update(&Principal::Static, "main", &request).expect_err("the edit still names the leak");
+    let request =
+        RefUpdateRequest { old_head: Some(before.clone()), new_head: edit, tombstone: None };
+    let err = head
+        .ref_update(&Principal::Static, "main", &request)
+        .expect_err("the edit still names the leak");
     assert_content_redacted(&err, &blob_hash("leaked\n"));
     assert_eq!(user_head(&head, "main"), Some(before.clone()));
 
     let clean = gate_parcel(&head, &[&before], vec![gate_file(&head, "x", "2")]);
-    let request = RefUpdateRequest { old_head: Some(before), new_head: clean.clone(), tombstone: None };
+    let request =
+        RefUpdateRequest { old_head: Some(before), new_head: clean.clone(), tombstone: None };
     head.ref_update(&Principal::Static, "main", &request).expect("the head without the leak lifts");
     assert_eq!(user_head(&head, "main"), Some(clean));
 }
@@ -743,7 +879,12 @@ fn a_chunked_redaction_reads_each_pushed_recipe_from_the_store() {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     upload_all(&head, &recorded);
     upload_all(&head, &other);
-    plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &recorded.head_of("@redactions").expect("@redactions"));
+    plant_meta(
+        &head.refs,
+        REDACTIONS_PALLET_NAME,
+        None,
+        &recorded.head_of("@redactions").expect("@redactions"),
+    );
 
     let main = other.head_of("main").expect("main head");
     let request = RefUpdateRequest { old_head: None, new_head: main.clone(), tombstone: None };
@@ -771,7 +912,11 @@ fn a_meta_parcel_adding_redacted_content_is_refused_and_one_carrying_it_is_not()
     let marker = "forklift-meta 1 tags";
     let (redactions, recorded) = recorded_redactions(&area, "red", &[marker]);
     let meta_head = |head: &Head<MemoryObjectStore, MemoryRefStore>| {
-        head.refs.get_head(pallet_utils::PalletNamespace::Meta, "tags").unwrap().live().map(str::to_string)
+        head.refs
+            .get_head(pallet_utils::PalletNamespace::Meta, "tags")
+            .unwrap()
+            .live()
+            .map(str::to_string)
     };
 
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
@@ -780,13 +925,17 @@ fn a_meta_parcel_adding_redacted_content_is_refused_and_one_carrying_it_is_not()
     plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions[0]);
 
     let request = RefUpdateRequest { old_head: None, new_head: first.clone(), tombstone: None };
-    let err = head.ref_update(&Principal::Static, "@tags", &request).expect_err("the first parcel adds the marker");
+    let err = head
+        .ref_update(&Principal::Static, "@tags", &request)
+        .expect_err("the first parcel adds the marker");
     assert_content_redacted(&err, &blob_hash(marker));
     assert_eq!(meta_head(&head), None);
 
     plant_meta(&head.refs, "tags", None, &first);
-    let request = RefUpdateRequest { old_head: Some(first), new_head: second.clone(), tombstone: None };
-    head.ref_update(&Principal::Static, "@tags", &request).expect("a parcel carrying the marker lifts");
+    let request =
+        RefUpdateRequest { old_head: Some(first), new_head: second.clone(), tombstone: None };
+    head.ref_update(&Principal::Static, "@tags", &request)
+        .expect("a parcel carrying the marker lifts");
     assert_eq!(meta_head(&head), Some(second));
 }
 
@@ -803,9 +952,14 @@ fn a_redactions_write_lifts_over_the_head_it_replaces() {
     plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions[0]);
 
     let wire = format!("@{}", REDACTIONS_PALLET_NAME);
-    let request = RefUpdateRequest { old_head: Some(redactions[0].clone()), new_head: redactions[1].clone(), tombstone: None };
+    let request = RefUpdateRequest {
+        old_head: Some(redactions[0].clone()),
+        new_head: redactions[1].clone(),
+        tombstone: None,
+    };
     head.ref_update(&Principal::Static, &wire, &request).expect("a second redaction lifts");
-    let current = head.refs.get_head(pallet_utils::PalletNamespace::Meta, REDACTIONS_PALLET_NAME).unwrap();
+    let current =
+        head.refs.get_head(pallet_utils::PalletNamespace::Meta, REDACTIONS_PALLET_NAME).unwrap();
     assert_eq!(current.live(), Some(redactions[1].as_str()));
 }
 
@@ -826,7 +980,11 @@ impl RefStore for RedactionsMoveBeforeTheCommit {
         self.inner.partition_has_items()
     }
 
-    fn get_head(&self, namespace: pallet_utils::PalletNamespace, name: &str) -> Result<RefHead, String> {
+    fn get_head(
+        &self,
+        namespace: pallet_utils::PalletNamespace,
+        name: &str,
+    ) -> Result<RefHead, String> {
         self.inner.get_head(namespace, name)
     }
 
@@ -846,11 +1004,24 @@ impl RefStore for RedactionsMoveBeforeTheCommit {
     ) -> Result<CasOutcome, String> {
         if namespace == pallet_utils::PalletNamespace::User && !self.moves.borrow().is_empty() {
             let next = self.moves.borrow_mut().remove(0);
-            let current = self.inner.get_head(pallet_utils::PalletNamespace::Meta, REDACTIONS_PALLET_NAME)?;
+            let current =
+                self.inner.get_head(pallet_utils::PalletNamespace::Meta, REDACTIONS_PALLET_NAME)?;
             plant_meta(&self.inner, REDACTIONS_PALLET_NAME, current.live(), &next);
         }
 
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+        self.inner.compare_and_set_head(
+            namespace,
+            name,
+            expected,
+            new,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+            request_token,
+        )
     }
 
     fn delete_head(
@@ -900,11 +1071,17 @@ impl RefStore for RedactionsMoveBeforeTheCommit {
         self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
-    fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
+    fn get_item(
+        &self,
+        key: forklift_aws_lambda::store::ItemKey<'_>,
+    ) -> Result<Option<String>, String> {
         self.inner.get_item(key)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.inner.get_items_together(keys)
     }
 
@@ -945,14 +1122,18 @@ fn a_redaction_recorded_during_the_check_refuses_the_commit_and_is_judged() {
 
         let request = RefUpdateRequest { old_head: None, new_head: pushed, tombstone: None };
         let answer = head.ref_update(&Principal::Static, "main", &request);
-        assert_eq!(inner.get_head(pallet_utils::PalletNamespace::User, "main").unwrap(), RefHead::Absent);
+        assert_eq!(
+            inner.get_head(pallet_utils::PalletNamespace::User, "main").unwrap(),
+            RefHead::Absent
+        );
         answer
     };
 
     let err = racing(&[&redactions[4]]).expect_err("the leak was redacted before the commit");
     assert_content_redacted(&err, &blob_hash("leaked\n"));
 
-    let err = racing(&[&redactions[1], &redactions[2], &redactions[3]]).expect_err("the redactions kept moving");
+    let err = racing(&[&redactions[1], &redactions[2], &redactions[3]])
+        .expect_err("the redactions kept moving");
     assert_eq!(err.status, Status::Conflict, "{}", err.message);
 
     // With no time left in the invocation, the first move answers the `409` at once.
@@ -961,12 +1142,15 @@ fn a_redaction_recorded_during_the_check_refuses_the_commit_and_is_judged() {
         inner: inner.clone(),
         moves: RefCell::new(vec![redactions[1].clone(), redactions[2].clone()]),
     };
-    let head = Head::new(MemoryObjectStore::new(), refs).with_deadline(std::time::SystemTime::now());
+    let head =
+        Head::new(MemoryObjectStore::new(), refs).with_deadline(std::time::SystemTime::now());
     upload_all(&head, &recorded);
     plant_meta(&inner, REDACTIONS_PALLET_NAME, None, &redactions[0]);
     let pushed = gate_parcel(&head, &[], vec![gate_file(&head, "secret.env", "leaked\n")]);
     let request = RefUpdateRequest { old_head: None, new_head: pushed, tombstone: None };
-    let err = head.ref_update(&Principal::Static, "main", &request).expect_err("no time for another check");
+    let err = head
+        .ref_update(&Principal::Static, "main", &request)
+        .expect_err("no time for another check");
     assert_eq!(err.status, Status::Conflict, "{}", err.message);
     assert_eq!(head.refs.moves.borrow().len(), 1, "one attempt, not three");
 }
@@ -1022,15 +1206,24 @@ fn a_ref_update_with_a_missing_chunk_is_refused() {
     assert!(head.object_get(&recipe_hash).is_ok(), "the recipe itself is present on the head");
 
     let request = RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None };
-    let err = head.ref_update(&Principal::Static, "main", &request).expect_err("a missing chunk fails the closure");
+    let err = head
+        .ref_update(&Principal::Static, "main", &request)
+        .expect_err("a missing chunk fails the closure");
     assert_eq!(err.status, Status::Unprocessable);
-    assert_eq!(refusal_code(&err.message), Some(RefusalCode::RemoteHistoryIncomplete), "{}", err.message);
+    assert_eq!(
+        refusal_code(&err.message),
+        Some(RefusalCode::RemoteHistoryIncomplete),
+        "{}",
+        err.message
+    );
 
     // The control: upload the withheld chunk, and the identical update now commits.
-    head.object_put(&Principal::Static, None, &victim, &harvest.objects[&victim]).expect("upload the last chunk");
+    head.object_put(&Principal::Static, None, &victim, &harvest.objects[&victim])
+        .expect("upload the last chunk");
     // A chunk is served as an ordinary content-addressed object (`GET /v1/objects/{hash}`).
     assert!(head.object_get(&victim).is_ok(), "the head serves a chunk like any other object");
-    head.ref_update(&Principal::Static, "main", &request).expect("the closure is complete once every chunk is present");
+    head.ref_update(&Principal::Static, "main", &request)
+        .expect("the closure is complete once every chunk is present");
     assert_eq!(head.handshake().expect("handshake").pallets.get("main"), Some(&main_head));
 
     // The handshake advertises chunking, so a chunk-aware client knows it may lift here.
@@ -1074,22 +1267,35 @@ fn trusted_lift_audits_the_office_and_the_pallet() {
     // handshake, and a stored one could never be replaced.
     let mut malformed = anchor.clone();
     malformed.genesis = anchor.genesis.to_uppercase();
-    assert_eq!(head.put_trust(&Principal::Static, &malformed).expect_err("malformed anchor").status, Status::Unprocessable);
+    assert_eq!(
+        head.put_trust(&Principal::Static, &malformed).expect_err("malformed anchor").status,
+        Status::Unprocessable
+    );
 
     // Trust first, then the office pallet, then the working pallet — the client's order.
-    assert_eq!(head.put_trust(&Principal::Static, &anchor).expect("put trust"), TrustResult::Established);
+    assert_eq!(
+        head.put_trust(&Principal::Static, &anchor).expect("put trust"),
+        TrustResult::Established
+    );
     // Idempotent.
-    assert_eq!(head.put_trust(&Principal::Static, &anchor).expect("put trust again"), TrustResult::Unchanged);
+    assert_eq!(
+        head.put_trust(&Principal::Static, &anchor).expect("put trust again"),
+        TrustResult::Unchanged
+    );
 
-    head.ref_update(&Principal::Static, &format!("@{}", OFFICE_PALLET_NAME), &RefUpdateRequest {
-        old_head: None,
-        new_head: office_head.clone(),
-        tombstone: None,
-    })
+    head.ref_update(
+        &Principal::Static,
+        &format!("@{}", OFFICE_PALLET_NAME),
+        &RefUpdateRequest { old_head: None, new_head: office_head.clone(), tombstone: None },
+    )
     .expect("lift office");
 
-    head.ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None })
-        .expect("lift main (audited)");
+    head.ref_update(
+        &Principal::Static,
+        "main",
+        &RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None },
+    )
+    .expect("lift main (audited)");
 
     let info = head.handshake().expect("handshake");
     assert_eq!(info.pallets.get("main"), Some(&main_head));
@@ -1121,26 +1327,42 @@ fn kv_lifts_under_the_office_and_unknown_meta_names_are_refused() {
 
     // Before the office: there are no keys to check the stamps against.
     let err = head
-        .ref_update(&Principal::Static, "@kv", &RefUpdateRequest { old_head: None, new_head: first.clone(), tombstone: None })
+        .ref_update(
+            &Principal::Static,
+            "@kv",
+            &RefUpdateRequest { old_head: None, new_head: first.clone(), tombstone: None },
+        )
         .expect_err("kv before the office");
     assert_eq!(err.status, Status::Unprocessable);
 
-    head.ref_update(&Principal::Static, &format!("@{}", OFFICE_PALLET_NAME), &RefUpdateRequest {
-        old_head: None,
-        new_head: office_head,
-        tombstone: None,
-    })
+    head.ref_update(
+        &Principal::Static,
+        &format!("@{}", OFFICE_PALLET_NAME),
+        &RefUpdateRequest { old_head: None, new_head: office_head, tombstone: None },
+    )
     .expect("lift office");
 
     let err = head
-        .ref_update(&Principal::Static, "@foo", &RefUpdateRequest { old_head: None, new_head: first.clone(), tombstone: None })
+        .ref_update(
+            &Principal::Static,
+            "@foo",
+            &RefUpdateRequest { old_head: None, new_head: first.clone(), tombstone: None },
+        )
         .expect_err("an unknown meta pallet");
     assert_eq!(err.status, Status::Unprocessable);
 
-    head.ref_update(&Principal::Static, "@kv", &RefUpdateRequest { old_head: None, new_head: first.clone(), tombstone: None })
-        .expect("lift kv");
-    head.ref_update(&Principal::Static, "@kv", &RefUpdateRequest { old_head: Some(first), new_head: second.clone(), tombstone: None })
-        .expect("lift kv again, checked from the head it holds");
+    head.ref_update(
+        &Principal::Static,
+        "@kv",
+        &RefUpdateRequest { old_head: None, new_head: first.clone(), tombstone: None },
+    )
+    .expect("lift kv");
+    head.ref_update(
+        &Principal::Static,
+        "@kv",
+        &RefUpdateRequest { old_head: Some(first), new_head: second.clone(), tombstone: None },
+    )
+    .expect("lift kv again, checked from the head it holds");
     assert_eq!(head.handshake().expect("handshake").pallets.get("@kv"), Some(&second));
 }
 
@@ -1167,17 +1389,29 @@ fn a_haul_lifts_only_under_the_office() {
     let untrusted = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     upload_all(&untrusted, &harvest);
     let err = untrusted
-        .ref_update(&Principal::Static, "@haul", &RefUpdateRequest { old_head: None, new_head: hauls.clone(), tombstone: None })
+        .ref_update(
+            &Principal::Static,
+            "@haul",
+            &RefUpdateRequest { old_head: None, new_head: hauls.clone(), tombstone: None },
+        )
         .expect_err("a haul on a warehouse without an office");
     assert_eq!(err.status, Status::Unprocessable);
 
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     upload_all(&head, &harvest);
     head.put_trust(&Principal::Static, &harvest.trust.clone().expect("trust")).expect("put trust");
-    head.ref_update(&Principal::Static, &format!("@{}", OFFICE_PALLET_NAME), &RefUpdateRequest { old_head: None, new_head: office_head, tombstone: None })
-        .expect("lift office");
-    head.ref_update(&Principal::Static, "@haul", &RefUpdateRequest { old_head: None, new_head: hauls.clone(), tombstone: None })
-        .expect("lift haul under the office");
+    head.ref_update(
+        &Principal::Static,
+        &format!("@{}", OFFICE_PALLET_NAME),
+        &RefUpdateRequest { old_head: None, new_head: office_head, tombstone: None },
+    )
+    .expect("lift office");
+    head.ref_update(
+        &Principal::Static,
+        "@haul",
+        &RefUpdateRequest { old_head: None, new_head: hauls.clone(), tombstone: None },
+    )
+    .expect("lift haul under the office");
     assert_eq!(head.handshake().expect("handshake").pallets.get("@haul"), Some(&hauls));
 }
 
@@ -1202,7 +1436,8 @@ fn a_tag_is_admitted_only_from_an_admin_of_the_held_office() {
     area.forklift("wh", &["config", "set", "operator.identifier", worker]);
     let keygen = area.forklift_stdout("wh", &["profile", "keygen"]);
     area.forklift("wh", &["config", "set", "operator.identifier", "tester@forklift"]);
-    let mut admit: Vec<&str> = keygen.lines()
+    let mut admit: Vec<&str> = keygen
+        .lines()
         .find(|line| line.trim_start().starts_with("office admit "))
         .expect("keygen prints the admit line")
         .split_whitespace()
@@ -1226,11 +1461,20 @@ fn a_tag_is_admitted_only_from_an_admin_of_the_held_office() {
     let lift = |office: &str| {
         let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
         upload_all(&head, &after);
-        head.put_trust(&Principal::Static, &after.trust.clone().expect("trust")).expect("put trust");
-        head.ref_update(&Principal::Static, &office_wire, &RefUpdateRequest { old_head: None, new_head: office.to_string(), tombstone: None })
-            .expect("lift office");
+        head.put_trust(&Principal::Static, &after.trust.clone().expect("trust"))
+            .expect("put trust");
+        head.ref_update(
+            &Principal::Static,
+            &office_wire,
+            &RefUpdateRequest { old_head: None, new_head: office.to_string(), tombstone: None },
+        )
+        .expect("lift office");
 
-        head.ref_update(&Principal::Static, "@tags", &RefUpdateRequest { old_head: None, new_head: tags.clone(), tombstone: None })
+        head.ref_update(
+            &Principal::Static,
+            "@tags",
+            &RefUpdateRequest { old_head: None, new_head: tags.clone(), tombstone: None },
+        )
     };
 
     lift(&admitting_office).expect("a tag from an admin");
@@ -1260,14 +1504,21 @@ fn a_haul_merge_is_admitted_only_from_a_writer_of_its_target() {
     area.forklift("wh", &["load", "."]);
     area.forklift("wh", &["stack", "-m", "feature"]);
     area.forklift("wh", &["shift", "main"]);
-    let opened = area.forklift_stdout("wh", &["--json", "haul", "open", "--target", "main", "--source", "feat", "--title", "Feat"]);
-    let id = serde_json::from_str::<serde_json::Value>(&opened).unwrap()["data"]["id"].as_str().unwrap().to_string();
+    let opened = area.forklift_stdout(
+        "wh",
+        &["--json", "haul", "open", "--target", "main", "--source", "feat", "--title", "Feat"],
+    );
+    let id = serde_json::from_str::<serde_json::Value>(&opened).unwrap()["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let worker = "worker@forklift";
     area.forklift("wh", &["config", "set", "operator.identifier", worker]);
     let keygen = area.forklift_stdout("wh", &["profile", "keygen"]);
     area.forklift("wh", &["config", "set", "operator.identifier", "tester@forklift"]);
-    let admit: Vec<&str> = keygen.lines()
+    let admit: Vec<&str> = keygen
+        .lines()
         .find(|line| line.trim_start().starts_with("office admit "))
         .expect("keygen prints the admit line")
         .split_whitespace()
@@ -1290,18 +1541,33 @@ fn a_haul_merge_is_admitted_only_from_a_writer_of_its_target() {
     let lift = |office: &str| {
         let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
         upload_all(&head, &after);
-        head.put_trust(&Principal::Static, &after.trust.clone().expect("trust")).expect("put trust");
-        head.ref_update(&Principal::Static, &office_wire, &RefUpdateRequest { old_head: None, new_head: office.to_string(), tombstone: None })
-            .expect("lift office");
+        head.put_trust(&Principal::Static, &after.trust.clone().expect("trust"))
+            .expect("put trust");
+        head.ref_update(
+            &Principal::Static,
+            &office_wire,
+            &RefUpdateRequest { old_head: None, new_head: office.to_string(), tombstone: None },
+        )
+        .expect("lift office");
 
-        head.ref_update(&Principal::Static, "@haul", &RefUpdateRequest { old_head: None, new_head: haul.clone(), tombstone: None })
+        head.ref_update(
+            &Principal::Static,
+            "@haul",
+            &RefUpdateRequest { old_head: None, new_head: haul.clone(), tombstone: None },
+        )
     };
 
     lift(&granting_office).expect("a merge by a writer of the target");
 
     let err = lift(&ungranting_office).expect_err("a merge by a writer the held office ungranted");
     assert_eq!(err.status, Status::Unprocessable);
-    assert!(err.message.contains("records a merge into main, but is signed by worker@forklift, who may not write it"), "{}", err.message);
+    assert!(
+        err.message.contains(
+            "records a merge into main, but is signed by worker@forklift, who may not write it"
+        ),
+        "{}",
+        err.message
+    );
 }
 
 /// FORK-220: an office parcel that oversteps its signer's privileges is a `403` on this head too,
@@ -1317,7 +1583,8 @@ fn a_writer_promoting_themselves_is_forbidden_and_an_admin_promoting_them_is_not
     area.forklift("wh", &["config", "set", "operator.identifier", worker]);
     let keygen = area.forklift_stdout("wh", &["profile", "keygen"]);
     area.forklift("wh", &["config", "set", "operator.identifier", "tester@forklift"]);
-    let mut admit: Vec<&str> = keygen.lines()
+    let mut admit: Vec<&str> = keygen
+        .lines()
         .find(|line| line.trim_start().starts_with("office admit "))
         .expect("keygen prints the admit line")
         .split_whitespace()
@@ -1348,30 +1615,40 @@ fn a_writer_promoting_themselves_is_forbidden_and_an_admin_promoting_them_is_not
             .expect("office head");
 
         let mut state = office_utils::read_office_state().expect("the office state");
-        let root_of = |identifier: &str| state.find_user(identifier).expect("enrolled").identity_root.clone();
+        let root_of =
+            |identifier: &str| state.find_user(identifier).expect("enrolled").identity_root.clone();
         let (worker_key, admin_key) = (root_of(worker), root_of("tester@forklift"));
-        state.users.iter_mut().find(|user| user.identifier == worker).unwrap().role = office_utils::Role::Admin;
+        state.users.iter_mut().find(|user| user.identifier == worker).unwrap().role =
+            office_utils::Role::Admin;
 
         let sign = |identifier: &str, key_id: &str| {
-            let actor = forklift_core::model::operator::Operator {
-                identifier: identifier.to_string(),
-            };
+            let actor =
+                forklift_core::model::operator::Operator { identifier: identifier.to_string() };
             office_utils::build_and_sign_office_parcel(
-                &state, &actor, "promote the worker".to_string(), key_id, vec![office_head.clone()]
+                &state,
+                &actor,
+                "promote the worker".to_string(),
+                key_id,
+                vec![office_head.clone()],
             )
             .expect("sign the promotion")
         };
 
-        let (by_worker, by_admin) = (sign(worker, &worker_key), sign("tester@forklift", &admin_key));
+        let (by_worker, by_admin) =
+            (sign(worker, &worker_key), sign("tester@forklift", &admin_key));
 
         // The admin demoting the worker again, on top of the worker's own promotion.
         let mut demoted = state.clone();
-        demoted.users.iter_mut().find(|user| user.identifier == worker).unwrap().role = office_utils::Role::Writer;
-        let admin = forklift_core::model::operator::Operator {
-            identifier: "tester@forklift".to_string(),
-        };
+        demoted.users.iter_mut().find(|user| user.identifier == worker).unwrap().role =
+            office_utils::Role::Writer;
+        let admin =
+            forklift_core::model::operator::Operator { identifier: "tester@forklift".to_string() };
         let demotion = office_utils::build_and_sign_office_parcel(
-            &demoted, &admin, "demote the worker".to_string(), &admin_key, vec![by_worker.clone()]
+            &demoted,
+            &admin,
+            "demote the worker".to_string(),
+            &admin_key,
+            vec![by_worker.clone()],
         )
         .expect("sign the demotion");
 
@@ -1384,15 +1661,24 @@ fn a_writer_promoting_themselves_is_forbidden_and_an_admin_promoting_them_is_not
     let lift = |promotion: &str| {
         let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
         upload_all(&head, &harvest);
-        head.put_trust(&Principal::Static, &harvest.trust.clone().expect("trust")).expect("put trust");
-        head.ref_update(&Principal::Static, &office_wire, &RefUpdateRequest { old_head: None, new_head: office_head.clone(), tombstone: None })
-            .expect("lift the admitted office");
+        head.put_trust(&Principal::Static, &harvest.trust.clone().expect("trust"))
+            .expect("put trust");
+        head.ref_update(
+            &Principal::Static,
+            &office_wire,
+            &RefUpdateRequest { old_head: None, new_head: office_head.clone(), tombstone: None },
+        )
+        .expect("lift the admitted office");
 
-        head.ref_update(&Principal::Static, &office_wire, &RefUpdateRequest {
-            old_head: Some(office_head.clone()),
-            new_head: promotion.to_string(),
-            tombstone: None,
-        })
+        head.ref_update(
+            &Principal::Static,
+            &office_wire,
+            &RefUpdateRequest {
+                old_head: Some(office_head.clone()),
+                new_head: promotion.to_string(),
+                tombstone: None,
+            },
+        )
     };
 
     let err = lift(&by_worker).expect_err("a writer's self-promotion");
@@ -1407,8 +1693,12 @@ fn a_writer_promoting_themselves_is_forbidden_and_an_admin_promoting_them_is_not
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     upload_all(&head, &harvest);
     head.put_trust(&Principal::Static, &harvest.trust.clone().expect("trust")).expect("put trust");
-    head.ref_update(&Principal::Static, &office_wire, &RefUpdateRequest { old_head: None, new_head: office_head.clone(), tombstone: None })
-        .expect("lift the admitted office");
+    head.ref_update(
+        &Principal::Static,
+        &office_wire,
+        &RefUpdateRequest { old_head: None, new_head: office_head.clone(), tombstone: None },
+    )
+    .expect("lift the admitted office");
     let trust = head.refs.get_trust().expect("read trust");
     assert!(matches!(
         head.refs.compare_and_set_head(
@@ -1420,19 +1710,29 @@ fn a_writer_promoting_themselves_is_forbidden_and_an_admin_promoting_them_is_not
             RedactionsPrecondition::NotConsumed,
             trust.as_ref().map(|(_, raw)| raw.as_str()),
             None,
-            forklift_aws_lambda::store::RefStore::get_item(&head.refs, forklift_aws_lambda::store::ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
+            forklift_aws_lambda::store::RefStore::get_item(
+                &head.refs,
+                forklift_aws_lambda::store::ItemKey::TrustSeal
+            )
+            .expect("read the trust seal")
+            .as_deref(),
             &forklift_aws_lambda::format::gate(&head.refs).expect("format gate"),
             &request_token(),
         ),
         Ok(CasOutcome::Committed)
     ));
 
-    let err = head.ref_update(&Principal::Static, &office_wire, &RefUpdateRequest {
-        old_head: Some(by_worker.clone()),
-        new_head: demotion,
-        tombstone: None,
-    })
-    .expect_err("a demotion on top of a held overstep");
+    let err = head
+        .ref_update(
+            &Principal::Static,
+            &office_wire,
+            &RefUpdateRequest {
+                old_head: Some(by_worker.clone()),
+                new_head: demotion,
+                tombstone: None,
+            },
+        )
+        .expect_err("a demotion on top of a held overstep");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(err.message.contains(&by_worker), "{}", err.message);
     assert!(err.message.contains("already in this warehouse's office"), "{}", err.message);
@@ -1459,7 +1759,11 @@ fn a_user_lift_before_the_office_is_refused() {
 
     // Skipping the office lift: main's audit finds no office pallet.
     let err = head
-        .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None })
+        .ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None },
+        )
         .expect_err("office missing");
     assert_eq!(err.status, Status::Unprocessable);
 }
@@ -1486,14 +1790,17 @@ fn an_office_and_an_anchor_never_exist_apart() {
 
     // Lifting the office before the anchor is refused, and leaves the office unborn.
     let err = head
-        .ref_update(&Principal::Static, &format!("@{}", OFFICE_PALLET_NAME), &RefUpdateRequest {
-            old_head: None,
-            new_head: office_head.clone(),
-            tombstone: None,
-        })
+        .ref_update(
+            &Principal::Static,
+            &format!("@{}", OFFICE_PALLET_NAME),
+            &RefUpdateRequest { old_head: None, new_head: office_head.clone(), tombstone: None },
+        )
         .expect_err("office without an anchor");
     assert_eq!(err.status, Status::Unprocessable);
-    assert_eq!(refs.get_head(pallet_utils::PalletNamespace::Meta, OFFICE_PALLET_NAME), Ok(RefHead::Absent));
+    assert_eq!(
+        refs.get_head(pallet_utils::PalletNamespace::Meta, OFFICE_PALLET_NAME),
+        Ok(RefHead::Absent)
+    );
 
     // An office whose anchor was lost — planted beneath the head, as a stripped store would
     // hold it. Planting an anchor over it is refused, and nothing is stored.
@@ -1513,7 +1820,8 @@ fn an_office_and_an_anchor_never_exist_apart() {
         ),
         Ok(CasOutcome::Committed)
     ));
-    let err = head.put_trust(&Principal::Static, &anchor).expect_err("anchor over an orphaned office");
+    let err =
+        head.put_trust(&Principal::Static, &anchor).expect_err("anchor over an orphaned office");
     assert_eq!(err.status, Status::Conflict);
     assert!(refs.get_trust().expect("read trust").is_none());
 }
@@ -1533,7 +1841,10 @@ fn a_conflicting_signature_is_refused() {
 
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
 
-    assert_eq!(head.signature_put(&Principal::Static, parcel, sidecar).expect("store"), SignatureOutcome::Created);
+    assert_eq!(
+        head.signature_put(&Principal::Static, parcel, sidecar).expect("store"),
+        SignatureOutcome::Created
+    );
     // Identical re-store: idempotent.
     assert_eq!(
         head.signature_put(&Principal::Static, parcel, sidecar).expect("re-store"),
@@ -1581,7 +1892,9 @@ fn a_staging_store_redirects_uploads_to_a_session_staging_key() {
 
     // Without a session there is nowhere to stage, so the head refuses rather than
     // handing out a presigned PUT to the canonical key.
-    let err = head.object_put(&Principal::Static, None, &hash, b"ignored").expect_err("session-less upload");
+    let err = head
+        .object_put(&Principal::Static, None, &hash, b"ignored")
+        .expect_err("session-less upload");
     assert_eq!(err.status, Status::Unprocessable);
 }
 
@@ -1613,17 +1926,29 @@ fn a_staged_object_is_not_fetchable_until_it_is_verified_and_promoted() {
 
     // A commit naming the corrupt object is refused...
     let err = head
-        .commit_lift(&Principal::Static, "lift-1", &[good_hash.clone(), corrupt_hash.clone()], &[], false)
+        .commit_lift(
+            &Principal::Static,
+            "lift-1",
+            &[good_hash.clone(), corrupt_hash.clone()],
+            &[],
+            false,
+        )
         .expect_err("corrupt control-plane object");
     assert_eq!(err.status, Status::Unprocessable);
-    assert_eq!(refusal_code(&err.message), Some(RefusalCode::StagedUploadDiscarded), "{}", err.message);
+    assert_eq!(
+        refusal_code(&err.message),
+        Some(RefusalCode::StagedUploadDiscarded),
+        "{}",
+        err.message
+    );
 
     // ...and the corrupt bytes are gone, never having reached the hash key.
     let err = head.object_get(&corrupt_hash).expect_err("corrupt bytes were discarded");
     assert_eq!(err.status, Status::NotFound);
 
     // A commit over only the good object promotes it: now — and only now — it is fetchable.
-    head.commit_lift(&Principal::Static, "lift-1", std::slice::from_ref(&good_hash), &[], false).expect("clean commit");
+    head.commit_lift(&Principal::Static, "lift-1", std::slice::from_ref(&good_hash), &[], false)
+        .expect("clean commit");
 
     match head.object_get(&good_hash).expect("the promoted object") {
         ObjectReadResult::Redirect(url) => {
@@ -1634,13 +1959,21 @@ fn a_staged_object_is_not_fetchable_until_it_is_verified_and_promoted() {
 
     // The commit swept the session's staging prefix, and promotion is idempotent.
     assert_eq!(head.objects.staged_count(), 0, "staging is swept after a commit");
-    head.commit_lift(&Principal::Static, "lift-1", std::slice::from_ref(&good_hash), &[], false).expect("retried commit");
+    head.commit_lift(&Principal::Static, "lift-1", std::slice::from_ref(&good_hash), &[], false)
+        .expect("retried commit");
 
     // A commit naming an object that was never staged is refused the same way: its upload is
     // not on the remote, and only running the lift again can put it there.
-    let err = head.commit_lift(&Principal::Static, "lift-1", &["f".repeat(64)], &[], false).expect_err("missing object");
+    let err = head
+        .commit_lift(&Principal::Static, "lift-1", &["f".repeat(64)], &[], false)
+        .expect_err("missing object");
     assert_eq!(err.status, Status::Unprocessable);
-    assert_eq!(refusal_code(&err.message), Some(RefusalCode::StagedUploadDiscarded), "{}", err.message);
+    assert_eq!(
+        refusal_code(&err.message),
+        Some(RefusalCode::StagedUploadDiscarded),
+        "{}",
+        err.message
+    );
 }
 
 /// A refusal's framed code, read back the way the client reads it.
@@ -1676,14 +2009,18 @@ fn a_blob_still_in_staging_is_not_ready_to_commit() {
     let outcome = head.objects.verify_and_promote("lift-1", &blob_hash).expect("promote");
     assert_eq!(outcome, PromoteOutcome::Promoted);
 
-    head.commit_lift(&Principal::Static, "lift-1", &[], &[blob_hash], false).expect("the blob is verified and present");
+    head.commit_lift(&Principal::Static, "lift-1", &[], &[blob_hash], false)
+        .expect("the blob is verified and present");
 }
 
 /// A blob in neither place — its upload discarded by the verifier, or never sent — can never
 /// commit, and the head says so with the framed discarded code rather than "not ready".
 #[test]
 fn a_blob_in_neither_place_is_refused_as_discarded() {
-    let head = Head::new(MemoryObjectStore::with_redirect("https://s3.example/bucket"), MemoryRefStore::new());
+    let head = Head::new(
+        MemoryObjectStore::with_redirect("https://s3.example/bucket"),
+        MemoryRefStore::new(),
+    );
     let blob_hash = object_utils::hash_object_bytes(b"never uploaded");
 
     let err = head
@@ -1692,7 +2029,12 @@ fn a_blob_in_neither_place_is_refused_as_discarded() {
 
     assert_eq!(err.status, Status::Unprocessable);
     assert!(!err.commit_not_ready, "a discarded upload is terminal");
-    assert_eq!(refusal_code(&err.message), Some(RefusalCode::StagedUploadDiscarded), "{}", err.message);
+    assert_eq!(
+        refusal_code(&err.message),
+        Some(RefusalCode::StagedUploadDiscarded),
+        "{}",
+        err.message
+    );
     assert!(err.message.contains(&blob_hash), "{}", err.message);
 }
 
@@ -1705,7 +2047,9 @@ fn a_corrupt_staged_blob_turns_not_ready_into_discarded_and_a_fresh_upload_commi
     let blob_hash = object_utils::hash_object_bytes(&blob);
     store.stage("lift-1", &blob_hash, b"bytes that are not it".to_vec());
     let head = Head::new(store, MemoryRefStore::new());
-    let commit = || head.commit_lift(&Principal::Static, "lift-1", &[], std::slice::from_ref(&blob_hash), false);
+    let commit = || {
+        head.commit_lift(&Principal::Static, "lift-1", &[], std::slice::from_ref(&blob_hash), false)
+    };
 
     assert_eq!(commit().expect_err("still staged").status, Status::ServiceUnavailable);
 
@@ -1713,11 +2057,17 @@ fn a_corrupt_staged_blob_turns_not_ready_into_discarded_and_a_fresh_upload_commi
     assert!(matches!(outcome, PromoteOutcome::Corrupt { .. }), "{:?}", outcome);
     let err = commit().expect_err("the upload was discarded");
     assert_eq!(err.status, Status::Unprocessable);
-    assert_eq!(refusal_code(&err.message), Some(RefusalCode::StagedUploadDiscarded), "{}", err.message);
+    assert_eq!(
+        refusal_code(&err.message),
+        Some(RefusalCode::StagedUploadDiscarded),
+        "{}",
+        err.message
+    );
 
     head.objects.stage("lift-2", &blob_hash, blob);
     head.objects.verify_and_promote("lift-2", &blob_hash).expect("verify the fresh upload");
-    head.commit_lift(&Principal::Static, "lift-2", &[], &[blob_hash], false).expect("the fresh upload commits");
+    head.commit_lift(&Principal::Static, "lift-2", &[], &[blob_hash], false)
+        .expect("the fresh upload commits");
 }
 
 /// A store whose staged-upload probe sees the verifier promote every blob it is asked about just
@@ -1766,7 +2116,8 @@ fn a_blob_promoted_between_the_probes_commits() {
     inner.stage("lift-1", &blob_hash, blob);
     let head = Head::new(PromotesDuringTheStagedProbe { inner }, MemoryRefStore::new());
 
-    head.commit_lift(&Principal::Static, "lift-1", &[], &[blob_hash], false).expect("promoted mid-check");
+    head.commit_lift(&Principal::Static, "lift-1", &[], &[blob_hash], false)
+        .expect("promoted mid-check");
 }
 
 /// The commit-pagination sweep-ordering fix (§9.4b Stage 3): an intermediate commit batch
@@ -1794,8 +2145,14 @@ fn an_intermediate_commit_batch_does_not_sweep_a_later_batchs_staged_objects() {
     let head = Head::new(store, MemoryRefStore::new());
 
     // Intermediate batch: presence-check the promoted blob, but do NOT sweep — the orphan survives.
-    head.commit_lift(&Principal::Static, "lift-1", &[], std::slice::from_ref(&committed_hash), true)
-        .expect("the intermediate batch commits");
+    head.commit_lift(
+        &Principal::Static,
+        "lift-1",
+        &[],
+        std::slice::from_ref(&committed_hash),
+        true,
+    )
+    .expect("the intermediate batch commits");
     assert_eq!(
         head.objects.staged_count(),
         1,
@@ -1803,8 +2160,14 @@ fn an_intermediate_commit_batch_does_not_sweep_a_later_batchs_staged_objects() {
     );
 
     // Final batch (idempotent presence-check of the same blob): now the session is swept.
-    head.commit_lift(&Principal::Static, "lift-1", &[], std::slice::from_ref(&committed_hash), false)
-        .expect("the final batch commits");
+    head.commit_lift(
+        &Principal::Static,
+        "lift-1",
+        &[],
+        std::slice::from_ref(&committed_hash),
+        false,
+    )
+    .expect("the final batch commits");
     assert_eq!(
         head.objects.staged_count(),
         0,
@@ -1889,14 +2252,22 @@ fn mirror_reads(touches: usize) -> (usize, usize) {
     let bounded = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     upload_all(&bounded, &latest);
     bounded
-        .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: old_head.clone(), tombstone: None })
+        .ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest { old_head: None, new_head: old_head.clone(), tombstone: None },
+        )
         .expect("establish the old head");
     bounded.objects.reset_reads();
     bounded
         .ref_update(
             &Principal::Static,
             "main",
-            &RefUpdateRequest { old_head: Some(old_head), new_head: new_head.clone(), tombstone: None },
+            &RefUpdateRequest {
+                old_head: Some(old_head),
+                new_head: new_head.clone(),
+                tombstone: None,
+            },
         )
         .expect("the bounded ref update still audits clean");
 
@@ -1905,7 +2276,11 @@ fn mirror_reads(touches: usize) -> (usize, usize) {
     upload_all(&unbounded, &latest);
     unbounded.objects.reset_reads();
     unbounded
-        .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head, tombstone: None })
+        .ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest { old_head: None, new_head, tombstone: None },
+        )
         .expect("the unbounded ref update audits clean");
 
     (bounded.objects.reads(), unbounded.objects.reads())
@@ -1929,7 +2304,12 @@ fn the_ref_update_mirror_is_bounded_at_old_head() {
     let (bounded_short, unbounded_short) = mirror_reads(3);
     let (bounded_long, unbounded_long) = mirror_reads(3 + extra);
 
-    assert!(bounded_short < unbounded_short, "the bound saves reads even on a short history: {} vs {}", bounded_short, unbounded_short);
+    assert!(
+        bounded_short < unbounded_short,
+        "the bound saves reads even on a short history: {} vs {}",
+        bounded_short,
+        unbounded_short
+    );
 
     assert_eq!(
         bounded_long - bounded_short,
@@ -1980,10 +2360,18 @@ fn a_trusted_merge_lift_below_the_bound_still_audits() {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     upload_all(&head, &before);
     head.put_trust(&Principal::Static, before.trust.as_ref().expect("trust")).expect("plant trust");
-    head.ref_update(&Principal::Static, "@office", &RefUpdateRequest { old_head: None, new_head: office_head, tombstone: None })
-        .expect("lift the office");
-    head.ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: old_head.clone(), tombstone: None })
-        .expect("establish the old head");
+    head.ref_update(
+        &Principal::Static,
+        "@office",
+        &RefUpdateRequest { old_head: None, new_head: office_head, tombstone: None },
+    )
+    .expect("lift the office");
+    head.ref_update(
+        &Principal::Static,
+        "main",
+        &RefUpdateRequest { old_head: None, new_head: old_head.clone(), tombstone: None },
+    )
+    .expect("establish the old head");
 
     // The merge parcel: its second parent is the branch tip, whose ancestry forks below
     // `old_head`. The audit walks into it; the mirror must follow.
@@ -2001,8 +2389,12 @@ fn a_trusted_merge_lift_below_the_bound_still_audits() {
     assert_eq!(parents.len(), 2, "consolidate stacked a real merge parcel");
 
     upload_all(&head, &after);
-    head.ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: Some(old_head), new_head, tombstone: None })
-        .expect("a merge lift across the bound audits clean");
+    head.ref_update(
+        &Principal::Static,
+        "main",
+        &RefUpdateRequest { old_head: Some(old_head), new_head, tombstone: None },
+    )
+    .expect("a merge lift across the bound audits clean");
 }
 
 /// The warm-container scratch: a second ref update against the same warehouse finds the
@@ -2026,8 +2418,7 @@ fn a_pooled_scratch_amortizes_the_mirror_and_is_keyed_by_warehouse() {
     // update changes on both heads, warm or cold, a cost set by the change, not the history.
     layered_warehouse(&area, 4, 12);
 
-    let old_head =
-        harvest(&area.path("wh")).head_of("main").expect("main head");
+    let old_head = harvest(&area.path("wh")).head_of("main").expect("main head");
 
     area.write_file("wh/d0/f.txt", "v2\n");
     area.forklift("wh", &["load", "."]);
@@ -2046,8 +2437,12 @@ fn a_pooled_scratch_amortizes_the_mirror_and_is_keyed_by_warehouse() {
     upload_all(&head, &latest);
 
     head.objects.reset_reads();
-    head.ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: old_head.clone(), tombstone: None })
-        .expect("cold ref update");
+    head.ref_update(
+        &Principal::Static,
+        "main",
+        &RefUpdateRequest { old_head: None, new_head: old_head.clone(), tombstone: None },
+    )
+    .expect("cold ref update");
     let cold = head.objects.reads();
 
     head.objects.reset_reads();
@@ -2106,22 +2501,31 @@ fn a_damaged_scratch_copy_is_read_from_the_store_again() {
         let path = file_utils::get_path_for_object_file(hash).expect("the loose path");
         std::fs::create_dir_all(path.parent().expect("a fan folder")).expect("the fan folder");
         std::fs::write(&path, b"not an object").expect("damage the copy");
-        file_utils::retrieve_object_by_hash_uncached(hash).expect_err("the damaged copy must not read");
+        file_utils::retrieve_object_by_hash_uncached(hash)
+            .expect_err("the damaged copy must not read");
     };
 
     let serve = |head: &Head<MemoryObjectStore, MemoryRefStore>| {
         upload_all(head, &harvest);
-        head.put_trust(&Principal::Static, harvest.trust.as_ref().expect("trust")).expect("plant trust");
+        head.put_trust(&Principal::Static, harvest.trust.as_ref().expect("trust"))
+            .expect("plant trust");
         for pallet in ["@office", "main"] {
-            let request = RefUpdateRequest { old_head: None, new_head: harvest.head_of(pallet).expect("a head"), tombstone: None };
-            head.ref_update(&Principal::Static, pallet, &request).unwrap_or_else(|error| panic!("lift {}: {}", pallet, error));
+            let request = RefUpdateRequest {
+                old_head: None,
+                new_head: harvest.head_of(pallet).expect("a head"),
+                tombstone: None,
+            };
+            head.ref_update(&Principal::Static, pallet, &request)
+                .unwrap_or_else(|error| panic!("lift {}: {}", pallet, error));
         }
     };
-    let bundle = |head: &Head<MemoryObjectStore, MemoryRefStore>, asked: &[String]| {
-        match head.batch(asked).expect("batch").delivery {
-            BatchDelivery::Bundle(bundle) => bundle,
-            BatchDelivery::Redirect(url) => panic!("an inline store redirected to {}", url),
-        }
+    let bundle = |head: &Head<MemoryObjectStore, MemoryRefStore>, asked: &[String]| match head
+        .batch(asked)
+        .expect("batch")
+        .delivery
+    {
+        BatchDelivery::Bundle(bundle) => bundle,
+        BatchDelivery::Redirect(url) => panic!("an inline store redirected to {}", url),
     };
 
     let clean = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
@@ -2142,7 +2546,8 @@ fn a_damaged_scratch_copy_is_read_from_the_store_again() {
     {
         let _scope = StorageRootScope::enter(scratch.root());
         for hash in &hashes {
-            let read = file_utils::retrieve_object_by_hash_uncached(hash).expect("the copy was replaced");
+            let read =
+                file_utils::retrieve_object_by_hash_uncached(hash).expect("the copy was replaced");
             assert_eq!(&read[..], &harvest.objects[hash][..]);
         }
     }
@@ -2152,7 +2557,9 @@ fn a_damaged_scratch_copy_is_read_from_the_store_again() {
     damage(&main);
     {
         let _scope = StorageRootScope::enter(scratch.root());
-        let parcel = MirroredObjects::new(&head.objects).load_parcel(&main).expect("the walk reads the parcel");
+        let parcel = MirroredObjects::new(&head.objects)
+            .load_parcel(&main)
+            .expect("the walk reads the parcel");
         assert_eq!(parcel.description.as_deref(), Some("signed"));
     }
 
@@ -2258,7 +2665,10 @@ fn sized_objects(count: usize, size: usize, seed: &str) -> Vec<(String, Vec<u8>)
 }
 
 /// A direct head over a store seeded with `objects`.
-fn seeded_head(store: MemoryObjectStore, objects: &[(String, Vec<u8>)]) -> Head<MemoryObjectStore, MemoryRefStore> {
+fn seeded_head(
+    store: MemoryObjectStore,
+    objects: &[(String, Vec<u8>)],
+) -> Head<MemoryObjectStore, MemoryRefStore> {
     for (hash, bytes) in objects {
         store.put_verified(hash, bytes).expect("seed");
     }
@@ -2277,7 +2687,11 @@ fn bundled(area: &Area, name: &str, answer: BatchResult, requested: &[String]) -
     let admission: std::collections::HashSet<String> = requested.iter().cloned().collect();
     bundle_utils::import_streamed_bundle(&bundle[..], admission).expect("the bundle imports");
 
-    requested.iter().filter(|hash| file_utils::does_object_exist(hash).expect("presence")).cloned().collect()
+    requested
+        .iter()
+        .filter(|hash| file_utils::does_object_exist(hash).expect("presence"))
+        .cloned()
+        .collect()
 }
 
 /// A batch past the byte budget stops at the object that crossed it, marked as cut at the
@@ -2297,7 +2711,11 @@ fn a_batch_past_its_byte_budget_answers_a_marked_prefix() {
     assert!(answer.cut == Some(BatchCut::Budget), "an answer cut at the budget is marked so");
 
     let carried = bundled(&area, "budget", answer, &hashes);
-    assert_eq!(carried, hashes[..3], "it stops at the object that crossed 250 KiB, in request order");
+    assert_eq!(
+        carried,
+        hashes[..3],
+        "it stops at the object that crossed 250 KiB, in request order"
+    );
     assert!(carried.len() * SIZE < 250 * 1024 + SIZE, "the overshoot is under one object");
 
     // The control: the same batch inside its budget is whole and unmarked.
@@ -2318,16 +2736,22 @@ fn a_batch_past_its_byte_budget_answers_a_marked_prefix() {
 fn a_batch_always_carries_one_object_and_absent_ones_do_not_mark_it() {
     let area = Area::new("batch-one");
     let objects = sized_objects(3, 64 * 1024, "one");
-    let absent: Vec<String> = synthetic_objects(2, "never-stored").into_iter().map(|(hash, _)| hash).collect();
+    let absent: Vec<String> =
+        synthetic_objects(2, "never-stored").into_iter().map(|(hash, _)| hash).collect();
     let mut hashes = absent.clone();
     hashes.extend(objects.iter().map(|(hash, _)| hash.clone()));
 
     // A zero budget: every object is over it, and only the rule that an empty answer never
     // stops lets one through.
-    let head = seeded_head(MemoryObjectStore::new(), &objects).with_batch_limits(0, std::time::Duration::ZERO);
+    let head = seeded_head(MemoryObjectStore::new(), &objects)
+        .with_batch_limits(0, std::time::Duration::ZERO);
     let answer = head.batch(&hashes).expect("batch");
     assert_eq!(answer.cut, Some(BatchCut::Budget));
-    assert_eq!(bundled(&area, "one", answer, &hashes), hashes[2..3], "the absent ones are skipped, then one object");
+    assert_eq!(
+        bundled(&area, "one", answer, &hashes),
+        hashes[2..3],
+        "the absent ones are skipped, then one object"
+    );
 
     // Only absent objects: nothing to carry, and nothing was cut.
     let answer = head.batch(&hashes[..2]).expect("batch");
@@ -2337,7 +2761,10 @@ fn a_batch_always_carries_one_object_and_absent_ones_do_not_mark_it() {
     // answer is short only of those, and marks it.
     let cut = [hashes[2].clone(), absent[0].clone(), absent[1].clone()];
     let answer = head.batch(&cut).expect("batch");
-    assert!(answer.cut == Some(BatchCut::Budget), "an answer that skipped looking for an object is marked");
+    assert!(
+        answer.cut == Some(BatchCut::Budget),
+        "an answer that skipped looking for an object is marked"
+    );
     assert_eq!(bundled(&area, "skipped", answer, &cut), cut[..1]);
 
     // A deadline already past still looks for the first object, and carries it when it is held.
@@ -2370,17 +2797,29 @@ const SLOW_BATCH: usize = 400;
 /// runs and the answer is unmarked.
 #[test]
 fn a_batch_of_absent_objects_over_a_slow_store_answers_before_the_invocation_deadline() {
-    let hashes: Vec<String> = synthetic_objects(SLOW_BATCH, "slow-absent").into_iter().map(|(hash, _)| hash).collect();
+    let hashes: Vec<String> =
+        synthetic_objects(SLOW_BATCH, "slow-absent").into_iter().map(|(hash, _)| hash).collect();
 
-    let head = seeded_head(MemoryObjectStore::new().with_read_delay(std::time::Duration::from_millis(300)), &[]);
+    let head = seeded_head(
+        MemoryObjectStore::new().with_read_delay(std::time::Duration::from_millis(300)),
+        &[],
+    );
     let started = std::time::SystemTime::now();
-    let head = head.with_batch_limits(u64::MAX, BATCH_RESERVE).with_deadline(started + BATCH_DEADLINE);
+    let head =
+        head.with_batch_limits(u64::MAX, BATCH_RESERVE).with_deadline(started + BATCH_DEADLINE);
 
     let answer = head.batch(&hashes).expect("batch");
     let elapsed = started.elapsed().expect("a forward clock");
 
-    assert!(answer.cut == Some(BatchCut::Deadline), "an answer cut at the deadline is marked so, carried objects or not");
-    assert!(head.objects.reads() < hashes.len(), "it stopped looking at the cut: {} lookups", head.objects.reads());
+    assert!(
+        answer.cut == Some(BatchCut::Deadline),
+        "an answer cut at the deadline is marked so, carried objects or not"
+    );
+    assert!(
+        head.objects.reads() < hashes.len(),
+        "it stopped looking at the cut: {} lookups",
+        head.objects.reads()
+    );
     assert!(elapsed < BATCH_DEADLINE, "it answered before the deadline: {:?}", elapsed);
 }
 
@@ -2394,9 +2833,13 @@ fn a_batch_over_a_slow_store_answers_before_the_invocation_deadline() {
     let objects = sized_objects(SLOW_BATCH, 1024, "slow");
     let hashes: Vec<String> = objects.iter().map(|(hash, _)| hash.clone()).collect();
 
-    let head = seeded_head(MemoryObjectStore::new().with_read_delay(std::time::Duration::from_millis(300)), &objects);
+    let head = seeded_head(
+        MemoryObjectStore::new().with_read_delay(std::time::Duration::from_millis(300)),
+        &objects,
+    );
     let started = std::time::SystemTime::now();
-    let head = head.with_batch_limits(u64::MAX, BATCH_RESERVE).with_deadline(started + BATCH_DEADLINE);
+    let head =
+        head.with_batch_limits(u64::MAX, BATCH_RESERVE).with_deadline(started + BATCH_DEADLINE);
 
     let answer = head.batch(&hashes).expect("batch");
     let elapsed = started.elapsed().expect("a forward clock");
@@ -2405,7 +2848,11 @@ fn a_batch_over_a_slow_store_answers_before_the_invocation_deadline() {
     assert!(elapsed < BATCH_DEADLINE, "it answered before the deadline: {:?}", elapsed);
 
     let carried = bundled(&area, "deadline", answer, &hashes);
-    assert!(!carried.is_empty() && carried.len() < hashes.len(), "a strict, non-empty subset: {}", carried.len());
+    assert!(
+        !carried.is_empty() && carried.len() < hashes.len(),
+        "a strict, non-empty subset: {}",
+        carried.len()
+    );
     assert_eq!(carried, hashes[..carried.len()], "a prefix, in request order");
     // One read per carried object holds because `seeded_head` gives the head an ephemeral scratch,
     // which never already holds an object; a pooled one would let objects skip the store.
@@ -2423,9 +2870,12 @@ fn a_batch_over_a_slow_store_reads_ahead() {
     let objects = sized_objects(40, 1024, "ahead");
     let hashes: Vec<String> = objects.iter().map(|(hash, _)| hash.clone()).collect();
 
-    let head = seeded_head(MemoryObjectStore::new().with_read_delay(std::time::Duration::from_millis(300)), &objects)
-        .with_batch_limits(u64::MAX, std::time::Duration::from_secs(1))
-        .with_deadline(std::time::SystemTime::now() + std::time::Duration::from_secs(6));
+    let head = seeded_head(
+        MemoryObjectStore::new().with_read_delay(std::time::Duration::from_millis(300)),
+        &objects,
+    )
+    .with_batch_limits(u64::MAX, std::time::Duration::from_secs(1))
+    .with_deadline(std::time::SystemTime::now() + std::time::Duration::from_secs(6));
 
     let answer = head.batch(&hashes).expect("batch");
     assert_eq!(answer.cut, None, "forty reads in turn take 12 s; read ahead, they fit in 5");
@@ -2442,11 +2892,13 @@ fn a_batch_reads_only_what_a_warm_scratch_lacks() {
     let objects = sized_objects(30, 1024, "warm");
     let hashes: Vec<String> = objects.iter().map(|(hash, _)| hash.clone()).collect();
     let mirrored: Vec<String> = hashes.iter().step_by(3).cloned().collect();
-    let batched = |head: &Head<MemoryObjectStore, MemoryRefStore>, asked: &[String]| {
-        match head.batch(asked).expect("batch").delivery {
-            BatchDelivery::Bundle(bundle) => bundle,
-            BatchDelivery::Redirect(url) => panic!("an inline store redirected to {}", url),
-        }
+    let batched = |head: &Head<MemoryObjectStore, MemoryRefStore>, asked: &[String]| match head
+        .batch(asked)
+        .expect("batch")
+        .delivery
+    {
+        BatchDelivery::Bundle(bundle) => bundle,
+        BatchDelivery::Redirect(url) => panic!("an inline store redirected to {}", url),
     };
     let cold = batched(&seeded_head(MemoryObjectStore::new(), &objects), &hashes);
 
@@ -2531,7 +2983,9 @@ fn a_batch_both_full_and_out_of_time_names_the_deadline() {
 /// A pooled head over a store of `objects` whose scratch, given with it, holds `mirrored`. It has
 /// `byte_budget` for an answer, no time left for a second round of reads, and no read counted yet.
 fn pooled_holding(
-    objects: &[(String, Vec<u8>)], mirrored: &[String], byte_budget: u64,
+    objects: &[(String, Vec<u8>)],
+    mirrored: &[String],
+    byte_budget: u64,
 ) -> (Head<MemoryObjectStore, MemoryRefStore>, std::sync::Arc<Scratch>) {
     let store = MemoryObjectStore::new();
     for (hash, bytes) in objects {
@@ -2539,12 +2993,21 @@ fn pooled_holding(
     }
     let warehouse = format!("held-{}-{}", std::process::id(), unique_suffix());
     let now = std::time::SystemTime::now();
-    let head = Head::pooled(store, MemoryRefStore::new(), &warehouse, now + std::time::Duration::from_secs(600));
+    let head = Head::pooled(
+        store,
+        MemoryRefStore::new(),
+        &warehouse,
+        now + std::time::Duration::from_secs(600),
+    );
     let filled = head.batch(mirrored).expect("fill the scratch");
-    assert!(filled.cut.is_none() && head.objects.reads() == mirrored.len(), "the scratch holds them");
+    assert!(
+        filled.cut.is_none() && head.objects.reads() == mirrored.len(),
+        "the scratch holds them"
+    );
     head.objects.reset_reads();
 
-    let head = head.with_batch_limits(byte_budget, std::time::Duration::from_secs(10)).with_deadline(now);
+    let head =
+        head.with_batch_limits(byte_budget, std::time::Duration::from_secs(10)).with_deadline(now);
     (head, Scratch::shared(&warehouse).expect("shared scratch"))
 }
 
@@ -2563,7 +3026,11 @@ fn a_batch_with_time_to_spare_before_the_deadline_answers_whole() {
 
     let answer = head.batch(&hashes).expect("batch");
     assert_eq!(answer.cut, None, "an answer with time to spare is not marked");
-    assert_eq!(bundled(&area, "spare", answer, &hashes), hashes, "the whole batch, in request order");
+    assert_eq!(
+        bundled(&area, "spare", answer, &hashes),
+        hashes,
+        "the whole batch, in request order"
+    );
 }
 
 /// The body-less upload negotiation: one round trip sorts the hashes into already-present,
@@ -2580,7 +3047,11 @@ fn upload_targets_negotiates_without_sending_bodies() {
     let staging = Head::new(store, MemoryRefStore::new());
 
     let answer = staging
-        .upload_targets(&Principal::Static, "lift-1", &[present_hash.clone(), wanted_hash.clone(), present_hash.clone()])
+        .upload_targets(
+            &Principal::Static,
+            "lift-1",
+            &[present_hash.clone(), wanted_hash.clone(), present_hash.clone()],
+        )
         .expect("negotiate");
 
     assert_eq!(answer.present, vec![present_hash.clone()], "duplicates collapse");
@@ -2591,9 +3062,10 @@ fn upload_targets_negotiates_without_sending_bodies() {
     );
 
     // `present` is exactly the complement of `missing`, so this subsumes that call.
-    assert_eq!(staging.missing(&[present_hash.clone(), wanted_hash.clone()]).unwrap(), vec![
-        wanted_hash.clone()
-    ]);
+    assert_eq!(
+        staging.missing(&[present_hash.clone(), wanted_hash.clone()]).unwrap(),
+        vec![wanted_hash.clone()]
+    );
 
     // A direct head: the same request routes the missing object through the control plane,
     // so one client code path serves both heads.
@@ -2644,19 +3116,35 @@ fn hash_taking_endpoints_refuse_an_uppercase_hash_as_unprocessable() {
     let batch = [upper.clone()];
     let errors = [
         ("missing", head.missing(&batch).expect_err("missing")),
-        ("upload-targets", head.upload_targets(&Principal::Static, "lift-1", &batch).err().expect("upload-targets")),
+        (
+            "upload-targets",
+            head.upload_targets(&Principal::Static, "lift-1", &batch)
+                .err()
+                .expect("upload-targets"),
+        ),
         ("batch", head.batch(&batch).err().expect("batch")),
         ("object get", head.object_get(&upper).err().expect("object get")),
-        ("object put", head.object_put(&Principal::Static, None, &upper, &bytes).err().expect("object put")),
+        (
+            "object put",
+            head.object_put(&Principal::Static, None, &upper, &bytes).err().expect("object put"),
+        ),
         ("signature get", head.signature_get(&upper).err().expect("signature get")),
-        ("signature put", head.signature_put(&Principal::Static, &upper, b"sig").err().expect("signature put")),
+        (
+            "signature put",
+            head.signature_put(&Principal::Static, &upper, b"sig").err().expect("signature put"),
+        ),
     ];
     for (endpoint, err) in errors {
         assert_eq!(err.status, Status::Unprocessable, "{}: {}", endpoint, err.message);
         // The spelling check's own refusal, not another 422 further in (`object put` without a
         // session, `signature put` with bytes that are no signature, are 422s of their own).
         assert!(err.message.contains("not an object hash"), "{}: {}", endpoint, err.message);
-        assert!(!err.message.contains(&upper), "{}: the value is not repeated: {}", endpoint, err.message);
+        assert!(
+            !err.message.contains(&upper),
+            "{}: the value is not repeated: {}",
+            endpoint,
+            err.message
+        );
     }
 }
 
@@ -2687,7 +3175,8 @@ fn missing_reports_every_absent_hash_in_a_large_batch_preserving_input_order() {
     let head = Head::new(store, MemoryRefStore::new());
     let missing = head.missing(&all).expect("missing");
 
-    let expected: Vec<String> = absent_indices.iter().map(|&i| all[i].clone()).chain([duplicate]).collect();
+    let expected: Vec<String> =
+        absent_indices.iter().map(|&i| all[i].clone()).chain([duplicate]).collect();
     assert_eq!(missing, expected, "exactly the absent hashes, in input order, duplicates intact");
 }
 
@@ -2716,10 +3205,8 @@ fn upload_targets_negotiates_a_large_batch_matching_current_semantics() {
     let direct = Head::new(direct_store, MemoryRefStore::new());
     let answer = direct.upload_targets(&Principal::Static, "lift-1", &hashes).expect("negotiate");
 
-    let expected_present: Vec<String> = (0..400)
-        .filter(|i| !absent_indices.contains(i))
-        .map(|i| hashes[i].clone())
-        .collect();
+    let expected_present: Vec<String> =
+        (0..400).filter(|i| !absent_indices.contains(i)).map(|i| hashes[i].clone()).collect();
     let expected_direct: Vec<String> = absent_indices.iter().map(|&i| hashes[i].clone()).collect();
 
     assert_eq!(answer.present, expected_present, "present is deduped, first-occurrence order");
@@ -2768,7 +3255,12 @@ fn commit_lift_blobs_presence_check_matches_current_semantics_over_a_large_batch
         .commit_lift(&Principal::Static, "lift-1", &[], &blobs, false)
         .expect_err("not every blob is promoted yet");
     assert_eq!(err.status, Status::Unprocessable);
-    assert_eq!(refusal_code(&err.message), Some(RefusalCode::StagedUploadDiscarded), "{}", err.message);
+    assert_eq!(
+        refusal_code(&err.message),
+        Some(RefusalCode::StagedUploadDiscarded),
+        "{}",
+        err.message
+    );
     // The *first* absent blob in `blobs` order — index 12, not 200 or 480.
     assert!(err.message.contains(&blobs[absent_indices[0]]), "{}", err.message);
     assert!(!err.message.contains(&blobs[absent_indices[1]]), "{}", err.message);
@@ -2777,7 +3269,8 @@ fn commit_lift_blobs_presence_check_matches_current_semantics_over_a_large_batch
     for &i in &absent_indices {
         head.objects.put_verified(&objects[i].0, &objects[i].1).expect("promote");
     }
-    head.commit_lift(&Principal::Static, "lift-1", &[], &blobs, false).expect("every blob is now present");
+    head.commit_lift(&Principal::Static, "lift-1", &[], &blobs, false)
+        .expect("every blob is now present");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2843,7 +3336,11 @@ impl RefStore for AsyncRefStore {
         self.inner.partition_has_items()
     }
 
-    fn get_head(&self, namespace: pallet_utils::PalletNamespace, name: &str) -> Result<RefHead, String> {
+    fn get_head(
+        &self,
+        namespace: pallet_utils::PalletNamespace,
+        name: &str,
+    ) -> Result<RefHead, String> {
         self.bridge.block_on(suspending(|| self.inner.get_head(namespace, name)))
     }
 
@@ -2862,7 +3359,19 @@ impl RefStore for AsyncRefStore {
         request_token: &str,
     ) -> Result<CasOutcome, String> {
         self.bridge.block_on(suspending(|| {
-            self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+            self.inner.compare_and_set_head(
+                namespace,
+                name,
+                expected,
+                new,
+                office_head,
+                redactions,
+                anchor,
+                chunk_fence,
+                trust_seal,
+                format,
+                request_token,
+            )
         }))
     }
 
@@ -2876,7 +3385,9 @@ impl RefStore for AsyncRefStore {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.bridge.block_on(suspending(|| self.inner.delete_head(namespace, name, old, office_head, anchor, format, request_token)))
+        self.bridge.block_on(suspending(|| {
+            self.inner.delete_head(namespace, name, old, office_head, anchor, format, request_token)
+        }))
     }
     fn list_refs(&self) -> Result<RefListing, String> {
         self.bridge.block_on(suspending(|| self.inner.list_refs()))
@@ -2897,7 +3408,9 @@ impl RefStore for AsyncRefStore {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustOutcome, String> {
-        self.bridge.block_on(suspending(|| self.inner.put_trust_if_absent(anchor, seal, format, request_token)))
+        self.bridge.block_on(suspending(|| {
+            self.inner.put_trust_if_absent(anchor, seal, format, request_token)
+        }))
     }
 
     fn replace_trust(
@@ -2909,14 +3422,29 @@ impl RefStore for AsyncRefStore {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<TrustWriteOutcome, String> {
-        self.bridge.block_on(suspending(|| self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)))
+        self.bridge.block_on(suspending(|| {
+            self.inner.replace_trust(
+                anchor,
+                expected_anchor,
+                office_head,
+                seal,
+                format,
+                request_token,
+            )
+        }))
     }
 
-    fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
+    fn get_item(
+        &self,
+        key: forklift_aws_lambda::store::ItemKey<'_>,
+    ) -> Result<Option<String>, String> {
         self.inner.get_item(key)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.inner.get_items_together(keys)
     }
 
@@ -2960,12 +3488,21 @@ async fn a_trusted_lift_runs_over_async_backed_stores_from_a_blocking_thread() {
 
     tokio::task::spawn_blocking(move || {
         upload_all(&head, &harvested);
-        head.put_trust(&Principal::Static, harvested.trust.as_ref().expect("trust")).expect("plant trust");
+        head.put_trust(&Principal::Static, harvested.trust.as_ref().expect("trust"))
+            .expect("plant trust");
 
-        head.ref_update(&Principal::Static, "@office", &RefUpdateRequest { old_head: None, new_head: office_head, tombstone: None })
-            .expect("lift the office over an async store");
-        head.ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None })
-            .expect("lift the pallet over an async store");
+        head.ref_update(
+            &Principal::Static,
+            "@office",
+            &RefUpdateRequest { old_head: None, new_head: office_head, tombstone: None },
+        )
+        .expect("lift the office over an async store");
+        head.ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None },
+        )
+        .expect("lift the pallet over an async store");
 
         assert_eq!(
             head.refs.get_head(pallet_utils::PalletNamespace::User, "main").unwrap().live(),
@@ -3030,7 +3567,19 @@ impl RefStore for SharedMemoryRefs {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.0.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+        self.0.compare_and_set_head(
+            namespace,
+            name,
+            expected,
+            new,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+            request_token,
+        )
     }
 
     fn delete_head(
@@ -3079,11 +3628,17 @@ impl RefStore for SharedMemoryRefs {
         self.0.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
-    fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
+    fn get_item(
+        &self,
+        key: forklift_aws_lambda::store::ItemKey<'_>,
+    ) -> Result<Option<String>, String> {
         self.0.get_item(key)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.0.get_items_together(keys)
     }
 
@@ -3154,7 +3709,12 @@ impl RefStore for OfficeMovesAfterTheSnapshot {
                         RedactionsPrecondition::NotConsumed,
                         anchor_bytes.as_deref(),
                         None,
-                        forklift_aws_lambda::store::RefStore::get_item(&*self.inner, forklift_aws_lambda::store::ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
+                        forklift_aws_lambda::store::RefStore::get_item(
+                            &*self.inner,
+                            forklift_aws_lambda::store::ItemKey::TrustSeal,
+                        )
+                        .expect("read the trust seal")
+                        .as_deref(),
                         &forklift_aws_lambda::format::gate(&*self.inner).expect("format gate"),
                         &request_token(),
                     )
@@ -3184,7 +3744,19 @@ impl RefStore for OfficeMovesAfterTheSnapshot {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+        self.inner.compare_and_set_head(
+            namespace,
+            name,
+            expected,
+            new,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+            request_token,
+        )
     }
 
     fn delete_head(
@@ -3233,11 +3805,17 @@ impl RefStore for OfficeMovesAfterTheSnapshot {
         self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
-    fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
+    fn get_item(
+        &self,
+        key: forklift_aws_lambda::store::ItemKey<'_>,
+    ) -> Result<Option<String>, String> {
         self.inner.get_item(key)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.inner.get_items_together(keys)
     }
 
@@ -3294,7 +3872,19 @@ impl RefStore for AnchorMovesAfterTheSnapshot {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+        self.inner.compare_and_set_head(
+            namespace,
+            name,
+            expected,
+            new,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+            request_token,
+        )
     }
 
     fn delete_head(
@@ -3339,7 +3929,14 @@ impl RefStore for AnchorMovesAfterTheSnapshot {
 
             assert_eq!(
                 self.inner
-                    .replace_trust(&self.move_to, &expected, office_head.live(), seals::plant_seal(&*self.inner, &request_token()).lift(), &forklift_aws_lambda::format::gate(&*self.inner).expect("format gate"), &request_token())
+                    .replace_trust(
+                        &self.move_to,
+                        &expected,
+                        office_head.live(),
+                        seals::plant_seal(&*self.inner, &request_token()).lift(),
+                        &forklift_aws_lambda::format::gate(&*self.inner).expect("format gate"),
+                        &request_token()
+                    )
                     .expect("inject the concurrent re-genesis"),
                 TrustWriteOutcome::Replaced,
                 "the injected re-genesis must actually land, or the test it feeds proves \
@@ -3372,11 +3969,17 @@ impl RefStore for AnchorMovesAfterTheSnapshot {
         self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
-    fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
+    fn get_item(
+        &self,
+        key: forklift_aws_lambda::store::ItemKey<'_>,
+    ) -> Result<Option<String>, String> {
         self.inner.get_item(key)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.inner.get_items_together(keys)
     }
 
@@ -3495,7 +4098,19 @@ impl RefStore for TransientOnCommit {
             return Ok(self.refusal.clone());
         }
 
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+        self.inner.compare_and_set_head(
+            namespace,
+            name,
+            expected,
+            new,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+            request_token,
+        )
     }
 
     fn delete_head(
@@ -3544,11 +4159,17 @@ impl RefStore for TransientOnCommit {
         self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
-    fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
+    fn get_item(
+        &self,
+        key: forklift_aws_lambda::store::ItemKey<'_>,
+    ) -> Result<Option<String>, String> {
         self.inner.get_item(key)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.inner.get_items_together(keys)
     }
 
@@ -3566,7 +4187,10 @@ impl RefStore for TransientOnCommit {
 }
 
 /// A pushed history ready to commit to `main` of an untrusted warehouse, uploaded into `head`.
-fn uploaded_first_push<R: RefStore>(area_name: &str, refs: R) -> (Area, Head<MemoryObjectStore, R>, String) {
+fn uploaded_first_push<R: RefStore>(
+    area_name: &str,
+    refs: R,
+) -> (Area, Head<MemoryObjectStore, R>, String) {
     let area = Area::new(area_name);
     prepare(&area, "wh");
     area.write_file("wh/app.txt", "v1\n");
@@ -3598,7 +4222,11 @@ fn a_commit_that_stays_transient_is_attempted_four_times_under_one_token_then_an
         uploaded_first_push("transient-cas-outcome", TransientOnCommit::always());
 
     let err = head
-        .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None })
+        .ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None },
+        )
         .expect_err("a Transient CasOutcome must refuse the commit, not accept it");
 
     assert_eq!(err.status, Status::ServiceUnavailable);
@@ -3608,7 +4236,11 @@ fn a_commit_that_stays_transient_is_attempted_four_times_under_one_token_then_an
     assert_eq!(first.len(), 4, "one budget is four attempts");
     assert!(first.iter().all(|token| *token == first[0]), "one token per request: {first:?}");
 
-    let _ = head.ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None });
+    let _ = head.ref_update(
+        &Principal::Static,
+        "main",
+        &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None },
+    );
     let both = head.refs.tokens();
     assert_eq!(both.len(), 8);
     assert!(both[4..].iter().all(|token| *token == both[4]));
@@ -3625,7 +4257,11 @@ fn a_commit_that_stays_transient_is_attempted_four_times_under_one_token_then_an
 fn a_commit_of_unknown_fate_answers_503_without_claiming_nothing_moved() {
     let uncertain = [
         ("unknown-fate-cas", None, TransientCause::FateUnknown),
-        ("unknown-then-contended-cas", Some(TransientCause::FateUnknown), TransientCause::Contended),
+        (
+            "unknown-then-contended-cas",
+            Some(TransientCause::FateUnknown),
+            TransientCause::Contended,
+        ),
         ("in-progress-cas", None, TransientCause::InProgress),
     ];
 
@@ -3639,47 +4275,105 @@ fn a_commit_of_unknown_fate_answers_503_without_claiming_nothing_moved() {
             },
         );
         // Near enough the deadline that an in-progress refusal is not waited out.
-        let head = head.with_deadline(std::time::SystemTime::now() + std::time::Duration::from_secs(3));
+        let head =
+            head.with_deadline(std::time::SystemTime::now() + std::time::Duration::from_secs(3));
 
         let err = head
-            .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None })
+            .ref_update(
+                &Principal::Static,
+                "main",
+                &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None },
+            )
             .expect_err("an uncertain outcome is still a refusal");
 
         assert_eq!(err.status, Status::ServiceUnavailable);
-        assert!(err.message.contains("may or may not have been applied"), "{name}: {}", err.message);
+        assert!(
+            err.message.contains("may or may not have been applied"),
+            "{name}: {}",
+            err.message
+        );
         assert!(err.message.contains("Fetch the warehouse"), "{name}: {}", err.message);
-        assert!(!err.message.contains("No input is known to have moved"), "{name}: {}", err.message);
+        assert!(
+            !err.message.contains("No input is known to have moved"),
+            "{name}: {}",
+            err.message
+        );
     }
 
     // A fault on the re-issue is a `503` of unknown fate after an attempt of unknown fate, and the
     // fault itself after contention. A damaged pallet item is the damage even after an attempt of
     // unknown fate: answered as unknown fate, it would be retried with no word of it. So is a
     // damaged withheld item (FORK-486).
-    let damaged = String::from(CoreError::refusal(RefusalCode::TombstonesDamaged, "The pallet item pallet#main does not read.", ""));
-    let withheld = String::from(CoreError::refusal(RefusalCode::WithheldDamaged, "The withheld item for x cannot be read.", ""));
+    let damaged = String::from(CoreError::refusal(
+        RefusalCode::TombstonesDamaged,
+        "The pallet item pallet#main does not read.",
+        "",
+    ));
+    let withheld = String::from(CoreError::refusal(
+        RefusalCode::WithheldDamaged,
+        "The withheld item for x cannot be read.",
+        "",
+    ));
     for (name, first, fault, status) in [
-        ("unknown-then-fault-cas", TransientCause::FateUnknown, "a fault".to_string(), Status::ServiceUnavailable),
-        ("contended-then-fault-cas", TransientCause::Contended, "a fault".to_string(), Status::Internal),
-        ("unknown-then-damaged-cas", TransientCause::FateUnknown, damaged.clone(), Status::Internal),
-        ("unknown-then-withheld-damaged-cas", TransientCause::FateUnknown, withheld.clone(), Status::Internal),
+        (
+            "unknown-then-fault-cas",
+            TransientCause::FateUnknown,
+            "a fault".to_string(),
+            Status::ServiceUnavailable,
+        ),
+        (
+            "contended-then-fault-cas",
+            TransientCause::Contended,
+            "a fault".to_string(),
+            Status::Internal,
+        ),
+        (
+            "unknown-then-damaged-cas",
+            TransientCause::FateUnknown,
+            damaged.clone(),
+            Status::Internal,
+        ),
+        (
+            "unknown-then-withheld-damaged-cas",
+            TransientCause::FateUnknown,
+            withheld.clone(),
+            Status::Internal,
+        ),
     ] {
         let (_area, head, main_head) = uploaded_first_push(
             name,
-            TransientOnCommit { first: Some(CasOutcome::Transient(first)), fault: Some(fault.clone()), ..TransientOnCommit::always() },
+            TransientOnCommit {
+                first: Some(CasOutcome::Transient(first)),
+                fault: Some(fault.clone()),
+                ..TransientOnCommit::always()
+            },
         );
         let err = head
-            .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None })
+            .ref_update(
+                &Principal::Static,
+                "main",
+                &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None },
+            )
             .expect_err("a fault is a refusal");
 
         assert_eq!(err.status, status, "{name}: {}", err.message);
-        assert_eq!(err.message.contains("may or may not have been applied"), status == Status::ServiceUnavailable, "{name}: {}", err.message);
+        assert_eq!(
+            err.message.contains("may or may not have been applied"),
+            status == Status::ServiceUnavailable,
+            "{name}: {}",
+            err.message
+        );
         assert_eq!(err.message == fault, status == Status::Internal, "{name}: {}", err.message);
     }
 
     let (_area, head, main_head) =
         uploaded_first_push("contended-cas-message", TransientOnCommit::always());
     let err = head
-        .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None })
+        .ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None },
+        )
         .expect_err("contention outlasting the budget is a refusal");
 
     assert!(err.message.contains("No input is known to have moved"), "{}", err.message);
@@ -3692,8 +4386,12 @@ fn a_commit_refused_transiently_once_is_reissued_and_lands() {
     let (_area, head, main_head) =
         uploaded_first_push("transient-cas-once", TransientOnCommit::times(1));
 
-    head.ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None })
-        .expect("the re-issue lands");
+    head.ref_update(
+        &Principal::Static,
+        "main",
+        &RefUpdateRequest { old_head: None, new_head: main_head.clone(), tombstone: None },
+    )
+    .expect("the re-issue lands");
 
     assert_eq!(head.refs.tokens().len(), 2);
     assert_eq!(
@@ -3710,7 +4408,11 @@ fn a_moved_pallet_head_is_answered_on_the_first_attempt() {
         uploaded_first_push("moved-cas-not-reissued", TransientOnCommit::always_moved());
 
     let err = head
-        .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None })
+        .ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None },
+        )
         .expect_err("the commit reports the pallet moved");
 
     assert_eq!(err.status, Status::Conflict);
@@ -3723,10 +4425,15 @@ fn a_moved_pallet_head_is_answered_on_the_first_attempt() {
 fn a_commit_near_its_deadline_is_not_reissued() {
     let (_area, head, main_head) =
         uploaded_first_push("transient-cas-deadline", TransientOnCommit::always());
-    let head = head.with_deadline(std::time::SystemTime::now() + std::time::Duration::from_millis(500));
+    let head =
+        head.with_deadline(std::time::SystemTime::now() + std::time::Duration::from_millis(500));
 
     let err = head
-        .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None })
+        .ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest { old_head: None, new_head: main_head, tombstone: None },
+        )
         .expect_err("transient");
 
     assert_eq!(err.status, Status::ServiceUnavailable);
@@ -3763,14 +4470,18 @@ fn a_concurrent_office_move_refuses_the_commit_as_office_moved_not_pallet_moved(
     upload_all(&setup, &latest);
     setup.put_trust(&Principal::Static, &anchor).expect("put trust");
     setup
-        .ref_update(&Principal::Static, &format!("@{}", OFFICE_PALLET_NAME), &RefUpdateRequest {
-            old_head: None,
-            new_head: office_head.clone(),
-            tombstone: None,
-        })
+        .ref_update(
+            &Principal::Static,
+            &format!("@{}", OFFICE_PALLET_NAME),
+            &RefUpdateRequest { old_head: None, new_head: office_head.clone(), tombstone: None },
+        )
         .expect("lift office");
     setup
-        .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_v1.clone(), tombstone: None })
+        .ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest { old_head: None, new_head: main_v1.clone(), tombstone: None },
+        )
         .expect("lift main v1");
 
     // Attack: lift main v1 -> v2 while an office lift lands right after the audit's
@@ -3787,11 +4498,15 @@ fn a_concurrent_office_move_refuses_the_commit_as_office_moved_not_pallet_moved(
     upload_all(&attack, &latest);
 
     let err = attack
-        .ref_update(&Principal::Static, "main", &RefUpdateRequest {
-            old_head: Some(main_v1.clone()),
-            new_head: main_v2.clone(),
-            tombstone: None,
-        })
+        .ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest {
+                old_head: Some(main_v1.clone()),
+                new_head: main_v2.clone(),
+                tombstone: None,
+            },
+        )
         .expect_err("the office moved between the audit and the commit");
     assert_eq!(err.status, Status::Conflict);
     let (code, _, _) = forklift_core::error::deframe(&err.message).expect("a classified refusal");
@@ -3834,7 +4549,8 @@ fn a_grant_revoked_between_the_move_gate_and_the_commit_refuses_the_move() {
     area.forklift("wh", &["config", "set", "operator.identifier", writer]);
     let keygen = area.forklift_stdout("wh", &["profile", "keygen"]);
     area.forklift("wh", &["config", "set", "operator.identifier", "tester@forklift"]);
-    let admit: Vec<&str> = keygen.lines()
+    let admit: Vec<&str> = keygen
+        .lines()
         .find(|line| line.trim_start().starts_with("office admit "))
         .expect("keygen prints the admit line")
         .split_whitespace()
@@ -3865,7 +4581,11 @@ fn a_grant_revoked_between_the_move_gate_and_the_commit_refuses_the_move() {
 
     let caller = Principal::Operator(writer.to_string());
     let office_wire = format!("@{}", OFFICE_PALLET_NAME);
-    let advance = RefUpdateRequest { old_head: Some(main_v1.clone()), new_head: main_v2.clone(), tombstone: None };
+    let advance = RefUpdateRequest {
+        old_head: Some(main_v1.clone()),
+        new_head: main_v2.clone(),
+        tombstone: None,
+    };
 
     // Trust, the granting office and main v1, set up by the administrator.
     let set_up = || {
@@ -3874,10 +4594,22 @@ fn a_grant_revoked_between_the_move_gate_and_the_commit_refuses_the_move() {
         upload_all(&setup, &latest);
         setup.put_trust(&Principal::Static, &anchor).expect("put trust");
         setup
-            .ref_update(&Principal::Static, &office_wire, &RefUpdateRequest { old_head: None, new_head: office_granted.clone(), tombstone: None })
+            .ref_update(
+                &Principal::Static,
+                &office_wire,
+                &RefUpdateRequest {
+                    old_head: None,
+                    new_head: office_granted.clone(),
+                    tombstone: None,
+                },
+            )
             .expect("lift the granting office");
         setup
-            .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_v1.clone(), tombstone: None })
+            .ref_update(
+                &Principal::Static,
+                "main",
+                &RefUpdateRequest { old_head: None, new_head: main_v1.clone(), tombstone: None },
+            )
             .expect("lift main v1");
         store
     };
@@ -3892,11 +4624,15 @@ fn a_grant_revoked_between_the_move_gate_and_the_commit_refuses_the_move() {
     let revoking = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
     upload_all(&revoking, &latest);
     revoking
-        .ref_update(&Principal::Static, &office_wire, &RefUpdateRequest {
-            old_head: Some(office_granted.clone()),
-            new_head: office_revoked.clone(),
-            tombstone: None,
-        })
+        .ref_update(
+            &Principal::Static,
+            &office_wire,
+            &RefUpdateRequest {
+                old_head: Some(office_granted.clone()),
+                new_head: office_revoked.clone(),
+                tombstone: None,
+            },
+        )
         .expect("lift the revoking office");
     let err = revoking.ref_update(&caller, "main", &advance).expect_err("the revoked writer");
     assert_eq!(err.status, Status::Forbidden, "{}", err.message);
@@ -3913,7 +4649,8 @@ fn a_grant_revoked_between_the_move_gate_and_the_commit_refuses_the_move() {
     );
     upload_all(&attack, &latest);
 
-    let err = attack.ref_update(&caller, "main", &advance).expect_err("the grant was revoked mid-update");
+    let err =
+        attack.ref_update(&caller, "main", &advance).expect_err("the grant was revoked mid-update");
     assert_eq!(err.status, Status::Conflict, "{}", err.message);
     let (code, _, _) = forklift_core::error::deframe(&err.message).expect("a classified refusal");
     assert_eq!(code, "remote_ahead", "{}", err.message);
@@ -3925,7 +4662,10 @@ fn a_grant_revoked_between_the_move_gate_and_the_commit_refuses_the_move() {
         "main did not move"
     );
     assert_eq!(
-        store.get_head(pallet_utils::PalletNamespace::Meta, OFFICE_PALLET_NAME).expect("get").live(),
+        store
+            .get_head(pallet_utils::PalletNamespace::Meta, OFFICE_PALLET_NAME)
+            .expect("get")
+            .live(),
         Some(office_revoked.as_str()),
         "the revocation landed"
     );
@@ -3984,7 +4724,11 @@ fn an_untrusted_warehouses_concurrent_office_move_does_not_refuse_the_commit() {
     let setup = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
     upload_all(&setup, &latest);
     setup
-        .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_v1.clone(), tombstone: None })
+        .ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest { old_head: None, new_head: main_v1.clone(), tombstone: None },
+        )
         .expect("lift main v1 (untrusted, unaudited)");
 
     // Attack: lift main v1 -> v2 while the office pallet moves right after `ref_update`'s
@@ -4002,11 +4746,15 @@ fn an_untrusted_warehouses_concurrent_office_move_does_not_refuse_the_commit() {
     upload_all(&attack, &latest);
 
     attack
-        .ref_update(&Principal::Static, "main", &RefUpdateRequest {
-            old_head: Some(main_v1),
-            new_head: main_v2.clone(),
-            tombstone: None,
-        })
+        .ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest {
+                old_head: Some(main_v1),
+                new_head: main_v2.clone(),
+                tombstone: None,
+            },
+        )
         .expect(
             "an untrusted push must never be refused for an office move its audit never \
             consumed",
@@ -4046,14 +4794,18 @@ fn a_concurrent_trust_anchor_change_refuses_the_commit_as_anchor_moved_not_palle
     upload_all(&setup, &latest);
     setup.put_trust(&Principal::Static, &anchor).expect("put trust");
     setup
-        .ref_update(&Principal::Static, &format!("@{}", OFFICE_PALLET_NAME), &RefUpdateRequest {
-            old_head: None,
-            new_head: office_head.clone(),
-            tombstone: None,
-        })
+        .ref_update(
+            &Principal::Static,
+            &format!("@{}", OFFICE_PALLET_NAME),
+            &RefUpdateRequest { old_head: None, new_head: office_head.clone(), tombstone: None },
+        )
         .expect("lift office");
     setup
-        .ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_v1.clone(), tombstone: None })
+        .ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest { old_head: None, new_head: main_v1.clone(), tombstone: None },
+        )
         .expect("lift main v1");
 
     // A well-formed but different anchor. Its content need not be a valid re-genesis chain —
@@ -4082,11 +4834,15 @@ fn a_concurrent_trust_anchor_change_refuses_the_commit_as_anchor_moved_not_palle
     upload_all(&attack, &latest);
 
     let err = attack
-        .ref_update(&Principal::Static, "main", &RefUpdateRequest {
-            old_head: Some(main_v1.clone()),
-            new_head: main_v2.clone(),
-            tombstone: None,
-        })
+        .ref_update(
+            &Principal::Static,
+            "main",
+            &RefUpdateRequest {
+                old_head: Some(main_v1.clone()),
+                new_head: main_v2.clone(),
+                tombstone: None,
+            },
+        )
         .expect_err("the trust anchor moved between the audit and the commit");
     assert_eq!(err.status, Status::Conflict);
     assert!(
@@ -4129,14 +4885,18 @@ fn a_concurrently_moved_unrelated_pallet_does_not_refuse_the_commit() {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     upload_all(&head, &latest);
     head.put_trust(&Principal::Static, &anchor).expect("put trust");
-    head.ref_update(&Principal::Static, &format!("@{}", OFFICE_PALLET_NAME), &RefUpdateRequest {
-        old_head: None,
-        new_head: office_head.clone(),
-        tombstone: None,
-    })
+    head.ref_update(
+        &Principal::Static,
+        &format!("@{}", OFFICE_PALLET_NAME),
+        &RefUpdateRequest { old_head: None, new_head: office_head.clone(), tombstone: None },
+    )
     .expect("lift office");
-    head.ref_update(&Principal::Static, "main", &RefUpdateRequest { old_head: None, new_head: main_v1.clone(), tombstone: None })
-        .expect("lift main v1");
+    head.ref_update(
+        &Principal::Static,
+        "main",
+        &RefUpdateRequest { old_head: None, new_head: main_v1.clone(), tombstone: None },
+    )
+    .expect("lift main v1");
 
     // A pallet this transaction never names moves concurrently. Planting it is itself a
     // commit through the same upgraded `compare_and_set_head`, so — like any other commit on
@@ -4156,7 +4916,12 @@ fn a_concurrently_moved_unrelated_pallet_does_not_refuse_the_commit() {
                 RedactionsPrecondition::NotConsumed,
                 Some(&anchor_bytes),
                 None,
-                forklift_aws_lambda::store::RefStore::get_item(&head.refs, forklift_aws_lambda::store::ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
+                forklift_aws_lambda::store::RefStore::get_item(
+                    &head.refs,
+                    forklift_aws_lambda::store::ItemKey::TrustSeal
+                )
+                .expect("read the trust seal")
+                .as_deref(),
                 &forklift_aws_lambda::format::gate(&head.refs).expect("format gate"),
                 &request_token(),
             )
@@ -4164,11 +4929,11 @@ fn a_concurrently_moved_unrelated_pallet_does_not_refuse_the_commit() {
         CasOutcome::Committed
     );
 
-    head.ref_update(&Principal::Static, "main", &RefUpdateRequest {
-        old_head: Some(main_v1),
-        new_head: main_v2.clone(),
-        tombstone: None,
-    })
+    head.ref_update(
+        &Principal::Static,
+        "main",
+        &RefUpdateRequest { old_head: Some(main_v1), new_head: main_v2.clone(), tombstone: None },
+    )
     .expect("an unrelated pallet moving must never refuse this commit");
 
     assert_eq!(head.handshake().expect("handshake").pallets.get("main"), Some(&main_v2));
@@ -4203,7 +4968,14 @@ fn seeded_trust(office_head: &str) -> (Arc<MemoryRefStore>, TrustAnchorDto, Stri
     };
 
     assert_eq!(
-        store.put_trust_if_absent(&anchor_v1.to_anchor(), seals::plant_seal(&*store, &request_token()).lift(), &forklift_aws_lambda::format::gate(&*store).expect("format gate"), &forklift_aws_lambda::reissue::request_token()).expect("plant the incumbent anchor"),
+        store
+            .put_trust_if_absent(
+                &anchor_v1.to_anchor(),
+                seals::plant_seal(&*store, &request_token()).lift(),
+                &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
+                &forklift_aws_lambda::reissue::request_token()
+            )
+            .expect("plant the incumbent anchor"),
         TrustOutcome::Established
     );
 
@@ -4220,7 +4992,12 @@ fn seeded_trust(office_head: &str) -> (Arc<MemoryRefStore>, TrustAnchorDto, Stri
                 RedactionsPrecondition::NotConsumed,
                 Some(&bytes),
                 None,
-                forklift_aws_lambda::store::RefStore::get_item(&*store, forklift_aws_lambda::store::ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
+                forklift_aws_lambda::store::RefStore::get_item(
+                    &*store,
+                    forklift_aws_lambda::store::ItemKey::TrustSeal
+                )
+                .expect("read the trust seal")
+                .as_deref(),
                 &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
                 &request_token(),
             )
@@ -4355,7 +5132,8 @@ fn a_concurrent_identical_re_genesis_is_idempotent_not_a_conflict() {
     );
 
     assert_eq!(
-        head.put_trust(&Principal::Static, &mine).expect("the desired state holds; this is not a conflict"),
+        head.put_trust(&Principal::Static, &mine)
+            .expect("the desired state holds; this is not a conflict"),
         TrustResult::Unchanged
     );
 
@@ -4399,10 +5177,14 @@ fn a_re_genesis_adopting_no_office_head_is_refused_over_an_unborn_office() {
         prior_genesis: None,
         adopts: None,
     };
-    assert_eq!(head.put_trust(&Principal::Static, &held).expect("the first anchor"), TrustResult::Established);
+    assert_eq!(
+        head.put_trust(&Principal::Static, &held).expect("the first anchor"),
+        TrustResult::Established
+    );
 
     let reset = TrustAnchorDto { adopts: None, ..re_genesis(&held, "", 'c') };
-    let err = head.put_trust(&Principal::Static, &reset).expect_err("a re-genesis adopting nothing");
+    let err =
+        head.put_trust(&Principal::Static, &reset).expect_err("a re-genesis adopting nothing");
 
     assert_eq!(err.status, Status::Unprocessable);
     assert!(err.message.contains("adopts no office head"), "{}", err.message);
@@ -4430,19 +5212,37 @@ fn a_re_genesis_lands_over_an_unborn_office_once_the_office_it_adopts_is_lifted(
     assert_eq!(reset.adopts.as_ref(), Some(&old_office));
 
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
-    head.put_trust(&Principal::Static, before.trust.as_ref().expect("trust")).expect("the stopped first lift");
+    head.put_trust(&Principal::Static, before.trust.as_ref().expect("trust"))
+        .expect("the stopped first lift");
     upload_all(&head, &after);
 
-    let err = head.put_trust(&Principal::Static, &reset).expect_err("a reset over an unborn office");
+    let err =
+        head.put_trust(&Principal::Static, &reset).expect_err("a reset over an unborn office");
     assert_eq!(err.status, Status::Unprocessable);
-    assert!(err.message.contains("has no office pallet yet") && err.message.contains("forklift lift"), "{}", err.message);
+    assert!(
+        err.message.contains("has no office pallet yet") && err.message.contains("forklift lift"),
+        "{}",
+        err.message
+    );
 
-    let lift = |old_head: Option<&String>, new_head: &String| head.ref_update(&Principal::Static, &office_wire,
-        &RefUpdateRequest { old_head: old_head.cloned(), new_head: new_head.clone(), tombstone: None });
+    let lift = |old_head: Option<&String>, new_head: &String| {
+        head.ref_update(
+            &Principal::Static,
+            &office_wire,
+            &RefUpdateRequest {
+                old_head: old_head.cloned(),
+                new_head: new_head.clone(),
+                tombstone: None,
+            },
+        )
+    };
     let new_office = after.head_of(&office_wire).expect("office head");
 
     lift(None, &old_office).expect("the adopted office, under the anchor held");
-    assert_eq!(head.put_trust(&Principal::Static, &reset).expect("the reset"), TrustResult::Established);
+    assert_eq!(
+        head.put_trust(&Principal::Static, &reset).expect("the reset"),
+        TrustResult::Established
+    );
     lift(Some(&old_office), &new_office).expect("the new office");
     assert_eq!(head.handshake().expect("handshake").pallets.get(&office_wire), Some(&new_office));
 }
@@ -4477,11 +5277,15 @@ fn a_concurrently_moved_unrelated_pallet_does_not_refuse_the_re_genesis() {
         CasOutcome::Committed
     );
 
-    let mine = TrustAnchorDto { boundary: vec!["e".repeat(64)], ..re_genesis(&anchor_v1, &office_head, 'c') };
+    let mine = TrustAnchorDto {
+        boundary: vec!["e".repeat(64)],
+        ..re_genesis(&anchor_v1, &office_head, 'c')
+    };
     let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
 
     assert_eq!(
-        head.put_trust(&Principal::Static, &mine).expect("an unrelated pallet's move must not refuse the re-genesis"),
+        head.put_trust(&Principal::Static, &mine)
+            .expect("an unrelated pallet's move must not refuse the re-genesis"),
         TrustResult::Established
     );
 }
@@ -4558,7 +5362,19 @@ impl RefStore for TransientOnAnchorWrite {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+        self.inner.compare_and_set_head(
+            namespace,
+            name,
+            expected,
+            new,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+            request_token,
+        )
     }
 
     fn delete_head(
@@ -4630,11 +5446,17 @@ impl RefStore for TransientOnAnchorWrite {
         self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
-    fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
+    fn get_item(
+        &self,
+        key: forklift_aws_lambda::store::ItemKey<'_>,
+    ) -> Result<Option<String>, String> {
         self.inner.get_item(key)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.inner.get_items_together(keys)
     }
 
@@ -4695,7 +5517,19 @@ impl RefStore for AnchorMovedOnAnchorWrite {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+        self.inner.compare_and_set_head(
+            namespace,
+            name,
+            expected,
+            new,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+            request_token,
+        )
     }
 
     fn delete_head(
@@ -4744,11 +5578,17 @@ impl RefStore for AnchorMovedOnAnchorWrite {
         Ok(TrustWriteOutcome::AnchorMoved { current: self.current.clone() })
     }
 
-    fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
+    fn get_item(
+        &self,
+        key: forklift_aws_lambda::store::ItemKey<'_>,
+    ) -> Result<Option<String>, String> {
         self.inner.get_item(key)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.inner.get_items_together(keys)
     }
 
@@ -4827,13 +5667,11 @@ fn an_undecodable_incumbent_is_not_told_to_re_run() {
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
     let head = Head::new(
         MemoryObjectStore::new(),
-        AnchorMovedOnAnchorWrite {
-            inner: store,
-            current: Some("{not valid json".to_string()),
-        },
+        AnchorMovedOnAnchorWrite { inner: store, current: Some("{not valid json".to_string()) },
     );
 
-    let err = head.put_trust(&Principal::Static, &mine).expect_err("the incumbent cannot be decoded");
+    let err =
+        head.put_trust(&Principal::Static, &mine).expect_err("the incumbent cannot be decoded");
 
     assert_eq!(err.status, Status::Conflict);
     assert!(
@@ -4899,16 +5737,19 @@ fn an_anchor_write_of_unknown_fate_answers_503_without_claiming_nothing_changed(
             },
         );
 
-        let err = head.put_trust(&Principal::Static, &mine).expect_err("an uncertain outcome is still a refusal");
+        let err = head
+            .put_trust(&Principal::Static, &mine)
+            .expect_err("an uncertain outcome is still a refusal");
 
         assert_eq!(err.status, Status::ServiceUnavailable);
         assert!(err.message.contains("may or may not have been applied"), "{}", err.message);
         assert!(!err.message.contains("nothing was changed"), "{}", err.message);
     }
 
-    for (first, status) in
-        [(TransientCause::FateUnknown, Status::ServiceUnavailable), (TransientCause::Contended, Status::Internal)]
-    {
+    for (first, status) in [
+        (TransientCause::FateUnknown, Status::ServiceUnavailable),
+        (TransientCause::Contended, Status::Internal),
+    ] {
         let head = Head::new(
             MemoryObjectStore::new(),
             TransientOnAnchorWrite {
@@ -4920,11 +5761,18 @@ fn an_anchor_write_of_unknown_fate_answers_503_without_claiming_nothing_changed(
         let err = head.put_trust(&Principal::Static, &mine).expect_err("a fault is a refusal");
 
         assert_eq!(err.status, status, "{}", err.message);
-        assert_eq!(err.message.contains("may or may not have been applied"), status == Status::ServiceUnavailable, "{}", err.message);
+        assert_eq!(
+            err.message.contains("may or may not have been applied"),
+            status == Status::ServiceUnavailable,
+            "{}",
+            err.message
+        );
     }
 
     let head = Head::new(MemoryObjectStore::new(), TransientOnAnchorWrite::new(store, usize::MAX));
-    let err = head.put_trust(&Principal::Static, &mine).expect_err("contention outlasting the budget is a refusal");
+    let err = head
+        .put_trust(&Principal::Static, &mine)
+        .expect_err("contention outlasting the budget is a refusal");
 
     assert!(err.message.contains("nothing was changed"), "{}", err.message);
 }
@@ -4939,7 +5787,10 @@ fn an_anchor_write_refused_transiently_once_is_reissued_and_lands() {
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
     let head = Head::new(MemoryObjectStore::new(), TransientOnAnchorWrite::new(store.clone(), 1));
 
-    assert_eq!(head.put_trust(&Principal::Static, &mine).expect("the re-issue lands"), TrustResult::Established);
+    assert_eq!(
+        head.put_trust(&Principal::Static, &mine).expect("the re-issue lands"),
+        TrustResult::Established
+    );
     assert_eq!(head.refs.tokens().len(), 2);
     let (planted, _) = store.get_trust().unwrap().expect("an anchor");
     assert!(TrustAnchorDto::from(&planted) == mine, "the re-genesis anchor is the one planted");
@@ -4965,7 +5816,11 @@ fn a_moved_office_head_refuses_the_anchor_write_on_the_first_attempt() {
     let err = head.put_trust(&Principal::Static, &mine).expect_err("the office moved");
 
     assert_eq!(err.status, Status::Unprocessable);
-    assert!(err.message.contains("re-run the re-genesis from a warehouse in sync with this one"), "{}", err.message);
+    assert!(
+        err.message.contains("re-run the re-genesis from a warehouse in sync with this one"),
+        "{}",
+        err.message
+    );
     assert_eq!(head.refs.tokens().len(), 1);
     assert!(seal_lifted(&*head.refs.inner), "a refused anchor write lifts the seal");
 }
@@ -4981,13 +5836,17 @@ fn an_anchor_write_near_its_deadline_is_not_reissued() {
     let (store, anchor_v1, _bytes) = seeded_trust(&office_head);
 
     let mine = re_genesis(&anchor_v1, &office_head, 'c');
-    let deadline = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + std::time::Duration::from_millis(300);
+    let deadline =
+        std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + std::time::Duration::from_millis(300);
     let listed_at = deadline - SEAL_LIFT_RESERVE - std::time::Duration::from_millis(1750);
-    let head = Head::new(MemoryObjectStore::new(), TransientOnAnchorWrite {
-        refusal: TrustWriteOutcome::Transient(TransientCause::InProgress),
-        listed_at: Some(listed_at),
-        ..TransientOnAnchorWrite::new(store, usize::MAX)
-    })
+    let head = Head::new(
+        MemoryObjectStore::new(),
+        TransientOnAnchorWrite {
+            refusal: TrustWriteOutcome::Transient(TransientCause::InProgress),
+            listed_at: Some(listed_at),
+            ..TransientOnAnchorWrite::new(store, usize::MAX)
+        },
+    )
     .with_deadline(deadline);
 
     let err = head.put_trust(&Principal::Static, &mine).expect_err("transient contention");
@@ -5023,7 +5882,8 @@ fn a_first_anchor_adopting_history_the_head_does_not_hold_is_refused() {
     assert!(err.message.contains(&office_head), "the refusal must name the pin: {}", err.message);
 
     // The head parcel alone is not the history: its tree and records are still missing.
-    head.object_put(&Principal::Static, None, &office_head, &harvest.objects[&office_head]).expect("upload head");
+    head.object_put(&Principal::Static, None, &office_head, &harvest.objects[&office_head])
+        .expect("upload head");
     let err = head.put_trust(&Principal::Static, &anchor).expect_err("adopted history incomplete");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(err.message.contains(&office_head), "the refusal must name the pin: {}", err.message);
@@ -5049,8 +5909,10 @@ fn a_first_anchor_adopting_history_naming_redacted_content_is_refused() {
     let office_head = office.head_of(&format!("@{}", OFFICE_PALLET_NAME)).expect("office head");
     let (record, content) = {
         let _scope = StorageRootScope::enter(&area.path("wh"));
-        let mut tree = object_utils::load_tree(&object_utils::load_parcel(&office_head).expect("parcel").tree_hash)
-            .expect("the office tree");
+        let mut tree = object_utils::load_tree(
+            &object_utils::load_parcel(&office_head).expect("parcel").tree_hash,
+        )
+        .expect("the office tree");
         let record = loop {
             if let Some((_, file)) = tree.get_files().next() {
                 break file.hash.clone();
@@ -5058,7 +5920,9 @@ fn a_first_anchor_adopting_history_naming_redacted_content_is_refused() {
             let (_, subtree) = tree.get_subtrees().next().expect("the office tree names a record");
             tree = object_utils::load_tree(&subtree.hash).expect("a subtree");
         };
-        let content = String::from_utf8(object_utils::load_blob(&record).expect("the record").content).expect("text");
+        let content =
+            String::from_utf8(object_utils::load_blob(&record).expect("the record").content)
+                .expect("text");
         (record, content)
     };
 
@@ -5084,9 +5948,14 @@ fn a_first_anchor_adopting_history_naming_redacted_content_is_refused() {
         }
     }
     plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions[0]);
-    plant_item(&head.refs, &record, &forklift_aws_lambda::head::redaction_record(true, &[], Some(1)));
+    plant_item(
+        &head.refs,
+        &record,
+        &forklift_aws_lambda::head::redaction_record(true, &[], Some(1)),
+    );
 
-    let err = head.put_trust(&Principal::Static, &anchor).expect_err("the pin names redacted content");
+    let err =
+        head.put_trust(&Principal::Static, &anchor).expect_err("the pin names redacted content");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(err.message.contains(&record), "the refusal names the content: {}", err.message);
 }
@@ -5115,7 +5984,11 @@ fn a_first_anchor_adopting_anything_but_office_history_is_refused() {
     upload_all(&head, &harvest);
     let err = head.put_trust(&Principal::Static, &anchor).expect_err("not office history");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
-    assert!(err.message.contains("not office history") && err.message.contains(&user_head), "{}", err.message);
+    assert!(
+        err.message.contains("not office history") && err.message.contains(&user_head),
+        "{}",
+        err.message
+    );
 }
 
 // ---------------------------------------------------------------------------------------
@@ -5156,11 +6029,17 @@ fn feature_warehouse(area: &Area) -> (Harvest, String, String, String) {
 
 /// A head over `refs` holding every harvested object, with `main` and `feature` at `feature_v2`
 /// lifted.
-fn lifted_feature<R: RefStore>(refs: R, harvest: &Harvest, main_head: &str, feature_v2: &str) -> Head<MemoryObjectStore, R> {
+fn lifted_feature<R: RefStore>(
+    refs: R,
+    harvest: &Harvest,
+    main_head: &str,
+    feature_v2: &str,
+) -> Head<MemoryObjectStore, R> {
     let head = Head::new(MemoryObjectStore::new(), refs);
     upload_all(&head, harvest);
     for (pallet, new_head) in [("main", main_head), ("feature", feature_v2)] {
-        let lift = RefUpdateRequest { old_head: None, new_head: new_head.to_string(), tombstone: None };
+        let lift =
+            RefUpdateRequest { old_head: None, new_head: new_head.to_string(), tombstone: None };
         head.ref_update(&Principal::Static, pallet, &lift).expect("lift");
     }
     head
@@ -5168,7 +6047,8 @@ fn lifted_feature<R: RefStore>(refs: R, harvest: &Harvest, main_head: &str, feat
 
 /// The refusal code and next step a head error carries on the wire.
 fn code_and_next_step(message: &str) -> (String, String) {
-    let (code, _, next_step) = forklift_core::error::deframe(message).expect("a classified refusal");
+    let (code, _, next_step) =
+        forklift_core::error::deframe(message).expect("a classified refusal");
     (code.to_string(), next_step.to_string())
 }
 
@@ -5190,17 +6070,24 @@ fn a_delete_leaves_a_tombstone_the_handshake_and_holds_read() {
     assert_eq!(info.tombstone("feature"), Some(&feature_v2));
     assert_eq!(info.pallets.get("main"), Some(&main_head), "only the named pallet");
 
-    let holds = head.holds("feature", &[feature_v2.clone(), main_head.clone(), feature_v3.clone()]).expect("holds");
+    let holds = head
+        .holds("feature", &[feature_v2.clone(), main_head.clone(), feature_v3.clone()])
+        .expect("holds");
     assert_eq!(holds[&feature_v2], HoldAnswer::Held);
     assert_eq!(holds[&main_head], HoldAnswer::Held, "the tombstone's history");
     assert_eq!(holds[&feature_v3], HoldAnswer::NotHeld);
 
-    head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect("a retry at the tombstone");
+    head.delete_pallet(&Principal::Static, "feature", &feature_v2)
+        .expect("a retry at the tombstone");
     assert_eq!(head.handshake().expect("handshake").tombstone("feature"), Some(&feature_v2));
 
     // A restore is the acknowledged re-creation at the tombstone's own head, once the seal lifts.
     write_seal(&head.refs, r#"{"version":1,"state":"lifted","token":"done"}"#, Some(&sealed));
-    let restore = RefUpdateRequest { old_head: None, new_head: feature_v2.clone(), tombstone: Some(feature_v2.clone()) };
+    let restore = RefUpdateRequest {
+        old_head: None,
+        new_head: feature_v2.clone(),
+        tombstone: Some(feature_v2.clone()),
+    };
     head.ref_update(&Principal::Static, "feature", &restore).expect("restore feature");
     let info = head.handshake().expect("handshake");
     assert_eq!((info.pallets.get("feature"), info.tombstone("feature")), (Some(&feature_v2), None));
@@ -5216,30 +6103,43 @@ fn a_delete_names_what_stands_in_its_way() {
     let (harvest, main_head, feature_v2, feature_v3) = feature_warehouse(&area);
     let head = lifted_feature(MemoryRefStore::new(), &harvest, &main_head, &feature_v2);
 
-    let err = head.delete_pallet(&Principal::Static, "feature", "not-a-hash").expect_err("malformed head");
+    let err = head
+        .delete_pallet(&Principal::Static, "feature", "not-a-hash")
+        .expect_err("malformed head");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
 
-    let err = head.delete_pallet(&Principal::Static, "@kv", &feature_v2).expect_err("a meta pallet");
+    let err =
+        head.delete_pallet(&Principal::Static, "@kv", &feature_v2).expect_err("a meta pallet");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(err.message.contains("tracked metadata"), "{}", err.message);
 
-    let err = head.delete_pallet(&Principal::Static, "feature", &main_head).expect_err("stale head");
+    let err =
+        head.delete_pallet(&Principal::Static, "feature", &main_head).expect_err("stale head");
     assert_eq!(err.status, Status::Conflict);
     assert_eq!(code_and_next_step(&err.message).0, "remote_ahead", "{}", err.message);
 
-    let err = head.delete_pallet(&Principal::Static, "main", &main_head).expect_err("the default pallet");
+    let err =
+        head.delete_pallet(&Principal::Static, "main", &main_head).expect_err("the default pallet");
     assert_eq!(err.status, Status::Conflict);
     assert!(err.message.contains("default pallet"), "{}", err.message);
 
     let info = head.handshake().expect("handshake");
-    assert_eq!((info.pallets.get("main"), info.pallets.get("feature")), (Some(&main_head), Some(&feature_v2)));
+    assert_eq!(
+        (info.pallets.get("main"), info.pallets.get("feature")),
+        (Some(&main_head), Some(&feature_v2))
+    );
 
     head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect("delete feature");
-    let err = head.delete_pallet(&Principal::Static, "feature", &feature_v3).expect_err("deleted at another head");
+    let err = head
+        .delete_pallet(&Principal::Static, "feature", &feature_v3)
+        .expect_err("deleted at another head");
     assert_eq!(err.status, Status::Conflict);
     assert_eq!(
         code_and_next_step(&err.message),
-        ("pallet_deleted_on_remote".to_string(), "forklift pallet restore feature --remote".to_string())
+        (
+            "pallet_deleted_on_remote".to_string(),
+            "forklift pallet restore feature --remote".to_string()
+        )
     );
     assert!(err.message.contains(&feature_v2), "names the tombstone: {}", err.message);
     assert!(!err.message.contains("tombstone drop"), "this head has no drop: {}", err.message);
@@ -5257,23 +6157,53 @@ fn a_deleted_pallet_is_re_created_only_from_its_history_with_acknowledgement() {
     head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect("delete feature");
 
     let refused = [
-        ("an update from the old head", Some(feature_v2.clone()), feature_v3.clone(), None, "deleted on this remote"),
+        (
+            "an update from the old head",
+            Some(feature_v2.clone()),
+            feature_v3.clone(),
+            None,
+            "deleted on this remote",
+        ),
         ("an unacknowledged creation", None, feature_v3.clone(), None, "acknowledge the deletion"),
-        ("another head acknowledged", None, feature_v3.clone(), Some(main_head.clone()), "acknowledge the deletion"),
+        (
+            "another head acknowledged",
+            None,
+            feature_v3.clone(),
+            Some(main_head.clone()),
+            "acknowledge the deletion",
+        ),
         ("a non-descendant", None, main_head.clone(), Some(feature_v2.clone()), "does not descend"),
     ];
     for (case, old_head, new_head, tombstone, says) in refused {
         let err = head
-            .ref_update(&Principal::Static, "feature", &RefUpdateRequest { old_head, new_head, tombstone })
+            .ref_update(
+                &Principal::Static,
+                "feature",
+                &RefUpdateRequest { old_head, new_head, tombstone },
+            )
             .expect_err(case);
         assert_eq!(err.status, Status::Conflict, "{}: {}", case, err.message);
-        assert_eq!(code_and_next_step(&err.message).0, "pallet_deleted_on_remote", "{}: {}", case, err.message);
+        assert_eq!(
+            code_and_next_step(&err.message).0,
+            "pallet_deleted_on_remote",
+            "{}: {}",
+            case,
+            err.message
+        );
         assert!(err.message.contains(says), "{}: {}", case, err.message);
         assert!(!err.message.contains("tombstone drop"), "{}: {}", case, err.message);
     }
-    assert_eq!(head.handshake().expect("handshake").tombstone("feature"), Some(&feature_v2), "nothing moved");
+    assert_eq!(
+        head.handshake().expect("handshake").tombstone("feature"),
+        Some(&feature_v2),
+        "nothing moved"
+    );
 
-    let recreate = RefUpdateRequest { old_head: None, new_head: feature_v3.clone(), tombstone: Some(feature_v2.clone()) };
+    let recreate = RefUpdateRequest {
+        old_head: None,
+        new_head: feature_v3.clone(),
+        tombstone: Some(feature_v2.clone()),
+    };
     head.ref_update(&Principal::Static, "feature", &recreate).expect("an acknowledged descendant");
     let info = head.handshake().expect("handshake");
     assert_eq!(info.pallets.get("feature"), Some(&feature_v3));
@@ -5294,20 +6224,34 @@ fn an_open_haul_refuses_the_delete() {
     area.forklift("wh", &["load", "."]);
     area.forklift("wh", &["stack", "-m", "feature"]);
     area.forklift("wh", &["shift", "main"]);
-    area.forklift("wh", &["haul", "open", "--target", "main", "--source", "feature", "--title", "Feature"]);
+    area.forklift(
+        "wh",
+        &["haul", "open", "--target", "main", "--source", "feature", "--title", "Feature"],
+    );
 
     let harvest = harvest(&area.path("wh"));
     let feature_head = harvest.head_of("feature").expect("feature head");
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     upload_all(&head, &harvest);
     head.put_trust(&Principal::Static, &harvest.trust.clone().expect("trust")).expect("put trust");
-    for wire in [format!("@{}", OFFICE_PALLET_NAME), "main".to_string(), "feature".to_string(), "@haul".to_string()] {
+    for wire in [
+        format!("@{}", OFFICE_PALLET_NAME),
+        "main".to_string(),
+        "feature".to_string(),
+        "@haul".to_string(),
+    ] {
         let new_head = harvest.head_of(&wire).expect("a harvested head");
-        head.ref_update(&Principal::Static, &wire, &RefUpdateRequest { old_head: None, new_head, tombstone: None })
-            .expect("lift");
+        head.ref_update(
+            &Principal::Static,
+            &wire,
+            &RefUpdateRequest { old_head: None, new_head, tombstone: None },
+        )
+        .expect("lift");
     }
 
-    let err = head.delete_pallet(&Principal::Static, "feature", &feature_head).expect_err("an open haul names it");
+    let err = head
+        .delete_pallet(&Principal::Static, "feature", &feature_head)
+        .expect_err("an open haul names it");
     assert_eq!(err.status, Status::Conflict, "{}", err.message);
     assert!(err.message.contains("Open haul"), "{}", err.message);
     assert_eq!(head.handshake().expect("handshake").pallets.get("feature"), Some(&feature_head));
@@ -5356,9 +6300,15 @@ impl RefStore for RacesTheDelete {
         self.inner.partition_has_items()
     }
 
-    fn get_head(&self, namespace: pallet_utils::PalletNamespace, name: &str) -> Result<RefHead, String> {
+    fn get_head(
+        &self,
+        namespace: pallet_utils::PalletNamespace,
+        name: &str,
+    ) -> Result<RefHead, String> {
         match &self.race {
-            DeleteRace::TransientThenUnreadable(_, attempted) if attempted.get() => Err("throttled.".to_string()),
+            DeleteRace::TransientThenUnreadable(_, attempted) if attempted.get() => {
+                Err("throttled.".to_string())
+            }
             _ => self.inner.get_head(namespace, name),
         }
     }
@@ -5377,7 +6327,19 @@ impl RefStore for RacesTheDelete {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+        self.inner.compare_and_set_head(
+            namespace,
+            name,
+            expected,
+            new,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+            request_token,
+        )
     }
 
     fn delete_head(
@@ -5395,17 +6357,43 @@ impl RefStore for RacesTheDelete {
                 if let Some(race) = race.borrow_mut().take() {
                     race(&self.inner);
                 }
-                self.inner.delete_head(namespace, name, old, office_head, anchor, format, request_token)
+                self.inner.delete_head(
+                    namespace,
+                    name,
+                    old,
+                    office_head,
+                    anchor,
+                    format,
+                    request_token,
+                )
             }
             DeleteRace::LandsThenTransient => {
-                self.inner.delete_head(namespace, name, old, office_head, anchor, format, request_token)?;
+                self.inner.delete_head(
+                    namespace,
+                    name,
+                    old,
+                    office_head,
+                    anchor,
+                    format,
+                    request_token,
+                )?;
                 Ok(CasOutcome::Transient(TransientCause::FateUnknown))
             }
             DeleteRace::Transient => Ok(CasOutcome::Transient(TransientCause::FateUnknown)),
-            DeleteRace::ThenFault { attempted, .. } if attempted.replace(true) => Err("a fault".to_string()),
+            DeleteRace::ThenFault { attempted, .. } if attempted.replace(true) => {
+                Err("a fault".to_string())
+            }
             DeleteRace::ThenFault { first, lands, .. } => {
                 if *lands {
-                    self.inner.delete_head(namespace, name, old, office_head, anchor, format, request_token)?;
+                    self.inner.delete_head(
+                        namespace,
+                        name,
+                        old,
+                        office_head,
+                        anchor,
+                        format,
+                        request_token,
+                    )?;
                 }
                 Ok(CasOutcome::Transient(*first))
             }
@@ -5456,11 +6444,17 @@ impl RefStore for RacesTheDelete {
         self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
-    fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
+    fn get_item(
+        &self,
+        key: forklift_aws_lambda::store::ItemKey<'_>,
+    ) -> Result<Option<String>, String> {
         self.inner.get_item(key)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.inner.get_items_together(keys)
     }
 
@@ -5480,12 +6474,18 @@ impl RefStore for RacesTheDelete {
 /// `feature` lifted at `feature_v2` in a shared store, and a head over that store that races its
 /// delete as `race` says. Built from a [`feature_warehouse`] the caller harvests once, so a test
 /// that races several deletes builds one warehouse rather than one per race.
-fn racing_head(warehouse: &(Harvest, String, String, String), race: impl FnOnce(String, String) -> DeleteRace) -> (Arc<MemoryRefStore>, Head<MemoryObjectStore, RacesTheDelete>, String, String) {
+fn racing_head(
+    warehouse: &(Harvest, String, String, String),
+    race: impl FnOnce(String, String) -> DeleteRace,
+) -> (Arc<MemoryRefStore>, Head<MemoryObjectStore, RacesTheDelete>, String, String) {
     let (harvest, main_head, feature_v2, feature_v3) = warehouse;
     let store = Arc::new(MemoryRefStore::new());
     lifted_feature(SharedMemoryRefs(store.clone()), harvest, main_head, feature_v2);
 
-    let head = Head::new(MemoryObjectStore::new(), RacesTheDelete { inner: store.clone(), race: race(feature_v2.clone(), feature_v3.clone()) });
+    let head = Head::new(
+        MemoryObjectStore::new(),
+        RacesTheDelete { inner: store.clone(), race: race(feature_v2.clone(), feature_v3.clone()) },
+    );
     upload_all(&head, harvest);
     (store, head, feature_v2.clone(), feature_v3.clone())
 }
@@ -5517,13 +6517,19 @@ fn racing_lift(from: String, to: String) -> RacingWrite {
 #[test]
 fn a_lift_racing_the_delete_refuses_it_as_moved() {
     let warehouse = feature_warehouse(&Area::new("delete-races-lift"));
-    let (store, head, feature_v2, feature_v3) =
-        racing_head(&warehouse, |from, to| DeleteRace::Before(RefCell::new(Some(racing_lift(from, to)))));
+    let (store, head, feature_v2, feature_v3) = racing_head(&warehouse, |from, to| {
+        DeleteRace::Before(RefCell::new(Some(racing_lift(from, to))))
+    });
 
-    let err = head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect_err("the pallet moved");
+    let err = head
+        .delete_pallet(&Principal::Static, "feature", &feature_v2)
+        .expect_err("the pallet moved");
     assert_eq!(err.status, Status::Conflict);
     assert_eq!(code_and_next_step(&err.message).0, "remote_ahead", "{}", err.message);
-    assert_eq!(store.get_head(pallet_utils::PalletNamespace::User, "feature").expect("get"), RefHead::Live(feature_v3));
+    assert_eq!(
+        store.get_head(pallet_utils::PalletNamespace::User, "feature").expect("get"),
+        RefHead::Live(feature_v3)
+    );
 }
 
 /// Two deletes from one head: the one whose commit finds the other's tombstone answers `200`,
@@ -5534,14 +6540,25 @@ fn of_two_racing_deletes_the_loser_answers_200() {
     let (store, head, feature_v2, _) = racing_head(&warehouse, |from, _| {
         DeleteRace::before(move |store: &MemoryRefStore| {
             let outcome = store
-                .delete_head(pallet_utils::PalletNamespace::User, "feature", &from, OfficePrecondition::Unborn, None, &forklift_aws_lambda::format::gate(&*store).expect("format gate"), &request_token())
+                .delete_head(
+                    pallet_utils::PalletNamespace::User,
+                    "feature",
+                    &from,
+                    OfficePrecondition::Unborn,
+                    None,
+                    &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
+                    &request_token(),
+                )
                 .expect("the racing delete");
             assert_eq!(outcome, CasOutcome::Committed);
         })
     });
 
     head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect("the loser");
-    assert_eq!(store.get_head(pallet_utils::PalletNamespace::User, "feature").expect("get"), RefHead::Deleted(feature_v2));
+    assert_eq!(
+        store.get_head(pallet_utils::PalletNamespace::User, "feature").expect("get"),
+        RefHead::Deleted(feature_v2)
+    );
 }
 
 /// A delete answered transient on every attempt, or failed after one of unknown fate, asks the
@@ -5555,52 +6572,94 @@ fn of_two_racing_deletes_the_loser_answers_200() {
 #[test]
 fn a_delete_of_unknown_fate_is_settled_by_the_ref() {
     let warehouse = feature_warehouse(&Area::new("delete-fate-unknown"));
-    let (store, head, feature_v2, _) = racing_head(&warehouse, |_, _| DeleteRace::LandsThenTransient);
+    let (store, head, feature_v2, _) =
+        racing_head(&warehouse, |_, _| DeleteRace::LandsThenTransient);
     head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect("an attempt landed");
-    assert_eq!(store.get_head(pallet_utils::PalletNamespace::User, "feature").expect("get"), RefHead::Deleted(feature_v2));
+    assert_eq!(
+        store.get_head(pallet_utils::PalletNamespace::User, "feature").expect("get"),
+        RefHead::Deleted(feature_v2)
+    );
     let (store, head, feature_v2, _) = racing_head(&warehouse, |_, _| DeleteRace::Transient);
-    let err = head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect_err("nothing landed");
+    let err =
+        head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect_err("nothing landed");
     assert_eq!(err.status, Status::ServiceUnavailable, "{}", err.message);
-    assert!(err.message.contains(&format!("The delete was for \"feature\" at {}.", feature_v2)), "{}", err.message);
+    assert!(
+        err.message.contains(&format!("The delete was for \"feature\" at {}.", feature_v2)),
+        "{}",
+        err.message
+    );
     assert!(err.message.contains(&format!("still live at {} when", feature_v2)), "{}", err.message);
     assert!(
         err.message.ends_with("Check the pallet's head now (\"forklift pallet list --remote\" shows it) before deleting \"feature\" again."),
         "{}",
         err.message
     );
-    assert_eq!(store.get_head(pallet_utils::PalletNamespace::User, "feature").expect("get"), RefHead::Live(feature_v2));
+    assert_eq!(
+        store.get_head(pallet_utils::PalletNamespace::User, "feature").expect("get"),
+        RefHead::Live(feature_v2)
+    );
 
     // A ref that cannot be read leaves the fate where the attempts left it.
     for (cause, says) in [
         (TransientCause::FateUnknown, "could not be confirmed"),
         (TransientCause::Contended, "None of its attempts was applied"),
     ] {
-        let (_, head, feature_v2, _) = racing_head(&warehouse, |_, _| DeleteRace::TransientThenUnreadable(cause, Cell::new(false)));
-        let err = head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect_err("the ref cannot be read");
+        let (_, head, feature_v2, _) = racing_head(&warehouse, |_, _| {
+            DeleteRace::TransientThenUnreadable(cause, Cell::new(false))
+        });
+        let err = head
+            .delete_pallet(&Principal::Static, "feature", &feature_v2)
+            .expect_err("the ref cannot be read");
         assert_eq!(err.status, Status::ServiceUnavailable, "{}", err.message);
         assert!(err.message.contains(says), "{}", err.message);
-        assert!(err.message.contains(&format!("The delete was for \"feature\" at {}.", feature_v2)), "{}", err.message);
-        assert!(err.message.contains("failed too (throttled)."), "the read's own fault is named: {}", err.message);
+        assert!(
+            err.message.contains(&format!("The delete was for \"feature\" at {}.", feature_v2)),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message.contains("failed too (throttled)."),
+            "the read's own fault is named: {}",
+            err.message
+        );
     }
 
     // A fault on the re-issue does not hide an attempt of unknown fate before it: the ref decides
     // whether it landed. After contention the fault is the answer.
-    let fault = |first, lands| move |_: String, _: String| DeleteRace::ThenFault { first, lands, attempted: Cell::new(false) };
-    let (_, head, feature_v2, _) = racing_head(&warehouse, fault(TransientCause::FateUnknown, true));
-    head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect("the first attempt landed");
-    let (_, head, feature_v2, _) = racing_head(&warehouse, fault(TransientCause::FateUnknown, false));
-    let err = head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect_err("nothing landed");
+    let fault = |first, lands| {
+        move |_: String, _: String| DeleteRace::ThenFault {
+            first,
+            lands,
+            attempted: Cell::new(false),
+        }
+    };
+    let (_, head, feature_v2, _) =
+        racing_head(&warehouse, fault(TransientCause::FateUnknown, true));
+    head.delete_pallet(&Principal::Static, "feature", &feature_v2)
+        .expect("the first attempt landed");
+    let (_, head, feature_v2, _) =
+        racing_head(&warehouse, fault(TransientCause::FateUnknown, false));
+    let err =
+        head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect_err("nothing landed");
     assert_eq!(err.status, Status::ServiceUnavailable, "{}", err.message);
     assert!(err.message.contains("could not be confirmed"), "{}", err.message);
-    assert!(err.message.contains(&format!("The delete was for \"feature\" at {}.", feature_v2)), "{}", err.message);
+    assert!(
+        err.message.contains(&format!("The delete was for \"feature\" at {}.", feature_v2)),
+        "{}",
+        err.message
+    );
     assert!(!err.message.contains("None of its attempts was applied"), "{}", err.message);
     assert!(err.message.contains(&format!("still live at {} when", feature_v2)), "{}", err.message);
     let (_, head, feature_v2, _) = racing_head(&warehouse, fault(TransientCause::Contended, false));
-    let err = head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect_err("the fault");
+    let err =
+        head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect_err("the fault");
     assert_eq!(err.status, Status::Internal, "{}", err.message);
-    let (_, head, feature_v2, _) =
-        racing_head(&warehouse, |from, to| DeleteRace::TransientAfter(RefCell::new(Some(racing_lift(from, to)))));
-    let err = head.delete_pallet(&Principal::Static, "feature", &feature_v2).expect_err("the pallet moved");
+    let (_, head, feature_v2, _) = racing_head(&warehouse, |from, to| {
+        DeleteRace::TransientAfter(RefCell::new(Some(racing_lift(from, to))))
+    });
+    let err = head
+        .delete_pallet(&Principal::Static, "feature", &feature_v2)
+        .expect_err("the pallet moved");
     assert_eq!(err.status, Status::Conflict, "{}", err.message);
     assert_eq!(code_and_next_step(&err.message).0, "remote_ahead", "{}", err.message);
 }
@@ -5612,7 +6671,8 @@ fn enroll(area: &Area, dir: &str, identifier: &str, role_args: &[&str]) {
     let keygen = area.forklift_stdout(dir, &["profile", "keygen"]);
     area.forklift(dir, &["config", "set", "operator.identifier", "tester@forklift"]);
 
-    let admit: Vec<&str> = keygen.lines()
+    let admit: Vec<&str> = keygen
+        .lines()
         .find(|line| line.trim_start().starts_with("office admit "))
         .expect("keygen prints the admit line")
         .split_whitespace()
@@ -5666,22 +6726,36 @@ fn an_office_lift_racing_the_delete_is_decided_again() {
     let setup = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
     upload_all(&setup, &harvest);
     setup.put_trust(&Principal::Static, &harvest.trust.clone().expect("trust")).expect("put trust");
-    for (wire, new_head) in [(format!("@{}", OFFICE_PALLET_NAME), &first_office), ("feature".to_string(), &feature_head)] {
+    for (wire, new_head) in [
+        (format!("@{}", OFFICE_PALLET_NAME), &first_office),
+        ("feature".to_string(), &feature_head),
+    ] {
         setup
-            .ref_update(&Principal::Static, &wire, &RefUpdateRequest { old_head: None, new_head: new_head.clone(), tombstone: None })
+            .ref_update(
+                &Principal::Static,
+                &wire,
+                &RefUpdateRequest { old_head: None, new_head: new_head.clone(), tombstone: None },
+            )
             .expect("lift");
     }
 
     let attack = Head::new(
         MemoryObjectStore::new(),
-        OfficeMovesAfterTheSnapshot { inner: store.clone(), move_to: second_office.clone(), fired: Cell::new(false) },
+        OfficeMovesAfterTheSnapshot {
+            inner: store.clone(),
+            move_to: second_office.clone(),
+            fired: Cell::new(false),
+        },
     );
     upload_all(&attack, &harvest);
 
     attack
         .delete_pallet(&Principal::Operator("wes@forklift".to_string()), "feature", &feature_head)
         .expect("decided again under the new office");
-    assert_eq!(store.get_head(pallet_utils::PalletNamespace::User, "feature").expect("get"), RefHead::Deleted(feature_head));
+    assert_eq!(
+        store.get_head(pallet_utils::PalletNamespace::User, "feature").expect("get"),
+        RefHead::Deleted(feature_head)
+    );
     assert_eq!(
         store.get_head(pallet_utils::PalletNamespace::Meta, OFFICE_PALLET_NAME).expect("get"),
         RefHead::Live(second_office),
@@ -5704,7 +6778,9 @@ fn an_office_lift_in_the_bootstrap_window_refuses_a_delete_it_denies() {
     let bootstrapped = || {
         let store = Arc::new(MemoryRefStore::new());
         let setup = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
-        setup.put_trust(&Principal::Static, &harvest.trust.clone().expect("trust")).expect("put trust");
+        setup
+            .put_trust(&Principal::Static, &harvest.trust.clone().expect("trust"))
+            .expect("put trust");
         let anchor = store.get_trust().expect("read trust").map(|(_, bytes)| bytes);
         let outcome = store
             .compare_and_set_head(
@@ -5716,7 +6792,12 @@ fn an_office_lift_in_the_bootstrap_window_refuses_a_delete_it_denies() {
                 RedactionsPrecondition::NotConsumed,
                 anchor.as_deref(),
                 None,
-                forklift_aws_lambda::store::RefStore::get_item(&*store, forklift_aws_lambda::store::ItemKey::TrustSeal).expect("read the trust seal").as_deref(),
+                forklift_aws_lambda::store::RefStore::get_item(
+                    &*store,
+                    forklift_aws_lambda::store::ItemKey::TrustSeal,
+                )
+                .expect("read the trust seal")
+                .as_deref(),
                 &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
                 &request_token(),
             )
@@ -5734,13 +6815,22 @@ fn an_office_lift_in_the_bootstrap_window_refuses_a_delete_it_denies() {
     let store = bootstrapped();
     let attack = Head::new(
         MemoryObjectStore::new(),
-        OfficeMovesAfterTheSnapshot { inner: store.clone(), move_to: first_office.clone(), fired: Cell::new(false) },
+        OfficeMovesAfterTheSnapshot {
+            inner: store.clone(),
+            move_to: first_office.clone(),
+            fired: Cell::new(false),
+        },
     );
     upload_all(&attack, &harvest);
 
-    let err = attack.delete_pallet(&reader, "feature", &feature_head).expect_err("the office denies the reader");
+    let err = attack
+        .delete_pallet(&reader, "feature", &feature_head)
+        .expect_err("the office denies the reader");
     assert_eq!(err.status, Status::Forbidden, "{}", err.message);
-    assert_eq!(store.get_head(pallet_utils::PalletNamespace::User, "feature").expect("get"), RefHead::Live(feature_head));
+    assert_eq!(
+        store.get_head(pallet_utils::PalletNamespace::User, "feature").expect("get"),
+        RefHead::Live(feature_head)
+    );
 }
 
 // ---------------------------------------------------------------------------------------
@@ -5750,7 +6840,10 @@ fn an_office_lift_in_the_bootstrap_window_refuses_a_delete_it_denies() {
 /// A memory head holding every object of a warehouse that recorded a redaction of `content`,
 /// with no pallet and no `@redactions` head planted yet: the area, the head, the `@redactions`
 /// head to plant, and the redacted hash.
-fn unplanted_redaction(name: &str, content: &str) -> (Area, Head<MemoryObjectStore, MemoryRefStore>, String, String) {
+fn unplanted_redaction(
+    name: &str,
+    content: &str,
+) -> (Area, Head<MemoryObjectStore, MemoryRefStore>, String, String) {
     let area = Area::new(name);
     let (redactions, recorded) = recorded_redactions(&area, "red", &[content]);
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
@@ -5767,7 +6860,10 @@ fn assert_gone(err: &forklift_aws_lambda::error::HeadError, hash: &str) {
 }
 
 /// Where the handshake says the redaction of `hash` stands.
-fn served_state(head: &Head<MemoryObjectStore, MemoryRefStore>, hash: &str) -> Option<ServedRedactionState> {
+fn served_state(
+    head: &Head<MemoryObjectStore, MemoryRefStore>,
+    hash: &str,
+) -> Option<ServedRedactionState> {
     let info = head.handshake().expect("handshake");
     let redactions = info.redactions.expect("the head reports its redactions");
     redactions.into_iter().find(|served| served.hash == hash).map(|served| served.state)
@@ -5797,9 +6893,12 @@ fn an_unheld_redaction_applies_and_its_content_is_refused_on_every_route() {
     assert_gone(&head.object_get(&leak).expect_err("applied content is not served"), &leak);
     assert!(served(&head, &other));
 
-    let err = head.object_put(&Principal::Static, None, &leak, b"leaked\n").expect_err("nor taken again");
+    let err =
+        head.object_put(&Principal::Static, None, &leak, b"leaked\n").expect_err("nor taken again");
     assert_gone(&err, &leak);
-    let Err(err) = head.upload_targets(&Principal::Static, "lift-1", &[other.clone(), leak.clone()]) else {
+    let Err(err) =
+        head.upload_targets(&Principal::Static, "lift-1", &[other.clone(), leak.clone()])
+    else {
         panic!("applied content is not negotiated");
     };
     assert_gone(&err, &leak);
@@ -5830,7 +6929,10 @@ fn a_redaction_a_head_names_is_served_until_that_head_moves() {
     let request = RefUpdateRequest { old_head: Some(holding), new_head: clean, tombstone: None };
     head.ref_update(&Principal::Static, "main", &request).expect("the clean head lifts");
 
-    assert!(forklift_aws_lambda::head::redaction_applied(&head.refs, &leak).expect("item"), "the write applied it");
+    assert!(
+        forklift_aws_lambda::head::redaction_applied(&head.refs, &leak).expect("item"),
+        "the write applied it"
+    );
     assert!(!served(&head, &leak));
 }
 
@@ -5870,7 +6972,11 @@ fn a_meta_holder_holds_while_its_head_descends_from_the_one_seen() {
     plant_meta(&head.refs, "tags", Some(&first), &descendant);
     assert!(served(&head, &leak), "its history still names it");
     let item = head.refs.get_redaction(&leak).expect("item").expect("the scan wrote the item");
-    assert!(item.contains(&descendant), "the descendant is recorded as seen, so it is walked once: {}", item);
+    assert!(
+        item.contains(&descendant),
+        "the descendant is recorded as seen, so it is walked once: {}",
+        item
+    );
 
     let unrelated = gate_parcel(&head, &[], vec![gate_file(&head, "y", "3")]);
     plant_meta(&head.refs, "tags", Some(&descendant), &unrelated);
@@ -5885,7 +6991,14 @@ fn a_meta_holder_holds_while_its_head_descends_from_the_one_seen() {
 fn a_redaction_many_pallets_name_is_decided_in_one_request() {
     let (_area, head, redactions, leak) = unplanted_redaction("redaction-many-holders", "leaked\n");
     for pallet in 0..12 {
-        let parcel = gate_parcel(&head, &[], vec![gate_file(&head, "secret.env", "leaked\n"), gate_file(&head, "n", &pallet.to_string())]);
+        let parcel = gate_parcel(
+            &head,
+            &[],
+            vec![
+                gate_file(&head, "secret.env", "leaked\n"),
+                gate_file(&head, "n", &pallet.to_string()),
+            ],
+        );
         plant(&head.refs, &format!("p{}", pallet), &parcel);
     }
     plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions);
@@ -5954,16 +7067,32 @@ fn a_redaction_naming_a_tree_stays_pending_and_is_served() {
     let area = Area::new("redaction-tree");
     let (redactions, recorded) = recorded_redactions(&area, "red", &["leaked\n"]);
     let leak = blob_hash("leaked\n");
-    let tree = LooseObjectBuilder::build_tree(&forklift_core::model::tree_item::TreeItem::new(String::new(), String::new(), DirEntryType::Tree));
-    let head = Head::new(PosesAsATree { inner: MemoryObjectStore::new(), hash: leak.clone(), tree: tree.content }, MemoryRefStore::new());
+    let tree = LooseObjectBuilder::build_tree(&forklift_core::model::tree_item::TreeItem::new(
+        String::new(),
+        String::new(),
+        DirEntryType::Tree,
+    ));
+    let head = Head::new(
+        PosesAsATree { inner: MemoryObjectStore::new(), hash: leak.clone(), tree: tree.content },
+        MemoryRefStore::new(),
+    );
     upload_all(&head, &recorded);
     plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions[0]);
 
     assert!(served(&head, &leak), "a tree's redaction never applies, and is served");
     let item = head.refs.get_redaction(&leak).expect("item").expect("the judge wrote the item");
-    assert!(item.contains("\"never_applies\":true"), "kept, so no later judge reads the object again: {}", item);
+    assert!(
+        item.contains("\"never_applies\":true"),
+        "kept, so no later judge reads the object again: {}",
+        item
+    );
     let info = head.handshake().expect("handshake");
-    let state = info.redactions.expect("redactions").into_iter().find(|served| served.hash == leak).map(|served| served.state);
+    let state = info
+        .redactions
+        .expect("redactions")
+        .into_iter()
+        .find(|served| served.hash == leak)
+        .map(|served| served.state);
     assert_eq!(state, Some(ServedRedactionState::Pending));
     assert!(!forklift_aws_lambda::head::redaction_applied(&head.refs, &leak).expect("item"));
 }
@@ -5981,7 +7110,12 @@ fn an_applied_redaction_reads_as_applied_after_the_deadline() {
     let late = head.with_deadline(std::time::SystemTime::now());
     assert_gone(&late.object_get(&leak).expect_err("still refused"), &leak);
     let info = late.handshake().expect("handshake");
-    let state = info.redactions.expect("redactions").into_iter().find(|served| served.hash == leak).map(|served| served.state);
+    let state = info
+        .redactions
+        .expect("redactions")
+        .into_iter()
+        .find(|served| served.hash == leak)
+        .map(|served| served.state);
     assert_eq!(state, Some(ServedRedactionState::DeletionOwed));
 }
 
@@ -6032,7 +7166,8 @@ impl ObjectStore for FailsAWalkRead {
     }
 
     fn work_get(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
-        if name.contains("/walk-") && self.reads.fetch_add(1, Ordering::SeqCst) + 1 == self.fail_at {
+        if name.contains("/walk-") && self.reads.fetch_add(1, Ordering::SeqCst) + 1 == self.fail_at
+        {
             return Err("the work read failed".to_string());
         }
 
@@ -6056,7 +7191,10 @@ fn a_scan_cut_off_by_a_store_error_keeps_what_it_walked() {
     let area = Area::new("redaction-cut-off");
     let (redactions, recorded) = recorded_redactions(&area, "red", &["leaked\n"]);
     let leak = blob_hash("leaked\n");
-    let head = Head::new(FailsAWalkRead { inner: MemoryObjectStore::new(), reads: AtomicU64::new(0), fail_at: 3 }, MemoryRefStore::new());
+    let head = Head::new(
+        FailsAWalkRead { inner: MemoryObjectStore::new(), reads: AtomicU64::new(0), fail_at: 3 },
+        MemoryRefStore::new(),
+    );
     upload_all(&head, &recorded);
     for pallet in 0..4 {
         let parcel = gate_parcel(&head, &[], vec![gate_file(&head, "n", &pallet.to_string())]);
@@ -6069,9 +7207,18 @@ fn a_scan_cut_off_by_a_store_error_keeps_what_it_walked() {
     let err = head.object_get(&leak).expect_err("the third walk's read fails");
     assert_eq!(err.status, Status::Internal, "{}", err.message);
 
-    let saved = head.objects.inner.work_get(&format!("{}/pallets", leak)).expect("work").expect("the list is kept");
+    let saved = head
+        .objects
+        .inner
+        .work_get(&format!("{}/pallets", leak))
+        .expect("work")
+        .expect("the list is kept");
     let saved: serde_json::Value = serde_json::from_slice(&saved).expect("a list");
-    assert_eq!(saved["pallets"].as_array().expect("pallets").len(), pallets - 2, "the two walked pallets are off it");
+    assert_eq!(
+        saved["pallets"].as_array().expect("pallets").len(),
+        pallets - 2,
+        "the two walked pallets are off it"
+    );
 }
 
 /// A list of pallets saved for an earlier scan, by a request that read an older record, is never
@@ -6089,16 +7236,25 @@ fn a_list_saved_for_an_earlier_scan_is_never_walked() {
 
     // Reset off that history to a head that names the content all the same; a one-read budget
     // finds the reset and starts the rescan, and stops before it walks the new head.
-    let rewritten = gate_parcel(&head, &[], vec![gate_file(&head, "leak", "leaked\n"), gate_file(&head, "y", "3")]);
+    let rewritten = gate_parcel(
+        &head,
+        &[],
+        vec![gate_file(&head, "leak", "leaked\n"), gate_file(&head, "y", "3")],
+    );
     plant_meta(&head.refs, "tags", Some(&first), &rewritten);
     let head = head.with_scan_step_limit(1);
     match head.object_get(&leak) {
         Err(err) if err.status == Status::ServiceUnavailable => {}
-        other => panic!("the rescan cannot finish in one read: {:?}", other.map(|_| ()).map_err(|err| err.message)),
+        other => panic!(
+            "the rescan cannot finish in one read: {:?}",
+            other.map(|_| ()).map_err(|err| err.message)
+        ),
     }
 
     // A request that read the first scan's record saves its emptied list over the rescan's.
-    head.objects.work_put(&format!("{}/pallets", leak), br#"{"version":1,"scan":0,"pallets":[]}"#).expect("put");
+    head.objects
+        .work_put(&format!("{}/pallets", leak), br#"{"version":1,"scan":0,"pallets":[]}"#)
+        .expect("put");
 
     let head = head.with_scan_step_limit(usize::MAX);
     assert!(served(&head, &leak), "the rewritten head still names it");
@@ -6119,7 +7275,11 @@ impl RefStore for LosesEveryRescan {
         self.inner.partition_has_items()
     }
 
-    fn get_head(&self, namespace: pallet_utils::PalletNamespace, name: &str) -> Result<RefHead, String> {
+    fn get_head(
+        &self,
+        namespace: pallet_utils::PalletNamespace,
+        name: &str,
+    ) -> Result<RefHead, String> {
         self.inner.get_head(namespace, name)
     }
 
@@ -6137,7 +7297,19 @@ impl RefStore for LosesEveryRescan {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+        self.inner.compare_and_set_head(
+            namespace,
+            name,
+            expected,
+            new,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+            request_token,
+        )
     }
 
     fn delete_head(
@@ -6187,11 +7359,17 @@ impl RefStore for LosesEveryRescan {
         self.inner.replace_trust(anchor, expected_anchor, office_head, seal, format, request_token)
     }
 
-    fn get_item(&self, key: forklift_aws_lambda::store::ItemKey<'_>) -> Result<Option<String>, String> {
+    fn get_item(
+        &self,
+        key: forklift_aws_lambda::store::ItemKey<'_>,
+    ) -> Result<Option<String>, String> {
         self.inner.get_item(key)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.inner.get_items_together(keys)
     }
 
@@ -6233,7 +7411,11 @@ fn a_rescan_that_loses_its_record_write_saves_no_list() {
     plant_meta(&refs, "tags", Some(&first), &unrelated);
     let err = head.object_get(&leak).expect_err("every rescan write loses");
     assert_eq!(err.status, Status::ServiceUnavailable, "{}", err.message);
-    assert_eq!(head.objects.work_get(&format!("{}/pallets", leak)).expect("work"), None, "no list was saved for the lost rescan");
+    assert_eq!(
+        head.objects.work_get(&format!("{}/pallets", leak)).expect("work"),
+        None,
+        "no list was saved for the lost rescan"
+    );
 }
 
 /// A scan the request cannot finish answers `503` with `Retry-After` and saves where it stopped,
@@ -6246,7 +7428,13 @@ fn a_scan_spans_requests_and_goes_on_where_it_stopped() {
     let head = head.with_scan_step_limit(3);
 
     for pallet in 0..4 {
-        let files = (0..3).map(|dir| gate_dir(&head, &format!("d{}", dir), vec![gate_file(&head, "f", &format!("{}-{}", pallet, dir))]));
+        let files = (0..3).map(|dir| {
+            gate_dir(
+                &head,
+                &format!("d{}", dir),
+                vec![gate_file(&head, "f", &format!("{}-{}", pallet, dir))],
+            )
+        });
         let parcel = gate_parcel(&head, &[], files.collect());
         plant(&head.refs, &format!("p{}", pallet), &parcel);
     }
@@ -6268,7 +7456,11 @@ fn a_scan_spans_requests_and_goes_on_where_it_stopped() {
 
     assert!(undecided >= 2, "a 3-read budget cannot walk four pallets in one request");
     assert_gone(&outcome.expect_err("the redaction applied"), &leak);
-    assert_eq!(head.objects.work_names(), Vec::<String>::new(), "a finished scan leaves no work behind");
+    assert_eq!(
+        head.objects.work_names(),
+        Vec::<String>::new(),
+        "a finished scan leaves no work behind"
+    );
 }
 
 /// A redaction recorded by a ref update starts its scan in that write, and applies there when
@@ -6283,12 +7475,20 @@ fn recording_a_redaction_applies_it_when_nothing_holds_it() {
     plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions[0]);
 
     let wire = format!("@{}", REDACTIONS_PALLET_NAME);
-    let request = RefUpdateRequest { old_head: Some(redactions[0].clone()), new_head: redactions[1].clone(), tombstone: None };
+    let request = RefUpdateRequest {
+        old_head: Some(redactions[0].clone()),
+        new_head: redactions[1].clone(),
+        tombstone: None,
+    };
     head.ref_update(&Principal::Static, &wire, &request).expect("the second redaction lifts");
 
     for content in ["one\n", "two\n"] {
         let hash = blob_hash(content);
-        assert!(forklift_aws_lambda::head::redaction_applied(&head.refs, &hash).expect("item"), "{}", content.trim());
+        assert!(
+            forklift_aws_lambda::head::redaction_applied(&head.refs, &hash).expect("item"),
+            "{}",
+            content.trim()
+        );
     }
 }
 
@@ -6321,7 +7521,9 @@ fn a_lift_commit_naming_applied_content_drops_it_unpromoted() {
     for (control_plane, blobs) in [(vec![leak.clone()], vec![]), (vec![], vec![leak.clone()])] {
         head.objects.stage("lift-1", &leak, b"leaked\n".to_vec());
 
-        let err = head.commit_lift(&Principal::Static, "lift-1", &control_plane, &blobs, false).expect_err("refused");
+        let err = head
+            .commit_lift(&Principal::Static, "lift-1", &control_plane, &blobs, false)
+            .expect_err("refused");
         assert_gone(&err, &leak);
         assert_eq!(head.objects.staged_count(), 0, "the staged copy is dropped");
     }
@@ -6331,7 +7533,8 @@ fn a_lift_commit_naming_applied_content_drops_it_unpromoted() {
 fn plant_item(refs: &MemoryRefStore, hash: &str, state: &str) {
     let fence = forklift_aws_lambda::format::gate(refs).expect("format gate");
     let expected = refs.get_redaction(hash).expect("item");
-    let outcome = refs.put_redaction(hash, state, expected.as_deref(), &fence).expect("plant the item");
+    let outcome =
+        refs.put_redaction(hash, state, expected.as_deref(), &fence).expect("plant the item");
     assert_eq!(outcome, forklift_aws_lambda::store::RedactionWrite::Written);
 }
 
@@ -6353,7 +7556,11 @@ fn an_applied_redaction_deletes_its_canonical_and_staged_copies() {
     assert_gone(&head.object_get(&leak).expect_err("applied"), &leak);
 
     assert!(!head.objects.exists(&leak).expect("exists"), "the canonical copy is deleted");
-    assert_eq!(head.objects.staged_count(), 1, "every staged copy of it is deleted, and only those");
+    assert_eq!(
+        head.objects.staged_count(),
+        1,
+        "every staged copy of it is deleted, and only those"
+    );
     assert!(head.objects.exists(&kept).expect("exists"));
     let item = head.refs.get_redaction(&leak).expect("item").expect("an item");
     assert!(item.contains(r#""swept":true"#) && !item.contains("lease_until"), "{}", item);
@@ -6376,7 +7583,11 @@ fn a_held_deletion_lease_is_left_alone_until_it_runs_out() {
     assert!(head.objects.exists(&leak).expect("exists"), "another request holds the deletion");
     assert_eq!(head.refs.get_redaction(&leak).expect("item").as_deref(), Some(held));
 
-    plant_item(&head.refs, &leak, r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":1,"lease_until":1}"#);
+    plant_item(
+        &head.refs,
+        &leak,
+        r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":1,"lease_until":1}"#,
+    );
     assert_gone(&head.object_get(&leak).expect_err("applied"), &leak);
     assert!(!head.objects.exists(&leak).expect("exists"), "the lease ran out: deleted");
 }
@@ -6384,8 +7595,15 @@ fn a_held_deletion_lease_is_left_alone_until_it_runs_out() {
 /// The redaction item of `hash` as the judge leaves it after its first sweep, but applied `ago`
 /// seconds before now: `extra` is spliced in as further fields.
 fn applied_item(ago: u64, extra: &str) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_secs();
-    format!(r#"{{"version":2,"scan_complete":true,"holders":[],"applied_at":{}{}}}"#, now - ago, extra)
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    format!(
+        r#"{{"version":2,"scan_complete":true,"holders":[],"applied_at":{}{}}}"#,
+        now - ago,
+        extra
+    )
 }
 
 /// How long after its apply a redaction's late sweep is due: the Lambda ceiling, a presigned URL's
@@ -6405,20 +7623,26 @@ fn an_applied_blob_is_deleted_once_its_late_sweep_has_run() {
     let area = Area::new("redaction-late-sweep");
     let (redactions, recorded) = recorded_redactions(&area, "red", &["leaked\n"]);
     let leak = blob_hash("leaked\n");
-    let head = Head::new(MemoryObjectStore::with_redirect("https://s3.example/bucket"), MemoryRefStore::new());
+    let head = Head::new(
+        MemoryObjectStore::with_redirect("https://s3.example/bucket"),
+        MemoryRefStore::new(),
+    );
     for (hash, bytes) in &recorded.objects {
         head.objects.put_verified(hash, bytes).expect("seed an object");
     }
     let blob = |content: &str| {
         use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
-        let object = LooseObjectBuilder::build_blob(&forklift_core::model::blob::Blob { content: content.as_bytes().to_vec() });
+        let object = LooseObjectBuilder::build_blob(&forklift_core::model::blob::Blob {
+            content: content.as_bytes().to_vec(),
+        });
         head.objects.put_verified(&object.hash, &object.content).expect("seed an object");
         object.hash
     };
     blob("leaked\n");
     let other = blob("1");
 
-    head.batch(&[leak.clone(), other.clone()]).expect("a bundle holding the content, before the redaction");
+    head.batch(&[leak.clone(), other.clone()])
+        .expect("a bundle holding the content, before the redaction");
     assert_eq!(head.objects.response_count(), 1);
     plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &redactions[0]);
     assert_gone(&head.object_get(&leak).expect_err("applied"), &leak);
@@ -6437,9 +7661,17 @@ fn an_applied_blob_is_deleted_once_its_late_sweep_has_run() {
     assert_eq!(head.objects.response_count(), 2);
 
     assert_eq!(served_state(&head, &leak), Some(ServedRedactionState::Deleted));
-    assert_eq!(head.objects.response_count(), 1, "only the bundle written after the cutoff is kept");
+    assert_eq!(
+        head.objects.response_count(),
+        1,
+        "only the bundle written after the cutoff is kept"
+    );
     assert_eq!(head.objects.staged_count(), 0, "the copy staged after the first sweep is deleted");
-    assert_eq!(head.objects.work_names(), vec![format!("{}/pallets", other)], "only another redaction's work is kept");
+    assert_eq!(
+        head.objects.work_names(),
+        vec![format!("{}/pallets", other)],
+        "only another redaction's work is kept"
+    );
     let item = head.refs.get_redaction(&leak).expect("item").expect("an item");
     assert!(item.contains(r#""deleted":true"#) && !item.contains("lease_until"), "{}", item);
     assert_gone(&head.object_get(&leak).expect_err("still refused"), &leak);
@@ -6476,12 +7708,25 @@ fn chunked_leak(area: &Area) -> (Harvest, String, String, Vec<String>, Vec<Strin
     let (recipe, own, shared) = {
         let _scope = StorageRootScope::enter(&area.path("red"));
         let file_hash = |head: &str, name: &str| {
-            let tree = object_utils::load_tree_shared(&object_utils::load_parcel(head).expect("parcel").tree_hash).expect("tree");
-            tree.get_files().find(|(file, _)| file.as_str() == name).map(|(_, file)| file.hash.clone()).expect("the file")
+            let tree = object_utils::load_tree_shared(
+                &object_utils::load_parcel(head).expect("parcel").tree_hash,
+            )
+            .expect("tree");
+            tree.get_files()
+                .find(|(file, _)| file.as_str() == name)
+                .map(|(_, file)| file.hash.clone())
+                .expect("the file")
         };
         let recipe = file_hash(&leaked, "big.bin");
-        let named: std::collections::HashSet<String> = object_utils::recipe_chunk_hashes(&file_hash(&main, "kept.bin")).expect("chunks").into_iter().collect();
-        let (own, shared) = object_utils::recipe_chunk_hashes(&recipe).expect("chunks").into_iter().partition(|chunk| !named.contains(chunk));
+        let named: std::collections::HashSet<String> =
+            object_utils::recipe_chunk_hashes(&file_hash(&main, "kept.bin"))
+                .expect("chunks")
+                .into_iter()
+                .collect();
+        let (own, shared) = object_utils::recipe_chunk_hashes(&recipe)
+            .expect("chunks")
+            .into_iter()
+            .partition(|chunk| !named.contains(chunk));
         (recipe, own, shared)
     };
 
@@ -6506,7 +7751,12 @@ fn age_chunk_ledger(refs: &MemoryRefStore, seconds: u64) {
         }
     }
     let state = ledger.to_string();
-    let written = refs.put_items(&[ItemWrite { key: ItemKey::ChunkLedger, state: &state, expected: Some(&stored) }], &fence).expect("write");
+    let written = refs
+        .put_items(
+            &[ItemWrite { key: ItemKey::ChunkLedger, state: &state, expected: Some(&stored) }],
+            &fence,
+        )
+        .expect("write");
     assert_eq!(written, RedactionWrite::Written);
 }
 
@@ -6536,28 +7786,50 @@ fn an_applied_recipe_and_the_chunks_only_it_names_are_deleted_over_two_rounds() 
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     upload_all(&head, &recorded);
     plant(&head.refs, "main", &main);
-    plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &recorded.head_of("@redactions").expect("@redactions"));
+    plant_meta(
+        &head.refs,
+        REDACTIONS_PALLET_NAME,
+        None,
+        &recorded.head_of("@redactions").expect("@redactions"),
+    );
 
     // Applied, its round announced and waiting: every chunk is withheld, and none is stored.
     assert_eq!(served_state(&head, &recipe), Some(ServedRedactionState::DeletionOwed));
     assert_withheld(&head.object_get(&own[0]).expect_err("undecided"), &own[0]);
     assert_withheld(&head.object_get(&shared[0]).expect_err("undecided"), &shared[0]);
-    assert!(head.missing(&[own[0].clone(), shared[0].clone()]).expect("missing").is_empty(), "withheld is not absent");
-    assert_withheld(&head.object_put(&Principal::Static, None, &own[0], &chunk_bytes).expect_err("a round runs"), &own[0]);
-    assert!(head.objects.exists(&recipe).expect("exists"), "the recipe is kept while its chunks are owed");
+    assert!(
+        head.missing(&[own[0].clone(), shared[0].clone()]).expect("missing").is_empty(),
+        "withheld is not absent"
+    );
+    assert_withheld(
+        &head
+            .object_put(&Principal::Static, None, &own[0], &chunk_bytes)
+            .expect_err("a round runs"),
+        &own[0],
+    );
+    assert!(
+        head.objects.exists(&recipe).expect("exists"),
+        "the recipe is kept while its chunks are owed"
+    );
 
     // The round runs: only what the kept file names is kept.
     let head = head.with_chunk_round_wait(0);
     assert_eq!(served_state(&head, &recipe), Some(ServedRedactionState::DeletionOwed));
     for chunk in &own {
-        assert!(!head.objects.exists(chunk).expect("exists"), "a chunk only the recipe names is deleted");
+        assert!(
+            !head.objects.exists(chunk).expect("exists"),
+            "a chunk only the recipe names is deleted"
+        );
     }
     for chunk in &shared {
         assert!(head.objects.exists(chunk).expect("exists"), "a chunk the kept file names is kept");
     }
     assert!(served(&head, &shared[0]), "a chunk the kept file names is served");
     assert_eq!(head.object_get(&own[0]).expect_err("deleted").status, Status::NotFound);
-    assert_eq!(head.missing(&[own[0].clone(), shared[0].clone()]).expect("missing"), vec![own[0].clone()]);
+    assert_eq!(
+        head.missing(&[own[0].clone(), shared[0].clone()]).expect("missing"),
+        vec![own[0].clone()]
+    );
     assert!(head.objects.exists(&recipe).expect("exists"), "the recipe waits for the late round");
     // A head whose history names the redacted file, its recipe still there and its own chunks
     // gone, lifts: the audit does not read the chunks of a redacted recipe.
@@ -6573,7 +7845,10 @@ fn an_applied_recipe_and_the_chunks_only_it_names_are_deleted_over_two_rounds() 
     age_chunk_ledger(&head.refs, LATE_SWEEP_AFTER + 40);
     served_state(&head, &recipe);
 
-    assert!(!head.objects.exists(&own[0]).expect("exists"), "the late round deletes the copy landed since");
+    assert!(
+        !head.objects.exists(&own[0]).expect("exists"),
+        "the late round deletes the copy landed since"
+    );
     assert_eq!(head.objects.staged_count(), staged - 1, "and its staged copy");
     assert!(head.objects.exists(&shared[0]).expect("exists"));
     assert!(!head.objects.exists(&recipe).expect("exists"), "then the recipe is deleted");
@@ -6596,7 +7871,12 @@ fn a_recipe_whose_delete_was_refused_keeps_its_chunks_withheld() {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     upload_all(&head, &recorded);
     plant(&head.refs, "main", &main);
-    plant_meta(&head.refs, REDACTIONS_PALLET_NAME, None, &recorded.head_of("@redactions").expect("@redactions"));
+    plant_meta(
+        &head.refs,
+        REDACTIONS_PALLET_NAME,
+        None,
+        &recorded.head_of("@redactions").expect("@redactions"),
+    );
     let head = head.with_chunk_round_wait(0);
     assert_eq!(served_state(&head, &recipe), Some(ServedRedactionState::DeletionOwed));
     assert!(served(&head, &shared[0]), "settled, a chunk the kept file names is served");
@@ -6611,7 +7891,13 @@ fn a_recipe_whose_delete_was_refused_keeps_its_chunks_withheld() {
     journal["refusals"] = 1.into();
     journal["next_round_after"] = 99_999_999_999u64.into();
     let state = ledger.to_string();
-    let written = head.refs.put_items(&[ItemWrite { key: ItemKey::ChunkLedger, state: &state, expected: Some(&stored) }], &fence).expect("write");
+    let written = head
+        .refs
+        .put_items(
+            &[ItemWrite { key: ItemKey::ChunkLedger, state: &state, expected: Some(&stored) }],
+            &fence,
+        )
+        .expect("write");
     assert_eq!(written, RedactionWrite::Written);
 
     assert_withheld(&head.object_get(&shared[0]).expect_err("owed"), &shared[0]);
@@ -6625,7 +7911,13 @@ fn a_ref_update_waits_out_a_deleting_round() {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     let fence = || forklift_aws_lambda::format::gate(&head.refs).expect("format gate");
     let deleting = r#"{"version":1,"round":1,"phase":"deleting","started":0,"recipes":[],"lease_until":99999999999}"#;
-    let written = head.refs.put_items(&[ItemWrite { key: ItemKey::ChunkFence, state: deleting, expected: None }], &fence()).expect("write");
+    let written = head
+        .refs
+        .put_items(
+            &[ItemWrite { key: ItemKey::ChunkFence, state: deleting, expected: None }],
+            &fence(),
+        )
+        .expect("write");
     assert_eq!(written, RedactionWrite::Written);
 
     let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
@@ -6634,8 +7926,15 @@ fn a_ref_update_waits_out_a_deleting_round() {
     assert_eq!(err.status, Status::ServiceUnavailable, "{}", err.message);
     assert_eq!(user_head(&head, "main"), None);
 
-    let down = r#"{"version":1,"round":1,"phase":"down","started":0,"recipes":[],"lease_until":null}"#;
-    let written = head.refs.put_items(&[ItemWrite { key: ItemKey::ChunkFence, state: down, expected: Some(deleting) }], &fence()).expect("write");
+    let down =
+        r#"{"version":1,"round":1,"phase":"down","started":0,"recipes":[],"lease_until":null}"#;
+    let written = head
+        .refs
+        .put_items(
+            &[ItemWrite { key: ItemKey::ChunkFence, state: down, expected: Some(deleting) }],
+            &fence(),
+        )
+        .expect("write");
     assert_eq!(written, RedactionWrite::Written);
     head.ref_update(&Principal::Static, "main", &request).expect("the round is down");
     assert_eq!(user_head(&head, "main"), Some(main));
@@ -6647,13 +7946,30 @@ fn a_ref_update_waits_out_a_deleting_round() {
 fn a_head_commit_is_refused_once_the_chunk_fence_moved() {
     let refs = MemoryRefStore::new();
     let fence = || forklift_aws_lambda::format::gate(&refs).expect("format gate");
-    let commit = |chunk_fence: Option<&str>| refs.compare_and_set_head(
-        pallet_utils::PalletNamespace::User, "main", ExpectedHead::Unborn, &"1".repeat(64), OfficePrecondition::NotConsumed,
-        RedactionsPrecondition::NotConsumed, None, chunk_fence, None, &fence(), &request_token(),
-    ).expect("commit");
+    let commit = |chunk_fence: Option<&str>| {
+        refs.compare_and_set_head(
+            pallet_utils::PalletNamespace::User,
+            "main",
+            ExpectedHead::Unborn,
+            &"1".repeat(64),
+            OfficePrecondition::NotConsumed,
+            RedactionsPrecondition::NotConsumed,
+            None,
+            chunk_fence,
+            None,
+            &fence(),
+            &request_token(),
+        )
+        .expect("commit")
+    };
 
     let announced = r#"{"version":1,"round":1,"phase":"announced","started":0,"recipes":[],"lease_until":null}"#;
-    let written = refs.put_items(&[ItemWrite { key: ItemKey::ChunkFence, state: announced, expected: None }], &fence()).expect("write");
+    let written = refs
+        .put_items(
+            &[ItemWrite { key: ItemKey::ChunkFence, state: announced, expected: None }],
+            &fence(),
+        )
+        .expect("write");
     assert_eq!(written, RedactionWrite::Written);
 
     assert_eq!(commit(None), CasOutcome::ChunkFenceMoved, "read as absent, the fence is there now");
@@ -6695,7 +8011,11 @@ impl ObjectStore for AppliesDuringPromotion {
 
     fn verify_and_promote(&self, session: &str, hash: &str) -> Result<PromoteOutcome, String> {
         let outcome = self.inner.verify_and_promote(session, hash)?;
-        plant_item(&self.refs, hash, &forklift_aws_lambda::head::redaction_record(true, &[], Some(1)));
+        plant_item(
+            &self.refs,
+            hash,
+            &forklift_aws_lambda::head::redaction_record(true, &[], Some(1)),
+        );
 
         Ok(outcome)
     }
@@ -6721,17 +8041,23 @@ fn a_lift_commit_deletes_what_it_promoted_when_its_redaction_applied_meanwhile()
     let area = Area::new("redaction-promote-race");
     let (redactions, recorded) = recorded_redactions(&area, "red", &["leaked\n"]);
     let refs = Arc::new(MemoryRefStore::new());
-    let head = Head::new(AppliesDuringPromotion { inner: MemoryObjectStore::new(), refs: refs.clone() }, SharedMemoryRefs(refs.clone()));
+    let head = Head::new(
+        AppliesDuringPromotion { inner: MemoryObjectStore::new(), refs: refs.clone() },
+        SharedMemoryRefs(refs.clone()),
+    );
     upload_all(&head, &recorded);
     plant_meta(&refs, REDACTIONS_PALLET_NAME, None, &redactions[0]);
-    let object = forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
-        &forklift_core::model::blob::Blob { content: b"leaked\n".to_vec() },
-    );
+    let object =
+        forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
+            &forklift_core::model::blob::Blob { content: b"leaked\n".to_vec() },
+        );
     let leak = object.hash;
     head.objects.inner.delete_canonical(&leak).expect("only the staged copy");
     head.objects.inner.stage("lift-1", &leak, object.content);
 
-    let err = head.commit_lift(&Principal::Static, "lift-1", std::slice::from_ref(&leak), &[], false).expect_err("refused");
+    let err = head
+        .commit_lift(&Principal::Static, "lift-1", std::slice::from_ref(&leak), &[], false)
+        .expect_err("refused");
     assert_gone(&err, &leak);
     assert!(!head.objects.inner.exists(&leak).expect("exists"), "the promoted copy is deleted");
 }
@@ -6744,17 +8070,23 @@ fn a_lift_commit_deletes_what_was_already_present_when_its_redaction_applied_mea
     let area = Area::new("redaction-present-race");
     let (redactions, recorded) = recorded_redactions(&area, "red", &["leaked\n"]);
     let refs = Arc::new(MemoryRefStore::new());
-    let head = Head::new(AppliesDuringPromotion { inner: MemoryObjectStore::new(), refs: refs.clone() }, SharedMemoryRefs(refs.clone()));
+    let head = Head::new(
+        AppliesDuringPromotion { inner: MemoryObjectStore::new(), refs: refs.clone() },
+        SharedMemoryRefs(refs.clone()),
+    );
     upload_all(&head, &recorded);
     plant_meta(&refs, REDACTIONS_PALLET_NAME, None, &redactions[0]);
-    let object = forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
-        &forklift_core::model::blob::Blob { content: b"leaked\n".to_vec() },
-    );
+    let object =
+        forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
+            &forklift_core::model::blob::Blob { content: b"leaked\n".to_vec() },
+        );
     let leak = object.hash;
     assert!(head.objects.inner.exists(&leak).expect("exists"), "already canonical");
     head.objects.inner.stage("lift-1", &leak, object.content);
 
-    let err = head.commit_lift(&Principal::Static, "lift-1", std::slice::from_ref(&leak), &[], false).expect_err("refused");
+    let err = head
+        .commit_lift(&Principal::Static, "lift-1", std::slice::from_ref(&leak), &[], false)
+        .expect_err("refused");
     assert_gone(&err, &leak);
     assert!(!head.objects.inner.exists(&leak).expect("exists"), "the present copy is deleted");
 }
@@ -6770,7 +8102,9 @@ fn a_retried_lift_commit_deletes_the_copy_an_earlier_attempt_promoted() {
     plant_item(&head.refs, &leak, &forklift_aws_lambda::head::redaction_record(true, &[], Some(1)));
     assert!(head.objects.exists(&leak).expect("exists"), "the earlier attempt's promotion");
 
-    let err = head.commit_lift(&Principal::Static, "lift-1", std::slice::from_ref(&leak), &[], false).expect_err("refused");
+    let err = head
+        .commit_lift(&Principal::Static, "lift-1", std::slice::from_ref(&leak), &[], false)
+        .expect_err("refused");
     assert_gone(&err, &leak);
     assert!(!head.objects.exists(&leak).expect("exists"), "the promoted copy is deleted");
 }
@@ -6794,7 +8128,9 @@ fn the_check_after_a_promotion_deletes_only_applied_file_content() {
     let pending = forklift_aws_lambda::head::redaction_record(false, &[], None);
 
     let blob = |content: &str| {
-        let object = LooseObjectBuilder::build_blob(&forklift_core::model::blob::Blob { content: content.as_bytes().to_vec() });
+        let object = LooseObjectBuilder::build_blob(&forklift_core::model::blob::Blob {
+            content: content.as_bytes().to_vec(),
+        });
         objects.put_verified(&object.hash, &object.content).expect("put");
         object.hash
     };
@@ -6808,16 +8144,33 @@ fn the_check_after_a_promotion_deletes_only_applied_file_content() {
     plant_item(&refs, &gone, &applied);
     plant_item(&refs, &kept, &pending);
     plant_item(&refs, &recipe.hash, &applied);
-    let (ledger, _) = forklift_aws_lambda::head::chunk_fixture_items([&recipe.hash, &"8".repeat(64), &"9".repeat(64)]).expect("items");
+    let (ledger, _) = forklift_aws_lambda::head::chunk_fixture_items([
+        &recipe.hash,
+        &"8".repeat(64),
+        &"9".repeat(64),
+    ])
+    .expect("items");
     let fence = forklift_aws_lambda::format::gate(&refs).expect("format gate");
-    let written = refs.put_items(&[ItemWrite { key: ItemKey::ChunkLedger, state: &ledger, expected: None }], &fence).expect("write");
+    let written = refs
+        .put_items(
+            &[ItemWrite { key: ItemKey::ChunkLedger, state: &ledger, expected: None }],
+            &fence,
+        )
+        .expect("write");
     assert_eq!(written, RedactionWrite::Written);
 
     use forklift_aws_lambda::head::AppliedCopies;
-    let delete = |hash: &str| forklift_aws_lambda::head::delete_if_redaction_applied(&objects, &refs, "lift-1", hash).expect("checked");
+    let delete = |hash: &str| {
+        forklift_aws_lambda::head::delete_if_redaction_applied(&objects, &refs, "lift-1", hash)
+            .expect("checked")
+    };
     assert_eq!(delete(&gone), AppliedCopies::Deleted);
     assert_eq!(delete(&kept), AppliedCopies::Unapplied);
-    assert_eq!(delete(&recipe.hash), AppliedCopies::RecipeKept, "an applied recipe is applied, though it is kept");
+    assert_eq!(
+        delete(&recipe.hash),
+        AppliedCopies::RecipeKept,
+        "an applied recipe is applied, though it is kept"
+    );
     assert!(AppliedCopies::RecipeKept.applied());
     assert_eq!(delete(&"e".repeat(64)), AppliedCopies::Unapplied, "no item: nothing to delete");
 
@@ -6832,11 +8185,19 @@ fn the_check_after_a_promotion_deletes_only_applied_file_content() {
     });
     objects.put_verified(&done.hash, &done.content).expect("put");
     plant_item(&refs, &done.hash, &applied);
-    assert_eq!(delete(&done.hash), AppliedCopies::RecipeKept, "off the ledger, its late sweep journals it");
+    assert_eq!(
+        delete(&done.hash),
+        AppliedCopies::RecipeKept,
+        "off the ledger, its late sweep journals it"
+    );
     assert!(objects.exists(&done.hash).expect("exists"));
     let swept = format!(r#"{},"deleted":true}}"#, &applied[..applied.len() - 1]);
     plant_item(&refs, &done.hash, &swept);
-    assert_eq!(delete(&done.hash), AppliedCopies::Deleted, "off the ledger after its late sweep, its chunks are done");
+    assert_eq!(
+        delete(&done.hash),
+        AppliedCopies::Deleted,
+        "off the ledger after its late sweep, its chunks are done"
+    );
     assert!(!objects.exists(&done.hash).expect("exists"));
 }
 
@@ -6854,13 +8215,16 @@ fn a_push_whose_history_names_deleted_applied_content_lands() {
     assert!(!head.objects.exists(&leak).expect("exists"), "and is deleted");
 
     let request = RefUpdateRequest { old_head: None, new_head: after.clone(), tombstone: None };
-    head.ref_update(&Principal::Static, "copy", &request).expect("the applied content's absence is tolerated");
+    head.ref_update(&Principal::Static, "copy", &request)
+        .expect("the applied content's absence is tolerated");
     assert_eq!(user_head(&head, "copy"), Some(after));
 
     let lost = gate_parcel(&head, &[], vec![gate_file(&head, "z", "lost\n")]);
     head.objects.delete_canonical(&blob_hash("lost\n")).expect("delete");
     let request = RefUpdateRequest { old_head: None, new_head: lost, tombstone: None };
-    let err = head.ref_update(&Principal::Static, "lost", &request).expect_err("unapplied content is required");
+    let err = head
+        .ref_update(&Principal::Static, "lost", &request)
+        .expect_err("unapplied content is required");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
 }
 
@@ -6892,9 +8256,13 @@ fn assert_host_withheld(err: &forklift_aws_lambda::error::HeadError, hash: &str)
 }
 
 /// The withheld list the handshake reports, as (hash, statement, state).
-fn served_withheld<O: ObjectStore, R: RefStore>(head: &Head<O, R>) -> Vec<(String, String, ServedWithholdingState)> {
+fn served_withheld<O: ObjectStore, R: RefStore>(
+    head: &Head<O, R>,
+) -> Vec<(String, String, ServedWithholdingState)> {
     let info = head.handshake().expect("handshake");
-    info.withheld.expect("the head reports what it withholds").into_iter()
+    info.withheld
+        .expect("the head reports what it withholds")
+        .into_iter()
         .map(|served| (served.hash, served.statement, served.state))
         .collect()
 }
@@ -6911,7 +8279,11 @@ fn served_withheld<O: ObjectStore, R: RefStore>(head: &Head<O, R>) -> Vec<(Strin
 fn withheld_content_is_refused_451_on_every_route() {
     let area = Area::new("withheld-routes");
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
-    let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "taken down\n"), gate_file(&head, "y", "1")]);
+    let main = gate_parcel(
+        &head,
+        &[],
+        vec![gate_file(&head, "x", "taken down\n"), gate_file(&head, "y", "1")],
+    );
     plant(&head.refs, "main", &main);
     let (taken, other) = (blob_hash("taken down\n"), blob_hash("1"));
     assert_eq!(served_withheld(&head), vec![], "nothing withheld yet");
@@ -6919,24 +8291,38 @@ fn withheld_content_is_refused_451_on_every_route() {
 
     assert_host_withheld(&head.object_get(&taken).expect_err("withheld"), &taken);
     assert!(served(&head, &other), "other content is served");
-    let err = head.object_put(&Principal::Static, None, &taken, b"taken down\n").expect_err("not taken");
+    let err =
+        head.object_put(&Principal::Static, None, &taken, b"taken down\n").expect_err("not taken");
     assert_host_withheld(&err, &taken);
 
     let fresh = blob_hash("fresh\n");
-    let answer = head.upload_targets(&Principal::Static, "lift-1", &[other.clone(), taken.clone(), fresh.clone()]).expect("negotiated");
+    let answer = head
+        .upload_targets(
+            &Principal::Static,
+            "lift-1",
+            &[other.clone(), taken.clone(), fresh.clone()],
+        )
+        .expect("negotiated");
     assert_eq!(answer.withheld, vec![taken.clone()]);
     assert_eq!(answer.present, vec![other.clone()]);
     assert_eq!(answer.direct, vec![fresh.clone()]);
 
     head.objects.delete_canonical(&taken).expect("delete");
-    assert_eq!(head.missing(&[taken.clone(), fresh.clone()]).expect("missing"), vec![fresh], "withheld is never asked for");
+    assert_eq!(
+        head.missing(&[taken.clone(), fresh.clone()]).expect("missing"),
+        vec![fresh],
+        "withheld is never asked for"
+    );
     head.objects.put_verified(&taken, &blob_object("taken down\n")).expect("stored again");
 
     let requested = vec![taken.clone(), other.clone()];
     let answer = head.batch(&requested).expect("batch");
     assert_eq!(bundled(&area, "fetch", answer, &requested), vec![other]);
 
-    assert_eq!(served_withheld(&head), vec![(taken, STATEMENT.to_string(), ServedWithholdingState::DeletionOwed)]);
+    assert_eq!(
+        served_withheld(&head),
+        vec![(taken, STATEMENT.to_string(), ServedWithholdingState::DeletionOwed)]
+    );
 }
 
 /// FORK-486: a withheld item that does not read refuses every route that reads what the host
@@ -6948,7 +8334,9 @@ fn withheld_content_is_refused_451_on_every_route() {
 // update's refusal swallow a damaged listing → that row is the plain 422 → red.
 #[test]
 fn a_damaged_or_lost_withheld_item_refuses_every_route_as_withheld_damaged() {
-    damaged_on_every_route(|refs, taken| rewrite_withheld(refs, taken, |item| item["version"] = serde_json::json!(2)));
+    damaged_on_every_route(|refs, taken| {
+        rewrite_withheld(refs, taken, |item| item["version"] = serde_json::json!(2))
+    });
     damaged_on_every_route(|refs, taken| refs.delete_row(&format!("withheld#{}", taken)));
     damaged_on_every_route(|refs, taken| refs.delete_row(&format!("withheld-witness#{}", taken)));
 }
@@ -6957,26 +8345,48 @@ fn a_damaged_or_lost_withheld_item_refuses_every_route_as_withheld_damaged() {
 /// untellable, refuses as `withheld_damaged`.
 fn damaged_on_every_route(damage: impl FnOnce(&MemoryRefStore, &str)) {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
-    let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "taken down\n"), gate_file(&head, "y", "1")]);
+    let main = gate_parcel(
+        &head,
+        &[],
+        vec![gate_file(&head, "x", "taken down\n"), gate_file(&head, "y", "1")],
+    );
     plant(&head.refs, "main", &main);
     let (taken, other) = (blob_hash("taken down\n"), blob_hash("1"));
     withhold(&head, &taken);
     damage(&head.refs, &taken);
 
     let damaged = |route: &str, err: forklift_aws_lambda::error::HeadError| {
-        assert_eq!(refusal_code(&err.message), Some(RefusalCode::WithheldDamaged), "{}: {}", route, err.message);
+        assert_eq!(
+            refusal_code(&err.message),
+            Some(RefusalCode::WithheldDamaged),
+            "{}: {}",
+            route,
+            err.message
+        );
     };
 
     damaged("object get", head.object_get(&other).expect_err("damaged"));
-    damaged("object put", head.object_put(&Principal::Static, None, &blob_hash("new\n"), b"new\n").expect_err("damaged"));
-    damaged("upload targets", head.upload_targets(&Principal::Static, "lift-1", std::slice::from_ref(&other)).err().expect("damaged"));
+    damaged(
+        "object put",
+        head.object_put(&Principal::Static, None, &blob_hash("new\n"), b"new\n")
+            .expect_err("damaged"),
+    );
+    damaged(
+        "upload targets",
+        head.upload_targets(&Principal::Static, "lift-1", std::slice::from_ref(&other))
+            .err()
+            .expect("damaged"),
+    );
     damaged("missing", head.missing(std::slice::from_ref(&other)).expect_err("damaged"));
     damaged("batch", head.batch(std::slice::from_ref(&other)).expect_err("damaged"));
     damaged("handshake", head.handshake().err().expect("damaged"));
 
     let never_uploaded = "e".repeat(64);
     let request = RefUpdateRequest { old_head: None, new_head: never_uploaded, tombstone: None };
-    damaged("ref update", head.ref_update(&Principal::Static, "next", &request).expect_err("damaged"));
+    damaged(
+        "ref update",
+        head.ref_update(&Principal::Static, "next", &request).expect_err("damaged"),
+    );
 }
 
 /// A withheld hash the store holds as a tree never applies: the first request settles it as such,
@@ -7048,7 +8458,11 @@ fn a_withheld_tree_landing_after_it_was_settled_absent_never_applies_and_stays()
     served_withheld(&head);
 
     let item = withheld_item(&head, &tree);
-    assert!(item.never_applies && !item.absent && !item.deleted && item.lease_until.is_none(), "{:?}", item);
+    assert!(
+        item.never_applies && !item.absent && !item.deleted && item.lease_until.is_none(),
+        "{:?}",
+        item
+    );
     assert!(head.objects.exists(&tree).expect("exists"), "not deleted as a blob");
     assert_eq!(head.objects.staged_count(), 1, "the staged copy is left to its lift");
     assert!(served(&head, &tree), "a tree is no file's content");
@@ -7082,9 +8496,17 @@ fn an_applied_redaction_wins_over_a_withhold() {
     withhold(&head, &leak);
 
     assert_gone(&head.object_get(&leak).expect_err("refused"), &leak);
-    assert_gone(&head.object_put(&Principal::Static, None, &leak, b"leaked\n").expect_err("refused"), &leak);
+    assert_gone(
+        &head.object_put(&Principal::Static, None, &leak, b"leaked\n").expect_err("refused"),
+        &leak,
+    );
     head.objects.stage("lift-1", &leak, b"leaked\n".to_vec());
-    assert_gone(&head.commit_lift(&Principal::Static, "lift-1", &[], &[leak.clone()], false).expect_err("refused"), &leak);
+    assert_gone(
+        &head
+            .commit_lift(&Principal::Static, "lift-1", &[], &[leak.clone()], false)
+            .expect_err("refused"),
+        &leak,
+    );
 }
 
 /// A request that cannot settle a withheld item within its time answers `503` with `Retry-After`,
@@ -7104,7 +8526,8 @@ fn an_item_not_settled_in_time_answers_503_and_the_next_request_settles_it() {
     assert!(err.retry_after_seconds.is_some(), "{}", err.message);
     assert!(!forklift_aws_lambda::withheld::list(&late.refs).expect("list")[0].item.settled);
 
-    let head = late.with_deadline(std::time::SystemTime::now() + std::time::Duration::from_secs(60));
+    let head =
+        late.with_deadline(std::time::SystemTime::now() + std::time::Duration::from_secs(60));
     assert_host_withheld(&head.object_get(&taken).expect_err("withheld"), &taken);
     assert!(forklift_aws_lambda::withheld::list(&head.refs).expect("list")[0].item.settled);
 }
@@ -7125,7 +8548,9 @@ fn a_lift_commit_and_the_verifier_never_promote_withheld_content() {
     for (control_plane, blobs) in [(vec![taken.clone()], vec![]), (vec![], vec![taken.clone()])] {
         head.objects.stage("lift-1", &taken, b"taken down\n".to_vec());
 
-        let err = head.commit_lift(&Principal::Static, "lift-1", &control_plane, &blobs, false).expect_err("refused");
+        let err = head
+            .commit_lift(&Principal::Static, "lift-1", &control_plane, &blobs, false)
+            .expect_err("refused");
         assert_host_withheld(&err, &taken);
         assert_eq!(head.objects.staged_count(), 0, "the staged copy is dropped");
         assert!(!head.objects.exists(&taken).expect("exists"), "never promoted");
@@ -7133,11 +8558,20 @@ fn a_lift_commit_and_the_verifier_never_promote_withheld_content() {
 
     head.objects.put_verified(&taken, &blob_object("taken down\n")).expect("a canonical copy");
     head.objects.stage("lift-2", &taken, b"taken down\n".to_vec());
-    let found = forklift_aws_lambda::head::delete_if_redaction_applied(&head.objects, &head.refs, "lift-2", &taken).expect("check");
+    let found = forklift_aws_lambda::head::delete_if_redaction_applied(
+        &head.objects,
+        &head.refs,
+        "lift-2",
+        &taken,
+    )
+    .expect("check");
     assert_eq!(found, forklift_aws_lambda::head::AppliedCopies::Withheld);
     assert!(found.applied(), "the verifier does not promote it");
     assert_eq!(head.objects.staged_count(), 0, "the staged copy is dropped");
-    assert!(head.objects.exists(&taken).expect("exists"), "the canonical copy is the withhold's to delete");
+    assert!(
+        head.objects.exists(&taken).expect("exists"),
+        "the canonical copy is the withhold's to delete"
+    );
 }
 
 /// The staging verifier's check refuses to judge a staged copy, and deletes nothing, while the
@@ -7151,7 +8585,9 @@ fn the_verifiers_check_refuses_a_lost_withheld_item_and_a_format_not_served() {
     let taken = blob_hash("taken down\n");
     let (item, witness) = (format!("withheld#{}", taken), format!("withheld-witness#{}", taken));
 
-    for (lost, format, damaged) in [(&item, None, true), (&witness, None, true), (&witness, Some("4"), false)] {
+    for (lost, format, damaged) in
+        [(&item, None, true), (&witness, None, true), (&witness, Some("4"), false)]
+    {
         let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
         plant(&head.refs, "main", &gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]));
         withhold(&head, &taken);
@@ -7161,9 +8597,20 @@ fn the_verifiers_check_refuses_a_lost_withheld_item_and_a_format_not_served() {
         }
         head.objects.stage("lift-1", &taken, b"taken down\n".to_vec());
 
-        let refused = forklift_aws_lambda::head::delete_if_redaction_applied(&head.objects, &head.refs, "lift-1", &taken)
-            .expect_err("not judged");
-        assert_eq!(refusal_code(&refused) == Some(RefusalCode::WithheldDamaged), damaged, "{:?} {}", format, refused);
+        let refused = forklift_aws_lambda::head::delete_if_redaction_applied(
+            &head.objects,
+            &head.refs,
+            "lift-1",
+            &taken,
+        )
+        .expect_err("not judged");
+        assert_eq!(
+            refusal_code(&refused) == Some(RefusalCode::WithheldDamaged),
+            damaged,
+            "{:?} {}",
+            format,
+            refused
+        );
         assert_eq!(refused.contains("is in format 4"), !damaged, "{}", refused);
         assert_eq!(head.objects.staged_count(), 1, "the staged copy stays for the event's retry");
     }
@@ -7179,17 +8626,24 @@ fn a_ref_update_tolerates_withheld_file_content_only() {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     let first = gate_parcel(&head, &[], vec![gate_file(&head, "y", "1")]);
     plant(&head.refs, "first", &first);
-    let named = gate_parcel(&head, &[], vec![gate_file(&head, "x", "taken down\n"), gate_file(&head, "y", "1")]);
+    let named = gate_parcel(
+        &head,
+        &[],
+        vec![gate_file(&head, "x", "taken down\n"), gate_file(&head, "y", "1")],
+    );
     let taken = blob_hash("taken down\n");
     head.objects.delete_canonical(&taken).expect("delete");
 
     let request = RefUpdateRequest { old_head: None, new_head: named.clone(), tombstone: None };
-    let err = head.ref_update(&Principal::Static, "main", &request).expect_err("absent content is required");
+    let err = head
+        .ref_update(&Principal::Static, "main", &request)
+        .expect_err("absent content is required");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(!err.message.contains("host withholds"), "{}", err.message);
 
     withhold(&head, &taken);
-    head.ref_update(&Principal::Static, "main", &request).expect("withheld content's absence is tolerated");
+    head.ref_update(&Principal::Static, "main", &request)
+        .expect("withheld content's absence is tolerated");
     assert_eq!(user_head(&head, "main"), Some(named));
 
     let dir = gate_dir(&head, "d", vec![gate_file(&head, "z", "2")]);
@@ -7197,7 +8651,9 @@ fn a_ref_update_tolerates_withheld_file_content_only() {
     head.objects.delete_canonical(&dir.hash).expect("delete");
     withhold(&head, &dir.hash);
     let request = RefUpdateRequest { old_head: None, new_head: nested, tombstone: None };
-    let err = head.ref_update(&Principal::Static, "nested", &request).expect_err("a tree is never tolerated");
+    let err = head
+        .ref_update(&Principal::Static, "nested", &request)
+        .expect_err("a tree is never tolerated");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(err.message.contains("host withholds"), "{}", err.message);
 
@@ -7220,7 +8676,9 @@ fn a_ref_update_tolerates_withheld_file_content_only() {
 fn a_withheld_recipe_gates_its_chunks_and_a_round_deletes_the_ones_only_it_names() {
     let area = Area::new("withheld-chunks");
     let (recorded, main, recipe, own, shared) = chunked_leak(&area);
-    let digest = forklift_core::util::withholding::recipe_digest(&recipe, &recorded.objects[&recipe]).expect("a recipe");
+    let digest =
+        forklift_core::util::withholding::recipe_digest(&recipe, &recorded.objects[&recipe])
+            .expect("a recipe");
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     upload_all(&head, &recorded);
     plant(&head.refs, "main", &main);
@@ -7229,14 +8687,28 @@ fn a_withheld_recipe_gates_its_chunks_and_a_round_deletes_the_ones_only_it_names
 
     assert_withheld(&head.object_get(&own[0]).expect_err("undecided"), &own[0]);
     assert_host_withheld(&head.object_get(&recipe).expect_err("withheld"), &recipe);
-    assert_eq!(served_withheld(&head), vec![(recipe.clone(), STATEMENT.to_string(), ServedWithholdingState::DeletionOwed)]);
-    assert_eq!(withheld_item(&head, &recipe).chunks.as_deref(), Some(digest.as_str()), "settling records the digest");
-    assert_eq!(served_digests(&head), vec![(recipe.clone(), Some(digest.clone()))], "the handshake reports it");
+    assert_eq!(
+        served_withheld(&head),
+        vec![(recipe.clone(), STATEMENT.to_string(), ServedWithholdingState::DeletionOwed)]
+    );
+    assert_eq!(
+        withheld_item(&head, &recipe).chunks.as_deref(),
+        Some(digest.as_str()),
+        "settling records the digest"
+    );
+    assert_eq!(
+        served_digests(&head),
+        vec![(recipe.clone(), Some(digest.clone()))],
+        "the handshake reports it"
+    );
 
     let head = head.with_chunk_round_wait(0);
     served_withheld(&head);
     for chunk in &own {
-        assert!(!head.objects.exists(chunk).expect("exists"), "a chunk only the recipe names is deleted");
+        assert!(
+            !head.objects.exists(chunk).expect("exists"),
+            "a chunk only the recipe names is deleted"
+        );
     }
     for chunk in &shared {
         assert!(head.objects.exists(chunk).expect("exists"), "a chunk the kept file names is kept");
@@ -7253,14 +8725,20 @@ fn a_withheld_recipe_gates_its_chunks_and_a_round_deletes_the_ones_only_it_names
     assert!(!head.objects.exists(&recipe).expect("exists"), "then the recipe is deleted");
     let listed = forklift_aws_lambda::withheld::list(&head.refs).expect("list");
     assert!(listed[0].item.recipe && listed[0].item.recipe_deleted, "{:?}", listed[0].item);
-    assert_eq!(listed[0].item.chunks.as_deref(), Some(digest.as_str()), "the digest outlives the recipe");
+    assert_eq!(
+        listed[0].item.chunks.as_deref(),
+        Some(digest.as_str()),
+        "the digest outlives the recipe"
+    );
     assert_eq!(served_digests(&head), vec![(recipe.clone(), Some(digest))]);
 }
 
 /// The handshake's withheld list, as (hash, chunk-list digest).
 fn served_digests<O: ObjectStore, R: RefStore>(head: &Head<O, R>) -> Vec<(String, Option<String>)> {
     let info = head.handshake().expect("handshake");
-    info.withheld.expect("the head reports what it withholds").into_iter()
+    info.withheld
+        .expect("the head reports what it withholds")
+        .into_iter()
         .map(|served| (served.hash, served.chunks))
         .collect()
 }
@@ -7288,7 +8766,8 @@ fn landing_after_settled_absent(named: bool) {
     let area = Area::new(if named { "withheld-race-named" } else { "withheld-race" });
     let (mut recorded, main, recipe, own, shared) = chunked_leak(&area);
     let bytes = recorded.objects.remove(&recipe).expect("the recipe");
-    let digest = forklift_core::util::withholding::recipe_digest(&recipe, &bytes).expect("a recipe");
+    let digest =
+        forklift_core::util::withholding::recipe_digest(&recipe, &bytes).expect("a recipe");
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     upload_all(&head, &recorded);
     plant(&head.refs, "main", &main);
@@ -7296,20 +8775,32 @@ fn landing_after_settled_absent(named: bool) {
 
     served_withheld(&head);
     let item = withheld_item(&head, &recipe);
-    assert!(item.settled && item.absent && item.swept && !item.recipe && item.chunks.is_none(), "settled while absent: {:?}", item);
+    assert!(
+        item.settled && item.absent && item.swept && !item.recipe && item.chunks.is_none(),
+        "settled while absent: {:?}",
+        item
+    );
     assert!(served(&head, &own[0]), "no recipe is journaled, so its chunks are served");
 
     // The upload that raced the withhold lands.
     head.objects.put_verified(&recipe, &bytes).expect("the racing upload");
     if named {
-        let meta = gate_parcel(&head, &[], vec![TreeItem::new("cell".to_string(), recipe.clone(), DirEntryType::Normal)]);
+        let meta = gate_parcel(
+            &head,
+            &[],
+            vec![TreeItem::new("cell".to_string(), recipe.clone(), DirEntryType::Normal)],
+        );
         plant_meta(&head.refs, "tags", None, &meta);
     }
     age_withheld(&head.refs, &recipe, LATE_SWEEP_AFTER + 40);
     served_withheld(&head);
 
     let item = withheld_item(&head, &recipe);
-    assert!(item.recipe && !item.absent && !item.kept && !item.deleted && item.lease_until.is_none(), "settled again as a recipe: {:?}", item);
+    assert!(
+        item.recipe && !item.absent && !item.kept && !item.deleted && item.lease_until.is_none(),
+        "settled again as a recipe: {:?}",
+        item
+    );
     assert_eq!(item.chunks.as_deref(), Some(digest.as_str()), "with its digest");
     assert!(head.objects.exists(&recipe).expect("exists"), "not deleted as a blob");
     assert_withheld(&head.object_get(&own[0]).expect_err("gated"), &own[0]);
@@ -7318,7 +8809,10 @@ fn landing_after_settled_absent(named: bool) {
     let head = head.with_chunk_round_wait(0);
     served_withheld(&head);
     for chunk in &own {
-        assert!(!head.objects.exists(chunk).expect("exists"), "a chunk only the recipe names is deleted");
+        assert!(
+            !head.objects.exists(chunk).expect("exists"),
+            "a chunk only the recipe names is deleted"
+        );
     }
     assert!(head.objects.exists(&shared[0]).expect("exists"));
     age_chunk_ledger(&head.refs, LATE_SWEEP_AFTER + 40);
@@ -7339,15 +8833,21 @@ fn the_chunk_ledger_records_a_withheld_recipes_digest_before_deleting_it() {
     for copy_left in [true, false] {
         let area = Area::new(if copy_left { "withheld-fill" } else { "withheld-fill-gone" });
         let (recorded, main, recipe, _, _) = chunked_leak(&area);
-        let digest = forklift_core::util::withholding::recipe_digest(&recipe, &recorded.objects[&recipe]).expect("a recipe");
-        let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new()).with_chunk_round_wait(0);
+        let digest =
+            forklift_core::util::withholding::recipe_digest(&recipe, &recorded.objects[&recipe])
+                .expect("a recipe");
+        let head =
+            Head::new(MemoryObjectStore::new(), MemoryRefStore::new()).with_chunk_round_wait(0);
         upload_all(&head, &recorded);
         plant(&head.refs, "main", &main);
         withhold(&head, &recipe);
         served_withheld(&head);
 
         rewrite_withheld(&head.refs, &recipe, |item| {
-            item.as_object_mut().expect("an object").remove("chunks").expect("settling recorded one");
+            item.as_object_mut()
+                .expect("an object")
+                .remove("chunks")
+                .expect("settling recorded one");
         });
         if !copy_left {
             head.objects.delete_canonical(&recipe).expect("an earlier run deleted it");
@@ -7375,15 +8875,16 @@ fn the_chunk_ledger_records_a_withheld_recipes_digest_before_deleting_it() {
 // finds no copy → red.
 #[test]
 fn the_digest_intake_records_a_withheld_recipes_digest_from_an_uploaded_copy_and_keeps_nothing() {
+    use forklift_aws_lambda::head::delete_if_redaction_applied;
     use forklift_core::enums::dir_entry_type::DirEntryType;
     use forklift_core::model::remote::WithheldIntake;
     use forklift_core::model::tree_item::TreeItem;
-    use forklift_aws_lambda::head::delete_if_redaction_applied;
 
     let area = Area::new("withheld-intake");
     let (mut recorded, main, recipe, _, _) = chunked_leak(&area);
     let bytes = recorded.objects.remove(&recipe).expect("the recipe");
-    let digest = forklift_core::util::withholding::recipe_digest(&recipe, &bytes).expect("a recipe");
+    let digest =
+        forklift_core::util::withholding::recipe_digest(&recipe, &bytes).expect("a recipe");
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
     upload_all(&head, &recorded);
     plant(&head.refs, "main", &main);
@@ -7393,9 +8894,16 @@ fn the_digest_intake_records_a_withheld_recipes_digest_from_an_uploaded_copy_and
 
     assert_eq!(head.handshake().expect("handshake").withheld_intake, WithheldIntake::Staged);
 
-    let new = gate_parcel(&head, &[&main], vec![TreeItem::new("film.bin".to_string(), recipe.clone(), DirEntryType::NormalChunked)]);
-    let update = RefUpdateRequest { old_head: Some(main.clone()), new_head: new.clone(), tombstone: None };
-    let err = head.ref_update(&Principal::Static, "main", &update).expect_err("no digest to judge the file by");
+    let new = gate_parcel(
+        &head,
+        &[&main],
+        vec![TreeItem::new("film.bin".to_string(), recipe.clone(), DirEntryType::NormalChunked)],
+    );
+    let update =
+        RefUpdateRequest { old_head: Some(main.clone()), new_head: new.clone(), tombstone: None };
+    let err = head
+        .ref_update(&Principal::Static, "main", &update)
+        .expect_err("no digest to judge the file by");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert_eq!(refusal_code(&err.message), Some(RefusalCode::ContentWithheld), "{}", err.message);
     assert!(err.message.contains(&recipe), "{}", err.message);
@@ -7404,7 +8912,11 @@ fn the_digest_intake_records_a_withheld_recipes_digest_from_an_uploaded_copy_and
     let err = head.withheld_intake(&Principal::Static, &recipe).expect_err("no copy");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
 
-    let url = head.withheld_intake_target(&Principal::Static, &recipe).expect("target").url.expect("a digest is owed");
+    let url = head
+        .withheld_intake_target(&Principal::Static, &recipe)
+        .expect("target")
+        .url
+        .expect("a digest is owed");
     assert!(url.contains(&format!("/intake/{}", recipe)) && !url.contains("/staging/"), "{}", url);
 
     // A copy that is not the recipe is refused, and is deleted all the same.
@@ -7417,21 +8929,34 @@ fn the_digest_intake_records_a_withheld_recipes_digest_from_an_uploaded_copy_and
     // The client's upload, then the staging verifier's step and the deletion step, as they run on
     // any event before the intake request.
     head.objects.land_intake(&recipe, bytes.clone());
-    assert!(delete_if_redaction_applied(&head.objects, &head.refs, "lift-1", &recipe).expect("verifier").applied(),
-        "the verifier deletes every staged copy of withheld content");
+    assert!(
+        delete_if_redaction_applied(&head.objects, &head.refs, "lift-1", &recipe)
+            .expect("verifier")
+            .applied(),
+        "the verifier deletes every staged copy of withheld content"
+    );
     head.objects.delete_staged(&recipe).expect("the deletion step's sweep");
     served_withheld(&head);
     assert_eq!(head.objects.intake_count(), 1, "nothing outside staging deletes the copy");
 
     head.withheld_intake(&Principal::Static, &recipe).expect("intake");
-    assert_eq!(withheld_item(&head, &recipe).chunks.as_deref(), Some(digest.as_str()), "the digest is recorded");
+    assert_eq!(
+        withheld_item(&head, &recipe).chunks.as_deref(),
+        Some(digest.as_str()),
+        "the digest is recorded"
+    );
     assert_eq!(served_digests(&head), vec![(recipe.clone(), Some(digest.clone()))], "and reported");
     assert_eq!(head.objects.intake_count(), 0, "the copy is deleted");
     assert!(!head.objects.exists(&recipe).expect("exists"), "nothing is promoted");
     assert_eq!(head.objects.staged_count(), 0);
 
-    assert_eq!(head.withheld_intake_target(&Principal::Static, &recipe).expect("target").url, None, "no digest is owed");
-    head.withheld_intake(&Principal::Static, &recipe).expect("a recorded digest is answered as taken");
+    assert_eq!(
+        head.withheld_intake_target(&Principal::Static, &recipe).expect("target").url,
+        None,
+        "no digest is owed"
+    );
+    head.withheld_intake(&Principal::Static, &recipe)
+        .expect("a recorded digest is answered as taken");
 
     head.ref_update(&Principal::Static, "main", &update).expect("the host can judge the file now");
 }
@@ -7452,8 +8977,10 @@ fn a_first_anchor_adopting_history_naming_withheld_content_says_so() {
     let office_head = office.head_of(&format!("@{}", OFFICE_PALLET_NAME)).expect("office head");
     let record = {
         let _scope = StorageRootScope::enter(&area.path("wh"));
-        let mut tree = object_utils::load_tree(&object_utils::load_parcel(&office_head).expect("parcel").tree_hash)
-            .expect("the office tree");
+        let mut tree = object_utils::load_tree(
+            &object_utils::load_parcel(&office_head).expect("parcel").tree_hash,
+        )
+        .expect("the office tree");
         loop {
             if let Some((_, file)) = tree.get_files().next() {
                 break file.hash.clone();
@@ -7472,44 +8999,63 @@ fn a_first_anchor_adopting_history_naming_withheld_content_says_so() {
     for (hash, bytes) in office.objects.iter().filter(|(hash, _)| **hash != record) {
         head.object_put(&Principal::Static, None, hash, bytes).expect("upload object");
     }
-    let err = head.put_trust(&Principal::Static, &anchor).expect_err("the pin's history is incomplete");
+    let err =
+        head.put_trust(&Principal::Static, &anchor).expect_err("the pin's history is incomplete");
     assert!(!err.message.contains("host withholds"), "{}", err.message);
 
     // A host withholds only in a warehouse that holds something.
     plant(&head.refs, "main", &office_head);
     withhold(&head, &record);
-    let err = head.put_trust(&Principal::Static, &anchor).expect_err("the pin names withheld content");
+    let err =
+        head.put_trust(&Principal::Static, &anchor).expect_err("the pin names withheld content");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(err.message.contains("host withholds"), "{}", err.message);
 
     // FORK-486: a withheld item that does not read is the answer, not a plain refusal.
     rewrite_withheld(&head.refs, &record, |item| item["version"] = serde_json::json!(2));
-    let err = head.put_trust(&Principal::Static, &anchor).expect_err("the withheld items do not read");
+    let err =
+        head.put_trust(&Principal::Static, &anchor).expect_err("the withheld items do not read");
     assert_eq!(refusal_code(&err.message), Some(RefusalCode::WithheldDamaged), "{}", err.message);
 }
 
 /// The withheld item of `hash`, as listed.
-fn withheld_item<O: ObjectStore>(head: &Head<O, MemoryRefStore>, hash: &str) -> forklift_aws_lambda::withheld::WithheldItem {
-    forklift_aws_lambda::withheld::list(&head.refs).expect("list").into_iter()
+fn withheld_item<O: ObjectStore>(
+    head: &Head<O, MemoryRefStore>,
+    hash: &str,
+) -> forklift_aws_lambda::withheld::WithheldItem {
+    forklift_aws_lambda::withheld::list(&head.refs)
+        .expect("list")
+        .into_iter()
         .find(|listed| listed.hash == hash)
         .expect("an item")
         .item
 }
 
 /// Rewrite the withheld item of `hash` through `change`, over whatever it holds.
-fn rewrite_withheld(refs: &MemoryRefStore, hash: &str, change: impl FnOnce(&mut serde_json::Value)) {
+fn rewrite_withheld(
+    refs: &MemoryRefStore,
+    hash: &str,
+    change: impl FnOnce(&mut serde_json::Value),
+) {
     let fence = forklift_aws_lambda::format::gate(refs).expect("format gate");
     let stored = refs.get_item(ItemKey::Withheld(hash)).expect("item").expect("an item");
     let mut item: serde_json::Value = serde_json::from_str(&stored).expect("json");
     change(&mut item);
     let state = item.to_string();
-    let written = refs.put_items(&[ItemWrite { key: ItemKey::Withheld(hash), state: &state, expected: Some(&stored) }], &fence).expect("write");
+    let written = refs
+        .put_items(
+            &[ItemWrite { key: ItemKey::Withheld(hash), state: &state, expected: Some(&stored) }],
+            &fence,
+        )
+        .expect("write");
     assert_eq!(written, RedactionWrite::Written);
 }
 
 /// Move the withhold of `hash` `seconds` into the past.
 fn age_withheld(refs: &MemoryRefStore, hash: &str, seconds: u64) {
-    rewrite_withheld(refs, hash, |item| item["withheld_at"] = (item["withheld_at"].as_u64().expect("seconds") - seconds).into());
+    rewrite_withheld(refs, hash, |item| {
+        item["withheld_at"] = (item["withheld_at"].as_u64().expect("seconds") - seconds).into()
+    });
 }
 
 /// A withheld blob loses its staged copies at once, and once its late step is due, its canonical
@@ -7526,7 +9072,10 @@ fn a_withheld_blob_loses_its_staged_copies_and_then_its_canonical_one_late() {
     use forklift_core::model::tree_item::TreeItem;
 
     // A store that stages uploads takes none outright, so the objects are seeded.
-    let head = Head::new(MemoryObjectStore::with_redirect("https://s3.example/bucket"), MemoryRefStore::new());
+    let head = Head::new(
+        MemoryObjectStore::with_redirect("https://s3.example/bucket"),
+        MemoryRefStore::new(),
+    );
     let seed = |object: forklift_core::model::object::loose_object::LooseObject| {
         head.objects.put_verified(&object.hash, &object.content).expect("seed an object");
         object.hash
@@ -7534,22 +9083,34 @@ fn a_withheld_blob_loses_its_staged_copies_and_then_its_canonical_one_late() {
     let (leak, other) = (blob_hash("taken down\n"), blob_hash("1"));
     let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
     for (name, content) in [("x", "taken down\n"), ("y", "1")] {
-        let hash = seed(LooseObjectBuilder::build_blob(&forklift_core::model::blob::Blob { content: content.as_bytes().to_vec() }));
+        let hash = seed(LooseObjectBuilder::build_blob(&forklift_core::model::blob::Blob {
+            content: content.as_bytes().to_vec(),
+        }));
         root.add_child(TreeItem::new(name.to_string(), hash, DirEntryType::Normal));
     }
     root.hash = seed(LooseObjectBuilder::build_tree(&root));
     let main = seed(LooseObjectBuilder::build_parcel(&forklift_core::model::parcel::Parcel {
-        tree_hash: root.hash, parents: Vec::new(), actions: Vec::new(), description: Some("gate".to_string()),
+        tree_hash: root.hash,
+        parents: Vec::new(),
+        actions: Vec::new(),
+        description: Some("gate".to_string()),
     }));
     plant(&head.refs, "main", &main);
 
-    head.batch(&[leak.clone(), other.clone()]).expect("a bundle holding the content, before the withhold");
+    head.batch(&[leak.clone(), other.clone()])
+        .expect("a bundle holding the content, before the withhold");
     head.objects.stage("lift-9", &leak, blob_object("taken down\n"));
     withhold(&head, &leak);
 
-    assert_eq!(served_withheld(&head), vec![(leak.clone(), STATEMENT.to_string(), ServedWithholdingState::DeletionOwed)]);
+    assert_eq!(
+        served_withheld(&head),
+        vec![(leak.clone(), STATEMENT.to_string(), ServedWithholdingState::DeletionOwed)]
+    );
     assert_eq!(head.objects.staged_count(), 0, "the staged copy goes at once");
-    assert!(head.objects.exists(&leak).expect("exists"), "the canonical copy waits for the late step");
+    assert!(
+        head.objects.exists(&leak).expect("exists"),
+        "the canonical copy waits for the late step"
+    );
     let item = withheld_item(&head, &leak);
     assert!(item.swept && !item.deleted && !item.kept && item.lease_until.is_none(), "{:?}", item);
 
@@ -7563,11 +9124,25 @@ fn a_withheld_blob_loses_its_staged_copies_and_then_its_canonical_one_late() {
     assert_eq!(head.objects.staged_count(), 1, "not due: the late copy is kept");
 
     age_withheld(&head.refs, &leak, LATE_SWEEP_AFTER + 40);
-    assert_eq!(served_withheld(&head), vec![(leak.clone(), STATEMENT.to_string(), ServedWithholdingState::Deleted)]);
-    assert!(!head.objects.exists(&leak).expect("exists"), "the late step deletes the canonical copy");
+    assert_eq!(
+        served_withheld(&head),
+        vec![(leak.clone(), STATEMENT.to_string(), ServedWithholdingState::Deleted)]
+    );
+    assert!(
+        !head.objects.exists(&leak).expect("exists"),
+        "the late step deletes the canonical copy"
+    );
     assert_eq!(head.objects.staged_count(), 0, "and the copy staged after the first step");
-    assert_eq!(head.objects.response_count(), 1, "only the bundle written after the cutoff is kept");
-    assert_eq!(head.objects.work_names(), vec![format!("{}/pallets", other)], "only another redaction's work is kept");
+    assert_eq!(
+        head.objects.response_count(),
+        1,
+        "only the bundle written after the cutoff is kept"
+    );
+    assert_eq!(
+        head.objects.work_names(),
+        vec![format!("{}/pallets", other)],
+        "only another redaction's work is kept"
+    );
     let item = withheld_item(&head, &leak);
     assert!(item.swept && item.deleted && !item.kept && item.lease_until.is_none(), "{:?}", item);
     assert_host_withheld(&head.object_get(&leak).expect_err("still refused"), &leak);
@@ -7576,7 +9151,11 @@ fn a_withheld_blob_loses_its_staged_copies_and_then_its_canonical_one_late() {
 
 /// A meta history's head whose first parcel names `content` as a file, and whose second, on it,
 /// does not: the second's hash.
-fn meta_history_naming<O: ObjectStore, R: RefStore>(head: &Head<O, R>, content: &str, other: &str) -> String {
+fn meta_history_naming<O: ObjectStore, R: RefStore>(
+    head: &Head<O, R>,
+    content: &str,
+    other: &str,
+) -> String {
     let first = gate_parcel(head, &[], vec![gate_file(head, "cell", content)]);
     gate_parcel(head, &[&first], vec![gate_file(head, "cell", other)])
 }
@@ -7604,7 +9183,12 @@ fn a_withheld_blob_meta_or_adopted_history_names_is_kept_for_good() {
         replaced: Vec::new(),
     };
     let seal = seals::plant_seal(&head.refs, &request_token());
-    assert_eq!(head.refs.put_trust_if_absent(&anchor, seal.lift(), &fence, &request_token()).expect("trust"), TrustOutcome::Established);
+    assert_eq!(
+        head.refs
+            .put_trust_if_absent(&anchor, seal.lift(), &fence, &request_token())
+            .expect("trust"),
+        TrustOutcome::Established
+    );
 
     let (cell, adopted_cell) = (blob_hash("a cell\n"), blob_hash("an adopted cell\n"));
     for hash in [&cell, &adopted_cell] {
@@ -7633,8 +9217,13 @@ fn a_withheld_blob_meta_or_adopted_history_names_is_kept_for_good() {
         assert!(head.objects.exists(hash).expect("exists"), "a kept blob keeps its canonical copy");
     }
     assert_eq!(head.objects.staged_count(), 0, "its staged copies go");
-    assert!(head.objects.work_names().is_empty(), "the saved walks go: {:?}", head.objects.work_names());
-    let states: Vec<ServedWithholdingState> = served_withheld(&head).into_iter().map(|(_, _, state)| state).collect();
+    assert!(
+        head.objects.work_names().is_empty(),
+        "the saved walks go: {:?}",
+        head.objects.work_names()
+    );
+    let states: Vec<ServedWithholdingState> =
+        served_withheld(&head).into_iter().map(|(_, _, state)| state).collect();
     assert_eq!(states, vec![ServedWithholdingState::DeletionOwed; 2]);
 }
 
@@ -7691,24 +9280,45 @@ fn a_meta_update_newly_naming_withheld_content_is_refused_451() {
     area.forklift("wh", &["load", "."]);
     area.forklift("wh", &["stack", "-m", "notes"]);
     let mut heads = Vec::new();
-    for step in [&["manifest", "set", "main", "k1", "v1"][..], &["manifest", "set", "main", "k2", "v2"],
-                 &["manifest", "set", "main", "k3", "v3"], &["manifest", "unset", "main", "k2"],
-                 &["manifest", "unset", "main", "k3"], &["manifest", "set", "main", "k4", "v4"]] {
+    for step in [
+        &["manifest", "set", "main", "k1", "v1"][..],
+        &["manifest", "set", "main", "k2", "v2"],
+        &["manifest", "set", "main", "k3", "v3"],
+        &["manifest", "unset", "main", "k2"],
+        &["manifest", "unset", "main", "k3"],
+        &["manifest", "set", "main", "k4", "v4"],
+    ] {
         area.forklift("wh", step);
         heads.push(harvest(&area.path("wh")).head_of("@kv").expect("kv head"));
     }
     let tagged = harvest(&area.path("wh"));
-    let added: Vec<String> = tree_files(&area.path("wh"), &heads[1]).difference(&tree_files(&area.path("wh"), &heads[0])).cloned().collect();
+    let added: Vec<String> = tree_files(&area.path("wh"), &heads[1])
+        .difference(&tree_files(&area.path("wh"), &heads[0]))
+        .cloned()
+        .collect();
     assert_eq!(added.len(), 1, "k2 adds one cell: {:?}", added);
     let cell = added[0].clone();
-    assert!(!tree_files(&area.path("wh"), &heads[4]).contains(&cell) && !tree_files(&area.path("wh"), &heads[5]).contains(&cell));
+    assert!(
+        !tree_files(&area.path("wh"), &heads[4]).contains(&cell)
+            && !tree_files(&area.path("wh"), &heads[5]).contains(&cell)
+    );
     let meta_head = |head: &Head<MemoryObjectStore, MemoryRefStore>| {
-        head.refs.get_head(pallet_utils::PalletNamespace::Meta, "kv").unwrap().live().map(str::to_string)
+        head.refs
+            .get_head(pallet_utils::PalletNamespace::Meta, "kv")
+            .unwrap()
+            .live()
+            .map(str::to_string)
     };
     let update = |head: &Head<MemoryObjectStore, MemoryRefStore>, old: usize, new: usize| {
-        head.ref_update(&Principal::Static, "@kv", &RefUpdateRequest {
-            old_head: Some(heads[old].clone()), new_head: heads[new].clone(), tombstone: None,
-        })
+        head.ref_update(
+            &Principal::Static,
+            "@kv",
+            &RefUpdateRequest {
+                old_head: Some(heads[old].clone()),
+                new_head: heads[new].clone(),
+                tombstone: None,
+            },
+        )
     };
 
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
@@ -7723,7 +9333,8 @@ fn a_meta_update_newly_naming_withheld_content_is_refused_451() {
     plant_meta(&head.refs, "kv", Some(&heads[0]), &heads[1]);
     update(&head, 1, 2).expect("its old head's tree names it");
     plant_meta(&head.refs, "kv", Some(&heads[2]), &heads[4]);
-    update(&head, 4, 5).expect("only its old head's history names it, and it adds nothing naming it");
+    update(&head, 4, 5)
+        .expect("only its old head's history names it, and it adds nothing naming it");
     assert_eq!(meta_head(&head), Some(heads[5].clone()));
 
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
@@ -7739,8 +9350,12 @@ fn a_meta_update_newly_naming_withheld_content_is_refused_451() {
     upload_all(&head, &tagged);
     plant(&head.refs, "main", &tagged.head_of("main").expect("main"));
     withhold(&head, &blob_hash("forklift-meta 1 kv"));
-    head.ref_update(&Principal::Static, "@kv", &RefUpdateRequest { old_head: None, new_head: heads[0].clone(), tombstone: None })
-        .expect("the kv marker withheld, the pallet is still created");
+    head.ref_update(
+        &Principal::Static,
+        "@kv",
+        &RefUpdateRequest { old_head: None, new_head: heads[0].clone(), tombstone: None },
+    )
+    .expect("the kv marker withheld, the pallet is still created");
 }
 
 /// An item whose deletion step keeps failing waits before it is taken again, so the requests
@@ -7749,7 +9364,11 @@ fn a_meta_update_newly_naming_withheld_content_is_refused_451() {
 #[test]
 fn a_withheld_item_whose_step_fails_never_starves_another() {
     let head = Head::new(MemoryObjectStore::new(), MemoryRefStore::new());
-    let main = gate_parcel(&head, &[], vec![gate_file(&head, "a", "first\n"), gate_file(&head, "b", "second\n")]);
+    let main = gate_parcel(
+        &head,
+        &[],
+        vec![gate_file(&head, "a", "first\n"), gate_file(&head, "b", "second\n")],
+    );
     plant(&head.refs, "main", &main);
     let mut hashes = [blob_hash("first\n"), blob_hash("second\n")];
     hashes.sort();
@@ -7765,7 +9384,10 @@ fn a_withheld_item_whose_step_fails_never_starves_another() {
 
     // The first item's saved walk reaches a parcel the store lacks: its step fails every time.
     let missing = object_utils::hash_object_bytes(b"a parcel this store never had");
-    let walk = format!(r#"{{"version":1,"heads":[],"walk":{{"history":true,"frontier":[["{}",true]],"visited":[]}}}}"#, missing);
+    let walk = format!(
+        r#"{{"version":1,"heads":[],"walk":{{"history":true,"frontier":[["{}",true]],"visited":[]}}}}"#,
+        missing
+    );
     head.objects.work_put(&format!("withheld-{}/keepers", failing), walk.as_bytes()).expect("work");
 
     for _ in 0..4 {
@@ -7786,7 +9408,9 @@ fn respelled_objects() -> Vec<(&'static str, Vec<u8>, Vec<u8>)> {
     use forklift_core::model::chunk::Chunk;
 
     let blob = blob_object("one meaning, one name");
-    let chunk = LooseObjectBuilder::build_chunk(&Chunk { content: b"one meaning, one name".to_vec() }).content;
+    let chunk =
+        LooseObjectBuilder::build_chunk(&Chunk { content: b"one meaning, one name".to_vec() })
+            .content;
     let respell = |bytes: &[u8]| {
         assert!(bytes[0] < 0x80, "a one-byte version VLQ");
         [&[bytes[0] | 0x80, 0x00][..], &bytes[1..]].concat()
@@ -7804,14 +9428,25 @@ fn a_direct_upload_of_a_respelled_blob_or_chunk_is_refused() {
 
     for (what, respelled, canonical) in respelled_objects() {
         let hash = object_utils::hash_object_bytes(&respelled);
-        let err = head.object_put(&Principal::Static, Some("lift-1"), &hash, &respelled).err().expect(what);
+        let err = head
+            .object_put(&Principal::Static, Some("lift-1"), &hash, &respelled)
+            .err()
+            .expect(what);
         assert_eq!(err.status, Status::Unprocessable, "{}: {}", what, err.message);
         assert!(err.message.contains("not a well-formed object"), "{}: {}", what, err.message);
-        assert!(!head.objects.exists(&hash).expect("exists"), "{}: the respelling was stored", what);
+        assert!(
+            !head.objects.exists(&hash).expect("exists"),
+            "{}: the respelling was stored",
+            what
+        );
 
         let hash = object_utils::hash_object_bytes(&canonical);
         head.object_put(&Principal::Static, Some("lift-1"), &hash, &canonical).expect(what);
-        assert!(head.objects.exists(&hash).expect("exists"), "{}: the canonical bytes are stored", what);
+        assert!(
+            head.objects.exists(&hash).expect("exists"),
+            "{}: the canonical bytes are stored",
+            what
+        );
     }
 }
 
@@ -7821,7 +9456,10 @@ fn a_direct_upload_of_a_respelled_blob_or_chunk_is_refused() {
 // Revert: drop the form check from the fake's `verify_and_promote` → `Promoted` → red.
 #[test]
 fn a_staged_respelled_blob_or_chunk_is_discarded_not_promoted() {
-    let head = Head::new(MemoryObjectStore::with_redirect("https://s3.example/bucket"), MemoryRefStore::new());
+    let head = Head::new(
+        MemoryObjectStore::with_redirect("https://s3.example/bucket"),
+        MemoryRefStore::new(),
+    );
 
     for (what, respelled, canonical) in respelled_objects() {
         let hash = object_utils::hash_object_bytes(&respelled);
@@ -7830,7 +9468,9 @@ fn a_staged_respelled_blob_or_chunk_is_discarded_not_promoted() {
         head.objects.stage("lift-1", &hash, respelled.clone());
         let outcome = head.objects.verify_and_promote("lift-1", &hash).expect(what);
         match &outcome {
-            PromoteOutcome::Malformed { reason } => assert!(reason.contains("not a well-formed object"), "{}: {}", what, reason),
+            PromoteOutcome::Malformed { reason } => {
+                assert!(reason.contains("not a well-formed object"), "{}: {}", what, reason)
+            }
             other => panic!("{}: {:?}", what, other),
         }
         assert!(!head.objects.exists(&hash).expect("exists"), "{}: promoted", what);
@@ -7838,17 +9478,30 @@ fn a_staged_respelled_blob_or_chunk_is_discarded_not_promoted() {
 
         // The commit's own promotion of a control-plane object.
         head.objects.stage("lift-2", &hash, respelled.clone());
-        let err = head.commit_lift(&Principal::Static, "lift-2", std::slice::from_ref(&hash), &[], false).expect_err(what);
+        let err = head
+            .commit_lift(&Principal::Static, "lift-2", std::slice::from_ref(&hash), &[], false)
+            .expect_err(what);
         assert_eq!(err.status, Status::Unprocessable, "{}: {}", what, err.message);
         assert!(err.message.contains("not a well-formed object"), "{}: {}", what, err.message);
-        assert_ne!(refusal_code(&err.message), Some(RefusalCode::StagedUploadDiscarded), "{}: {}", what, err.message);
+        assert_ne!(
+            refusal_code(&err.message),
+            Some(RefusalCode::StagedUploadDiscarded),
+            "{}: {}",
+            what,
+            err.message
+        );
         assert!(!head.objects.exists(&hash).expect("exists"), "{}: promoted by the commit", what);
         assert!(head.object_get(&hash).is_err(), "{}: fetchable", what);
         assert_eq!(head.objects.staged_count(), 0, "{}: the staged copy is discarded", what);
 
         let hash = object_utils::hash_object_bytes(&canonical);
         head.objects.stage("lift-3", &hash, canonical);
-        assert_eq!(head.objects.verify_and_promote("lift-3", &hash).expect(what), PromoteOutcome::Promoted, "{}", what);
+        assert_eq!(
+            head.objects.verify_and_promote("lift-3", &hash).expect(what),
+            PromoteOutcome::Promoted,
+            "{}",
+            what
+        );
     }
 }
 
@@ -7859,20 +9512,31 @@ fn a_staged_respelled_blob_or_chunk_is_discarded_not_promoted() {
 /// both and succeeds.
 #[test]
 fn a_lift_commit_out_of_time_answers_not_ready_and_its_retry_carries_on() {
-    let late = Head::new(MemoryObjectStore::with_redirect("https://s3.example/bucket"), MemoryRefStore::new())
-        .with_deadline(std::time::SystemTime::now());
-    let objects: Vec<Vec<u8>> = vec![object_utils::blob_bytes(b"first"), object_utils::blob_bytes(b"second")];
-    let hashes: Vec<String> = objects.iter().map(|bytes| object_utils::hash_object_bytes(bytes)).collect();
+    let late = Head::new(
+        MemoryObjectStore::with_redirect("https://s3.example/bucket"),
+        MemoryRefStore::new(),
+    )
+    .with_deadline(std::time::SystemTime::now());
+    let objects: Vec<Vec<u8>> =
+        vec![object_utils::blob_bytes(b"first"), object_utils::blob_bytes(b"second")];
+    let hashes: Vec<String> =
+        objects.iter().map(|bytes| object_utils::hash_object_bytes(bytes)).collect();
     for (hash, bytes) in hashes.iter().zip(&objects) {
         late.objects.stage("lift-1", hash, bytes.clone());
     }
 
-    let err = late.commit_lift(&Principal::Static, "lift-1", &hashes, &[], false).expect_err("out of time");
+    let err = late
+        .commit_lift(&Principal::Static, "lift-1", &hashes, &[], false)
+        .expect_err("out of time");
     assert!(err.commit_not_ready, "{}", err.message);
     assert!(late.objects.exists(&hashes[0]).expect("exists"), "the first is promoted");
-    assert!(!late.objects.exists(&hashes[1]).expect("exists"), "the second is promoted past the deadline");
+    assert!(
+        !late.objects.exists(&hashes[1]).expect("exists"),
+        "the second is promoted past the deadline"
+    );
 
-    let head = late.with_deadline(std::time::SystemTime::now() + std::time::Duration::from_secs(600));
+    let head =
+        late.with_deadline(std::time::SystemTime::now() + std::time::Duration::from_secs(600));
     head.commit_lift(&Principal::Static, "lift-1", &hashes, &[], false).expect("the retry commits");
     assert!(head.objects.exists(&hashes[1]).expect("exists"));
     assert_eq!(head.objects.staged_count(), 0);
@@ -7893,7 +9557,11 @@ fn a_batch_refuses_a_held_object_core_does_not_take_in() {
 
     let err = head.batch(std::slice::from_ref(&hash)).err().expect("batch");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
-    assert!(err.message.contains("cannot serve") && err.message.contains("not a well-formed object"), "{}", err.message);
+    assert!(
+        err.message.contains("cannot serve") && err.message.contains("not a well-formed object"),
+        "{}",
+        err.message
+    );
 }
 
 // ---------------------------------------------------------------------------------------
@@ -7902,14 +9570,20 @@ fn a_batch_refuses_a_held_object_core_does_not_take_in() {
 
 /// Now, in seconds since the Unix epoch.
 fn epoch_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock after the epoch").as_secs()
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock after the epoch")
+        .as_secs()
 }
 
 /// A lease end that reads live, which no test outlives: five seconds inside the furthest a live
 /// seal's lease may end (a lease plus the skew allowance), so a clock stepped back a little between
 /// the fixture and the read does not make it far ahead.
 fn live_lease_end() -> u64 {
-    epoch_now() + forklift_aws_lambda::head::TRUST_SEAL_LEASE_SECONDS + forklift_aws_lambda::head::SEAL_CLOCK_SKEW_SECONDS - 5
+    epoch_now()
+        + forklift_aws_lambda::head::TRUST_SEAL_LEASE_SECONDS
+        + forklift_aws_lambda::head::SEAL_CLOCK_SKEW_SECONDS
+        - 5
 }
 
 /// A lease end an hour ahead: further than any install writes one, so it is broken as an expired
@@ -7926,7 +9600,9 @@ fn sealed_state(token: &str, until: u64) -> String {
 /// Write `state` into the trust-seal item over `expected`, as an installer would.
 fn write_seal<R: RefStore + ?Sized>(refs: &R, state: &str, expected: Option<&str>) {
     let fence = forklift_aws_lambda::format::gate(refs).expect("format gate");
-    let written = refs.put_items(&[ItemWrite { key: ItemKey::TrustSeal, state, expected }], &fence).expect("write");
+    let written = refs
+        .put_items(&[ItemWrite { key: ItemKey::TrustSeal, state, expected }], &fence)
+        .expect("write");
     assert_eq!(written, RedactionWrite::Written);
 }
 
@@ -7935,7 +9611,10 @@ fn seal_of<R: RefStore>(refs: &R) -> (String, String) {
     let stored = refs.get_item(ItemKey::TrustSeal).expect("read").expect("a seal item");
     let seal: serde_json::Value = serde_json::from_str(&stored).expect("json");
 
-    (seal["state"].as_str().expect("a state").to_string(), seal["token"].as_str().expect("a token").to_string())
+    (
+        seal["state"].as_str().expect("a state").to_string(),
+        seal["token"].as_str().expect("a token").to_string(),
+    )
 }
 
 /// While a seal holds, a ref update answers `503` with `Retry-After: 30` and moves nothing.
@@ -7947,9 +9626,15 @@ fn a_ref_update_waits_out_a_live_trust_seal() {
 
     let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
     let request = RefUpdateRequest { old_head: None, new_head: main, tombstone: None };
-    let err = head.ref_update(&Principal::Static, "main", &request).expect_err("the seal holds it off");
+    let err =
+        head.ref_update(&Principal::Static, "main", &request).expect_err("the seal holds it off");
 
-    assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{}", err.message);
+    assert_eq!(
+        (err.status, err.retry_after_seconds),
+        (Status::ServiceUnavailable, Some(30)),
+        "{}",
+        err.message
+    );
     assert!(err.message.contains("A trust anchor is being installed"), "{}", err.message);
     assert_eq!(user_head(&head, "main"), None);
 }
@@ -7974,7 +9659,11 @@ impl RefStore for SealsBeforeTheCommit {
         self.inner.partition_has_items()
     }
 
-    fn get_head(&self, namespace: pallet_utils::PalletNamespace, name: &str) -> Result<RefHead, String> {
+    fn get_head(
+        &self,
+        namespace: pallet_utils::PalletNamespace,
+        name: &str,
+    ) -> Result<RefHead, String> {
         self.inner.get_head(namespace, name)
     }
 
@@ -7998,7 +9687,19 @@ impl RefStore for SealsBeforeTheCommit {
             }
         }
 
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+        self.inner.compare_and_set_head(
+            namespace,
+            name,
+            expected,
+            new,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+            request_token,
+        )
     }
 
     fn delete_head(
@@ -8052,7 +9753,10 @@ impl RefStore for SealsBeforeTheCommit {
         self.inner.get_item(key)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.inner.get_items_together(keys)
     }
 
@@ -8060,7 +9764,11 @@ impl RefStore for SealsBeforeTheCommit {
         self.inner.list_withheld()
     }
 
-    fn put_items(&self, writes: &[ItemWrite<'_>], format: &forklift_aws_lambda::FormatFence) -> Result<RedactionWrite, String> {
+    fn put_items(
+        &self,
+        writes: &[ItemWrite<'_>],
+        format: &forklift_aws_lambda::FormatFence,
+    ) -> Result<RedactionWrite, String> {
         if let Some(state) = self.seal_before_write.borrow_mut().take() {
             let stored = self.inner.get_item(ItemKey::TrustSeal)?;
             write_seal(&*self.inner, &state, stored.as_deref());
@@ -8085,12 +9793,22 @@ fn a_seal_written_after_the_read_refuses_the_commit() {
 
     let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
     let request = RefUpdateRequest { old_head: None, new_head: main, tombstone: None };
-    let err = head.ref_update(&Principal::Static, "main", &request).expect_err("sealed before the commit");
+    let err = head
+        .ref_update(&Principal::Static, "main", &request)
+        .expect_err("sealed before the commit");
 
-    assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{}", err.message);
+    assert_eq!(
+        (err.status, err.retry_after_seconds),
+        (Status::ServiceUnavailable, Some(30)),
+        "{}",
+        err.message
+    );
     assert!(err.message.contains("A trust anchor is being installed"), "{}", err.message);
     assert!(head.refs.seal.borrow().is_none(), "the seal was written before the commit");
-    assert_eq!(inner.get_head(pallet_utils::PalletNamespace::User, "main").unwrap(), RefHead::Absent);
+    assert_eq!(
+        inner.get_head(pallet_utils::PalletNamespace::User, "main").unwrap(),
+        RefHead::Absent
+    );
 }
 
 /// A seal past its lease is broken, and so is one whose lease runs further ahead than any install
@@ -8105,7 +9823,8 @@ fn a_ref_update_breaks_an_expired_trust_seal_and_lands() {
 
         let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
         let request = RefUpdateRequest { old_head: None, new_head: main.clone(), tombstone: None };
-        head.ref_update(&Principal::Static, "main", &request).unwrap_or_else(|err| panic!("{case}: {}", err.message));
+        head.ref_update(&Principal::Static, "main", &request)
+            .unwrap_or_else(|err| panic!("{case}: {}", err.message));
 
         assert_eq!(user_head(&head, "main"), Some(main), "{case}");
         let (state, token) = seal_of(&head.refs);
@@ -8119,20 +9838,35 @@ fn a_ref_update_breaks_an_expired_trust_seal_and_lands() {
 // Revert: read a far-ahead seal as open in the re-read → the update lands → red on "far ahead".
 #[test]
 fn a_break_that_finds_the_seal_moved_answers_503_on_any_sealed_seal() {
-    for (case, until) in [("live", live_lease_end()), ("expired", 2), ("far ahead", far_ahead_lease_end())] {
+    for (case, until) in
+        [("live", live_lease_end()), ("expired", 2), ("far ahead", far_ahead_lease_end())]
+    {
         let inner = Arc::new(MemoryRefStore::new());
         write_seal(&*inner, &sealed_state("first", 1), None);
         let second = sealed_state("second", until);
-        let refs = SealsBeforeTheCommit { inner: inner.clone(), seal: RefCell::new(None), seal_before_write: RefCell::new(Some(second.clone())) };
+        let refs = SealsBeforeTheCommit {
+            inner: inner.clone(),
+            seal: RefCell::new(None),
+            seal_before_write: RefCell::new(Some(second.clone())),
+        };
         let head = Head::new(MemoryObjectStore::new(), refs);
 
         let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
         let request = RefUpdateRequest { old_head: None, new_head: main, tombstone: None };
         let err = head.ref_update(&Principal::Static, "main", &request).expect_err(case);
 
-        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{case}: {}", err.message);
+        assert_eq!(
+            (err.status, err.retry_after_seconds),
+            (Status::ServiceUnavailable, Some(30)),
+            "{case}: {}",
+            err.message
+        );
         assert_eq!(inner.get_item(ItemKey::TrustSeal).unwrap(), Some(second), "{case}");
-        assert_eq!(inner.get_head(pallet_utils::PalletNamespace::User, "main").unwrap(), RefHead::Absent, "{case}");
+        assert_eq!(
+            inner.get_head(pallet_utils::PalletNamespace::User, "main").unwrap(),
+            RefHead::Absent,
+            "{case}"
+        );
     }
 }
 
@@ -8146,12 +9880,17 @@ fn no_two_breaks_of_a_trust_seal_write_the_same_bytes() {
     let second_head = gate_parcel(&head, &[&first_head], vec![gate_file(&head, "x", "2")]);
 
     write_seal(&head.refs, &sealed_state("one", 1), None);
-    let request = RefUpdateRequest { old_head: None, new_head: first_head.clone(), tombstone: None };
+    let request =
+        RefUpdateRequest { old_head: None, new_head: first_head.clone(), tombstone: None };
     head.ref_update(&Principal::Static, "main", &request).expect("the first break");
     let first = head.refs.get_item(ItemKey::TrustSeal).expect("read").expect("a seal item");
 
     write_seal(&head.refs, &sealed_state("two", 1), Some(&first));
-    let request = RefUpdateRequest { old_head: Some(first_head), new_head: second_head.clone(), tombstone: None };
+    let request = RefUpdateRequest {
+        old_head: Some(first_head),
+        new_head: second_head.clone(),
+        tombstone: None,
+    };
     head.ref_update(&Principal::Static, "main", &request).expect("the second break");
     let second = head.refs.get_item(ItemKey::TrustSeal).expect("read").expect("a seal item");
 
@@ -8161,7 +9900,13 @@ fn no_two_breaks_of_a_trust_seal_write_the_same_bytes() {
 
     let fence = forklift_aws_lambda::format::gate(&head.refs).expect("format gate");
     let stale = sealed_state("stale", live_lease_end());
-    let written = head.refs.put_items(&[ItemWrite { key: ItemKey::TrustSeal, state: &stale, expected: Some(&first) }], &fence).expect("write");
+    let written = head
+        .refs
+        .put_items(
+            &[ItemWrite { key: ItemKey::TrustSeal, state: &stale, expected: Some(&first) }],
+            &fence,
+        )
+        .expect("write");
     assert_eq!(written, RedactionWrite::Moved);
 }
 
@@ -8173,10 +9918,15 @@ fn a_trust_seal_of_an_unknown_version_refuses_a_ref_update() {
 
     let main = gate_parcel(&head, &[], vec![gate_file(&head, "x", "1")]);
     let request = RefUpdateRequest { old_head: None, new_head: main, tombstone: None };
-    let err = head.ref_update(&Principal::Static, "main", &request).expect_err("an unreadable seal");
+    let err =
+        head.ref_update(&Principal::Static, "main", &request).expect_err("an unreadable seal");
 
     assert_eq!(err.status, Status::Internal, "{}", err.message);
-    assert!(err.message.contains("The trust-seal item is of a version this build does not read (2)"), "{}", err.message);
+    assert!(
+        err.message.contains("The trust-seal item is of a version this build does not read (2)"),
+        "{}",
+        err.message
+    );
     assert_eq!(user_head(&head, "main"), None);
 }
 
@@ -8187,16 +9937,35 @@ fn a_trust_seal_of_an_unknown_version_refuses_a_ref_update() {
 fn a_commit_refused_on_the_anchor_and_the_seal_names_the_anchor() {
     let refs = MemoryRefStore::new();
     let fence = || forklift_aws_lambda::format::gate(&refs).expect("format gate");
-    let commit = |name: &str, anchor: Option<&str>, trust_seal: Option<&str>| refs.compare_and_set_head(
-        pallet_utils::PalletNamespace::User, name, ExpectedHead::Unborn, &"1".repeat(64), OfficePrecondition::NotConsumed,
-        RedactionsPrecondition::NotConsumed, anchor, None, trust_seal, &fence(), &request_token(),
-    ).expect("commit");
+    let commit = |name: &str, anchor: Option<&str>, trust_seal: Option<&str>| {
+        refs.compare_and_set_head(
+            pallet_utils::PalletNamespace::User,
+            name,
+            ExpectedHead::Unborn,
+            &"1".repeat(64),
+            OfficePrecondition::NotConsumed,
+            RedactionsPrecondition::NotConsumed,
+            anchor,
+            None,
+            trust_seal,
+            &fence(),
+            &request_token(),
+        )
+        .expect("commit")
+    };
 
     let sealed = sealed_state("installer", live_lease_end());
     write_seal(&refs, &sealed, None);
 
-    assert_eq!(commit("both", Some("an anchor this warehouse never had"), None), CasOutcome::AnchorMoved);
-    assert_eq!(commit("absent", None, None), CasOutcome::TrustSealMoved, "read as none, the seal is there now");
+    assert_eq!(
+        commit("both", Some("an anchor this warehouse never had"), None),
+        CasOutcome::AnchorMoved
+    );
+    assert_eq!(
+        commit("absent", None, None),
+        CasOutcome::TrustSealMoved,
+        "read as none, the seal is there now"
+    );
     assert_eq!(commit("other", None, Some("{}")), CasOutcome::TrustSealMoved);
     assert_eq!(commit("held", None, Some(&sealed)), CasOutcome::Committed);
 }
@@ -8217,7 +9986,10 @@ const BOTH_INSTALLS: [Install; 2] = [Install::First, Install::Regenesis];
 
 /// A store ready for `install`, and the anchor it installs, whose boundary is `boundary`. A first
 /// anchor goes to an empty store; a re-genesis replaces `seeded_trust`'s anchor, over its office.
-fn install_fixture(install: Install, boundary: Vec<String>) -> (Arc<MemoryRefStore>, TrustAnchorDto) {
+fn install_fixture(
+    install: Install,
+    boundary: Vec<String>,
+) -> (Arc<MemoryRefStore>, TrustAnchorDto) {
     match install {
         Install::First => {
             let anchor = TrustAnchorDto {
@@ -8240,15 +10012,30 @@ fn install_fixture(install: Install, boundary: Vec<String>) -> (Arc<MemoryRefSto
 }
 
 /// Move `name` to `new` as a ref update does, under the anchor and the seal `refs` holds.
-fn plant_head(refs: &MemoryRefStore, namespace: pallet_utils::PalletNamespace, name: &str, new: &str) {
+fn plant_head(
+    refs: &MemoryRefStore,
+    namespace: pallet_utils::PalletNamespace,
+    name: &str,
+    new: &str,
+) {
     let anchor = refs.get_trust().expect("read trust").map(|(_, bytes)| bytes);
     let seal = refs.get_item(ItemKey::TrustSeal).expect("read the trust seal");
     let current = refs.get_head(namespace, name).expect("read the head");
-    let outcome = refs.compare_and_set_head(
-        namespace, name, current.live().map_or(ExpectedHead::Unborn, ExpectedHead::At), new,
-        OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, anchor.as_deref(), None, seal.as_deref(),
-        &forklift_aws_lambda::format::gate(refs).expect("format gate"), &request_token(),
-    ).expect("plant");
+    let outcome = refs
+        .compare_and_set_head(
+            namespace,
+            name,
+            current.live().map_or(ExpectedHead::Unborn, ExpectedHead::At),
+            new,
+            OfficePrecondition::NotConsumed,
+            RedactionsPrecondition::NotConsumed,
+            anchor.as_deref(),
+            None,
+            seal.as_deref(),
+            &forklift_aws_lambda::format::gate(refs).expect("format gate"),
+            &request_token(),
+        )
+        .expect("plant");
     assert_eq!(outcome, CasOutcome::Committed);
 }
 
@@ -8267,8 +10054,7 @@ const INSTALL_CONTENDED: &str = "The trust anchor was not installed: another ins
     warehouse's trust seal while this install needed it. Try again shortly.";
 
 /// The `503` an install answers when too little of its invocation is left.
-const INSTALL_OUT_OF_TIME: &str =
-    "The trust anchor was not installed: too little of this request's time was left to install it. Try again.";
+const INSTALL_OUT_OF_TIME: &str = "The trust anchor was not installed: too little of this request's time was left to install it. Try again.";
 
 /// How a seal write the install makes ends, for [`InstallHooks`]: each is answered transient.
 #[derive(Clone, Copy)]
@@ -8313,7 +10099,10 @@ impl InstallHooks {
         }
     }
 
-    fn listing(inner: Arc<MemoryRefStore>, hook: impl Fn(&MemoryRefStore) + 'static) -> InstallHooks {
+    fn listing(
+        inner: Arc<MemoryRefStore>,
+        hook: impl Fn(&MemoryRefStore) + 'static,
+    ) -> InstallHooks {
         InstallHooks { listing: Box::new(hook), ..InstallHooks::new(inner) }
     }
 }
@@ -8332,7 +10121,11 @@ impl RefStore for InstallHooks {
         self.inner.partition_has_items()
     }
 
-    fn get_head(&self, namespace: pallet_utils::PalletNamespace, name: &str) -> Result<RefHead, String> {
+    fn get_head(
+        &self,
+        namespace: pallet_utils::PalletNamespace,
+        name: &str,
+    ) -> Result<RefHead, String> {
         self.inner.get_head(namespace, name)
     }
 
@@ -8350,7 +10143,19 @@ impl RefStore for InstallHooks {
         format: &forklift_aws_lambda::FormatFence,
         request_token: &str,
     ) -> Result<CasOutcome, String> {
-        self.inner.compare_and_set_head(namespace, name, expected, new, office_head, redactions, anchor, chunk_fence, trust_seal, format, request_token)
+        self.inner.compare_and_set_head(
+            namespace,
+            name,
+            expected,
+            new,
+            office_head,
+            redactions,
+            anchor,
+            chunk_fence,
+            trust_seal,
+            format,
+            request_token,
+        )
     }
 
     fn delete_head(
@@ -8417,15 +10222,26 @@ impl RefStore for InstallHooks {
 
         if key == ItemKey::TrustSeal {
             if let Some(state) = self.late_seal.borrow_mut().take() {
-                let write = [ItemWrite { key: ItemKey::TrustSeal, state: &state, expected: found.as_deref() }];
+                let write = [ItemWrite {
+                    key: ItemKey::TrustSeal,
+                    state: &state,
+                    expected: found.as_deref(),
+                }];
                 let fence = forklift_aws_lambda::format::gate(&*self.inner).expect("format gate");
-                assert_eq!(self.inner.put_items(&write, &fence)?, RedactionWrite::Written, "the late seal lands");
+                assert_eq!(
+                    self.inner.put_items(&write, &fence)?,
+                    RedactionWrite::Written,
+                    "the late seal lands"
+                );
             }
         }
         Ok(found)
     }
 
-    fn get_items_together(&self, keys: [forklift_aws_lambda::store::ItemKey<'_>; 2]) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
+    fn get_items_together(
+        &self,
+        keys: [forklift_aws_lambda::store::ItemKey<'_>; 2],
+    ) -> Result<forklift_aws_lambda::store::ItemsRead, String> {
         self.inner.get_items_together(keys)
     }
 
@@ -8433,7 +10249,11 @@ impl RefStore for InstallHooks {
         self.inner.list_withheld()
     }
 
-    fn put_items(&self, writes: &[ItemWrite<'_>], format: &forklift_aws_lambda::FormatFence) -> Result<RedactionWrite, String> {
+    fn put_items(
+        &self,
+        writes: &[ItemWrite<'_>],
+        format: &forklift_aws_lambda::FormatFence,
+    ) -> Result<RedactionWrite, String> {
         let sealing = matches!(writes, [ItemWrite { key: ItemKey::TrustSeal, state, .. }] if state.contains(r#""state":"sealed""#));
 
         match self.seal_write.filter(|_| sealing) {
@@ -8459,7 +10279,10 @@ impl RefStore for InstallHooks {
 #[test]
 fn an_install_leaving_a_live_head_outside_the_boundary_is_refused() {
     let outside = "e".repeat(64);
-    let pallets = [(pallet_utils::PalletNamespace::User, "main", "main"), (pallet_utils::PalletNamespace::Meta, "tags", "@tags")];
+    let pallets = [
+        (pallet_utils::PalletNamespace::User, "main", "main"),
+        (pallet_utils::PalletNamespace::Meta, "tags", "@tags"),
+    ];
 
     for install in BOTH_INSTALLS {
         for (namespace, name, wire) in pallets {
@@ -8468,7 +10291,9 @@ fn an_install_leaving_a_live_head_outside_the_boundary_is_refused() {
             let before = stored_anchor(&store);
             let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
 
-            let err = head.put_trust(&Principal::Static, &anchor).expect_err("a head outside the boundary");
+            let err = head
+                .put_trust(&Principal::Static, &anchor)
+                .expect_err("a head outside the boundary");
             assert_eq!(err.status, Status::Conflict, "{:?} {}: {}", install, wire, err.message);
             assert_eq!(
                 err.message,
@@ -8482,7 +10307,10 @@ fn an_install_leaving_a_live_head_outside_the_boundary_is_refused() {
             assert!(seal_lifted(&*store), "{:?} {}: the refusal lifts the seal", install, wire);
 
             let held = TrustAnchorDto { boundary: vec![outside.clone()], ..anchor };
-            assert_eq!(head.put_trust(&Principal::Static, &held).expect("inside the boundary"), TrustResult::Established);
+            assert_eq!(
+                head.put_trust(&Principal::Static, &held).expect("inside the boundary"),
+                TrustResult::Established
+            );
         }
     }
 }
@@ -8498,14 +10326,26 @@ fn an_install_passes_the_office_a_deleted_pallet_and_one_never_created() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
         plant_head(&store, pallet_utils::PalletNamespace::User, "gone", &gone);
-        let deleted = store.delete_head(
-            pallet_utils::PalletNamespace::User, "gone", &gone, OfficePrecondition::NotConsumed, stored_anchor(&store).as_deref(),
-            &forklift_aws_lambda::format::gate(&*store).expect("format gate"), &request_token(),
-        ).expect("delete");
+        let deleted = store
+            .delete_head(
+                pallet_utils::PalletNamespace::User,
+                "gone",
+                &gone,
+                OfficePrecondition::NotConsumed,
+                stored_anchor(&store).as_deref(),
+                &forklift_aws_lambda::format::gate(&*store).expect("format gate"),
+                &request_token(),
+            )
+            .expect("delete");
         assert_eq!(deleted, CasOutcome::Committed);
         let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
 
-        assert_eq!(head.put_trust(&Principal::Static, &anchor).expect("nothing outside"), TrustResult::Established, "{:?}", install);
+        assert_eq!(
+            head.put_trust(&Principal::Static, &anchor).expect("nothing outside"),
+            TrustResult::Established,
+            "{:?}",
+            install
+        );
     }
 }
 
@@ -8532,13 +10372,17 @@ fn the_boundary_is_checked_after_the_adopted_history_and_before_adopts() {
     plant_head(&store, pallet_utils::PalletNamespace::User, "main", &outside);
     let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
     let err = head
-        .put_trust(&Principal::Static, &TrustAnchorDto { adopts: Some(unheld.clone()), ..anchor.clone() })
+        .put_trust(
+            &Principal::Static,
+            &TrustAnchorDto { adopts: Some(unheld.clone()), ..anchor.clone() },
+        )
         .expect_err("outside the boundary, and adopting another office head");
     assert_eq!(err.status, Status::Conflict, "{}", err.message);
     assert!(err.message.contains("boundary does not hold"), "{}", err.message);
     assert!(seal_lifted(&*store));
 
-    let held = TrustAnchorDto { boundary: vec![outside.clone()], adopts: Some(unheld.clone()), ..anchor };
+    let held =
+        TrustAnchorDto { boundary: vec![outside.clone()], adopts: Some(unheld.clone()), ..anchor };
     let err = head.put_trust(&Principal::Static, &held).expect_err("adopting another office head");
     assert_eq!(err.status, Status::Unprocessable, "{}", err.message);
     assert!(seal_lifted(&*store), "the 422 after the seal lifts it");
@@ -8553,17 +10397,42 @@ fn a_ref_update_that_read_the_seal_before_the_install_cannot_land_under_it() {
         let (store, anchor) = install_fixture(install, vec![]);
         let read_before = store.get_item(ItemKey::TrustSeal).expect("read the trust seal");
         let anchor_before = stored_anchor(&store);
-        let late = Head::new(MemoryObjectStore::new(), InstallHooks::listing(store.clone(), move |refs| {
-            let outcome = refs.compare_and_set_head(
-                pallet_utils::PalletNamespace::User, "late", ExpectedHead::Unborn, &"e".repeat(64),
-                OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, anchor_before.as_deref(), None,
-                read_before.as_deref(), &forklift_aws_lambda::format::gate(refs).expect("format gate"), &request_token(),
-            ).expect("commit");
-            assert_eq!(outcome, CasOutcome::TrustSealMoved, "a stale seal read refuses the update");
-        }));
+        let late = Head::new(
+            MemoryObjectStore::new(),
+            InstallHooks::listing(store.clone(), move |refs| {
+                let outcome = refs
+                    .compare_and_set_head(
+                        pallet_utils::PalletNamespace::User,
+                        "late",
+                        ExpectedHead::Unborn,
+                        &"e".repeat(64),
+                        OfficePrecondition::NotConsumed,
+                        RedactionsPrecondition::NotConsumed,
+                        anchor_before.as_deref(),
+                        None,
+                        read_before.as_deref(),
+                        &forklift_aws_lambda::format::gate(refs).expect("format gate"),
+                        &request_token(),
+                    )
+                    .expect("commit");
+                assert_eq!(
+                    outcome,
+                    CasOutcome::TrustSealMoved,
+                    "a stale seal read refuses the update"
+                );
+            }),
+        );
 
-        assert_eq!(late.put_trust(&Principal::Static, &anchor).expect("the install"), TrustResult::Established, "{:?}", install);
-        assert_eq!(store.get_head(pallet_utils::PalletNamespace::User, "late").expect("read"), RefHead::Absent);
+        assert_eq!(
+            late.put_trust(&Principal::Static, &anchor).expect("the install"),
+            TrustResult::Established,
+            "{:?}",
+            install
+        );
+        assert_eq!(
+            store.get_head(pallet_utils::PalletNamespace::User, "late").expect("read"),
+            RefHead::Absent
+        );
     }
 }
 
@@ -8577,13 +10446,26 @@ fn a_seal_broken_under_an_install_refuses_its_anchor_write() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
         let before = stored_anchor(&store);
-        let head = Head::new(MemoryObjectStore::new(), InstallHooks::listing(store.clone(), |refs| {
-            let sealed = refs.get_item(ItemKey::TrustSeal).expect("read the trust seal");
-            write_seal(refs, &forklift_aws_lambda::head::trust_seal_fixture_item("breaker").expect("lifted"), sealed.as_deref());
-        }));
+        let head = Head::new(
+            MemoryObjectStore::new(),
+            InstallHooks::listing(store.clone(), |refs| {
+                let sealed = refs.get_item(ItemKey::TrustSeal).expect("read the trust seal");
+                write_seal(
+                    refs,
+                    &forklift_aws_lambda::head::trust_seal_fixture_item("breaker").expect("lifted"),
+                    sealed.as_deref(),
+                );
+            }),
+        );
 
         let err = head.put_trust(&Principal::Static, &anchor).expect_err("the seal moved");
-        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        assert_eq!(
+            (err.status, err.retry_after_seconds),
+            (Status::ServiceUnavailable, Some(30)),
+            "{:?}: {}",
+            install,
+            err.message
+        );
         assert_eq!(err.message, INSTALL_CONTENDED);
         assert_eq!(stored_anchor(&store), before, "{:?}", install);
     }
@@ -8601,14 +10483,24 @@ fn an_install_waits_out_a_live_seal() {
         let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
 
         let err = head.put_trust(&Principal::Static, &anchor).expect_err("sealed");
-        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        assert_eq!(
+            (err.status, err.retry_after_seconds),
+            (Status::ServiceUnavailable, Some(30)),
+            "{:?}: {}",
+            install,
+            err.message
+        );
         assert_eq!(
             err.message,
             "The trust anchor was not installed: another install of a trust anchor is in progress in this warehouse. \
             Try again shortly."
         );
         assert_eq!(stored_anchor(&store), before);
-        assert_eq!(store.get_item(ItemKey::TrustSeal).expect("read"), Some(foreign), "the other install's seal stays");
+        assert_eq!(
+            store.get_item(ItemKey::TrustSeal).expect("read"),
+            Some(foreign),
+            "the other install's seal stays"
+        );
     }
 }
 
@@ -8625,7 +10517,8 @@ fn an_install_breaks_a_seal_whose_lease_runs_far_ahead() {
         let before = stored_anchor(&store);
         let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()));
 
-        head.put_trust(&Principal::Static, &anchor).unwrap_or_else(|err| panic!("{:?}: {}", install, err.message));
+        head.put_trust(&Principal::Static, &anchor)
+            .unwrap_or_else(|err| panic!("{:?}: {}", install, err.message));
         assert_ne!(stored_anchor(&store), before, "{:?}: the anchor is stored", install);
         assert!(seal_lifted(&*store), "{:?}: the install lifted its own seal", install);
     }
@@ -8639,16 +10532,43 @@ fn an_install_breaks_a_seal_whose_lease_runs_far_ahead() {
 fn a_transient_seal_write_is_read_back() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
-        let head = Head::new(MemoryObjectStore::new(), InstallHooks { seal_write: Some(SealWriteFate::Landed), ..InstallHooks::new(store.clone()) });
-        assert_eq!(head.put_trust(&Principal::Static, &anchor).expect("landed"), TrustResult::Established, "{:?}", install);
+        let head = Head::new(
+            MemoryObjectStore::new(),
+            InstallHooks {
+                seal_write: Some(SealWriteFate::Landed),
+                ..InstallHooks::new(store.clone())
+            },
+        );
+        assert_eq!(
+            head.put_trust(&Principal::Static, &anchor).expect("landed"),
+            TrustResult::Established,
+            "{:?}",
+            install
+        );
 
         let (store, anchor) = install_fixture(install, vec![]);
-        let (before, seal_before) = (stored_anchor(&store), store.get_item(ItemKey::TrustSeal).expect("read"));
-        let head = Head::new(MemoryObjectStore::new(), InstallHooks { seal_write: Some(SealWriteFate::Lost), ..InstallHooks::new(store.clone()) });
+        let (before, seal_before) =
+            (stored_anchor(&store), store.get_item(ItemKey::TrustSeal).expect("read"));
+        let head = Head::new(
+            MemoryObjectStore::new(),
+            InstallHooks {
+                seal_write: Some(SealWriteFate::Lost),
+                ..InstallHooks::new(store.clone())
+            },
+        );
         let err = head.put_trust(&Principal::Static, &anchor).expect_err("not landed");
-        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        assert_eq!(
+            (err.status, err.retry_after_seconds),
+            (Status::ServiceUnavailable, Some(30)),
+            "{:?}: {}",
+            install,
+            err.message
+        );
         assert_eq!(err.message, INSTALL_CONTENDED);
-        assert_eq!((stored_anchor(&store), store.get_item(ItemKey::TrustSeal).expect("read")), (before, seal_before));
+        assert_eq!(
+            (stored_anchor(&store), store.get_item(ItemKey::TrustSeal).expect("read")),
+            (before, seal_before)
+        );
     }
 }
 
@@ -8660,13 +10580,33 @@ fn a_seal_write_landing_after_its_read_back_is_lifted() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
         let before = stored_anchor(&store);
-        let head = Head::new(MemoryObjectStore::new(), InstallHooks { seal_write: Some(SealWriteFate::LandsLate), ..InstallHooks::new(store.clone()) });
+        let head = Head::new(
+            MemoryObjectStore::new(),
+            InstallHooks {
+                seal_write: Some(SealWriteFate::LandsLate),
+                ..InstallHooks::new(store.clone())
+            },
+        );
 
-        let err = head.put_trust(&Principal::Static, &anchor).expect_err("not landed when read back");
-        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        let err =
+            head.put_trust(&Principal::Static, &anchor).expect_err("not landed when read back");
+        assert_eq!(
+            (err.status, err.retry_after_seconds),
+            (Status::ServiceUnavailable, Some(30)),
+            "{:?}: {}",
+            install,
+            err.message
+        );
         assert_eq!(err.message, INSTALL_CONTENDED);
         assert_eq!(stored_anchor(&store), before, "{:?}", install);
-        assert!(store.get_item(ItemKey::TrustSeal).expect("read").is_some_and(|seal| seal.contains(r#""state":"lifted""#)), "{:?}: the late seal landed and was lifted", install);
+        assert!(
+            store
+                .get_item(ItemKey::TrustSeal)
+                .expect("read")
+                .is_some_and(|seal| seal.contains(r#""state":"lifted""#)),
+            "{:?}: the late seal landed and was lifted",
+            install
+        );
     }
 }
 
@@ -8680,32 +10620,67 @@ fn an_install_raced_by_another_is_answered_from_the_anchor_stored_now() {
     for install in BOTH_INSTALLS {
         for identical in [true, false] {
             let (store, anchor) = install_fixture(install, vec![]);
-            let theirs = if identical { anchor.clone() } else { TrustAnchorDto { enabled_at: anchor.enabled_at + 1, ..anchor.clone() } };
+            let theirs = if identical {
+                anchor.clone()
+            } else {
+                TrustAnchorDto { enabled_at: anchor.enabled_at + 1, ..anchor.clone() }
+            };
             let other = store.clone();
             // The racer finishes before this install reads the seal, so this install seals; only
             // this install's reads pass through the hooks, and the racer runs once.
             let raced = Cell::new(false);
-            let head = Head::new(MemoryObjectStore::new(), InstallHooks { before_seal_read: Box::new(move |_| {
-                if raced.replace(true) {
-                    return;
-                }
-                let racer = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(other.clone()));
-                assert_eq!(racer.put_trust(&Principal::Static, &theirs).expect("the other install"), TrustResult::Established);
-                plant_head(&other, pallet_utils::PalletNamespace::User, "main", &"e".repeat(64));
-            }), ..InstallHooks::new(store.clone()) });
+            let head = Head::new(
+                MemoryObjectStore::new(),
+                InstallHooks {
+                    before_seal_read: Box::new(move |_| {
+                        if raced.replace(true) {
+                            return;
+                        }
+                        let racer =
+                            Head::new(MemoryObjectStore::new(), SharedMemoryRefs(other.clone()));
+                        assert_eq!(
+                            racer
+                                .put_trust(&Principal::Static, &theirs)
+                                .expect("the other install"),
+                            TrustResult::Established
+                        );
+                        plant_head(
+                            &other,
+                            pallet_utils::PalletNamespace::User,
+                            "main",
+                            &"e".repeat(64),
+                        );
+                    }),
+                    ..InstallHooks::new(store.clone())
+                },
+            );
 
             let result = head.put_trust(&Principal::Static, &anchor);
             match (install, identical) {
-                (_, true) => assert_eq!(result.expect("the identical anchor"), TrustResult::Unchanged, "{:?}", install),
+                (_, true) => assert_eq!(
+                    result.expect("the identical anchor"),
+                    TrustResult::Unchanged,
+                    "{:?}",
+                    install
+                ),
                 (Install::First, false) => {
                     let err = result.expect_err("another first anchor");
                     assert_eq!(err.status, Status::Conflict, "{}", err.message);
-                    assert_eq!(err.message, "This warehouse already has a different trust anchor; trust is a one-way door and cannot be replaced.");
+                    assert_eq!(
+                        err.message,
+                        "This warehouse already has a different trust anchor; trust is a one-way door and cannot be replaced."
+                    );
                 }
                 (Install::Regenesis, false) => {
                     let err = result.expect_err("another re-genesis");
                     assert_eq!(err.status, Status::Conflict, "{}", err.message);
-                    assert!(err.message.starts_with("Another re-genesis replaced this warehouse's trust anchor"), "{}", err.message);
+                    assert!(
+                        err.message.starts_with(
+                            "Another re-genesis replaced this warehouse's trust anchor"
+                        ),
+                        "{}",
+                        err.message
+                    );
                 }
             }
             assert!(seal_lifted(&*store), "{:?} {}", install, identical);
@@ -8722,16 +10697,28 @@ fn the_anchor_writes_format_read_does_not_spend_the_lifts_reserve() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
         let before = stored_anchor(&store);
-        let deadline = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + std::time::Duration::from_millis(200);
+        let deadline = std::time::SystemTime::now()
+            + SEAL_INSTALL_RESERVE
+            + std::time::Duration::from_millis(200);
         let listed_at = deadline - SEAL_LIFT_RESERVE - std::time::Duration::from_millis(1750);
         let hooks = InstallHooks::listing(store.clone(), move |_| {
-            std::thread::sleep(listed_at.duration_since(std::time::SystemTime::now()).unwrap_or_default());
+            std::thread::sleep(
+                listed_at.duration_since(std::time::SystemTime::now()).unwrap_or_default(),
+            );
         });
         hooks.gate_delay.set(Some(std::time::Duration::from_secs(1)));
         let head = Head::new(MemoryObjectStore::new(), hooks).with_deadline(deadline);
 
-        let err = head.put_trust(&Principal::Static, &anchor).expect_err("no time left for the anchor write");
-        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        let err = head
+            .put_trust(&Principal::Static, &anchor)
+            .expect_err("no time left for the anchor write");
+        assert_eq!(
+            (err.status, err.retry_after_seconds),
+            (Status::ServiceUnavailable, Some(30)),
+            "{:?}: {}",
+            install,
+            err.message
+        );
         assert_eq!(err.message, INSTALL_OUT_OF_TIME);
         assert_eq!(stored_anchor(&store), before, "{:?}", install);
         assert!(seal_lifted(&*store), "{:?}", install);
@@ -8745,7 +10732,10 @@ fn the_anchor_writes_format_read_does_not_spend_the_lifts_reserve() {
 fn an_install_lifts_its_seal_on_a_store_error() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
-        let head = Head::new(MemoryObjectStore::new(), InstallHooks { anchor_write_fails: true, ..InstallHooks::new(store.clone()) });
+        let head = Head::new(
+            MemoryObjectStore::new(),
+            InstallHooks { anchor_write_fails: true, ..InstallHooks::new(store.clone()) },
+        );
 
         let err = head.put_trust(&Principal::Static, &anchor).expect_err("the store failed");
         assert_eq!(err.status, Status::Internal, "{:?}: {}", install, err.message);
@@ -8760,7 +10750,10 @@ fn a_format_moved_under_an_install_stores_no_anchor() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
         let before = stored_anchor(&store);
-        let head = Head::new(MemoryObjectStore::new(), InstallHooks::listing(store.clone(), |refs| refs.set_format(Some("999"))));
+        let head = Head::new(
+            MemoryObjectStore::new(),
+            InstallHooks::listing(store.clone(), |refs| refs.set_format(Some("999"))),
+        );
 
         let err = head.put_trust(&Principal::Static, &anchor).expect_err("the format moved");
         assert_ne!(err.status, Status::Internal, "{:?}: {}", install, err.message);
@@ -8777,16 +10770,37 @@ fn an_install_seals_only_with_its_reserve_left() {
     for install in BOTH_INSTALLS {
         let (store, anchor) = install_fixture(install, vec![]);
         let seal_before = store.get_item(ItemKey::TrustSeal).expect("read");
-        let short = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE - std::time::Duration::from_millis(300);
-        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone())).with_deadline(short);
+        let short = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE
+            - std::time::Duration::from_millis(300);
+        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()))
+            .with_deadline(short);
         let err = head.put_trust(&Principal::Static, &anchor).expect_err("short of the reserve");
-        assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+        assert_eq!(
+            (err.status, err.retry_after_seconds),
+            (Status::ServiceUnavailable, Some(30)),
+            "{:?}: {}",
+            install,
+            err.message
+        );
         assert_eq!(err.message, INSTALL_OUT_OF_TIME);
-        assert_eq!(store.get_item(ItemKey::TrustSeal).expect("read"), seal_before, "{:?}: no seal written", install);
+        assert_eq!(
+            store.get_item(ItemKey::TrustSeal).expect("read"),
+            seal_before,
+            "{:?}: no seal written",
+            install
+        );
 
-        let enough = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + std::time::Duration::from_millis(500);
-        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone())).with_deadline(enough);
-        assert_eq!(head.put_trust(&Principal::Static, &anchor).expect("the reserve left"), TrustResult::Established, "{:?}", install);
+        let enough = std::time::SystemTime::now()
+            + SEAL_INSTALL_RESERVE
+            + std::time::Duration::from_millis(500);
+        let head = Head::new(MemoryObjectStore::new(), SharedMemoryRefs(store.clone()))
+            .with_deadline(enough);
+        assert_eq!(
+            head.put_trust(&Principal::Static, &anchor).expect("the reserve left"),
+            TrustResult::Established,
+            "{:?}",
+            install
+        );
     }
 }
 
@@ -8801,19 +10815,37 @@ fn the_steps_after_the_seal_leave_the_lift_its_reserve() {
         for (left_ms, lands) in [(2500, false), (4500, true)] {
             let (store, anchor) = install_fixture(install, vec![]);
             let before = stored_anchor(&store);
-            let deadline = std::time::SystemTime::now() + SEAL_INSTALL_RESERVE + std::time::Duration::from_millis(200);
+            let deadline = std::time::SystemTime::now()
+                + SEAL_INSTALL_RESERVE
+                + std::time::Duration::from_millis(200);
             let listed_at = deadline - std::time::Duration::from_millis(left_ms);
-            let head = Head::new(MemoryObjectStore::new(), InstallHooks::listing(store.clone(), move |_| {
-                std::thread::sleep(listed_at.duration_since(std::time::SystemTime::now()).unwrap_or_default());
-            }))
+            let head = Head::new(
+                MemoryObjectStore::new(),
+                InstallHooks::listing(store.clone(), move |_| {
+                    std::thread::sleep(
+                        listed_at.duration_since(std::time::SystemTime::now()).unwrap_or_default(),
+                    );
+                }),
+            )
             .with_deadline(deadline);
 
             let result = head.put_trust(&Principal::Static, &anchor);
             if lands {
-                assert_eq!(result.expect("time for the anchor write"), TrustResult::Established, "{:?}", install);
+                assert_eq!(
+                    result.expect("time for the anchor write"),
+                    TrustResult::Established,
+                    "{:?}",
+                    install
+                );
             } else {
                 let err = result.expect_err("no time for the anchor write");
-                assert_eq!((err.status, err.retry_after_seconds), (Status::ServiceUnavailable, Some(30)), "{:?}: {}", install, err.message);
+                assert_eq!(
+                    (err.status, err.retry_after_seconds),
+                    (Status::ServiceUnavailable, Some(30)),
+                    "{:?}: {}",
+                    install,
+                    err.message
+                );
                 assert_eq!(err.message, INSTALL_OUT_OF_TIME);
                 assert_eq!(stored_anchor(&store), before, "{:?}", install);
             }

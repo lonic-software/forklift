@@ -5,11 +5,11 @@
 //! about, and holds a `kv.text 1` value: one `text` field of UTF-8. Any writer may set or unset
 //! any cell; who wrote a value is its cell's stamp, which the content check keeps honest.
 
-use crate::util::cell_value::Table;
 use crate::model::operator::Operator;
+use crate::util::cell_value::Table;
 use crate::util::meta_tree::{
-    MetaCheckError, broken,
-    self, CellEdit, CellEnvelope, CellRead, MetaKind, MetaWriter, PalletRules, ParcelChange, Stamp,
+    self, CellEdit, CellEnvelope, CellRead, MetaCheckError, MetaKind, MetaWriter, PalletRules,
+    ParcelChange, Stamp, broken,
 };
 use crate::util::{object_utils, pallet_utils, sign_utils};
 
@@ -49,7 +49,8 @@ impl PalletRules for KvRules {
             let envelope = meta_tree::read_checked_cell(after)?;
 
             if envelope.schema == KV_TEXT_SCHEMA {
-                text_of(&envelope.value).map_err(|why| broken(format!("the value at {} {}", cell.path, why)))?;
+                text_of(&envelope.value)
+                    .map_err(|why| broken(format!("the value at {} {}", cell.path, why)))?;
             }
         }
 
@@ -101,7 +102,9 @@ pub fn validate_key(key: &str) -> Result<(), String> {
     if key.len() > MAX_KEY_BYTES {
         return Err(format!(
             "The key \"{}…\" is {} bytes long; a key may be at most {} bytes.",
-            key.chars().take(32).collect::<String>(), key.len(), MAX_KEY_BYTES
+            key.chars().take(32).collect::<String>(),
+            key.len(),
+            MAX_KEY_BYTES
         ));
     }
 
@@ -112,7 +115,9 @@ pub fn validate_key(key: &str) -> Result<(), String> {
 pub fn validate_value(text: &str) -> Result<(), String> {
     if text.len() > MAX_VALUE_BYTES {
         return Err(format!(
-            "The value is {} bytes long; a value may be at most {} bytes.", text.len(), MAX_VALUE_BYTES
+            "The value is {} bytes long; a value may be at most {} bytes.",
+            text.len(),
+            MAX_VALUE_BYTES
         ));
     }
 
@@ -167,7 +172,11 @@ fn text_of(table: &Table) -> Result<String, String> {
     };
 
     if text.len() > MAX_VALUE_BYTES {
-        return Err(format!("is {} bytes long, over the {}-byte limit", text.len(), MAX_VALUE_BYTES));
+        return Err(format!(
+            "is {} bytes long, over the {}-byte limit",
+            text.len(),
+            MAX_VALUE_BYTES
+        ));
     }
 
     Ok(text.to_string())
@@ -214,15 +223,22 @@ fn read_value(read: CellRead) -> (KvValue, Option<Stamp>) {
 /// # Returns
 /// * `Ok(Some(hash))` - The new head.
 /// * `Ok(None)`       - The key already held exactly this value from this writer.
-pub fn set(subject: &str,
-           key: &str,
-           text: &str,
-           writer: &MetaWriter,
-           actor: &Operator) -> Result<Option<String>, String> {
+pub fn set(
+    subject: &str,
+    key: &str,
+    text: &str,
+    writer: &MetaWriter,
+    actor: &Operator,
+) -> Result<Option<String>, String> {
     validate_key(key)?;
     validate_value(text)?;
 
-    let edit = meta_tree::set_cell(&cell_path(subject, key), &writer.stamp(actor), KV_TEXT_SCHEMA, &text_value(text))?;
+    let edit = meta_tree::set_cell(
+        &cell_path(subject, key),
+        &writer.stamp(actor),
+        KV_TEXT_SCHEMA,
+        &text_value(text),
+    )?;
     let description = format!("manifest set {} {}", subject, key);
 
     meta_tree::stack_meta_edits(KV_PALLET_NAME, &KvRules, writer, &[edit], actor, &description)
@@ -230,10 +246,12 @@ pub fn set(subject: &str,
 
 /// Remove a key from a subject, as one parcel by `writer`. A key that holds no value is an
 /// error.
-pub fn unset(subject: &str,
-             key: &str,
-             writer: &MetaWriter,
-             actor: &Operator) -> Result<String, String> {
+pub fn unset(
+    subject: &str,
+    key: &str,
+    writer: &MetaWriter,
+    actor: &Operator,
+) -> Result<String, String> {
     validate_key(key)?;
 
     if get(subject, key)?.is_none() {
@@ -255,11 +273,13 @@ pub fn get(subject: &str, key: &str) -> Result<Option<KvEntry>, String> {
         return Ok(None);
     };
 
-    Ok(meta_tree::read_cell(KV_PALLET_NAME, &head, &KvRules, &cell_path(subject, key))?.map(|read| {
-        let (value, stamp) = read_value(read);
+    Ok(meta_tree::read_cell(KV_PALLET_NAME, &head, &KvRules, &cell_path(subject, key))?.map(
+        |read| {
+            let (value, stamp) = read_value(read);
 
-        KvEntry { subject: subject.to_string(), key: key.to_string(), value, stamp }
-    }))
+            KvEntry { subject: subject.to_string(), key: key.to_string(), value, stamp }
+        },
+    ))
 }
 
 /// Every cell at the local head, or only a subject's, in path order.
@@ -271,8 +291,9 @@ pub fn list(subject: Option<&str>) -> Result<Vec<KvEntry>, String> {
     let mut entries = Vec::new();
 
     for (path, read) in state.cells {
-        let (cell_subject, key) = parse_cell_path(&path)
-            .map_err(|why| format!("The @{} pallet holds a cell outside its layout: {}.", KV_PALLET_NAME, why))?;
+        let (cell_subject, key) = parse_cell_path(&path).map_err(|why| {
+            format!("The @{} pallet holds a cell outside its layout: {}.", KV_PALLET_NAME, why)
+        })?;
 
         if subject.is_some_and(|subject| subject != cell_subject) {
             continue;
@@ -314,12 +335,14 @@ pub fn log(subject: &str, key: &str) -> Result<Vec<KvChange>, String> {
 
     let mut changes = Vec::new();
 
-    for entry in meta_tree::cell_history(KV_PALLET_NAME, &head, &KvRules, &cell_path(subject, key))? {
+    for entry in meta_tree::cell_history(KV_PALLET_NAME, &head, &KvRules, &cell_path(subject, key))?
+    {
         let parcel = object_utils::load_parcel(&entry.parcel)?;
         let action = parcel.actions.first();
 
         changes.push(KvChange {
-            signer: sign_utils::load_parcel_signature(&entry.parcel)?.map(|signature| signature.key_id),
+            signer: sign_utils::load_parcel_signature(&entry.parcel)?
+                .map(|signature| signature.key_id),
             operator: action.map(|action| action.operator.identifier.clone()).unwrap_or_default(),
             timestamp: action.map(|action| action.timestamp.timestamp()).unwrap_or_default(),
             value: entry.after.map(|read| read_value(read).0),
@@ -350,10 +373,10 @@ mod tests {
         assert_eq!(parse_cell_path(&path).unwrap(), (subject(), "ci".to_string()));
 
         for wrong in [
-            format!("{}/ci", subject()),                // no fan
-            format!("cd/{}/ci", subject()),             // the wrong fan
-            format!("ab/{}/ci/deeper", subject()),      // below a key
-            "ab/abc/ci".to_string(),                    // not a parcel hash
+            format!("{}/ci", subject()),           // no fan
+            format!("cd/{}/ci", subject()),        // the wrong fan
+            format!("ab/{}/ci/deeper", subject()), // below a key
+            "ab/abc/ci".to_string(),               // not a parcel hash
             format!("ab/{}/{}", subject(), "k".repeat(MAX_KEY_BYTES + 1)),
         ] {
             assert!(parse_cell_path(&wrong).is_err(), "{} must not parse", wrong);
@@ -390,7 +413,10 @@ mod tests {
     #[test]
     fn a_resolution_names_a_subject_or_one_of_its_keys() {
         assert_eq!(KvRules.resolution_path(&subject()).unwrap(), format!("ab/{}", subject()));
-        assert_eq!(KvRules.resolution_path(&format!("{}/ci", subject())).unwrap(), cell_path(&subject(), "ci"));
+        assert_eq!(
+            KvRules.resolution_path(&format!("{}/ci", subject())).unwrap(),
+            cell_path(&subject(), "ci")
+        );
         assert!(KvRules.resolution_path("main/ci").is_err(), "a revision is not a subject here");
         assert!(KvRules.resolution_path(&format!("{}/a/b", subject())).is_err());
 

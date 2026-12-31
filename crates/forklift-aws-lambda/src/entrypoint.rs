@@ -40,25 +40,27 @@
 //! [`Scratch::shared`](crate::scratch::Scratch::shared) — both must key on the same warehouse
 //! id).
 
-use http::{header, Method, Request, Response, StatusCode};
+use http::{Method, Request, Response, StatusCode, header};
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 
 use forklift_core::model::remote::{
-    CommitLiftRequest, ErrorResponse, HoldsRequest, HoldsResponse, MissingObjectsRequest,
-    MissingObjectsResponse, RefUpdateRequest,
-    ResolveRequest, ResolveResponse, TrustAnchorDto, UploadTargetsRequest, MAX_MISSING_BATCH,
-    MAX_UPLOAD_TARGETS_BATCH, distinct_resolve_identifiers, BATCH_CUT_BUDGET, BATCH_CUT_DEADLINE, BATCH_HEADER,
-    LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY,
+    BATCH_CUT_BUDGET, BATCH_CUT_DEADLINE, BATCH_HEADER, CommitLiftRequest, ErrorResponse,
+    HoldsRequest, HoldsResponse, LIFT_COMMIT_HEADER, LIFT_COMMIT_NOT_READY, MAX_MISSING_BATCH,
+    MAX_UPLOAD_TARGETS_BATCH, MissingObjectsRequest, MissingObjectsResponse, RefUpdateRequest,
+    ResolveRequest, ResolveResponse, TrustAnchorDto, UploadTargetsRequest,
+    distinct_resolve_identifiers,
 };
 use forklift_core::util::authority_utils::Principal;
-use forklift_core::util::pallet_utils::{validate_pallet_name, DEFAULT_PALLET_NAME};
+use forklift_core::util::pallet_utils::{DEFAULT_PALLET_NAME, validate_pallet_name};
 use forklift_core::util::token_utils::{Bearer, Credentials, TokenDigest};
 use forklift_core::util::warehouse_utils;
 
 use crate::aws::AwsConfig;
 use crate::error::{HeadError, HeadResult};
-use crate::head::{BatchCut, BatchDelivery, Head, ObjectReadResult, ObjectWriteResult, TrustResult};
+use crate::head::{
+    BatchCut, BatchDelivery, Head, ObjectReadResult, ObjectWriteResult, TrustResult,
+};
 use crate::store::{ObjectStore, RefStore, SignatureOutcome};
 
 /// How the deployment addresses warehouses, the serverless twin of `forklift-server`'s
@@ -99,8 +101,9 @@ fn config_from(var: impl Fn(&str) -> Option<String>) -> Result<(AwsConfig, Routi
 
     let (warehouse_id, routing) = match var("FORKLIFT_WAREHOUSE_ID") {
         Some(id) if !id.is_empty() => {
-            warehouse_utils::validate_warehouse_id(&id)
-                .map_err(|e| format!("The FORKLIFT_WAREHOUSE_ID environment variable is invalid: {}", e))?;
+            warehouse_utils::validate_warehouse_id(&id).map_err(|e| {
+                format!("The FORKLIFT_WAREHOUSE_ID environment variable is invalid: {}", e)
+            })?;
             (id.clone(), Routing::Single(id))
         }
         // No fixed id: the id travels in the path, so the config carries a placeholder the
@@ -121,8 +124,9 @@ fn config_from(var: impl Fn(&str) -> Option<String>) -> Result<(AwsConfig, Routi
     let default_pallet = var("FORKLIFT_DEFAULT_PALLET")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| DEFAULT_PALLET_NAME.to_string());
-    validate_pallet_name(&default_pallet)
-        .map_err(|e| format!("The FORKLIFT_DEFAULT_PALLET environment variable is invalid: {}", e))?;
+    validate_pallet_name(&default_pallet).map_err(|e| {
+        format!("The FORKLIFT_DEFAULT_PALLET environment variable is invalid: {}", e)
+    })?;
     config = config.with_default_pallet(default_pallet);
 
     Ok((config, routing))
@@ -132,7 +136,9 @@ fn config_from(var: impl Fn(&str) -> Option<String>) -> Result<(AwsConfig, Routi
 fn require_var(var: &impl Fn(&str) -> Option<String>, name: &str) -> Result<String, String> {
     match var(name) {
         None => Err(format!("The {} environment variable must be set.", name)),
-        Some(value) if value.is_empty() => Err(format!("The {} environment variable must not be empty.", name)),
+        Some(value) if value.is_empty() => {
+            Err(format!("The {} environment variable must not be empty.", name))
+        }
         Some(value) => Ok(value),
     }
 }
@@ -207,14 +213,15 @@ fn auth_from(var: impl Fn(&str) -> Option<String>) -> Result<AuthConfig, String>
             .to_string());
     }
 
-    let static_token = var("FORKLIFT_TOKEN_SHA256")
-        .map(|hex| TokenDigest::parse_hex(&hex))
-        .transpose()
-        .map_err(|e| format!("The FORKLIFT_TOKEN_SHA256 environment variable is invalid: {}.", e))?;
+    let static_token =
+        var("FORKLIFT_TOKEN_SHA256").map(|hex| TokenDigest::parse_hex(&hex)).transpose().map_err(
+            |e| format!("The FORKLIFT_TOKEN_SHA256 environment variable is invalid: {}.", e),
+        )?;
 
     let operators = match var("FORKLIFT_OPERATOR_TOKENS") {
-        Some(json) => parse_operator_tokens(&json)
-            .map_err(|e| format!("The FORKLIFT_OPERATOR_TOKENS environment variable is invalid: {}.", e))?,
+        Some(json) => parse_operator_tokens(&json).map_err(|e| {
+            format!("The FORKLIFT_OPERATOR_TOKENS environment variable is invalid: {}.", e)
+        })?,
         None => Vec::new(),
     };
 
@@ -252,7 +259,10 @@ fn parse_operator_tokens(json: &str) -> Result<Vec<(TokenDigest, String)>, Strin
                     write!(f, "an object mapping token digests to office identifiers")
                 }
 
-                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Entries, A::Error> {
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<Entries, A::Error> {
                     let mut entries = Vec::new();
                     while let Some(entry) = map.next_entry::<String, String>()? {
                         entries.push(entry);
@@ -287,11 +297,7 @@ fn strip_bearer_prefix(value: &str) -> Option<&str> {
 
     let prefix = value.get(..SCHEME_LEN)?;
 
-    if prefix.eq_ignore_ascii_case("bearer ") {
-        value.get(SCHEME_LEN..)
-    } else {
-        None
-    }
+    if prefix.eq_ignore_ascii_case("bearer ") { value.get(SCHEME_LEN..) } else { None }
 }
 
 /// The `401` this seam answers on any failure — a missing header, a non-`Bearer` scheme, a
@@ -395,8 +401,12 @@ where
 /// A single-warehouse head serves the one warehouse its deployer configured, and there the
 /// office rules alone decide. An anchor, once present, is never removed (a re-genesis replaces
 /// it), so the warehouse cannot fall back out of this check before the route commits.
-fn require_set_up_for<O, R>(routing: &Routing, head: &Head<O, R>, caller: &Principal, route: &Route)
-    -> HeadResult<()>
+fn require_set_up_for<O, R>(
+    routing: &Routing,
+    head: &Head<O, R>,
+    caller: &Principal,
+    route: &Route,
+) -> HeadResult<()>
 where
     O: ObjectStore,
     R: RefStore,
@@ -463,10 +473,7 @@ enum Route {
 /// prefix in multi mode. A path that matches nothing is a `404`; an invalid warehouse id is a
 /// `422` (the same shape `forklift-server` gives). A captured segment that does not
 /// percent-decode to UTF-8 is also a `422`, where `forklift-server` answers `400` (see [`param`]).
-fn resolve_route<B>(
-    routing: &Routing,
-    request: &Request<B>,
-) -> HeadResult<(String, Route)> {
+fn resolve_route<B>(routing: &Routing, request: &Request<B>) -> HeadResult<(String, Route)> {
     let path = request.uri().path();
     let method = request.method();
 
@@ -491,7 +498,8 @@ fn resolve_route<B>(
         },
     };
 
-    let route = match_endpoint(method, rest, request.uri().query())?.ok_or_else(|| not_found(path))?;
+    let route =
+        match_endpoint(method, rest, request.uri().query())?.ok_or_else(|| not_found(path))?;
 
     Ok((warehouse_id, route))
 }
@@ -499,7 +507,11 @@ fn resolve_route<B>(
 /// Match the protocol endpoint (everything after the optional `/warehouses/{id}` prefix).
 /// `None` for an unknown path/method pair, which the caller turns into a `404`; a captured
 /// segment or query value that does not percent-decode to UTF-8 is a `422`.
-fn match_endpoint(method: &Method, segments: &[&str], query: Option<&str>) -> HeadResult<Option<Route>> {
+fn match_endpoint(
+    method: &Method,
+    segments: &[&str],
+    query: Option<&str>,
+) -> HeadResult<Option<Route>> {
     // An empty segment in the path as received matches no route, as on `forklift-server`, whose
     // captures never match an empty segment. A pallet name is the exception: it is the rest of the
     // path, so an empty component reaches the handler, which refuses it like any other invalid
@@ -535,17 +547,25 @@ fn match_endpoint(method: &Method, segments: &[&str], query: Option<&str>) -> He
         (&Method::GET, ["signatures", hash]) => Some(Route::SignatureGet(param(hash)?)),
         (&Method::PUT, ["signatures", hash]) => Some(Route::SignaturePut(param(hash)?)),
         (&Method::PUT, ["trust"]) => Some(Route::PutTrust),
-        (&Method::POST, ["pallets", name @ ..]) if is_tail(name) => Some(Route::RefUpdate(pallet_name(name)?)),
+        (&Method::POST, ["pallets", name @ ..]) if is_tail(name) => {
+            Some(Route::RefUpdate(pallet_name(name)?))
+        }
         (&Method::DELETE, ["pallets", name @ ..]) if is_tail(name) => Some(Route::RefDelete {
             name: pallet_name(name)?,
             old_head: query_param(query, "old_head")?.ok_or_else(|| {
-                HeadError::unprocessable("A pallet delete names the head it deletes: ?old_head=<hash>.")
+                HeadError::unprocessable(
+                    "A pallet delete names the head it deletes: ?old_head=<hash>.",
+                )
             })?,
         }),
-        (&Method::POST, ["holds", name @ ..]) if is_tail(name) => Some(Route::Holds(pallet_name(name)?)),
+        (&Method::POST, ["holds", name @ ..]) if is_tail(name) => {
+            Some(Route::Holds(pallet_name(name)?))
+        }
         (&Method::POST, ["resolve"]) => Some(Route::Resolve),
         (&Method::GET, ["bundles", "latest"]) => Some(Route::BundleLatest),
-        (&Method::POST, ["withheld", hash, "recipe", "target"]) => Some(Route::WithheldIntakeTarget(param(hash)?)),
+        (&Method::POST, ["withheld", hash, "recipe", "target"]) => {
+            Some(Route::WithheldIntakeTarget(param(hash)?))
+        }
         (&Method::POST, ["withheld", hash, "recipe"]) => Some(Route::WithheldIntake(param(hash)?)),
         _ => None,
     })
@@ -575,7 +595,9 @@ fn pallet_name(segments: &[&str]) -> HeadResult<String> {
 fn param(segment: &str) -> HeadResult<String> {
     percent_decode_str(segment).decode_utf8().map(|value| value.into_owned()).map_err(|_| {
         HeadError::unprocessable(format!(
-            "The value {} is not UTF-8 once percent-decoded.", segment))
+            "The value {} is not UTF-8 once percent-decoded.",
+            segment
+        ))
     })
 }
 
@@ -589,7 +611,8 @@ fn session_id(session: &str) -> HeadResult<String> {
         Ok(session.to_string())
     } else {
         Err(HeadError::unprocessable(format!(
-            "The lift session {:?} is not a session id (ASCII letters, digits and '-').", session
+            "The lift session {:?} is not a session id (ASCII letters, digits and '-').",
+            session
         )))
     }
 }
@@ -645,8 +668,12 @@ fn signature_put_status(outcome: SignatureOutcome) -> StatusCode {
 
 /// Call the `Head` method a route names and shape its outcome into a response. Returning a
 /// [`HeadError`] here funnels every failure through the one status/JSON-body mapping.
-fn dispatch<O, R>(head: &Head<O, R>, caller: &Principal, route: Route, body: Vec<u8>)
-    -> HeadResult<Response<Vec<u8>>>
+fn dispatch<O, R>(
+    head: &Head<O, R>,
+    caller: &Principal,
+    route: Route,
+    body: Vec<u8>,
+) -> HeadResult<Response<Vec<u8>>>
 where
     O: ObjectStore,
     R: RefStore,
@@ -686,7 +713,9 @@ where
                     BatchCut::Budget => BATCH_CUT_BUDGET,
                     BatchCut::Deadline => BATCH_CUT_DEADLINE,
                 };
-                response.headers_mut().insert(BATCH_HEADER, header::HeaderValue::from_static(value));
+                response
+                    .headers_mut()
+                    .insert(BATCH_HEADER, header::HeaderValue::from_static(value));
             }
             Ok(response)
         }
@@ -700,8 +729,9 @@ where
             match head.object_put(caller, session.as_deref(), &hash, &body)? {
                 ObjectWriteResult::Stored { created: true } => Ok(empty(StatusCode::CREATED)),
                 ObjectWriteResult::Stored { created: false } => Ok(empty(StatusCode::OK)),
-                ObjectWriteResult::Redirect(url) =>
-                    Ok(redirect(&url, StatusCode::TEMPORARY_REDIRECT)),
+                ObjectWriteResult::Redirect(url) => {
+                    Ok(redirect(&url, StatusCode::TEMPORARY_REDIRECT))
+                }
             }
         }
 
@@ -747,7 +777,10 @@ where
             let request: ResolveRequest<'static> = parse_json(&body)?;
             distinct_resolve_identifiers(&request.identifiers).map_err(HeadError::unprocessable)?;
 
-            Ok(json_response(StatusCode::OK, &ResolveResponse { names: std::collections::BTreeMap::new() }))
+            Ok(json_response(
+                StatusCode::OK,
+                &ResolveResponse { names: std::collections::BTreeMap::new() },
+            ))
         }
 
         // A bundle builder is periodic ECS work (DESIGN.html §4.3/§4.6); until one runs
@@ -759,7 +792,13 @@ where
         Route::CommitLift(session) => {
             let request: CommitLiftRequest = parse_json(&body)?;
             reject_oversized_commit(request.control_plane.len(), request.blobs.len())?;
-            head.commit_lift(caller, &session, &request.control_plane, &request.blobs, request.more)?;
+            head.commit_lift(
+                caller,
+                &session,
+                &request.control_plane,
+                &request.blobs,
+                request.more,
+            )?;
             Ok(empty(StatusCode::OK))
         }
 
@@ -792,19 +831,17 @@ fn validate_warehouse_id(id: &str) -> HeadResult<()> {
 /// that sends one is routed to the same `422 SessionRequired` a missing parameter gets, instead
 /// of a `307` that stages the upload somewhere it can never be promoted from.
 fn query_param(query: Option<&str>, key: &str) -> HeadResult<Option<String>> {
-    let Some(value) = query.and_then(|query| query.split('&').find_map(|pair| {
-        let (name, value) = pair.split_once('=')?;
-        (name == key).then_some(value)
-    })) else {
+    let Some(value) = query.and_then(|query| {
+        query.split('&').find_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            (name == key).then_some(value)
+        })
+    }) else {
         return Ok(None);
     };
 
     let value = param(value)?;
-    if value.trim().is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(value))
-    }
+    if value.trim().is_empty() { Ok(None) } else { Ok(Some(value)) }
 }
 
 /// The `404` for a path this head does not serve (an unknown route, a wrong method, or a
@@ -836,10 +873,9 @@ fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response<Vec<u8>
             .expect("a valid JSON response"),
         // Serializing our own response types cannot fail in practice; surface it as a 500
         // rather than panicking in a request handler.
-        Err(e) => error_response(HeadError::internal(format!(
-            "Error while encoding the response: {}",
-            e
-        ))),
+        Err(e) => {
+            error_response(HeadError::internal(format!("Error while encoding the response: {}", e)))
+        }
     }
 }
 
@@ -919,7 +955,9 @@ fn error_response(error: HeadError) -> Response<Vec<u8>> {
     // the single point its taxonomy meets `http`.
     let status = match names_unreadable_object(&error.message) {
         true => StatusCode::INTERNAL_SERVER_ERROR,
-        false => StatusCode::from_u16(error.status.as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        false => {
+            StatusCode::from_u16(error.status.as_u16()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+        }
     };
 
     let commit_not_ready = error.commit_not_ready;
@@ -978,7 +1016,11 @@ fn error_response(error: HeadError) -> Response<Vec<u8>> {
 fn error_body(status: StatusCode, message: String) -> ErrorResponse {
     if status == StatusCode::INTERNAL_SERVER_ERROR && names_unreadable_object(&message) {
         eprintln!("forklift-aws-lambda: internal error: {}", message);
-        return ErrorResponse { error: "An internal error occurred.".to_string(), code: None, next_step: None };
+        return ErrorResponse {
+            error: "An internal error occurred.".to_string(),
+            code: None,
+            next_step: None,
+        };
     }
 
     if let Some((code, human, next_step)) = forklift_core::error::deframe(&message) {
@@ -1008,7 +1050,7 @@ fn error_body(status: StatusCode, message: String) -> ErrorResponse {
 /// or witness alone (`withheld::Damage`). No step: what mends either is an edit of the table, which
 /// only its operator can make.
 fn damaged_item_refusal(message: &str) -> Option<String> {
-    use forklift_core::error::{frames_code, CoreError, RefusalCode};
+    use forklift_core::error::{CoreError, RefusalCode, frames_code};
 
     let (code, what) = if frames_code(message, RefusalCode::TombstonesDamaged) {
         (
@@ -1050,9 +1092,9 @@ fn names_unreadable_object(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
-    use forklift_core::util::sign_utils;
     use forklift_core::util::scope_utils;
+    use forklift_core::util::sign_utils;
+    use std::collections::HashMap;
 
     /// A refusal that ends by itself, such as a running upgrade's, is a `503` whose `Retry-After`
     /// carries its seconds; one with none carries no header. Revert: drop the header → red.
@@ -1061,7 +1103,10 @@ mod tests {
         let response = error_response(HeadError::retry_after("being upgraded", 30));
 
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(response.headers().get(header::RETRY_AFTER).and_then(|value| value.to_str().ok()), Some("30"));
+        assert_eq!(
+            response.headers().get(header::RETRY_AFTER).and_then(|value| value.to_str().ok()),
+            Some("30")
+        );
 
         let response = error_response(HeadError::conflict("in another format"));
         assert_eq!(response.status(), StatusCode::CONFLICT);
@@ -1077,13 +1122,21 @@ mod tests {
     fn a_damaged_item_is_a_coded_503_that_is_never_retried_and_names_no_item() {
         let rows = [
             (
-                crate::aws::dynamo::damaged_pallet_item("pallet#secret-plans", "it carries neither a head nor a tombstone"),
+                crate::aws::dynamo::damaged_pallet_item(
+                    "pallet#secret-plans",
+                    "it carries neither a head nor a tombstone",
+                ),
                 "secret-plans",
                 "tombstones_damaged",
                 "A pallet's item in the warehouse's table does not read",
             ),
             (
-                crate::withheld::Damage::Unreadable { row: crate::withheld::Row::Item, hash: &"c".repeat(64), why: "eof".to_string() }.refusal(),
+                crate::withheld::Damage::Unreadable {
+                    row: crate::withheld::Row::Item,
+                    hash: &"c".repeat(64),
+                    why: "eof".to_string(),
+                }
+                .refusal(),
                 "cccccccc",
                 "withheld_damaged",
                 "An item in the warehouse's table that records content its host withholds does not read or is missing",
@@ -1100,8 +1153,17 @@ mod tests {
                     HeadError::retry_after(message.clone(), 30),
                 ] {
                     let response = error_response(error);
-                    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "status: {}", message);
-                    assert!(response.headers().get(header::RETRY_AFTER).is_none(), "Retry-After: {}", message);
+                    assert_eq!(
+                        response.status(),
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "status: {}",
+                        message
+                    );
+                    assert!(
+                        response.headers().get(header::RETRY_AFTER).is_none(),
+                        "Retry-After: {}",
+                        message
+                    );
 
                     let body: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
                     assert_eq!(body["code"], code, "code: {}", body);
@@ -1115,7 +1177,11 @@ mod tests {
         // Any other store failure stays the hidden 500.
         let response = error_response(HeadError::internal("DynamoDB query failed: throttled"));
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(String::from_utf8(response.body().clone()).unwrap().contains("An internal error occurred."));
+        assert!(
+            String::from_utf8(response.body().clone())
+                .unwrap()
+                .contains("An internal error occurred.")
+        );
     }
 
     /// FORK-449: an `object_unreadable` refusal, framed at the start or wrapped inside another
@@ -1128,16 +1194,23 @@ mod tests {
             forklift_core::error::RefusalCode::ObjectUnreadable,
             "Object abc is corrupt: \"/tmp/scratch/ab/c\" does not decompress.",
             "forklift heal",
-        ).into();
+        )
+        .into();
         let wrapped = format!("Error while serving the fetch: {}", framed);
 
         for message in [framed, wrapped] {
-            for error in [HeadError::not_found(message.clone()), HeadError::internal(message.clone())] {
+            for error in
+                [HeadError::not_found(message.clone()), HeadError::internal(message.clone())]
+            {
                 let response = error_response(error);
                 assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR, "{}", message);
                 let body = String::from_utf8(response.body().clone()).unwrap();
                 assert!(body.contains("An internal error occurred."), "{}", body);
-                assert!(!body.contains("object_unreadable") && !body.contains("scratch"), "{}", body);
+                assert!(
+                    !body.contains("object_unreadable") && !body.contains("scratch"),
+                    "{}",
+                    body
+                );
             }
         }
     }
@@ -1152,8 +1225,12 @@ mod tests {
             let framed: String = scope_utils::chunked_transport_refusal("big.bin").into();
             let body = error_body(status, framed);
 
-            assert_eq!(body.code.as_deref(), Some(scope_utils::CODE_CHUNKED_TRANSPORT_UNSUPPORTED),
-                "code carried at {}", status);
+            assert_eq!(
+                body.code.as_deref(),
+                Some(scope_utils::CODE_CHUNKED_TRANSPORT_UNSUPPORTED),
+                "code carried at {}",
+                status
+            );
             assert!(body.next_step.is_some());
             assert!(body.error.contains("big.bin"), "{}", body.error);
             assert!(!body.error.contains('\u{1f}'), "no frame leaks: {:?}", body.error);
@@ -1170,14 +1247,20 @@ mod tests {
         );
         assert_eq!(body.error, "An internal error occurred.");
         assert!(body.code.is_none());
-        assert!(!body.error.contains("forklift-prod-abc123"), "infra detail hidden: {}", body.error);
+        assert!(
+            !body.error.contains("forklift-prod-abc123"),
+            "infra detail hidden: {}",
+            body.error
+        );
     }
 
     /// A variable source holding `overrides` on top of the two required names.
     fn env_with(overrides: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let mut vars: std::collections::HashMap<String, String> = [
-            ("FORKLIFT_S3_BUCKET", "bucket"), ("FORKLIFT_DYNAMODB_TABLE", "table"),
-        ].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let mut vars: std::collections::HashMap<String, String> =
+            [("FORKLIFT_S3_BUCKET", "bucket"), ("FORKLIFT_DYNAMODB_TABLE", "table")]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
         for (key, value) in overrides {
             vars.insert(key.to_string(), value.to_string());
         }
@@ -1204,8 +1287,10 @@ mod tests {
         assert!(matches!(routing, Routing::Multi), "an empty id selects multi routing");
 
         let (_, routing) = config_from(env_with(&[
-            ("FORKLIFT_WAREHOUSE_ID", "acme"), ("FORKLIFT_DEFAULT_PALLET", "trunk"),
-        ])).unwrap();
+            ("FORKLIFT_WAREHOUSE_ID", "acme"),
+            ("FORKLIFT_DEFAULT_PALLET", "trunk"),
+        ]))
+        .unwrap();
         assert!(matches!(routing, Routing::Single(ref id) if id == "acme"));
     }
 
@@ -1227,7 +1312,11 @@ mod tests {
         assert_eq!(read(Some("session=")), None, "an empty value is absent");
         assert_eq!(read(Some("session=   ")), None, "a whitespace-only value is absent");
         assert_eq!(read(Some("session=%20")), None, "decoded, an encoded space is whitespace too");
-        assert_eq!(read(Some("session=%61bc")), Some("abc".to_string()), "decoded as a path parameter");
+        assert_eq!(
+            read(Some("session=%61bc")),
+            Some("abc".to_string()),
+            "decoded as a path parameter"
+        );
         assert!(query_param(Some("session=%FF"), "session").is_err(), "not UTF-8 once decoded");
         assert_eq!(read(Some("other=abc")), None, "a different key");
         assert_eq!(read(Some("session=abc&other=x")), Some("abc".to_string()));
@@ -1290,17 +1379,25 @@ mod tests {
 
     /// Credentials of a shared bearer `token` alone.
     fn static_auth(token: &str) -> AuthConfig {
-        AuthConfig::Credentials(Credentials::new(Some(TokenDigest::of_token(token).unwrap()), Vec::new()).unwrap())
+        AuthConfig::Credentials(
+            Credentials::new(Some(TokenDigest::of_token(token).unwrap()), Vec::new()).unwrap(),
+        )
     }
 
     /// Credentials of a shared bearer and one operator token per `(token, identifier)`.
     fn operator_auth(static_token: Option<&str>, operators: &[(&str, &str)]) -> AuthConfig {
         let operators = operators
             .iter()
-            .map(|(token, identifier)| (TokenDigest::of_token(token).unwrap(), identifier.to_string()))
+            .map(|(token, identifier)| {
+                (TokenDigest::of_token(token).unwrap(), identifier.to_string())
+            })
             .collect();
         AuthConfig::Credentials(
-            Credentials::new(static_token.map(|token| TokenDigest::of_token(token).unwrap()), operators).unwrap(),
+            Credentials::new(
+                static_token.map(|token| TokenDigest::of_token(token).unwrap()),
+                operators,
+            )
+            .unwrap(),
         )
     }
 
@@ -1312,9 +1409,16 @@ mod tests {
         let digest = hex_digest("secret");
         let ada = hex_digest("ada-token");
 
-        assert_eq!(auth_from(vars(&[("FORKLIFT_TOKEN_SHA256", &digest)])).unwrap(), static_auth("secret"));
         assert_eq!(
-            auth_from(vars(&[("FORKLIFT_OPERATOR_TOKENS", &format!(r#"{{"{}":"ada@example"}}"#, ada))])).unwrap(),
+            auth_from(vars(&[("FORKLIFT_TOKEN_SHA256", &digest)])).unwrap(),
+            static_auth("secret")
+        );
+        assert_eq!(
+            auth_from(vars(&[(
+                "FORKLIFT_OPERATOR_TOKENS",
+                &format!(r#"{{"{}":"ada@example"}}"#, ada)
+            )]))
+            .unwrap(),
             operator_auth(None, &[("ada-token", "ada@example")])
         );
         assert_eq!(
@@ -1326,9 +1430,17 @@ mod tests {
             operator_auth(Some("secret"), &[("ada-token", "ada@example")])
         );
 
-        assert_eq!(auth_from(vars(&[])).unwrap(), AuthConfig::Closed, "nothing configured is closed");
+        assert_eq!(
+            auth_from(vars(&[])).unwrap(),
+            AuthConfig::Closed,
+            "nothing configured is closed"
+        );
         assert_eq!(auth_from(vars(&[("FORKLIFT_OPEN_ACCESS", "1")])).unwrap(), AuthConfig::Open);
-        assert_eq!(auth_from(vars(&[("FORKLIFT_OPEN_ACCESS", "yes")])).unwrap(), AuthConfig::Closed, "only \"1\"");
+        assert_eq!(
+            auth_from(vars(&[("FORKLIFT_OPEN_ACCESS", "yes")])).unwrap(),
+            AuthConfig::Closed,
+            "only \"1\""
+        );
         assert_eq!(
             auth_from(vars(&[("FORKLIFT_OPERATOR_TOKENS", "{}")])).unwrap(),
             AuthConfig::Closed,
@@ -1337,19 +1449,33 @@ mod tests {
 
         let refused = |source: &[(&str, &str)], why: &str| {
             let error = auth_from(vars(source)).expect_err(why);
-            assert!(!error.contains("secret"), "{}: the error must not echo a credential: {}", why, error);
+            assert!(
+                !error.contains("secret"),
+                "{}: the error must not echo a credential: {}",
+                why,
+                error
+            );
             error
         };
 
         let leftover = refused(&[("FORKLIFT_TOKEN", "secret")], "a plaintext token");
         assert!(leftover.contains("FORKLIFT_TOKEN_SHA256"), "{}", leftover);
-        refused(&[("FORKLIFT_TOKEN", "secret"), ("FORKLIFT_TOKEN_SHA256", &digest)], "a plaintext token beside its digest");
+        refused(
+            &[("FORKLIFT_TOKEN", "secret"), ("FORKLIFT_TOKEN_SHA256", &digest)],
+            "a plaintext token beside its digest",
+        );
         refused(&[("FORKLIFT_TOKEN", "")], "even an empty plaintext token");
 
-        let open = refused(&[("FORKLIFT_TOKEN_SHA256", &digest), ("FORKLIFT_OPEN_ACCESS", "1")], "open beside a digest");
+        let open = refused(
+            &[("FORKLIFT_TOKEN_SHA256", &digest), ("FORKLIFT_OPEN_ACCESS", "1")],
+            "open beside a digest",
+        );
         assert!(open.contains("FORKLIFT_OPEN_ACCESS"), "{}", open);
         refused(
-            &[("FORKLIFT_OPERATOR_TOKENS", &format!(r#"{{"{}":"ada@example"}}"#, ada)), ("FORKLIFT_OPEN_ACCESS", "1")],
+            &[
+                ("FORKLIFT_OPERATOR_TOKENS", &format!(r#"{{"{}":"ada@example"}}"#, ada)),
+                ("FORKLIFT_OPEN_ACCESS", "1"),
+            ],
             "open beside operator tokens",
         );
 
@@ -1359,21 +1485,36 @@ mod tests {
 
         refused(&[("FORKLIFT_OPERATOR_TOKENS", "not json")], "malformed JSON");
         refused(&[("FORKLIFT_OPERATOR_TOKENS", &format!(r#"["{}"]"#, ada))], "not an object");
-        refused(&[("FORKLIFT_OPERATOR_TOKENS", &format!(r#"{{"{}":7}}"#, ada))], "a non-string identifier");
-        refused(&[("FORKLIFT_OPERATOR_TOKENS", r#"{"secret":"ada@example"}"#)], "a key that is not a digest");
+        refused(
+            &[("FORKLIFT_OPERATOR_TOKENS", &format!(r#"{{"{}":7}}"#, ada))],
+            "a non-string identifier",
+        );
+        refused(
+            &[("FORKLIFT_OPERATOR_TOKENS", r#"{"secret":"ada@example"}"#)],
+            "a key that is not a digest",
+        );
         refused(
             &[("FORKLIFT_OPERATOR_TOKENS", &format!(r#"{{"{}":"ada@example"}}"#, hex_digest("")))],
             "the empty string's digest as a key",
         );
-        refused(&[("FORKLIFT_OPERATOR_TOKENS", &format!(r#"{{"{}":"  "}}"#, ada))], "a blank identifier");
         refused(
-            &[("FORKLIFT_OPERATOR_TOKENS", &format!(r#"{{"{0}":"ada@example","{0}":"eve@example"}}"#, ada))],
+            &[("FORKLIFT_OPERATOR_TOKENS", &format!(r#"{{"{}":"  "}}"#, ada))],
+            "a blank identifier",
+        );
+        refused(
+            &[(
+                "FORKLIFT_OPERATOR_TOKENS",
+                &format!(r#"{{"{0}":"ada@example","{0}":"eve@example"}}"#, ada),
+            )],
             "one digest bound twice",
         );
         refused(
             &[
                 ("FORKLIFT_TOKEN_SHA256", &hex_digest("shared-secret")),
-                ("FORKLIFT_OPERATOR_TOKENS", &format!(r#"{{"{}":"ada@example"}}"#, hex_digest("shared-secret"))),
+                (
+                    "FORKLIFT_OPERATOR_TOKENS",
+                    &format!(r#"{{"{}":"ada@example"}}"#, hex_digest("shared-secret")),
+                ),
             ],
             "one digest bound as the shared bearer and as an operator",
         );
@@ -1399,7 +1540,12 @@ mod tests {
         ] {
             let error = parse_operator_tokens(&json).unwrap_err();
             assert!(error.contains(expected), "{:?}: {}", json, error);
-            assert!(!error.contains(MARK), "{:?}: the refusal quotes the variable: {}", json, error);
+            assert!(
+                !error.contains(MARK),
+                "{:?}: the refusal quotes the variable: {}",
+                json,
+                error
+            );
         }
     }
 
@@ -1410,10 +1556,15 @@ mod tests {
             &format!(r#"{{"{}":"ada@example"}}"#, hex_digest("ada-token")),
         )]))
         .unwrap();
-        let with_bearer = auth_from(vars(&[("FORKLIFT_TOKEN_SHA256", &hex_digest("shared-secret"))])).unwrap();
+        let with_bearer =
+            auth_from(vars(&[("FORKLIFT_TOKEN_SHA256", &hex_digest("shared-secret"))])).unwrap();
         let single = Routing::Single("wh".to_string());
 
-        assert!(check_auth_fits_routing(&operators_only, &Routing::Multi).unwrap_err().contains("FORKLIFT_TOKEN_SHA256"));
+        assert!(
+            check_auth_fits_routing(&operators_only, &Routing::Multi)
+                .unwrap_err()
+                .contains("FORKLIFT_TOKEN_SHA256")
+        );
         assert_eq!(check_auth_fits_routing(&operators_only, &single), Ok(()));
         assert_eq!(check_auth_fits_routing(&with_bearer, &Routing::Multi), Ok(()));
         assert_eq!(check_auth_fits_routing(&AuthConfig::Open, &Routing::Multi), Ok(()));
@@ -1483,15 +1634,24 @@ mod tests {
         );
         assert!(authenticate(&auth, &request_with_no_header()).is_err());
         assert!(authenticate(&auth, &request_with_bearer("wrong")).is_err());
-        assert!(authenticate(&auth, &request_with_bearer("secrft")).is_err(), "an equal-length near miss");
-        assert!(authenticate(&auth, &request_with_bearer("ada@example")).is_err(), "an identifier is not a token");
+        assert!(
+            authenticate(&auth, &request_with_bearer("secrft")).is_err(),
+            "an equal-length near miss"
+        );
+        assert!(
+            authenticate(&auth, &request_with_bearer("ada@example")).is_err(),
+            "an identifier is not a token"
+        );
 
         let non_bearer =
             Request::builder().header(header::AUTHORIZATION, "Basic secret").body(()).unwrap();
         assert!(authenticate(&auth, &non_bearer).is_err(), "a non-Bearer scheme must refuse");
 
         let operators_only = operator_auth(None, &[("ada-token", "ada@example")]);
-        assert!(authenticate(&operators_only, &request_with_bearer("secret")).is_err(), "no shared bearer");
+        assert!(
+            authenticate(&operators_only, &request_with_bearer("secret")).is_err(),
+            "no shared bearer"
+        );
     }
 
     /// RFC 7235 §2.1: `auth-scheme` is case-insensitive, so `bearer`/`BEARER`/mixed-case must
@@ -1523,11 +1683,10 @@ mod tests {
     /// same message — so a client probing a deployment learns nothing either way.
     #[test]
     fn closed_and_a_wrong_token_answer_the_identical_401() {
-        let closed_error = authenticate(&AuthConfig::Closed, &request_with_no_header()).unwrap_err();
-        let wrong_token_error = authenticate(
-            &static_auth("secret"),
-            &request_with_bearer("wrong"),
-        ).unwrap_err();
+        let closed_error =
+            authenticate(&AuthConfig::Closed, &request_with_no_header()).unwrap_err();
+        let wrong_token_error =
+            authenticate(&static_auth("secret"), &request_with_bearer("wrong")).unwrap_err();
 
         assert_eq!(closed_error.status, wrong_token_error.status);
         assert_eq!(closed_error.message, wrong_token_error.message);

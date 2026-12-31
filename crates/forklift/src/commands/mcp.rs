@@ -11,9 +11,9 @@
 //! (`_meta.progressToken`) gets its `notifications/progress` written by that same thread while
 //! the child runs, and always before the call's response, so none can follow it.
 
-use std::io::{BufRead, Write};
-use serde_json::{json, Value};
 use forklift_core::util::json_utils;
+use serde_json::{Value, json};
+use std::io::{BufRead, Write};
 
 /// The MCP protocol version this server defaults to when a client does not pin one.
 /// The `initialize` handshake echoes the client's version when it sends one.
@@ -91,7 +91,10 @@ pub fn handle_command(root: Option<String>) -> Result<(), String> {
 /// socket can report a reset or a lost connection instead.
 fn client_gone(error: &std::io::Error) -> bool {
     use std::io::ErrorKind;
-    matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::NotConnected)
+    matches!(
+        error.kind(),
+        ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::NotConnected
+    )
 }
 
 /// Write one JSON-RPC message as a line and flush it.
@@ -147,7 +150,11 @@ impl ServerState {
 /// meant.
 ///
 /// `notify` writes a notification to the client; a `tools/call` uses it for progress.
-fn handle_message(line: &str, state: &mut ServerState, notify: &mut dyn FnMut(&Value)) -> Option<Value> {
+fn handle_message(
+    line: &str,
+    state: &mut ServerState,
+    notify: &mut dyn FnMut(&Value),
+) -> Option<Value> {
     let message: Value = match json_utils::parse_strict(line) {
         Ok(message) => message,
         Err(reason) => {
@@ -197,9 +204,8 @@ fn initialize(params: &Value, state: &mut ServerState) -> Value {
         }
     }
 
-    let protocol_version = params.get("protocolVersion")
-        .and_then(Value::as_str)
-        .unwrap_or(DEFAULT_PROTOCOL_VERSION);
+    let protocol_version =
+        params.get("protocolVersion").and_then(Value::as_str).unwrap_or(DEFAULT_PROTOCOL_VERSION);
 
     state.protocol_version = protocol_version.to_string();
 
@@ -214,15 +220,24 @@ fn initialize(params: &Value, state: &mut ServerState) -> Value {
 /// invocation, run it, and return the envelope as the tool result (see [`tool_result`]). When the
 /// request carries `_meta.progressToken`, the run's progress events are sent to the client as
 /// `notifications/progress` through `notify` while it runs.
-fn call_tool(params: &Value, state: &ServerState, notify: &mut dyn FnMut(&Value)) -> Result<Value, JsonRpcError> {
-    let name = params.get("name").and_then(Value::as_str)
+fn call_tool(
+    params: &Value,
+    state: &ServerState,
+    notify: &mut dyn FnMut(&Value),
+) -> Result<Value, JsonRpcError> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
         .ok_or_else(|| JsonRpcError::invalid_params("the tool name is required"))?;
 
-    let tool = tools().map_err(|reason| JsonRpcError::internal(&reason))?
-        .iter().find(|tool| tool.name == name)
+    let tool = tools()
+        .map_err(|reason| JsonRpcError::internal(&reason))?
+        .iter()
+        .find(|tool| tool.name == name)
         .ok_or_else(|| JsonRpcError::invalid_params(&format!("unknown tool \"{}\"", name)))?;
 
-    let arguments = params.get("arguments").filter(|value| !value.is_null()).cloned().unwrap_or(json!({}));
+    let arguments =
+        params.get("arguments").filter(|value| !value.is_null()).cloned().unwrap_or(json!({}));
     if let Some(reason) = tool.refusal(&arguments) {
         return Err(JsonRpcError::invalid_params(&reason));
     }
@@ -246,7 +261,9 @@ fn call_tool(params: &Value, state: &ServerState, notify: &mut dyn FnMut(&Value)
     let args = tool.argv(&arguments).map_err(|reason| JsonRpcError::invalid_params(&reason))?;
 
     // MCP allows a string or an integer; anything else names no request a client could match.
-    let token = params.get("_meta").and_then(|meta| meta.get("progressToken"))
+    let token = params
+        .get("_meta")
+        .and_then(|meta| meta.get("progressToken"))
         .filter(|token| token.is_string() || token.is_i64() || token.is_u64());
 
     let output = match token {
@@ -257,7 +274,8 @@ fn call_tool(params: &Value, state: &ServerState, notify: &mut dyn FnMut(&Value)
             })
         }
         None => run_forklift(&args),
-    }.map_err(|reason| JsonRpcError::internal(&reason))?;
+    }
+    .map_err(|reason| JsonRpcError::internal(&reason))?;
 
     Ok(tool_result(&output.stdout, &output.stderr, output.status))
 }
@@ -281,7 +299,8 @@ fn call_tool(params: &Value, state: &ServerState, notify: &mut dyn FnMut(&Value)
 /// * `Value` - The `tools/call` result.
 fn tool_result(stdout: &[u8], stderr: &[u8], status: std::process::ExitStatus) -> Value {
     // A document is an object with a boolean `ok`; anything else on stdout is not one.
-    let ok = serde_json::from_slice::<Value>(stdout).ok()
+    let ok = serde_json::from_slice::<Value>(stdout)
+        .ok()
         .and_then(|document| document.get("ok").and_then(Value::as_bool));
 
     let mut content = vec![match ok {
@@ -335,8 +354,9 @@ const TAIL_BYTES: usize = 4096;
 /// Whether a stderr line is a warning document: a JSON object carrying `lonic_json` and a string
 /// `warning`.
 fn is_warning_document(line: &str) -> bool {
-    serde_json::from_str::<Value>(line).ok()
-        .is_some_and(|value| value.get("lonic_json").is_some() && value.get("warning").is_some_and(Value::is_string))
+    serde_json::from_str::<Value>(line).ok().is_some_and(|value| {
+        value.get("lonic_json").is_some() && value.get("warning").is_some_and(Value::is_string)
+    })
 }
 
 /// How a run ended, as the tail of a sentence: "exited with status 3", "was killed by signal 9".
@@ -359,7 +379,8 @@ fn describe_exit(status: std::process::ExitStatus) -> String {
 
 /// Run this same binary with the given arguments plus `--json`, capturing its output.
 fn run_forklift(args: &[String]) -> Result<std::process::Output, String> {
-    forklift_command(args)?.output()
+    forklift_command(args)?
+        .output()
         .map_err(|e| format!("Error while running \"forklift {}\": {}", args.join(" "), e))
 }
 
@@ -367,8 +388,8 @@ fn run_forklift(args: &[String]) -> Result<std::process::Output, String> {
 /// goes first because the arguments may end in `--` and positionals, after which it would be a
 /// positional too.
 fn forklift_command(args: &[String]) -> Result<std::process::Command, String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("Cannot locate the forklift binary: {}", e))?;
+    let exe =
+        std::env::current_exe().map_err(|e| format!("Cannot locate the forklift binary: {}", e))?;
 
     let mut command = std::process::Command::new(exe);
     command.arg("--json").args(args);
@@ -408,7 +429,8 @@ fn run_forklift_reporting(
     use std::process::Stdio;
     use std::sync::mpsc::RecvTimeoutError;
 
-    let failed = |e: std::io::Error| format!("Error while running \"forklift {}\": {}", args.join(" "), e);
+    let failed =
+        |e: std::io::Error| format!("Error while running \"forklift {}\": {}", args.join(" "), e);
 
     let (reader, writer) = std::io::pipe().map_err(failed)?;
 
@@ -423,7 +445,8 @@ fn run_forklift_reporting(
     drop(writer);
 
     let mut command = forklift_command(args)?;
-    command.env("PULT_EVENTS", duplicate.to_string())
+    command
+        .env("PULT_EVENTS", duplicate.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -443,13 +466,15 @@ fn run_forklift_reporting(
     // Only the child may hold the write end now, so the reader sees end-of-file when it exits.
     drop(child_end);
 
-    let drain = |stream: Option<Box<dyn Read + Send>>| std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut stream) = stream {
-            let _ = stream.read_to_end(&mut bytes);
-        }
-        bytes
-    });
+    let drain = |stream: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut stream) = stream {
+                let _ = stream.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
     let stdout = drain(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let stderr = drain(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
 
@@ -549,8 +574,10 @@ fn parse_event(line: &str) -> Option<Reported> {
 fn carries_message(protocol_version: &str) -> bool {
     // Only a well-formed date orders correctly: "draft" sorts after every date, "2025-6-18"
     // before its own month.
-    let is_date = protocol_version.len() == 10 && protocol_version.bytes().enumerate()
-        .all(|(index, byte)| if index == 4 || index == 7 { byte == b'-' } else { byte.is_ascii_digit() });
+    let is_date = protocol_version.len() == 10
+        && protocol_version.bytes().enumerate().all(|(index, byte)| {
+            if index == 4 || index == 7 { byte == b'-' } else { byte.is_ascii_digit() }
+        });
 
     is_date && protocol_version >= "2025-06-18"
 }
@@ -656,7 +683,8 @@ impl ProgressMapper {
                     self.last_percent = Some(percent);
 
                     let value = 100.0 * f64::from(self.resets) + f64::from(percent);
-                    self.pending_value = Some(self.pending_value.map_or(value, |pending| pending.max(value)));
+                    self.pending_value =
+                        Some(self.pending_value.map_or(value, |pending| pending.max(value)));
                 }
 
                 self.pending_message = Some(compose_message(self.phase.as_deref(), percent, &text));
@@ -688,7 +716,11 @@ impl ProgressMapper {
     fn decide(&mut self) -> Option<(f64, Option<String>)> {
         let value = self.pending_value.take();
         let message = self.pending_message.take().filter(|_| self.message);
-        let limit = if std::mem::take(&mut self.pending_phase) { TEXT_ONLY_LIMIT } else { TEXT_ONLY_TEXT_LIMIT };
+        let limit = if std::mem::take(&mut self.pending_phase) {
+            TEXT_ONLY_LIMIT
+        } else {
+            TEXT_ONLY_TEXT_LIMIT
+        };
 
         // Received values are whole, and what was sent is a whole value plus less than one, so
         // a received value raises it exactly when it exceeds the sent value's whole part.
@@ -762,11 +794,17 @@ fn progress_notification(token: &Value, progress: f64, message: Option<String>) 
 /// bay-state folder, never the materialized working tree.
 pub(crate) const HUMAN_ONLY: &[(&str, &str)] = &[
     ("prepare", "creates a warehouse, which is setup"),
-    ("upgrade", "changes the format of the whole warehouse, every bay's included, one way, which is setup"),
+    (
+        "upgrade",
+        "changes the format of the whole warehouse, every bay's included, one way, which is setup",
+    ),
     ("config", "reads and sets configuration, which is setup"),
     ("profile", "manages identity profiles, which is setup"),
     ("clone", "clones a remote, which is setup"),
-    ("git", "migrates a repository in or out, which is setup, or mirrors to an external git remote under the user's own git credentials"),
+    (
+        "git",
+        "migrates a repository in or out, which is setup, or mirrors to an external git remote under the user's own git credentials",
+    ),
     ("office enroll", "establishes the operator's trust, a one-way setup step"),
     ("office admit", "enrolls another operator: trust administration"),
     ("office link", "links another device's key: trust administration"),
@@ -776,12 +814,21 @@ pub(crate) const HUMAN_ONLY: &[(&str, &str)] = &[
     ("office retire", "revokes a key: trust administration"),
     ("office regenesis", "resets trust, a recovery step"),
     ("office accept-regenesis", "accepts a remote's trust reset, a recovery step"),
-    ("self", "manages this binary itself: its updates and its `fl` alias are host concerns, and the description it gives Pult is the tool list agents already have"),
-    ("scope prune", "destructive, warehouse-wide disk reclamation: an admin verb, never a sub-agent's"),
+    (
+        "self",
+        "manages this binary itself: its updates and its `fl` alias are host concerns, and the description it gives Pult is the tool list agents already have",
+    ),
+    (
+        "scope prune",
+        "destructive, warehouse-wide disk reclamation: an admin verb, never a sub-agent's",
+    ),
     ("store evict", "warehouse-wide disk reclamation in a cache: an admin verb, like scope prune"),
     ("redact record", "redacts content permanently, with no undo, and deletes it: an admin verb"),
     ("redact apply", "deletes redacted content warehouse-wide: an admin verb, like scope prune"),
-    ("remote", "shows the remote configuration, like config, and repoints a partial warehouse at another server: setup"),
+    (
+        "remote",
+        "shows the remote configuration, like config, and repoints a partial warehouse at another server: setup",
+    ),
     ("mcp", "this server itself"),
     ("help", "meta"),
     ("version", "meta"),
@@ -792,7 +839,11 @@ pub(crate) const HUMAN_ONLY: &[(&str, &str)] = &[
 /// restore is served: like lifting with `recreate`, it brings history back rather than removing
 /// any, and the refusal a lift to a pallet deleted on the remote gives names it as the next step.
 pub(crate) const HUMAN_ONLY_ARGS: &[(&str, &str, &str)] = &[
-    ("pallet delete", "remote", "deletes the remote's pallet, which every clone shares: an admin's call, never a sub-agent's"),
+    (
+        "pallet delete",
+        "remote",
+        "deletes the remote's pallet, which every clone shares: an admin's call, never a sub-agent's",
+    ),
     ("pallet delete", "at", "pins a delete of the remote's pallet, which is not served here"),
 ];
 
@@ -830,13 +881,17 @@ pub(crate) enum Injected {
 /// The arguments whose JSON type is not the one their parser implies. Clap reads every value
 /// as a word; these take a richer JSON value that is written back into that word.
 const TYPED: &[(&str, &str, Typed)] = &[
-    ("query", "where", Typed::Object(
-        "A JSON predicate tree AND-ed with the other arguments. A node is {\"all\": [nodes]}, \
+    (
+        "query",
+        "where",
+        Typed::Object(
+            "A JSON predicate tree AND-ed with the other arguments. A node is {\"all\": [nodes]}, \
          {\"any\": [nodes]}, {\"not\": node} or a leaf {\"field\", \"op\", \"value\"}; an \
          unknown field is refused with the list of fields. An object that names a key twice is \
          refused, as is an empty pattern or path: use \"*\" to match any value, \".\" for the \
          current directory.",
-    )),
+        ),
+    ),
     ("history", "limit", Typed::Positive),
     ("query", "limit", Typed::Positive),
 ];
@@ -931,7 +986,10 @@ pub(crate) fn tools() -> Result<&'static [Tool], String> {
     use clap::CommandFactory;
 
     static TOOLS: std::sync::OnceLock<Result<Vec<Tool>, String>> = std::sync::OnceLock::new();
-    TOOLS.get_or_init(|| generate_tools(&crate::cli::Cli::command())).as_deref().map_err(Clone::clone)
+    TOOLS
+        .get_or_init(|| generate_tools(&crate::cli::Cli::command()))
+        .as_deref()
+        .map_err(Clone::clone)
 }
 
 /// Every tool, generated from the command tree: each visible command path outside
@@ -952,7 +1010,12 @@ fn generate_tools(root: &clap::Command) -> Result<Vec<Tool>, String> {
         bare_same_as: Vec<bool>,
     }
 
-    fn walk(command: &clap::Command, path: Vec<String>, tools: &mut Vec<Tool>, used: &mut Used) -> Result<(), String> {
+    fn walk(
+        command: &clap::Command,
+        path: Vec<String>,
+        tools: &mut Vec<Tool>,
+        used: &mut Used,
+    ) -> Result<(), String> {
         let shown = path.join(" ");
         if let Some(index) = HUMAN_ONLY.iter().position(|(entry, _)| *entry == shown) {
             used.human_only[index] = true;
@@ -961,15 +1024,23 @@ fn generate_tools(root: &clap::Command) -> Result<Vec<Tool>, String> {
         if command.has_subcommands() {
             // A family's own arguments belong to its bare form only, so they are allowed just
             // where the CLI's BARE_ONLY_ARGS says the parse refuses them with a subcommand.
-            let own: Vec<&clap::Arg> = command.get_arguments().filter(|arg| !arg.is_global_set()).collect();
-            let bare_only = |arg: &clap::Arg| crate::cli::BARE_ONLY_ARGS.contains(&(shown.as_str(), arg.get_id().as_str()));
+            let own: Vec<&clap::Arg> =
+                command.get_arguments().filter(|arg| !arg.is_global_set()).collect();
+            let bare_only = |arg: &clap::Arg| {
+                crate::cli::BARE_ONLY_ARGS.contains(&(shown.as_str(), arg.get_id().as_str()))
+            };
             if let Some(arg) = own.iter().find(|arg| !bare_only(arg)) {
-                return Err(format!("`forklift {shown}` has subcommands and its own argument `{}`", arg.get_id()));
+                return Err(format!(
+                    "`forklift {shown}` has subcommands and its own argument `{}`",
+                    arg.get_id()
+                ));
             }
             if !command.is_subcommand_required_set() {
                 match BARE_SAME_AS.iter().position(|(family, _)| *family == shown) {
                     Some(_) if !own.is_empty() => {
-                        return Err(format!("`forklift {shown}` takes its own arguments, so BARE_SAME_AS cannot name it"));
+                        return Err(format!(
+                            "`forklift {shown}` takes its own arguments, so BARE_SAME_AS cannot name it"
+                        ));
                     }
                     Some(index) => used.bare_same_as[index] = true,
                     None => tools.push(leaf_tool(command, &path, used)?),
@@ -988,16 +1059,26 @@ fn generate_tools(root: &clap::Command) -> Result<Vec<Tool>, String> {
     }
 
     /// The tool for `command` run with its own arguments, those in [`HUMAN_ONLY_ARGS`] withheld.
-    fn leaf_tool(command: &clap::Command, path: &[String], used: &mut Used) -> Result<Tool, String> {
+    fn leaf_tool(
+        command: &clap::Command,
+        path: &[String],
+        used: &mut Used,
+    ) -> Result<Tool, String> {
         let shown = path.join(" ");
         let mut params = Vec::new();
         let mut withheld = Vec::new();
-        for arg in command.get_arguments().filter(|arg| !arg.is_global_set() && !arg.is_hide_set()) {
+        for arg in command.get_arguments().filter(|arg| !arg.is_global_set() && !arg.is_hide_set())
+        {
             let param = tool_param(&shown, arg)?;
-            match HUMAN_ONLY_ARGS.iter().position(|(entry, id, _)| *entry == shown && *id == arg.get_id().as_str()) {
+            match HUMAN_ONLY_ARGS
+                .iter()
+                .position(|(entry, id, _)| *entry == shown && *id == arg.get_id().as_str())
+            {
                 Some(index) => {
                     used.human_only_args[index] = true;
-                    let spelling = arg.get_long().map_or_else(|| param.key.clone(), |long| format!("--{long}"));
+                    let spelling = arg
+                        .get_long()
+                        .map_or_else(|| param.key.clone(), |long| format!("--{long}"));
                     withheld.push((param.key, spelling, HUMAN_ONLY_ARGS[index].2));
                 }
                 None => params.push(param),
@@ -1005,7 +1086,10 @@ fn generate_tools(root: &clap::Command) -> Result<Vec<Tool>, String> {
         }
         let mut keys = std::collections::HashSet::new();
         if let Some(param) = params.iter().find(|param| !keys.insert(param.key.as_str())) {
-            return Err(format!("two arguments of `forklift {shown}` make the property `{}`", param.key));
+            return Err(format!(
+                "two arguments of `forklift {shown}` make the property `{}`",
+                param.key
+            ));
         }
         let mut tool = tool_for(command, path, params)?;
         tool.withheld = withheld;
@@ -1022,23 +1106,37 @@ fn generate_tools(root: &clap::Command) -> Result<Vec<Tool>, String> {
         walk(command, vec![command.get_name().to_string()], &mut tools, &mut used)?;
     }
 
-    if let Some(((entry, _), _)) = HUMAN_ONLY.iter().zip(&used.human_only).find(|(_, used)| !**used) {
+    if let Some(((entry, _), _)) = HUMAN_ONLY.iter().zip(&used.human_only).find(|(_, used)| !**used)
+    {
         return Err(format!("HUMAN_ONLY names `{entry}`, which is not a visible command"));
     }
-    if let Some(((path, id, _), _)) = HUMAN_ONLY_ARGS.iter().zip(&used.human_only_args).find(|(_, used)| !**used) {
-        return Err(format!("HUMAN_ONLY_ARGS names `{id}` of `{path}`, which is not a visible argument of a tool"));
+    if let Some(((path, id, _), _)) =
+        HUMAN_ONLY_ARGS.iter().zip(&used.human_only_args).find(|(_, used)| !**used)
+    {
+        return Err(format!(
+            "HUMAN_ONLY_ARGS names `{id}` of `{path}`, which is not a visible argument of a tool"
+        ));
     }
     for ((family, sub), used) in BARE_SAME_AS.iter().zip(&used.bare_same_as) {
         let path = format!("{family} {sub}");
         if !*used || !tools.iter().any(|tool| tool.path.join(" ") == path) {
-            return Err(format!("BARE_SAME_AS names `{family}` as `{path}`, which is not a family run bare and its tool"));
+            return Err(format!(
+                "BARE_SAME_AS names `{family}` as `{path}`, which is not a family run bare and its tool"
+            ));
         }
     }
-    let tabled = INJECTED.iter().map(|(path, key, _)| (*path, *key)).chain(TYPED.iter().map(|(path, key, _)| (*path, *key)));
+    let tabled = INJECTED
+        .iter()
+        .map(|(path, key, _)| (*path, *key))
+        .chain(TYPED.iter().map(|(path, key, _)| (*path, *key)));
     for (path, key) in tabled {
-        let found = tools.iter().any(|tool| tool.path.join(" ") == path && tool.params.iter().any(|param| param.key == key));
+        let found = tools.iter().any(|tool| {
+            tool.path.join(" ") == path && tool.params.iter().any(|param| param.key == key)
+        });
         if !found {
-            return Err(format!("a tool table names `{key}` of `{path}`, which is not an argument of a tool"));
+            return Err(format!(
+                "a tool table names `{key}` of `{path}`, which is not an argument of a tool"
+            ));
         }
     }
     let mut names = std::collections::HashSet::new();
@@ -1051,9 +1149,14 @@ fn generate_tools(root: &clap::Command) -> Result<Vec<Tool>, String> {
 /// The tool for the command at `path`, with its arguments. Its description is the command's
 /// one-line description, then its long one when it has one (the one-liner carries the git
 /// name, "(push)", that the long one does not repeat), then which arguments the server sets.
-fn tool_for(command: &clap::Command, path: &[String], params: Vec<ToolParam>) -> Result<Tool, String> {
-    let text = |styled: Option<&clap::builder::StyledStr>| styled.map(|text| text.to_string())
-        .filter(|text| !text.trim().is_empty());
+fn tool_for(
+    command: &clap::Command,
+    path: &[String],
+    params: Vec<ToolParam>,
+) -> Result<Tool, String> {
+    let text = |styled: Option<&clap::builder::StyledStr>| {
+        styled.map(|text| text.to_string()).filter(|text| !text.trim().is_empty())
+    };
     let mut description = text(command.get_about())
         .ok_or_else(|| format!("`forklift {}` has no description", path.join(" ")))?;
     if let Some(long) = text(command.get_long_about()) {
@@ -1061,7 +1164,9 @@ fn tool_for(command: &clap::Command, path: &[String], params: Vec<ToolParam>) ->
         description.push_str(&long);
     }
 
-    let injected: Vec<String> = params.iter().filter(|param| param.injected.is_some())
+    let injected: Vec<String> = params
+        .iter()
+        .filter(|param| param.injected.is_some())
         .map(|param| format!("\"{}\"", param.key))
         .collect();
     if !injected.is_empty() {
@@ -1076,31 +1181,53 @@ fn tool_for(command: &clap::Command, path: &[String], params: Vec<ToolParam>) ->
     for group in command.get_groups().filter(|group| group.is_required_set()) {
         let mut keys = Vec::new();
         for id in group.get_args() {
-            let param = params.iter().find(|param| param.id == id.as_str())
-                .ok_or_else(|| format!("`forklift {}` requires one of a group whose `{id}` is no argument of its tool", path.join(" ")))?;
+            let param = params.iter().find(|param| param.id == id.as_str()).ok_or_else(|| {
+                format!(
+                    "`forklift {}` requires one of a group whose `{id}` is no argument of its tool",
+                    path.join(" ")
+                )
+            })?;
             // The agent would be asked for a member the server sets, and refused for leaving it out.
             if param.injected.is_some() {
-                return Err(format!("`forklift {}` requires one of a group whose `{id}` the server sets", path.join(" ")));
+                return Err(format!(
+                    "`forklift {}` requires one of a group whose `{id}` the server sets",
+                    path.join(" ")
+                ));
             }
             // A value-taking member is present in the schema's eyes even when null or empty, which
             // the refusal counts as not given; only a switch has one meaning in both.
             if !matches!(param.value, ValueKind::Boolean) {
-                return Err(format!("`forklift {}` requires one of a group whose `{id}` is not a switch", path.join(" ")));
+                return Err(format!(
+                    "`forklift {}` requires one of a group whose `{id}` is not a switch",
+                    path.join(" ")
+                ));
             }
             keys.push(param.key.clone());
         }
         if keys.len() < 2 {
-            return Err(format!("`forklift {}` requires one of a group of fewer than two; mark the argument required", path.join(" ")));
+            return Err(format!(
+                "`forklift {}` requires one of a group of fewer than two; mark the argument required",
+                path.join(" ")
+            ));
         }
         one_of.push((keys, group.clone().is_multiple()));
     }
 
-    Ok(Tool { name: path.join("_").replace('-', "_"), path: path.to_vec(), description, params, withheld: Vec::new(), one_of })
+    Ok(Tool {
+        name: path.join("_").replace('-', "_"),
+        path: path.to_vec(),
+        description,
+        params,
+        withheld: Vec::new(),
+        one_of,
+    })
 }
 
 /// The tool argument for `arg` of the command `shown`.
 fn tool_param(shown: &str, arg: &clap::Arg) -> Result<ToolParam, String> {
-    let refuse = |why: &str| format!("argument `{}` of `forklift {shown}` has no tool shape: {why}", arg.get_id());
+    let refuse = |why: &str| {
+        format!("argument `{}` of `forklift {shown}` has no tool shape: {why}", arg.get_id())
+    };
     let append = match arg.get_action() {
         clap::ArgAction::SetTrue | clap::ArgAction::Set => false,
         clap::ArgAction::Append => true,
@@ -1119,18 +1246,30 @@ fn tool_param(shown: &str, arg: &clap::Arg) -> Result<ToolParam, String> {
         }
     };
 
-    let typed = TYPED.iter().find(|(path, id, _)| *path == shown && *id == key).map(|(_, _, typed)| *typed);
+    let typed =
+        TYPED.iter().find(|(path, id, _)| *path == shown && *id == key).map(|(_, _, typed)| *typed);
     let parser = arg.get_value_parser().type_id();
     let other_numbers = [
-        std::any::TypeId::of::<u8>(), std::any::TypeId::of::<u16>(), std::any::TypeId::of::<u128>(),
-        std::any::TypeId::of::<i8>(), std::any::TypeId::of::<i16>(), std::any::TypeId::of::<i32>(),
-        std::any::TypeId::of::<i64>(), std::any::TypeId::of::<i128>(), std::any::TypeId::of::<isize>(),
-        std::any::TypeId::of::<f32>(), std::any::TypeId::of::<f64>(),
+        std::any::TypeId::of::<u8>(),
+        std::any::TypeId::of::<u16>(),
+        std::any::TypeId::of::<u128>(),
+        std::any::TypeId::of::<i8>(),
+        std::any::TypeId::of::<i16>(),
+        std::any::TypeId::of::<i32>(),
+        std::any::TypeId::of::<i64>(),
+        std::any::TypeId::of::<i128>(),
+        std::any::TypeId::of::<isize>(),
+        std::any::TypeId::of::<f32>(),
+        std::any::TypeId::of::<f64>(),
     ];
     if typed.is_none() && other_numbers.iter().any(|id| parser == *id) {
-        return Err(refuse("it parses a number the tool schema has no type for; give it a TYPED entry or a usize, u64 or u32 parser"));
+        return Err(refuse(
+            "it parses a number the tool schema has no type for; give it a TYPED entry or a usize, u64 or u32 parser",
+        ));
     }
-    let choices: Vec<String> = arg.get_possible_values().iter()
+    let choices: Vec<String> = arg
+        .get_possible_values()
+        .iter()
         .filter(|value| !value.is_hide_set())
         .map(|value| value.get_name().to_string())
         .collect();
@@ -1139,12 +1278,23 @@ fn tool_param(shown: &str, arg: &clap::Arg) -> Result<ToolParam, String> {
         (_, Some(Typed::Object(_))) => ValueKind::Object,
         (_, Some(Typed::Positive)) => ValueKind::Integer(1),
         _ if !choices.is_empty() => ValueKind::Choice(choices),
-        _ if [std::any::TypeId::of::<usize>(), std::any::TypeId::of::<u64>(), std::any::TypeId::of::<u32>()]
-            .iter().any(|id| parser == *id) => ValueKind::Integer(0),
+        _ if [
+            std::any::TypeId::of::<usize>(),
+            std::any::TypeId::of::<u64>(),
+            std::any::TypeId::of::<u32>(),
+        ]
+        .iter()
+        .any(|id| parser == *id) =>
+        {
+            ValueKind::Integer(0)
+        }
         _ => ValueKind::String,
     };
 
-    let injected = INJECTED.iter().find(|(path, id, _)| *path == shown && *id == key).map(|(_, _, source)| *source);
+    let injected = INJECTED
+        .iter()
+        .find(|(path, id, _)| *path == shown && *id == key)
+        .map(|(_, _, source)| *source);
     Ok(ToolParam {
         id: arg.get_id().to_string(),
         key,
@@ -1173,7 +1323,8 @@ impl Tool {
                 ValueKind::Integer(minimum) => json!({ "type": "integer", "minimum": minimum }),
                 ValueKind::Object => json!({ "type": "object" }),
             };
-            let mut schema = if param.repeats() { json!({ "type": "array", "items": one }) } else { one };
+            let mut schema =
+                if param.repeats() { json!({ "type": "array", "items": one }) } else { one };
             if let Some(help) = &param.help {
                 schema["description"] = json!(help);
             }
@@ -1184,7 +1335,9 @@ impl Tool {
         }
         let mut description = self.description.clone();
         for (_, spelling, why) in &self.withheld {
-            description.push_str(&format!("\n\nThe command's \"{spelling}\" is not served here: it {why}."));
+            description.push_str(&format!(
+                "\n\nThe command's \"{spelling}\" is not served here: it {why}."
+            ));
         }
         let mut input = json!({
             "type": "object",
@@ -1193,16 +1346,23 @@ impl Tool {
             "additionalProperties": false,
         });
         // A required group: exactly one member given (at least one where several may be).
-        let groups: Vec<Value> = self.one_of.iter().map(|(keys, multiple)| {
-            // Every member is a switch (`tool_for`), so a member counts only when true.
-            let members: Vec<Value> = keys.iter()
+        let groups: Vec<Value> = self
+            .one_of
+            .iter()
+            .map(|(keys, multiple)| {
+                // Every member is a switch (`tool_for`), so a member counts only when true.
+                let members: Vec<Value> = keys.iter()
                 .map(|key| json!({ "properties": { key: { "const": true } }, "required": [key] }))
                 .collect();
-            json!({ if *multiple { "anyOf" } else { "oneOf" }: members })
-        }).collect();
+                json!({ if *multiple { "anyOf" } else { "oneOf" }: members })
+            })
+            .collect();
         match groups.as_slice() {
             [] => {}
-            [group] => input.as_object_mut().expect("an object").extend(group.as_object().expect("an object").clone()),
+            [group] => input
+                .as_object_mut()
+                .expect("an object")
+                .extend(group.as_object().expect("an object").clone()),
             _ => input["allOf"] = json!(groups),
         }
         json!({
@@ -1234,32 +1394,51 @@ impl Tool {
 
         // A switch passed as false, or an empty list, puts nothing in the command, so it asks for
         // nothing withheld.
-        let withheld = self.withheld.iter().find(|(key, _, _)| arguments.get(key).is_some_and(|value|
-            !value.is_null() && *value != Value::Bool(false) && value.as_array().is_none_or(|list| !list.is_empty())));
+        let withheld = self.withheld.iter().find(|(key, _, _)| {
+            arguments.get(key).is_some_and(|value| {
+                !value.is_null()
+                    && *value != Value::Bool(false)
+                    && value.as_array().is_none_or(|list| !list.is_empty())
+            })
+        });
         if let Some((key, _, why)) = withheld {
-            return Some(format!("the \"{name}\" tool does not take \"{key}\": that {why}; a person runs it"));
+            return Some(format!(
+                "the \"{name}\" tool does not take \"{key}\": that {why}; a person runs it"
+            ));
         }
 
-        let given = arguments.iter()
-            .filter(|(key, value)| !value.is_null() && !self.withheld.iter().any(|(withheld, _, _)| withheld == *key));
+        let given = arguments.iter().filter(|(key, value)| {
+            !value.is_null() && !self.withheld.iter().any(|(withheld, _, _)| withheld == *key)
+        });
         for (key, value) in given {
             match self.params.iter().find(|param| param.key == *key) {
                 None => return Some(format!("the \"{name}\" tool takes no \"{key}\" argument")),
                 Some(param) if param.injected.is_some() => {}
                 Some(param) if !param.accepts(value) => {
-                    return Some(format!("the \"{name}\" tool's \"{key}\" argument must be {}", param.describe()));
+                    return Some(format!(
+                        "the \"{name}\" tool's \"{key}\" argument must be {}",
+                        param.describe()
+                    ));
                 }
                 Some(_) => {}
             }
         }
-        let missing = self.params.iter()
-            .find(|param| param.required && param.injected.is_none() && arguments.get(&param.key).is_none_or(Value::is_null));
+        let missing = self.params.iter().find(|param| {
+            param.required
+                && param.injected.is_none()
+                && arguments.get(&param.key).is_none_or(Value::is_null)
+        });
         if let Some(param) = missing {
             return Some(format!("the \"{name}\" tool needs the \"{}\" argument", param.key));
         }
         // A switch passed as false, or an empty list, puts nothing in the command.
-        let given = |key: &String| arguments.get(key).is_some_and(|value|
-            !value.is_null() && *value != Value::Bool(false) && value.as_array().is_none_or(|list| !list.is_empty()));
+        let given = |key: &String| {
+            arguments.get(key).is_some_and(|value| {
+                !value.is_null()
+                    && *value != Value::Bool(false)
+                    && value.as_array().is_none_or(|list| !list.is_empty())
+            })
+        };
         self.one_of.iter().find_map(|(keys, multiple)| {
             let quoted: Vec<String> = keys.iter().map(|key| format!("\"{key}\"")).collect();
             let (last, rest) = quoted.split_last().expect("a group has members");
@@ -1267,7 +1446,10 @@ impl Tool {
             if count == 0 {
                 Some(format!("the \"{name}\" tool needs one of {} or {last}", rest.join(", ")))
             } else if count > 1 && !multiple {
-                Some(format!("the \"{name}\" tool takes only one of {} and {last}", rest.join(", ")))
+                Some(format!(
+                    "the \"{name}\" tool takes only one of {} and {last}",
+                    rest.join(", ")
+                ))
             } else {
                 None
             }
@@ -1287,11 +1469,12 @@ impl Tool {
         let mut positionals = Vec::new();
         let mut absent: Option<&str> = None;
         for param in &self.params {
-            let items: Vec<&Value> = match arguments.get(&param.key).filter(|value| !value.is_null()) {
-                None => Vec::new(),
-                Some(Value::Array(items)) if param.repeats() => items.iter().collect(),
-                Some(value) => vec![value],
-            };
+            let items: Vec<&Value> =
+                match arguments.get(&param.key).filter(|value| !value.is_null()) {
+                    None => Vec::new(),
+                    Some(Value::Array(items)) if param.repeats() => items.iter().collect(),
+                    Some(value) => vec![value],
+                };
             match &param.form {
                 Form::Switch(long) => {
                     if items.first().and_then(|value| value.as_bool()) == Some(true) {
@@ -1308,7 +1491,10 @@ impl Tool {
                 }
                 Form::Positional { .. } => {
                     if let Some(absent) = absent {
-                        return Err(format!("the \"{}\" argument needs the \"{absent}\" argument before it", param.key));
+                        return Err(format!(
+                            "the \"{}\" argument needs the \"{absent}\" argument before it",
+                            param.key
+                        ));
                     }
                     positionals.extend(items.into_iter().map(word));
                 }
@@ -1325,7 +1511,10 @@ impl Tool {
 impl ToolParam {
     /// Whether the argument takes an array of values.
     fn repeats(&self) -> bool {
-        matches!(self.form, Form::Option { repeats: true, .. } | Form::Positional { variadic: true })
+        matches!(
+            self.form,
+            Form::Option { repeats: true, .. } | Form::Positional { variadic: true }
+        )
     }
 
     /// Whether a (non-null) value has this argument's type.
@@ -1352,7 +1541,9 @@ impl ValueKind {
         match self {
             ValueKind::Boolean => value.is_boolean(),
             ValueKind::String => value.is_string(),
-            ValueKind::Choice(choices) => value.as_str().is_some_and(|value| choices.iter().any(|choice| choice == value)),
+            ValueKind::Choice(choices) => {
+                value.as_str().is_some_and(|value| choices.iter().any(|choice| choice == value))
+            }
             ValueKind::Integer(minimum) => value.as_u64().is_some_and(|number| number >= *minimum),
             ValueKind::Object => value.is_object(),
         }
@@ -1364,10 +1555,17 @@ impl ValueKind {
             ValueKind::Boolean => ("a boolean".to_string(), "booleans".to_string()),
             ValueKind::String => ("a string".to_string(), "strings".to_string()),
             ValueKind::Choice(choices) => {
-                let among = choices.iter().map(|choice| format!("\"{choice}\"")).collect::<Vec<_>>().join(", ");
+                let among = choices
+                    .iter()
+                    .map(|choice| format!("\"{choice}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 (format!("one of {among}"), format!("strings among {among}"))
             }
-            ValueKind::Integer(minimum) => (format!("an integer of at least {minimum}"), format!("integers of at least {minimum}")),
+            ValueKind::Integer(minimum) => (
+                format!("an integer of at least {minimum}"),
+                format!("integers of at least {minimum}"),
+            ),
             ValueKind::Object => ("an object".to_string(), "objects".to_string()),
         };
         if plural { many } else { one }
@@ -1425,15 +1623,20 @@ mod tests {
         // The duplicate sits inside a tool's arguments, where the last spelling would widen the
         // query to everything.
         let line = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"query","arguments":{"where":{"all":[{"field":"tag","op":"eq","value":"x"}],"all":[]}}}}"#;
-        let reply = super::handle_message(line, &mut state, &mut notify).expect("a request is answered");
+        let reply =
+            super::handle_message(line, &mut state, &mut notify).expect("a request is answered");
         assert_eq!(reply["id"], 7);
         assert_eq!(reply["error"]["code"], -32600);
         let message = reply["error"]["message"].as_str().unwrap();
-        assert!(message.starts_with("Invalid Request: ") && message.contains("\"all\" appears twice"), "{message}");
+        assert!(
+            message.starts_with("Invalid Request: ") && message.contains("\"all\" appears twice"),
+            "{message}"
+        );
 
         // A notification is answered by nothing, refused or not, and nor is a response from the
         // client.
-        let line = r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{"a":1,"a":2}}"#;
+        let line =
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{"a":1,"a":2}}"#;
         assert!(super::handle_message(line, &mut state, &mut notify).is_none());
         let line = r#"{"jsonrpc":"2.0","id":3,"result":{"a":1,"a":2}}"#;
         assert!(super::handle_message(line, &mut state, &mut notify).is_none());
@@ -1453,8 +1656,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_tool_error_is_read_from_ok_not_from_the_exit_status() {
-        let success = br#"{"lonic_json":1,"tool":"forklift","schema":3,"command":"x","ok":true,"data":{}}"#;
-        let failure = br#"{"lonic_json":1,"tool":"forklift","schema":3,"command":"x","ok":false,"error":{}}"#;
+        let success =
+            br#"{"lonic_json":1,"tool":"forklift","schema":3,"command":"x","ok":true,"data":{}}"#;
+        let failure =
+            br#"{"lonic_json":1,"tool":"forklift","schema":3,"command":"x","ok":false,"error":{}}"#;
 
         // A negative outcome reported as data: non-zero exit, but `data` is the result.
         assert_eq!(super::tool_result(success, b"", exited(1))["isError"], false);
@@ -1473,16 +1678,24 @@ mod tests {
         let killed: std::process::ExitStatus = std::os::unix::process::ExitStatusExt::from_raw(9);
         let result = super::tool_result(b"", b"", killed);
         assert_eq!(result["isError"], true);
-        assert_eq!(result["content"][0]["text"], "forklift left no result document: it was killed by signal 9.");
+        assert_eq!(
+            result["content"][0]["text"],
+            "forklift left no result document: it was killed by signal 9."
+        );
 
         // Even a zero exit: the contract promises a document, and there is none to show.
         let result = super::tool_result(b"", b"", exited(0));
         assert_eq!(result["isError"], true);
-        assert_eq!(result["content"][0]["text"], "forklift left no result document: it exited with status 0.");
+        assert_eq!(
+            result["content"][0]["text"],
+            "forklift left no result document: it exited with status 0."
+        );
 
         // What the run did write is quoted, warnings aside, so a panic is not lost.
-        let warning = r#"{"lonic_json":1,"tool":"forklift","warning":"w","message":"m","next_step":"n"}"#;
-        let stderr = format!("thread 'forklift-main' panicked at src/x.rs:1:1:\nboom\n{}\n", warning);
+        let warning =
+            r#"{"lonic_json":1,"tool":"forklift","warning":"w","message":"m","next_step":"n"}"#;
+        let stderr =
+            format!("thread 'forklift-main' panicked at src/x.rs:1:1:\nboom\n{}\n", warning);
         let result = super::tool_result(b"partial", stderr.as_bytes(), exited(101));
         assert_eq!(
             result["content"][0]["text"],
@@ -1498,13 +1711,17 @@ mod tests {
         // JSON that is not a document — no boolean `ok` — is not one either.
         let result = super::tool_result(br#"{"ok":"yes"}"#, b"", exited(3));
         assert_eq!(result["isError"], true);
-        assert_eq!(result["content"][0]["text"], "forklift left no result document: it exited with status 3.\n\nstdout:\n{\"ok\":\"yes\"}");
+        assert_eq!(
+            result["content"][0]["text"],
+            "forklift left no result document: it exited with status 3.\n\nstdout:\n{\"ok\":\"yes\"}"
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn only_warning_documents_are_forwarded_from_stderr() {
-        let success = br#"{"lonic_json":1,"tool":"forklift","schema":3,"command":"x","ok":true,"data":{}}"#;
+        let success =
+            br#"{"lonic_json":1,"tool":"forklift","schema":3,"command":"x","ok":true,"data":{}}"#;
         let warning = r#"{"lonic_json":1,"tool":"forklift","warning":"maintenance_unavailable","message":"m","next_step":"n"}"#;
         let stderr = format!(
             "Packing objects...\n{}\n{}\n{}\nnot json\n{}\n",
@@ -1515,7 +1732,10 @@ mod tests {
         );
 
         let result = super::tool_result(success, stderr.as_bytes(), exited(0));
-        let texts: Vec<&str> = result["content"].as_array().unwrap().iter()
+        let texts: Vec<&str> = result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
             .map(|item| item["text"].as_str().unwrap())
             .collect();
         assert_eq!(texts, vec![std::str::from_utf8(success).unwrap(), warning, warning]);
@@ -1528,12 +1748,26 @@ mod tests {
 
     #[test]
     fn channel_lines_parse_to_events_and_malformed_ones_do_not() {
-        assert_eq!(super::parse_event("status Packing objects"), Some(Reported::Status("Packing objects".into())));
-        assert_eq!(super::parse_event("progress 40"), Some(Reported::Progress { percent: Some(40), text: "".into() }));
-        assert_eq!(super::parse_event("progress 100 a b"), Some(Reported::Progress { percent: Some(100), text: "a b".into() }));
-        assert_eq!(super::parse_event("progress ? item"), Some(Reported::Progress { percent: None, text: "item".into() }));
+        assert_eq!(
+            super::parse_event("status Packing objects"),
+            Some(Reported::Status("Packing objects".into()))
+        );
+        assert_eq!(
+            super::parse_event("progress 40"),
+            Some(Reported::Progress { percent: Some(40), text: "".into() })
+        );
+        assert_eq!(
+            super::parse_event("progress 100 a b"),
+            Some(Reported::Progress { percent: Some(100), text: "a b".into() })
+        );
+        assert_eq!(
+            super::parse_event("progress ? item"),
+            Some(Reported::Progress { percent: None, text: "item".into() })
+        );
 
-        for line in ["status ", "status", "progress -1", "progress x y", "progress", "step 1 2 x", ""] {
+        for line in
+            ["status ", "status", "progress -1", "progress x y", "progress", "step 1 2 x", ""]
+        {
             assert_eq!(super::parse_event(line), None, "{:?} parsed", line);
         }
     }
@@ -1547,16 +1781,30 @@ mod tests {
         // Above u8, above u32::MAX, then above u64::MAX: no integer width saves a parse-then-clamp
         // reader from dropping these. Padding is not magnitude.
         for (line, want) in [
-            ("progress 101", 100), ("progress 300", 100), ("progress +101", 100),
-            ("progress 99999999999", 100), ("progress 99999999999999999999999999", 100),
-            ("progress +50", 50), ("progress 0000000000050", 50), ("progress 0000000000101", 100),
+            ("progress 101", 100),
+            ("progress 300", 100),
+            ("progress +101", 100),
+            ("progress 99999999999", 100),
+            ("progress 99999999999999999999999999", 100),
+            ("progress +50", 50),
+            ("progress 0000000000050", 50),
+            ("progress 0000000000101", 100),
         ] {
             assert_eq!(percent(line), Some(want), "{}", line);
         }
         // A sign, a decimal point, a letter or a non-ASCII digit is malformed. Once a parse fails it
         // reads as overflow, so a looser digit check would turn the last two into a full bar.
-        for line in ["progress -1", "progress -0", "progress 1.5", "progress x", "progress +", "progress ++5",
-                     "progress +-5", "progress \u{663}", "progress \u{ff15}"] {
+        for line in [
+            "progress -1",
+            "progress -0",
+            "progress 1.5",
+            "progress x",
+            "progress +",
+            "progress ++5",
+            "progress +-5",
+            "progress \u{663}",
+            "progress \u{ff15}",
+        ] {
             assert_eq!(super::parse_event(line), None, "{:?} parsed", line);
         }
     }
@@ -1614,7 +1862,10 @@ mod tests {
 
         // And the steps start again from there.
         mapper.receive(Reported::Progress { percent: None, text: "y".into() });
-        assert_eq!(mapper.finish(), Some((12.0 + super::TEXT_ONLY_STEP, Some("phase 10000: y".into()))));
+        assert_eq!(
+            mapper.finish(),
+            Some((12.0 + super::TEXT_ONLY_STEP, Some("phase 10000: y".into())))
+        );
 
         // A phase seen once does not give later text the phases' share.
         let mut sent = 1;
@@ -1666,18 +1917,32 @@ mod tests {
     /// Feed each event and take after each one, as if every event arrived a full interval apart.
     fn sent(mapper: &mut ProgressMapper, events: Vec<Reported>) -> Vec<(f64, Option<String>)> {
         let start = std::time::Instant::now();
-        events.into_iter().enumerate().filter_map(|(index, event)| {
-            mapper.receive(event);
-            mapper.take(start + super::NOTIFICATION_INTERVAL * index as u32)
-        }).collect()
+        events
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, event)| {
+                mapper.receive(event);
+                mapper.take(start + super::NOTIFICATION_INTERVAL * index as u32)
+            })
+            .collect()
     }
 
     #[test]
     fn a_lower_percentage_counts_as_a_reset_and_advances_the_value() {
         let mut mapper = ProgressMapper::new(false);
-        let values: Vec<f64> = sent(&mut mapper, vec![
-            progress(10, ""), progress(90, ""), progress(5, ""), progress(60, ""), progress(0, ""),
-        ]).into_iter().map(|(value, _)| value).collect();
+        let values: Vec<f64> = sent(
+            &mut mapper,
+            vec![
+                progress(10, ""),
+                progress(90, ""),
+                progress(5, ""),
+                progress(60, ""),
+                progress(0, ""),
+            ],
+        )
+        .into_iter()
+        .map(|(value, _)| value)
+        .collect();
 
         assert_eq!(values, vec![10.0, 90.0, 105.0, 160.0, 200.0]);
     }
@@ -1685,30 +1950,45 @@ mod tests {
     #[test]
     fn the_value_strictly_increases_and_a_repeat_with_nothing_new_is_dropped() {
         let mut mapper = ProgressMapper::new(true);
-        let notifications = sent(&mut mapper, vec![
-            progress(40, "a"), progress(40, "a"), progress(40, "b"), progress(41, "b"),
-        ]);
+        let notifications = sent(
+            &mut mapper,
+            vec![progress(40, "a"), progress(40, "a"), progress(40, "b"), progress(41, "b")],
+        );
 
-        assert_eq!(notifications, vec![
-            (40.0, Some("40% a".into())),
-            (40.0 + super::TEXT_ONLY_STEP, Some("40% b".into())),
-            (41.0, Some("41% b".into())),
-        ]);
+        assert_eq!(
+            notifications,
+            vec![
+                (40.0, Some("40% a".into())),
+                (40.0 + super::TEXT_ONLY_STEP, Some("40% b".into())),
+                (41.0, Some("41% b".into())),
+            ]
+        );
     }
 
     #[test]
     fn status_and_indeterminate_events_go_in_the_message_only_when_the_protocol_has_one() {
-        let events = || vec![status("Collecting objects"), progress(0, ""), Reported::Progress { percent: None, text: "x".into() }, status("Packing objects"), progress(30, "y")];
+        let events = || {
+            vec![
+                status("Collecting objects"),
+                progress(0, ""),
+                Reported::Progress { percent: None, text: "x".into() },
+                status("Packing objects"),
+                progress(30, "y"),
+            ]
+        };
 
         let mut with = ProgressMapper::new(true);
         let step = super::TEXT_ONLY_STEP;
-        assert_eq!(sent(&mut with, events()), vec![
-            (0.0, Some("Collecting objects".into())),
-            (step, Some("Collecting objects: 0%".into())),
-            (2.0 * step, Some("Collecting objects: x".into())),
-            (3.0 * step, Some("Packing objects".into())),
-            (30.0, Some("Packing objects: 30% y".into())),
-        ]);
+        assert_eq!(
+            sent(&mut with, events()),
+            vec![
+                (0.0, Some("Collecting objects".into())),
+                (step, Some("Collecting objects: 0%".into())),
+                (2.0 * step, Some("Collecting objects: x".into())),
+                (3.0 * step, Some("Packing objects".into())),
+                (30.0, Some("Packing objects: 30% y".into())),
+            ]
+        );
 
         // Without `message`, only a raised value is worth sending.
         let mut without = ProgressMapper::new(false);
@@ -1752,10 +2032,13 @@ mod tests {
     #[test]
     fn a_notification_carries_the_token_and_never_a_total() {
         let notification = super::progress_notification(&json!(7), 12.5, Some("m".into()));
-        assert_eq!(notification, json!({
-            "jsonrpc": "2.0", "method": "notifications/progress",
-            "params": { "progressToken": 7, "progress": 12.5, "message": "m" },
-        }));
+        assert_eq!(
+            notification,
+            json!({
+                "jsonrpc": "2.0", "method": "notifications/progress",
+                "params": { "progressToken": 7, "progress": 12.5, "message": "m" },
+            })
+        );
 
         let notification = super::progress_notification(&json!("t"), 1.0, None);
         assert_eq!(notification["params"], json!({ "progressToken": "t", "progress": 1.0 }));
@@ -1763,27 +2046,73 @@ mod tests {
 
     /// The tool named `name`.
     fn tool(name: &str) -> &'static super::Tool {
-        super::tools().unwrap().iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("no tool {name}"))
+        super::tools()
+            .unwrap()
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap_or_else(|| panic!("no tool {name}"))
     }
 
     #[test]
     fn every_visible_command_path_is_a_tool_unless_it_is_human_only_or_the_same_as_a_subcommand() {
-        let names: Vec<&str> = super::tools().unwrap().iter().map(|tool| tool.name.as_str()).collect();
-        for name in ["stocktake", "bay", "bay_add", "park", "park_pop", "park_apply", "park_drop", "park_show",
-                     "manifest", "manifest_provenance", "office_list", "tag_list", "haul_list", "scope_status", "manifest_set", "pick"] {
+        let names: Vec<&str> =
+            super::tools().unwrap().iter().map(|tool| tool.name.as_str()).collect();
+        for name in [
+            "stocktake",
+            "bay",
+            "bay_add",
+            "park",
+            "park_pop",
+            "park_apply",
+            "park_drop",
+            "park_show",
+            "manifest",
+            "manifest_provenance",
+            "office_list",
+            "tag_list",
+            "haul_list",
+            "scope_status",
+            "manifest_set",
+            "pick",
+        ] {
             assert!(names.contains(&name), "{name} must be a tool");
         }
-        for name in ["office", "tag", "haul", "scope", "pallet", "office_enroll", "office_regenesis", "prepare", "upgrade",
-                     "self_schema", "self_update", "self_alias", "self_alias_install", "mcp", "help", "clone"] {
+        for name in [
+            "office",
+            "tag",
+            "haul",
+            "scope",
+            "pallet",
+            "office_enroll",
+            "office_regenesis",
+            "prepare",
+            "upgrade",
+            "self_schema",
+            "self_update",
+            "self_alias",
+            "self_alias_install",
+            "mcp",
+            "help",
+            "clone",
+        ] {
             assert!(!names.contains(&name), "{name} must not be a tool");
         }
         assert_eq!(tool("tag_create").path, ["tag", "create"]);
 
         // A family's own arguments, which clap keeps off its subcommands, are its bare tool's.
-        assert_eq!(tool("park").params.iter().map(|param| param.key.as_str()).collect::<Vec<_>>(), ["name", "paths"]);
+        assert_eq!(
+            tool("park").params.iter().map(|param| param.key.as_str()).collect::<Vec<_>>(),
+            ["name", "paths"]
+        );
         // Its paths come after "--", so one spelled like a subcommand is still a path.
-        assert_eq!(tool("park").argv(json!({ "paths": ["list"] }).as_object().unwrap()).unwrap(), ["park", "--", "list"]);
-        assert_eq!(tool("park_pop").params.iter().map(|param| param.key.as_str()).collect::<Vec<_>>(), ["name"]);
+        assert_eq!(
+            tool("park").argv(json!({ "paths": ["list"] }).as_object().unwrap()).unwrap(),
+            ["park", "--", "list"]
+        );
+        assert_eq!(
+            tool("park_pop").params.iter().map(|param| param.key.as_str()).collect::<Vec<_>>(),
+            ["name"]
+        );
 
         // An argument no agent passes is left out of its tool, which is served without it; passing
         // it is refused with why, the description names it, and the same argument of another
@@ -1791,12 +2120,25 @@ mod tests {
         let (delete, remote) = (tool("pallet_delete"), "remote");
         assert!(delete.params.iter().all(|param| param.key != remote));
         assert!(delete.definition()["inputSchema"]["properties"].get(remote).is_none());
-        for allowed in [json!({ "name": "p" }), json!({ "name": "p", "force": true }), json!({ "name": "p", remote: false }),
-                        json!({ "name": "p", remote: null }), json!({ "name": "p", remote: [] })] {
+        for allowed in [
+            json!({ "name": "p" }),
+            json!({ "name": "p", "force": true }),
+            json!({ "name": "p", remote: false }),
+            json!({ "name": "p", remote: null }),
+            json!({ "name": "p", remote: [] }),
+        ] {
             assert_eq!(delete.refusal(&allowed), None, "{allowed}");
         }
-        assert_eq!(delete.argv(json!({ "name": "p", remote: false }).as_object().unwrap()).unwrap(), ["pallet", "delete", "--", "p"]);
-        assert!(delete.refusal(&json!({ "name": "p", remote: ["x"] })).unwrap().contains("does not take"));
+        assert_eq!(
+            delete.argv(json!({ "name": "p", remote: false }).as_object().unwrap()).unwrap(),
+            ["pallet", "delete", "--", "p"]
+        );
+        assert!(
+            delete
+                .refusal(&json!({ "name": "p", remote: ["x"] }))
+                .unwrap()
+                .contains("does not take")
+        );
         let refusal = delete.refusal(&json!({ "name": "p", remote: true })).unwrap();
         assert!(refusal.starts_with(&format!("the \"pallet_delete\" tool does not take \"{remote}\": that deletes the remote's pallet")),
                 "{refusal}");
@@ -1807,28 +2149,49 @@ mod tests {
         // has nothing to pin.
         assert!(delete.params.iter().all(|param| param.key != "at"));
         let refusal = delete.refusal(&json!({ "name": "p", "at": "a".repeat(64) })).unwrap();
-        assert!(refusal.starts_with("the \"pallet_delete\" tool does not take \"at\""), "{refusal}");
+        assert!(
+            refusal.starts_with("the \"pallet_delete\" tool does not take \"at\""),
+            "{refusal}"
+        );
         assert_eq!(tool("pallet_restore").refusal(&json!({ "name": "p", remote: true })), None);
         assert_eq!(tool("pallet_list").refusal(&json!({ remote: true })), None);
 
         // The one-line description leads, so its git name survives, and the long one follows.
         let lift = tool("lift").description.clone();
-        assert!(lift.starts_with("Upload the current pallet's new parcels to the remote (push)\n\n"), "{lift}");
+        assert!(
+            lift.starts_with("Upload the current pallet's new parcels to the remote (push)\n\n"),
+            "{lift}"
+        );
 
         // An object argument describes the object, not the command line's word.
         let query = tool("query").definition();
-        let where_help = query["inputSchema"]["properties"]["where"]["description"].as_str().unwrap();
-        assert!(where_help.starts_with("A JSON predicate tree AND-ed with the other arguments."), "{where_help}");
+        let where_help =
+            query["inputSchema"]["properties"]["where"]["description"].as_str().unwrap();
+        assert!(
+            where_help.starts_with("A JSON predicate tree AND-ed with the other arguments."),
+            "{where_help}"
+        );
 
         // The command line agrees with the tools that a page holds at least one parcel.
         for command in ["history", "query"] {
-            assert!(crate::cli::Cli::command().try_get_matches_from(["forklift", command, "--limit", "0"]).is_err());
-            assert!(crate::cli::Cli::command().try_get_matches_from(["forklift", command, "--limit", "1"]).is_ok());
+            assert!(
+                crate::cli::Cli::command()
+                    .try_get_matches_from(["forklift", command, "--limit", "0"])
+                    .is_err()
+            );
+            assert!(
+                crate::cli::Cli::command()
+                    .try_get_matches_from(["forklift", command, "--limit", "1"])
+                    .is_ok()
+            );
         }
 
         // A command added to the tree is a tool without anything else to do.
-        let tree = crate::cli::Cli::command()
-            .subcommand(clap::Command::new("brand-new").about("New").arg(clap::Arg::new("thing").long("the-thing")));
+        let tree = crate::cli::Cli::command().subcommand(
+            clap::Command::new("brand-new")
+                .about("New")
+                .arg(clap::Arg::new("thing").long("the-thing")),
+        );
         let tools = super::generate_tools(&tree).unwrap();
         let added = tools.iter().find(|tool| tool.name == "brand_new").unwrap();
         assert_eq!(added.params[0].key, "the_thing");
@@ -1839,42 +2202,103 @@ mod tests {
         let refused = |tree: clap::Command| super::generate_tools(&tree).err().unwrap();
         let cli = crate::cli::Cli::command;
 
-        assert!(refused(cli().mut_subcommand("self", |family| family.hide(true))).contains("HUMAN_ONLY names"));
-        assert!(refused(cli().mut_subcommand("haul", |haul| haul.subcommand_required(true))).contains("BARE_SAME_AS names"));
-        assert!(refused(cli().mut_subcommand("tag", |tag| tag.arg(clap::Arg::new("x").long("x"))))
-            .contains("`forklift tag` has subcommands and its own argument"));
-        assert!(refused(cli().mut_subcommand("park", |park| park.arg(clap::Arg::new("x").long("x"))))
-            .contains("`forklift park` has subcommands and its own argument `x`"));
-        assert!(refused(cli().subcommand(clap::Command::new("tag_list").about("Twin")))
-            .contains("two commands make the tool name `tag_list`"));
-        assert!(refused(cli().subcommand(clap::Command::new("twin").about("Twin")
-            .arg(clap::Arg::new("a-b").long("a-b"))
-            .arg(clap::Arg::new("a_b").required(true))))
-            .contains("make the property `a_b`"));
-        assert!(refused(cli().subcommand(clap::Command::new("counted").about("Counted")
-            .arg(clap::Arg::new("n").short('n').action(clap::ArgAction::Count))))
-            .contains("has no tool shape"));
-        assert!(refused(cli().mut_subcommand("history", |history| history.mut_arg("limit", |limit| limit.long("max"))))
-            .contains("a tool table names `limit` of"));
-        assert!(refused(cli().subcommand(clap::Command::new("mute"))).ends_with("has no description"));
+        assert!(
+            refused(cli().mut_subcommand("self", |family| family.hide(true)))
+                .contains("HUMAN_ONLY names")
+        );
+        assert!(
+            refused(cli().mut_subcommand("haul", |haul| haul.subcommand_required(true)))
+                .contains("BARE_SAME_AS names")
+        );
+        assert!(
+            refused(cli().mut_subcommand("tag", |tag| tag.arg(clap::Arg::new("x").long("x"))))
+                .contains("`forklift tag` has subcommands and its own argument")
+        );
+        assert!(
+            refused(cli().mut_subcommand("park", |park| park.arg(clap::Arg::new("x").long("x"))))
+                .contains("`forklift park` has subcommands and its own argument `x`")
+        );
+        assert!(
+            refused(cli().subcommand(clap::Command::new("tag_list").about("Twin")))
+                .contains("two commands make the tool name `tag_list`")
+        );
+        assert!(
+            refused(
+                cli().subcommand(
+                    clap::Command::new("twin")
+                        .about("Twin")
+                        .arg(clap::Arg::new("a-b").long("a-b"))
+                        .arg(clap::Arg::new("a_b").required(true))
+                )
+            )
+            .contains("make the property `a_b`")
+        );
+        assert!(
+            refused(
+                cli().subcommand(
+                    clap::Command::new("counted")
+                        .about("Counted")
+                        .arg(clap::Arg::new("n").short('n').action(clap::ArgAction::Count))
+                )
+            )
+            .contains("has no tool shape")
+        );
+        assert!(
+            refused(cli().mut_subcommand("history", |history| {
+                history.mut_arg("limit", |limit| limit.long("max"))
+            }))
+            .contains("a tool table names `limit` of")
+        );
+        assert!(
+            refused(cli().subcommand(clap::Command::new("mute"))).ends_with("has no description")
+        );
         let (path, id, _) = super::HUMAN_ONLY_ARGS[0];
-        let stale = format!("HUMAN_ONLY_ARGS names `{id}` of `{path}`, which is not a visible argument of a tool");
-        let hide_remote = |pallet: clap::Command| pallet.mut_subcommand("delete", |delete| delete.mut_arg("remote", |remote| remote.hide(true)));
+        let stale = format!(
+            "HUMAN_ONLY_ARGS names `{id}` of `{path}`, which is not a visible argument of a tool"
+        );
+        let hide_remote = |pallet: clap::Command| {
+            pallet.mut_subcommand("delete", |delete| {
+                delete.mut_arg("remote", |remote| remote.hide(true))
+            })
+        };
         assert_eq!(refused(cli().mut_subcommand("pallet", hide_remote)), stale);
-        assert_eq!(refused(cli().mut_subcommand("pallet", |pallet| pallet.mut_subcommand("delete", |delete| delete.hide(true)))), stale);
-        assert!(refused(cli().subcommand(clap::Command::new("signed").about("Signed")
-            .arg(clap::Arg::new("depth").long("depth").value_parser(clap::value_parser!(i64)))))
-            .contains("parses a number the tool schema has no type for"));
-        let grouped = |args: [&'static str; 2]| cli().mut_subcommand("manifest", move |manifest| manifest
-            .mut_subcommand("provenance", move |provenance| provenance
-                .group(clap::ArgGroup::new("either").required(true).args(args))));
-        assert!(refused(grouped(["session", "model"])).ends_with("requires one of a group whose `session` the server sets"));
-        let switches = |args: &'static [&'static str]| cli().subcommand(clap::Command::new("pick-one").about("Pick one")
-            .arg(clap::Arg::new("up").long("up").action(clap::ArgAction::SetTrue))
-            .arg(clap::Arg::new("down").long("down").action(clap::ArgAction::SetTrue))
-            .arg(clap::Arg::new("to").long("to"))
-            .group(clap::ArgGroup::new("way").required(true).args(args)));
-        assert!(refused(switches(&["up", "to"])).ends_with("requires one of a group whose `to` is not a switch"));
+        assert_eq!(
+            refused(cli().mut_subcommand("pallet", |pallet| {
+                pallet.mut_subcommand("delete", |delete| delete.hide(true))
+            })),
+            stale
+        );
+        assert!(
+            refused(cli().subcommand(clap::Command::new("signed").about("Signed").arg(
+                clap::Arg::new("depth").long("depth").value_parser(clap::value_parser!(i64))
+            )))
+            .contains("parses a number the tool schema has no type for")
+        );
+        let grouped = |args: [&'static str; 2]| {
+            cli().mut_subcommand("manifest", move |manifest| {
+                manifest.mut_subcommand("provenance", move |provenance| {
+                    provenance.group(clap::ArgGroup::new("either").required(true).args(args))
+                })
+            })
+        };
+        assert!(
+            refused(grouped(["session", "model"]))
+                .ends_with("requires one of a group whose `session` the server sets")
+        );
+        let switches = |args: &'static [&'static str]| {
+            cli().subcommand(
+                clap::Command::new("pick-one")
+                    .about("Pick one")
+                    .arg(clap::Arg::new("up").long("up").action(clap::ArgAction::SetTrue))
+                    .arg(clap::Arg::new("down").long("down").action(clap::ArgAction::SetTrue))
+                    .arg(clap::Arg::new("to").long("to"))
+                    .group(clap::ArgGroup::new("way").required(true).args(args)),
+            )
+        };
+        assert!(
+            refused(switches(&["up", "to"]))
+                .ends_with("requires one of a group whose `to` is not a switch")
+        );
         assert!(refused(switches(&["up"])).contains("requires one of a group of fewer than two"));
         assert!(super::generate_tools(&switches(&["up", "down"])).is_ok());
     }
@@ -1884,18 +2308,35 @@ mod tests {
     #[test]
     fn a_required_group_is_declared_and_held() {
         let review = tool("haul_review");
-        assert_eq!(review.one_of, vec![(vec!["approve".to_string(), "request_changes".to_string(), "comment".to_string()], false)]);
+        assert_eq!(
+            review.one_of,
+            vec![(
+                vec!["approve".to_string(), "request_changes".to_string(), "comment".to_string()],
+                false
+            )]
+        );
         let schema = review.definition()["inputSchema"].clone();
-        assert_eq!(schema["oneOf"][0], json!({ "properties": { "approve": { "const": true } }, "required": ["approve"] }));
+        assert_eq!(
+            schema["oneOf"][0],
+            json!({ "properties": { "approve": { "const": true } }, "required": ["approve"] })
+        );
         assert_eq!(schema["oneOf"].as_array().unwrap().len(), 3);
         assert!(tool("history").definition()["inputSchema"].get("oneOf").is_none());
 
-        let needs = "the \"haul_review\" tool needs one of \"approve\", \"request_changes\" or \"comment\"";
+        let needs =
+            "the \"haul_review\" tool needs one of \"approve\", \"request_changes\" or \"comment\"";
         assert_eq!(review.refusal(&json!({ "id": "h" })).as_deref(), Some(needs));
-        assert_eq!(review.refusal(&json!({ "id": "h", "approve": false, "comment": null })).as_deref(), Some(needs));
+        assert_eq!(
+            review.refusal(&json!({ "id": "h", "approve": false, "comment": null })).as_deref(),
+            Some(needs)
+        );
         assert_eq!(review.refusal(&json!({ "id": "h", "comment": true })), None);
-        assert_eq!(review.refusal(&json!({ "id": "h", "approve": true, "comment": true })).as_deref(),
-            Some("the \"haul_review\" tool takes only one of \"approve\", \"request_changes\" and \"comment\""));
+        assert_eq!(
+            review.refusal(&json!({ "id": "h", "approve": true, "comment": true })).as_deref(),
+            Some(
+                "the \"haul_review\" tool takes only one of \"approve\", \"request_changes\" and \"comment\""
+            )
+        );
         assert_eq!(review.refusal(&json!({ "id": "h", "approve": true, "comment": false })), None);
     }
 
@@ -1903,10 +2344,20 @@ mod tests {
     fn an_argument_the_tool_does_not_declare_of_the_wrong_type_or_missing_is_refused() {
         let refused = |name: &str, arguments: serde_json::Value| tool(name).refusal(&arguments);
 
-        assert!(refused("history", json!({ "class": "agent", "limit": 5 })).unwrap().contains("\"class\""));
+        assert!(
+            refused("history", json!({ "class": "agent", "limit": 5 }))
+                .unwrap()
+                .contains("\"class\"")
+        );
         assert_eq!(refused("query", json!({ "class": "agent", "limit": 5 })), None);
         assert_eq!(refused("history", json!({})), None);
-        assert_eq!(refused("manifest_provenance", json!({ "revision": "r", "model": "m", "tool": 5, "session": "s" })), None);
+        assert_eq!(
+            refused(
+                "manifest_provenance",
+                json!({ "revision": "r", "model": "m", "tool": 5, "session": "s" })
+            ),
+            None
+        );
 
         // A declared argument of the wrong type would otherwise be dropped just the same.
         for (name, arguments) in [
@@ -1923,49 +2374,87 @@ mod tests {
             ("manifest_get", json!({ "revision": "main" })),
             ("blame", json!({})),
         ] {
-            assert!(refused(name, arguments.clone()).is_some(), "{} {} must be refused", name, arguments);
+            assert!(
+                refused(name, arguments.clone()).is_some(),
+                "{} {} must be refused",
+                name,
+                arguments
+            );
         }
-        assert_eq!(refused("query", json!({ "where": { "field": "class", "op": "eq", "value": "agent" } })), None);
+        assert_eq!(
+            refused(
+                "query",
+                json!({ "where": { "field": "class", "op": "eq", "value": "agent" } })
+            ),
+            None
+        );
         assert_eq!(refused("lower", json!({ "keep": ["@kv:a=ours"] })), None);
 
         // A null is an omitted optional, and a required one stays missing.
-        assert_eq!(refused("history", json!({ "revision": null, "limit": null, "after": null })), None);
-        assert_eq!(refused("manifest_get", json!({ "revision": "main", "key": null })).unwrap(),
-                   "the \"manifest_get\" tool needs the \"key\" argument");
-        assert_eq!(refused("history", json!({ "limit": "5" })).unwrap(),
-                   "the \"history\" tool's \"limit\" argument must be an integer of at least 1");
-        assert_eq!(refused("lower", json!({ "keep": "x" })).unwrap(),
-                   "the \"lower\" tool's \"keep\" argument must be an array of strings");
+        assert_eq!(
+            refused("history", json!({ "revision": null, "limit": null, "after": null })),
+            None
+        );
+        assert_eq!(
+            refused("manifest_get", json!({ "revision": "main", "key": null })).unwrap(),
+            "the \"manifest_get\" tool needs the \"key\" argument"
+        );
+        assert_eq!(
+            refused("history", json!({ "limit": "5" })).unwrap(),
+            "the \"history\" tool's \"limit\" argument must be an integer of at least 1"
+        );
+        assert_eq!(
+            refused("lower", json!({ "keep": "x" })).unwrap(),
+            "the \"lower\" tool's \"keep\" argument must be an array of strings"
+        );
 
         // An argument with fixed values takes only those.
-        let tree = crate::cli::Cli::command().subcommand(clap::Command::new("choose").about("Choose")
-            .arg(clap::Arg::new("side").long("side").value_parser(["ours", "theirs"])));
+        let tree = crate::cli::Cli::command().subcommand(
+            clap::Command::new("choose")
+                .about("Choose")
+                .arg(clap::Arg::new("side").long("side").value_parser(["ours", "theirs"])),
+        );
         let tools = super::generate_tools(&tree).unwrap();
         let pick = tools.iter().find(|tool| tool.name == "choose").unwrap();
         assert_eq!(pick.refusal(&json!({ "side": "ours" })), None);
-        assert_eq!(pick.refusal(&json!({ "side": "both" })).unwrap(),
-                   "the \"choose\" tool's \"side\" argument must be one of \"ours\", \"theirs\"");
+        assert_eq!(
+            pick.refusal(&json!({ "side": "both" })).unwrap(),
+            "the \"choose\" tool's \"side\" argument must be one of \"ours\", \"theirs\""
+        );
     }
 
     #[test]
     fn the_arguments_become_options_attached_and_positionals_after_a_double_dash() {
-        let argv = |name: &str, arguments: serde_json::Value| tool(name).argv(arguments.as_object().unwrap());
+        let argv = |name: &str, arguments: serde_json::Value| {
+            tool(name).argv(arguments.as_object().unwrap())
+        };
 
-        assert_eq!(argv("manifest_set", json!({ "revision": "main", "key": "ci", "value": "-green" })).unwrap(),
-                   ["manifest", "set", "--", "main", "ci", "-green"]);
+        assert_eq!(
+            argv("manifest_set", json!({ "revision": "main", "key": "ci", "value": "-green" }))
+                .unwrap(),
+            ["manifest", "set", "--", "main", "ci", "-green"]
+        );
         assert_eq!(argv("manifest_keys", json!({})).unwrap(), ["manifest", "keys"]);
-        assert_eq!(argv("lower", json!({ "keep": ["@kv:a/b=ours", "@kv:c=theirs"] })).unwrap(),
-                   ["lower", "--keep=@kv:a/b=ours", "--keep=@kv:c=theirs"]);
-        assert_eq!(argv("history", json!({ "limit": 5, "oneline": true, "after": null })).unwrap(),
-                   ["history", "--limit=5", "--oneline"]);
+        assert_eq!(
+            argv("lower", json!({ "keep": ["@kv:a/b=ours", "@kv:c=theirs"] })).unwrap(),
+            ["lower", "--keep=@kv:a/b=ours", "--keep=@kv:c=theirs"]
+        );
+        assert_eq!(
+            argv("history", json!({ "limit": 5, "oneline": true, "after": null })).unwrap(),
+            ["history", "--limit=5", "--oneline"]
+        );
         assert_eq!(argv("history", json!({ "oneline": false })).unwrap(), ["history"]);
-        assert_eq!(argv("query", json!({ "where": { "field": "class" } })).unwrap(),
-                   ["query", r#"--where={"field":"class"}"#]);
+        assert_eq!(
+            argv("query", json!({ "where": { "field": "class" } })).unwrap(),
+            ["query", r#"--where={"field":"class"}"#]
+        );
         assert_eq!(argv("undo", json!({ "as": "-x" })).unwrap(), ["undo", "--as=-x"]);
 
         // A later positional without the one before it would be read as that one.
-        assert_eq!(argv("pallet_create", json!({ "revision": "r" })).unwrap_err(),
-                   "the \"revision\" argument needs the \"name\" argument before it");
+        assert_eq!(
+            argv("pallet_create", json!({ "revision": "r" })).unwrap_err(),
+            "the \"revision\" argument needs the \"name\" argument before it"
+        );
     }
 
     #[test]
@@ -1976,9 +2465,16 @@ mod tests {
         assert!(!properties.contains_key("tool") && !properties.contains_key("session"));
         assert!(provenance["description"].as_str().unwrap()
             .ends_with("The server sets \"tool\" and \"session\" itself, from this connection; a value passed for them is discarded."));
-        assert_eq!(tool("manifest_provenance").argv(json!({ "revision": "r", "model": "m", "tool": "t", "session": "s" })
-            .as_object().unwrap()).unwrap(),
-                   ["manifest", "provenance", "--model=m", "--tool=t", "--session=s", "--", "r"]);
+        assert_eq!(
+            tool("manifest_provenance")
+                .argv(
+                    json!({ "revision": "r", "model": "m", "tool": "t", "session": "s" })
+                        .as_object()
+                        .unwrap()
+                )
+                .unwrap(),
+            ["manifest", "provenance", "--model=m", "--tool=t", "--session=s", "--", "r"]
+        );
     }
 
     /// What one tool argument binds to when the line parses.
@@ -1996,7 +2492,9 @@ mod tests {
             super::ValueKind::String => json!(format!("-{}{n} --verbose", param.key)),
             super::ValueKind::Choice(choices) => json!(choices[n as usize % choices.len()]),
             super::ValueKind::Integer(minimum) => json!(minimum + 7 + n as u64),
-            super::ValueKind::Object => json!({ "field": "class", "op": "eq", "value": format!("-{n} --verbose") }),
+            super::ValueKind::Object => {
+                json!({ "field": "class", "op": "eq", "value": format!("-{n} --verbose") })
+            }
         };
         if param.repeats() { json!([one(1), one(2)]) } else { one(1) }
     }
@@ -2012,7 +2510,9 @@ mod tests {
     fn the_argv_check_parses_with_prefixes_off() {
         let line = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
         assert!(matches_of(&line(&["forklift", "--json", "haul", "list"])).is_ok());
-        for words in [&["forklift", "--json", "ha", "list"][..], &["forklift", "--json", "haul", "li"][..]] {
+        for words in
+            [&["forklift", "--json", "ha", "list"][..], &["forklift", "--json", "haul", "li"][..]]
+        {
             let error = matches_of(&line(words)).map(|_| ()).unwrap_err();
             assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand, "{words:?}");
         }
@@ -2022,37 +2522,62 @@ mod tests {
     /// accepted the line and every argument bound exactly to the clap argument it names, with
     /// nothing else and no global set (anything else panics); `Err` is a refusal by argv or by
     /// clap for a combination the command does not accept.
-    fn parse(tool: &super::Tool, arguments: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    fn parse(
+        tool: &super::Tool,
+        arguments: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), String> {
         use clap::FromArgMatches;
         use clap::parser::ValueSource;
 
         let argv = tool.argv(arguments)?;
-        let line: Vec<String> = ["forklift", "--json"].iter().map(|word| word.to_string()).chain(argv.iter().cloned()).collect();
+        let line: Vec<String> = ["forklift", "--json"]
+            .iter()
+            .map(|word| word.to_string())
+            .chain(argv.iter().cloned())
+            .collect();
         let root = crate::cli::Cli::command();
         let mut matches = match matches_of(&line) {
             Ok(matches) => matches,
-            Err(error) if matches!(error.kind(), clap::error::ErrorKind::ArgumentConflict
-                | clap::error::ErrorKind::MissingRequiredArgument) => return Err(error.to_string()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    clap::error::ErrorKind::ArgumentConflict
+                        | clap::error::ErrorKind::MissingRequiredArgument
+                ) =>
+            {
+                return Err(error.to_string());
+            }
             Err(error) => panic!("{line:?}: {error}"),
         };
-        crate::cli::Cli::from_arg_matches(&matches).unwrap_or_else(|error| panic!("{line:?}: {error}"));
+        crate::cli::Cli::from_arg_matches(&matches)
+            .unwrap_or_else(|error| panic!("{line:?}: {error}"));
 
         for global in root.get_arguments().filter(|arg| arg.get_id() != "json") {
-            assert_ne!(matches.value_source(global.get_id().as_str()), Some(ValueSource::CommandLine),
-                       "{line:?}: set the global {}", global.get_id());
+            assert_ne!(
+                matches.value_source(global.get_id().as_str()),
+                Some(ValueSource::CommandLine),
+                "{line:?}: set the global {}",
+                global.get_id()
+            );
         }
 
         let mut leaf = &root;
         for name in &tool.path {
-            let (got, sub) = matches.remove_subcommand().unwrap_or_else(|| panic!("{line:?}: no subcommand {name}"));
+            let (got, sub) = matches
+                .remove_subcommand()
+                .unwrap_or_else(|| panic!("{line:?}: no subcommand {name}"));
             assert_eq!(&got, name, "{line:?}");
             matches = sub;
             leaf = leaf.find_subcommand(name).unwrap();
         }
         assert!(matches.subcommand_name().is_none(), "{line:?}: ran a deeper command");
         for global in root.get_arguments().filter(|arg| arg.get_id() != "json") {
-            assert_ne!(matches.value_source(global.get_id().as_str()), Some(ValueSource::CommandLine),
-                       "{line:?}: a value set the global {}", global.get_id());
+            assert_ne!(
+                matches.value_source(global.get_id().as_str()),
+                Some(ValueSource::CommandLine),
+                "{line:?}: a value set the global {}",
+                global.get_id()
+            );
         }
 
         let mut bound = std::collections::BTreeMap::new();
@@ -2064,7 +2589,13 @@ mod tests {
             let value = if matches!(arg.get_action(), clap::ArgAction::SetTrue) {
                 Bound::On
             } else {
-                Bound::Values(matches.get_raw(id).unwrap().map(|value| value.to_string_lossy().into_owned()).collect())
+                Bound::Values(
+                    matches
+                        .get_raw(id)
+                        .unwrap()
+                        .map(|value| value.to_string_lossy().into_owned())
+                        .collect(),
+                )
             };
             bound.insert(id.to_string(), value);
         }
@@ -2073,7 +2604,8 @@ mod tests {
         // name, a positional by its id.
         let mut expected = std::collections::BTreeMap::new();
         for (key, value) in arguments.iter().filter(|(_, value)| !value.is_null()) {
-            let arg = leaf.get_arguments()
+            let arg = leaf
+                .get_arguments()
                 .find(|arg| match arg.get_long() {
                     Some(long) => long.replace('-', "_") == *key,
                     None => arg.get_id() == key,
@@ -2098,7 +2630,9 @@ mod tests {
     #[test]
     fn every_tool_argument_parses_against_clap_and_binds_where_it_names() {
         for tool in super::tools().unwrap() {
-            let required: serde_json::Map<String, serde_json::Value> = tool.params.iter()
+            let required: serde_json::Map<String, serde_json::Value> = tool
+                .params
+                .iter()
                 .filter(|param| param.required)
                 .map(|param| (param.key.clone(), hostile(param)))
                 .collect();
@@ -2106,7 +2640,9 @@ mod tests {
             // hash or `--inventory`); the optional ones below bind with them then.
             let alone = parse(tool, &required);
             if tool.params.iter().all(|param| param.required) {
-                alone.unwrap_or_else(|error| panic!("{}: the required arguments alone: {error}", tool.name));
+                alone.unwrap_or_else(|error| {
+                    panic!("{}: the required arguments alone: {error}", tool.name)
+                });
             }
 
             // Each optional argument binds on its own, or with up to two others it needs (an
@@ -2120,14 +2656,26 @@ mod tests {
                     parse(tool, &arguments)
                 };
                 let alone = with(&[param]);
-                let others: Vec<&super::ToolParam> = tool.params.iter()
+                let others: Vec<&super::ToolParam> = tool
+                    .params
+                    .iter()
                     .filter(|other| other.key != param.key && !other.required)
                     .collect();
-                let paired = || others.iter().enumerate().any(|(index, other)| {
-                    with(&[other, param]).is_ok()
-                        || others[index + 1..].iter().any(|third| with(&[other, third, param]).is_ok())
-                });
-                assert!(alone.is_ok() || paired(), "{}: \"{}\" binds in no combination: {:?}", tool.name, param.key, alone);
+                let paired = || {
+                    others.iter().enumerate().any(|(index, other)| {
+                        with(&[other, param]).is_ok()
+                            || others[index + 1..]
+                                .iter()
+                                .any(|third| with(&[other, third, param]).is_ok())
+                    })
+                };
+                assert!(
+                    alone.is_ok() || paired(),
+                    "{}: \"{}\" binds in no combination: {:?}",
+                    tool.name,
+                    param.key,
+                    alone
+                );
             }
         }
     }

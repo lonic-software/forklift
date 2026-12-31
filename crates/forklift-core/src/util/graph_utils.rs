@@ -237,14 +237,21 @@ fn shard_prefix(hash: &str) -> String {
 fn shard_prefix_len() -> usize {
     static LEN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
-    *LEN.get_or_init(|| shard_prefix_len_when(cfg!(debug_assertions),
-        std::env::var("FORKLIFT_DEBUG_GRAPH_SHARD_PREFIX_LEN").ok().as_deref()))
+    *LEN.get_or_init(|| {
+        shard_prefix_len_when(
+            cfg!(debug_assertions),
+            std::env::var("FORKLIFT_DEBUG_GRAPH_SHARD_PREFIX_LEN").ok().as_deref(),
+        )
+    })
 }
 
 /// [`shard_prefix_len`] for a build that does or does not honour the override, given its value.
 fn shard_prefix_len_when(debug_build: bool, setting: Option<&str>) -> usize {
-    setting.filter(|_| debug_build).and_then(|n| n.parse().ok())
-        .filter(|n| (1..=SHARD_PREFIX_LEN).contains(n)).unwrap_or(SHARD_PREFIX_LEN)
+    setting
+        .filter(|_| debug_build)
+        .and_then(|n| n.parse().ok())
+        .filter(|n| (1..=SHARD_PREFIX_LEN).contains(n))
+        .unwrap_or(SHARD_PREFIX_LEN)
 }
 
 /// The on-disk path of the shard file for a given prefix, under the current graph root.
@@ -274,7 +281,9 @@ fn serialize_shard(records: &HashMap<String, Record>) -> Vec<u8> {
             Ok(bytes) if bytes.len() == HASH_LEN => bytes,
             _ => continue,
         };
-        let parent_bytes: Vec<Vec<u8>> = record.parents.iter()
+        let parent_bytes: Vec<Vec<u8>> = record
+            .parents
+            .iter()
             .filter_map(|p| sign_utils::from_hex(p).ok().filter(|b| b.len() == HASH_LEN))
             .collect();
         if parent_bytes.len() != record.parents.len() || parent_bytes.len() > u8::MAX as usize {
@@ -340,7 +349,12 @@ fn parse_verified_shard(bytes: &[u8]) -> Option<HashMap<String, Record>> {
         }
         let hash = sign_utils::to_hex(&bytes[offset..offset + HASH_LEN]);
         offset += HASH_LEN;
-        let generation = u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]]);
+        let generation = u32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]);
         offset += 4;
         let parent_count = bytes[offset] as usize;
         offset += 1;
@@ -353,7 +367,12 @@ fn parse_verified_shard(bytes: &[u8]) -> Option<HashMap<String, Record>> {
             parents.push(sign_utils::to_hex(&bytes[offset..offset + HASH_LEN]));
             offset += HASH_LEN;
         }
-        let filter_len = u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]]);
+        let filter_len = u32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]);
         offset += 4;
         let filter = if filter_len == FILTER_ABSENT {
             PathFilter::Unknown
@@ -436,15 +455,18 @@ fn with_shard<R>(root: &Path, prefix: &str, f: impl FnOnce(&mut Shard) -> R) -> 
             Vec::new()
         } else {
             let victim_writes = evict_collect(&mut cache, &key);
-            cache.shards.insert(key.clone(), Shard {
-                root: root.to_path_buf(),
-                prefix: prefix.to_string(),
-                records,
-                dirty: false,
-                last_access: 0,
-                version: 0,
-                writable: true,
-            });
+            cache.shards.insert(
+                key.clone(),
+                Shard {
+                    root: root.to_path_buf(),
+                    prefix: prefix.to_string(),
+                    records,
+                    dirty: false,
+                    last_access: 0,
+                    version: 0,
+                    writable: true,
+                },
+            );
             victim_writes
         };
 
@@ -480,7 +502,9 @@ fn evict_collect(cache: &mut Cache, incoming: &str) -> Vec<(PathBuf, String, Vec
     let mut pending_writes = Vec::new();
     while cache.shards.len() >= MAX_RESIDENT_SHARDS {
         // The least-recently-accessed shard that is not the one we are about to insert.
-        let victim = cache.shards.iter()
+        let victim = cache
+            .shards
+            .iter()
             .filter(|(key, _)| key.as_str() != incoming)
             .min_by_key(|(_, shard)| shard.last_access)
             .map(|(key, _)| key.clone());
@@ -558,9 +582,10 @@ fn persist_records(root: &Path, new: &HashMap<String, Record>) -> Result<(), Str
 /// Insert `records` into a resident shard, mark it dirty with a fresh version, and return the
 /// serialized snapshot plus that version for the caller to write off the lock. A stand-in for an
 /// unreadable shard is never written back over (see `Shard::writable`), so it yields `None`.
-fn stage_records<'a>(shard: &mut Shard, records: impl IntoIterator<Item = (&'a String, &'a Record)>)
-    -> Option<(Vec<u8>, u64)>
-{
+fn stage_records<'a>(
+    shard: &mut Shard,
+    records: impl IntoIterator<Item = (&'a String, &'a Record)>,
+) -> Option<(Vec<u8>, u64)> {
     if !shard.writable {
         return None;
     }
@@ -609,12 +634,13 @@ fn ensure(root: &Path, hash: &str) -> Result<HashMap<String, Record>, String> {
 
     // The generation of a parent, if known (computed this run or already stored). `None` means
     // it still needs to be computed (and pushed).
-    let known_generation = |computed: &HashMap<String, Record>, h: &str| -> Result<Option<u32>, String> {
-        if let Some(record) = computed.get(h) {
-            return Ok(Some(record.generation));
-        }
-        Ok(stored_record(root, h)?.map(|record| record.generation))
-    };
+    let known_generation =
+        |computed: &HashMap<String, Record>, h: &str| -> Result<Option<u32>, String> {
+            if let Some(record) = computed.get(h) {
+                return Ok(Some(record.generation));
+            }
+            Ok(stored_record(root, h)?.map(|record| record.generation))
+        };
 
     while let Some(current) = stack.last().cloned() {
         if computed.contains_key(&current) || stored_record(root, &current)?.is_some() {
@@ -650,13 +676,16 @@ fn ensure(root: &Path, hash: &str) -> Result<HashMap<String, Record>, String> {
                 ))?;
                 max_parent = max_parent.max(generation);
             }
-            computed.insert(current.clone(), Record {
-                generation: max_parent + 1,
-                parents: parcel.parents,
-                // The changed-path filter is filled lazily (by a `blame`) or in bulk (by
-                // `build_from_heads`); a generation-only self-heal leaves it to be computed later.
-                filter: PathFilter::Unknown,
-            });
+            computed.insert(
+                current.clone(),
+                Record {
+                    generation: max_parent + 1,
+                    parents: parcel.parents,
+                    // The changed-path filter is filled lazily (by a `blame`) or in bulk (by
+                    // `build_from_heads`); a generation-only self-heal leaves it to be computed later.
+                    filter: PathFilter::Unknown,
+                },
+            );
             gray.remove(&current);
             stack.pop();
         }
@@ -684,12 +713,11 @@ pub fn node(hash: &str) -> Result<Node, String> {
         return Ok(Node { generation: record.generation, parents: record.parents });
     }
     let computed = ensure(&root, hash)?;
-    let record = computed.get(hash)
-        .cloned()
-        .map(Ok)
-        .unwrap_or_else(|| stored_record(&root, hash)?.ok_or_else(|| format!(
-            "Internal error: the commit-graph record for \"{}\" was not produced.", hash
-        )))?;
+    let record = computed.get(hash).cloned().map(Ok).unwrap_or_else(|| {
+        stored_record(&root, hash)?.ok_or_else(|| {
+            format!("Internal error: the commit-graph record for \"{}\" was not produced.", hash)
+        })
+    })?;
     Ok(Node { generation: record.generation, parents: record.parents })
 }
 
@@ -781,11 +809,10 @@ pub fn build_from_heads(heads: &[String]) -> Result<usize, String> {
         // Unknown and is filled on the first query — never a reason to fail the build.
         let filter = compute_filter(hash, parents.first().map(String::as_str))
             .unwrap_or(PathFilter::Unknown);
-        computed.insert(hash.clone(), Record {
-            generation: max_parent + 1,
-            parents: parents.clone(),
-            filter,
-        });
+        computed.insert(
+            hash.clone(),
+            Record { generation: max_parent + 1, parents: parents.clone(), filter },
+        );
     }
 
     let count = computed.len();
@@ -811,10 +838,8 @@ fn topo_order(parents_of: &HashMap<String, Vec<String>>) -> Result<Vec<String>, 
         }
     }
 
-    let mut ready: VecDeque<&str> = indegree.iter()
-        .filter(|(_, degree)| **degree == 0)
-        .map(|(hash, _)| *hash)
-        .collect();
+    let mut ready: VecDeque<&str> =
+        indegree.iter().filter(|(_, degree)| **degree == 0).map(|(hash, _)| *hash).collect();
     let mut order: Vec<String> = Vec::with_capacity(parents_of.len());
 
     while let Some(hash) = ready.pop_front() {
@@ -889,8 +914,12 @@ pub fn path_maybe_changed(parcel_hash: &str, path: &str) -> Result<bool, String>
         Some(record) => record,
         None => {
             node(parcel_hash)?; // self-heal the generation record
-            stored_record(&root, parcel_hash)?.ok_or_else(|| format!(
-                "Internal error: the commit-graph record for \"{}\" was not produced.", parcel_hash))?
+            stored_record(&root, parcel_hash)?.ok_or_else(|| {
+                format!(
+                    "Internal error: the commit-graph record for \"{}\" was not produced.",
+                    parcel_hash
+                )
+            })?
         }
     };
 
@@ -995,7 +1024,8 @@ pub fn ensure_path_filters(parcels: &[String]) -> Result<usize, String> {
     }
 
     let compute = |(hash, record): &(String, Record)| {
-        compute_filter(hash, record.parents.first().map(String::as_str)).unwrap_or(PathFilter::Unknown)
+        compute_filter(hash, record.parents.first().map(String::as_str))
+            .unwrap_or(PathFilter::Unknown)
     };
     for batch in missing.chunks(FILTER_BATCH) {
         let filters = if batch.len() < PARALLEL_FILTER_THRESHOLD {
@@ -1003,13 +1033,20 @@ pub fn ensure_path_filters(parcels: &[String]) -> Result<usize, String> {
         } else {
             fanout_utils::fanout_map(batch, compute)
         };
-        let updated: HashMap<String, Record> = batch.iter().zip(filters)
+        let updated: HashMap<String, Record> = batch
+            .iter()
+            .zip(filters)
             .filter(|(_, filter)| !matches!(filter, PathFilter::Unknown))
-            .map(|((hash, record), filter)| (hash.clone(), Record {
-                generation: record.generation,
-                parents: record.parents.clone(),
-                filter,
-            }))
+            .map(|((hash, record), filter)| {
+                (
+                    hash.clone(),
+                    Record {
+                        generation: record.generation,
+                        parents: record.parents.clone(),
+                        filter,
+                    },
+                )
+            })
             .collect();
         persist_records(&root, &updated)?;
     }
@@ -1051,9 +1088,12 @@ impl From<String> for DiffLimit {
 /// Collect into `changed` the file paths that differ between two trees, descending only into
 /// subtrees whose hashes differ — an identical subtree hash means nothing under it changed, the
 /// heart of a cheap tree diff. Bails out with [`DiffLimit::TooManyPaths`] once past the cap.
-fn diff_trees(old: Option<&str>, new: Option<&str>, prefix: &str, changed: &mut HashSet<String>)
-    -> Result<(), DiffLimit>
-{
+fn diff_trees(
+    old: Option<&str>,
+    new: Option<&str>,
+    prefix: &str,
+    changed: &mut HashSet<String>,
+) -> Result<(), DiffLimit> {
     if old == new {
         return Ok(()); // identical subtree (or absent on both sides) — nothing changed here
     }
@@ -1071,12 +1111,16 @@ fn diff_trees(old: Option<&str>, new: Option<&str>, prefix: &str, changed: &mut 
     };
 
     // Files: added, removed, or modified all count as a change at that path.
-    let old_files: HashMap<&str, &str> = old_tree.iter()
+    let old_files: HashMap<&str, &str> = old_tree
+        .iter()
         .flat_map(|tree| tree.get_files())
-        .map(|(name, item)| (name.as_str(), item.hash.as_str())).collect();
-    let new_files: HashMap<&str, &str> = new_tree.iter()
+        .map(|(name, item)| (name.as_str(), item.hash.as_str()))
+        .collect();
+    let new_files: HashMap<&str, &str> = new_tree
+        .iter()
         .flat_map(|tree| tree.get_files())
-        .map(|(name, item)| (name.as_str(), item.hash.as_str())).collect();
+        .map(|(name, item)| (name.as_str(), item.hash.as_str()))
+        .collect();
 
     for (name, hash) in &new_files {
         if old_files.get(name) != Some(hash) {
@@ -1091,12 +1135,16 @@ fn diff_trees(old: Option<&str>, new: Option<&str>, prefix: &str, changed: &mut 
 
     // Subtrees: recurse only where the hash differs. A subtree on one side only means every file
     // under it was added or removed — the recursion collects them all (bounded by the cap).
-    let old_subtrees: HashMap<&str, &str> = old_tree.iter()
+    let old_subtrees: HashMap<&str, &str> = old_tree
+        .iter()
         .flat_map(|tree| tree.get_subtrees())
-        .map(|(name, item)| (name.as_str(), item.hash.as_str())).collect();
-    let new_subtrees: HashMap<&str, &str> = new_tree.iter()
+        .map(|(name, item)| (name.as_str(), item.hash.as_str()))
+        .collect();
+    let new_subtrees: HashMap<&str, &str> = new_tree
+        .iter()
         .flat_map(|tree| tree.get_subtrees())
-        .map(|(name, item)| (name.as_str(), item.hash.as_str())).collect();
+        .map(|(name, item)| (name.as_str(), item.hash.as_str()))
+        .collect();
 
     let mut names: HashSet<&str> = HashSet::new();
     names.extend(old_subtrees.keys().copied());
@@ -1124,11 +1172,7 @@ fn insert_changed(changed: &mut HashSet<String>, path: String) -> Result<(), Dif
 
 /// Join a path prefix and an entry name (`""` prefix yields the bare name).
 fn join_path(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", prefix, name)
-    }
+    if prefix.is_empty() { name.to_string() } else { format!("{}/{}", prefix, name) }
 }
 
 /// Build a changed-path Bloom filter over a set of paths, its bit count sized to the count.
@@ -1192,17 +1236,22 @@ mod tests {
         let hash_b = "bb".repeat(32);
         let hash_c = "cc".repeat(32);
         let mut records = HashMap::new();
-        records.insert(hash_a.clone(), Record { generation: 1, parents: vec![], filter: PathFilter::Unknown });
-        records.insert(hash_b.clone(), Record {
-            generation: 2,
-            parents: vec![hash_a.clone()],
-            filter: PathFilter::Bloom(vec![1, 2, 3, 4]),
-        });
-        records.insert(hash_c.clone(), Record {
-            generation: 3,
-            parents: vec![hash_b.clone()],
-            filter: PathFilter::TooLarge,
-        });
+        records.insert(
+            hash_a.clone(),
+            Record { generation: 1, parents: vec![], filter: PathFilter::Unknown },
+        );
+        records.insert(
+            hash_b.clone(),
+            Record {
+                generation: 2,
+                parents: vec![hash_a.clone()],
+                filter: PathFilter::Bloom(vec![1, 2, 3, 4]),
+            },
+        );
+        records.insert(
+            hash_c.clone(),
+            Record { generation: 3, parents: vec![hash_b.clone()], filter: PathFilter::TooLarge },
+        );
 
         let parsed = parse_shard(&serialize_shard(&records));
 
@@ -1229,12 +1278,18 @@ mod tests {
     /// A small shard of two records, one with a parent, for the damage tests below.
     fn sample_shard() -> Vec<u8> {
         let mut records = HashMap::new();
-        records.insert("aa".repeat(32), Record { generation: 1, parents: vec![], filter: PathFilter::Unknown });
-        records.insert("ab".repeat(32), Record {
-            generation: 2,
-            parents: vec!["aa".repeat(32)],
-            filter: PathFilter::Bloom(vec![9; 16]),
-        });
+        records.insert(
+            "aa".repeat(32),
+            Record { generation: 1, parents: vec![], filter: PathFilter::Unknown },
+        );
+        records.insert(
+            "ab".repeat(32),
+            Record {
+                generation: 2,
+                parents: vec!["aa".repeat(32)],
+                filter: PathFilter::Bloom(vec![9; 16]),
+            },
+        );
         let bytes = serialize_shard(&records);
         assert_eq!(parse_shard(&bytes).len(), 2, "sanity: the undamaged shard parses back whole");
         bytes
@@ -1283,13 +1338,19 @@ mod tests {
         // is not a source of records. Records are serialized in map order, so the complete one
         // is appended by hand to keep which record is cut deterministic.
         let mut whole = HashMap::new();
-        whole.insert("aa".repeat(32), Record { generation: 1, parents: vec![], filter: PathFilter::Unknown });
+        whole.insert(
+            "aa".repeat(32),
+            Record { generation: 1, parents: vec![], filter: PathFilter::Unknown },
+        );
         let mut cut = HashMap::new();
-        cut.insert("ab".repeat(32), Record {
-            generation: 2,
-            parents: vec!["aa".repeat(32)],
-            filter: PathFilter::Bloom(vec![9; 16]),
-        });
+        cut.insert(
+            "ab".repeat(32),
+            Record {
+                generation: 2,
+                parents: vec!["aa".repeat(32)],
+                filter: PathFilter::Bloom(vec![9; 16]),
+            },
+        );
         let whole_bytes = serialize_shard(&whole);
         let cut_bytes = serialize_shard(&cut);
         let mut body = whole_bytes[..whole_bytes.len() - CHECKSUM_LEN].to_vec();
@@ -1330,12 +1391,11 @@ mod tests {
     #[test]
     fn topo_order_places_every_parent_before_its_children() {
         // a <- b <- c, plus a <- d (a diamond-ish shape).
-        let parents_of: HashMap<String, Vec<String>> = [
-            ("a", vec![]),
-            ("b", vec!["a"]),
-            ("c", vec!["b"]),
-            ("d", vec!["a"]),
-        ].into_iter().map(|(h, ps)| (h.to_string(), ps.into_iter().map(String::from).collect())).collect();
+        let parents_of: HashMap<String, Vec<String>> =
+            [("a", vec![]), ("b", vec!["a"]), ("c", vec!["b"]), ("d", vec!["a"])]
+                .into_iter()
+                .map(|(h, ps)| (h.to_string(), ps.into_iter().map(String::from).collect()))
+                .collect();
 
         let order = topo_order(&parents_of).unwrap();
         let at = |h: &str| order.iter().position(|x| x == h).unwrap();
@@ -1349,9 +1409,8 @@ mod tests {
     #[test]
     fn changed_path_bloom_has_no_false_negatives_and_a_low_false_positive_rate() {
         // A realistic spread of changed paths for one commit.
-        let paths: HashSet<String> = (0..200)
-            .map(|i| format!("src/module{}/file{}.rs", i % 11, i))
-            .collect();
+        let paths: HashSet<String> =
+            (0..200).map(|i| format!("src/module{}/file{}.rs", i % 11, i)).collect();
         let filter = build_bloom(&paths);
 
         // Every inserted path MUST read back as present — this is the property blame relies on.
@@ -1364,13 +1423,18 @@ mod tests {
         let false_positives = (0..trials)
             .filter(|i| bloom_contains(&filter, &format!("never/inserted/path-{}.txt", i)))
             .count();
-        assert!(false_positives < trials / 20,
-                "false-positive rate too high: {}/{}", false_positives, trials);
+        assert!(
+            false_positives < trials / 20,
+            "false-positive rate too high: {}/{}",
+            false_positives,
+            trials
+        );
     }
 
     #[test]
     fn changed_path_bloom_distinguishes_a_present_from_an_absent_path() {
-        let paths: HashSet<String> = ["a/b.txt".to_string(), "c/d/e.rs".to_string()].into_iter().collect();
+        let paths: HashSet<String> =
+            ["a/b.txt".to_string(), "c/d/e.rs".to_string()].into_iter().collect();
         let filter = build_bloom(&paths);
         assert!(bloom_contains(&filter, "a/b.txt"));
         assert!(bloom_contains(&filter, "c/d/e.rs"));
@@ -1381,10 +1445,10 @@ mod tests {
     fn topo_order_falls_back_without_looping_on_a_cycle() {
         // A corrupt warehouse: x and y are each other's parent. The order must still return
         // (the generation pass then reads only stored parents, so it stays terminating).
-        let parents_of: HashMap<String, Vec<String>> = [
-            ("x", vec!["y"]),
-            ("y", vec!["x"]),
-        ].into_iter().map(|(h, ps)| (h.to_string(), ps.into_iter().map(String::from).collect())).collect();
+        let parents_of: HashMap<String, Vec<String>> = [("x", vec!["y"]), ("y", vec!["x"])]
+            .into_iter()
+            .map(|(h, ps)| (h.to_string(), ps.into_iter().map(String::from).collect()))
+            .collect();
 
         let order = topo_order(&parents_of).unwrap();
         assert_eq!(order.len(), 2);
@@ -1405,7 +1469,8 @@ mod tests {
 
     /// A fresh scratch directory for one test, unique per process and per test name.
     fn scratch_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("forklift-graph-{}-{}", name, std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("forklift-graph-{}-{}", name, std::process::id()));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1432,14 +1497,21 @@ mod tests {
 
         let hash = "cd".repeat(32);
         let mut new = HashMap::new();
-        new.insert(hash.clone(), Record { generation: 1, parents: vec![], filter: PathFilter::Unknown });
+        new.insert(
+            hash.clone(),
+            Record { generation: 1, parents: vec![], filter: PathFilter::Unknown },
+        );
         let persisted = persist_records(&root, &new);
         let resident = stored_record(&root, &hash).unwrap().map(|r| r.generation);
         let written = root_path.join("cd").exists();
         std::fs::set_permissions(&root_path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _ = file_utils::remove_dir_all(&dir);
 
-        assert!(persisted.is_ok(), "a failed shard write must not fail the persist: {:?}", persisted);
+        assert!(
+            persisted.is_ok(),
+            "a failed shard write must not fail the persist: {:?}",
+            persisted
+        );
         assert_eq!(resident, Some(1), "the record must stay resident after its write failed");
         assert!(!written, "sanity: the read-only root blocked the write");
     }
@@ -1457,7 +1529,10 @@ mod tests {
         let root = root_path.clone();
 
         let mut kept = HashMap::new();
-        kept.insert("ef".repeat(32), Record { generation: 3, parents: vec![], filter: PathFilter::Unknown });
+        kept.insert(
+            "ef".repeat(32),
+            Record { generation: 3, parents: vec![], filter: PathFilter::Unknown },
+        );
         let original = serialize_shard(&kept);
         let shard_file = root_path.join("ef");
         std::fs::write(&shard_file, &original).unwrap();
@@ -1469,14 +1544,20 @@ mod tests {
         }
 
         let mut new = HashMap::new();
-        new.insert(format!("ef{}", "01".repeat(31)),
-            Record { generation: 1, parents: vec![], filter: PathFilter::Unknown });
+        new.insert(
+            format!("ef{}", "01".repeat(31)),
+            Record { generation: 1, parents: vec![], filter: PathFilter::Unknown },
+        );
         let persisted = persist_records(&root, &new);
         std::fs::set_permissions(&shard_file, std::fs::Permissions::from_mode(0o644)).unwrap();
         let after = std::fs::read(&shard_file).unwrap();
         let _ = file_utils::remove_dir_all(&dir);
 
-        assert!(persisted.is_ok(), "an unreadable shard must not fail the persist: {:?}", persisted);
+        assert!(
+            persisted.is_ok(),
+            "an unreadable shard must not fail the persist: {:?}",
+            persisted
+        );
         assert_eq!(after, original, "an unreadable shard must never be written over");
     }
 
@@ -1523,21 +1604,32 @@ mod tests {
         let result = ensure_path_filters(&chain[1..]);
         let walks = ENSURE_CALLS.with(|calls| calls.get());
         let graph_root = file_utils::get_path_graph_root();
-        let recorded: Vec<bool> = chain.iter()
-            .map(|hash| stored_record(&graph_root, hash).unwrap().is_some())
-            .collect();
+        let recorded: Vec<bool> =
+            chain.iter().map(|hash| stored_record(&graph_root, hash).unwrap().is_some()).collect();
         drop(_scope);
         let _ = file_utils::remove_dir_all(&dir);
 
-        assert_eq!(result, Ok(BELOW),
-            "the pass must report the parcels below the unreadable merge as the recorded ones");
+        assert_eq!(
+            result,
+            Ok(BELOW),
+            "the pass must report the parcels below the unreadable merge as the recorded ones"
+        );
         // One failed walk from the newest parcel, then a binary search over the rest: about
         // log2(81) more, against one per parcel above the merge if every parcel retried.
-        assert!(walks <= 1 + 8, "the pass must find the resolvable boundary in a logarithmic number of walks; it made {walks}");
-        assert!(recorded[..=BELOW].iter().all(|r| *r),
-            "every parcel below the unreadable merge must be recorded by the pass: {:?}", recorded);
-        assert!(recorded[BELOW + 1..].iter().all(|r| !*r),
-            "sanity: no parcel from the merge up can be recorded: {:?}", recorded);
+        assert!(
+            walks <= 1 + 8,
+            "the pass must find the resolvable boundary in a logarithmic number of walks; it made {walks}"
+        );
+        assert!(
+            recorded[..=BELOW].iter().all(|r| *r),
+            "every parcel below the unreadable merge must be recorded by the pass: {:?}",
+            recorded
+        );
+        assert!(
+            recorded[BELOW + 1..].iter().all(|r| !*r),
+            "sanity: no parcel from the merge up can be recorded: {:?}",
+            recorded
+        );
     }
 
     #[test]
@@ -1553,16 +1645,21 @@ mod tests {
         let second = format!("ab{}", "cd".repeat(31));
 
         let (_, stale) = with_shard(&root, "ab", |shard| stage_records(shard, [(&first, &record)]))
-            .unwrap().expect("a fresh shard is writable");
+            .unwrap()
+            .expect("a fresh shard is writable");
         cache().lock().unwrap().shards.remove(&cache_key(&root, "ab"));
         with_shard(&root, "ab", |shard| stage_records(shard, [(&second, &record)]))
-            .unwrap().expect("a fresh shard is writable");
+            .unwrap()
+            .expect("a fresh shard is writable");
         mark_clean(&root, "ab", stale).unwrap();
 
         let dirty = with_shard(&root, "ab", |shard| shard.dirty).unwrap();
         cache().lock().unwrap().shards.remove(&cache_key(&root, "ab"));
         let _ = file_utils::remove_dir_all(&dir);
-        assert!(dirty, "a snapshot taken before the eviction must not mark the reloaded shard clean");
+        assert!(
+            dirty,
+            "a snapshot taken before the eviction must not mark the reloaded shard clean"
+        );
     }
 
     #[test]
@@ -1577,8 +1674,7 @@ mod tests {
         // racing writer's record — covered by the same self-heal as any other missing record
         // (object-walk recompute), so this checks the authoritative in-memory copy via
         // `stored_record` within one residency, not across an evict/reload.)
-        let root = std::env::temp_dir()
-            .join(format!("forklift-graph-conc-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("forklift-graph-conc-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
 
         const THREADS: u64 = 8;
@@ -1593,11 +1689,14 @@ mod tests {
                     let batch: HashMap<String, Record> = (0..PER_THREAD)
                         .map(|i| {
                             let n = t * 100_000 + i;
-                            (format!("ab{:062x}", n), Record {
-                                generation: (n + 1) as u32,
-                                parents: vec![],
-                                filter: PathFilter::Unknown,
-                            })
+                            (
+                                format!("ab{:062x}", n),
+                                Record {
+                                    generation: (n + 1) as u32,
+                                    parents: vec![],
+                                    filter: PathFilter::Unknown,
+                                },
+                            )
                         })
                         .collect();
                     persist_records(&root, &batch).expect("persist under contention");

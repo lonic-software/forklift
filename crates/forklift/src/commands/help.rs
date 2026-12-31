@@ -1,8 +1,8 @@
-use clap::CommandFactory;
 use crate::cli::Cli;
 use crate::color;
 use crate::output::{self, ErrorCode, ForkliftError};
 use crate::prefix::{self, Resolved};
+use clap::CommandFactory;
 
 /// Handle the help command: print the command list, or the detailed help of one command
 /// (following subcommands, so "help office admit" works too). This is the same help clap
@@ -28,17 +28,27 @@ pub fn handle_command(path: &[String]) -> Result<(), ForkliftError> {
         // A name is matched as on the command line: exactly, or by a unique prefix.
         command = match prefix::subcommand(&command, name) {
             Resolved::Command(subcommand) => subcommand.clone(),
-            Resolved::Ambiguous(names) => return Err(ForkliftError::new(
-                ErrorCode::Usage,
-                // The candidates are named as help for them, which is what the caller asked for.
-                prefix::ambiguity(name, &std::iter::once("help").chain(reached.iter().map(String::as_str)).collect::<Vec<_>>(), &names),
-                "Run \"forklift help\" for a list of available commands.",
-            )),
-            Resolved::Unknown => return Err(ForkliftError::new(
-                ErrorCode::Usage,
-                format!("Unknown command: {}.", path.join(" ")),
-                "Run \"forklift help\" for a list of available commands.",
-            )),
+            Resolved::Ambiguous(names) => {
+                return Err(ForkliftError::new(
+                    ErrorCode::Usage,
+                    // The candidates are named as help for them, which is what the caller asked for.
+                    prefix::ambiguity(
+                        name,
+                        &std::iter::once("help")
+                            .chain(reached.iter().map(String::as_str))
+                            .collect::<Vec<_>>(),
+                        &names,
+                    ),
+                    "Run \"forklift help\" for a list of available commands.",
+                ));
+            }
+            Resolved::Unknown => {
+                return Err(ForkliftError::new(
+                    ErrorCode::Usage,
+                    format!("Unknown command: {}.", path.join(" ")),
+                    "Run \"forklift help\" for a list of available commands.",
+                ));
+            }
         };
 
         // A standalone subcommand does not know its parent chain; rebuilding the binary
@@ -53,6 +63,5 @@ pub fn handle_command(path: &[String]) -> Result<(), ForkliftError> {
         return Ok(());
     }
 
-    command.print_long_help()
-        .map_err(|e| format!("Error while printing the help: {}", e).into())
+    command.print_long_help().map_err(|e| format!("Error while printing the help: {}", e).into())
 }

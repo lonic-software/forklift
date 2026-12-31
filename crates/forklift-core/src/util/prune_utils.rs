@@ -54,15 +54,16 @@
 //! The one exception is an object kept because a packed delta stands on it, which can outlive its
 //! parent or its children: a resumed walk then misses it or stops short, which only frees less.
 
-use std::collections::{HashMap, HashSet, VecDeque};
 use crate::enums::dir_entry_type::DirEntryType;
+use crate::util::lock_utils::StoreAccessExclusive;
 use crate::util::pallet_utils::PalletNamespace;
 use crate::util::scope_utils::{PathScope, ScopeClass};
 use crate::util::sealed_utils::{self, At, Tolerated};
 use crate::util::{
-    bay_utils, file_utils, gc_utils, object_utils, office_utils, pack_utils, pallet_utils, recovery_utils,
+    bay_utils, file_utils, gc_utils, object_utils, office_utils, pack_utils, pallet_utils,
+    recovery_utils,
 };
-use crate::util::lock_utils::StoreAccessExclusive;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The reclamation a prune would carry out, computed without mutating anything (safe for the
 /// preview an unconfirmed prune shows).
@@ -179,14 +180,23 @@ fn plan_from(
     removed_heads: &[String],
     sources: recovery_utils::GcRootSources,
 ) -> Result<PrunePlan, String> {
-    let tolerated = sealed_utils::read_tolerated().map_err(|error| format!("{} Then run the prune again.", error))?;
+    let tolerated = sealed_utils::read_tolerated()
+        .map_err(|error| format!("{} Then run the prune again.", error))?;
     let adopted = sources.adopted_heads();
     // Taken apart in full, so a root field added later is judged here before this compiles.
     let recovery_utils::GcRootSources {
-        parcels, copy_heads, haul_heads, tombstone_heads, mirror_roots, pin_parcels, shard_leaves,
+        parcels,
+        copy_heads,
+        haul_heads,
+        tombstone_heads,
+        mirror_roots,
+        pin_parcels,
+        shard_leaves,
         // Meta history is rooted at the meta refs and the adopted pins (`reachable_parcels`); the
         // notes are empty, since the sources are read fail-closed.
-        meta_heads: _, degraded: _, unread_refs: _,
+        meta_heads: _,
+        degraded: _,
+        unread_refs: _,
     } = sources;
     let (live_parcels, meta_parcels) = reachable_parcels(&adopted)?;
     // A haul's proposed head joins the local pallet heads like a removed one: a merge reads the
@@ -202,7 +212,8 @@ fn plan_from(
     // no ref names its head, so no lift can carry that history, and `heal` rebuilds the pallet
     // from the copy or says why it cannot.
     let copied = gc_utils::collect_reachable_for_sweep(&copy_heads)?;
-    let user_parcels = with_held(&live_parcels, proposed.iter().chain(&mirrored).chain(&copied).chain(&removed));
+    let user_parcels =
+        with_held(&live_parcels, proposed.iter().chain(&mirrored).chain(&copied).chain(&removed));
     let local = local_roots(&user_parcels, &meta_parcels, parcels, pin_parcels, shard_leaves)?;
 
     let mut retained = collect_retained(&user_parcels, &meta_parcels, post_prune, &tolerated)?;
@@ -225,11 +236,16 @@ fn plan_from(
         rest_unlifted.into_iter().partition(|parcel| mirrored.contains(parcel));
     let (copy_unlifted, deleted_unlifted): (HashSet<String>, HashSet<String>) =
         rest_unlifted.into_iter().partition(|parcel| copied.contains(parcel));
-    let (kept_for_live, mut touching) = retain_unlifted(&live_unlifted, pruned_prefixes, &tolerated)?;
-    let (kept_for_proposed, touching_proposed) = retain_unlifted(&haul_unlifted, pruned_prefixes, &tolerated)?;
-    let (kept_for_mirrored, touching_mirrored) = retain_unlifted(&mirror_unlifted, pruned_prefixes, &tolerated)?;
-    let (kept_for_copied, touching_copied) = retain_unlifted(&copy_unlifted, pruned_prefixes, &tolerated)?;
-    let (kept_for_removed, touching_removed) = retain_unlifted(&deleted_unlifted, pruned_prefixes, &tolerated)?;
+    let (kept_for_live, mut touching) =
+        retain_unlifted(&live_unlifted, pruned_prefixes, &tolerated)?;
+    let (kept_for_proposed, touching_proposed) =
+        retain_unlifted(&haul_unlifted, pruned_prefixes, &tolerated)?;
+    let (kept_for_mirrored, touching_mirrored) =
+        retain_unlifted(&mirror_unlifted, pruned_prefixes, &tolerated)?;
+    let (kept_for_copied, touching_copied) =
+        retain_unlifted(&copy_unlifted, pruned_prefixes, &tolerated)?;
+    let (kept_for_removed, touching_removed) =
+        retain_unlifted(&deleted_unlifted, pruned_prefixes, &tolerated)?;
     touching.extend(touching_proposed);
     touching.extend(touching_mirrored);
     touching.extend(touching_copied);
@@ -331,8 +347,17 @@ fn plan_from(
     }
 
     Ok(PrunePlan {
-        to_free, still_packed, retained_shared, kept_withheld, kept_unlifted, kept_for_hauls, kept_for_mirror, kept_for_copies, kept_for_deleted,
-        kept_for_deltas, unlifted_pallets,
+        to_free,
+        still_packed,
+        retained_shared,
+        kept_withheld,
+        kept_unlifted,
+        kept_for_hauls,
+        kept_for_mirror,
+        kept_for_copies,
+        kept_for_deleted,
+        kept_for_deltas,
+        unlifted_pallets,
     })
 }
 
@@ -370,7 +395,10 @@ fn with_held<'a>(live_parcels: &[String], held: impl Iterator<Item = &'a String>
 /// # Arguments
 /// * `user_parcels` - The parcels the user pallet heads reach.
 /// * `remote_heads` - The remote's pallet heads, and the recorded heads it confirmed.
-fn unlifted_parcels(user_parcels: &[String], remote_heads: &[String]) -> Result<HashSet<String>, String> {
+fn unlifted_parcels(
+    user_parcels: &[String],
+    remote_heads: &[String],
+) -> Result<HashSet<String>, String> {
     let user: HashSet<&String> = user_parcels.iter().collect();
     let mut on_remote: HashSet<String> = HashSet::new();
     let mut frontier: Vec<String> = remote_heads.to_vec();
@@ -379,7 +407,10 @@ fn unlifted_parcels(user_parcels: &[String], remote_heads: &[String]) -> Result<
     // remote head held here only outside the user pallets, is skipped, which can only count
     // more parcels as unlifted.
     while let Some(hash) = frontier.pop() {
-        if on_remote.contains(&hash) || !user.contains(&hash) || !file_utils::is_present_for_sweep(&hash)? {
+        if on_remote.contains(&hash)
+            || !user.contains(&hash)
+            || !file_utils::is_present_for_sweep(&hash)?
+        {
             continue;
         }
 
@@ -415,8 +446,11 @@ fn unlifted_parcels(user_parcels: &[String], remote_heads: &[String]) -> Result<
 /// * `Ok((kept, touching))` - The objects to keep, and the unlifted parcels that changed some
 ///   pruned path, which are the ones whose lift needs any of them.
 /// * `Err(String)`          - If a present object cannot be read.
-fn retain_unlifted(unlifted: &HashSet<String>, pruned_prefixes: &[String], tolerated: &Tolerated)
-    -> Result<(HashSet<String>, HashSet<String>), String> {
+fn retain_unlifted(
+    unlifted: &HashSet<String>,
+    pruned_prefixes: &[String],
+    tolerated: &Tolerated,
+) -> Result<(HashSet<String>, HashSet<String>), String> {
     let mut kept: HashSet<String> = HashSet::new();
     let mut walked: HashSet<(String, Vec<String>)> = HashSet::new();
     let mut touching: HashSet<String> = HashSet::new();
@@ -436,7 +470,8 @@ fn retain_unlifted(unlifted: &HashSet<String>, pruned_prefixes: &[String], toler
         }
 
         for prefix in pruned_prefixes {
-            let Some(subtree) = resolve_unsealed_subtree(&loaded.tree_hash, prefix, tolerated)? else {
+            let Some(subtree) = resolve_unsealed_subtree(&loaded.tree_hash, prefix, tolerated)?
+            else {
                 continue;
             };
 
@@ -467,11 +502,15 @@ fn retain_unlifted(unlifted: &HashSet<String>, pruned_prefixes: &[String], toler
 /// * `base_hashes` - The parents' trees at the same path.
 /// * `walked`      - The (tree, bases) pairs already walked.
 /// * `kept`        - The objects kept so far.
-fn retain_changed(tree_hash: &str,
-                  mut base_hashes: Vec<String>,
-                  walked: &mut HashSet<(String, Vec<String>)>,
-                  kept: &mut HashSet<String>) -> Result<(), String> {
-    if base_hashes.iter().any(|hash| hash == tree_hash) || !file_utils::is_present_for_sweep(tree_hash)? {
+fn retain_changed(
+    tree_hash: &str,
+    mut base_hashes: Vec<String>,
+    walked: &mut HashSet<(String, Vec<String>)>,
+    kept: &mut HashSet<String>,
+) -> Result<(), String> {
+    if base_hashes.iter().any(|hash| hash == tree_hash)
+        || !file_utils::is_present_for_sweep(tree_hash)?
+    {
         return Ok(());
     }
 
@@ -527,7 +566,10 @@ fn retain_changed(tree_hash: &str,
 /// # Arguments
 /// * `unlifted` - The parcels from [`unlifted_parcels`].
 /// * `touching` - The unlifted parcels that changed a pruned path.
-fn leading_to_touching(unlifted: &HashSet<String>, touching: &HashSet<String>) -> Result<HashSet<String>, String> {
+fn leading_to_touching(
+    unlifted: &HashSet<String>,
+    touching: &HashSet<String>,
+) -> Result<HashSet<String>, String> {
     let mut children: HashMap<String, Vec<String>> = HashMap::new();
 
     for parcel in unlifted {
@@ -562,7 +604,10 @@ fn leading_to_touching(unlifted: &HashSet<String>, touching: &HashSet<String>) -
 /// # Arguments
 /// * `to_free`       - The loose object hashes from a [`PrunePlan`].
 /// * `_store_access` - The exclusive store access the plan was computed under, still held.
-pub fn free_objects(to_free: &[String], _store_access: &StoreAccessExclusive) -> Result<PruneStats, String> {
+pub fn free_objects(
+    to_free: &[String],
+    _store_access: &StoreAccessExclusive,
+) -> Result<PruneStats, String> {
     let mut freed = 0usize;
     let mut bytes = 0u64;
 
@@ -600,8 +645,10 @@ fn reachable_parcels(adopted: &[String]) -> Result<(Vec<String>, Vec<String>), S
         }
     }
 
-    let user: Vec<String> = gc_utils::collect_reachable_for_sweep(&user_roots)?.into_iter().collect();
-    let meta: Vec<String> = gc_utils::collect_reachable_for_sweep(&meta_roots)?.into_iter().collect();
+    let user: Vec<String> =
+        gc_utils::collect_reachable_for_sweep(&user_roots)?.into_iter().collect();
+    let meta: Vec<String> =
+        gc_utils::collect_reachable_for_sweep(&meta_roots)?.into_iter().collect();
 
     Ok((user, meta))
 }
@@ -623,7 +670,10 @@ struct LocalRoots {
 fn root_sources() -> Result<recovery_utils::GcRootSources, String> {
     let bay_dirs = bay_utils::all_bay_state_dirs()?;
     recovery_utils::gc_root_sources(
-        &bay_dirs, bay_utils::BayReadPolicy::FailClosed, office_utils::TrustPinReadPolicy::FailClosed, recovery_utils::NotedIn::Other,
+        &bay_dirs,
+        bay_utils::BayReadPolicy::FailClosed,
+        office_utils::TrustPinReadPolicy::FailClosed,
+        recovery_utils::NotedIn::Other,
     )
 }
 
@@ -643,7 +693,10 @@ fn root_sources() -> Result<recovery_utils::GcRootSources, String> {
 /// * `pin_parcels`  - The root sources' trust-pin roots.
 /// * `shard_leaves` - The root sources' staged inventory shard leaves.
 fn local_roots(
-    user_parcels: &[String], meta_parcels: &[String], parcels: Vec<String>, pin_parcels: Vec<(String, office_utils::PinAbsencePolicy)>,
+    user_parcels: &[String],
+    meta_parcels: &[String],
+    parcels: Vec<String>,
+    pin_parcels: Vec<(String, office_utils::PinAbsencePolicy)>,
     shard_leaves: Vec<(String, DirEntryType)>,
 ) -> Result<LocalRoots, String> {
     let known: HashSet<&String> = user_parcels.iter().chain(meta_parcels).collect();
@@ -822,7 +875,9 @@ fn retain_local_closure(
     }
 
     while let Some((tree_hash, path)) = frontier.pop_front() {
-        if !seen.insert((tree_hash.clone(), path.clone())) || !file_utils::is_present_for_sweep(&tree_hash)? {
+        if !seen.insert((tree_hash.clone(), path.clone()))
+            || !file_utils::is_present_for_sweep(&tree_hash)?
+        {
             continue;
         }
 
@@ -860,7 +915,10 @@ fn retain_local_closure(
 
 /// [`retain_recipe_chunks`] for a recipe that may be absent, which retains nothing. A recipe only
 /// an unreadable pack index might hold is an error, as in [`retain_local_closure`].
-fn retain_present_recipe_chunks(recipe_hash: &str, retained: &mut HashSet<String>) -> Result<(), String> {
+fn retain_present_recipe_chunks(
+    recipe_hash: &str,
+    retained: &mut HashSet<String>,
+) -> Result<(), String> {
     if !file_utils::is_present_for_sweep(recipe_hash)? {
         return Ok(());
     }
@@ -972,7 +1030,8 @@ fn collect_prune_targets(
                 let children = if withheld.is_empty() {
                     Vec::new()
                 } else {
-                    tree.get_files().map(|(_, file)| file.hash.clone())
+                    tree.get_files()
+                        .map(|(_, file)| file.hash.clone())
                         .chain(tree.get_subtrees().map(|(_, subtree)| subtree.hash.clone()))
                         .collect()
                 };
@@ -1011,7 +1070,8 @@ fn collect_prune_targets(
                                 kept.insert(chunk.clone());
                             }
 
-                            if seen.insert(chunk.clone()) && file_utils::does_object_exist(&chunk)? {
+                            if seen.insert(chunk.clone()) && file_utils::does_object_exist(&chunk)?
+                            {
                                 ordered.push(chunk);
                             }
                         }
@@ -1037,7 +1097,11 @@ fn collect_prune_targets(
 /// absent tree on the way fails, as it does there.
 ///
 /// [`tree_utils::resolve_subtree_hash`]: crate::util::tree_utils::resolve_subtree_hash
-fn resolve_unsealed_subtree(root_tree_hash: &str, key: &str, tolerated: &Tolerated) -> Result<Option<String>, String> {
+fn resolve_unsealed_subtree(
+    root_tree_hash: &str,
+    key: &str,
+    tolerated: &Tolerated,
+) -> Result<Option<String>, String> {
     let mut current = root_tree_hash.to_string();
 
     // The empty key names the root itself, as it does there.
@@ -1079,11 +1143,7 @@ fn loose_object_exists(hash: &str) -> Result<bool, String> {
 
 /// Join a warehouse path key with a child name (the root key is the empty string).
 fn join_key(path: &str, name: &str) -> String {
-    if path.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", path, name)
-    }
+    if path.is_empty() { name.to_string() } else { format!("{}/{}", path, name) }
 }
 
 #[cfg(test)]
@@ -1095,17 +1155,20 @@ mod tests {
     use crate::model::blob::Blob;
     use crate::model::parcel::Parcel;
     use crate::model::tree_item::TreeItem;
-    use crate::util::pack_utils::tests::{for_each_unreadable, pack_as_unreadable, Unreadable};
+    use crate::util::pack_utils::tests::{Unreadable, for_each_unreadable, pack_as_unreadable};
     use std::path::PathBuf;
 
     /// Exclusive store access at the active storage root, as the scope prune handler holds it.
     fn store_access() -> StoreAccessExclusive {
-        crate::util::lock_utils::StoreAccessLock::try_exclusive().expect("no other holder in a test root")
+        crate::util::lock_utils::StoreAccessLock::try_exclusive()
+            .expect("no other holder in a test root")
     }
 
     /// Remote heads under which every local user pallet is lifted: the pallet heads themselves.
     fn lifted() -> Vec<String> {
-        pallet_utils::all_pallet_refs().unwrap().into_iter()
+        pallet_utils::all_pallet_refs()
+            .unwrap()
+            .into_iter()
             .filter(|(pallet_ref, _)| pallet_ref.namespace == PalletNamespace::User)
             .map(|(_, head)| head)
             .collect()
@@ -1124,12 +1187,17 @@ mod tests {
             let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
             let root = std::env::temp_dir().join(format!(
-                "forklift-prune-test-{}-{}-{}", name, std::process::id(), id
+                "forklift-prune-test-{}-{}-{}",
+                name,
+                std::process::id(),
+                id
             ));
             let _ = crate::util::file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
             Scratch { _scope: scope, root }
@@ -1143,7 +1211,8 @@ mod tests {
     }
 
     fn store_blob(content: &str) -> String {
-        let mut object = LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
+        let mut object =
+            LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
         object.store().unwrap();
         object.hash
     }
@@ -1187,7 +1256,8 @@ mod tests {
         let recipe = crate::model::recipe::Recipe {
             content_hash: "f".repeat(64),
             total_size,
-            chunks: chunks.iter()
+            chunks: chunks
+                .iter()
                 .map(|(h, s)| crate::model::recipe::RecipeChunk { hash: h.clone(), size: *s })
                 .collect(),
         };
@@ -1237,7 +1307,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         Fixture { parcel, root_tree, src_tree, api_tree, api_blob, web_tree, web_blob, readme_blob }
     }
@@ -1249,7 +1320,15 @@ mod tests {
 
         // Prune src/web, keeping src/api in scope.
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
 
         // Exactly the pruned subtree's closure is freed.
         assert_eq!(plan.to_free.len(), 2);
@@ -1260,8 +1339,11 @@ mod tests {
         // Ordered children-before-parents (the property that makes a prune resumable, see the
         // module doc): the blob precedes the tree that names it.
         let pos = |h: &str| plan.to_free.iter().position(|x| x == h).unwrap();
-        assert!(pos(&f.web_blob) < pos(&f.web_tree),
-            "a child must precede its parent in the plan: {:?}", plan.to_free);
+        assert!(
+            pos(&f.web_blob) < pos(&f.web_tree),
+            "a child must precede its parent in the plan: {:?}",
+            plan.to_free
+        );
 
         // The spine trees, the parcel and the in-scope content are never freed.
         for kept in [&f.parcel, &f.root_tree, &f.src_tree, &f.api_tree, &f.api_blob] {
@@ -1270,8 +1352,10 @@ mod tests {
 
         // A different out-of-scope object that was NOT pruned (the root README) is not freed:
         // prune frees the pruned path, not every out-of-scope object.
-        assert!(!plan.to_free.contains(&f.readme_blob),
-            "prune must free only the pruned path, not all out-of-scope content");
+        assert!(
+            !plan.to_free.contains(&f.readme_blob),
+            "prune must free only the pruned path, not all out-of-scope content"
+        );
     }
 
     /// Content the remote withholds under the pruned path stays, with a withheld recipe's chunks
@@ -1288,7 +1372,10 @@ mod tests {
 
         let film = store_blob("film\n");
         let beside = store_blob("beside\n");
-        let inner = store_tree(&[("beside.txt", &beside, DirEntryType::Normal), ("film.bin", &film, DirEntryType::Normal)]);
+        let inner = store_tree(&[
+            ("beside.txt", &beside, DirEntryType::Normal),
+            ("film.bin", &film, DirEntryType::Normal),
+        ]);
         let deep = store_tree(&[("inner", &inner, DirEntryType::Tree)]);
 
         let lone_chunk = store_chunk(b"lone");
@@ -1307,15 +1394,24 @@ mod tests {
         ]);
         let api_blob = store_blob("api\n");
         let api = store_tree(&[("a.txt", &api_blob, DirEntryType::Normal)]);
-        let src = store_tree(&[("api", &api, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]);
+        let src =
+            store_tree(&[("api", &api, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]);
         let root = store_tree(&[("src", &src, DirEntryType::Tree)]);
         let parcel = store_parcel(&root, Vec::new());
-        pallet_utils::update_pallet_head("main", None, &parcel, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &parcel,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
         let withheld: HashSet<String> = [film.clone(), recipe.clone()].into();
         let hold = store_access();
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &withheld, &[], &hold).unwrap();
+        let plan =
+            plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &withheld, &[], &hold)
+                .unwrap();
 
         let freed: HashSet<&String> = plan.to_free.iter().collect();
         assert_eq!(freed, [&beside, &w, &other_recipe, &other_chunk].into_iter().collect());
@@ -1329,12 +1425,22 @@ mod tests {
         assert!(!loose_exists(&beside) && !loose_exists(&other_chunk));
 
         // Kept trees stay above what they keep, so a resumed prune walks the same keep set.
-        let again = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &withheld, &[], &hold).unwrap();
+        let again =
+            plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &withheld, &[], &hold)
+                .unwrap();
         assert!(again.to_free.is_empty(), "{:?}", again.to_free);
         assert_eq!(again.kept_withheld, 7);
 
         // Without a withholding what is left is freed.
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &hold).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &hold,
+        )
+        .unwrap();
         assert_eq!(plan.kept_withheld, 0);
         assert_eq!(plan.to_free.len(), 7, "{:?}", plan.to_free);
     }
@@ -1344,7 +1450,11 @@ mod tests {
         let cells = store_tree(&[("cell", blob, DirEntryType::Normal)]);
         let tracked = store_tree(&[("cells", &cells, DirEntryType::Tree)]);
         let metadata = store_tree(&[("tracked", &tracked, DirEntryType::Tree)]);
-        let root = store_tree(&[(crate::globals::FOLDER_NAME_FORKLIFT_ROOT, &metadata, DirEntryType::Tree)]);
+        let root = store_tree(&[(
+            crate::globals::FOLDER_NAME_FORKLIFT_ROOT,
+            &metadata,
+            DirEntryType::Tree,
+        )]);
         store_parcel(&root, Vec::new())
     }
 
@@ -1363,10 +1473,21 @@ mod tests {
         sources.pin_parcels.push((adopted.clone(), office_utils::PinAbsencePolicy::Loss));
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_from(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], sources).unwrap();
+        let plan = plan_from(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            sources,
+        )
+        .unwrap();
 
-        assert!(!plan.to_free.contains(&f.web_blob),
-            "a blob the adopted office history holds must not be freed: {:?}", plan.to_free);
+        assert!(
+            !plan.to_free.contains(&f.web_blob),
+            "a blob the adopted office history holds must not be freed: {:?}",
+            plan.to_free
+        );
         assert_eq!(plan.retained_shared, 1, "the shared blob is kept as shared content");
         // The guard engaged on a non-empty plan: the pruned tree itself is still freed.
         assert_eq!(plan.to_free, vec![f.web_tree.clone()]);
@@ -1381,16 +1502,28 @@ mod tests {
         let f = build_fixture();
 
         let other = store_tree(&[("w.txt", &f.web_blob, DirEntryType::Normal)]);
-        let pinned = store_parcel(&store_tree(&[("other", &other, DirEntryType::Tree)]), Vec::new());
+        let pinned =
+            store_parcel(&store_tree(&[("other", &other, DirEntryType::Tree)]), Vec::new());
 
         let mut sources = root_sources().unwrap();
         sources.pin_parcels.push((pinned, office_utils::PinAbsencePolicy::Gap));
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_from(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], sources).unwrap();
+        let plan = plan_from(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            sources,
+        )
+        .unwrap();
 
-        assert!(plan.to_free.contains(&f.web_blob),
-            "a pinned tree holds the blob only out of scope, so it is freed: {:?}", plan.to_free);
+        assert!(
+            plan.to_free.contains(&f.web_blob),
+            "a pinned tree holds the blob only out of scope, so it is freed: {:?}",
+            plan.to_free
+        );
     }
 
     /// FORK-332: a crafted head with the metadata folder at its root is user history on every route
@@ -1403,15 +1536,33 @@ mod tests {
         type Route = fn(&mut recovery_utils::GcRootSources, &str) -> Vec<String>;
         let routes: [(&str, Route); 6] = [
             ("a user ref", |_, crafted| {
-                pallet_utils::update_pallet_head_in(PalletNamespace::User, "side", None, crafted, &pallet_utils::RefPreconditions::NONE).unwrap();
+                pallet_utils::update_pallet_head_in(
+                    PalletNamespace::User,
+                    "side",
+                    None,
+                    crafted,
+                    &pallet_utils::RefPreconditions::NONE,
+                )
+                .unwrap();
                 Vec::new()
             }),
             ("a removed head", |_, crafted| vec![crafted.to_string()]),
-            ("a haul's proposed head", |sources, crafted| { sources.haul_heads.push(crafted.to_string()); Vec::new() }),
-            ("a mirror root", |sources, crafted| { sources.mirror_roots.push(crafted.to_string()); Vec::new() }),
-            ("a tombstone", |sources, crafted| { sources.tombstone_heads.push(crafted.to_string()); Vec::new() }),
+            ("a haul's proposed head", |sources, crafted| {
+                sources.haul_heads.push(crafted.to_string());
+                Vec::new()
+            }),
+            ("a mirror root", |sources, crafted| {
+                sources.mirror_roots.push(crafted.to_string());
+                Vec::new()
+            }),
+            ("a tombstone", |sources, crafted| {
+                sources.tombstone_heads.push(crafted.to_string());
+                Vec::new()
+            }),
             ("a boundary pin", |sources, crafted| {
-                sources.pin_parcels.push((crafted.to_string(), office_utils::PinAbsencePolicy::Gap));
+                sources
+                    .pin_parcels
+                    .push((crafted.to_string(), office_utils::PinAbsencePolicy::Gap));
                 Vec::new()
             }),
         ];
@@ -1427,7 +1578,15 @@ mod tests {
             let removed = plant(&mut sources, &crafted);
 
             let post_prune = PathScope::from_prefixes(["src/api"]);
-            let plan = plan_from(&["src/web".to_string()], &post_prune, &remote_heads, &HashSet::new(), &removed, sources).unwrap();
+            let plan = plan_from(
+                &["src/web".to_string()],
+                &post_prune,
+                &remote_heads,
+                &HashSet::new(),
+                &removed,
+                sources,
+            )
+            .unwrap();
 
             assert!(plan.to_free.contains(&f.web_blob), "{}: {:?}", route, plan.to_free);
         }
@@ -1443,17 +1602,44 @@ mod tests {
 
         let other = store_tree(&[("w.txt", &f.web_blob, DirEntryType::Normal)]);
         let plain = store_parcel(&store_tree(&[("other", &other, DirEntryType::Tree)]), Vec::new());
-        pallet_utils::update_meta_pallet_head(crate::util::kv_utils::KV_PALLET_NAME, None, &plain, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_meta_pallet_head(
+            crate::util::kv_utils::KV_PALLET_NAME,
+            None,
+            &plain,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         let shaped = office_parcel_holding(&f.readme_blob);
-        pallet_utils::update_meta_pallet_head(crate::util::manifest_utils::MANIFEST_PALLET_NAME, None, &shaped, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_meta_pallet_head(
+            crate::util::manifest_utils::MANIFEST_PALLET_NAME,
+            None,
+            &shaped,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         // A crafted user head naming the meta parcels as parents.
         let user = store_parcel(&f.root_tree, vec![plain, shaped]);
-        pallet_utils::update_pallet_head_in(PalletNamespace::User, "side", None, &user, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_pallet_head_in(
+            PalletNamespace::User,
+            "side",
+            None,
+            &user,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         let mut remote_heads = lifted();
         remote_heads.push(user);
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string(), "README".to_string()], &post_prune, &remote_heads, &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string(), "README".to_string()],
+            &post_prune,
+            &remote_heads,
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
 
         assert!(!plan.to_free.contains(&f.web_blob), "{:?}", plan.to_free);
         assert!(!plan.to_free.contains(&f.readme_blob), "{:?}", plan.to_free);
@@ -1470,17 +1656,36 @@ mod tests {
             let root = store_tree(&[("other", &lost, DirEntryType::Tree)]);
             let meta = store_parcel(&root, Vec::new());
             let (folder, file) = file_utils::get_path_for_object(&lost).unwrap();
-            crate::util::file_utils::remove_file(std::path::PathBuf::from(folder).join(file)).unwrap();
+            crate::util::file_utils::remove_file(std::path::PathBuf::from(folder).join(file))
+                .unwrap();
 
             let mut sources = root_sources().unwrap();
             if adopted {
                 sources.pin_parcels.push((meta, office_utils::PinAbsencePolicy::Loss));
             } else {
-                pallet_utils::update_meta_pallet_head(crate::util::kv_utils::KV_PALLET_NAME, None, &meta, &pallet_utils::RefPreconditions::NONE).unwrap();
+                pallet_utils::update_meta_pallet_head(
+                    crate::util::kv_utils::KV_PALLET_NAME,
+                    None,
+                    &meta,
+                    &pallet_utils::RefPreconditions::NONE,
+                )
+                .unwrap();
             }
 
             let post_prune = PathScope::from_prefixes(["src/api"]);
-            assert!(plan_from(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], sources).is_err(), "adopted: {}", adopted);
+            assert!(
+                plan_from(
+                    &["src/web".to_string()],
+                    &post_prune,
+                    &lifted(),
+                    &HashSet::new(),
+                    &[],
+                    sources
+                )
+                .is_err(),
+                "adopted: {}",
+                adopted
+            );
         }
     }
 
@@ -1492,7 +1697,15 @@ mod tests {
         let f = build_fixture();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &[], &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &[],
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
 
         assert!(plan.to_free.is_empty(), "unlifted content must not be freed: {:?}", plan.to_free);
         assert_eq!(plan.kept_unlifted, 2, "the web tree and blob are kept for unlifted history");
@@ -1500,8 +1713,19 @@ mod tests {
 
         // A remote head absent here reaches nothing, so it lifts nothing.
         let absent = "0".repeat(64);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &[absent], &HashSet::new(), &[], &store_access()).unwrap();
-        assert!(plan.to_free.is_empty(), "an absent remote head must not count as reaching history");
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &[absent],
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
+        assert!(
+            plan.to_free.is_empty(),
+            "an absent remote head must not count as reaching history"
+        );
         assert!(loose_exists(&f.web_blob));
     }
 
@@ -1526,14 +1750,29 @@ mod tests {
         ]);
         let child = store_parcel(&root_tree_v2, vec![f.parcel.clone()]);
         pallet_utils::update_pallet_head(
-            "main", Some(f.parcel.as_str()), &child, &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+            "main",
+            Some(f.parcel.as_str()),
+            &child,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], &store_access())
-            .unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
 
-        assert_eq!(plan.to_free, vec![f.web_blob.clone()], "only the parent's unread blob is freed");
+        assert_eq!(
+            plan.to_free,
+            vec![f.web_blob.clone()],
+            "only the parent's unread blob is freed"
+        );
         assert_eq!(plan.kept_unlifted, 3);
         assert_eq!(plan.unlifted_pallets, vec!["main".to_string()]);
 
@@ -1541,14 +1780,37 @@ mod tests {
         // pallet is still named.
         let grandchild = store_parcel(&root_tree_v2, vec![child.clone()]);
         pallet_utils::update_pallet_head(
-            "main", Some(child.as_str()), &grandchild, &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], &store_access())
-            .unwrap();
+            "main",
+            Some(child.as_str()),
+            &grandchild,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
         assert_eq!(plan.kept_unlifted, 3);
-        assert_eq!(plan.unlifted_pallets, vec!["main".to_string()], "named through its descendant head");
+        assert_eq!(
+            plan.unlifted_pallets,
+            vec!["main".to_string()],
+            "named through its descendant head"
+        );
 
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &[child], &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &[child],
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
         for freed in [&f.web_tree, &f.web_blob, &web_tree_v2, &web_blob_v2] {
             assert!(plan.to_free.contains(freed), "lifted history is freed: {}", freed);
         }
@@ -1579,16 +1841,38 @@ mod tests {
         let deleted = store_parcel(&root_tree_v2, vec![f.parcel.clone()]);
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[deleted.clone()], &store_access())
-            .unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[deleted.clone()],
+            &store_access(),
+        )
+        .unwrap();
 
-        assert_eq!(plan.to_free, vec![f.web_blob.clone()], "only the parent's unread blob is freed");
+        assert_eq!(
+            plan.to_free,
+            vec![f.web_blob.clone()],
+            "only the parent's unread blob is freed"
+        );
         assert_eq!(plan.kept_for_deleted, 3);
         assert_eq!(plan.kept_unlifted, 0, "no live pallet has unlifted work");
         assert!(plan.unlifted_pallets.is_empty(), "a deleted pallet is not named as one to lift");
 
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], &store_access()).unwrap();
-        assert!(plan.to_free.contains(&f.web_tree), "with no removed head the parent's web tree is freed");
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
+        assert!(
+            plan.to_free.contains(&f.web_tree),
+            "with no removed head the parent's web tree is freed"
+        );
 
         // A haul proposing that head keeps the same history, counted apart; held by both, it
         // counts for the haul. Mutation: leave the haul heads out of the held heads → the parent's
@@ -1598,10 +1882,30 @@ mod tests {
             sources.haul_heads = vec![head.clone()];
             sources
         };
-        let plan = plan_from(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], proposing(&deleted)).unwrap();
-        assert_eq!(plan.to_free, vec![f.web_blob.clone()], "a haul's proposed history is kept like a deleted pallet's");
+        let plan = plan_from(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[],
+            proposing(&deleted),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.to_free,
+            vec![f.web_blob.clone()],
+            "a haul's proposed history is kept like a deleted pallet's"
+        );
         assert_eq!((plan.kept_for_hauls, plan.kept_for_deleted, plan.kept_unlifted), (3, 0, 0));
-        let plan = plan_from(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[deleted.clone()], proposing(&deleted)).unwrap();
+        let plan = plan_from(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[deleted.clone()],
+            proposing(&deleted),
+        )
+        .unwrap();
         assert_eq!((plan.kept_for_hauls, plan.kept_for_deleted), (3, 0));
 
         // The git mirror's roots hold it the same way, counted apart; behind a haul in precedence.
@@ -1611,20 +1915,52 @@ mod tests {
             sources.mirror_roots = vec![head.clone()];
             sources
         };
-        let plan = plan_from(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], mirroring(&deleted)).unwrap();
-        assert_eq!(plan.to_free, vec![f.web_blob.clone()], "the mirror's history is kept like a deleted pallet's");
+        let plan = plan_from(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[],
+            mirroring(&deleted),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.to_free,
+            vec![f.web_blob.clone()],
+            "the mirror's history is kept like a deleted pallet's"
+        );
         assert_eq!((plan.kept_for_mirror, plan.kept_for_deleted, plan.kept_unlifted), (3, 0, 0));
         let mut both = proposing(&deleted);
         both.mirror_roots = vec![deleted.clone()];
-        let plan = plan_from(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], both).unwrap();
+        let plan = plan_from(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[],
+            both,
+        )
+        .unwrap();
         assert_eq!((plan.kept_for_hauls, plan.kept_for_mirror), (3, 0));
 
         // A tombstone of a served root holds it as this delete's removed heads do. Mutation: leave
         // the tombstone heads out of the removed heads → the parent's web tree is freed.
         let mut tombstoned = root_sources().unwrap();
         tombstoned.tombstone_heads = vec![deleted.clone()];
-        let plan = plan_from(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], tombstoned).unwrap();
-        assert_eq!(plan.to_free, vec![f.web_blob.clone()], "a tombstone's history is kept like a deleted pallet's");
+        let plan = plan_from(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[],
+            tombstoned,
+        )
+        .unwrap();
+        assert_eq!(
+            plan.to_free,
+            vec![f.web_blob.clone()],
+            "a tombstone's history is kept like a deleted pallet's"
+        );
         assert_eq!((plan.kept_for_deleted, plan.kept_unlifted), (3, 0));
 
         // A lost ref's copy naming it holds it the same way, counted apart: no ref names it, so it
@@ -1637,25 +1973,89 @@ mod tests {
             sources.copy_heads = vec![deleted.clone()];
             sources
         };
-        let plan = plan_from(&["src/web".to_string()], &post_prune, std::slice::from_ref(&f.parcel), &HashSet::new(), &[], copying()).unwrap();
-        assert_eq!(plan.to_free, vec![f.web_blob.clone()], "a copy's history is kept like a deleted pallet's");
+        let plan = plan_from(
+            &["src/web".to_string()],
+            &post_prune,
+            std::slice::from_ref(&f.parcel),
+            &HashSet::new(),
+            &[],
+            copying(),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.to_free,
+            vec![f.web_blob.clone()],
+            "a copy's history is kept like a deleted pallet's"
+        );
         assert_eq!((plan.kept_for_copies, plan.kept_unlifted, plan.kept_for_deleted), (3, 0, 0));
-        assert!(plan.unlifted_pallets.is_empty(), "no pallet is named to lift a copy's history: {:?}", plan.unlifted_pallets);
-        let plan = plan_from(&["src/web".to_string()], &post_prune, std::slice::from_ref(&f.parcel), &HashSet::new(), std::slice::from_ref(&deleted), copying())
-            .unwrap();
-        assert_eq!((plan.kept_for_copies, plan.kept_for_deleted), (3, 0), "held by both, it counts for the copy");
+        assert!(
+            plan.unlifted_pallets.is_empty(),
+            "no pallet is named to lift a copy's history: {:?}",
+            plan.unlifted_pallets
+        );
+        let plan = plan_from(
+            &["src/web".to_string()],
+            &post_prune,
+            std::slice::from_ref(&f.parcel),
+            &HashSet::new(),
+            std::slice::from_ref(&deleted),
+            copying(),
+        )
+        .unwrap();
+        assert_eq!(
+            (plan.kept_for_copies, plan.kept_for_deleted),
+            (3, 0),
+            "held by both, it counts for the copy"
+        );
         let mut mirrored = copying();
         mirrored.mirror_roots = vec![deleted.clone()];
-        let plan = plan_from(&["src/web".to_string()], &post_prune, std::slice::from_ref(&f.parcel), &HashSet::new(), &[], mirrored).unwrap();
-        assert_eq!((plan.kept_for_mirror, plan.kept_for_copies), (3, 0), "the mirror comes before a copy");
+        let plan = plan_from(
+            &["src/web".to_string()],
+            &post_prune,
+            std::slice::from_ref(&f.parcel),
+            &HashSet::new(),
+            &[],
+            mirrored,
+        )
+        .unwrap();
+        assert_eq!(
+            (plan.kept_for_mirror, plan.kept_for_copies),
+            (3, 0),
+            "the mirror comes before a copy"
+        );
 
         // A live pallet sharing the unlifted history counts it as its own.
-        pallet_utils::update_pallet_head("feature", None, &deleted, &pallet_utils::RefPreconditions::NONE).unwrap();
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[deleted.clone()], &store_access())
-            .unwrap();
+        pallet_utils::update_pallet_head(
+            "feature",
+            None,
+            &deleted,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[deleted.clone()],
+            &store_access(),
+        )
+        .unwrap();
         assert_eq!((plan.kept_unlifted, plan.kept_for_deleted), (3, 0));
-        let plan = plan_from(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], proposing(&deleted)).unwrap();
-        assert_eq!((plan.kept_unlifted, plan.kept_for_hauls), (3, 0), "a live pallet's own history counts for it");
+        let plan = plan_from(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[],
+            proposing(&deleted),
+        )
+        .unwrap();
+        assert_eq!(
+            (plan.kept_unlifted, plan.kept_for_hauls),
+            (3, 0),
+            "a live pallet's own history counts for it"
+        );
     }
 
     #[test]
@@ -1678,15 +2078,30 @@ mod tests {
         ]);
         let api_child = store_parcel(&root_api_v2, vec![f.parcel.clone()]);
         pallet_utils::update_pallet_head(
-            "main", Some(f.parcel.as_str()), &api_child, &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+            "main",
+            Some(f.parcel.as_str()),
+            &api_child,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], &store_access())
-            .unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
         assert_eq!(plan.kept_unlifted, 0);
         assert!(plan.unlifted_pallets.is_empty());
-        assert!(plan.to_free.contains(&f.web_tree) && plan.to_free.contains(&f.web_blob), "{:?}", plan.to_free);
+        assert!(
+            plan.to_free.contains(&f.web_tree) && plan.to_free.contains(&f.web_blob),
+            "{:?}",
+            plan.to_free
+        );
 
         let web_blob_v2 = store_blob("web v2\n");
         let web_tree_v2 = store_tree(&[("w.txt", &web_blob_v2, DirEntryType::Normal)]);
@@ -1699,13 +2114,29 @@ mod tests {
             ("README.md", &f.readme_blob, DirEntryType::Normal),
         ]);
         let web_child = store_parcel(&root_web_v2, vec![f.parcel.clone()]);
-        pallet_utils::update_pallet_head("other", None, &web_child, &pallet_utils::RefPreconditions::NONE)
-            .unwrap();
+        pallet_utils::update_pallet_head(
+            "other",
+            None,
+            &web_child,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], &store_access())
-            .unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
         assert_eq!(plan.kept_unlifted, 3, "other's new web tree and blob, and its base tree");
-        assert_eq!(plan.unlifted_pallets, vec!["other".to_string()], "main's lift frees nothing here");
+        assert_eq!(
+            plan.unlifted_pallets,
+            vec!["other".to_string()],
+            "main's lift frees nothing here"
+        );
     }
 
     #[test]
@@ -1729,15 +2160,30 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
 
         // The shared blob stays (retained via src/api); only web's unique tree object is freed.
-        assert!(!plan.to_free.contains(&shared_blob), "a blob shared with a retained path must not be freed");
+        assert!(
+            !plan.to_free.contains(&shared_blob),
+            "a blob shared with a retained path must not be freed"
+        );
         assert!(plan.to_free.contains(&web_tree), "the pruned subtree's unique object is freed");
-        assert_eq!(plan.retained_shared, 1, "the shared blob is counted as retained-shared, not silently dropped");
+        assert_eq!(
+            plan.retained_shared, 1,
+            "the shared blob is counted as retained-shared, not silently dropped"
+        );
     }
 
     #[test]
@@ -1747,15 +2193,30 @@ mod tests {
         let _scratch = Scratch::new("keeps-staged");
         let f = build_fixture();
 
-        crate::util::gc_utils::tests::plant_staged_shard("b", &[
-            ("src/api/y.txt", &f.web_blob, DirEntryType::Normal),
-        ]);
+        crate::util::gc_utils::tests::plant_staged_shard(
+            "b",
+            &[("src/api/y.txt", &f.web_blob, DirEntryType::Normal)],
+        );
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
 
-        assert!(!plan.to_free.contains(&f.web_blob), "a blob a staged entry shares must not be freed");
-        assert!(plan.to_free.contains(&f.web_tree), "the pruned subtree's unique object is still freed");
+        assert!(
+            !plan.to_free.contains(&f.web_blob),
+            "a blob a staged entry shares must not be freed"
+        );
+        assert!(
+            plan.to_free.contains(&f.web_tree),
+            "the pruned subtree's unique object is still freed"
+        );
         assert_eq!(plan.retained_shared, 1);
     }
 
@@ -1764,7 +2225,11 @@ mod tests {
     fn plant_parked(bay: &str, tree_hash: &str) -> String {
         let parcel = store_parcel(tree_hash, Vec::new());
         std::fs::create_dir_all(crate::util::bay_utils::bay_state_dir(bay)).unwrap();
-        crate::util::pallet_utils::write_position_for(&crate::util::taint_utils::Checkout::Bay(bay.to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &crate::util::taint_utils::Checkout::Bay(bay.to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         crate::util::park_utils::park_for_test(&[&parcel]);
         parcel
     }
@@ -1785,7 +2250,15 @@ mod tests {
         plant_parked("b", &src_tree_with("api", "y.txt", &f.web_blob));
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
         assert!(!plan.to_free.contains(&f.web_blob), "a blob parked in scope must not be freed");
         assert!(plan.to_free.contains(&f.web_tree), "the head's own unique tree is still freed");
     }
@@ -1799,12 +2272,24 @@ mod tests {
         let _scratch = Scratch::new("copy-in-scope");
         let f = build_fixture();
         let copied = store_parcel(&src_tree_with("api", "y.txt", &f.web_blob), Vec::new());
-        let copy = pallet_utils::copy_durable_path(PalletNamespace::User, "lost").as_path().to_path_buf();
+        let copy =
+            pallet_utils::copy_durable_path(PalletNamespace::User, "lost").as_path().to_path_buf();
         std::fs::write(&copy, format!("{}\n", copied)).unwrap();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
-        assert!(!plan.to_free.contains(&f.web_blob), "a blob a ref's copy holds in scope must not be freed");
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
+        assert!(
+            !plan.to_free.contains(&f.web_blob),
+            "a blob a ref's copy holds in scope must not be freed"
+        );
         assert!(plan.to_free.contains(&f.web_tree), "the head's own unique tree is still freed");
     }
 
@@ -1815,13 +2300,30 @@ mod tests {
         let _scratch = Scratch::new("parked-under-pruned");
         let f = build_fixture();
         let edit = store_blob("an edit nobody stacked\n");
-        let web = store_tree(&[("w.txt", &f.web_blob, DirEntryType::Normal), ("new.txt", &edit, DirEntryType::Normal)]);
-        let src = store_tree(&[("api", &f.api_tree, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]);
-        let snapshot = store_tree(&[("src", &src, DirEntryType::Tree), ("README.md", &f.readme_blob, DirEntryType::Normal)]);
+        let web = store_tree(&[
+            ("w.txt", &f.web_blob, DirEntryType::Normal),
+            ("new.txt", &edit, DirEntryType::Normal),
+        ]);
+        let src = store_tree(&[
+            ("api", &f.api_tree, DirEntryType::Tree),
+            ("web", &web, DirEntryType::Tree),
+        ]);
+        let snapshot = store_tree(&[
+            ("src", &src, DirEntryType::Tree),
+            ("README.md", &f.readme_blob, DirEntryType::Normal),
+        ]);
         plant_parked("b", &snapshot);
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
 
         // The parked work is no history, so never a target: it survives.
         for hash in [&edit, &web] {
@@ -1829,7 +2331,10 @@ mod tests {
         }
         // What it shares with the pruned history is sealed like the rest of that history, so the
         // snapshot does not stop the prune from reclaiming it.
-        assert!(plan.to_free.contains(&f.web_blob), "a parked snapshot must not pin pruned history");
+        assert!(
+            plan.to_free.contains(&f.web_blob),
+            "a parked snapshot must not pin pruned history"
+        );
         assert!(plan.to_free.contains(&f.web_tree));
     }
 
@@ -1846,7 +2351,15 @@ mod tests {
         plant_parked("b", &store_tree(&[("src", &src, DirEntryType::Tree)]));
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
         assert!(plan.to_free.contains(&f.web_blob));
     }
 
@@ -1860,21 +2373,44 @@ mod tests {
         let api = store_tree(&[("t.txt", &f.web_blob, DirEntryType::Normal)]);
         let their_old = store_blob("their web\n");
         let web = store_tree(&[("w.txt", &their_old, DirEntryType::Normal)]);
-        let src = store_tree(&[("api", &api, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]);
+        let src =
+            store_tree(&[("api", &api, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]);
         let theirs = store_parcel(&store_tree(&[("src", &src, DirEntryType::Tree)]), Vec::new());
 
         let dir = crate::util::bay_utils::bay_state_dir("b");
         std::fs::create_dir_all(&dir).unwrap();
-        crate::util::pallet_utils::write_position_for(&crate::util::taint_utils::Checkout::Bay("b".to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &crate::util::taint_utils::Checkout::Bay("b".to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         let state = crate::util::merge_utils::ConsolidationState {
-            their_head: theirs.clone(), their_pallet: "feature".to_string(), our_head: "e".repeat(64), our_pallet: "main".to_string(),
+            their_head: theirs.clone(),
+            their_pallet: "feature".to_string(),
+            our_head: "e".repeat(64),
+            our_pallet: "main".to_string(),
             skeleton_digest: "0".repeat(64),
         };
-        std::fs::write(dir.join("consolidation"), crate::util::merge_utils::consolidation_state_bytes(&state)).unwrap();
+        std::fs::write(
+            dir.join("consolidation"),
+            crate::util::merge_utils::consolidation_state_bytes(&state),
+        )
+        .unwrap();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
-        assert!(!plan.to_free.contains(&f.web_blob), "a blob the consolidation holds in scope must not be freed");
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
+        assert!(
+            !plan.to_free.contains(&f.web_blob),
+            "a blob the consolidation holds in scope must not be freed"
+        );
         assert!(plan.to_free.contains(&f.web_tree), "the head's own unique tree is still freed");
     }
 
@@ -1908,10 +2444,19 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &p2,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
 
         // Both versions of the pruned subtree — and both their blobs — are freed.
         for freed in [&web_v1_tree, &web_v1_blob, &web_v2_tree, &web_v2_blob] {
@@ -1925,7 +2470,9 @@ mod tests {
 
     /// Text that barely compresses, so a delta between two versions beats a full record.
     fn version(tail: &str) -> String {
-        let lines: String = (0..200).map(|line| format!("{}\n", blake3::hash(format!("line {}", line).as_bytes()).to_hex())).collect();
+        let lines: String = (0..200)
+            .map(|line| format!("{}\n", blake3::hash(format!("line {}", line).as_bytes()).to_hex()))
+            .collect();
         format!("{}{}\n", lines, tail)
     }
 
@@ -1936,20 +2483,37 @@ mod tests {
         let (web_text, api_text, other_text) = (version("web"), version("api"), version("other"));
         let web_blob = store_blob(&web_text);
         let other_blob = store_blob(&other_text);
-        let (base_hash, base_text) = if on_web { (&web_blob, &web_text) } else { (&other_blob, &other_text) };
+        let (base_hash, base_text) =
+            if on_web { (&web_blob, &web_text) } else { (&other_blob, &other_text) };
 
         let api = LooseObjectBuilder::build_blob(&Blob { content: api_text.as_bytes().to_vec() });
-        let base_bytes = LooseObjectBuilder::build_blob(&Blob { content: base_text.as_bytes().to_vec() }).content;
+        let base_bytes =
+            LooseObjectBuilder::build_blob(&Blob { content: base_text.as_bytes().to_vec() })
+                .content;
         let mut ingest = pack_utils::StoreIngest::new().unwrap();
-        let stored = ingest.store_with_base(&api, Some(pack_utils::IngestBase { hash: base_hash, bytes: &base_bytes, depth: 0 })).unwrap();
+        let stored = ingest
+            .store_with_base(
+                &api,
+                Some(pack_utils::IngestBase { hash: base_hash, bytes: &base_bytes, depth: 0 }),
+            )
+            .unwrap();
         assert!(matches!(stored, pack_utils::IngestStored::Delta { .. }), "the fixture's shape");
         ingest.finish().unwrap();
 
         let web_tree = store_tree(&[("w.txt", &web_blob, DirEntryType::Normal)]);
         let api_tree = store_tree(&[("a.txt", &api.hash, DirEntryType::Normal)]);
-        let src = store_tree(&[("api", &api_tree, DirEntryType::Tree), ("web", &web_tree, DirEntryType::Tree)]);
+        let src = store_tree(&[
+            ("api", &api_tree, DirEntryType::Tree),
+            ("web", &web_tree, DirEntryType::Tree),
+        ]);
         let root = store_tree(&[("src", &src, DirEntryType::Tree)]);
-        pallet_utils::update_pallet_head("main", None, &store_parcel(&root, Vec::new()), &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &store_parcel(&root, Vec::new()),
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         (web_blob, api.hash, api.content)
     }
@@ -1974,14 +2538,26 @@ mod tests {
             let post_prune = PathScope::from_prefixes(["src/api"]);
             let hold = store_access();
 
-            let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &hold).unwrap();
+            let plan = plan_prune(
+                &["src/web".to_string()],
+                &post_prune,
+                &lifted(),
+                &HashSet::new(),
+                &[],
+                &hold,
+            )
+            .unwrap();
             assert_eq!(plan.kept_for_deltas, usize::from(on_web));
             assert_eq!(plan.to_free.contains(&web_blob), !on_web);
             assert!(!plan.to_free.is_empty(), "on_web {}: the web tree goes either way", on_web);
 
             free_objects(&plan.to_free, &hold).unwrap();
             assert_eq!(loose_exists(&web_blob), on_web);
-            assert!(read_fresh(&api_blob).unwrap() == api_bytes, "on_web {}: the kept delta reads back as written", on_web);
+            assert!(
+                read_fresh(&api_blob).unwrap() == api_bytes,
+                "on_web {}: the kept delta reads back as written",
+                on_web
+            );
         }
     }
 
@@ -1998,9 +2574,25 @@ mod tests {
             let f = build_fixture();
             pack_as_unreadable(&store_blob("stray\n"), how);
             let post_prune = PathScope::from_prefixes(["src/api"]);
-            let plan = || plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access());
+            let plan = || {
+                plan_prune(
+                    &["src/web".to_string()],
+                    &post_prune,
+                    &lifted(),
+                    &HashSet::new(),
+                    &[],
+                    &store_access(),
+                )
+            };
 
-            let nothing = plan_prune(&["never/fetched".to_string()], &PathScope::from_prefixes(["src"]), &lifted(), &HashSet::new(), &[], &store_access());
+            let nothing = plan_prune(
+                &["never/fetched".to_string()],
+                &PathScope::from_prefixes(["src"]),
+                &lifted(),
+                &HashSet::new(),
+                &[],
+                &store_access(),
+            );
             if !nothing.is_ok_and(|plan| plan.to_free.is_empty()) {
                 return Some(format!("{:?}: nothing to free, nothing to ask", how));
             }
@@ -2014,9 +2606,17 @@ mod tests {
             }
 
             if matches!(how, Unreadable::CorruptBucket) {
-                pack_utils::compact(true, false, true, &crate::util::progress_utils::Progress::NONE).unwrap();
+                pack_utils::compact(
+                    true,
+                    false,
+                    true,
+                    &crate::util::progress_utils::Progress::NONE,
+                )
+                .unwrap();
             } else {
-                for entry in std::fs::read_dir(file_utils::get_path_objects_root().join("pack")).unwrap() {
+                for entry in
+                    std::fs::read_dir(file_utils::get_path_objects_root().join("pack")).unwrap()
+                {
                     crate::util::file_utils::remove_file(entry.unwrap().path()).unwrap();
                 }
                 pack_utils::forget_warehouse();
@@ -2024,7 +2624,9 @@ mod tests {
             match plan() {
                 Ok(plan) if plan.to_free.contains(&f.web_blob) || plan.still_packed > 0 => None,
                 Ok(_) => Some(format!("{:?}: the plan lost the pruned path", how)),
-                Err(error) => Some(format!("{:?}: the named step did not clear it: {}", how, error)),
+                Err(error) => {
+                    Some(format!("{:?}: the named step did not clear it: {}", how, error))
+                }
             }
         });
     }
@@ -2035,9 +2637,20 @@ mod tests {
         let f = build_fixture();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
 
-        assert!(loose_exists(&f.web_tree) && loose_exists(&f.web_blob), "the pruned objects start present");
+        assert!(
+            loose_exists(&f.web_tree) && loose_exists(&f.web_blob),
+            "the pruned objects start present"
+        );
 
         let stats = free_objects(&plan.to_free, &store_access()).unwrap();
         assert_eq!(stats.freed, 2, "both pruned objects are freed");
@@ -2045,9 +2658,16 @@ mod tests {
         assert!(!loose_exists(&f.web_blob), "the pruned blob is gone");
 
         // The spine and in-scope content survive, and the store still walks.
-        assert!(loose_exists(&f.root_tree) && loose_exists(&f.src_tree), "the spine survives the prune");
-        assert!(loose_exists(&f.api_tree) && loose_exists(&f.api_blob), "in-scope content survives");
-        object_utils::load_tree(&f.src_tree).expect("the spine tree still loads: src/web stays sealed by hash");
+        assert!(
+            loose_exists(&f.root_tree) && loose_exists(&f.src_tree),
+            "the spine survives the prune"
+        );
+        assert!(
+            loose_exists(&f.api_tree) && loose_exists(&f.api_blob),
+            "in-scope content survives"
+        );
+        object_utils::load_tree(&f.src_tree)
+            .expect("the spine tree still loads: src/web stays sealed by hash");
 
         // A resumed prune (objects already gone) is not an error.
         let again = free_objects(&plan.to_free, &store_access()).unwrap();
@@ -2077,10 +2697,19 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
 
         assert_eq!(plan.to_free.len(), 3, "web_tree, inner_tree and deep_blob");
         let pos = |h: &str| plan.to_free.iter().position(|x| x == h).unwrap();
@@ -2099,30 +2728,61 @@ mod tests {
         let f = build_fixture();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
         assert_eq!(plan.to_free.len(), 2, "src/web's tree and blob are the whole plan");
 
         // Simulate an interruption: free only the first item in plan order (a child, by
         // construction — never a parent, since children always precede parents in the plan).
         let (first, rest) = plan.to_free.split_at(1);
-        assert_eq!(first, std::slice::from_ref(&f.web_blob), "the child is freed first, by the plan's own order");
+        assert_eq!(
+            first,
+            std::slice::from_ref(&f.web_blob),
+            "the child is freed first, by the plan's own order"
+        );
         free_objects(first, &store_access()).unwrap();
-        assert!(loose_exists(&f.web_tree), "the parent tree was NOT freed by the simulated interruption");
+        assert!(
+            loose_exists(&f.web_tree),
+            "the parent tree was NOT freed by the simulated interruption"
+        );
 
         // Re-planning over the exact same path must not error on the now-absent blob, and must
         // recompute exactly what the interruption left: just the parent tree.
-        let resumed_plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access())
-            .expect("re-planning after a partial free must tolerate the absent object");
-        assert_eq!(resumed_plan.to_free, rest, "the resumed plan is exactly what the interruption left");
+        let resumed_plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .expect("re-planning after a partial free must tolerate the absent object");
+        assert_eq!(
+            resumed_plan.to_free, rest,
+            "the resumed plan is exactly what the interruption left"
+        );
 
         let stats = free_objects(&resumed_plan.to_free, &store_access()).unwrap();
         assert_eq!(stats.freed, rest.len());
 
         // Everything is now gone, and the store is still coherent: the spine still loads and the
         // in-scope content is untouched.
-        assert!(!loose_exists(&f.web_tree) && !loose_exists(&f.web_blob), "the resumed prune finished the job");
+        assert!(
+            !loose_exists(&f.web_tree) && !loose_exists(&f.web_blob),
+            "the resumed prune finished the job"
+        );
         object_utils::load_tree(&f.src_tree).expect("the spine still loads after a resumed prune");
-        assert!(loose_exists(&f.api_tree) && loose_exists(&f.api_blob), "in-scope content is untouched");
+        assert!(
+            loose_exists(&f.api_tree) && loose_exists(&f.api_blob),
+            "in-scope content is untouched"
+        );
     }
 
     #[test]
@@ -2152,10 +2812,19 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
 
         // The recipe and both chunks and the web tree are freed — nothing else.
         for freed in [&recipe, &c1, &c2, &web_tree] {
@@ -2166,21 +2835,33 @@ mod tests {
         // Children before parents: each chunk precedes the recipe, and the recipe precedes the
         // web tree that names it — the order that makes a killed free resumable.
         let pos = |h: &str| plan.to_free.iter().position(|x| x == h).unwrap();
-        assert!(pos(&c1) < pos(&recipe) && pos(&c2) < pos(&recipe),
-            "every chunk must precede its recipe: {:?}", plan.to_free);
-        assert!(pos(&recipe) < pos(&web_tree),
-            "the recipe must precede the tree that names it: {:?}", plan.to_free);
+        assert!(
+            pos(&c1) < pos(&recipe) && pos(&c2) < pos(&recipe),
+            "every chunk must precede its recipe: {:?}",
+            plan.to_free
+        );
+        assert!(
+            pos(&recipe) < pos(&web_tree),
+            "the recipe must precede the tree that names it: {:?}",
+            plan.to_free
+        );
 
         // The in-scope side is untouched.
         for kept in [&api_tree, &api_blob, &src_tree, &root_tree, &parcel] {
-            assert!(!plan.to_free.contains(kept), "an in-scope/spine object must survive: {}", kept);
+            assert!(
+                !plan.to_free.contains(kept),
+                "an in-scope/spine object must survive: {}",
+                kept
+            );
         }
 
         // And a real free deletes exactly them.
         let stats = free_objects(&plan.to_free, &store_access()).unwrap();
         assert_eq!(stats.freed, 4);
-        assert!(!loose_exists(&c1) && !loose_exists(&c2) && !loose_exists(&recipe),
-            "the recipe and its chunks are gone");
+        assert!(
+            !loose_exists(&c1) && !loose_exists(&c2) && !loose_exists(&recipe),
+            "the recipe and its chunks are gone"
+        );
         assert!(loose_exists(&api_blob), "the in-scope blob survives");
     }
 
@@ -2213,25 +2894,46 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
 
         // The shared chunk (and the api-only chunk and recipe) survive; web's unique chunk, its
         // recipe and its tree are freed.
-        assert!(!plan.to_free.contains(&shared), "a chunk shared with a kept file must not be freed");
+        assert!(
+            !plan.to_free.contains(&shared),
+            "a chunk shared with a kept file must not be freed"
+        );
         assert!(!plan.to_free.contains(&api_only), "the kept file's own chunk must survive");
         assert!(!plan.to_free.contains(&api_recipe), "the kept file's recipe must survive");
         for freed in [&web_only, &web_recipe, &web_tree] {
-            assert!(plan.to_free.contains(freed), "the pruned file's unique object is freed: {}", freed);
+            assert!(
+                plan.to_free.contains(freed),
+                "the pruned file's unique object is freed: {}",
+                freed
+            );
         }
-        assert!(plan.retained_shared >= 1, "the shared chunk is counted as retained, not silently dropped");
+        assert!(
+            plan.retained_shared >= 1,
+            "the shared chunk is counted as retained, not silently dropped"
+        );
 
         // Freeing must leave the kept file fully materializable.
         free_objects(&plan.to_free, &store_access()).unwrap();
-        assert!(loose_exists(&shared) && loose_exists(&api_only) && loose_exists(&api_recipe),
-            "the kept chunked file and its shared chunk survive the prune");
+        assert!(
+            loose_exists(&shared) && loose_exists(&api_only) && loose_exists(&api_recipe),
+            "the kept chunked file and its shared chunk survive the prune"
+        );
     }
 
     #[test]
@@ -2263,7 +2965,10 @@ mod tests {
             ("giant.bin", &giant_recipe, DirEntryType::NormalChunked),
             ("note.txt", &web_note, DirEntryType::Normal),
         ]);
-        assert_ne!(api_tree, web_tree, "the two directories must differ so this isn't a no-op prune");
+        assert_ne!(
+            api_tree, web_tree,
+            "the two directories must differ so this isn't a no-op prune"
+        );
 
         let src_tree = store_tree(&[
             ("api", &api_tree, DirEntryType::Tree),
@@ -2276,28 +2981,49 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
 
         // Nothing of the giant file is freed: the recipe and both its chunks are still needed by
         // src/api/giant.bin. Only web's own (unshared) tree and note blob are freed.
         for kept in [&giant_recipe, &c1, &c2, &api_note] {
-            assert!(!plan.to_free.contains(kept),
-                "content shared with (or belonging to) a kept path must not be freed: {}", kept);
+            assert!(
+                !plan.to_free.contains(kept),
+                "content shared with (or belonging to) a kept path must not be freed: {}",
+                kept
+            );
         }
         for freed in [&web_tree, &web_note] {
             assert!(plan.to_free.contains(freed), "web's own unshared object is freed: {}", freed);
         }
-        assert_eq!(plan.to_free.len(), 2, "only web's tree and note are unique to the pruned path: {:?}", plan.to_free);
-        assert!(plan.retained_shared >= 3,
-            "the shared recipe and both its chunks are counted as retained, not silently dropped");
+        assert_eq!(
+            plan.to_free.len(),
+            2,
+            "only web's tree and note are unique to the pruned path: {:?}",
+            plan.to_free
+        );
+        assert!(
+            plan.retained_shared >= 3,
+            "the shared recipe and both its chunks are counted as retained, not silently dropped"
+        );
 
         // Freeing must leave the kept (identical) file fully materializable.
         free_objects(&plan.to_free, &store_access()).unwrap();
-        assert!(loose_exists(&giant_recipe) && loose_exists(&c1) && loose_exists(&c2),
-            "the recipe shared with the kept path, and its chunks, survive the prune");
+        assert!(
+            loose_exists(&giant_recipe) && loose_exists(&c1) && loose_exists(&c2),
+            "the recipe shared with the kept path, and its chunks, survive the prune"
+        );
         object_utils::load_recipe(&giant_recipe).expect("the shared recipe still loads");
     }
 
@@ -2325,10 +3051,19 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
         assert_eq!(plan.to_free.len(), 4, "2 chunks + recipe + web tree");
 
         // Simulate an interruption after freeing just the first chunk (the plan's own leading
@@ -2339,15 +3074,31 @@ mod tests {
 
         // Re-planning must not error on the absent chunk, and must recompute exactly what is left:
         // the surviving chunk, the recipe (still present, still names its chunks) and the tree.
-        let resumed = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access())
-            .expect("re-planning after a partial chunk free must tolerate the absent chunk");
-        assert_eq!(resumed.to_free, plan.to_free[1..].to_vec(),
-            "the resumed plan is exactly the interruption's remainder");
+        let resumed = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .expect("re-planning after a partial chunk free must tolerate the absent chunk");
+        assert_eq!(
+            resumed.to_free,
+            plan.to_free[1..].to_vec(),
+            "the resumed plan is exactly the interruption's remainder"
+        );
 
         free_objects(&resumed.to_free, &store_access()).unwrap();
-        assert!(!loose_exists(&c1) && !loose_exists(&c2) && !loose_exists(&recipe) && !loose_exists(&web_tree),
-            "the resumed prune finished freeing the chunked file");
-        object_utils::load_tree(&src_tree).expect("the spine still loads: src/web is sealed by hash");
+        assert!(
+            !loose_exists(&c1)
+                && !loose_exists(&c2)
+                && !loose_exists(&recipe)
+                && !loose_exists(&web_tree),
+            "the resumed prune finished freeing the chunked file"
+        );
+        object_utils::load_tree(&src_tree)
+            .expect("the spine still loads: src/web is sealed by hash");
         assert!(loose_exists(&api_blob), "in-scope content is untouched");
     }
 
@@ -2359,11 +3110,21 @@ mod tests {
     fn plan_outcome(how: Unreadable, unreadable: &str, kept: &str) -> Option<String> {
         let post_prune = PathScope::from_prefixes(["src/api"]);
 
-        match plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()) {
-            Ok(plan) if plan.to_free.contains(&kept.to_string()) => {
-                Some(format!("{:?}: the plan frees {}, which the unreadable object references", how, kept))
+        match plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        ) {
+            Ok(plan) if plan.to_free.contains(&kept.to_string()) => Some(format!(
+                "{:?}: the plan frees {}, which the unreadable object references",
+                how, kept
+            )),
+            Ok(_) => {
+                Some(format!("{:?}: the prune plan must refuse past an unreadable object", how))
             }
-            Ok(_) => Some(format!("{:?}: the prune plan must refuse past an unreadable object", how)),
             Err(error) if !(error.contains(unreadable) && error.contains("cannot be read")) => {
                 Some(format!("{:?}: the error must name the unreadable object: {}", how, error))
             }
@@ -2402,10 +3163,20 @@ mod tests {
 
             let web = store_tree(&[("big.bin", &pruned_recipe, DirEntryType::NormalChunked)]);
             let src = store_tree(&[("web", &web, DirEntryType::Tree)]);
-            let parcel = store_parcel(&store_tree(&[("src", &src, DirEntryType::Tree)]), Vec::new());
-            pallet_utils::update_pallet_head("main", None, &parcel, &pallet_utils::RefPreconditions::NONE).unwrap();
+            let parcel =
+                store_parcel(&store_tree(&[("src", &src, DirEntryType::Tree)]), Vec::new());
+            pallet_utils::update_pallet_head(
+                "main",
+                None,
+                &parcel,
+                &pallet_utils::RefPreconditions::NONE,
+            )
+            .unwrap();
 
-            crate::util::gc_utils::tests::plant_staged_shard("b", &[("big.bin", &staged_recipe, DirEntryType::NormalChunked)]);
+            crate::util::gc_utils::tests::plant_staged_shard(
+                "b",
+                &[("big.bin", &staged_recipe, DirEntryType::NormalChunked)],
+            );
             pack_as_unreadable(&staged_recipe, how);
 
             plan_outcome(how, &staged_recipe, &shared)
@@ -2441,8 +3212,12 @@ mod tests {
         let parcel = store_parcel(tree_hash, parents);
         let current = pallet_utils::get_pallet_head("other").unwrap();
         pallet_utils::tests::update_pallet_head_unverified(
-            "other", current.as_deref(), &parcel, &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+            "other",
+            current.as_deref(),
+            &parcel,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         parcel
     }
 
@@ -2459,20 +3234,42 @@ mod tests {
         let _scratch = Scratch::new("sealed-path");
         let f = build_fixture();
         let held_src = "1".repeat(64);
-        plant_other(&store_tree(&[
-            ("src", &held_src, DirEntryType::Tree),
-            ("README.md", &f.readme_blob, DirEntryType::Normal),
-        ]), Vec::new());
+        plant_other(
+            &store_tree(&[
+                ("src", &held_src, DirEntryType::Tree),
+                ("README.md", &f.readme_blob, DirEntryType::Normal),
+            ]),
+            Vec::new(),
+        );
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
         let remote = [f.parcel.clone()];
-        let Err(error) = plan_prune(&["src/web".to_string()], &post_prune, &remote, &HashSet::new(), &[], &store_access()) else {
+        let Err(error) = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &remote,
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        ) else {
             panic!("an unrecorded absent tree fails the plan");
         };
-        assert!(error.contains(&held_src[2..]), "the plan fails on the absent tree itself: {}", error);
+        assert!(
+            error.contains(&held_src[2..]),
+            "the plan fails on the absent tree itself: {}",
+            error
+        );
 
         seal(&[&held_src]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &remote, &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &remote,
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
         let freed: HashSet<String> = plan.to_free.iter().cloned().collect();
         assert_eq!(freed, [f.web_tree, f.web_blob].into_iter().collect());
         assert_eq!(plan.kept_unlifted, 0, "nothing beneath a tree held by hash alone is kept");
@@ -2491,9 +3288,20 @@ mod tests {
         seal(&[&held_src]);
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &[f.parcel.clone()], &HashSet::new(), &[], &store_access())
-            .unwrap();
-        assert!(plan.to_free.is_empty(), "the unlifted change keeps the whole pruned path: {:?}", plan.to_free);
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &[f.parcel.clone()],
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
+        assert!(
+            plan.to_free.is_empty(),
+            "the unlifted change keeps the whole pruned path: {:?}",
+            plan.to_free
+        );
         assert_eq!(plan.kept_unlifted, 2);
         assert_eq!(plan.unlifted_pallets, vec!["other".to_string()]);
     }
@@ -2511,7 +3319,15 @@ mod tests {
         seal(&[&held_src]);
 
         let post_prune = PathScope::from_prefixes(["README.md"]);
-        let plan = plan_prune(&["src".to_string()], &post_prune, &[], &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src".to_string()],
+            &post_prune,
+            &[],
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
         assert!(plan.kept_unlifted > 0, "main's unlifted change keeps its path");
         assert_eq!(plan.unlifted_pallets, vec!["main".to_string()]);
     }
@@ -2525,16 +3341,30 @@ mod tests {
         let f = build_fixture();
         let (held_lib, held_deep, held_top) = ("3".repeat(64), "4".repeat(64), "5".repeat(64));
         let api = store_tree(&[("h.bin", &held_deep, DirEntryType::NormalChunked)]);
-        let src = store_tree(&[("api", &api, DirEntryType::Tree), ("web", &f.web_tree, DirEntryType::Tree)]);
-        plant_other(&store_tree(&[
-            ("src", &src, DirEntryType::Tree),
-            ("lib", &held_lib, DirEntryType::Tree),
-            ("big.bin", &held_top, DirEntryType::NormalChunked),
-        ]), Vec::new());
+        let src = store_tree(&[
+            ("api", &api, DirEntryType::Tree),
+            ("web", &f.web_tree, DirEntryType::Tree),
+        ]);
+        plant_other(
+            &store_tree(&[
+                ("src", &src, DirEntryType::Tree),
+                ("lib", &held_lib, DirEntryType::Tree),
+                ("big.bin", &held_top, DirEntryType::NormalChunked),
+            ]),
+            Vec::new(),
+        );
         seal(&[&held_lib, &held_deep, &held_top]);
 
         let post_prune = PathScope::from_prefixes(["src/api", "lib", "big.bin"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
         let freed: HashSet<String> = plan.to_free.iter().cloned().collect();
         assert_eq!(freed, [f.web_tree, f.web_blob].into_iter().collect());
     }
@@ -2549,14 +3379,25 @@ mod tests {
         let _scratch = Scratch::new("applied-in-scope");
         let f = build_fixture();
         let redacted = "7".repeat(64);
-        plant_other(&store_tree(&[
-            ("src", &f.src_tree, DirEntryType::Tree),
-            ("leak.bin", &redacted, DirEntryType::NormalChunked),
-        ]), Vec::new());
+        plant_other(
+            &store_tree(&[
+                ("src", &f.src_tree, DirEntryType::Tree),
+                ("leak.bin", &redacted, DirEntryType::NormalChunked),
+            ]),
+            Vec::new(),
+        );
         crate::util::applied_redactions::apply_for_test(&[&redacted]);
 
         let post_prune = PathScope::from_prefixes(["src/api", "leak.bin"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
         let freed: HashSet<String> = plan.to_free.iter().cloned().collect();
         assert_eq!(freed, [f.web_tree, f.web_blob].into_iter().collect());
     }
@@ -2569,13 +3410,28 @@ mod tests {
         let _scratch = Scratch::new("sealed-present");
         let f = build_fixture();
         let api = store_tree(&[("shared.txt", &f.web_blob, DirEntryType::Normal)]);
-        let src = store_tree(&[("api", &api, DirEntryType::Tree), ("web", &f.web_tree, DirEntryType::Tree)]);
+        let src = store_tree(&[
+            ("api", &api, DirEntryType::Tree),
+            ("web", &f.web_tree, DirEntryType::Tree),
+        ]);
         plant_other(&store_tree(&[("src", &src, DirEntryType::Tree)]), Vec::new());
         seal(&[&api, &src]);
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let plan = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()).unwrap();
-        assert_eq!(plan.to_free, vec![f.web_tree], "the blob the present recorded tree names is kept");
+        let plan = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.to_free,
+            vec![f.web_tree],
+            "the blob the present recorded tree names is kept"
+        );
     }
 
     /// FORK-133: a sealed-object record that cannot be read fails the plan before anything is
@@ -2588,10 +3444,22 @@ mod tests {
         std::fs::write(sealed_utils::sealed_path(), b"not a sealed record").unwrap();
 
         let post_prune = PathScope::from_prefixes(["src/api"]);
-        let Err(error) = plan_prune(&["src/web".to_string()], &post_prune, &lifted(), &HashSet::new(), &[], &store_access()) else {
+        let Err(error) = plan_prune(
+            &["src/web".to_string()],
+            &post_prune,
+            &lifted(),
+            &HashSet::new(),
+            &[],
+            &store_access(),
+        ) else {
             panic!("an unreadable record must fail the plan");
         };
-        assert!(error.contains("sealed-object record") && error.contains("Heal rebuilds it")
-            && error.ends_with("Then run the prune again."), "{}", error);
+        assert!(
+            error.contains("sealed-object record")
+                && error.contains("Heal rebuilds it")
+                && error.ends_with("Then run the prune again."),
+            "{}",
+            error
+        );
     }
 }

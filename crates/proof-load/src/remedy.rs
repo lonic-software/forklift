@@ -64,9 +64,11 @@ fn quoted(text: &str) -> Vec<(usize, &str)> {
 pub fn texts(tool: Tool, outcome: &Outcome) -> Vec<String> {
     match tool {
         Tool::Forklift => outcome.remedy_texts().into_iter().map(str::to_string).collect(),
-        Tool::Git | Tool::GitTuned => String::from_utf8_lossy(&outcome.stderr).lines()
+        Tool::Git | Tool::GitTuned => String::from_utf8_lossy(&outcome.stderr)
+            .lines()
             .map(|line| line.strip_prefix("hint:").unwrap_or(line).trim().to_string())
-            .filter(|line| !line.is_empty()).collect(),
+            .filter(|line| !line.is_empty())
+            .collect(),
     }
 }
 
@@ -102,12 +104,18 @@ pub fn extract(tool: Tool, texts: &[&str]) -> Extracted {
     // unextractable, except a server command's `<warehouse>` as the value of its `--root`.
     let command = |span: &str, operator: bool, extracted: &mut Extracted| {
         let prefix = if operator { server.unwrap_or_default() } else { program };
-        let arguments: Vec<String> = span.trim_start_matches(prefix).split_whitespace().map(str::to_string).collect();
-        let templated = arguments.iter().enumerate().any(|(at, argument)| (argument.contains('<') || argument.contains('{'))
-            && !(operator && argument == WAREHOUSE && at > 0 && arguments[at - 1] == "--root"));
+        let arguments: Vec<String> =
+            span.trim_start_matches(prefix).split_whitespace().map(str::to_string).collect();
+        let templated = arguments.iter().enumerate().any(|(at, argument)| {
+            (argument.contains('<') || argument.contains('{'))
+                && !(operator && argument == WAREHOUSE && at > 0 && arguments[at - 1] == "--root")
+        });
         // `serve` is the server itself, which the operator's remedy stops and starts again around
         // its command: never a step of it.
-        if arguments.is_empty() || templated || (operator && arguments.iter().any(|argument| argument == "serve")) {
+        if arguments.is_empty()
+            || templated
+            || (operator && arguments.iter().any(|argument| argument == "serve"))
+        {
             extracted.unextractable.push(span.to_string());
         } else if operator {
             extracted.remedies.push(Remedy::Operator { arguments });
@@ -115,7 +123,13 @@ pub fn extract(tool: Tool, texts: &[&str]) -> Extracted {
             extracted.remedies.push(Remedy::Command { arguments });
         }
     };
-    let kind = |span: &str| if span.starts_with(program) { Some(false) } else { server.filter(|server| span.starts_with(server)).map(|_| true) };
+    let kind = |span: &str| {
+        if span.starts_with(program) {
+            Some(false)
+        } else {
+            server.filter(|server| span.starts_with(server)).map(|_| true)
+        }
+    };
 
     for text in texts {
         // A whole text that is one command, as a next_step often is: its field delimits it the way
@@ -128,7 +142,9 @@ pub fn extract(tool: Tool, texts: &[&str]) -> Extracted {
         for (start, span) in quoted(text) {
             if let Some(operator) = kind(span) {
                 command(span, operator, &mut extracted);
-            } else if text[..start].to_ascii_lowercase().trim_end().ends_with("remove") && !span.is_empty() {
+            } else if text[..start].to_ascii_lowercase().trim_end().ends_with("remove")
+                && !span.is_empty()
+            {
                 extracted.remedies.push(Remedy::Remove { path: PathBuf::from(span) });
             }
         }
@@ -151,8 +167,20 @@ pub fn bind_operator(arguments: &[String], root: &Path) -> Option<Vec<String>> {
 /// [`bind_operator`] with whether a server can be stopped gracefully given, so both arms are tested
 /// on every platform.
 fn bind_operator_when(arguments: &[String], root: &Path, stoppable: bool) -> Option<Vec<String>> {
-    (stoppable && arguments.iter().any(|argument| argument == WAREHOUSE))
-        .then(|| arguments.iter().map(|argument| if argument == WAREHOUSE { root.display().to_string() } else { argument.clone() }).collect())
+    (stoppable && arguments.iter().any(|argument| argument == WAREHOUSE)).then(|| {
+        arguments
+            .iter()
+            .map(
+                |argument| {
+                    if argument == WAREHOUSE {
+                        root.display().to_string()
+                    } else {
+                        argument.clone()
+                    }
+                },
+            )
+            .collect()
+    })
 }
 
 /// The path the harness may remove for a remove remedy, if any: only one inside one of the run's
@@ -170,9 +198,13 @@ pub fn remove(path: &Path, run_roots: &[&Path]) -> (String, bool) {
     };
     match std::fs::symlink_metadata(&judged) {
         Err(_) => (format!("remove {} (nothing there; not run)", path.display()), false),
-        Ok(metadata) if metadata.is_dir() => (format!("remove {} (a folder, and a remedy removes one file; not run)", path.display()), false),
+        Ok(metadata) if metadata.is_dir() => (
+            format!("remove {} (a folder, and a remedy removes one file; not run)", path.display()),
+            false,
+        ),
         Ok(_) => {
-            #[allow(clippy::disallowed_methods)] // a removal a refusal named, judged inside the run's roots; no retry is wanted
+            #[allow(clippy::disallowed_methods)]
+            // a removal a refusal named, judged inside the run's roots; no retry is wanted
             let removed = std::fs::remove_file(&judged);
             match removed {
                 Ok(()) => (format!("remove {}", path.display()), true),
@@ -189,14 +221,21 @@ pub fn remove(path: &Path, run_roots: &[&Path]) -> (String, bool) {
 /// and then the resolved path is the one returned: what is removed is exactly what was judged,
 /// never a link outside the root that resolves into it.
 pub fn removable_under(path: &Path, run_root: &Path) -> Option<PathBuf> {
-    let under = |path: &Path, root: &Path| path.is_absolute() && path.starts_with(root) && path != root
-        && !path.components().any(|component| matches!(component, std::path::Component::ParentDir));
+    let under = |path: &Path, root: &Path| {
+        path.is_absolute()
+            && path.starts_with(root)
+            && path != root
+            && !path
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+    };
     if under(path, run_root) {
         return Some(path.to_path_buf());
     }
     // A path already gone is resolved through its folder, so a resolved spelling of it is still
     // judged inside the root it is in, and then found to be gone.
-    let resolved = std::fs::canonicalize(path).ok()
+    let resolved = std::fs::canonicalize(path)
+        .ok()
         .or_else(|| Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?)))?;
     let root = std::fs::canonicalize(run_root).ok()?;
     under(&resolved, &root).then_some(resolved)
@@ -214,17 +253,29 @@ mod tests {
     fn both_forms_are_extracted() {
         let message = "the store is locked by process 42, which is no longer running, remove \"/s/wh/.forklift/store.lock\" and try again.";
         let next_step = "Run \"forklift heal\", then `forklift store compact --all`.";
-        assert_eq!(extract(Tool::Forklift, &[message, next_step]).remedies, vec![
-            Remedy::Remove { path: PathBuf::from("/s/wh/.forklift/store.lock") },
-            Remedy::Command { arguments: vec!["heal".to_string()] },
-            Remedy::Command { arguments: vec!["store".to_string(), "compact".to_string(), "--all".to_string()] },
-        ]);
+        assert_eq!(
+            extract(Tool::Forklift, &[message, next_step]).remedies,
+            vec![
+                Remedy::Remove { path: PathBuf::from("/s/wh/.forklift/store.lock") },
+                Remedy::Command { arguments: vec!["heal".to_string()] },
+                Remedy::Command {
+                    arguments: vec![
+                        "store".to_string(),
+                        "compact".to_string(),
+                        "--all".to_string()
+                    ]
+                },
+            ]
+        );
     }
 
     /// Revert: run a templated command as written → `load -- <path>` would be executed.
     #[test]
     fn a_templated_command_is_unextractable_not_guessed() {
-        let extracted = extract(Tool::Forklift, &["Run \"forklift load -- <path>\" for each folder, or ask an admin."]);
+        let extracted = extract(
+            Tool::Forklift,
+            &["Run \"forklift load -- <path>\" for each folder, or ask an admin."],
+        );
         assert!(extracted.remedies.is_empty());
         assert_eq!(extracted.unextractable, vec!["forklift load -- <path>"]);
     }
@@ -236,10 +287,19 @@ mod tests {
     /// pallet, is never run.
     #[test]
     fn a_next_step_that_is_a_command_is_extracted() {
-        assert_eq!(extract(Tool::Forklift, &["This bay is behind pallet \"main\".", "forklift shift main"]).remedies,
-            vec![Remedy::Command { arguments: vec!["shift".to_string(), "main".to_string()] }]);
+        assert_eq!(
+            extract(
+                Tool::Forklift,
+                &["This bay is behind pallet \"main\".", "forklift shift main"]
+            )
+            .remedies,
+            vec![Remedy::Command { arguments: vec!["shift".to_string(), "main".to_string()] }]
+        );
         assert!(extract(Tool::Forklift, &["Run forklift heal, when done."]).remedies.is_empty());
-        assert_eq!(extract(Tool::Forklift, &["forklift shift <pallet>"]).unextractable, vec!["forklift shift <pallet>"]);
+        assert_eq!(
+            extract(Tool::Forklift, &["forklift shift <pallet>"]).unextractable,
+            vec!["forklift shift <pallet>"]
+        );
     }
 
     /// Git's remedies come from its stderr, one line per text with a `hint: ` prefix taken off;
@@ -251,13 +311,30 @@ mod tests {
     #[test]
     fn each_subject_extracts_only_its_own_commands() {
         let stderr = b"error: cannot lock ref 'refs/heads/main'\nhint: git gc --prune=now\nhint:\nhint: or run `forklift heal`\n".to_vec();
-        let outcome = Outcome { arguments: vec![], exit: Some(1), stdout: vec![], stderr, failure: None };
+        let outcome =
+            Outcome { arguments: vec![], exit: Some(1), stdout: vec![], stderr, failure: None };
         let texts = super::texts(Tool::Git, &outcome);
-        assert_eq!(texts, ["error: cannot lock ref 'refs/heads/main'", "git gc --prune=now", "or run `forklift heal`"]);
+        assert_eq!(
+            texts,
+            [
+                "error: cannot lock ref 'refs/heads/main'",
+                "git gc --prune=now",
+                "or run `forklift heal`"
+            ]
+        );
         let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-        assert_eq!(extract(Tool::Git, &texts).remedies, vec![Remedy::Command { arguments: vec!["gc".to_string(), "--prune=now".to_string()] }]);
-        assert_eq!(extract(Tool::Forklift, &texts).remedies, vec![Remedy::Command { arguments: vec!["heal".to_string()] }]);
-        assert_eq!(extract(Tool::GitTuned, &["git checkout -- <path>"]).unextractable, vec!["git checkout -- <path>"]);
+        assert_eq!(
+            extract(Tool::Git, &texts).remedies,
+            vec![Remedy::Command { arguments: vec!["gc".to_string(), "--prune=now".to_string()] }]
+        );
+        assert_eq!(
+            extract(Tool::Forklift, &texts).remedies,
+            vec![Remedy::Command { arguments: vec!["heal".to_string()] }]
+        );
+        assert_eq!(
+            extract(Tool::GitTuned, &["git checkout -- <path>"]).unextractable,
+            vec!["git checkout -- <path>"]
+        );
         // Forklift's remedies are its failure document's alone, never its stderr.
         let stray = Outcome { stderr: b"forklift heal".to_vec(), ..outcome };
         assert!(super::texts(Tool::Forklift, &stray).is_empty());
@@ -275,35 +352,87 @@ mod tests {
     fn an_operator_remedy_keeps_only_its_warehouse_placeholder() {
         let relayed = "Ask the remote's operator to repair it where the warehouse is served from (\"forklift-server tombstone repair --root <warehouse>\"); nothing here can.";
         let extracted = extract(Tool::Forklift, &[relayed]);
-        assert_eq!(extracted.remedies, vec![Remedy::Operator { arguments: vec!["tombstone".into(), "repair".into(), "--root".into(), "<warehouse>".into()] }]);
+        assert_eq!(
+            extracted.remedies,
+            vec![Remedy::Operator {
+                arguments: vec![
+                    "tombstone".into(),
+                    "repair".into(),
+                    "--root".into(),
+                    "<warehouse>".into()
+                ]
+            }]
+        );
         assert!(extracted.unextractable.is_empty());
-        assert_eq!(extract(Tool::Forklift, &["forklift-server withhold repair --root <warehouse>"]).remedies,
-            vec![Remedy::Operator { arguments: vec!["withhold".into(), "repair".into(), "--root".into(), "<warehouse>".into()] }]);
-        for templated in ["forklift-server withhold add --root <warehouse> <hash> --statement <statement>", "forklift-server tombstone repair <warehouse>", "forklift-server tombstone repair --root <root>", "forklift-server serve --root <warehouse>", "forklift-server --root <warehouse> serve"] {
+        assert_eq!(
+            extract(Tool::Forklift, &["forklift-server withhold repair --root <warehouse>"])
+                .remedies,
+            vec![Remedy::Operator {
+                arguments: vec![
+                    "withhold".into(),
+                    "repair".into(),
+                    "--root".into(),
+                    "<warehouse>".into()
+                ]
+            }]
+        );
+        for templated in [
+            "forklift-server withhold add --root <warehouse> <hash> --statement <statement>",
+            "forklift-server tombstone repair <warehouse>",
+            "forklift-server tombstone repair --root <root>",
+            "forklift-server serve --root <warehouse>",
+            "forklift-server --root <warehouse> serve",
+        ] {
             let extracted = extract(Tool::Forklift, &[templated]);
             assert!(extracted.remedies.is_empty(), "{}", templated);
             assert_eq!(extracted.unextractable, vec![templated]);
         }
         assert!(extract(Tool::Git, &[relayed]).remedies.is_empty());
-        assert!(extract(Tool::GitTuned, &["forklift-server tombstone repair --root <warehouse>"]).remedies.is_empty());
+        assert!(
+            extract(Tool::GitTuned, &["forklift-server tombstone repair --root <warehouse>"])
+                .remedies
+                .is_empty()
+        );
     }
 
     /// Revert: bind a remedy with no placeholder → a server command over no named warehouse would
     /// run; ignore whether the server can be stopped → off Unix the step would fail the lane.
     #[test]
     fn an_operator_remedy_binds_only_its_warehouse() {
-        let arguments: Vec<String> = ["tombstone", "repair", "--root", WAREHOUSE].map(String::from).to_vec();
-        assert_eq!(bind_operator_when(&arguments, Path::new("/s/0001-lane/host"), true),
-            Some(["tombstone", "repair", "--root", "/s/0001-lane/host"].map(String::from).to_vec()));
-        assert_eq!(bind_operator_when(&["tombstone".to_string(), "repair".to_string()], Path::new("/s/host"), true), None);
-        assert_eq!(bind_operator_when(&arguments, Path::new("/s/host"), false), None, "a server that cannot be asked to stop is not operated on");
-        assert_eq!(bind_operator(&arguments, Path::new("/s/host")), bind_operator_when(&arguments, Path::new("/s/host"), cfg!(unix)), "only Unix can ask a server to stop");
+        let arguments: Vec<String> =
+            ["tombstone", "repair", "--root", WAREHOUSE].map(String::from).to_vec();
+        assert_eq!(
+            bind_operator_when(&arguments, Path::new("/s/0001-lane/host"), true),
+            Some(["tombstone", "repair", "--root", "/s/0001-lane/host"].map(String::from).to_vec())
+        );
+        assert_eq!(
+            bind_operator_when(
+                &["tombstone".to_string(), "repair".to_string()],
+                Path::new("/s/host"),
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            bind_operator_when(&arguments, Path::new("/s/host"), false),
+            None,
+            "a server that cannot be asked to stop is not operated on"
+        );
+        assert_eq!(
+            bind_operator(&arguments, Path::new("/s/host")),
+            bind_operator_when(&arguments, Path::new("/s/host"), cfg!(unix)),
+            "only Unix can ask a server to stop"
+        );
     }
 
     /// A quoted path that no `remove` precedes is not a remedy.
     #[test]
     fn a_quoted_path_alone_is_not_a_remedy() {
-        assert!(extract(Tool::Forklift, &["could not read \"/s/wh/.forklift/trust\": damaged"]).remedies.is_empty());
+        assert!(
+            extract(Tool::Forklift, &["could not read \"/s/wh/.forklift/trust\": damaged"])
+                .remedies
+                .is_empty()
+        );
     }
 
     /// Revert: compare as strings → `/srv/wh` passes under `/s`; allow `..` → an escape passes.
@@ -311,7 +440,10 @@ mod tests {
     #[test]
     fn only_paths_under_the_run_root_are_removable_under() {
         let root = Path::new("/s");
-        assert_eq!(removable_under(Path::new("/s/wh/.forklift/store.lock"), root), Some(PathBuf::from("/s/wh/.forklift/store.lock")));
+        assert_eq!(
+            removable_under(Path::new("/s/wh/.forklift/store.lock"), root),
+            Some(PathBuf::from("/s/wh/.forklift/store.lock"))
+        );
         assert_eq!(removable_under(Path::new("/srv/wh/.forklift/store.lock"), root), None);
         assert_eq!(removable_under(Path::new("/s/../home/user/file"), root), None);
         assert_eq!(removable_under(Path::new("/s"), root), None);
@@ -327,8 +459,14 @@ mod tests {
     #[test]
     fn a_moved_work_tree_is_a_second_run_root() {
         let roots = [Path::new("/s"), Path::new("/fold/0001-x-work")];
-        assert_eq!(removable(Path::new("/s/host/.forklift/serve.lock"), &roots), Some(PathBuf::from("/s/host/.forklift/serve.lock")));
-        assert_eq!(removable(Path::new("/fold/0001-x-work/.forklift/store.lock"), &roots), Some(PathBuf::from("/fold/0001-x-work/.forklift/store.lock")));
+        assert_eq!(
+            removable(Path::new("/s/host/.forklift/serve.lock"), &roots),
+            Some(PathBuf::from("/s/host/.forklift/serve.lock"))
+        );
+        assert_eq!(
+            removable(Path::new("/fold/0001-x-work/.forklift/store.lock"), &roots),
+            Some(PathBuf::from("/fold/0001-x-work/.forklift/store.lock"))
+        );
         assert_eq!(removable(Path::new("/fold/0002-y-work/.forklift/store.lock"), &roots), None);
         assert_eq!(removable(Path::new("/fold/0001-x-work"), &roots), None);
         assert_eq!(removable(Path::new("/fold"), &roots), None);
@@ -345,8 +483,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_resolved_path_under_the_root_is_removable_under() {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let base = std::env::temp_dir().join(format!("proof-load-remedy-{}-{}", std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "proof-load-remedy-{}-{}",
+            std::process::id(),
+            nanos
+        ));
         let real = base.join("real");
         std::fs::create_dir_all(real.join("wh")).unwrap();
         std::fs::write(real.join("wh/store.lock"), b"").unwrap();
@@ -355,7 +498,10 @@ mod tests {
         let root = base.join("link");
         let printed = std::fs::canonicalize(real.join("wh/store.lock")).unwrap();
         assert_eq!(removable_under(&printed, &root), Some(printed.clone()));
-        assert_eq!(removable_under(&std::fs::canonicalize(base.join("elsewhere")).unwrap(), &root), None);
+        assert_eq!(
+            removable_under(&std::fs::canonicalize(base.join("elsewhere")).unwrap(), &root),
+            None
+        );
         let outside = base.join("outside-link");
         std::os::unix::fs::symlink(real.join("wh/store.lock"), &outside).unwrap();
         assert_eq!(removable_under(&outside, &root), Some(printed));
@@ -368,17 +514,32 @@ mod tests {
     /// path leave no step.
     #[test]
     fn every_removal_is_recorded() {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("proof-load-remove-{}-{}", std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "proof-load-remove-{}-{}",
+            std::process::id(),
+            nanos
+        ));
         std::fs::create_dir_all(root.join("folder")).unwrap();
         std::fs::write(root.join("serve.lock"), "").unwrap();
         let roots = [root.as_path()];
         let (step, done) = remove(&root.join("serve.lock"), &roots);
         assert_eq!((step, done), (format!("remove {}", root.join("serve.lock").display()), true));
         assert!(!root.join("serve.lock").exists());
-        for (path, why) in [(root.join("folder"), "a folder"), (root.join("serve.lock"), "nothing there"), (PathBuf::from("/elsewhere/lock"), "outside the run root")] {
+        for (path, why) in [
+            (root.join("folder"), "a folder"),
+            (root.join("serve.lock"), "nothing there"),
+            (PathBuf::from("/elsewhere/lock"), "outside the run root"),
+        ] {
             let (step, done) = remove(&path, &roots);
-            assert!(!done && step.starts_with(&format!("remove {} (", path.display())) && step.contains(why), "{}", step);
+            assert!(
+                !done
+                    && step.starts_with(&format!("remove {} (", path.display()))
+                    && step.contains(why),
+                "{}",
+                step
+            );
         }
         assert!(root.join("folder").is_dir());
         // Gone, and printed resolved (/private/var/… for /var/… on macOS): still inside the root.

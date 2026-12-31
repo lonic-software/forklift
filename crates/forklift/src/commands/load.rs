@@ -1,8 +1,8 @@
-use serde::Serialize;
+use crate::output::{self, CommandOutput};
 use forklift_core::util::alias_utils::AliasCheck;
 use forklift_core::util::inventory_utils;
 use forklift_core::util::path_utils::WarehousePath;
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 /// Handle the load command.
 /// This command adds the given file or directory to its corresponding inventory.
@@ -44,13 +44,10 @@ impl CommandOutput for Loaded {
     fn render_human(&self) {}
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<Loaded>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<Loaded>()]
 }
 
 /// The alias test a named load chooses its remedy by. It reads paths against the process working
@@ -77,12 +74,30 @@ mod tests {
         let mut check = AliasCheck::new();
 
         assert_eq!(check.resolve("Docs/README").unwrap().as_deref(), Some("Docs/README"));
-        assert_eq!(check.resolve("docs/readme").unwrap().as_deref(), folds.then_some("Docs/README"),
-            "an aliased directory does not end the walk");
-        assert_eq!(check.one_entry("Docs/README", "Docs/readme").unwrap(), folds, "a listed and an unlisted spelling");
-        assert_eq!(check.one_entry("Docs/readme", "Docs/Readme").unwrap(), folds, "two unlisted spellings of a third");
-        assert_eq!(check.one_entry("docs/readme", "Docs/README").unwrap(), folds, "a pair under an aliased directory");
-        assert!(!check.one_entry("Docs/README", "Docs/other").unwrap(), "names that do not fold together");
+        assert_eq!(
+            check.resolve("docs/readme").unwrap().as_deref(),
+            folds.then_some("Docs/README"),
+            "an aliased directory does not end the walk"
+        );
+        assert_eq!(
+            check.one_entry("Docs/README", "Docs/readme").unwrap(),
+            folds,
+            "a listed and an unlisted spelling"
+        );
+        assert_eq!(
+            check.one_entry("Docs/readme", "Docs/Readme").unwrap(),
+            folds,
+            "two unlisted spellings of a third"
+        );
+        assert_eq!(
+            check.one_entry("docs/readme", "Docs/README").unwrap(),
+            folds,
+            "a pair under an aliased directory"
+        );
+        assert!(
+            !check.one_entry("Docs/README", "Docs/other").unwrap(),
+            "names that do not fold together"
+        );
     }
 
     #[test]
@@ -96,8 +111,16 @@ mod tests {
 
         assert_eq!(check.resolve("d/README").unwrap(), None);
         assert_eq!(check.one_entry("d/README", "d/readme").unwrap(), folds);
-        assert_eq!(check.one_entry("gone/README", "GONE/README").unwrap(), folds, "a missing parent is probed above it");
-        assert_eq!(check.resolve("Docs/a").unwrap(), None, "\"not a directory\" is an absence, not an error");
+        assert_eq!(
+            check.one_entry("gone/README", "GONE/README").unwrap(),
+            folds,
+            "a missing parent is probed above it"
+        );
+        assert_eq!(
+            check.resolve("Docs/a").unwrap(),
+            None,
+            "\"not a directory\" is an absence, not an error"
+        );
         assert_eq!(check.one_entry("Docs/a", "docs/a").unwrap(), folds);
     }
 
@@ -111,6 +134,9 @@ mod tests {
         std::fs::hard_link("README", "readme").unwrap();
         let mut check = AliasCheck::new();
 
-        assert!(!check.one_entry("README", "readme").unwrap(), "hard links listed under both names are two entries");
+        assert!(
+            !check.one_entry("README", "readme").unwrap(),
+            "hard links listed under both names are two entries"
+        );
     }
 }

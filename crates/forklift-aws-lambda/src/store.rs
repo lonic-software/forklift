@@ -534,9 +534,9 @@ pub trait ObjectStore {
             return Ok(None);
         };
 
-        object_utils::peek_object_type(&bytes)
-            .map(Some)
-            .map_err(|reason| format!("Object {} has a header this head cannot read: {}", hash, reason))
+        object_utils::peek_object_type(&bytes).map(Some).map_err(|reason| {
+            format!("Object {} has a header this head cannot read: {}", hash, reason)
+        })
     }
 
     /// [`kind`](ObjectStore::kind) for each of `hashes`, in any order: the bulk probe of a
@@ -577,13 +577,18 @@ pub trait ObjectStore {
     /// The default reads serially and drops the object that did not fit, which is right for a
     /// store whose read is cheap. The S3 backend overrides it to read concurrently, and learns each
     /// size before it reads the body.
-    fn get_within(&self, hashes: &[String], byte_limit: u64) -> Vec<Result<Option<Vec<u8>>, String>> {
+    fn get_within(
+        &self,
+        hashes: &[String],
+        byte_limit: u64,
+    ) -> Vec<Result<Option<Vec<u8>>, String>> {
         let mut held = 0;
         let mut answers = Vec::new();
 
         for hash in hashes {
             let read = self.get(hash);
-            held += read.as_ref().ok().and_then(Option::as_ref).map_or(0, |bytes| bytes.len() as u64);
+            held +=
+                read.as_ref().ok().and_then(Option::as_ref).map_or(0, |bytes| bytes.len() as u64);
 
             if held > byte_limit && !answers.is_empty() {
                 break;
@@ -911,7 +916,11 @@ pub trait RefStore {
     /// Make every write of `writes` at once, or none: each on condition that its item still holds
     /// what it expects, and all on condition that the format item still holds what `format`
     /// names. Two writes never name one item.
-    fn put_items(&self, _writes: &[ItemWrite<'_>], _format: &FormatFence) -> Result<RedactionWrite, String> {
+    fn put_items(
+        &self,
+        _writes: &[ItemWrite<'_>],
+        _format: &FormatFence,
+    ) -> Result<RedactionWrite, String> {
         Err("This ref store keeps no redaction items.".to_string())
     }
 
@@ -995,9 +1004,15 @@ pub enum SwapError {
 impl std::fmt::Display for SwapError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SwapError::Busy => write!(f, "the store refused the format item's write through every attempt as busy"),
+            SwapError::Busy => {
+                write!(f, "the store refused the format item's write through every attempt as busy")
+            }
             SwapError::Unconfirmed(cause) => {
-                write!(f, "{}, so the format item's write may have landed", cause.trim_end_matches('.'))
+                write!(
+                    f,
+                    "{}, so the format item's write may have landed",
+                    cause.trim_end_matches('.')
+                )
             }
             SwapError::Failed(error) => write!(f, "{}", error.trim_end_matches('.')),
         }

@@ -1,13 +1,13 @@
+use crate::cli::ManifestAction;
+use crate::commands::{kv, lower};
+use crate::output::{self, CommandOutput};
 use chrono::Utc;
-use serde::Serialize;
 use forklift_core::error::{sanitize, sanitize_lines};
 use forklift_core::util::manifest_utils::{
     self, AttributedEntry, ManifestEntry, ManifestKind, ManifestRead, Provenance, UnreadableEntry,
 };
 use forklift_core::util::{config_utils, pallet_utils};
-use crate::cli::ManifestAction;
-use crate::commands::{kv, lower};
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 /// Handle the manifest command: signed facts attached to parcels after the fact.
 ///
@@ -36,9 +36,21 @@ pub fn handle_command(action: Option<ManifestAction>) -> Result<(), String> {
         Some(ManifestAction::Approve { revision, message }) => {
             record(&revision, ManifestKind::Approval, message.unwrap_or_default(), None)
         }
-        Some(ManifestAction::Provenance { revision, model, tool, session, transcript, message }) => {
+        Some(ManifestAction::Provenance {
+            revision,
+            model,
+            tool,
+            session,
+            transcript,
+            message,
+        }) => {
             let provenance = Provenance { model, tool, session, transcript };
-            record(&revision, ManifestKind::Provenance, message.unwrap_or_default(), Some(provenance))
+            record(
+                &revision,
+                ManifestKind::Provenance,
+                message.unwrap_or_default(),
+                Some(provenance),
+            )
         }
         Some(ManifestAction::Show { revision }) => show(&revision),
         Some(ManifestAction::Set { revision, key, value }) => kv::set(&revision, &key, &value),
@@ -57,7 +69,12 @@ pub fn handle_command(action: Option<ManifestAction>) -> Result<(), String> {
 /// * `kind`       - The kind of entry.
 /// * `body`       - The entry message.
 /// * `provenance` - The provenance details (only for a provenance entry).
-fn record(revision: &str, kind: ManifestKind, body: String, provenance: Option<Provenance>) -> Result<(), String> {
+fn record(
+    revision: &str,
+    kind: ManifestKind,
+    body: String,
+    provenance: Option<Provenance>,
+) -> Result<(), String> {
     // The subject must resolve to an actual parcel; `resolve_revision` verifies that.
     let subject = pallet_utils::resolve_revision(revision)?;
 
@@ -77,10 +94,8 @@ fn record(revision: &str, kind: ManifestKind, body: String, provenance: Option<P
         delivery: None,
     };
 
-    let description = format!(
-        "Recorded {} of parcel {} by \"{}\".",
-        kind.as_str(), subject, actor_id
-    );
+    let description =
+        format!("Recorded {} of parcel {} by \"{}\".", kind.as_str(), subject, actor_id);
 
     let head = manifest_utils::record_entry(&entry, &writer, &actor, &description)?;
     let unchanged = head.is_none();
@@ -143,7 +158,10 @@ pub(crate) struct Recorded {
 impl CommandOutput for Recorded {
     fn render_human(&self) {
         if self.unchanged {
-            println!("\"{}\" had already recorded this {} of parcel {}.", self.operator, self.kind, self.subject);
+            println!(
+                "\"{}\" had already recorded this {} of parcel {}.",
+                self.operator, self.kind, self.subject
+            );
             return;
         }
 
@@ -182,11 +200,15 @@ impl ManifestView {
         };
 
         ManifestView {
-            entries: read.entries.iter()
+            entries: read
+                .entries
+                .iter()
                 .filter(|attributed| about(Some(&attributed.entry.subject)))
                 .map(EntryView::from)
                 .collect(),
-            unreadable: read.unreadable.iter()
+            unreadable: read
+                .unreadable
+                .iter()
                 .filter(|unreadable| about(unreadable.subject.as_deref()))
                 .map(UnreadableView::from)
                 .collect(),
@@ -317,7 +339,11 @@ impl CommandOutput for ManifestView {
 
             println!(
                 "  {:<10}{}  {}{}{}{}",
-                entry.kind, where_clause, sanitize(&entry.author), unsigned, body,
+                entry.kind,
+                where_clause,
+                sanitize(&entry.author),
+                unsigned,
+                body,
                 if rest.is_empty() && !body.is_empty() { "\"" } else { "" }
             );
 
@@ -355,7 +381,12 @@ impl CommandOutput for ManifestView {
         }
 
         for unreadable in &self.unreadable {
-            println!("  {:<10}  {}  {}", "unreadable", sanitize(&unreadable.path), sanitize(&unreadable.reason));
+            println!(
+                "  {:<10}  {}  {}",
+                "unreadable",
+                sanitize(&unreadable.path),
+                sanitize(&unreadable.reason)
+            );
         }
     }
 }
@@ -365,7 +396,6 @@ impl CommandOutput for ManifestView {
 fn short(hash: &str) -> String {
     sanitize(&hash.chars().take(12).collect::<String>())
 }
-
 
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]

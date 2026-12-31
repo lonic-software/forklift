@@ -1,24 +1,24 @@
-use chrono::Utc;
-use forklift_core::error::sanitize;
-use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
-use forklift_core::enums::parcel_action_type::ParcelActionType;
-use forklift_core::model::parcel::Parcel;
-use forklift_core::model::parcel_action::ParcelAction;
-use forklift_core::util::shift_utils::{Applied, FileOp};
-use forklift_core::util::stocktake_utils::ChangeKind;
-use serde::Serialize;
-use forklift_core::util::{
-    alias_utils, cherry_pick_utils, config_utils, file_utils, inventory_utils, journal_utils, load_guard_utils, merge_utils, object_utils,
-    operation_utils, pallet_utils, park_utils, redaction_utils, scope_utils, shift_utils, sign_utils, stack_utils,
-    tree_utils,
-};
-use forklift_core::util::lock_utils::ParkedLock;
-use forklift_core::util::scope_utils::PathScope;
-use forklift_core::util::path_utils::{self, WarehousePath};
-use std::collections::BTreeSet;
-use forklift_core::util::operation_utils::{Operation, OperationKind};
 use crate::commands::merge_abort;
 use crate::output::{self, CommandOutput};
+use chrono::Utc;
+use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
+use forklift_core::enums::parcel_action_type::ParcelActionType;
+use forklift_core::error::sanitize;
+use forklift_core::model::parcel::Parcel;
+use forklift_core::model::parcel_action::ParcelAction;
+use forklift_core::util::lock_utils::ParkedLock;
+use forklift_core::util::operation_utils::{Operation, OperationKind};
+use forklift_core::util::path_utils::{self, WarehousePath};
+use forklift_core::util::scope_utils::PathScope;
+use forklift_core::util::shift_utils::{Applied, FileOp};
+use forklift_core::util::stocktake_utils::ChangeKind;
+use forklift_core::util::{
+    alias_utils, cherry_pick_utils, config_utils, file_utils, inventory_utils, journal_utils,
+    load_guard_utils, merge_utils, object_utils, operation_utils, pallet_utils, park_utils,
+    redaction_utils, scope_utils, shift_utils, sign_utils, stack_utils, tree_utils,
+};
+use serde::Serialize;
+use std::collections::BTreeSet;
 
 // The park command (git's "stash"; a forklift operator parks the truck). One public
 // function per subcommand; the CLI surface itself is defined in `cli.rs`.
@@ -55,20 +55,24 @@ pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), St
 
     // Parked, a merge's output would leave its state behind, for a later stack or abort to act on
     // a bay that no longer holds it.
-    let in_progress = match (merge_utils::read_consolidation_state()?, cherry_pick_utils::read_state()?) {
-        (Some(_), _) => Some("consolidation"),
-        (None, Some(_)) => Some("pick"),
-        (None, None) => None,
-    };
+    let in_progress =
+        match (merge_utils::read_consolidation_state()?, cherry_pick_utils::read_state()?) {
+            (Some(_), _) => Some("consolidation"),
+            (None, Some(_)) => Some("pick"),
+            (None, None) => None,
+        };
     if let Some(what) = in_progress {
         return Err(format!(
             "A {} is in progress; complete it with \"forklift stack\", or abandon it with \"{}\", before parking.",
-            what, merge_abort::ABORT_COMMAND
+            what,
+            merge_abort::ABORT_COMMAND
         ));
     }
 
     if inventory_utils::has_conflict_entries()? {
-        return Err("There are unresolved conflicts in the inventory; parking is not possible.".to_string());
+        return Err(
+            "There are unresolved conflicts in the inventory; parking is not possible.".to_string()
+        );
     }
 
     // The tree this bay holds: its base, not the pallet's ref, which another bay can move.
@@ -120,7 +124,10 @@ pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), St
     // shard's rollup already matches the head subtree hash is not read here, nor hashed or
     // (re)stored — its parent's tree includes it by hash. `park` as a whole still reads every
     // shard: the conflict check does, and a whole park's refresh above.
-    let prepared = std::sync::Arc::new(inventory_utils::prepare_stack_inventory(Some((&head_tree_hash, &scope)))?);
+    let prepared = std::sync::Arc::new(inventory_utils::prepare_stack_inventory(Some((
+        &head_tree_hash,
+        &scope,
+    )))?);
 
     // `prepare_stack_inventory` stops collecting at the first conflict entry it finds (sorted key
     // order), so `prepared.shards` is silently *incomplete* past that point when `has_conflict`
@@ -141,7 +148,8 @@ pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), St
     // stamping rollups after a successful stack): `park` resets staging to the head below, whole
     // or under its paths, and stamps no rollup from this build, so it passes
     // `track_tree_hashes: false`.
-    let (partial_root, _tree_hashes) = tree_utils::build_tree_from_inventory_deferred(&prepared, &batch, false).await?;
+    let (partial_root, _tree_hashes) =
+        tree_utils::build_tree_from_inventory_deferred(&prepared, &batch, false).await?;
     let partial_root = partial_root.ok_or("There is nothing to park.".to_string())?;
 
     // Same refusal as `stack`'s, for the same reason, and sharper here: the reset below removes
@@ -158,8 +166,13 @@ pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), St
         let overrides = std::collections::BTreeMap::new();
 
         tree_utils::build_scoped_root_tree(
-            Some(&head_tree_hash), &partial_root, &scope, &overrides, &batch,
-        )?.hash
+            Some(&head_tree_hash),
+            &partial_root,
+            &scope,
+            &overrides,
+            &batch,
+        )?
+        .hash
     };
 
     let root_tree_hash = if paths.is_empty() {
@@ -207,7 +220,10 @@ pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), St
     // the bay as it was.
     let (ops, removed_dirs) = shift_utils::diff_trees(Some(&root_tree_hash), &head_tree_hash)?;
 
-    alias_utils::refuse_collisions("Parking", &shift_utils::collect_collisions(&ops, &removed_dirs)?)?;
+    alias_utils::refuse_collisions(
+        "Parking",
+        &shift_utils::collect_collisions(&ops, &removed_dirs)?,
+    )?;
     shift_utils::ensure_writes_present(&ops)?;
 
     // The record is read before anything is signed, so damage refuses the park with nothing
@@ -215,10 +231,12 @@ pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), St
     let timestamp = Utc::now();
     let parked = park_utils::read_parked()?;
     let name = match name {
-        Some(name) if parked.iter().any(|entry| entry.name == name) => return Err(format!(
-            "Work is already parked as \"{}\". Nothing was parked; choose another name, or drop that park first.",
-            sanitize(name)
-        )),
+        Some(name) if parked.iter().any(|entry| entry.name == name) => {
+            return Err(format!(
+                "Work is already parked as \"{}\". Nothing was parked; choose another name, or drop that park first.",
+                sanitize(name)
+            ));
+        }
         Some(name) => name.to_string(),
         None => park_utils::unique_name(&park_utils::default_name(&pallet, timestamp), &parked),
     };
@@ -248,7 +266,8 @@ pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), St
     let mut object = LooseObjectBuilder::build_parcel(&parcel);
 
     // Signed outside the hold: a signature can wait on a key agent, which the hold never does.
-    let signature = signing_key_id.as_deref()
+    let signature = signing_key_id
+        .as_deref()
         .map(|key_id| sign_utils::sign_parcel_hash(key_id, &object.hash))
         .transpose()?;
 
@@ -272,7 +291,10 @@ pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), St
         // head. Recovery tells the two sides of the record write apart by `listed`, written in
         // this same hold, and else by the record itself, read under this lock.
         let mut operation = Operation::new(
-            OperationKind::Park, position.clone(), Some(head_tree_hash.clone()), position.clone(),
+            OperationKind::Park,
+            position.clone(),
+            Some(head_tree_hash.clone()),
+            position.clone(),
         );
         operation.target_tree = Some(head_tree_hash.clone());
         operation.parked = Some(object.hash.clone());
@@ -283,7 +305,11 @@ pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), St
         #[cfg(test)]
         tests::BEFORE_PARKED_WRITE.with(|seam| seam.take().map(|seam| seam())).transpose()?;
 
-        parked.push(park_utils::ParkedEntry { parcel: object.hash.clone(), recovered: false, name: name.clone() });
+        parked.push(park_utils::ParkedEntry {
+            parcel: object.hash.clone(),
+            recovered: false,
+            name: name.clone(),
+        });
         park_utils::write_parked(&lock, &parked)?;
 
         #[cfg(test)]
@@ -300,20 +326,33 @@ pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), St
     shift_utils::apply_ops(&ops, &removed_dirs)?;
 
     if paths.is_empty() {
-        let shards = shift_utils::build_inventories_for_tree(&head_tree_hash, shift_utils::TreeProvenance::Written(anchor))?.shards;
+        let shards = shift_utils::build_inventories_for_tree(
+            &head_tree_hash,
+            shift_utils::TreeProvenance::Written(anchor),
+        )?
+        .shards;
         inventory_utils::replace_all_inventories(&shards)?;
     } else {
-        shift_utils::reset_staging_under(&head_tree_hash, &paths, shift_utils::TreeProvenance::Written(anchor))?;
+        shift_utils::reset_staging_under(
+            &head_tree_hash,
+            &paths,
+            shift_utils::TreeProvenance::Written(anchor),
+        )?;
     }
     operation_utils::finish()?;
 
     output::message(if paths.is_empty() {
-        format!("Parked the work in progress as \"{}\" ({}) and reset to the pallet head.", sanitize(&name), object.hash)
+        format!(
+            "Parked the work in progress as \"{}\" ({}) and reset to the pallet head.",
+            sanitize(&name),
+            object.hash
+        )
     } else {
         format!(
             "Parked the work in progress under the given paths as \"{}\" ({}) and reset them to the pallet head; \
             every other change is left as it was.",
-            sanitize(&name), object.hash
+            sanitize(&name),
+            object.hash
         )
     });
 
@@ -352,7 +391,8 @@ fn pathspec(raw: &[String]) -> Result<Vec<String>, String> {
 /// key, so its changes would be left out.
 fn refuse_unmatched(paths: &[String], head_tree: &str, parked_tree: &str) -> Result<(), String> {
     let holds = |tree: &str, key: &str| -> Result<bool, String> {
-        Ok(tree_utils::resolve_subtree_hash(tree, key)?.is_some() || object_utils::resolve_tree_file(tree, key)?.is_some())
+        Ok(tree_utils::resolve_subtree_hash(tree, key)?.is_some()
+            || object_utils::resolve_tree_file(tree, key)?.is_some())
     };
 
     for path in paths {
@@ -375,7 +415,10 @@ fn park_refusal(path: &str, hash: &str) -> String {
         path,
         hash,
         "Nothing was parked.",
-        format!("change or delete \"{}\" so it no longer holds that content, then park again", path),
+        format!(
+            "change or delete \"{}\" so it no longer holds that content, then park again",
+            path
+        ),
     )
 }
 
@@ -411,7 +454,10 @@ fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
     let parked_parcel = object_utils::load_parcel(&parked_hash)?;
 
     let Some(parked_base) = parked_parcel.parents.first().cloned() else {
-        return Err(format!("Parked parcel {} has no parent; it cannot be re-applied.", parked_hash));
+        return Err(format!(
+            "Parked parcel {} has no parent; it cannot be re-applied.",
+            parked_hash
+        ));
     };
 
     let parked_base_tree = object_utils::load_parcel(&parked_base)?.tree_hash;
@@ -434,18 +480,16 @@ fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
     // bay can change files this one does not hold: a pop would apply only part of it and take
     // all of it off the list, so it refuses; an apply keeps the park and says what it left out.
     let scope = scope_utils::current_scope()?;
-    let (ops, removed_dirs) = shift_utils::diff_trees_in(
-        Some(&parked_base_tree),
-        &parked_parcel.tree_hash,
-        &scope
-    )?;
+    let (ops, removed_dirs) =
+        shift_utils::diff_trees_in(Some(&parked_base_tree), &parked_parcel.tree_hash, &scope)?;
     let outside = outside_scope(Some(&parked_base_tree), &parked_parcel.tree_hash, &scope)?;
 
     if how == Unpark::Apply && ops.is_empty() && !outside.is_empty() {
         return Err(format!(
             "Every file the parked work \"{}\" ({}) changes is outside this bay's scope, so applying it \
             here applies nothing; it stays parked. Apply or pop it in a bay whose scope holds them.",
-            sanitize(&entry.name), parked_hash
+            sanitize(&entry.name),
+            parked_hash
         ));
     }
 
@@ -455,7 +499,8 @@ fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
             Popping it here would apply only part of it, so nothing was applied. \"forklift park apply\" \
             applies the part inside this scope and keeps it parked; a pop in a bay whose scope holds \
             these files applies all of it.",
-            sanitize(&entry.name), parked_hash,
+            sanitize(&entry.name),
+            parked_hash,
             outside.iter().map(|path| sanitize(path)).collect::<Vec<_>>().join("\n  ")
         ));
     }
@@ -482,7 +527,8 @@ fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
     // Untracked files must not be overwritten either, nor another entry through a case alias.
     // A path new to the parked base is new to the head too (every touched path is the same in
     // both, checked above), so the diff's own `is_new` marks the writes to judge.
-    let (untracked, aliases) = alias_utils::split_collisions(&shift_utils::collect_collisions(&ops, &removed_dirs)?);
+    let (untracked, aliases) =
+        alias_utils::split_collisions(&shift_utils::collect_collisions(&ops, &removed_dirs)?);
     conflicts.extend(untracked.iter().map(String::as_str));
 
     if !aliases.is_empty() {
@@ -519,11 +565,14 @@ fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
         Unpark::Pop => {
             let lock = ParkedLock::acquire()?;
             let parked = park_utils::read_parked()?;
-            let Some(index) = parked.iter().position(|now| now.name == entry.name && now.parcel == parked_hash) else {
+            let Some(index) =
+                parked.iter().position(|now| now.name == entry.name && now.parcel == parked_hash)
+            else {
                 return Err(format!(
                     "The parked work \"{}\" ({}) was popped or dropped by another command while this \
                     pop ran. Nothing was applied.",
-                    sanitize(&entry.name), parked_hash
+                    sanitize(&entry.name),
+                    parked_hash
                 ));
             };
             Some((lock, parked, index))
@@ -541,11 +590,15 @@ fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
         FileOp::Write { path, hash, item_type, .. } if applied == Applied::NotCheckedOut => {
             batch.stage_unavailable(path, hash.clone(), *item_type)
         }
-        FileOp::Write { path, hash, item_type, .. } => batch.stage_file_from_stat(path, hash.clone(), *item_type),
+        FileOp::Write { path, hash, item_type, .. } => {
+            batch.stage_file_from_stat(path, hash.clone(), *item_type)
+        }
         FileOp::Remove { path } => {
             let (parent_key, name) = inventory_utils::split_path_key(path);
 
-            batch.update(parent_key, |inventory| { inventory.mark_item_deleted(name); })
+            batch.update(parent_key, |inventory| {
+                inventory.mark_item_deleted(name);
+            })
         }
     });
 
@@ -591,12 +644,16 @@ fn unpark(name: Option<&str>, how: Unpark) -> Result<(), String> {
 
             output::message(format!(
                 "Re-applied the parked work \"{}\" ({}) (staged) and took it off the parked list.{}",
-                sanitize(&entry.name), parked_hash, note
+                sanitize(&entry.name),
+                parked_hash,
+                note
             ));
         }
         None => output::message(format!(
             "Re-applied the parked work \"{}\" ({}) (staged); it stays parked.{}",
-            sanitize(&entry.name), parked_hash, note
+            sanitize(&entry.name),
+            parked_hash,
+            note
         )),
     }
 
@@ -615,7 +672,9 @@ pub fn drop_parked(name: Option<&str>) -> Result<(), String> {
     output::message(format!(
         "Dropped the parked work \"{}\" ({}); its changes were not applied. Until gc frees the parcel, \
         \"forklift pick {}\" stacks its changes onto the current pallet.",
-        sanitize(&entry.name), entry.parcel, entry.parcel
+        sanitize(&entry.name),
+        entry.parcel,
+        entry.parcel
     ));
 
     Ok(())
@@ -639,34 +698,61 @@ fn park_show(name: Option<&str>) -> Result<ParkedShow, String> {
 
     // When it was parked: its Park action, or for a parcel parked before that marker, its Author
     // action.
-    let parked_at = parcel.actions.iter().find(|action| matches!(action.action, ParcelActionType::Park))
-        .or_else(|| parcel.actions.iter().find(|action| matches!(action.action, ParcelActionType::Author)))
+    let parked_at = parcel
+        .actions
+        .iter()
+        .find(|action| matches!(action.action, ParcelActionType::Park))
+        .or_else(|| {
+            parcel.actions.iter().find(|action| matches!(action.action, ParcelActionType::Author))
+        })
         .map(|action| action.timestamp.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
 
-    let base_tree = base.as_deref().map(|base| object_utils::load_parcel(base).map(|base| base.tree_hash)).transpose()?;
+    let base_tree = base
+        .as_deref()
+        .map(|base| object_utils::load_parcel(base).map(|base| base.tree_hash))
+        .transpose()?;
     // A plain tree-to-tree comparison, as `diff` makes: not the apply plan, which depends on this
     // file system's case folding.
     // Parks are shared by every bay, so every file is listed, those this bay's scope leaves out
     // marked.
     let scope = scope_utils::current_scope()?;
     let outside = outside_scope(base_tree.as_deref(), &parcel.tree_hash, &scope)?;
-    let files = crate::commands::diff::tree_file_changes(base_tree.as_deref(), &parcel.tree_hash, &PathScope::full())?
-        .into_iter().map(|(change, path, moved_from)| {
-            let outside_scope = outside.contains(&path) || moved_from.as_ref().is_some_and(|from| outside.contains(from));
-            ParkedFile { path, change, moved_from, outside_scope }
-        }).collect();
+    let files = crate::commands::diff::tree_file_changes(
+        base_tree.as_deref(),
+        &parcel.tree_hash,
+        &PathScope::full(),
+    )?
+    .into_iter()
+    .map(|(change, path, moved_from)| {
+        let outside_scope = outside.contains(&path)
+            || moved_from.as_ref().is_some_and(|from| outside.contains(from));
+        ParkedFile { path, change, moved_from, outside_scope }
+    })
+    .collect();
 
-    Ok(ParkedShow { name: entry.name, parcel: entry.parcel, base, recovered: entry.recovered, parked_at, files })
+    Ok(ParkedShow {
+        name: entry.name,
+        parcel: entry.parcel,
+        base,
+        recovered: entry.recovered,
+        parked_at,
+        files,
+    })
 }
 
 /// The paths a change from tree `from` to tree `to` touches (a move touches both its ends) that a
 /// comparison within `scope` leaves out: none in a full scope.
-fn outside_scope(from: Option<&str>, to: &str, scope: &PathScope) -> Result<BTreeSet<String>, String> {
+fn outside_scope(
+    from: Option<&str>,
+    to: &str,
+    scope: &PathScope,
+) -> Result<BTreeSet<String>, String> {
     if scope.is_full() {
         return Ok(BTreeSet::new());
     }
     let touched = |scope: &PathScope| -> Result<BTreeSet<String>, String> {
-        Ok(crate::commands::diff::tree_file_changes(from, to, scope)?.into_iter()
+        Ok(crate::commands::diff::tree_file_changes(from, to, scope)?
+            .into_iter()
             .flat_map(|(_, path, moved_from)| std::iter::once(path).chain(moved_from))
             .collect())
     };
@@ -719,7 +805,13 @@ impl CommandOutput for ParkedShow {
         for file in &self.files {
             let outside = if file.outside_scope { "  (outside this bay's scope)" } else { "" };
             match &file.moved_from {
-                Some(from) => println!("  {:<9} {} -> {}{}", file.change, sanitize(from), sanitize(&file.path), outside),
+                Some(from) => println!(
+                    "  {:<9} {} -> {}{}",
+                    file.change,
+                    sanitize(from),
+                    sanitize(&file.path),
+                    outside
+                ),
                 None => println!("  {:<9} {}{}", file.change, sanitize(&file.path), outside),
             }
         }
@@ -733,11 +825,14 @@ pub fn list_parked() -> Result<(), String> {
     let mut entries = Vec::new();
 
     for entry in parked.iter().rev() {
-        let description = object_utils::load_parcel(&entry.parcel)?
-            .description
-            .unwrap_or_default();
+        let description = object_utils::load_parcel(&entry.parcel)?.description.unwrap_or_default();
 
-        entries.push(ParkedEntry { parcel: entry.parcel.clone(), name: entry.name.clone(), recovered: entry.recovered, description });
+        entries.push(ParkedEntry {
+            parcel: entry.parcel.clone(),
+            name: entry.name.clone(),
+            recovered: entry.recovered,
+            description,
+        });
     }
 
     output::emit(&ParkedList { parked: entries });
@@ -778,7 +873,6 @@ impl CommandOutput for ParkedList {
         }
     }
 }
-
 
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
@@ -827,7 +921,13 @@ mod tests {
 
         let tree = test_support::store_tree("a.txt", b"one\n");
         let head = test_support::store_parcel(&tree, &[]);
-        pallet_utils::update_pallet_head("main", None, &head, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &head,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(head))).unwrap();
         test_support::check_out(&tree);
 
@@ -838,8 +938,11 @@ mod tests {
     }
 
     fn staged_paths(tree: &str) -> Vec<String> {
-        test_support::block_on(stocktake_utils::collect_staged_changes(Some(tree))).unwrap()
-            .into_iter().map(|change| change.path).collect()
+        test_support::block_on(stocktake_utils::collect_staged_changes(Some(tree)))
+            .unwrap()
+            .into_iter()
+            .map(|change| change.path)
+            .collect()
     }
 
     #[test]
@@ -852,10 +955,16 @@ mod tests {
         operation_utils::forget_raised_for_tests();
 
         let recovery = operation_utils::recover().unwrap().expect("a marker stands");
-        assert_eq!((recovery.operation, recovery.outcome), (OperationKind::Park, RecoveryOutcome::Cleared));
+        assert_eq!(
+            (recovery.operation, recovery.outcome),
+            (OperationKind::Park, RecoveryOutcome::Cleared)
+        );
 
         assert!(park_utils::read_parked().unwrap().is_empty(), "nothing was parked");
-        assert!(test_support::file_holds(&warehouse.root, "a.txt", b"work\n"), "the work stays in the file");
+        assert!(
+            test_support::file_holds(&warehouse.root, "a.txt", b"work\n"),
+            "the work stays in the file"
+        );
         assert_eq!(staged_paths(&tree), vec!["a.txt".to_string()], "and staged, as it was");
     }
 
@@ -869,12 +978,18 @@ mod tests {
         operation_utils::forget_raised_for_tests();
 
         let recovery = operation_utils::recover().unwrap().expect("a marker stands");
-        assert_eq!((recovery.operation, recovery.outcome), (OperationKind::Park, RecoveryOutcome::RolledForward));
+        assert_eq!(
+            (recovery.operation, recovery.outcome),
+            (OperationKind::Park, RecoveryOutcome::RolledForward)
+        );
 
         let parked = park_utils::read_parked().unwrap();
         assert_eq!(parked.len(), 1, "the work is safe in the parked list");
         let parked_tree = object_utils::load_parcel(&parked[0].parcel).unwrap().tree_hash;
-        assert!(object_utils::load_tree(&parked_tree).is_ok(), "the parked parcel's tree is stored");
+        assert!(
+            object_utils::load_tree(&parked_tree).is_ok(),
+            "the parked parcel's tree is stored"
+        );
         assert!(staged_paths(&tree).is_empty(), "staging is back at the head");
 
         // The reset is finished: the file still held the parked content, so it is back at the head.
@@ -913,7 +1028,10 @@ mod tests {
         remove_record();
 
         let recovery = operation_utils::recover().unwrap().expect("a marker stands");
-        assert_eq!((recovery.operation, recovery.outcome), (OperationKind::Park, RecoveryOutcome::RolledForward));
+        assert_eq!(
+            (recovery.operation, recovery.outcome),
+            (OperationKind::Park, RecoveryOutcome::RolledForward)
+        );
         assert!(staged_paths(&tree).is_empty(), "staging is back at the head");
     }
 
@@ -936,9 +1054,15 @@ mod tests {
         assert!(parked.len() == 1 && parked[0].recovered, "{:?}", parked);
 
         let recovery = operation_utils::recover().unwrap().expect("a marker stands");
-        assert_eq!((recovery.operation, recovery.outcome), (OperationKind::Park, RecoveryOutcome::Cleared));
+        assert_eq!(
+            (recovery.operation, recovery.outcome),
+            (OperationKind::Park, RecoveryOutcome::Cleared)
+        );
         assert!(park_utils::read_parked().unwrap().is_empty(), "the recovered entry is taken out");
-        assert!(test_support::file_holds(&warehouse.root, "a.txt", b"work\n"), "the work stays in the file");
+        assert!(
+            test_support::file_holds(&warehouse.root, "a.txt", b"work\n"),
+            "the work stays in the file"
+        );
         assert_eq!(staged_paths(&tree), vec!["a.txt".to_string()], "and staged, as it was");
     }
 
@@ -954,7 +1078,17 @@ mod tests {
         operation_utils::forget_raised_for_tests();
         remove_record();
 
-        test_support::block_on(crate::commands::heal::handle_command(None, &[], &[], &[], &[], None, false, false)).unwrap();
+        test_support::block_on(crate::commands::heal::handle_command(
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            false,
+            false,
+        ))
+        .unwrap();
 
         assert!(park_utils::read_parked().unwrap().is_empty(), "the recovered entry is taken out");
         assert!(operation_utils::read().unwrap().is_none(), "the marker is cleared");
@@ -985,12 +1119,18 @@ mod tests {
 
         let entry = park_utils::read_parked().unwrap().remove(0);
         let parcel = object_utils::load_parcel(&entry.parcel).unwrap();
-        let marks: Vec<_> = parcel.actions.iter()
+        let marks: Vec<_> = parcel
+            .actions
+            .iter()
             .filter(|action| matches!(action.action, ParcelActionType::Park))
             .map(|action| action.description.clone())
             .collect();
         assert_eq!(marks, vec![Some(entry.name.clone())], "one Park action, naming the park");
-        assert!(entry.name.starts_with("main "), "the default name starts with the pallet: {}", entry.name);
+        assert!(
+            entry.name.starts_with("main "),
+            "the default name starts with the pallet: {}",
+            entry.name
+        );
     }
 
     /// Every damage the record can take is rebuilt to the same parks in the same order: a flipped
@@ -1011,18 +1151,29 @@ mod tests {
         };
         let cut = bytes[..bytes.len() - 1].to_vec();
 
-        for (damage, written, kept) in [("flipped", Some(flipped), true), ("cut", Some(cut), true),
-                                        ("emptied", Some(Vec::new()), false), ("deleted", None, false)] {
+        for (damage, written, kept) in [
+            ("flipped", Some(flipped), true),
+            ("cut", Some(cut), true),
+            ("emptied", Some(Vec::new()), false),
+            ("deleted", None, false),
+        ] {
             match written {
                 Some(written) => std::fs::write(park_utils::parked_path(), written).unwrap(),
                 None => remove_record(),
             }
-            assert!(park_utils::read_parked().is_err(), "{}: sanity: the record reads as damaged", damage);
+            assert!(
+                park_utils::read_parked().is_err(),
+                "{}: sanity: the record reads as damaged",
+                damage
+            );
 
-            park_utils::rebuild().unwrap().unwrap_or_else(|| panic!("{}: the record is rebuilt", damage));
+            park_utils::rebuild()
+                .unwrap()
+                .unwrap_or_else(|| panic!("{}: the record is rebuilt", damage));
             let rebuilt = park_utils::read_parked().unwrap();
 
-            let expected: Vec<_> = parked.iter()
+            let expected: Vec<_> = parked
+                .iter()
                 .map(|entry| park_utils::ParkedEntry { recovered: !kept, ..entry.clone() })
                 .collect();
             assert_eq!(rebuilt, expected, "{}", damage);
@@ -1040,9 +1191,14 @@ mod tests {
         let _warehouse = Warehouse::with_working_tree("park-rebuild-v1");
         test_support::configure_operator();
         let parcel = test_support::store_parcel(&test_support::store_tree("a.txt", b"old\n"), &[]);
-        std::fs::write(park_utils::parked_path(), format!("/forklift-parked 1\n{}\n", parcel)).unwrap();
+        std::fs::write(park_utils::parked_path(), format!("/forklift-parked 1\n{}\n", parcel))
+            .unwrap();
         let error = park_utils::read_parked().unwrap_err();
-        assert!(error.contains("older Forklift, as version 1") && error.contains("forklift heal"), "{}", error);
+        assert!(
+            error.contains("older Forklift, as version 1") && error.contains("forklift heal"),
+            "{}",
+            error
+        );
 
         let rebuilt = park_utils::rebuild().unwrap().expect("a version-1 record is rebuilt");
         assert_eq!((rebuilt.kept, rebuilt.recovered), (1, 0), "{:?}", rebuilt);
@@ -1068,10 +1224,18 @@ mod tests {
 
         let rebuilt = park_utils::rebuild().unwrap().expect("the leftover is merged");
         assert_eq!(rebuilt.merged_bays, 1, "{:?}", rebuilt);
-        assert_eq!((rebuilt.record, rebuilt.set_aside.as_ref()), (park_utils::RecordWas::Whole, None),
-            "a record that read is not called damaged, nor copied aside");
-        let now: Vec<_> = park_utils::read_parked().unwrap().into_iter().map(|entry| entry.parcel).collect();
-        assert_eq!(now, vec![parked[0].parcel.clone(), parked[1].parcel.clone(), old], "kept first, then merged");
+        assert_eq!(
+            (rebuilt.record, rebuilt.set_aside.as_ref()),
+            (park_utils::RecordWas::Whole, None),
+            "a record that read is not called damaged, nor copied aside"
+        );
+        let now: Vec<_> =
+            park_utils::read_parked().unwrap().into_iter().map(|entry| entry.parcel).collect();
+        assert_eq!(
+            now,
+            vec![parked[0].parcel.clone(), parked[1].parcel.clone(), old],
+            "kept first, then merged"
+        );
         assert!(!leftover.exists(), "the leftover is removed once merged");
     }
 
@@ -1106,11 +1270,19 @@ mod tests {
         std::fs::write(park_utils::parked_path(), bytes).unwrap();
         park_utils::rebuild().unwrap().expect("the damaged record is rebuilt");
 
-        let rebuilt: Vec<_> = park_utils::read_parked().unwrap().into_iter()
-            .map(|entry| (entry.parcel, entry.recovered)).collect();
-        assert_eq!(rebuilt, vec![
-            (listed[0].parcel.clone(), false), (popped, true), (listed[1].parcel.clone(), false),
-        ]);
+        let rebuilt: Vec<_> = park_utils::read_parked()
+            .unwrap()
+            .into_iter()
+            .map(|entry| (entry.parcel, entry.recovered))
+            .collect();
+        assert_eq!(
+            rebuilt,
+            vec![
+                (listed[0].parcel.clone(), false),
+                (popped, true),
+                (listed[1].parcel.clone(), false),
+            ]
+        );
     }
 
     /// A pop whose park another command popped, dropped or parked over between its pick and its
@@ -1121,14 +1293,19 @@ mod tests {
         work_in_progress_on_main(&warehouse.root);
         test_support::block_on(park_changes(None, &[])).unwrap();
 
-        BEFORE_POP_HOLDS.with(|seam| seam.set(Some(Box::new(|| {
-            let lock = ParkedLock::acquire()?;
-            park_utils::write_parked(&lock, &[])
-        }))));
+        BEFORE_POP_HOLDS.with(|seam| {
+            seam.set(Some(Box::new(|| {
+                let lock = ParkedLock::acquire()?;
+                park_utils::write_parked(&lock, &[])
+            })))
+        });
         let error = pop_parked(None).unwrap_err();
         assert!(error.contains("popped or dropped by another command"), "{}", error);
         assert!(error.contains("Nothing was applied"), "{}", error);
-        assert!(test_support::file_holds(&warehouse.root, "a.txt", b"one\n"), "the head stays in the file");
+        assert!(
+            test_support::file_holds(&warehouse.root, "a.txt", b"one\n"),
+            "the head stays in the file"
+        );
     }
 
     /// A pop holds the parked-work lock from its re-pick through applying the changes, so a
@@ -1141,17 +1318,30 @@ mod tests {
         test_support::block_on(park_changes(None, &[])).unwrap();
 
         let root = warehouse.root.clone();
-        BEFORE_POP_REMOVES.with(|seam| seam.set(Some(Box::new(move || {
-            assert!(test_support::file_holds(&root, "a.txt", b"work\n"), "the changes are applied");
-            let other = std::thread::scope(|scope| scope.spawn(|| {
-                let _scope = forklift_core::globals::StorageRootScope::enter(&root);
-                ParkedLock::try_acquire().map(|lock| lock.is_some())
-            }).join().unwrap())?;
-            assert!(!other, "another bay cannot take the lock while the pop applies");
-            Ok(())
-        }))));
+        BEFORE_POP_REMOVES.with(|seam| {
+            seam.set(Some(Box::new(move || {
+                assert!(
+                    test_support::file_holds(&root, "a.txt", b"work\n"),
+                    "the changes are applied"
+                );
+                let other = std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            let _scope = forklift_core::globals::StorageRootScope::enter(&root);
+                            ParkedLock::try_acquire().map(|lock| lock.is_some())
+                        })
+                        .join()
+                        .unwrap()
+                })?;
+                assert!(!other, "another bay cannot take the lock while the pop applies");
+                Ok(())
+            })))
+        });
         pop_parked(None).unwrap();
-        assert!(park_utils::read_parked().unwrap().is_empty(), "the pop took the park off the list");
+        assert!(
+            park_utils::read_parked().unwrap().is_empty(),
+            "the pop took the park off the list"
+        );
     }
 
     /// A pop takes exactly the park it picked: a park added meanwhile, even one naming the same
@@ -1163,18 +1353,28 @@ mod tests {
         work_in_progress_on_main(&warehouse.root);
         test_support::block_on(park_changes(Some("mine"), &[])).unwrap();
 
-        BEFORE_POP_HOLDS.with(|seam| seam.set(Some(Box::new(|| {
-            let lock = ParkedLock::acquire()?;
-            let mut parked = park_utils::read_parked()?;
-            let mine = parked[0].clone();
-            parked.push(park_utils::ParkedEntry { name: "twin".to_string(), ..mine.clone() });
-            parked.push(park_utils::ParkedEntry { name: "newer".to_string(), parcel: "0".repeat(64), ..mine });
-            park_utils::write_parked(&lock, &parked)
-        }))));
+        BEFORE_POP_HOLDS.with(|seam| {
+            seam.set(Some(Box::new(|| {
+                let lock = ParkedLock::acquire()?;
+                let mut parked = park_utils::read_parked()?;
+                let mine = parked[0].clone();
+                parked.push(park_utils::ParkedEntry { name: "twin".to_string(), ..mine.clone() });
+                parked.push(park_utils::ParkedEntry {
+                    name: "newer".to_string(),
+                    parcel: "0".repeat(64),
+                    ..mine
+                });
+                park_utils::write_parked(&lock, &parked)
+            })))
+        });
         pop_parked(None).unwrap();
 
-        assert!(test_support::file_holds(&warehouse.root, "a.txt", b"work\n"), "the pop applied its park");
-        let names: Vec<_> = park_utils::read_parked().unwrap().into_iter().map(|entry| entry.name).collect();
+        assert!(
+            test_support::file_holds(&warehouse.root, "a.txt", b"work\n"),
+            "the pop applied its park"
+        );
+        let names: Vec<_> =
+            park_utils::read_parked().unwrap().into_iter().map(|entry| entry.name).collect();
         assert_eq!(names, vec!["twin", "newer"]);
     }
 
@@ -1189,18 +1389,32 @@ mod tests {
         test_support::block_on(crate::commands::load::handle_command(".")).unwrap();
         test_support::block_on(park_changes(Some("second"), &[])).unwrap();
 
-        let names = || park_utils::read_parked().unwrap().into_iter().map(|entry| entry.name).collect::<Vec<_>>();
+        let names = || {
+            park_utils::read_parked()
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(names(), vec!["first", "second"]);
 
         apply_parked(Some("first")).unwrap();
-        assert!(test_support::file_holds(&warehouse.root, "a.txt", b"work\n"), "the named park is applied");
+        assert!(
+            test_support::file_holds(&warehouse.root, "a.txt", b"work\n"),
+            "the named park is applied"
+        );
         assert_eq!(names(), vec!["first", "second"], "apply keeps it parked");
 
         drop_parked(None).unwrap();
         assert_eq!(names(), vec!["first"], "drop takes the newest");
-        assert!(test_support::file_holds(&warehouse.root, "a.txt", b"work\n"), "and leaves the files alone");
+        assert!(
+            test_support::file_holds(&warehouse.root, "a.txt", b"work\n"),
+            "and leaves the files alone"
+        );
 
-        assert!(drop_parked(Some("second")).unwrap_err().contains("No work is parked as \"second\""));
+        assert!(
+            drop_parked(Some("second")).unwrap_err().contains("No work is parked as \"second\"")
+        );
     }
 
     /// A name already parked is refused before anything is parked. Revert the check and the
@@ -1231,8 +1445,15 @@ mod tests {
         let shown = park_show(Some("wip")).unwrap();
         assert_eq!(shown.base, pallet_utils::get_pallet_head("main").unwrap());
         assert!(shown.parked_at.is_some());
-        let files: Vec<_> = shown.files.iter().map(|file| (file.path.as_str(), file.change.to_string(), file.outside_scope)).collect();
-        assert_eq!(files, vec![("a.txt", "modified".to_string(), false), ("b.txt", "added".to_string(), false)]);
+        let files: Vec<_> = shown
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file.change.to_string(), file.outside_scope))
+            .collect();
+        assert_eq!(
+            files,
+            vec![("a.txt", "modified".to_string(), false), ("b.txt", "added".to_string(), false)]
+        );
     }
 
     /// A store whose history cannot be walked does not stop the rebuild: a parked parcel is
@@ -1272,7 +1493,11 @@ mod tests {
             root.add_child(TreeItem::new(file.name.clone(), file.hash.clone(), file.item_type));
         }
         for (name, children) in folders {
-            root.add_child(TreeItem::new(name.to_string(), test_support::store_files(children), DirEntryType::Tree));
+            root.add_child(TreeItem::new(
+                name.to_string(),
+                test_support::store_files(children),
+                DirEntryType::Tree,
+            ));
         }
         let mut tree = LooseObjectBuilder::build_tree(&root);
         tree.store().unwrap();
@@ -1289,7 +1514,13 @@ mod tests {
             &[("top.txt", b"one\n")],
         );
         let head = test_support::store_parcel(&tree, &[]);
-        pallet_utils::update_pallet_head("main", None, &head, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &head,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(head))).unwrap();
         test_support::check_out(&tree);
 
@@ -1302,8 +1533,11 @@ mod tests {
     }
 
     fn unstaged_paths() -> Vec<String> {
-        test_support::block_on(stocktake_utils::collect_unstaged_changes()).unwrap()
-            .into_iter().map(|change| change.path).collect()
+        test_support::block_on(stocktake_utils::collect_unstaged_changes())
+            .unwrap()
+            .into_iter()
+            .map(|change| change.path)
+            .collect()
     }
 
     fn subtree_hash(tree: &str, name: &str) -> String {
@@ -1321,15 +1555,29 @@ mod tests {
 
         test_support::block_on(park_changes(Some("wip"), &["a".to_string()])).unwrap();
 
-        assert!(test_support::file_holds(&warehouse.root, "a/x", b"one\n"), "a is back at the head");
-        assert!(test_support::file_holds(&warehouse.root, "b/y", b"unstaged\n"), "b keeps its working content");
+        assert!(
+            test_support::file_holds(&warehouse.root, "a/x", b"one\n"),
+            "a is back at the head"
+        );
+        assert!(
+            test_support::file_holds(&warehouse.root, "b/y", b"unstaged\n"),
+            "b keeps its working content"
+        );
         assert_eq!(staged_paths(&tree), vec!["b/y".to_string()], "and its staging");
         assert_eq!(unstaged_paths(), vec!["b/y".to_string()]);
 
         let parked = park_utils::read_parked().unwrap().remove(0);
         let parked_tree = object_utils::load_parcel(&parked.parcel).unwrap().tree_hash;
-        assert_eq!(subtree_hash(&parked_tree, "b"), subtree_hash(&tree, "b"), "the parked b is the head's");
-        assert_ne!(subtree_hash(&parked_tree, "a"), subtree_hash(&tree, "a"), "the parked a holds the work");
+        assert_eq!(
+            subtree_hash(&parked_tree, "b"),
+            subtree_hash(&tree, "b"),
+            "the parked b is the head's"
+        );
+        assert_ne!(
+            subtree_hash(&parked_tree, "a"),
+            subtree_hash(&tree, "a"),
+            "the parked a holds the work"
+        );
 
         // Popped, the work in a comes back staged beside b's.
         pop_parked(Some("wip")).unwrap();
@@ -1346,14 +1594,26 @@ mod tests {
         let tree = work_in_two_folders(&warehouse.root);
 
         AFTER_LISTED.with(|seam| seam.set(Some(Box::new(|| Err("crashed".to_string())))));
-        assert_eq!(test_support::block_on(park_changes(None, &["a".to_string()])).unwrap_err(), "crashed");
+        assert_eq!(
+            test_support::block_on(park_changes(None, &["a".to_string()])).unwrap_err(),
+            "crashed"
+        );
         operation_utils::forget_raised_for_tests();
 
         let recovery = operation_utils::recover().unwrap().expect("a marker stands");
-        assert_eq!((recovery.operation, recovery.outcome), (OperationKind::Park, RecoveryOutcome::RolledForward));
+        assert_eq!(
+            (recovery.operation, recovery.outcome),
+            (OperationKind::Park, RecoveryOutcome::RolledForward)
+        );
 
-        assert!(test_support::file_holds(&warehouse.root, "a/x", b"one\n"), "a is back at the head");
-        assert!(test_support::file_holds(&warehouse.root, "b/y", b"unstaged\n"), "b keeps its working content");
+        assert!(
+            test_support::file_holds(&warehouse.root, "a/x", b"one\n"),
+            "a is back at the head"
+        );
+        assert!(
+            test_support::file_holds(&warehouse.root, "b/y", b"unstaged\n"),
+            "b keeps its working content"
+        );
         assert_eq!(staged_paths(&tree), vec!["b/y".to_string()], "and its staging");
     }
 
@@ -1382,17 +1642,25 @@ mod tests {
         let warehouse = Warehouse::with_working_tree("park-partial-nothing");
         let tree = work_in_two_folders(&warehouse.root);
 
-        let error = test_support::block_on(park_changes(None, &["top.txt".to_string()])).unwrap_err();
-        assert_eq!(error, "There is nothing to park under those paths: they match the pallet head.");
+        let error =
+            test_support::block_on(park_changes(None, &["top.txt".to_string()])).unwrap_err();
+        assert_eq!(
+            error,
+            "There is nothing to park under those paths: they match the pallet head."
+        );
 
-        let error = test_support::block_on(park_changes(None, &["a".to_string(), "nope".to_string()])).unwrap_err();
+        let error =
+            test_support::block_on(park_changes(None, &["a".to_string(), "nope".to_string()]))
+                .unwrap_err();
         assert!(error.starts_with("\"nope\" names nothing tracked"), "{}", error);
 
         // An untracked file is never parked, and a path in another case matches no key, even
         // where the volume finds it.
         std::fs::write(warehouse.root.join("loose.txt"), b"untracked\n").unwrap();
         for path in ["loose.txt", "A/X"] {
-            let error = test_support::block_on(park_changes(None, &["a".to_string(), path.to_string()])).unwrap_err();
+            let error =
+                test_support::block_on(park_changes(None, &["a".to_string(), path.to_string()]))
+                    .unwrap_err();
             assert!(error.contains("names nothing tracked"), "{}: {}", path, error);
         }
 

@@ -46,8 +46,11 @@ impl Warehouse {
     }
 
     fn new_unenrolled(name: &str) -> Warehouse {
-        let base =
-            std::env::temp_dir().join(format!("forklift-tag-subject-gc-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-tag-subject-gc-{}-{}",
+            name,
+            std::process::id()
+        ));
         let root = base.join("warehouse");
         let home = base.join("home");
         let _ = file_utils::remove_dir_all(&base);
@@ -197,14 +200,17 @@ fn a_signed_tag_subject_is_collected_after_undo_moves_the_head_back() {
 
     println!(
         "TAG: `tag show v1.0` exit = {:?}; stdout = {}; stderr = {}",
-        show.status.code(), show_stdout.trim(), show_stderr.trim()
+        show.status.code(),
+        show_stdout.trim(),
+        show_stderr.trim()
     );
 
     assert!(
         show.status.success(),
         "`tag show` over a collected subject must still exit 0 (a marked render, not a \
         refusal); stdout: {} / stderr: {}",
-        show_stdout, show_stderr
+        show_stdout,
+        show_stderr
     );
     // The defining assertion: the marker itself, not just the exit code — an exit-0 assertion
     // alone would pass against a completely unmarked render (the silent misread this ticket
@@ -212,7 +218,8 @@ fn a_signed_tag_subject_is_collected_after_undo_moves_the_head_back() {
     assert!(
         show_stdout.to_lowercase().contains("warning") && show_stdout.contains(&tagged),
         "the render must carry a warning naming the absent subject hash {} verbatim; stdout: {}",
-        tagged, show_stdout
+        tagged,
+        show_stdout
     );
 
     // The same render over `--json`: the envelope must carry `subject_absent: true` — this pins
@@ -224,19 +231,23 @@ fn a_signed_tag_subject_is_collected_after_undo_moves_the_head_back() {
 
     println!(
         "TAG: `--json tag show v1.0` exit = {:?}; stdout = {}",
-        show_json.status.code(), show_json_stdout.trim()
+        show_json.status.code(),
+        show_json_stdout.trim()
     );
 
     assert!(show_json.status.success(), "the --json leg must also exit 0");
     assert_eq!(
-        show_json_value["data"]["subject_absent"], serde_json::Value::Bool(true),
+        show_json_value["data"]["subject_absent"],
+        serde_json::Value::Bool(true),
         "the --json envelope must carry subject_absent: true; stdout: {}",
         show_json_stdout
     );
     assert_eq!(
-        show_json_value["data"]["subject"], serde_json::Value::String(tagged.clone()),
+        show_json_value["data"]["subject"],
+        serde_json::Value::String(tagged.clone()),
         "the --json envelope must also carry the absent subject hash {}; stdout: {}",
-        tagged, show_json_stdout
+        tagged,
+        show_json_stdout
     );
 
     // `tag list` must still succeed (exit 0) — a list is an enumeration, not a claim about one
@@ -244,10 +255,7 @@ fn a_signed_tag_subject_is_collected_after_undo_moves_the_head_back() {
     let list = warehouse.run(&["tag", "list"]);
     let list_stdout = String::from_utf8_lossy(&list.stdout).to_string();
 
-    println!(
-        "TAG: `tag list` exit = {:?}; stdout = {}",
-        list.status.code(), list_stdout.trim()
-    );
+    println!("TAG: `tag list` exit = {:?}; stdout = {}", list.status.code(), list_stdout.trim());
 
     assert!(
         list.status.success(),
@@ -259,7 +267,8 @@ fn a_signed_tag_subject_is_collected_after_undo_moves_the_head_back() {
     assert!(
         list_stdout.contains(&tagged[..12]),
         "`tag list` must still show (a prefix of) the tag's subject hash {}; stdout: {}",
-        tagged, list_stdout
+        tagged,
+        list_stdout
     );
     assert!(
         list_stdout.to_lowercase().contains("not in this store"),
@@ -277,7 +286,8 @@ fn a_signed_tag_subject_is_collected_after_undo_moves_the_head_back() {
     let tags = list_json_value["data"]["tags"].as_array().expect("a tags array");
     let entry = tags.iter().find(|tag| tag["name"] == "v1.0").expect("the v1.0 entry");
     assert_eq!(
-        entry["subject_absent"], serde_json::Value::Bool(true),
+        entry["subject_absent"],
+        serde_json::Value::Bool(true),
         "the --json list entry must carry subject_absent: true; entry: {}",
         entry
     );
@@ -325,7 +335,8 @@ fn warehouse_with_an_exclusive_tag_subject(name: &str) -> (Warehouse, String) {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
             .collect();
 
-        let foreign: Vec<&String> = entries.iter()
+        let foreign: Vec<&String> = entries
+            .iter()
             .filter(|entry| entry.as_str() != subject_suffix && entry.as_str() != sig_suffix)
             .collect();
 
@@ -336,7 +347,10 @@ fn warehouse_with_an_exclusive_tag_subject(name: &str) -> (Warehouse, String) {
         println!(
             "PROBE-FAILURE FIXTURE: attempt {} collided — {} foreign object(s) share the \
             subject's fan-out directory {}: {:?}; rebuilding with different content",
-            attempt, foreign.len(), fan_out_dir.display(), foreign
+            attempt,
+            foreign.len(),
+            fan_out_dir.display(),
+            foreign
         );
     }
 
@@ -428,26 +442,33 @@ fn tag_list_and_show_fail_loudly_and_name_the_tag_when_the_probe_is_indeterminat
 
     println!(
         "TAG: `tag list` over an unprobeable subject: exit = {:?}; stdout = {}; stderr = {}",
-        list.status.code(), stdout.trim(), stderr.trim()
+        list.status.code(),
+        stdout.trim(),
+        stderr.trim()
     );
     println!(
         "TAG: `--json tag list` over an unprobeable subject: exit = {:?}; stdout = {}",
-        list_json.status.code(), json_stdout.trim()
+        list_json.status.code(),
+        json_stdout.trim()
     );
     println!(
         "TAG: `tag show v1.0` over an unprobeable subject: exit = {:?}; stdout = {}; stderr = {}",
-        show.status.code(), show_stdout.trim(), show_stderr.trim()
+        show.status.code(),
+        show_stdout.trim(),
+        show_stderr.trim()
     );
     println!(
         "TAG: `--json tag show v1.0` over an unprobeable subject: exit = {:?}; stdout = {}",
-        show_json.status.code(), show_json_stdout.trim()
+        show_json.status.code(),
+        show_json_stdout.trim()
     );
 
     assert!(
         !list.status.success(),
         "`tag list` must fail loudly when it cannot even determine presence; stdout: {} / \
         stderr: {}",
-        stdout, stderr
+        stdout,
+        stderr
     );
     assert!(
         !list_json.status.success(),
@@ -458,7 +479,8 @@ fn tag_list_and_show_fail_loudly_and_name_the_tag_when_the_probe_is_indeterminat
         !show.status.success(),
         "`tag show` must fail loudly when it cannot even determine presence; stdout: {} / \
         stderr: {}",
-        show_stdout, show_stderr
+        show_stdout,
+        show_stderr
     );
     assert!(
         !show_json.status.success(),
@@ -471,7 +493,8 @@ fn tag_list_and_show_fail_loudly_and_name_the_tag_when_the_probe_is_indeterminat
     assert!(
         !stdout.contains("subject_absent") && !json_stdout.contains("subject_absent"),
         "an indeterminate probe must never be reported as subject_absent; stdout: {} / json: {}",
-        stdout, json_stdout
+        stdout,
+        json_stdout
     );
     assert!(
         !stdout.to_lowercase().contains("not in this store"),
@@ -488,13 +511,19 @@ fn tag_list_and_show_fail_loudly_and_name_the_tag_when_the_probe_is_indeterminat
         stderr.contains("v1.0"),
         "`tag list`'s failure must name the affected tag \"v1.0\"; stderr: {} (subject {}; \
         fan-out dir {} held {:?} before permissions were revoked)",
-        stderr, head, fan_out_dir.display(), fan_out_contents_before_revoke
+        stderr,
+        head,
+        fan_out_dir.display(),
+        fan_out_contents_before_revoke
     );
     assert!(
         show_stderr.contains("v1.0"),
         "`tag show`'s failure must name the affected tag \"v1.0\"; stderr: {} (subject {}; \
         fan-out dir {} held {:?} before permissions were revoked)",
-        show_stderr, head, fan_out_dir.display(), fan_out_contents_before_revoke
+        show_stderr,
+        head,
+        fan_out_dir.display(),
+        fan_out_contents_before_revoke
     );
 }
 
@@ -539,23 +568,33 @@ fn list_row_fields_cannot_forge_hide_or_corrupt_the_absent_marker() {
     let list = warehouse.run(&["tag", "list"]);
     let stdout = String::from_utf8_lossy(&list.stdout).to_string();
 
-    println!("TAG: `tag list` with a message-embedded marker lookalike and ANSI: stdout =\n{}", stdout);
+    println!(
+        "TAG: `tag list` with a message-embedded marker lookalike and ANSI: stdout =\n{}",
+        stdout
+    );
 
     assert!(list.status.success(), "`tag list` must still succeed; stdout: {}", stdout);
 
-    let live_line = stdout.lines().find(|line| line.starts_with("v-live"))
+    let live_line = stdout
+        .lines()
+        .find(|line| line.starts_with("v-live"))
         .unwrap_or_else(|| panic!("no \"v-live\" row in: {}", stdout));
-    let absent_line = stdout.lines().find(|line| line.starts_with("v-absent"))
+    let absent_line = stdout
+        .lines()
+        .find(|line| line.starts_with("v-absent"))
         .unwrap_or_else(|| panic!("no \"v-absent\" row in: {}", stdout));
-    let ansi_line = stdout.lines().find(|line| line.starts_with("v-ansi"))
+    let ansi_line = stdout
+        .lines()
+        .find(|line| line.starts_with("v-ansi"))
         .unwrap_or_else(|| panic!("no \"v-ansi\" row in: {}", stdout));
 
     let by_pos_live = live_line.find(" by ").expect("every row has \" by \"");
     let by_pos_absent = absent_line.find(" by ").expect("every row has \" by \"");
 
     // THE GENUINE MARKER: must render before " by " on the truly absent row.
-    let absent_marker_pos = absent_line.find(MARKER)
-        .unwrap_or_else(|| panic!("the genuinely absent row must carry the marker: {}", absent_line));
+    let absent_marker_pos = absent_line.find(MARKER).unwrap_or_else(|| {
+        panic!("the genuinely absent row must carry the marker: {}", absent_line)
+    });
     assert!(
         absent_marker_pos < by_pos_absent,
         "the genuine marker must render before \" by \" (ahead of tagger/message), not after; \
@@ -567,8 +606,9 @@ fn list_row_fields_cannot_forge_hide_or_corrupt_the_absent_marker() {
     // line (the message renders verbatim), but only ever after " by " — inside the message
     // region, never in the marker's own position — so it can never be confused with a genuine
     // marker by a reader (or a script) checking position rather than mere substring presence.
-    let live_marker_pos = live_line.find(MARKER)
-        .unwrap_or_else(|| panic!("the spoofing message must still appear verbatim: {}", live_line));
+    let live_marker_pos = live_line.find(MARKER).unwrap_or_else(|| {
+        panic!("the spoofing message must still appear verbatim: {}", live_line)
+    });
     assert!(
         live_marker_pos > by_pos_live,
         "a message-embedded marker lookalike must never appear before \" by \" — that would \
@@ -596,11 +636,14 @@ fn list_row_fields_cannot_forge_hide_or_corrupt_the_absent_marker() {
     let list_json_value: serde_json::Value =
         serde_json::from_slice(&list_json.stdout).expect("tag list --json must parse");
     let tags = list_json_value["data"]["tags"].as_array().expect("a tags array");
-    let ansi_entry = tags.iter().find(|tag| tag["name"] == "v-ansi")
+    let ansi_entry = tags
+        .iter()
+        .find(|tag| tag["name"] == "v-ansi")
         .unwrap_or_else(|| panic!("no v-ansi entry in: {}", list_json_value));
 
     assert_eq!(
-        ansi_entry["message"], serde_json::Value::String(ANSI_MESSAGE.to_string()),
+        ansi_entry["message"],
+        serde_json::Value::String(ANSI_MESSAGE.to_string()),
         "--json must carry the message's raw bytes, ESC included, unlike the human render; \
         entry: {}",
         ansi_entry

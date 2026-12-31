@@ -135,14 +135,21 @@ pub fn gate<R: RefStore + ?Sized>(refs: &R) -> HeadResult<FormatFence> {
 
 /// [`gate`] for a build whose upgrade chain is `chain`, judging a mark's lease live while its
 /// `until` is later than `now` (seconds since the Unix epoch).
-pub fn gate_for<R: RefStore + ?Sized>(refs: &R, chain: &AwsUpgradeChain<'_>, now: u64) -> HeadResult<FormatFence> {
+pub fn gate_for<R: RefStore + ?Sized>(
+    refs: &R,
+    chain: &AwsUpgradeChain<'_>,
+    now: u64,
+) -> HeadResult<FormatFence> {
     judge(refs, chain, now).map_err(at_start)
 }
 
 /// [`gate`]'s judgment with nothing said of what the caller changed, for a caller outside any
 /// request that knows better than either form what its own writes may have done, and says so with
 /// `form`: [`at_start`] where nothing of its own can have landed.
-pub fn judgment<R: RefStore + ?Sized>(refs: &R, form: impl Fn(HeadError) -> HeadError) -> HeadResult<FormatFence> {
+pub fn judgment<R: RefStore + ?Sized>(
+    refs: &R,
+    form: impl Fn(HeadError) -> HeadError,
+) -> HeadResult<FormatFence> {
     judge(refs, &CHAIN, epoch_now()).map_err(form)
 }
 
@@ -192,11 +199,15 @@ pub fn refuse_unserved<R: RefStore + ?Sized>(refs: &R) -> HeadResult<()> {
 
 /// Whether this build, with `chain`, serves the warehouse behind `refs` at `now`. A refusal says
 /// why and what to do, and nothing of what the request changed, which only its caller knows.
-fn judge<R: RefStore + ?Sized>(refs: &R, chain: &AwsUpgradeChain<'_>, now: u64) -> HeadResult<FormatFence> {
+fn judge<R: RefStore + ?Sized>(
+    refs: &R,
+    chain: &AwsUpgradeChain<'_>,
+    now: u64,
+) -> HeadResult<FormatFence> {
     let state = match refs.read_format().map_err(HeadError::internal)? {
         Some(state) => state,
         None if !refs.partition_has_items().map_err(HeadError::internal)? => {
-            return Ok(FormatFence::Stamp(FormatState::At(chain.reads).to_string()))
+            return Ok(FormatFence::Stamp(FormatState::At(chain.reads).to_string()));
         }
         // A first writer may have stamped the item between the two reads above: its transaction
         // writes the stamp with its first item, so a partition holding anything shows the stamp to
@@ -216,11 +227,15 @@ fn judge_state(state: String, chain: &AwsUpgradeChain<'_>, now: u64) -> HeadResu
 
     match FormatState::parse(&state) {
         Some(FormatState::At(format)) if format == reads => Ok(FormatFence::At(state)),
-        Some(FormatState::At(format)) if format < chain.floor() => Err(HeadError::conflict(format!(
-            "This warehouse is in format {}, older than format {}, the one this deployment reads, \
+        Some(FormatState::At(format)) if format < chain.floor() => {
+            Err(HeadError::conflict(format!(
+                "This warehouse is in format {}, older than format {}, the one this deployment reads, \
             and {}. Make it again under a new id.",
-            format, reads, chain.reach()
-        ))),
+                format,
+                reads,
+                chain.reach()
+            )))
+        }
         Some(FormatState::At(format)) if format < reads => Err(HeadError::conflict(format!(
             "This warehouse is in format {}, older than format {}, the one this deployment reads. \
             Its operator has to upgrade it.",
@@ -233,7 +248,9 @@ fn judge_state(state: String, chain: &AwsUpgradeChain<'_>, now: u64) -> HeadResu
         ))),
         // A live lease on a step this chain does: the run is this deployment's own upgrade, as the
         // deployment guide advises, and the refusal ends when it does.
-        Some(FormatState::Upgrading { from, to, until, .. }) if until > now && chain.does_step(from, to) => {
+        Some(FormatState::Upgrading { from, to, until, .. })
+            if until > now && chain.does_step(from, to) =>
+        {
             Err(HeadError::retry_after(
                 format!(
                     "This warehouse is being upgraded from format {} to format {}. Try again once the \
@@ -243,12 +260,14 @@ fn judge_state(state: String, chain: &AwsUpgradeChain<'_>, now: u64) -> HeadResu
                 UPGRADE_RETRY_AFTER_SECONDS,
             ))
         }
-        Some(FormatState::Upgrading { from, to, until, .. }) if until > now => Err(HeadError::conflict(format!(
-            "This warehouse is being upgraded from format {} to format {} by a version this \
+        Some(FormatState::Upgrading { from, to, until, .. }) if until > now => {
+            Err(HeadError::conflict(format!(
+                "This warehouse is being upgraded from format {} to format {} by a version this \
             deployment does not match. Update the deployment to one that does that upgrade, or \
             wait for its operator to finish it.",
-            from, to
-        ))),
+                from, to
+            )))
+        }
         Some(FormatState::Upgrading { from, to, until, .. }) => Err(HeadError::conflict(format!(
             "This warehouse is being upgraded from format {} to format {}, but the hold of the run \
             doing it ran out at {} (seconds since the Unix epoch), so the run may have stopped. Once \
@@ -389,7 +408,10 @@ impl AwsUpgradeChain<'_> {
 /// of every withheld item. No format before format 3 is upgraded (the module docs say why).
 pub static CHAIN: AwsUpgradeChain<'static> = AwsUpgradeChain {
     reads: AWS_FORMAT,
-    migrations: &[AwsMigration { steps: &[] }, AwsMigration { steps: &[&withheld::write_missing_witnesses] }],
+    migrations: &[
+        AwsMigration { steps: &[] },
+        AwsMigration { steps: &[&withheld::write_missing_witnesses] },
+    ],
 };
 
 /// How an upgrade runs.
@@ -487,18 +509,22 @@ pub fn upgrade<S: RefStore + FormatStore>(
                     "Warehouse {} holds data but records no format: it was written before warehouse \
                     formats were recorded, and no upgrade reaches it. Make it again under a new id.",
                     warehouse
-                ))
+                ));
             }
             None => {
                 return Err(format!(
                     "Warehouse {} has nothing stored; there is nothing to upgrade. Check the id.",
                     warehouse
-                ))
+                ));
             }
         };
 
-        let state = FormatState::parse(&text)
-            .ok_or_else(|| format!("Warehouse {}'s format record holds \"{}\", which this version cannot read.", warehouse, text))?;
+        let state = FormatState::parse(&text).ok_or_else(|| {
+            format!(
+                "Warehouse {}'s format record holds \"{}\", which this version cannot read.",
+                warehouse, text
+            )
+        })?;
 
         let (mark, migration, step) = match state {
             FormatState::At(format) if format == chain.reads => {
@@ -508,14 +534,14 @@ pub fn upgrade<S: RefStore + FormatStore>(
                     to: format,
                     took_over,
                     steps_run,
-                })
+                });
             }
             FormatState::At(format) if format > chain.reads => {
                 return Err(format!(
                     "Warehouse {} is in format {}, newer than format {}, the one this version reads. \
                     Upgrade with a version that reads it.",
                     warehouse, format, chain.reads
-                ))
+                ));
             }
             FormatState::At(format) => {
                 let migration = chain.migration_from(format).ok_or_else(|| {
@@ -540,7 +566,13 @@ pub fn upgrade<S: RefStore + FormatStore>(
                     Ok(true) => {}
                     Ok(false) => continue,
                     Err(error) => {
-                        return Err(stopped(store, warehouse, error, Closing::Taking { expected: &text, mark: &mark }, options))
+                        return Err(stopped(
+                            store,
+                            warehouse,
+                            error,
+                            Closing::Taking { expected: &text, mark: &mark },
+                            options,
+                        ));
                     }
                 }
 
@@ -596,7 +628,13 @@ pub fn upgrade<S: RefStore + FormatStore>(
                     Ok(true) => {}
                     Ok(false) => continue,
                     Err(error) => {
-                        return Err(stopped(store, warehouse, error, Closing::Taking { expected: &text, mark: &mark }, options))
+                        return Err(stopped(
+                            store,
+                            warehouse,
+                            error,
+                            Closing::Taking { expected: &text, mark: &mark },
+                            options,
+                        ));
                     }
                 }
 
@@ -615,7 +653,8 @@ pub fn upgrade<S: RefStore + FormatStore>(
         let mut mark = mark;
 
         for (index, run_step) in migration.steps.iter().enumerate().skip(step as usize) {
-            let context = StepContext { warehouse, refs: store, fence: FormatFence::At(mark.to_string()) };
+            let context =
+                StepContext { warehouse, refs: store, fence: FormatFence::At(mark.to_string()) };
 
             if let Err(error) = run_step(&context) {
                 let failed = format!(
@@ -657,7 +696,13 @@ pub fn upgrade<S: RefStore + FormatStore>(
                 Ok(true) => {}
                 Ok(false) => return Err(lost_the_mark(warehouse)),
                 Err(error) => {
-                    return Err(stopped(store, warehouse, error, Closing::Holding { held: &mark, wrote: Some(&next) }, options))
+                    return Err(stopped(
+                        store,
+                        warehouse,
+                        error,
+                        Closing::Holding { held: &mark, wrote: Some(&next) },
+                        options,
+                    ));
                 }
             }
 
@@ -667,7 +712,15 @@ pub fn upgrade<S: RefStore + FormatStore>(
         match store.swap_format(&mark.to_string(), &FormatState::At(to).to_string()) {
             Ok(true) => {}
             Ok(false) => return Err(lost_the_mark(warehouse)),
-            Err(error) => return Err(stopped(store, warehouse, error, Closing::Holding { held: &mark, wrote: None }, options)),
+            Err(error) => {
+                return Err(stopped(
+                    store,
+                    warehouse,
+                    error,
+                    Closing::Holding { held: &mark, wrote: None },
+                    options,
+                ));
+            }
         }
     }
 }
@@ -683,16 +736,24 @@ fn past_the_wait(options: &UpgradeOptions) -> u64 {
 /// leaves no lease of this run's live past the clocks' skew.
 fn lapsed(mark: &FormatState, options: &UpgradeOptions) -> FormatState {
     match mark {
-        FormatState::Upgrading { from, to, owner, step, .. } => {
-            FormatState::Upgrading { from: *from, to: *to, owner: owner.clone(), step: *step, until: (options.now)() }
-        }
+        FormatState::Upgrading { from, to, owner, step, .. } => FormatState::Upgrading {
+            from: *from,
+            to: *to,
+            owner: owner.clone(),
+            step: *step,
+            until: (options.now)(),
+        },
         other => other.clone(),
     }
 }
 
 /// End this run's own lease on `mark`: swap it for the same mark held until now. Whether the swap
 /// was taken: one not taken leaves whatever is on record, which is not this mark.
-fn lapse<S: FormatStore>(store: &S, mark: &FormatState, options: &UpgradeOptions) -> Result<bool, SwapError> {
+fn lapse<S: FormatStore>(
+    store: &S,
+    mark: &FormatState,
+    options: &UpgradeOptions,
+) -> Result<bool, SwapError> {
     store.swap_format(&mark.to_string(), &lapsed(mark, options).to_string())
 }
 
@@ -731,9 +792,13 @@ fn stopped<S: FormatStore>(
     options: &UpgradeOptions,
 ) -> String {
     let (takeaway, written) = match closing {
-        Closing::Holding { held, wrote } => (Some((held.to_string(), held)), wrote.map(|mark| (mark.to_string(), mark))),
+        Closing::Holding { held, wrote } => {
+            (Some((held.to_string(), held)), wrote.map(|mark| (mark.to_string(), mark)))
+        }
         Closing::Taking { expected, mark } => match &error {
-            SwapError::Unconfirmed(_) => (Some((expected.to_string(), mark)), Some((mark.to_string(), mark))),
+            SwapError::Unconfirmed(_) => {
+                (Some((expected.to_string(), mark)), Some((mark.to_string(), mark)))
+            }
             _ => (None, None),
         },
     };
@@ -757,7 +822,10 @@ fn stopped<S: FormatStore>(
                 );
             }
             Ok(false) => {}
-            Err(failed) => failures.push_str(&format!(" Writing \"{}\" to let this run's hold lapse failed too: {}.", left, failed)),
+            Err(failed) => failures.push_str(&format!(
+                " Writing \"{}\" to let this run's hold lapse failed too: {}.",
+                left, failed
+            )),
         }
     }
 
@@ -779,7 +847,9 @@ fn lost_the_mark(warehouse: &str) -> String {
 mod tests {
     use super::*;
     use crate::memory::{MemoryRefStore, SwapFault};
-    use crate::store::{CasOutcome, ExpectedHead, OfficePrecondition, RedactionsPrecondition, RefHead};
+    use crate::store::{
+        CasOutcome, ExpectedHead, OfficePrecondition, RedactionsPrecondition, RefHead,
+    };
     use forklift_core::util::pallet_utils::PalletNamespace;
     use std::sync::Mutex;
 
@@ -791,7 +861,12 @@ mod tests {
     const T: u64 = 1_000_000;
 
     fn options(owner: &str, takeover: bool) -> UpgradeOptions {
-        UpgradeOptions { owner: owner.to_string(), takeover, wait: Duration::ZERO, now: Box::new(|| T) }
+        UpgradeOptions {
+            owner: owner.to_string(),
+            takeover,
+            wait: Duration::ZERO,
+            now: Box::new(|| T),
+        }
     }
 
     /// A chain from format 1 to 3, two migrations of one step each, that does nothing.
@@ -799,9 +874,26 @@ mod tests {
         [AwsMigration { steps }, AwsMigration { steps }]
     }
 
-    fn lift(refs: &dyn RefStore, fence: &FormatFence, expected: ExpectedHead, new: &str) -> CasOutcome {
-        refs.compare_and_set_head(PalletNamespace::User, "main", expected, new, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, fence, "t")
-            .expect("the fake does not fail")
+    fn lift(
+        refs: &dyn RefStore,
+        fence: &FormatFence,
+        expected: ExpectedHead,
+        new: &str,
+    ) -> CasOutcome {
+        refs.compare_and_set_head(
+            PalletNamespace::User,
+            "main",
+            expected,
+            new,
+            OfficePrecondition::NotConsumed,
+            RedactionsPrecondition::NotConsumed,
+            None,
+            None,
+            None,
+            fence,
+            "t",
+        )
+        .expect("the fake does not fail")
     }
 
     fn store_at(state: Option<&str>) -> MemoryRefStore {
@@ -813,18 +905,38 @@ mod tests {
     #[test]
     fn a_state_parses_only_from_the_text_it_prints() {
         for text in ["1", "2>3 abc 0 0", "1>2 owner 4 1780000000"] {
-            assert_eq!(FormatState::parse(text).map(|state| state.to_string()).as_deref(), Some(text));
+            assert_eq!(
+                FormatState::parse(text).map(|state| state.to_string()).as_deref(),
+                Some(text)
+            );
         }
 
         assert_eq!(
             FormatState::parse("1>2 owner 4 1780000000"),
-            Some(FormatState::Upgrading { from: 1, to: 2, owner: "owner".into(), step: 4, until: 1_780_000_000 })
+            Some(FormatState::Upgrading {
+                from: 1,
+                to: 2,
+                owner: "owner".into(),
+                step: 4,
+                until: 1_780_000_000
+            })
         );
 
         // The four-field mark of builds before the lease is refused, never guessed live or lapsed.
         for text in [
-            "", "01", "1 ", "+1", "1>2", "1>2 owner", "1>2 owner 0", "1>2  0 5", "1>2 owner 0 x", "1>2 owner 0 05",
-            "1>2 owner 0 -5", "1>2 owner 0 5 x", "x",
+            "",
+            "01",
+            "1 ",
+            "+1",
+            "1>2",
+            "1>2 owner",
+            "1>2 owner 0",
+            "1>2  0 5",
+            "1>2 owner 0 x",
+            "1>2 owner 0 05",
+            "1>2 owner 0 -5",
+            "1>2 owner 0 5 x",
+            "x",
         ] {
             assert_eq!(FormatState::parse(text), None, "{:?}", text);
         }
@@ -853,7 +965,10 @@ mod tests {
                 // Another first writer commits between this request's gate and its write.
                 if fences.len() == 1 {
                     let theirs = gate(&store).unwrap();
-                    assert_eq!(lift(&store, &theirs, ExpectedHead::Unborn, HEAD_A), CasOutcome::Committed);
+                    assert_eq!(
+                        lift(&store, &theirs, ExpectedHead::Unborn, HEAD_A),
+                        CasOutcome::Committed
+                    );
                 }
 
                 Ok(lift(&store, fence, ExpectedHead::At(HEAD_A), HEAD_B))
@@ -865,7 +980,10 @@ mod tests {
         assert_eq!(outcome, CasOutcome::Committed);
         let current = AWS_FORMAT.to_string();
         assert_eq!(fences, vec![FormatFence::Stamp(current.clone()), FormatFence::At(current)]);
-        assert_eq!(store.get_head(PalletNamespace::User, "main").unwrap(), RefHead::Live(HEAD_B.into()));
+        assert_eq!(
+            store.get_head(PalletNamespace::User, "main").unwrap(),
+            RefHead::Live(HEAD_B.into())
+        );
     }
 
     #[test]
@@ -894,13 +1012,21 @@ mod tests {
             (format!("{}", now - 1), format!("older than format {}", now)),
             (format!("{}", next), format!("newer than format {}", now)),
             (format!("{}>{} run 0 1", now, next), "may have stopped".to_string()),
-            (format!("{}>{} run 0 {}", now, next, live), format!("being upgraded from format {} to format {} by a version", now, next)),
+            (
+                format!("{}>{} run 0 {}", now, next, live),
+                format!("being upgraded from format {} to format {} by a version", now, next),
+            ),
             (format!("{}>{} run 0", now, next), "cannot read".to_string()),
             ("one".to_string(), "cannot read".to_string()),
         ] {
             let refusal = gate(&store_at(Some(&state))).unwrap_err();
 
-            assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None), "{}", state);
+            assert_eq!(
+                (refusal.status.as_u16(), refusal.retry_after_seconds),
+                (409, None),
+                "{}",
+                state
+            );
             assert!(refusal.message.contains(&says), "{}: {}", state, refusal.message);
         }
     }
@@ -938,11 +1064,31 @@ mod tests {
         let live = T + 1;
 
         for (state, answer, says) in [
-            (format!("1>2 run 0 {}", live), (503, Some(30)), "Try again once the upgrade has finished"),
-            (format!("2>3 run 1 {}", live), (503, Some(30)), "Try again once the upgrade has finished"),
-            (format!("0>1 run 0 {}", live), (409, None), "by a version this deployment does not match"),
-            (format!("3>4 run 0 {}", live), (409, None), "by a version this deployment does not match"),
-            (format!("1>3 run 0 {}", live), (409, None), "by a version this deployment does not match"),
+            (
+                format!("1>2 run 0 {}", live),
+                (503, Some(30)),
+                "Try again once the upgrade has finished",
+            ),
+            (
+                format!("2>3 run 1 {}", live),
+                (503, Some(30)),
+                "Try again once the upgrade has finished",
+            ),
+            (
+                format!("0>1 run 0 {}", live),
+                (409, None),
+                "by a version this deployment does not match",
+            ),
+            (
+                format!("3>4 run 0 {}", live),
+                (409, None),
+                "by a version this deployment does not match",
+            ),
+            (
+                format!("1>3 run 0 {}", live),
+                (409, None),
+                "by a version this deployment does not match",
+            ),
             (format!("1>2 run 0 {}", T), (409, None), "may have stopped"),
         ] {
             let refusal = gate_for(&store_at(Some(&state)), &chain, T).unwrap_err();
@@ -951,8 +1097,14 @@ mod tests {
             assert!(refusal.message.contains(says), "{}: {}", state, refusal.message);
         }
 
-        let refusal = gate_for(&store_at(Some(&format!("1>2 run 0 {}", T))), &chain, T).unwrap_err();
-        assert!(refusal.message.contains(&format!("ran out at {}", T)) && refusal.message.contains("--takeover"), "{}", refusal.message);
+        let refusal =
+            gate_for(&store_at(Some(&format!("1>2 run 0 {}", T))), &chain, T).unwrap_err();
+        assert!(
+            refusal.message.contains(&format!("ran out at {}", T))
+                && refusal.message.contains("--takeover"),
+            "{}",
+            refusal.message
+        );
     }
 
     /// Format 1 shared its object keys between warehouses, and format 2 recorded no object's kind,
@@ -964,14 +1116,27 @@ mod tests {
             let refusal = gate(&store_at(Some(older))).unwrap_err();
 
             assert_eq!(refusal.status.as_u16(), 409, "{}", older);
-            assert!(refusal.message.contains("Make it again under a new id"), "{}", refusal.message);
-            assert!(refusal.message.contains("format 3 is the oldest one upgraded"), "{}", refusal.message);
+            assert!(
+                refusal.message.contains("Make it again under a new id"),
+                "{}",
+                refusal.message
+            );
+            assert!(
+                refusal.message.contains("format 3 is the oldest one upgraded"),
+                "{}",
+                refusal.message
+            );
             assert!(!refusal.message.contains("operator has to upgrade"), "{}", refusal.message);
         }
 
         let refusal = gate(&store_at(Some("3"))).unwrap_err();
         assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None));
-        assert!(refusal.message.contains("in format 3, older than format 5") && refusal.message.contains("Its operator has to upgrade it."), "{}", refusal.message);
+        assert!(
+            refusal.message.contains("in format 3, older than format 5")
+                && refusal.message.contains("Its operator has to upgrade it."),
+            "{}",
+            refusal.message
+        );
         assert_eq!(CHAIN.floor(), 3);
     }
 
@@ -982,9 +1147,16 @@ mod tests {
         let migrations = [AwsMigration { steps: &steps }];
         let chain = AwsUpgradeChain { reads: 3, migrations: &migrations };
 
-        for (state, says) in [("2", "operator has to upgrade"), ("1", "format 2 is the oldest one upgraded")] {
+        for (state, says) in
+            [("2", "operator has to upgrade"), ("1", "format 2 is the oldest one upgraded")]
+        {
             let refusal = gate_for(&store_at(Some(state)), &chain, T).unwrap_err();
-            assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (409, None), "{}", state);
+            assert_eq!(
+                (refusal.status.as_u16(), refusal.retry_after_seconds),
+                (409, None),
+                "{}",
+                state
+            );
             assert!(refusal.message.contains(says), "{}: {}", state, refusal.message);
         }
     }
@@ -1000,9 +1172,11 @@ mod tests {
         assert_eq!(lift(&store, &fence, ExpectedHead::Unborn, HEAD_A), CasOutcome::FormatMoved);
         assert_eq!(store.get_head(PalletNamespace::User, "main").unwrap(), RefHead::Absent);
 
-        let refusal = fenced(&store, |fence| Ok(lift(&store, fence, ExpectedHead::Unborn, HEAD_A)), |outcome| {
-            *outcome == CasOutcome::FormatMoved
-        })
+        let refusal = fenced(
+            &store,
+            |fence| Ok(lift(&store, fence, ExpectedHead::Unborn, HEAD_A)),
+            |outcome| *outcome == CasOutcome::FormatMoved,
+        )
         .unwrap_err();
         assert!(refusal.message.contains("being upgraded"), "{}", refusal.message);
         assert_eq!(store.read_format().unwrap(), Some(mark));
@@ -1049,13 +1223,28 @@ mod tests {
 
         let report = upgrade(&store, &chain, "w", &options("me", false)).unwrap();
 
-        assert_eq!(report, AwsUpgradeReport { warehouse: "w".into(), from: 1, to: 2, took_over: None, steps_run: 2 });
+        assert_eq!(
+            report,
+            AwsUpgradeReport {
+                warehouse: "w".into(),
+                from: 1,
+                to: 2,
+                took_over: None,
+                steps_run: 2
+            }
+        );
         assert_eq!(
             *seen.lock().unwrap(),
-            vec![FormatFence::At(format!("1>2 me 0 {}", T + MARK_LEASE)), FormatFence::At(format!("1>2 me 1 {}", T + MARK_LEASE))]
+            vec![
+                FormatFence::At(format!("1>2 me 0 {}", T + MARK_LEASE)),
+                FormatFence::At(format!("1>2 me 1 {}", T + MARK_LEASE))
+            ]
         );
         assert_eq!(store.read_format().unwrap().as_deref(), Some("2"));
-        assert_eq!(store.get_head(PalletNamespace::User, "main").unwrap(), RefHead::Live(HEAD_A.into()));
+        assert_eq!(
+            store.get_head(PalletNamespace::User, "main").unwrap(),
+            RefHead::Live(HEAD_A.into())
+        );
         assert_eq!(upgrade(&store, &chain, "w", &options("again", false)).unwrap().steps_run, 0);
     }
 
@@ -1067,7 +1256,10 @@ mod tests {
 
         assert_eq!(
             report.summary(),
-            vec![format!("Warehouse w: in format {}, the one this version reads. Nothing to do.", now)]
+            vec![format!(
+                "Warehouse w: in format {}, the one this version reads. Nothing to do.",
+                now
+            )]
         );
         assert_eq!(store.read_format().unwrap(), Some(now));
 
@@ -1088,19 +1280,38 @@ mod tests {
         for from in [3, 4] {
             let store = store_at(Some(&from.to_string()));
             lift(&store, &FormatFence::At(from.to_string()), ExpectedHead::Unborn, HEAD_A);
-            store.edit_row(&format!("withheld#{}", HEAD_A), Some(r#"{"version":1,"statement":"s","withheld_at":1}"#));
+            store.edit_row(
+                &format!("withheld#{}", HEAD_A),
+                Some(r#"{"version":1,"statement":"s","withheld_at":1}"#),
+            );
             let before = store.items();
 
             let report = upgrade(&store, &CHAIN, "w", &options("me", false)).unwrap();
 
-            assert_eq!(report, AwsUpgradeReport { warehouse: "w".into(), from, to: 5, took_over: None, steps_run: 1 });
+            assert_eq!(
+                report,
+                AwsUpgradeReport {
+                    warehouse: "w".into(),
+                    from,
+                    to: 5,
+                    took_over: None,
+                    steps_run: 1
+                }
+            );
             assert_eq!(store.read_format().unwrap().as_deref(), Some("5"));
             assert_eq!(gate(&store).unwrap(), FormatFence::At("5".to_string()));
 
-            let witness = (format!("withheld-witness#{}", HEAD_A), "state".to_string(), r#"{"version":1}"#.to_string());
+            let witness = (
+                format!("withheld-witness#{}", HEAD_A),
+                "state".to_string(),
+                r#"{"version":1}"#.to_string(),
+            );
             assert!(store.items().contains(&witness), "from {}", from);
             let unchanged = |items: Vec<(String, String, String)>| {
-                items.into_iter().filter(|item| item.0 != "format" && *item != witness).collect::<Vec<_>>()
+                items
+                    .into_iter()
+                    .filter(|item| item.0 != "format" && *item != witness)
+                    .collect::<Vec<_>>()
             };
             assert_eq!(unchanged(store.items()), unchanged(before), "from {}", from);
         }
@@ -1129,7 +1340,8 @@ mod tests {
         // The run taken over may have died mid-wait, so the takeover waits before its first step.
         let wait = Duration::from_millis(200);
         let started = std::time::Instant::now();
-        let report = upgrade(&store, &chain, "w", &UpgradeOptions { wait, ..options("me", true) }).unwrap();
+        let report =
+            upgrade(&store, &chain, "w", &UpgradeOptions { wait, ..options("me", true) }).unwrap();
         assert!(started.elapsed() >= wait, "the takeover ran its steps without waiting");
         assert_eq!(report.took_over, Some((2, 1)));
         assert_eq!(*ran.lock().unwrap(), vec![2]);
@@ -1198,7 +1410,10 @@ mod tests {
         assert!(error.contains("disk on fire") && error.contains("--takeover"), "{}", error);
         assert!(error.contains("This run let its hold lapse."), "{}", error);
         assert_eq!(store.read_format().unwrap(), Some(format!("1>2 me 0 {}", T)));
-        assert_eq!(store.format_swaps(), vec![format!("1>2 me 0 {}", T + MARK_LEASE), format!("1>2 me 0 {}", T)]);
+        assert_eq!(
+            store.format_swaps(),
+            vec![format!("1>2 me 0 {}", T + MARK_LEASE), format!("1>2 me 0 {}", T)]
+        );
 
         // The run said it stopped, so the gate does not wait on it.
         let refusal = gate_for(&store, &chain, T).unwrap_err();
@@ -1212,8 +1427,8 @@ mod tests {
     /// lease → red.
     #[test]
     fn every_write_of_a_run_renews_its_lease_from_its_own_clock() {
-        use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, Ordering};
 
         let step = |_: &StepContext| -> Result<(), String> { Ok(()) };
         let steps: [AwsUpgradeStep; 2] = [&step, &step];
@@ -1224,7 +1439,8 @@ mod tests {
         let clock = Arc::new(AtomicU64::new(T));
         let ticks = Arc::clone(&clock);
         let now = Box::new(move || ticks.fetch_add(100, Ordering::SeqCst));
-        let options = UpgradeOptions { wait: Duration::from_millis(1), now, ..options("me", false) };
+        let options =
+            UpgradeOptions { wait: Duration::from_millis(1), now, ..options("me", false) };
 
         let store = store_at(Some("1"));
         upgrade(&store, &chain, "w", &options).unwrap();
@@ -1275,17 +1491,37 @@ mod tests {
             let refusal = fenced_by(
                 &store,
                 |refs: &MemoryRefStore| judge(refs, &chain, T),
-                |_: &FormatFence| -> HeadResult<CasOutcome> { panic!("a refused gate runs no write") },
+                |_: &FormatFence| -> HeadResult<CasOutcome> {
+                    panic!("a refused gate runs no write")
+                },
                 moved,
             )
             .unwrap_err();
 
-            assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (status, None), "{}", state);
-            assert!(refusal.message.contains(stopped) && !refusal.message.contains(unchanged), "{}", refusal.message);
+            assert_eq!(
+                (refusal.status.as_u16(), refusal.retry_after_seconds),
+                (status, None),
+                "{}",
+                state
+            );
+            assert!(
+                refusal.message.contains(stopped) && !refusal.message.contains(unchanged),
+                "{}",
+                refusal.message
+            );
 
             let at_start = gate_for(&store, &chain, T).unwrap_err();
-            assert_eq!((at_start.status.as_u16(), at_start.retry_after_seconds), (status, at_start_waits), "{}", state);
-            assert!(at_start.message.contains(unchanged) && !at_start.message.contains(stopped), "{}", at_start.message);
+            assert_eq!(
+                (at_start.status.as_u16(), at_start.retry_after_seconds),
+                (status, at_start_waits),
+                "{}",
+                state
+            );
+            assert!(
+                at_start.message.contains(unchanged) && !at_start.message.contains(stopped),
+                "{}",
+                at_start.message
+            );
         }
 
         // The second gate, after a write whose fence a mark moved.
@@ -1302,7 +1538,11 @@ mod tests {
         .unwrap_err();
 
         assert_eq!((refusal.status.as_u16(), refusal.retry_after_seconds), (503, None));
-        assert!(refusal.message.contains(stopped) && !refusal.message.contains(unchanged), "{}", refusal.message);
+        assert!(
+            refusal.message.contains(stopped) && !refusal.message.contains(unchanged),
+            "{}",
+            refusal.message
+        );
     }
 
     /// A run whose swap answers an error first takes away that write's condition, then lapses the
@@ -1321,7 +1561,8 @@ mod tests {
         let migrations = recording_chain(&steps);
         let chain = AwsUpgradeChain { reads: 2, migrations: &migrations };
         let live = T + MARK_LEASE;
-        let (before, after, busy, late) = (SwapFault::Before, SwapFault::After, SwapFault::Busy, SwapFault::Late(1));
+        let (before, after, busy, late) =
+            (SwapFault::Before, SwapFault::After, SwapFault::Busy, SwapFault::Late(1));
         let dead = "1>2 dead 1 5".to_string();
 
         // The swaps of a run from "1": the mark, the advance past the one step, the stamp, each
@@ -1332,19 +1573,64 @@ mod tests {
             ("mark, busy", "1", false, 0, vec![busy], "1".to_string(), false, 1),
             ("mark, after", "1", false, 0, vec![after], format!("1>2 me 0 {}", T), true, 1),
             ("mark, lands late", "1", false, 0, vec![late], format!("1>2 me 0 {}", T), true, 1),
-            ("mark, closing swaps fail", "1", false, 0, vec![after, before, before], format!("1>2 me 0 {}", live), false, 2),
+            (
+                "mark, closing swaps fail",
+                "1",
+                false,
+                0,
+                vec![after, before, before],
+                format!("1>2 me 0 {}", live),
+                false,
+                2,
+            ),
             ("takeover, before", dead.as_str(), true, 0, vec![before], dead.clone(), false, 2),
             ("takeover, busy", dead.as_str(), true, 0, vec![busy], dead.clone(), false, 2),
-            ("takeover, after", dead.as_str(), true, 0, vec![after], format!("1>2 me 1 {}", T), true, 1),
-            ("takeover, lands late", dead.as_str(), true, 0, vec![late], format!("1>2 me 1 {}", T), true, 1),
+            (
+                "takeover, after",
+                dead.as_str(),
+                true,
+                0,
+                vec![after],
+                format!("1>2 me 1 {}", T),
+                true,
+                1,
+            ),
+            (
+                "takeover, lands late",
+                dead.as_str(),
+                true,
+                0,
+                vec![late],
+                format!("1>2 me 1 {}", T),
+                true,
+                1,
+            ),
             ("advance, before", "1", false, 1, vec![before], format!("1>2 me 0 {}", T), true, 1),
             ("advance, busy", "1", false, 1, vec![busy], format!("1>2 me 0 {}", T), true, 1),
             ("advance, after", "1", false, 1, vec![after], format!("1>2 me 1 {}", T), true, 1),
             ("advance, lands late", "1", false, 1, vec![late], format!("1>2 me 0 {}", T), true, 1),
-            ("advance, closing swaps fail", "1", false, 1, vec![before, before, before], format!("1>2 me 0 {}", live), false, 2),
+            (
+                "advance, closing swaps fail",
+                "1",
+                false,
+                1,
+                vec![before, before, before],
+                format!("1>2 me 0 {}", live),
+                false,
+                2,
+            ),
             // Still in progress, the advance meets the first closing swap as busy and lands once
             // the second has looked: the failed write's condition stayed, so its lease is left live.
-            ("advance, lands after both", "1", false, 1, vec![SwapFault::Late(2), busy], format!("1>2 me 1 {}", live), false, 2),
+            (
+                "advance, lands after both",
+                "1",
+                false,
+                1,
+                vec![SwapFault::Late(2), busy],
+                format!("1>2 me 1 {}", live),
+                false,
+                2,
+            ),
             ("stamp, before", "1", false, 2, vec![before], format!("1>2 me 1 {}", T), true, 1),
             ("stamp, after", "1", false, 2, vec![after], "2".to_string(), false, 1),
             ("stamp, lands late", "1", false, 2, vec![late], format!("1>2 me 1 {}", T), true, 1),
@@ -1357,11 +1643,22 @@ mod tests {
             let closing_failed = error.contains("failed too");
 
             assert_eq!(on_record, left, "{}: {}", row, error);
-            assert_eq!(error.contains("This run let its hold lapse, leaving"), lapsed, "{}: {}", row, error);
+            assert_eq!(
+                error.contains("This run let its hold lapse, leaving"),
+                lapsed,
+                "{}: {}",
+                row,
+                error
+            );
             assert!(
-                ["error after it was made", "error before it was written", "failed before it was written", "as busy"]
-                    .iter()
-                    .any(|cause| error.contains(cause)),
+                [
+                    "error after it was made",
+                    "error before it was written",
+                    "failed before it was written",
+                    "as busy"
+                ]
+                .iter()
+                .any(|cause| error.contains(cause)),
                 "{}: {}",
                 row,
                 error
@@ -1370,7 +1667,12 @@ mod tests {
 
             // No live lease of this run's is left unless a closing swap failed.
             if !closing_failed {
-                assert!(!(on_record.contains(" me ") && on_record.ends_with(&live.to_string())), "{}: {}", row, on_record);
+                assert!(
+                    !(on_record.contains(" me ") && on_record.ends_with(&live.to_string())),
+                    "{}: {}",
+                    row,
+                    on_record
+                );
             }
 
             if lapsed {
@@ -1389,7 +1691,11 @@ mod tests {
 
                 if takeover {
                     let before = store.read_format().unwrap();
-                    assert!(upgrade(&store, &chain, "w", &options("me", false)).is_err(), "{}", row);
+                    assert!(
+                        upgrade(&store, &chain, "w", &options("me", false)).is_err(),
+                        "{}",
+                        row
+                    );
                     assert_eq!(store.read_format().unwrap(), before, "{}", row);
                 }
 
@@ -1403,7 +1709,12 @@ mod tests {
                 }
             }
 
-            assert!(said.is_empty(), "{}: following the messages did not finish the upgrade: {}", row, said);
+            assert!(
+                said.is_empty(),
+                "{}: following the messages did not finish the upgrade: {}",
+                row,
+                said
+            );
             assert_eq!(store.read_format().unwrap().as_deref(), Some("2"), "{}", row);
         }
     }
@@ -1424,7 +1735,12 @@ mod tests {
         store.fail_swaps(1, &[SwapFault::Before]);
         let error = upgrade(&store, &chain, "w", &options("me", false)).unwrap_err();
 
-        assert!(error.contains("disk on fire") && error.contains("Letting this run's hold lapse failed too"), "{}", error);
+        assert!(
+            error.contains("disk on fire")
+                && error.contains("Letting this run's hold lapse failed too"),
+            "{}",
+            error
+        );
         assert_eq!(store.read_format().unwrap(), Some(format!("1>2 me 0 {}", T + MARK_LEASE)));
 
         let store = store_at(Some("1"));
@@ -1438,7 +1754,11 @@ mod tests {
 
         let error = upgrade(&store, &chain, "w", &options("me", false)).unwrap_err();
 
-        assert!(error.contains("fenced out") && error.contains("another run took this upgrade over"), "{}", error);
+        assert!(
+            error.contains("fenced out") && error.contains("another run took this upgrade over"),
+            "{}",
+            error
+        );
         assert!(!error.contains("--takeover"), "{}", error);
         assert_eq!(store.read_format().unwrap().as_deref(), Some("1>2 other 0 9"));
     }

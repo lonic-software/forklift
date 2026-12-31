@@ -1,5 +1,5 @@
-use serde::Serialize;
 use crate::model::parcel_action::ParcelAction;
+use serde::Serialize;
 
 /// A parcel is a set of changes.
 /// It points to a tree which is a snapshot of the warehouse.

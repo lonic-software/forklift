@@ -22,14 +22,17 @@
 //! warehouse until a repair run again has walked past it. So the repair also runs on a record that
 //! reads whole while that record still holds either.
 
-use std::path::PathBuf;
 use crate::util::lock_utils::{RefLock, ServeLock};
 use crate::util::sealed_utils::{self, Unrecorded};
 use crate::util::withholding::{self, ChunkDigest, WithheldSet};
-use crate::util::{applied_redactions, file_utils, object_utils, record_utils, tombstone_utils, unavailable};
+use crate::util::{
+    applied_redactions, file_utils, object_utils, record_utils, tombstone_utils, unavailable,
+};
+use std::path::PathBuf;
 
 /// The statement a hash takes when the repair keeps it withheld from an entry that lost its own.
-pub const PLACEHOLDER_STATEMENT: &str = "Withheld by this host; the statement was lost to a damaged record.";
+pub const PLACEHOLDER_STATEMENT: &str =
+    "Withheld by this host; the statement was lost to a damaged record.";
 
 /// What a repair did.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -83,15 +86,22 @@ impl Repaired {
             );
         }
 
-        if !self.rerun { lines.push(format!(
-            "Kept {} entr{} of the old record{}.",
-            self.salvaged,
-            if self.salvaged == 1 { "y" } else { "ies" },
-            match self.unreadable_lines {
-                0 => String::new(),
-                n => format!("; {} line{} named no object and {} only in the copy set aside", n, if n == 1 { "" } else { "s" }, if n == 1 { "is" } else { "are" }),
-            }
-        )); }
+        if !self.rerun {
+            lines.push(format!(
+                "Kept {} entr{} of the old record{}.",
+                self.salvaged,
+                if self.salvaged == 1 { "y" } else { "ies" },
+                match self.unreadable_lines {
+                    0 => String::new(),
+                    n => format!(
+                        "; {} line{} named no object and {} only in the copy set aside",
+                        n,
+                        if n == 1 { "" } else { "s" },
+                        if n == 1 { "is" } else { "are" }
+                    ),
+                }
+            ));
+        }
 
         for hash in &self.placeholders {
             lines.push(format!(
@@ -170,7 +180,9 @@ impl Repaired {
 /// A header damaged into a newer version's no longer matches the digest, so it is repaired as
 /// damage: only a record whose digest verifies is taken as a newer version's.
 pub fn repair_withheld() -> Result<Repaired, String> {
-    let _serve_lock = ServeLock::acquire().map_err(|e| crate::util::lock_utils::refusing_to("repair the record of withheld content", e))?;
+    let _serve_lock = ServeLock::acquire().map_err(|e| {
+        crate::util::lock_utils::refusing_to("repair the record of withheld content", e)
+    })?;
     let lock = RefLock::acquire()?;
 
     let path = withholding::withheld_path();
@@ -237,7 +249,18 @@ pub fn repair_withheld() -> Result<Repaired, String> {
 
     let warehouse = withholding::quoted_warehouse();
 
-    Ok(Repaired { set_aside, unverified, salvaged, placeholders, unreadable_lines, absent, absent_other, undescended, rerun, warehouse })
+    Ok(Repaired {
+        set_aside,
+        unverified,
+        salvaged,
+        placeholders,
+        unreadable_lines,
+        absent,
+        absent_other,
+        undescended,
+        rerun,
+        warehouse,
+    })
 }
 
 /// Every entry of a damaged record that still reads whole, and each hash kept with the
@@ -268,7 +291,10 @@ fn salvage(bytes: &[u8]) -> (WithheldSet, usize, Vec<String>, usize) {
         // An entry is escaped as written; a line whose escape is broken is read raw, for its hash.
         let line = unescaped.unwrap_or_else(|| raw_text.to_string());
 
-        if matches!(line.split(' ').next(), Some(withholding::UNACCOUNTED | withholding::UNDESCENDED)) {
+        if matches!(
+            line.split(' ').next(),
+            Some(withholding::UNACCOUNTED | withholding::UNDESCENDED)
+        ) {
             continue;
         }
 
@@ -276,21 +302,30 @@ fn salvage(bytes: &[u8]) -> (WithheldSet, usize, Vec<String>, usize) {
             Some((hash, statement, digest)) => {
                 entries.insert(hash.to_string(), (statement.to_string(), digest));
             }
-            None => match line.split(' ').next().filter(|hash| object_utils::is_object_hash(hash)) {
-                Some(hash) if !entries.contains_key(hash) => {
-                    entries.insert(hash.to_string(), (PLACEHOLDER_STATEMENT.to_string(), ChunkDigest::Unknown));
-                    placeholders.push(hash.to_string());
+            None => {
+                match line.split(' ').next().filter(|hash| object_utils::is_object_hash(hash)) {
+                    Some(hash) if !entries.contains_key(hash) => {
+                        entries.insert(
+                            hash.to_string(),
+                            (PLACEHOLDER_STATEMENT.to_string(), ChunkDigest::Unknown),
+                        );
+                        placeholders.push(hash.to_string());
+                    }
+                    Some(_) => {}
+                    None => unreadable += 1,
                 }
-                Some(_) => {}
-                None => unreadable += 1,
-            },
+            }
         }
     }
 
     // A whole entry read after a broken one of the same hash wins over the placeholder.
-    placeholders.retain(|hash| entries.get(hash).is_some_and(|(statement, _)| statement == PLACEHOLDER_STATEMENT));
+    placeholders.retain(|hash| {
+        entries.get(hash).is_some_and(|(statement, _)| statement == PLACEHOLDER_STATEMENT)
+    });
     let salvaged = entries.len() - placeholders.len();
-    let set = WithheldSet::of(entries.into_iter().map(|(hash, (statement, digest))| (hash, statement, digest)));
+    let set = WithheldSet::of(
+        entries.into_iter().map(|(hash, (statement, digest))| (hash, statement, digest)),
+    );
 
     (set, salvaged, placeholders, unreadable)
 }
@@ -315,19 +350,26 @@ fn absent_unheld(withheld: &WithheldSet) -> Result<Unheld, String> {
         withheld: withheld.clone(),
         unavailable: unavailable::read_unavailable()?,
     };
-    let walked = sealed_utils::walk(&[], &tolerated, Unrecorded::Boundary)?
-        .map_err(|damage| format!("object {} is absent, named by {}", damage.hash, damage.named_by))?;
+    let walked = sealed_utils::walk(&[], &tolerated, Unrecorded::Boundary)?.map_err(|damage| {
+        format!("object {} is absent, named by {}", damage.hash, damage.named_by)
+    })?;
 
     let unheld = |hash: &&String| !tolerated.sealed.contains(hash);
     let mut absent: Vec<String> = walked.absent_files.iter().filter(unheld).cloned().collect();
     absent.sort();
     // A hash some entry names as a file and another as a folder is both: its bytes back stop the
     // first counting, never the second, since nothing beneath it was walked.
-    let mut undescended: Vec<String> = walked.absent_trees.iter().chain(&walked.lost_parcels).filter(unheld).cloned().collect();
+    let mut undescended: Vec<String> =
+        walked.absent_trees.iter().chain(&walked.lost_parcels).filter(unheld).cloned().collect();
     undescended.sort();
     undescended.dedup();
-    let mut other: Vec<String> = walked.absent.iter().filter(unheld)
-        .filter(|hash| !walked.absent_files.contains(*hash) && !walked.absent_trees.contains(*hash)).cloned().collect();
+    let mut other: Vec<String> = walked
+        .absent
+        .iter()
+        .filter(unheld)
+        .filter(|hash| !walked.absent_files.contains(*hash) && !walked.absent_trees.contains(*hash))
+        .cloned()
+        .collect();
     other.sort();
 
     Ok(Unheld { absent, absent_other: other, undescended })
@@ -347,14 +389,27 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let root = std::env::temp_dir().join(format!("forklift-withheld-repair-test-{}-{}", name, std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "forklift-withheld-repair-test-{}-{}",
+                name,
+                std::process::id()
+            ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             // The walk reads the bay position, as on any warehouse a host serves.
-            pallet_utils::write_position_for(&Checkout::Main, &pallet_utils::BayPosition::new("main", None)).unwrap();
-            crate::util::park_utils::create_if_not_exists(&root.join(globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+            pallet_utils::write_position_for(
+                &Checkout::Main,
+                &pallet_utils::BayPosition::new("main", None),
+            )
+            .unwrap();
+            crate::util::park_utils::create_if_not_exists(
+                &root.join(globals::FOLDER_NAME_FORKLIFT_ROOT),
+            )
+            .unwrap();
 
             Scratch { root, _scope: scope }
         }
@@ -378,9 +433,12 @@ mod tests {
     }
 
     fn aside() -> Vec<PathBuf> {
-        std::fs::read_dir(globals::forklift_root()).unwrap()
+        std::fs::read_dir(globals::forklift_root())
+            .unwrap()
             .map(|entry| entry.unwrap().path())
-            .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("withheld.damaged-"))
+            .filter(|path| {
+                path.file_name().unwrap().to_string_lossy().starts_with("withheld.damaged-")
+            })
             .collect()
     }
 
@@ -406,15 +464,33 @@ mod tests {
         let repaired = repair_withheld().unwrap();
         let set = withholding::read_withheld().unwrap();
 
-        assert_eq!(set.statement(A), Some("DMCA notice"), "a whole entry read later is kept as written");
+        assert_eq!(
+            set.statement(A),
+            Some("DMCA notice"),
+            "a whole entry read later is kept as written"
+        );
         assert_eq!(set.statement(B), Some(PLACEHOLDER_STATEMENT));
         assert_eq!(set.digest(B), Some(&ChunkDigest::Unknown));
         assert_eq!(set.statement(C), Some("path a\\b"), "read unescaped");
-        assert_eq!(set.statement(E), Some(PLACEHOLDER_STATEMENT), "a statement of bad UTF-8 is not the operator's words");
-        assert_eq!(set.statement(D), Some(PLACEHOLDER_STATEMENT), "a statement cut short is not the operator's words");
-        assert_eq!(set.statement(F), Some(PLACEHOLDER_STATEMENT), "a statement whose escape lost its backslash is not either");
-        assert_eq!((repaired.salvaged, repaired.placeholders.clone(), repaired.unreadable_lines),
-                   (2, vec![B.to_string(), E.to_string(), F.to_string(), D.to_string()], 1));
+        assert_eq!(
+            set.statement(E),
+            Some(PLACEHOLDER_STATEMENT),
+            "a statement of bad UTF-8 is not the operator's words"
+        );
+        assert_eq!(
+            set.statement(D),
+            Some(PLACEHOLDER_STATEMENT),
+            "a statement cut short is not the operator's words"
+        );
+        assert_eq!(
+            set.statement(F),
+            Some(PLACEHOLDER_STATEMENT),
+            "a statement whose escape lost its backslash is not either"
+        );
+        assert_eq!(
+            (repaired.salvaged, repaired.placeholders.clone(), repaired.unreadable_lines),
+            (2, vec![B.to_string(), E.to_string(), F.to_string(), D.to_string()], 1)
+        );
 
         let moved = aside();
         assert_eq!(moved.len(), 1);
@@ -422,10 +498,20 @@ mod tests {
         assert_eq!(repaired.set_aside.as_ref(), Some(&moved[0]));
 
         let report = repaired.report().join("\n");
-        assert!(report.contains(&format!("forklift-server withhold add --root {} {} --statement <statement>", repaired.warehouse, B)), "{}", report);
+        assert!(
+            report.contains(&format!(
+                "forklift-server withhold add --root {} {} --statement <statement>",
+                repaired.warehouse, B
+            )),
+            "{}",
+            report
+        );
         assert!(report.contains("served again"), "{}", report);
 
-        assert!(repair_withheld().unwrap_err().contains("nothing to repair"), "a record that reads is left alone");
+        assert!(
+            repair_withheld().unwrap_err().contains("nothing to repair"),
+            "a record that reads is left alone"
+        );
     }
 
     // Revert: read a missing record as nothing to repair → a served root wedged on the loss.
@@ -464,17 +550,31 @@ mod tests {
         damaged["/forklift-withheld ".len()] = b'5';
         std::fs::write(record(), &damaged).unwrap();
         let repaired = repair_withheld().unwrap();
-        assert_eq!((repaired.salvaged, repaired.unreadable_lines, repaired.unverified), (1, 0, true));
+        assert_eq!(
+            (repaired.salvaged, repaired.unreadable_lines, repaired.unverified),
+            (1, 0, true)
+        );
         assert_eq!(withholding::read_withheld().unwrap().statement(A), Some("statement"));
 
         // Undigested, and digested too: a header that matches its digest but names no newer
         // version is damage all the same. Revert: refuse every other version that matches its
         // digest → a digested "1" wedges the root.
-        for header in ["/forklift-withheld 1", "/forklift-withheld ", "/forklift-withheld 2x", "/forklift-withheld 03", "/forklift-withheld +3"] {
+        for header in [
+            "/forklift-withheld 1",
+            "/forklift-withheld ",
+            "/forklift-withheld 2x",
+            "/forklift-withheld 03",
+            "/forklift-withheld +3",
+        ] {
             let bytes = format!("{}\n{} - statement\n", header, B).into_bytes();
             for bytes in [bytes.clone(), record_utils::with_digest(bytes)] {
                 std::fs::write(record(), &bytes).unwrap();
-                assert_eq!(repair_withheld().unwrap().salvaged, 1, "{:?} is damage, not a newer version", header);
+                assert_eq!(
+                    repair_withheld().unwrap().salvaged,
+                    1,
+                    "{:?} is damage, not a newer version",
+                    header
+                );
                 assert_eq!(withholding::read_withheld().unwrap().statement(B), Some("statement"));
             }
         }
@@ -494,17 +594,32 @@ mod tests {
         assert!(withholding::is_damage(&withholding::read_withheld().unwrap_err()));
 
         let repaired = repair_withheld().unwrap();
-        assert_eq!((repaired.salvaged, repaired.unreadable_lines, repaired.unverified), (1, 0, true));
+        assert_eq!(
+            (repaired.salvaged, repaired.unreadable_lines, repaired.unverified),
+            (1, 0, true)
+        );
         let altered = format!("b{}", &A[1..]);
-        assert_eq!(withholding::read_withheld().unwrap().statement(&altered), Some("court order 7"),
-                   "the altered entry reads whole, so it is kept: the repair cannot tell");
+        assert_eq!(
+            withholding::read_withheld().unwrap().statement(&altered),
+            Some("court order 7"),
+            "the altered entry reads whole, so it is kept: the repair cannot tell"
+        );
         let report = repaired.report().join("\n");
-        assert!(report.contains("did not match its digest") && report.contains("may still have been altered"), "{}", report);
+        assert!(
+            report.contains("did not match its digest")
+                && report.contains("may still have been altered"),
+            "{}",
+            report
+        );
 
         // A record from before the digest has none to fail, so nothing says an entry was altered.
         // Revert: take every damaged record for one that failed its digest → a false alarm over
         // every record written before the digest.
-        std::fs::write(record(), record_utils::to_bytes("withheld", 2, [format!("{} - court order 7", A)])).unwrap();
+        std::fs::write(
+            record(),
+            record_utils::to_bytes("withheld", 2, [format!("{} - court order 7", A)]),
+        )
+        .unwrap();
         let repaired = repair_withheld().unwrap();
         assert_eq!((repaired.salvaged, repaired.unverified), (1, false));
         assert!(!repaired.report().join("\n").contains("did not match its digest"));
@@ -519,7 +634,12 @@ mod tests {
         let _serving = ServeLock::acquire().unwrap();
         let error = repair_withheld().unwrap_err();
         let (code, message, _) = crate::error::deframe(&error).expect("a coded refusal");
-        assert_eq!((code, message.starts_with("Refusing to repair the record of withheld content")), ("serve_locked", true), "{}", error);
+        assert_eq!(
+            (code, message.starts_with("Refusing to repair the record of withheld content")),
+            ("serve_locked", true),
+            "{}",
+            error
+        );
         assert_eq!(std::fs::read(record()).unwrap(), b"garbage");
     }
 
@@ -546,8 +666,13 @@ mod tests {
     }
 
     fn point_main(parcel: &str) {
-        pallet_utils::tests::update_pallet_head_unverified("main", pallet_utils::get_pallet_head("main").unwrap().as_deref(),
-            parcel, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::tests::update_pallet_head_unverified(
+            "main",
+            pallet_utils::get_pallet_head("main").unwrap().as_deref(),
+            parcel,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
     }
 
     /// Lose the record, repair it, and return the repair and how many things a server's gate counts.
@@ -571,13 +696,29 @@ mod tests {
             delete(&film);
 
             let (repaired, count) = lose_and_repair();
-            assert_eq!((repaired.absent.clone(), repaired.undescended.clone(), count), (vec![film.clone()], Vec::new(), 1), "{}", arm);
-            assert_eq!(withholding::read_withheld().unwrap().unaccounted().collect::<Vec<_>>(), vec![&film], "{}", arm);
+            assert_eq!(
+                (repaired.absent.clone(), repaired.undescended.clone(), count),
+                (vec![film.clone()], Vec::new(), 1),
+                "{}",
+                arm
+            );
+            assert_eq!(
+                withholding::read_withheld().unwrap().unaccounted().collect::<Vec<_>>(),
+                vec![&film],
+                "{}",
+                arm
+            );
 
             match arm {
-                "withheld" => { withholding::withhold(&film, "court order").unwrap(); }
-                "applied" => { applied_redactions::apply_for_test(&[&film]); }
-                _ => { store_blob(&content); }
+                "withheld" => {
+                    withholding::withhold(&film, "court order").unwrap();
+                }
+                "applied" => {
+                    applied_redactions::apply_for_test(&[&film]);
+                }
+                _ => {
+                    store_blob(&content);
+                }
             }
             assert_eq!(withholding::unaccounted_count().unwrap(), 0, "{}", arm);
         }
@@ -597,17 +738,33 @@ mod tests {
 
         // No history names the film any more; it counts until a repair walks again.
         file_utils::remove_file(globals::forklift_root().join("pallets").join("main")).unwrap();
-        file_utils::remove_file(globals::forklift_root().join("pallets-copy").join("main")).unwrap();
+        file_utils::remove_file(globals::forklift_root().join("pallets-copy").join("main"))
+            .unwrap();
         assert_eq!(withholding::unaccounted_count().unwrap(), 1);
 
         let rerun = repair_withheld().unwrap();
-        assert!(rerun.rerun && rerun.set_aside.is_none() && rerun.absent.is_empty(), "{:?}", rerun.report());
+        assert!(
+            rerun.rerun && rerun.set_aside.is_none() && rerun.absent.is_empty(),
+            "{:?}",
+            rerun.report()
+        );
         assert!(aside().is_empty(), "a record that reads whole is not damaged");
-        assert!(rerun.report().join("\n").contains("reads whole; walked the history again"), "{:?}", rerun.report());
+        assert!(
+            rerun.report().join("\n").contains("reads whole; walked the history again"),
+            "{:?}",
+            rerun.report()
+        );
         assert_eq!(withholding::unaccounted_count().unwrap(), 0);
-        assert_eq!(withholding::read_withheld().unwrap().statement(A), Some("court order"), "its entries are kept");
+        assert_eq!(
+            withholding::read_withheld().unwrap().statement(A),
+            Some("court order"),
+            "its entries are kept"
+        );
 
-        assert!(repair_withheld().unwrap_err().contains("nothing to repair"), "nothing is left to walk again for");
+        assert!(
+            repair_withheld().unwrap_err().contains("nothing to repair"),
+            "nothing is left to walk again for"
+        );
 
         // A file back counts nothing, yet its line still reruns the repair, which drops it: else it
         // lingers unlisted, to count again once the bytes go. Revert: rerun only for an outstanding
@@ -620,7 +777,11 @@ mod tests {
         assert_eq!(withholding::unaccounted_count().unwrap(), 0);
         let rerun = repair_withheld().unwrap();
         assert!(rerun.rerun && rerun.absent.is_empty(), "{:?}", rerun.report());
-        assert_eq!(withholding::read_withheld().unwrap().unaccounted().count(), 0, "the walk finds it present");
+        assert_eq!(
+            withholding::read_withheld().unwrap().unaccounted().count(),
+            0,
+            "the walk finds it present"
+        );
     }
 
     // Revert: salvage a repair's line as an entry, its second token the hash → what the record left
@@ -630,14 +791,28 @@ mod tests {
     fn a_damaged_record_drops_every_line_a_repair_wrote() {
         let _scratch = Scratch::new("drops");
         assert!(tombstone_utils::mark_served(true).unwrap());
-        std::fs::write(record(), format!("/forklift-withheld 4\n{} - court order\nunaccounted {}\nundescended {}\n{} 1", A, B, C, D)).unwrap();
+        std::fs::write(
+            record(),
+            format!(
+                "/forklift-withheld 4\n{} - court order\nunaccounted {}\nundescended {}\n{} 1",
+                A, B, C, D
+            ),
+        )
+        .unwrap();
         assert!(withholding::is_damage(&withholding::read_withheld().unwrap_err()));
 
         let repaired = repair_withheld().unwrap();
-        assert_eq!((repaired.salvaged, repaired.placeholders.clone(), repaired.unreadable_lines), (1, vec![D.to_string()], 0));
+        assert_eq!(
+            (repaired.salvaged, repaired.placeholders.clone(), repaired.unreadable_lines),
+            (1, vec![D.to_string()], 0)
+        );
         let set = withholding::read_withheld().unwrap();
         assert!(!set.contains(B) && !set.contains(C), "neither line is a takedown");
-        assert_eq!((set.unaccounted().count(), set.undescended().count()), (0, 0), "the walk finds neither");
+        assert_eq!(
+            (set.unaccounted().count(), set.undescended().count()),
+            (0, 0),
+            "the walk finds neither"
+        );
     }
 
     // A file a takedown withheld, whose entry was lost and whose bytes were deleted, sitting only
@@ -646,7 +821,8 @@ mod tests {
     // a mirror's history this warehouse never held keeps it from being served; judge a gap by its
     // root alone → a lost parent of present history, a mirror root too, is not recorded.
     #[test]
-    fn a_takedown_beneath_an_absent_boundary_counts_and_a_gap_only_a_mirror_root_reaches_does_not() {
+    fn a_takedown_beneath_an_absent_boundary_counts_and_a_gap_only_a_mirror_root_reaches_does_not()
+    {
         let film = || store_blob("a film beneath what the walk cannot see past");
 
         // Beneath an absent tree.
@@ -659,7 +835,10 @@ mod tests {
             delete(&film);
             delete(&folder);
             let (repaired, count) = lose_and_repair();
-            assert_eq!((repaired.absent.clone(), repaired.undescended.clone(), count), (Vec::new(), vec![folder.clone()], 1));
+            assert_eq!(
+                (repaired.absent.clone(), repaired.undescended.clone(), count),
+                (Vec::new(), vec![folder.clone()], 1)
+            );
             let report = repaired.report().join("\n");
             assert!(report.contains("1 folder or part of history the history here names is absent, and nothing beneath it \
                 could be walked, so a file a lost entry withheld may sit there unseen. It is recorded as undescended, and this warehouse \
@@ -671,7 +850,10 @@ mod tests {
             assert_eq!(store_tree(&[("film.mkv", &film, DirEntryType::Normal)]), folder);
             assert_eq!(withholding::unaccounted_count().unwrap(), 1);
             let rerun = repair_withheld().unwrap();
-            assert_eq!((rerun.absent.clone(), rerun.undescended.clone()), (vec![film.clone()], Vec::new()));
+            assert_eq!(
+                (rerun.absent.clone(), rerun.undescended.clone()),
+                (vec![film.clone()], Vec::new())
+            );
             assert_eq!(withholding::unaccounted_count().unwrap(), 1, "now for the file beneath it");
         }
 
@@ -682,10 +864,16 @@ mod tests {
             let _scratch = Scratch::new("both");
             assert!(tombstone_utils::mark_served(true).unwrap());
             let folder = store_tree(&[("film.mkv", &film(), DirEntryType::Normal)]);
-            store_root_parcel(&store_tree(&[("as-file", &folder, DirEntryType::Normal), ("films", &folder, DirEntryType::Tree)]));
+            store_root_parcel(&store_tree(&[
+                ("as-file", &folder, DirEntryType::Normal),
+                ("films", &folder, DirEntryType::Tree),
+            ]));
             delete(&folder);
             let (repaired, count) = lose_and_repair();
-            assert_eq!((repaired.absent.clone(), repaired.undescended.clone(), count), (vec![folder.clone()], vec![folder.clone()], 2));
+            assert_eq!(
+                (repaired.absent.clone(), repaired.undescended.clone(), count),
+                (vec![folder.clone()], vec![folder.clone()], 2)
+            );
 
             // Withheld as the file, it is still a folder nothing beneath which was walked, whichever
             // entry the walk meets first. Revert: judge a hash met again as a tree by `absent` alone
@@ -693,7 +881,10 @@ mod tests {
             withholding::withhold(&folder, "court order").unwrap();
             assert_eq!(withholding::unaccounted_count().unwrap(), 1);
             let rerun = repair_withheld().unwrap();
-            assert_eq!((rerun.absent.clone(), rerun.undescended.clone()), (Vec::new(), vec![folder.clone()]));
+            assert_eq!(
+                (rerun.absent.clone(), rerun.undescended.clone()),
+                (Vec::new(), vec![folder.clone()])
+            );
             assert_eq!(withholding::unaccounted_count().unwrap(), 1);
         }
 
@@ -706,18 +897,26 @@ mod tests {
             delete(&film);
             delete(&head);
             let (repaired, count) = lose_and_repair();
-            assert_eq!((repaired.absent.clone(), repaired.undescended.clone(), count), (Vec::new(), vec![head], 1));
+            assert_eq!(
+                (repaired.absent.clone(), repaired.undescended.clone(), count),
+                (Vec::new(), vec![head], 1)
+            );
         }
 
         // Only a mirror root reaches it: history a mirror may never have fetched.
         {
             let _scratch = Scratch::new("mirror");
             assert!(tombstone_utils::mark_served(true).unwrap());
-            let mirrored = store_parcel(&store_tree(&[("film.mkv", &film(), DirEntryType::Normal)]), &[]);
+            let mirrored =
+                store_parcel(&store_tree(&[("film.mkv", &film(), DirEntryType::Normal)]), &[]);
             delete(&mirrored);
-            crate::util::mirror_utils::write_mirror_roots(&[("main".to_string(), mirrored)].into()).unwrap();
+            crate::util::mirror_utils::write_mirror_roots(&[("main".to_string(), mirrored)].into())
+                .unwrap();
             let (repaired, count) = lose_and_repair();
-            assert_eq!((repaired.undescended.clone(), repaired.absent_other.clone(), count), (Vec::new(), Vec::new(), 0));
+            assert_eq!(
+                (repaired.undescended.clone(), repaired.absent_other.clone(), count),
+                (Vec::new(), Vec::new(), 0)
+            );
         }
 
         // A mirror root that is also the parent of a present parcel a pallet holds. The walk seeds
@@ -725,9 +924,13 @@ mod tests {
         {
             let _scratch = Scratch::new("parent");
             assert!(tombstone_utils::mark_served(true).unwrap());
-            let lost = store_parcel(&store_tree(&[("film.mkv", &film(), DirEntryType::Normal)]), &[]);
+            let lost =
+                store_parcel(&store_tree(&[("film.mkv", &film(), DirEntryType::Normal)]), &[]);
             delete(&lost);
-            crate::util::mirror_utils::write_mirror_roots(&[("main".to_string(), lost.clone())].into()).unwrap();
+            crate::util::mirror_utils::write_mirror_roots(
+                &[("main".to_string(), lost.clone())].into(),
+            )
+            .unwrap();
             point_main(&store_parcel(&store_tree(&[]), &[&lost]));
             let (repaired, count) = lose_and_repair();
             assert_eq!((repaired.undescended.clone(), count), (vec![lost], 1));

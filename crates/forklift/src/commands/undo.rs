@@ -1,11 +1,11 @@
-use serde::Serialize;
+use crate::commands::merge_abort::{self, MergeKind};
+use crate::commands::shift;
+use crate::output::{self, CommandOutput};
 use forklift_core::error::sanitize;
 use forklift_core::util::journal_utils;
 use forklift_core::util::lock_utils::StoreAccessLock;
 use forklift_core::util::{object_utils, pallet_utils};
-use crate::commands::merge_abort::{self, MergeKind};
-use crate::commands::shift;
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 /// Handle the undo command (§7.8): reverse the last state-changing operation, using the
 /// undo journal. `undo` spans `stack`, `consolidate`, `cherry-pick`, `shift` and a pallet delete —
@@ -44,13 +44,16 @@ use crate::output::{self, CommandOutput};
 /// * `Ok(())`      - If an operation was undone.
 /// * `Err(String)` - If there is nothing to undo, the journal cannot be read, the bay has moved
 ///                   past the last entry, or the reversal failed.
-pub async fn handle_command(as_name: Option<&str>, store_access: &StoreAccessLock) -> Result<(), String> {
+pub async fn handle_command(
+    as_name: Option<&str>,
+    store_access: &StoreAccessLock,
+) -> Result<(), String> {
     let Some(entry) = journal_utils::peek()? else {
         return Err(
             "There is nothing to undo: the undo journal is empty. Only stack, consolidate, \
             pick, shift and a pallet delete are journaled, and a pallet's first parcel \
             cannot be undone."
-                .to_string()
+                .to_string(),
         );
     };
 
@@ -118,7 +121,8 @@ pub async fn handle_command(as_name: Option<&str>, store_access: &StoreAccessLoc
 
     if journal_utils::left_in_progress(&entry) {
         // The abort pops the entry itself, before its first change.
-        let kind = match entry.after.consolidation.is_some() && entry.before.consolidation.is_none() {
+        let kind = match entry.after.consolidation.is_some() && entry.before.consolidation.is_none()
+        {
             true => MergeKind::Consolidation,
             false => MergeKind::Pick,
         };
@@ -145,7 +149,9 @@ pub async fn handle_command(as_name: Option<&str>, store_access: &StoreAccessLoc
     // entry left. An operation that moved no head takes no parcel off the pallet (one that stopped
     // at conflicts was aborted above).
     let undone = match entry.after.current_head() {
-        Some(after) if entry.before.head(&entry.after.current_pallet) != Some(after) => after.clone(),
+        Some(after) if entry.before.head(&entry.after.current_pallet) != Some(after) => {
+            after.clone()
+        }
         _ => String::new(),
     };
 
@@ -153,7 +159,8 @@ pub async fn handle_command(as_name: Option<&str>, store_access: &StoreAccessLoc
     journal_utils::pop()?;
 
     let head = pallet_utils::read_position()?.base.unwrap_or_default();
-    let description = object_utils::load_parcel(&undone).ok()
+    let description = object_utils::load_parcel(&undone)
+        .ok()
         .and_then(|parcel| parcel.description)
         .unwrap_or_default();
 
@@ -219,7 +226,10 @@ pub(crate) struct Undone {
 impl CommandOutput for Undone {
     fn render_human(&self) {
         if self.op == journal_utils::DELETE_OP && self.restored_as == self.restored {
-            println!("Undid delete — pallet \"{}\" is back at {}.", self.restored, self.restored_head);
+            println!(
+                "Undid delete — pallet \"{}\" is back at {}.",
+                self.restored, self.restored_head
+            );
             return;
         }
 
@@ -243,13 +253,21 @@ impl CommandOutput for Undone {
         println!("Undid {} on pallet \"{}\".", self.op, self.pallet);
 
         if let Some(put_back) = self.put_back {
-            println!("The {} it left in progress is aborted: the {} file(s) it touched are back at the head ({}).", self.op, put_back, self.head);
+            println!(
+                "The {} it left in progress is aborted: the {} file(s) it touched are back at the head ({}).",
+                self.op, put_back, self.head
+            );
             return;
         }
 
         if self.undone.is_empty() {
-            println!("The pallet head is unchanged ({}); the {} is no longer in progress.", self.head, self.op);
-            println!("The working directory is left as it is — resolve or restore it as you see fit.");
+            println!(
+                "The pallet head is unchanged ({}); the {} is no longer in progress.",
+                self.head, self.op
+            );
+            println!(
+                "The working directory is left as it is — resolve or restore it as you see fit."
+            );
             return;
         }
 
@@ -260,17 +278,16 @@ impl CommandOutput for Undone {
         }
 
         println!("The pallet head is now {}.", self.head);
-        println!("Its changes are staged again — \"forklift stack\" to redo, or adjust them first.");
+        println!(
+            "Its changes are staged again — \"forklift stack\" to redo, or adjust them first."
+        );
     }
 }
-
 
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<Undone>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<Undone>()]
 }
 
 #[cfg(test)]
@@ -298,34 +315,83 @@ mod tests {
         let one = test_support::store_parcel(&tree, &[]);
         let two = test_support::store_parcel(&tree, &[&one]);
         let three = test_support::store_parcel(&tree, &[&two]);
-        pallet_utils::update_pallet_head("zeta", None, &one, &pallet_utils::RefPreconditions::NONE).unwrap();
-        pallet_utils::write_position(&pallet_utils::BayPosition::new("zeta", Some(one.clone()))).unwrap();
-        let (alpha_a, alpha_b) = (test_support::store_parcel(&tree, &[&one]), test_support::store_parcel(&tree, &[&two]));
-        pallet_utils::update_pallet_head("alpha", None, &alpha_a, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_pallet_head("zeta", None, &one, &pallet_utils::RefPreconditions::NONE)
+            .unwrap();
+        pallet_utils::write_position(&pallet_utils::BayPosition::new("zeta", Some(one.clone())))
+            .unwrap();
+        let (alpha_a, alpha_b) = (
+            test_support::store_parcel(&tree, &[&one]),
+            test_support::store_parcel(&tree, &[&two]),
+        );
+        pallet_utils::update_pallet_head(
+            "alpha",
+            None,
+            &alpha_a,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         let before = journal_utils::capture().unwrap();
-        pallet_utils::update_pallet_head("zeta", Some(&one), &two, &pallet_utils::RefPreconditions::NONE).unwrap();
-        pallet_utils::write_position(&pallet_utils::BayPosition::new("zeta", Some(two.clone()))).unwrap();
-        pallet_utils::update_pallet_head("alpha", Some(&alpha_a), &alpha_b, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_pallet_head(
+            "zeta",
+            Some(&one),
+            &two,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+        pallet_utils::write_position(&pallet_utils::BayPosition::new("zeta", Some(two.clone())))
+            .unwrap();
+        pallet_utils::update_pallet_head(
+            "alpha",
+            Some(&alpha_a),
+            &alpha_b,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         journal_utils::push_if_changed("stack", before).unwrap();
         let journaled = journal_utils::peek().unwrap();
 
         // Another bay stacks on "zeta" between the gate and the restore.
         let (on, moved_to) = (two.clone(), three.clone());
-        AFTER_GATE.with(|seam| seam.set(Some(Box::new(move || {
-            pallet_utils::update_pallet_head("zeta", Some(&on), &moved_to, &pallet_utils::RefPreconditions::NONE).unwrap();
-        }))));
+        AFTER_GATE.with(|seam| {
+            seam.set(Some(Box::new(move || {
+                pallet_utils::update_pallet_head(
+                    "zeta",
+                    Some(&on),
+                    &moved_to,
+                    &pallet_utils::RefPreconditions::NONE,
+                )
+                .unwrap();
+            })))
+        });
 
-        let error = test_support::block_on(handle_command(None, &StoreAccessLock::shared(|| {}).unwrap())).expect_err("the undo must be refused");
+        let error =
+            test_support::block_on(handle_command(None, &StoreAccessLock::shared(|| {}).unwrap()))
+                .expect_err("the undo must be refused");
         assert!(error.contains("has moved since"), "{}", error);
 
-        assert_eq!(pallet_utils::get_pallet_head("zeta").unwrap(), Some(three), "the other bay's head must stand");
-        assert_eq!(pallet_utils::get_pallet_head("alpha").unwrap(), Some(alpha_b), "no other ref may be restored");
-        assert_eq!(pallet_utils::read_position().unwrap(), pallet_utils::BayPosition::new("zeta", Some(two)),
-            "the bay still stands where the operation left it");
+        assert_eq!(
+            pallet_utils::get_pallet_head("zeta").unwrap(),
+            Some(three),
+            "the other bay's head must stand"
+        );
+        assert_eq!(
+            pallet_utils::get_pallet_head("alpha").unwrap(),
+            Some(alpha_b),
+            "no other ref may be restored"
+        );
+        assert_eq!(
+            pallet_utils::read_position().unwrap(),
+            pallet_utils::BayPosition::new("zeta", Some(two)),
+            "the bay still stands where the operation left it"
+        );
         // Revert: judge the withdrawal by entry.after's heads → the entry stays marked, since
         // "zeta" was moved before the attempt rather than by it.
-        assert_eq!(journal_utils::peek().unwrap(), journaled, "a refused undo must keep its entry, unmarked");
+        assert_eq!(
+            journal_utils::peek().unwrap(),
+            journaled,
+            "a refused undo must keep its entry, unmarked"
+        );
     }
     #[test]
     fn undo_of_a_delete_whose_history_is_gone_refuses_and_keeps_its_entry() {
@@ -340,9 +406,18 @@ mod tests {
         let freed = test_support::store_parcel(&hash('f'), &[]);
         test_support::write_ref_unchecked("side", &freed);
         let entry = journal_utils::delete_entry("side", &freed).unwrap();
-        pallet_utils::remove_pallet_head_in(pallet_utils::PalletNamespace::User, "side", &freed, &none, Some(&entry)).unwrap();
+        pallet_utils::remove_pallet_head_in(
+            pallet_utils::PalletNamespace::User,
+            "side",
+            &freed,
+            &none,
+            Some(&entry),
+        )
+        .unwrap();
 
-        let error = test_support::block_on(handle_command(None, &StoreAccessLock::shared(|| {}).unwrap())).expect_err("the undo must refuse");
+        let error =
+            test_support::block_on(handle_command(None, &StoreAccessLock::shared(|| {}).unwrap()))
+                .expect_err("the undo must refuse");
         assert!(error.contains("is no longer complete in this warehouse"), "{}", error);
         assert!(error.contains("forklift lower side"), "{}", error);
         assert_eq!(pallet_utils::get_pallet_head("side").unwrap(), None, "nothing was created");
@@ -367,12 +442,26 @@ mod tests {
         pallet_utils::update_pallet_head("side", None, &side, &none).unwrap();
         pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(main))).unwrap();
         let entry = journal_utils::delete_entry("side", &side).unwrap();
-        pallet_utils::remove_pallet_head_in(pallet_utils::PalletNamespace::User, "side", &side, &none, Some(&entry)).unwrap();
-        assert_eq!(forklift_core::util::tombstone_utils::tombstone_heads().unwrap(), vec![side.clone()]);
+        pallet_utils::remove_pallet_head_in(
+            pallet_utils::PalletNamespace::User,
+            "side",
+            &side,
+            &none,
+            Some(&entry),
+        )
+        .unwrap();
+        assert_eq!(
+            forklift_core::util::tombstone_utils::tombstone_heads().unwrap(),
+            vec![side.clone()]
+        );
 
-        test_support::block_on(handle_command(None, &StoreAccessLock::shared(|| {}).unwrap())).expect("the undo restores the pallet");
+        test_support::block_on(handle_command(None, &StoreAccessLock::shared(|| {}).unwrap()))
+            .expect("the undo restores the pallet");
 
         assert_eq!(pallet_utils::get_pallet_head("side").unwrap(), Some(side));
-        assert!(forklift_core::util::tombstone_utils::read_tombstones().unwrap().is_empty(), "the tombstone is cleared");
+        assert!(
+            forklift_core::util::tombstone_utils::read_tombstones().unwrap().is_empty(),
+            "the tombstone is cleared"
+        );
     }
 }

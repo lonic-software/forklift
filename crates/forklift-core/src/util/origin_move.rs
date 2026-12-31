@@ -24,11 +24,11 @@
 //! started rewriting: every writer refuses as under one, and the next move finishes it. One a
 //! newer Forklift wrote, in a version this build does not know, is refused and never taken over.
 
-use std::path::PathBuf;
 use crate::error::{CoreError, RefusalCode};
 use crate::globals;
 use crate::util::lock_utils::{MoveLock, RefLock};
 use crate::util::{file_utils, origin_utils, record_utils, sign_utils};
+use std::path::PathBuf;
 
 /// The intent's file name in the shared forklift root, and its [`record_utils`] kind and version.
 pub const FILE_NAME: &str = "origin-move";
@@ -108,19 +108,26 @@ fn read_recorded() -> Result<Recorded, String> {
                     .strip_prefix(&format!("/forklift-{} ", RECORD))
                     // Only a version this record's writers could have written: digits alone, no
                     // leading zero, which `parse` would otherwise accept along with a sign.
-                    .filter(|version| version.bytes().all(|b| b.is_ascii_digit()) && !version.starts_with('0'))
+                    .filter(|version| {
+                        version.bytes().all(|b| b.is_ascii_digit()) && !version.starts_with('0')
+                    })
                     .and_then(|version| version.parse::<u32>().ok())
                     .is_some_and(|version| version > VERSION),
                 _ => false,
             };
 
-            return Ok(if newer { Recorded::Newer(e.describe()) } else { Recorded::Damaged(e.describe()) });
+            return Ok(if newer {
+                Recorded::Newer(e.describe())
+            } else {
+                Recorded::Damaged(e.describe())
+            });
         }
     };
 
     if !(2..=3).contains(&entries.len()) {
         return Ok(Recorded::Damaged(format!(
-            "holds {} entries where it should hold a token, a phase and perhaps a target.", entries.len()
+            "holds {} entries where it should hold a token, a phase and perhaps a target.",
+            entries.len()
         )));
     }
 
@@ -128,7 +135,9 @@ fn read_recorded() -> Result<Recorded, String> {
     let (token, phase, target) = (entries.next().unwrap(), entries.next().unwrap(), entries.next());
 
     let token = match token.strip_prefix("token ") {
-        Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => hex.to_string(),
+        Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            hex.to_string()
+        }
         _ => return Ok(Recorded::Damaged("does not open with a move's owner token.".to_string())),
     };
 
@@ -139,7 +148,11 @@ fn read_recorded() -> Result<Recorded, String> {
     let target = match target.as_deref().map(|target| target.strip_prefix("target ")) {
         None => None,
         Some(Some(url)) if !url.is_empty() => Some(url.to_string()),
-        Some(_) => return Ok(Recorded::Damaged("names no server the move takes as the origin.".to_string())),
+        Some(_) => {
+            return Ok(Recorded::Damaged(
+                "names no server the move takes as the origin.".to_string(),
+            ));
+        }
     };
 
     if target.is_none() && phase == Phase::Checking {
@@ -168,8 +181,11 @@ fn write_intent(_lock: &RefLock, intent: &Intent) -> Result<(), String> {
         .into_iter()
         .chain(intent.target.iter().map(|target| format!("target {}", target)));
 
-    file_utils::replace_file_atomically(&intent_path(), &record_utils::to_bytes(RECORD, VERSION, entries))
-        .map_err(|e| format!("Error while recording the move of this warehouse's origin: {}", e))
+    file_utils::replace_file_atomically(
+        &intent_path(),
+        &record_utils::to_bytes(RECORD, VERSION, entries),
+    )
+    .map_err(|e| format!("Error while recording the move of this warehouse's origin: {}", e))
 }
 
 fn remove_intent(_lock: &RefLock) -> Result<(), String> {
@@ -205,12 +221,22 @@ fn new_token() -> String {
 /// * `Ok((MoveToken, Phase))` - This move's token, and the phase it starts in.
 /// * `Err(String)`            - If the intent cannot be read or written, or a newer Forklift wrote
 ///   it, which only that Forklift may finish.
-pub fn begin(_move_lock: &MoveLock, lock: &RefLock, target: &str) -> Result<(MoveToken, Phase), String> {
+pub fn begin(
+    _move_lock: &MoveLock,
+    lock: &RefLock,
+    target: &str,
+) -> Result<(MoveToken, Phase), String> {
     let intent = match read_recorded()? {
-        Recorded::Intent(intent) if intent.phase == Phase::Rewriting => return Ok((MoveToken(intent.token), Phase::Rewriting)),
+        Recorded::Intent(intent) if intent.phase == Phase::Rewriting => {
+            return Ok((MoveToken(intent.token), Phase::Rewriting));
+        }
         Recorded::Newer(what) => return Err(String::from(newer_refusal(&what))),
-        Recorded::Damaged(_) => Intent { token: new_token(), phase: Phase::Rewriting, target: None },
-        Recorded::Absent | Recorded::Intent(_) => Intent { token: new_token(), phase: Phase::Checking, target: Some(target.to_string()) },
+        Recorded::Damaged(_) => {
+            Intent { token: new_token(), phase: Phase::Rewriting, target: None }
+        }
+        Recorded::Absent | Recorded::Intent(_) => {
+            Intent { token: new_token(), phase: Phase::Checking, target: Some(target.to_string()) }
+        }
     };
 
     write_intent(lock, &intent)?;
@@ -224,8 +250,11 @@ fn owned(token: &MoveToken) -> Result<Intent, String> {
         Recorded::Intent(intent) if intent.token == token.0 => Ok(intent),
         Recorded::Damaged(what) => Err(String::from(damaged_refusal(&what))),
         Recorded::Newer(what) => Err(String::from(newer_refusal(&what))),
-        Recorded::Absent | Recorded::Intent(_) => Err("This move no longer owns the record of the origin's move; nothing was rewritten. \
-            Run the move again.".to_string()),
+        Recorded::Absent | Recorded::Intent(_) => {
+            Err("This move no longer owns the record of the origin's move; nothing was rewritten. \
+            Run the move again."
+                .to_string())
+        }
     }
 }
 
@@ -238,7 +267,10 @@ pub fn set_rewriting(lock: &RefLock, token: &MoveToken, target: &str) -> Result<
         return Ok(());
     }
 
-    write_intent(lock, &Intent { phase: Phase::Rewriting, target: Some(target.to_string()), ..intent })
+    write_intent(
+        lock,
+        &Intent { phase: Phase::Rewriting, target: Some(target.to_string()), ..intent },
+    )
 }
 
 /// Confirm that `token` owns the intent, that the move is rewriting, and that `url` names the
@@ -249,7 +281,9 @@ pub fn require_rewriting(_lock: &RefLock, token: &MoveToken, url: &str) -> Resul
 
     let why = match (intent.phase, intent.target.as_deref()) {
         (Phase::Checking, _) => "the move has not started rewriting it".to_string(),
-        (Phase::Rewriting, None) => "the move has not checked a server to rewrite it to".to_string(),
+        (Phase::Rewriting, None) => {
+            "the move has not checked a server to rewrite it to".to_string()
+        }
         (Phase::Rewriting, Some(target)) if origin_utils::same_remote(target, url) => return Ok(()),
         (Phase::Rewriting, Some(target)) => format!("the move is rewriting it to \"{}\"", target),
     };
@@ -304,12 +338,16 @@ pub fn abort(_move_lock: &MoveLock, lock: &RefLock) -> Result<Option<Intent>, St
 /// a record a move checks, while `intent` is recorded.
 pub fn pending_refusal(intent: &Intent) -> CoreError {
     let Some(target) = &intent.target else {
-        return damaged_refusal("was taken over from a damaged record by a move that has not checked its server.");
+        return damaged_refusal(
+            "was taken over from a damaged record by a move that has not checked its server.",
+        );
     };
     let finish = format!("Finish the move with \"forklift remote move {}\"", target);
     let next_step = match intent.phase {
         Phase::Checking => format!("{}, or abandon it with \"forklift remote abort\".", finish),
-        Phase::Rewriting => format!("{}; it has started rewriting the origin, so it cannot be abandoned.", finish),
+        Phase::Rewriting => {
+            format!("{}; it has started rewriting the origin, so it cannot be abandoned.", finish)
+        }
     };
 
     CoreError::refusal(
@@ -317,7 +355,8 @@ pub fn pending_refusal(intent: &Intent) -> CoreError {
         format!(
             "A move of this warehouse's origin to \"{}\" has not finished (it was {} when it stopped), \
             so nothing fetches, talks to the remote or changes what the move checks until it does.",
-            target, intent.phase.as_str()
+            target,
+            intent.phase.as_str()
         ),
         next_step,
     )
@@ -405,7 +444,11 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let root = std::env::temp_dir().join(format!("forklift-origin-move-{}-{}", name, std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "forklift-origin-move-{}-{}",
+                name,
+                std::process::id()
+            ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = globals::StorageRootScope::enter(&root);
@@ -455,19 +498,41 @@ mod tests {
         let (second, phase) = begin(&move_lock, &lock, "http://second.example").unwrap();
         assert_eq!(phase, Phase::Checking);
         assert_ne!(second, first, "a replaced intent gets a new token");
-        assert!(set_rewriting(&lock, &first, "http://first.example").is_err(), "the replaced move no longer owns it");
+        assert!(
+            set_rewriting(&lock, &first, "http://first.example").is_err(),
+            "the replaced move no longer owns it"
+        );
         assert_eq!(read_intent().unwrap().unwrap().phase, Phase::Checking);
 
         set_rewriting(&lock, &second, "http://second.example").unwrap();
         assert_eq!(abandon(&lock, &second).unwrap(), false, "a failure keeps a rewriting intent");
-        assert_eq!(abort(&move_lock, &lock).unwrap().map(|intent| intent.phase), Some(Phase::Rewriting));
-        assert_eq!(read_intent().unwrap().unwrap().phase, Phase::Rewriting, "an abort keeps it too");
+        assert_eq!(
+            abort(&move_lock, &lock).unwrap().map(|intent| intent.phase),
+            Some(Phase::Rewriting)
+        );
+        assert_eq!(
+            read_intent().unwrap().unwrap().phase,
+            Phase::Rewriting,
+            "an abort keeps it too"
+        );
 
         let (adopted, phase) = begin(&move_lock, &lock, "http://third.example").unwrap();
-        assert_eq!((adopted.0.as_str(), phase), (second.0.as_str(), Phase::Rewriting), "adopted with its phase");
-        assert_eq!(read_intent().unwrap().unwrap().target.as_deref(), Some("http://second.example"), "the target stays until checked");
+        assert_eq!(
+            (adopted.0.as_str(), phase),
+            (second.0.as_str(), Phase::Rewriting),
+            "adopted with its phase"
+        );
+        assert_eq!(
+            read_intent().unwrap().unwrap().target.as_deref(),
+            Some("http://second.example"),
+            "the target stays until checked"
+        );
         set_rewriting(&lock, &adopted, "http://third.example").unwrap();
-        assert_eq!(read_intent().unwrap().unwrap().target.as_deref(), Some("http://third.example"), "and is switched once it is");
+        assert_eq!(
+            read_intent().unwrap().unwrap().target.as_deref(),
+            Some("http://third.example"),
+            "and is switched once it is"
+        );
 
         finish(&lock, &adopted).unwrap();
         assert_eq!(read_intent().unwrap(), None);
@@ -476,13 +541,17 @@ mod tests {
         assert_eq!(abandon(&lock, &third).unwrap(), true, "a failure clears a checking intent");
         assert_eq!(read_intent().unwrap(), None);
         begin(&move_lock, &lock, "http://third.example").unwrap();
-        assert_eq!(abort(&move_lock, &lock).unwrap().map(|intent| intent.phase), Some(Phase::Checking));
+        assert_eq!(
+            abort(&move_lock, &lock).unwrap().map(|intent| intent.phase),
+            Some(Phase::Checking)
+        );
         assert_eq!(read_intent().unwrap(), None);
         assert_eq!(abort(&move_lock, &lock).unwrap(), None);
 
         // No one can tell how far the move behind a damaged intent got: an abort keeps it, naming
         // the move that finishes it, and the next move takes it over as rewriting.
-        std::fs::write(intent_path(), record_utils::to_bytes(RECORD, VERSION, ["token ab"])).unwrap();
+        std::fs::write(intent_path(), record_utils::to_bytes(RECORD, VERSION, ["token ab"]))
+            .unwrap();
         let kept = abort(&move_lock, &lock).unwrap_err();
         assert!(kept.contains("remote move <url>") && kept.contains(FILE_NAME), "{}", kept);
         assert_eq!(refusal_code(kept), Some(RefusalCode::OriginMovePending));
@@ -490,9 +559,17 @@ mod tests {
         let (taken, phase) = begin(&move_lock, &lock, "http://fourth.example").unwrap();
         assert_eq!(phase, Phase::Rewriting);
         let recorded = read_intent().unwrap().unwrap();
-        assert_eq!((recorded.phase, recorded.target), (Phase::Rewriting, None), "no target until one is checked");
+        assert_eq!(
+            (recorded.phase, recorded.target),
+            (Phase::Rewriting, None),
+            "no target until one is checked"
+        );
         let pending = String::from(ensure_none_pending().unwrap_err());
-        assert!(pending.contains("remote move <url>") && !pending.contains("fourth"), "{}", pending);
+        assert!(
+            pending.contains("remote move <url>") && !pending.contains("fourth"),
+            "{}",
+            pending
+        );
         let error = require_rewriting(&lock, &taken, "http://fourth.example").unwrap_err();
         assert!(error.contains("not checked a server"), "{}", error);
         set_rewriting(&lock, &taken, "http://fourth.example").unwrap();
@@ -506,20 +583,36 @@ mod tests {
 
         // An intent in a version this build does not know is a newer Forklift's move: refused,
         // naming that, and left as it is by a move and an abort alike.
-        let newer = record_utils::to_bytes(RECORD, VERSION + 1, ["token ab", "phase checking", "target http://x"]);
+        let newer = record_utils::to_bytes(
+            RECORD,
+            VERSION + 1,
+            ["token ab", "phase checking", "target http://x"],
+        );
         std::fs::write(intent_path(), &newer).unwrap();
-        for error in [begin(&move_lock, &lock, "http://fifth.example").unwrap_err(), abort(&move_lock, &lock).unwrap_err()] {
+        for error in [
+            begin(&move_lock, &lock, "http://fifth.example").unwrap_err(),
+            abort(&move_lock, &lock).unwrap_err(),
+        ] {
             assert!(error.contains("newer Forklift"), "{}", error);
             assert_eq!(refusal_code(error), Some(RefusalCode::OriginMovePending));
         }
-        assert_eq!(std::fs::read(intent_path()).unwrap(), newer, "a newer intent is never rewritten");
+        assert_eq!(
+            std::fs::read(intent_path()).unwrap(),
+            newer,
+            "a newer intent is never rewritten"
+        );
 
         // A version no writer spells that way is damage, not a newer Forklift's move.
         for version in ["+3", "03"] {
             let mut odd = format!("/forklift-{} {}\n", RECORD, version).into_bytes();
             odd.extend_from_slice(&newer[newer.iter().position(|&b| b == b'\n').unwrap() + 1..]);
             std::fs::write(intent_path(), &odd).unwrap();
-            assert_eq!(begin(&move_lock, &lock, "http://fifth.example").unwrap().1, Phase::Rewriting, "{}", version);
+            assert_eq!(
+                begin(&move_lock, &lock, "http://fifth.example").unwrap().1,
+                Phase::Rewriting,
+                "{}",
+                version
+            );
         }
     }
 
@@ -532,8 +625,8 @@ mod tests {
     /// Revert: drop the check from any one writer → that row writes and its file changes → red.
     #[test]
     fn every_funnel_refuses_under_an_intent_and_writes_nothing() {
-        use crate::util::{fetch_ledger, held_heads, origin_utils, sealed_utils};
         use crate::util::sealed_utils::SealOp;
+        use crate::util::{fetch_ledger, held_heads, origin_utils, sealed_utils};
 
         let _scratch = Scratch::new("funnels");
         let (a, b) = ("a".repeat(64), "b".repeat(64));
@@ -547,7 +640,13 @@ mod tests {
         let damaged = sealed_utils::encode_frame(SealOp::Record, &a).unwrap();
 
         let refused = |error: String, what: &str| {
-            assert_eq!(refusal_code(error.clone()), Some(RefusalCode::OriginMovePending), "{}: {}", what, error);
+            assert_eq!(
+                refusal_code(error.clone()),
+                Some(RefusalCode::OriginMovePending),
+                "{}: {}",
+                what,
+                error
+            );
         };
         let read = |name: &str| std::fs::read(forklift.join(name)).ok();
 
@@ -556,7 +655,8 @@ mod tests {
 
             {
                 let lock = RefLock::acquire().unwrap();
-                let entry = fetch_ledger::LedgerEntry { head: a.clone(), pallet: "main".to_string() };
+                let entry =
+                    fetch_ledger::LedgerEntry { head: a.clone(), pallet: "main".to_string() };
                 refused(fetch_ledger::write_ledger(&lock, &[entry]).unwrap_err(), "write_ledger");
                 refused(fetch_ledger::record_fetch(&lock, &a, "main").unwrap_err(), "record_fetch");
             }
@@ -567,11 +667,21 @@ mod tests {
 
             refused(sealed_utils::append(&[(SealOp::Record, &b)]).unwrap_err(), "append");
             refused(sealed_utils::compact().unwrap_err(), "compact");
-            assert_eq!(std::fs::read(sealed_utils::sealed_path()).unwrap(), sealed_before, "{:?}", phase);
+            assert_eq!(
+                std::fs::read(sealed_utils::sealed_path()).unwrap(),
+                sealed_before,
+                "{:?}",
+                phase
+            );
 
             std::fs::write(sealed_utils::sealed_path(), &damaged).unwrap();
             refused(sealed_utils::rebuild().unwrap_err(), "rebuild");
-            assert_eq!(std::fs::read(sealed_utils::sealed_path()).unwrap(), damaged, "{:?}: not rebuilt", phase);
+            assert_eq!(
+                std::fs::read(sealed_utils::sealed_path()).unwrap(),
+                damaged,
+                "{:?}: not rebuilt",
+                phase
+            );
             std::fs::write(sealed_utils::sealed_path(), &sealed_before).unwrap();
 
             let lock = RefLock::acquire().unwrap();
@@ -589,7 +699,11 @@ mod tests {
         assert!(sealed_utils::read_sealed().unwrap().contains(&b));
         let appended = std::fs::read(sealed_utils::sealed_path()).unwrap();
         sealed_utils::compact().unwrap();
-        assert_ne!(std::fs::read(sealed_utils::sealed_path()).unwrap(), appended, "the compaction rewrote it");
+        assert_ne!(
+            std::fs::read(sealed_utils::sealed_path()).unwrap(),
+            appended,
+            "the compaction rewrote it"
+        );
         std::fs::write(sealed_utils::sealed_path(), &damaged).unwrap();
         assert!(sealed_utils::rebuild().unwrap().is_some());
     }
@@ -611,27 +725,39 @@ mod tests {
 
         let checking = begin_for_tests(Phase::Checking);
         let lock = RefLock::acquire().unwrap();
-        let error = origin_utils::write_locked(&lock, &checking, "http://new-origin.example").unwrap_err();
+        let error =
+            origin_utils::write_locked(&lock, &checking, "http://new-origin.example").unwrap_err();
         assert!(error.contains("not started rewriting"), "{}", error);
         assert_eq!(origin(), "http://old.example");
         drop(lock);
 
         let rewriting = begin_for_tests(Phase::Rewriting);
         let lock = RefLock::acquire().unwrap();
-        assert!(origin_utils::write_locked(&lock, &checking, "http://new.example").is_err(), "a replaced token");
+        assert!(
+            origin_utils::write_locked(&lock, &checking, "http://new.example").is_err(),
+            "a replaced token"
+        );
         assert_eq!(origin(), "http://old.example");
 
-        let error = origin_utils::write_locked(&lock, &rewriting, "http://unchecked.example").unwrap_err();
+        let error =
+            origin_utils::write_locked(&lock, &rewriting, "http://unchecked.example").unwrap_err();
         assert!(error.contains("rewriting it to \"http://new-origin.example\""), "{}", error);
         assert_eq!(origin(), "http://old.example");
 
         origin_utils::write_locked(&lock, &rewriting, "http://new-origin.example/").unwrap();
-        assert_eq!(origin(), "http://new-origin.example/", "a trailing slash names the same server");
+        assert_eq!(
+            origin(),
+            "http://new-origin.example/",
+            "a trailing slash names the same server"
+        );
         origin_utils::write_locked(&lock, &rewriting, "http://new-origin.example").unwrap();
         assert_eq!(origin(), "http://new-origin.example");
 
         finish(&lock, &rewriting).unwrap();
-        assert!(origin_utils::write_locked(&lock, &rewriting, "http://new-origin.example").is_err(), "no intent");
+        assert!(
+            origin_utils::write_locked(&lock, &rewriting, "http://new-origin.example").is_err(),
+            "no intent"
+        );
         assert_eq!(origin(), "http://new-origin.example");
     }
 
@@ -651,9 +777,19 @@ mod tests {
             let token = begin_for_tests(phase);
             let lock = RefLock::acquire().unwrap();
             let error = refuse_if_pending(&lock).unwrap_err();
-            assert!(error.contains(phase.as_str()) && error.contains("http://new-origin.example"), "{}", error);
+            assert!(
+                error.contains(phase.as_str()) && error.contains("http://new-origin.example"),
+                "{}",
+                error
+            );
             assert_eq!(refusal_code(error), Some(RefusalCode::OriginMovePending), "{:?}", phase);
-            assert_eq!(ensure_none_pending().map_err(|e| e.to_string()).unwrap_err().contains("has not finished"), true);
+            assert_eq!(
+                ensure_none_pending()
+                    .map_err(|e| e.to_string())
+                    .unwrap_err()
+                    .contains("has not finished"),
+                true
+            );
             finish(&lock, &token).unwrap();
         }
 
@@ -661,7 +797,11 @@ mod tests {
         for damaged in [
             b"token ab\nphase checking\ntarget http://x\n".to_vec(),
             record_utils::to_bytes(RECORD, VERSION, ["token ab", "phase checking"]),
-            record_utils::to_bytes(RECORD, VERSION, ["token zz", "phase checking", "target http://x"]),
+            record_utils::to_bytes(
+                RECORD,
+                VERSION,
+                ["token zz", "phase checking", "target http://x"],
+            ),
             record_utils::to_bytes(RECORD, VERSION, ["token ab", "phase done", "target http://x"]),
             record_utils::to_bytes(RECORD, VERSION, ["token ab", "phase checking", "target "]),
         ] {
@@ -669,7 +809,11 @@ mod tests {
             let lock = RefLock::acquire().unwrap();
             let error = refuse_if_pending(&lock).unwrap_err();
             assert!(error.contains(FILE_NAME), "{}", error);
-            assert_eq!(refusal_code(error), Some(RefusalCode::OriginMovePending), "a damaged intent refuses");
+            assert_eq!(
+                refusal_code(error),
+                Some(RefusalCode::OriginMovePending),
+                "a damaged intent refuses"
+            );
         }
     }
 }

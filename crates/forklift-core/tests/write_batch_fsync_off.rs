@@ -30,7 +30,8 @@ fn staged_writes_stay_invisible_until_finish_even_with_fsync_disabled() {
         std::env::set_var("FORKLIFT_FSYNC", "0");
     }
 
-    let temp = std::env::temp_dir().join(format!("forklift-writebatch-fsync-off-{}", std::process::id()));
+    let temp =
+        std::env::temp_dir().join(format!("forklift-writebatch-fsync-off-{}", std::process::id()));
     let _ = forklift_core::util::file_utils::remove_dir_all(&temp);
     std::fs::create_dir_all(&temp).unwrap();
 
@@ -38,12 +39,16 @@ fn staged_writes_stay_invisible_until_finish_even_with_fsync_disabled() {
     let batch = WriteBatch::new();
     batch.stage(&scratch_file(&target), b"fsync-off content").unwrap();
 
-    assert!(!target.exists(), "the final name must not exist while the batch is still open, \
-        even with FORKLIFT_FSYNC=0 — the rename is deferred regardless of the fsync setting");
+    assert!(
+        !target.exists(),
+        "the final name must not exist while the batch is still open, \
+        even with FORKLIFT_FSYNC=0 — the rename is deferred regardless of the fsync setting"
+    );
 
     // A staged-but-unpublished temp file must exist under the same directory (proof the write
     // actually happened, just not at its final name yet).
-    let staged_temps: Vec<_> = std::fs::read_dir(&temp).unwrap()
+    let staged_temps: Vec<_> = std::fs::read_dir(&temp)
+        .unwrap()
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
         .collect();
@@ -54,12 +59,16 @@ fn staged_writes_stay_invisible_until_finish_even_with_fsync_disabled() {
     assert!(target.exists(), "finish must publish the staged write even with fsync disabled");
     assert_eq!(std::fs::read(&target).unwrap(), b"fsync-off content");
 
-    let leftovers: Vec<_> = std::fs::read_dir(&temp).unwrap()
+    let leftovers: Vec<_> = std::fs::read_dir(&temp)
+        .unwrap()
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
         .collect();
-    assert!(leftovers.is_empty(), "no temporary file should survive a successful finish, found {:?}",
-        leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>());
+    assert!(
+        leftovers.is_empty(),
+        "no temporary file should survive a successful finish, found {:?}",
+        leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>()
+    );
 
     forklift_core::util::file_utils::remove_dir_all(&temp).ok();
 }
@@ -70,7 +79,8 @@ fn a_dropped_batch_publishes_nothing_even_with_fsync_disabled() {
         std::env::set_var("FORKLIFT_FSYNC", "0");
     }
 
-    let temp = std::env::temp_dir().join(format!("forklift-writebatch-fsync-off-abort-{}", std::process::id()));
+    let temp = std::env::temp_dir()
+        .join(format!("forklift-writebatch-fsync-off-abort-{}", std::process::id()));
     let _ = forklift_core::util::file_utils::remove_dir_all(&temp);
     std::fs::create_dir_all(&temp).unwrap();
 
@@ -85,8 +95,11 @@ fn a_dropped_batch_publishes_nothing_even_with_fsync_disabled() {
     assert!(!target.exists(), "a dropped batch must never publish, fsync setting notwithstanding");
 
     let leftovers: Vec<_> = std::fs::read_dir(&temp).unwrap().filter_map(|e| e.ok()).collect();
-    assert!(leftovers.is_empty(), "a dropped batch must remove every staged temp, found {:?}",
-        leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>());
+    assert!(
+        leftovers.is_empty(),
+        "a dropped batch must remove every staged temp, found {:?}",
+        leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>()
+    );
 
     forklift_core::util::file_utils::remove_dir_all(&temp).ok();
 }

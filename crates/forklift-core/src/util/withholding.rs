@@ -49,15 +49,15 @@
 //! takes either kind of line off, by walking again. In a record of its own, a lost set would read
 //! as nothing unaccounted; here, losing it is losing the record, which is damage.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use crate::enums::object_type::ObjectType;
+use crate::error::{CoreError, RefusalCode};
 use crate::globals;
 use crate::util::applied_redactions::{self, AppliedSet};
 use crate::util::lock_utils::RefLock;
-use crate::enums::object_type::ObjectType;
-use crate::error::{CoreError, RefusalCode};
 use crate::util::tombstone_utils::{self, ServedState};
 use crate::util::{bundle_utils, file_utils, object_utils, record_utils, redaction_utils};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 /// The record's file name in the shared forklift root, and its [`record_utils`] kind and version.
 /// The record is digested ([`record_utils::to_bytes`]), so damage that still parses, such
@@ -121,7 +121,9 @@ impl ChunkDigest {
     pub fn of_report(known: Option<&str>) -> Result<ChunkDigest, String> {
         match known {
             None => Ok(ChunkDigest::Unknown),
-            Some(digest) => checked_digest(digest).map(|digest| ChunkDigest::Known(digest.to_string())),
+            Some(digest) => {
+                checked_digest(digest).map(|digest| ChunkDigest::Known(digest.to_string()))
+            }
         }
     }
 
@@ -176,11 +178,14 @@ pub(crate) fn verified_digest(hash: &str, bytes: &[u8]) -> ChunkDigest {
 /// * `Ok(String)`  - The digest.
 /// * `Err(String)` - The bytes do not hash to `hash`, or are not a recipe.
 pub fn recipe_digest(hash: &str, bytes: &[u8]) -> Result<String, String> {
-    object_utils::verify_object_bytes(hash, bytes).map_err(|_| format!("The bytes do not hash to {}.", hash))?;
+    object_utils::verify_object_bytes(hash, bytes)
+        .map_err(|_| format!("The bytes do not hash to {}.", hash))?;
 
     let recipe = object_utils::parse_recipe_bytes(hash, bytes)?;
 
-    Ok(redaction_utils::chunk_list_digest(&recipe.chunks.into_iter().map(|chunk| chunk.hash).collect::<Vec<_>>()))
+    Ok(redaction_utils::chunk_list_digest(
+        &recipe.chunks.into_iter().map(|chunk| chunk.hash).collect::<Vec<_>>(),
+    ))
 }
 
 /// One withheld hash's entry: the operator's statement, and what is known of its chunk list.
@@ -206,7 +211,8 @@ impl WithheldSet {
     /// what a head that keeps its record somewhere other than this module's file reads it as.
     pub fn of(entries: impl IntoIterator<Item = (String, String, ChunkDigest)>) -> WithheldSet {
         WithheldSet {
-            entries: entries.into_iter()
+            entries: entries
+                .into_iter()
                 .map(|(hash, statement, digest)| (hash, WithheldEntry { statement, digest }))
                 .collect(),
             ..WithheldSet::default()
@@ -250,14 +256,20 @@ impl WithheldSet {
     }
 
     /// Replace what the set records as unaccounted and undescended: a repair's walk, done again.
-    pub(crate) fn set_unaccounted(&mut self, unaccounted: impl IntoIterator<Item = String>, undescended: impl IntoIterator<Item = String>) {
+    pub(crate) fn set_unaccounted(
+        &mut self,
+        unaccounted: impl IntoIterator<Item = String>,
+        undescended: impl IntoIterator<Item = String>,
+    ) {
         self.unaccounted = unaccounted.into_iter().collect();
         self.undescended = undescended.into_iter().collect();
     }
 
     /// Write this set whole as the record. The caller holds the ref lock and read the set under it.
     pub(crate) fn write(&self, _lock: &RefLock) -> Result<(), String> {
-        let entries = self.entries.iter()
+        let entries = self
+            .entries
+            .iter()
             .map(|(hash, entry)| format!("{} {} {}", hash, entry.digest.column(), entry.statement))
             .chain(self.unaccounted.iter().map(|hash| format!("{} {}", UNACCOUNTED, hash)))
             .chain(self.undescended.iter().map(|hash| format!("{} {}", UNDESCENDED, hash)));
@@ -275,7 +287,8 @@ fn repair_command() -> String {
 /// The warehouse at the current storage root, absolute and quoted for a command line.
 pub(crate) fn quoted_warehouse() -> String {
     // The storage root may be relative to where the command runs, and the remedy is run elsewhere.
-    let root = std::path::absolute(globals::forklift_root()).unwrap_or_else(|_| globals::forklift_root());
+    let root =
+        std::path::absolute(globals::forklift_root()).unwrap_or_else(|_| globals::forklift_root());
     let warehouse = root.parent().unwrap_or(&root);
 
     crate::util::franchise_utils::quote(&warehouse.to_string_lossy())
@@ -291,12 +304,14 @@ fn damaged(detail: &str) -> String {
             detail
         ),
         repair_command(),
-    ).into()
+    )
+    .into()
 }
 
 /// Whether `error` is the refusal of a lost or damaged record of withheld content ([`damaged`]).
 pub fn is_damage(error: &str) -> bool {
-    crate::error::deframe(error).is_some_and(|(code, _, _)| code == RefusalCode::WithheldDamaged.as_str())
+    crate::error::deframe(error)
+        .is_some_and(|(code, _, _)| code == RefusalCode::WithheldDamaged.as_str())
 }
 
 /// Why a record's bytes do not read as a set of withheld content.
@@ -328,7 +343,9 @@ pub(crate) fn parse_entry(entry: &str) -> Option<(&str, &str, ChunkDigest)> {
     let (column, statement) = rest.split_once(' ')?;
     let digest = ChunkDigest::parse_column(column)?;
 
-    (object_utils::is_object_hash(hash) && valid_statement(statement) && digest != ChunkDigest::Conflicted)
+    (object_utils::is_object_hash(hash)
+        && valid_statement(statement)
+        && digest != ChunkDigest::Conflicted)
         .then_some((hash, statement, digest))
 }
 
@@ -337,7 +354,8 @@ pub(crate) fn parse_entry(entry: &str) -> Option<(&str, &str, ChunkDigest)> {
 pub(crate) fn parse_repair_line(line: &str) -> Option<(&str, &str)> {
     let (keyword, hash) = line.split_once(' ')?;
 
-    ([UNACCOUNTED, UNDESCENDED].contains(&keyword) && object_utils::is_object_hash(hash)).then_some((keyword, hash))
+    ([UNACCOUNTED, UNDESCENDED].contains(&keyword) && object_utils::is_object_hash(hash))
+        .then_some((keyword, hash))
 }
 
 /// The first version of the record that wrote a digest.
@@ -347,12 +365,18 @@ const FIRST_DIGESTED_VERSION: u32 = 3;
 /// cut short: it is named as damage, never as that version's.
 pub(crate) fn parse(bytes: &[u8]) -> Result<WithheldSet, Unparsed> {
     let digestless = record_utils::without_digest_line(bytes).len() == bytes.len();
-    let entries = record_utils::from_bytes(bytes, WITHHELD_RECORD, WITHHELD_VERSION).map_err(|e| match e {
-        record_utils::RecordError::OtherVersion(found) if digestless
-            && (FIRST_DIGESTED_VERSION..WITHHELD_VERSION).any(|older| found == record_utils::header(WITHHELD_RECORD, older)) =>
-            Unparsed::Record(record_utils::RecordError::Damaged),
-        e => Unparsed::Record(e),
-    })?;
+    let entries = record_utils::from_bytes(bytes, WITHHELD_RECORD, WITHHELD_VERSION).map_err(
+        |e| match e {
+            record_utils::RecordError::OtherVersion(found)
+                if digestless
+                    && (FIRST_DIGESTED_VERSION..WITHHELD_VERSION)
+                        .any(|older| found == record_utils::header(WITHHELD_RECORD, older)) =>
+            {
+                Unparsed::Record(record_utils::RecordError::Damaged)
+            }
+            e => Unparsed::Record(e),
+        },
+    )?;
     let mut set = WithheldSet::default();
 
     for entry in entries {
@@ -366,7 +390,10 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<WithheldSet, Unparsed> {
 
         match parse_entry(&entry) {
             Some((hash, statement, digest)) => {
-                set.entries.insert(hash.to_string(), WithheldEntry { statement: statement.to_string(), digest });
+                set.entries.insert(
+                    hash.to_string(),
+                    WithheldEntry { statement: statement.to_string(), digest },
+                );
             }
             None => return Err(Unparsed::Entry(entry)),
         }
@@ -389,19 +416,35 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<WithheldSet, Unparsed> {
 pub fn read_withheld() -> Result<WithheldSet, String> {
     let bytes = match std::fs::read(withheld_path()) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match tombstone_utils::served_state()? {
-            ServedState::Never => return Ok(WithheldSet::default()),
-            // A first serve may have landed between the two reads, the record durably before the
-            // mark, so the record is read once more before it is judged lost.
-            ServedState::Unfinished | ServedState::Served => match std::fs::read(withheld_path()) {
-                Ok(bytes) => bytes,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(damaged(
-                    "This warehouse has been served, but its record of withheld content is missing."
-                )),
-                Err(e) => return Err(damaged(&format!("The record of withheld content could not be read: {}.", e))),
-            },
-        },
-        Err(e) => return Err(damaged(&format!("The record of withheld content could not be read: {}.", e))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match tombstone_utils::served_state()? {
+                ServedState::Never => return Ok(WithheldSet::default()),
+                // A first serve may have landed between the two reads, the record durably before the
+                // mark, so the record is read once more before it is judged lost.
+                ServedState::Unfinished | ServedState::Served => {
+                    match std::fs::read(withheld_path()) {
+                        Ok(bytes) => bytes,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            return Err(damaged(
+                                "This warehouse has been served, but its record of withheld content is missing.",
+                            ));
+                        }
+                        Err(e) => {
+                            return Err(damaged(&format!(
+                                "The record of withheld content could not be read: {}.",
+                                e
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            return Err(damaged(&format!(
+                "The record of withheld content could not be read: {}.",
+                e
+            )));
+        }
     };
 
     // Only the operator's repair writes over it, keeping what still reads.
@@ -418,7 +461,9 @@ pub(crate) fn create_if_absent(lock: &RefLock) -> Result<(), String> {
     match std::fs::symlink_metadata(withheld_path()) {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => WithheldSet::default().write(lock),
-        Err(e) => Err(format!("Error while reading \"{}\": {}", withheld_path().to_string_lossy(), e)),
+        Err(e) => {
+            Err(format!("Error while reading \"{}\": {}", withheld_path().to_string_lossy(), e))
+        }
     }
 }
 
@@ -435,7 +480,8 @@ pub fn checked_statement(statement: &str) -> Result<&str, String> {
         true => Ok(statement),
         false => Err(format!(
             "The statement must be one plain line, not blank, with no control character, separator \
-            or direction mark, and at most {} characters long.", STATEMENT_MAX_CHARS
+            or direction mark, and at most {} characters long.",
+            STATEMENT_MAX_CHARS
         )),
     }
 }
@@ -444,11 +490,16 @@ pub fn checked_statement(statement: &str) -> Result<&str, String> {
 /// one plain line, since every terminal that shows a refusal prints it: no control character, line
 /// or paragraph separator, or direction mark, override or isolate, which would reorder its display.
 pub(crate) fn valid_statement(statement: &str) -> bool {
-    let plain = |c: char| !c.is_control() && !matches!(
-        c, '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-    );
+    let plain = |c: char| {
+        !c.is_control()
+            && !matches!(
+                c, '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            )
+    };
 
-    !statement.trim().is_empty() && statement.chars().count() <= STATEMENT_MAX_CHARS && statement.chars().all(plain)
+    !statement.trim().is_empty()
+        && statement.chars().count() <= STATEMENT_MAX_CHARS
+        && statement.chars().all(plain)
 }
 
 /// The content this warehouse never serves or takes: what a redaction applied here names, and
@@ -474,7 +525,10 @@ pub fn removed_from(applied: &AppliedSet, withheld: &WithheldSet) -> AppliedSet 
 /// # Returns
 /// * `Ok(Vec<&String>)` - The outstanding hashes.
 /// * `Err(String)`      - Whether one is in the store could not be told.
-pub fn outstanding_unaccounted<'a>(set: &'a WithheldSet, applied: &AppliedSet) -> Result<Vec<&'a String>, String> {
+pub fn outstanding_unaccounted<'a>(
+    set: &'a WithheldSet,
+    applied: &AppliedSet,
+) -> Result<Vec<&'a String>, String> {
     let removed = removed_from(applied, set);
     let mut outstanding = Vec::new();
 
@@ -500,7 +554,8 @@ pub fn outstanding_unaccounted<'a>(set: &'a WithheldSet, applied: &AppliedSet) -
 pub fn unaccounted_count() -> Result<usize, String> {
     let set = read_withheld()?;
 
-    Ok(outstanding_unaccounted(&set, &applied_redactions::read_applied()?)?.len() + set.undescended.len())
+    Ok(outstanding_unaccounted(&set, &applied_redactions::read_applied()?)?.len()
+        + set.undescended.len())
 }
 
 /// What [`withhold`] did.
@@ -562,9 +617,12 @@ pub fn withhold(hash: &str, statement: &str) -> Result<Withheld, String> {
         None | Some(ObjectType::Blob) => ChunkDigest::Unknown,
         Some(ObjectType::Recipe) => file_utils::retrieve_object_by_hash_shared(hash)
             .map_or(ChunkDigest::Unknown, |bytes| verified_digest(hash, &bytes)),
-        Some(other) => return Err(format!(
-            "Object {} is a {:?}, not a file's content: a takedown withholds one file's content.", hash, other
-        )),
+        Some(other) => {
+            return Err(format!(
+                "Object {} is a {:?}, not a file's content: a takedown withholds one file's content.",
+                hash, other
+            ));
+        }
     };
 
     let lock = RefLock::acquire()?;
@@ -578,7 +636,9 @@ pub fn withhold(hash: &str, statement: &str) -> Result<Withheld, String> {
             };
 
             match held.statement == statement {
-                true if digest == held.digest && !set.unaccounted.contains(hash) => return Ok(Withheld::Unchanged),
+                true if digest == held.digest && !set.unaccounted.contains(hash) => {
+                    return Ok(Withheld::Unchanged);
+                }
                 true => (Withheld::Unchanged, digest),
                 false => (Withheld::Restated, digest),
             }
@@ -592,7 +652,8 @@ pub fn withhold(hash: &str, statement: &str) -> Result<Withheld, String> {
         ))?;
     }
 
-    set.entries.insert(hash.to_string(), WithheldEntry { statement: statement.to_string(), digest });
+    set.entries
+        .insert(hash.to_string(), WithheldEntry { statement: statement.to_string(), digest });
     set.unaccounted.remove(hash);
     set.write(&lock)?;
 
@@ -608,13 +669,19 @@ pub fn withhold(hash: &str, statement: &str) -> Result<Withheld, String> {
 /// * `Ok(usize)`   - How many entries took a digest; nothing is written when none did.
 /// * `Err(String)` - A digest is not one, the record cannot be read, or it could not be written.
 ///                   A write that failed after its rename has still landed.
-pub fn record_digests_locked(lock: &RefLock, digests: impl IntoIterator<Item = (String, String)>) -> Result<usize, String> {
+pub fn record_digests_locked(
+    lock: &RefLock,
+    digests: impl IntoIterator<Item = (String, String)>,
+) -> Result<usize, String> {
     let mut set = read_withheld()?;
     let mut filled = 0;
 
     for (hash, digest) in digests {
         if !is_digest(&digest) {
-            return Err(format!("\"{}\" is not a chunk-list digest; nothing was recorded.", digest));
+            return Err(format!(
+                "\"{}\" is not a chunk-list digest; nothing was recorded.",
+                digest
+            ));
         }
 
         if let Some(entry) = set.entries.get_mut(&hash) {
@@ -661,7 +728,8 @@ pub fn served_refusal(hash: &str, statement: &str) -> String {
         ),
         "Keep any copy you hold; this remote cannot supply the content.",
         serde_json::json!({ "hash": hash, "statement": statement }),
-    ).into()
+    )
+    .into()
 }
 
 #[cfg(test)]
@@ -676,7 +744,11 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let root = std::env::temp_dir().join(format!("forklift-withheld-test-{}-{}", name, std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "forklift-withheld-test-{}-{}",
+                name,
+                std::process::id()
+            ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
@@ -746,15 +818,23 @@ mod tests {
         let recipe = Recipe {
             content_hash: object_utils::hash_object_bytes(&chunk.content),
             total_size: chunk.content.len() as u64,
-            chunks: vec![RecipeChunk { hash: chunk_object.hash.clone(), size: chunk.content.len() as u64 }],
+            chunks: vec![RecipeChunk {
+                hash: chunk_object.hash.clone(),
+                size: chunk.content.len() as u64,
+            }],
         };
         let mut recipe_object = LooseObjectBuilder::build_recipe(&recipe);
         recipe_object.store().unwrap();
 
         assert_eq!(withhold(&recipe_object.hash, "statement").unwrap(), Withheld::Added);
-        assert!(withhold(&chunk_object.hash, "statement").unwrap_err().contains("not a file's content"));
+        assert!(
+            withhold(&chunk_object.hash, "statement").unwrap_err().contains("not a file's content")
+        );
         let set = read_withheld().unwrap();
-        assert_eq!(set.entries().map(|(hash, _)| hash.as_str()).collect::<Vec<_>>(), [recipe_object.hash.as_str()]);
+        assert_eq!(
+            set.entries().map(|(hash, _)| hash.as_str()).collect::<Vec<_>>(),
+            [recipe_object.hash.as_str()]
+        );
     }
 
     /// A recipe of one chunk of `content`, stored, with its chunk-list digest.
@@ -769,7 +849,10 @@ mod tests {
         let recipe = Recipe {
             content_hash: object_utils::hash_object_bytes(&chunk.content),
             total_size: chunk.content.len() as u64,
-            chunks: vec![RecipeChunk { hash: chunk_object.hash.clone(), size: chunk.content.len() as u64 }],
+            chunks: vec![RecipeChunk {
+                hash: chunk_object.hash.clone(),
+                size: chunk.content.len() as u64,
+            }],
         };
         let mut recipe_object = LooseObjectBuilder::build_recipe(&recipe);
         recipe_object.store().unwrap();
@@ -796,13 +879,29 @@ mod tests {
         let path = std::path::Path::new(&folder).join(name);
         file_utils::remove_file(&path).unwrap();
         assert_eq!(withhold(&recipe, "DMCA notice 2").unwrap(), Withheld::Restated);
-        assert_eq!(read_withheld().unwrap().digest(&recipe), Some(&ChunkDigest::Known(digest.clone())));
+        assert_eq!(
+            read_withheld().unwrap().digest(&recipe),
+            Some(&ChunkDigest::Known(digest.clone()))
+        );
 
         // A fill takes only an entry without one, and never one not withheld.
         let other = "c".repeat(64);
         let lock = RefLock::acquire().unwrap();
-        assert_eq!(record_digests_locked(&lock, [(recipe.clone(), other.clone()), (A.to_string(), other.clone()), (B.to_string(), other.clone())]).unwrap(), 1);
-        assert!(record_digests_locked(&lock, [(A.to_string(), "not a digest".to_string())]).is_err());
+        assert_eq!(
+            record_digests_locked(
+                &lock,
+                [
+                    (recipe.clone(), other.clone()),
+                    (A.to_string(), other.clone()),
+                    (B.to_string(), other.clone())
+                ]
+            )
+            .unwrap(),
+            1
+        );
+        assert!(
+            record_digests_locked(&lock, [(A.to_string(), "not a digest".to_string())]).is_err()
+        );
         drop(lock);
         let set = read_withheld().unwrap();
         assert_eq!(set.digest(&recipe), Some(&ChunkDigest::Known(digest)));
@@ -848,46 +947,107 @@ mod tests {
     fn an_unreadable_record_fails_every_read() {
         let _scratch = Scratch::new("unreadable");
 
-        std::fs::write(withheld_path(), record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION + 1, [A])).unwrap();
+        std::fs::write(
+            withheld_path(),
+            record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION + 1, [A]),
+        )
+        .unwrap();
         assert!(read_withheld().is_err());
         assert!(removed().is_err());
 
-        std::fs::write(withheld_path(), record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [A])).unwrap();
-        assert!(read_withheld().unwrap_err().contains("not an object hash, a chunk-list digest and a statement"));
+        std::fs::write(
+            withheld_path(),
+            record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [A]),
+        )
+        .unwrap();
+        assert!(
+            read_withheld()
+                .unwrap_err()
+                .contains("not an object hash, a chunk-list digest and a statement")
+        );
 
         // Revert: an uncoded error → a server answers it as its own fault, a 500 naming its path.
-        let good = record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [format!("{} - statement", A)]);
+        let good = record_utils::to_bytes(
+            WITHHELD_RECORD,
+            WITHHELD_VERSION,
+            [format!("{} - statement", A)],
+        );
         let mut flipped = good.clone();
         flipped[3] ^= 0x80;
         // A digit of the hash flipped: the entry still parses, as another hash, but the record no
         // longer matches its digest. Revert: read the record undigested → the taken-down hash is
         // served again, the flipped one withheld instead.
         let mut digit = good.clone();
-        digit[format!("{}\n", record_utils::header(WITHHELD_RECORD, WITHHELD_VERSION)).len()] = b'b';
+        digit[format!("{}\n", record_utils::header(WITHHELD_RECORD, WITHHELD_VERSION)).len()] =
+            b'b';
         // The record as version 2 wrote it, with no digest.
-        let undigested = record_utils::without_digest_line(
-            &record_utils::to_bytes(WITHHELD_RECORD, 2, [format!("{} - statement", A)])).to_vec();
-        for bytes in [good[..good.len() - 1].to_vec(), flipped, vec![0; good.len()], b"\xff\xfe".to_vec(),
-                      record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [A]), digit, undigested,
-                      record_utils::without_digest_line(&good).to_vec()] {
+        let undigested = record_utils::without_digest_line(&record_utils::to_bytes(
+            WITHHELD_RECORD,
+            2,
+            [format!("{} - statement", A)],
+        ))
+        .to_vec();
+        for bytes in [
+            good[..good.len() - 1].to_vec(),
+            flipped,
+            vec![0; good.len()],
+            b"\xff\xfe".to_vec(),
+            record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [A]),
+            digit,
+            undigested,
+            record_utils::without_digest_line(&good).to_vec(),
+        ] {
             std::fs::write(withheld_path(), &bytes).unwrap();
             let refused = read_withheld().unwrap_err();
-            let (code, human, next_step) = crate::error::deframe(&refused).unwrap_or_else(|| panic!("uncoded: {}", refused));
+            let (code, human, next_step) =
+                crate::error::deframe(&refused).unwrap_or_else(|| panic!("uncoded: {}", refused));
             assert_eq!(code, "withheld_damaged", "{}", refused);
             assert!(is_damage(&refused));
-            assert!(!human.contains(globals::FOLDER_NAME_FORKLIFT_ROOT), "no host path in the message: {}", human);
-            assert!(next_step.starts_with("forklift-server withhold repair --root "), "{}", next_step);
+            assert!(
+                !human.contains(globals::FOLDER_NAME_FORKLIFT_ROOT),
+                "no host path in the message: {}",
+                human
+            );
+            assert!(
+                next_step.starts_with("forklift-server withhold repair --root "),
+                "{}",
+                next_step
+            );
         }
 
         // A version-1 entry, with no digest column, and a host entry recorded Conflicted.
-        std::fs::write(withheld_path(), record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [format!("{} statement", A)])).unwrap();
+        std::fs::write(
+            withheld_path(),
+            record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [format!("{} statement", A)]),
+        )
+        .unwrap();
         assert!(read_withheld().is_err());
-        std::fs::write(withheld_path(), record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [format!("{} ! statement", A)])).unwrap();
+        std::fs::write(
+            withheld_path(),
+            record_utils::to_bytes(
+                WITHHELD_RECORD,
+                WITHHELD_VERSION,
+                [format!("{} ! statement", A)],
+            ),
+        )
+        .unwrap();
         assert!(read_withheld().is_err());
-        std::fs::write(withheld_path(), record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [format!("{} - statement", A)])).unwrap();
+        std::fs::write(
+            withheld_path(),
+            record_utils::to_bytes(
+                WITHHELD_RECORD,
+                WITHHELD_VERSION,
+                [format!("{} - statement", A)],
+            ),
+        )
+        .unwrap();
         assert_eq!(read_withheld().unwrap().digest(A), Some(&ChunkDigest::Unknown));
 
-        std::fs::write(withheld_path(), record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [A])).unwrap();
+        std::fs::write(
+            withheld_path(),
+            record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [A]),
+        )
+        .unwrap();
         assert!(withhold(B, "statement").is_err(), "never written over");
     }
 
@@ -918,10 +1078,23 @@ mod tests {
         std::fs::write(withheld_path(), &v3).unwrap();
         let refused = read_withheld().unwrap_err();
         assert!(is_damage(&refused));
-        assert!(refused.contains("is in a format this version of Forklift does not know (\"/forklift-withheld 3\")"), "{}", refused);
+        assert!(
+            refused.contains(
+                "is in a format this version of Forklift does not know (\"/forklift-withheld 3\")"
+            ),
+            "{}",
+            refused
+        );
 
-        for cut in [record_utils::without_digest_line(&v3).to_vec(),
-                    record_utils::without_digest_line(&record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [format!("{} - statement", A)])).to_vec()] {
+        for cut in [
+            record_utils::without_digest_line(&v3).to_vec(),
+            record_utils::without_digest_line(&record_utils::to_bytes(
+                WITHHELD_RECORD,
+                WITHHELD_VERSION,
+                [format!("{} - statement", A)],
+            ))
+            .to_vec(),
+        ] {
             std::fs::write(withheld_path(), &cut).unwrap();
             let refused = read_withheld().unwrap_err();
             assert!(is_damage(&refused));
@@ -939,8 +1112,18 @@ mod tests {
         set.set_unaccounted([A.to_string(), B.to_string()], [C.to_string()]);
         set.write(&RefLock::acquire().unwrap()).unwrap();
         let text = String::from_utf8(std::fs::read(withheld_path()).unwrap()).unwrap();
-        assert!(text.starts_with(&format!("/forklift-withheld 4\nunaccounted {}\nunaccounted {}\nundescended {}\n", A, B, C)), "{}", text);
-        assert!(read_withheld().unwrap().is_empty(), "what a repair left unaccounted is not withheld");
+        assert!(
+            text.starts_with(&format!(
+                "/forklift-withheld 4\nunaccounted {}\nunaccounted {}\nundescended {}\n",
+                A, B, C
+            )),
+            "{}",
+            text
+        );
+        assert!(
+            read_withheld().unwrap().is_empty(),
+            "what a repair left unaccounted is not withheld"
+        );
 
         withhold(A, "court order").unwrap();
         let set = read_withheld().unwrap();
@@ -952,8 +1135,17 @@ mod tests {
         assert_eq!(withhold(A, "court order").unwrap(), Withheld::Unchanged);
 
         // A line of either kind whose hash is not one is no line a repair wrote.
-        for line in ["unaccounted not-a-hash", "undescended", &format!("unaccounted  {}", B), &format!("unrecorded {}", B)] {
-            std::fs::write(withheld_path(), record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [line])).unwrap();
+        for line in [
+            "unaccounted not-a-hash",
+            "undescended",
+            &format!("unaccounted  {}", B),
+            &format!("unrecorded {}", B),
+        ] {
+            std::fs::write(
+                withheld_path(),
+                record_utils::to_bytes(WITHHELD_RECORD, WITHHELD_VERSION, [line]),
+            )
+            .unwrap();
             assert!(is_damage(&read_withheld().unwrap_err()), "{:?}", line);
         }
     }

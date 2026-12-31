@@ -5,8 +5,8 @@ use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// The fd number the child finds its events channel at.
@@ -71,7 +71,10 @@ pub fn run_and_collect(command: &mut Command) -> (Output, String) {
     let (read_end, write_end) = pipe();
 
     let flags = unsafe { libc::fcntl(read_end.as_raw_fd(), libc::F_GETFL) };
-    assert_ne!(unsafe { libc::fcntl(read_end.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) }, -1);
+    assert_ne!(
+        unsafe { libc::fcntl(read_end.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) },
+        -1
+    );
 
     let exited = Arc::new(AtomicBool::new(false));
     let reader_exited = Arc::clone(&exited);

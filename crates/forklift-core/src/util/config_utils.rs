@@ -1,5 +1,3 @@
-use std::path::{Path, PathBuf};
-use toml_edit::DocumentMut;
 use crate::enums::config_scope::ConfigScope;
 use crate::globals::forklift_root;
 use crate::model::operator::Operator;
@@ -7,6 +5,8 @@ use crate::util::file_utils;
 use crate::util::lock_utils::ConfigFileLock;
 use crate::util::pallet_utils;
 use crate::util::remote_utils;
+use std::path::{Path, PathBuf};
+use toml_edit::DocumentMut;
 
 /// The folder inside the forklift root that holds configuration files. The warehouse-level
 /// configuration lives directly in it; per-pallet configuration files are planned to live
@@ -129,7 +129,8 @@ pub fn parse_switch(key: &str, value: &str) -> Result<bool, String> {
 
     Err(format!(
         "\"{}\" is not a valid value for {}. Use one of: {}.",
-        value, key,
+        value,
+        key,
         SWITCH_ON.iter().chain(SWITCH_OFF.iter()).copied().collect::<Vec<_>>().join(", ")
     ))
 }
@@ -170,8 +171,9 @@ pub fn parse_mirror_pallets(value: &str) -> Result<Vec<String>, String> {
                 value, KEY_MIRROR_PALLETS
             ));
         }
-        pallet_utils::validate_pallet_name(item)
-            .map_err(|why| format!("\"{}\" is not a valid value for {}: {}", value, KEY_MIRROR_PALLETS, why))?;
+        pallet_utils::validate_pallet_name(item).map_err(|why| {
+            format!("\"{}\" is not a valid value for {}: {}", value, KEY_MIRROR_PALLETS, why)
+        })?;
 
         if !pallets.iter().any(|pallet| pallet == item) {
             pallets.push(item.to_string());
@@ -195,20 +197,35 @@ pub fn parse_maintenance_threshold(key: &str, value: &str) -> Result<usize, Stri
     let digits = value.trim();
 
     // `usize::from_str` also takes a leading `+`, which is not a bare number.
-    digits.bytes().all(|byte| byte.is_ascii_digit())
-        .then(|| digits.parse().ok()).flatten()
-        .ok_or_else(|| format!(
-            "\"{}\" is not a valid value for {}. Use a whole number, e.g. \"6700\".",
-            value, key
-        ))
+    digits
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| digits.parse().ok())
+        .flatten()
+        .ok_or_else(|| {
+            format!(
+                "\"{}\" is not a valid value for {}. Use a whole number, e.g. \"6700\".",
+                value, key
+            )
+        })
 }
 
 /// The configuration keys Forklift understands, in `section.key` form.
 /// Setting a key outside this list is rejected (it would silently do nothing).
 pub const KNOWN_KEYS: [&str; 13] = [
-    KEY_OPERATOR_IDENTIFIER, KEY_OPERATOR_PROFILE, KEY_REMOTE_URL, KEY_REMOTE_TOKEN,
-    KEY_REMOTE_TOR, KEY_REMOTE_TOR_PROXY, KEY_MAINTENANCE_AUTO, KEY_MAINTENANCE_LOOSE,
-    KEY_MAINTENANCE_PACKS, KEY_MAINTENANCE_SIGNATURE_TABLES, KEY_MIRROR_URL, KEY_MIRROR_PALLETS, KEY_MIRROR_AUTO,
+    KEY_OPERATOR_IDENTIFIER,
+    KEY_OPERATOR_PROFILE,
+    KEY_REMOTE_URL,
+    KEY_REMOTE_TOKEN,
+    KEY_REMOTE_TOR,
+    KEY_REMOTE_TOR_PROXY,
+    KEY_MAINTENANCE_AUTO,
+    KEY_MAINTENANCE_LOOSE,
+    KEY_MAINTENANCE_PACKS,
+    KEY_MAINTENANCE_SIGNATURE_TABLES,
+    KEY_MIRROR_URL,
+    KEY_MIRROR_PALLETS,
+    KEY_MIRROR_AUTO,
 ];
 
 /// The global-config section that holds the named profiles (`[profile.<name>]`).
@@ -309,9 +326,7 @@ impl ProfileRecord {
     /// *presence* question, not a parse question: a profile that reached this point came out
     /// of a file that parsed completely.
     fn to_operator(&self) -> Operator {
-        Operator {
-            identifier: self.identifier.clone().unwrap_or_default(),
-        }
+        Operator { identifier: self.identifier.clone().unwrap_or_default() }
     }
 }
 
@@ -327,19 +342,19 @@ impl ConfigFile {
     pub fn get(&self, key: &str) -> Option<&str> {
         let value = match key {
             KEY_OPERATOR_IDENTIFIER => &self.operator.identifier,
-            KEY_OPERATOR_PROFILE    => &self.operator.profile,
-            KEY_REMOTE_URL          => &self.remote.url,
-            KEY_REMOTE_TOKEN        => &self.remote.token,
-            KEY_REMOTE_TOR          => &self.remote.tor,
-            KEY_REMOTE_TOR_PROXY    => &self.remote.tor_proxy,
-            KEY_MAINTENANCE_AUTO    => &self.maintenance.auto,
-            KEY_MAINTENANCE_LOOSE   => &self.maintenance.loose,
-            KEY_MAINTENANCE_PACKS   => &self.maintenance.packs,
+            KEY_OPERATOR_PROFILE => &self.operator.profile,
+            KEY_REMOTE_URL => &self.remote.url,
+            KEY_REMOTE_TOKEN => &self.remote.token,
+            KEY_REMOTE_TOR => &self.remote.tor,
+            KEY_REMOTE_TOR_PROXY => &self.remote.tor_proxy,
+            KEY_MAINTENANCE_AUTO => &self.maintenance.auto,
+            KEY_MAINTENANCE_LOOSE => &self.maintenance.loose,
+            KEY_MAINTENANCE_PACKS => &self.maintenance.packs,
             KEY_MAINTENANCE_SIGNATURE_TABLES => &self.maintenance.signature_tables,
-            KEY_MIRROR_URL          => &self.mirror.url,
-            KEY_MIRROR_PALLETS      => &self.mirror.pallets,
-            KEY_MIRROR_AUTO         => &self.mirror.auto,
-            _                       => return None,
+            KEY_MIRROR_URL => &self.mirror.url,
+            KEY_MIRROR_PALLETS => &self.mirror.pallets,
+            KEY_MIRROR_AUTO => &self.mirror.auto,
+            _ => return None,
         };
 
         value.as_deref()
@@ -347,9 +362,7 @@ impl ConfigFile {
 
     /// A named profile from this file.
     pub fn profile(&self, profile: &str) -> Option<&ProfileRecord> {
-        self.profiles.iter()
-            .find(|(name, _)| name == profile)
-            .map(|(_, record)| record)
+        self.profiles.iter().find(|(name, _)| name == profile).map(|(_, record)| record)
     }
 
     /// Record a parsed value under a known key. The mirror of [`ConfigFile::get`]; the two are
@@ -363,22 +376,24 @@ impl ConfigFile {
     fn store(&mut self, key: &str, value: &str) -> Result<(), String> {
         let field = match key {
             KEY_OPERATOR_IDENTIFIER => &mut self.operator.identifier,
-            KEY_OPERATOR_PROFILE    => &mut self.operator.profile,
-            KEY_REMOTE_URL          => &mut self.remote.url,
-            KEY_REMOTE_TOKEN        => &mut self.remote.token,
-            KEY_REMOTE_TOR          => &mut self.remote.tor,
-            KEY_REMOTE_TOR_PROXY    => &mut self.remote.tor_proxy,
-            KEY_MAINTENANCE_AUTO    => &mut self.maintenance.auto,
-            KEY_MAINTENANCE_LOOSE   => &mut self.maintenance.loose,
-            KEY_MAINTENANCE_PACKS   => &mut self.maintenance.packs,
+            KEY_OPERATOR_PROFILE => &mut self.operator.profile,
+            KEY_REMOTE_URL => &mut self.remote.url,
+            KEY_REMOTE_TOKEN => &mut self.remote.token,
+            KEY_REMOTE_TOR => &mut self.remote.tor,
+            KEY_REMOTE_TOR_PROXY => &mut self.remote.tor_proxy,
+            KEY_MAINTENANCE_AUTO => &mut self.maintenance.auto,
+            KEY_MAINTENANCE_LOOSE => &mut self.maintenance.loose,
+            KEY_MAINTENANCE_PACKS => &mut self.maintenance.packs,
             KEY_MAINTENANCE_SIGNATURE_TABLES => &mut self.maintenance.signature_tables,
-            KEY_MIRROR_URL          => &mut self.mirror.url,
-            KEY_MIRROR_PALLETS      => &mut self.mirror.pallets,
-            KEY_MIRROR_AUTO         => &mut self.mirror.auto,
-            _ => return Err(format!(
-                "Internal error: \"{}\" is a known configuration key with no field to hold it.",
-                key
-            )),
+            KEY_MIRROR_URL => &mut self.mirror.url,
+            KEY_MIRROR_PALLETS => &mut self.mirror.pallets,
+            KEY_MIRROR_AUTO => &mut self.mirror.auto,
+            _ => {
+                return Err(format!(
+                    "Internal error: \"{}\" is a known configuration key with no field to hold it.",
+                    key
+                ));
+            }
         };
 
         *field = Some(value.to_string());
@@ -433,34 +448,53 @@ fn parse_config(document: &DocumentMut, path: &Path) -> Result<ConfigFile, Strin
         }
 
         if !is_known_section(section) {
-            return Err(not_valid(path, format!(
-                "\"{}\" is not a known configuration section. Known sections: {}.",
-                section,
-                known_sections().join(", ")
-            )));
+            return Err(not_valid(
+                path,
+                format!(
+                    "\"{}\" is not a known configuration section. Known sections: {}.",
+                    section,
+                    known_sections().join(", ")
+                ),
+            ));
         }
 
-        let table = item.as_table_like().ok_or_else(|| not_valid(path, format!(
-            "\"{}\" must be a table (written \"[{}]\"), not {}.",
-            section, section, item.type_name()
-        )))?;
+        let table = item.as_table_like().ok_or_else(|| {
+            not_valid(
+                path,
+                format!(
+                    "\"{}\" must be a table (written \"[{}]\"), not {}.",
+                    section,
+                    section,
+                    item.type_name()
+                ),
+            )
+        })?;
 
         for (field, value) in table.iter() {
             let key = format!("{}.{}", section, field);
 
             if !KNOWN_KEYS.contains(&key.as_str()) {
-                return Err(not_valid(path, format!(
-                    "\"{}\" is not a known configuration key. Known keys: {}.",
-                    key,
-                    KNOWN_KEYS.join(", ")
-                )));
+                return Err(not_valid(
+                    path,
+                    format!(
+                        "\"{}\" is not a known configuration key. Known keys: {}.",
+                        key,
+                        KNOWN_KEYS.join(", ")
+                    ),
+                ));
             }
 
-            let value = value.as_str().ok_or_else(|| not_valid(path, format!(
-                "\"{}\" must be a string, not {}. Every configuration value is a string — \
+            let value = value.as_str().ok_or_else(|| {
+                not_valid(
+                    path,
+                    format!(
+                        "\"{}\" must be a string, not {}. Every configuration value is a string — \
                  write it quoted.",
-                key, value.type_name()
-            )))?;
+                        key,
+                        value.type_name()
+                    ),
+                )
+            })?;
 
             // A fixed-value key is as damaged by an out-of-range *string* as by a wrong type, and
             // for `remote.tor` that damage is a silent clearnet dial rather than a wrong default.
@@ -476,28 +510,50 @@ fn parse_config(document: &DocumentMut, path: &Path) -> Result<ConfigFile, Strin
 /// Parse the `[profile.*]` sections. Split out of [`parse_config`] because profiles are the
 /// one section whose *keys* are user-chosen, so the strictness applies one level deeper: the
 /// profile names are free, the fields inside each profile are not.
-fn parse_profiles(item: &toml_edit::Item, path: &Path) -> Result<Vec<(String, ProfileRecord)>, String> {
-    let profiles = item.as_table_like().ok_or_else(|| not_valid(path, format!(
-        "\"{}\" must be a table (written \"[{}.<name>]\"), not {}.",
-        SECTION_PROFILE, SECTION_PROFILE, item.type_name()
-    )))?;
+fn parse_profiles(
+    item: &toml_edit::Item,
+    path: &Path,
+) -> Result<Vec<(String, ProfileRecord)>, String> {
+    let profiles = item.as_table_like().ok_or_else(|| {
+        not_valid(
+            path,
+            format!(
+                "\"{}\" must be a table (written \"[{}.<name>]\"), not {}.",
+                SECTION_PROFILE,
+                SECTION_PROFILE,
+                item.type_name()
+            ),
+        )
+    })?;
 
     let mut parsed = Vec::new();
 
     for (name, item) in profiles.iter() {
-        let table = item.as_table_like().ok_or_else(|| not_valid(path, format!(
-            "\"{}.{}\" must be a table (written \"[{}.{}]\"), not {}.",
-            SECTION_PROFILE, name, SECTION_PROFILE, name, item.type_name()
-        )))?;
+        let table = item.as_table_like().ok_or_else(|| {
+            not_valid(
+                path,
+                format!(
+                    "\"{}.{}\" must be a table (written \"[{}.{}]\"), not {}.",
+                    SECTION_PROFILE,
+                    name,
+                    SECTION_PROFILE,
+                    name,
+                    item.type_name()
+                ),
+            )
+        })?;
 
         let mut record = ProfileRecord::default();
 
         for (field, value) in table.iter() {
             if field != PROFILE_FIELD_IDENTIFIER {
-                return Err(not_valid(path, format!(
-                    "\"{}.{}.{}\" is not a known profile field. The only field is {}.",
-                    SECTION_PROFILE, name, field, PROFILE_FIELD_IDENTIFIER
-                )));
+                return Err(not_valid(
+                    path,
+                    format!(
+                        "\"{}.{}.{}\" is not a known profile field. The only field is {}.",
+                        SECTION_PROFILE, name, field, PROFILE_FIELD_IDENTIFIER
+                    ),
+                ));
             }
 
             let value = value.as_str().ok_or_else(|| not_valid(path, format!(
@@ -666,7 +722,10 @@ impl ConfigRepaired {
             });
         }
         if self.cut {
-            sentences.push("  dropped: the last line, which no newline ended, and whatever followed it".to_string());
+            sentences.push(
+                "  dropped: the last line, which no newline ended, and whatever followed it"
+                    .to_string(),
+            );
         }
         if let Some(aside) = &self.set_aside {
             sentences.push(format!(
@@ -723,8 +782,13 @@ pub fn repair_warehouse_config(accept_loss: bool) -> Result<Option<ConfigRepaire
     crate::util::warehouse_utils::write_git_self_ignore(&forklift_root())?;
 
     let repaired = edit_locked(&path, |target| {
-        let bytes = std::fs::read(target)
-            .map_err(|error| format!("Error while reading configuration file \"{}\": {}", target.to_string_lossy(), error))?;
+        let bytes = std::fs::read(target).map_err(|error| {
+            format!(
+                "Error while reading configuration file \"{}\": {}",
+                target.to_string_lossy(),
+                error
+            )
+        })?;
         if !is_damaged(&bytes) {
             return Ok(None);
         }
@@ -732,11 +796,17 @@ pub fn repair_warehouse_config(accept_loss: bool) -> Result<Option<ConfigRepaire
         let salvage = crate::util::config_salvage::salvage(&bytes, valid_entry);
         // The salvage judges entries one at a time; the file as a whole, a header naming no known
         // section for one, may still not validate, and then only the lossy rewrite can mend it.
-        let checked = salvage.lossless.then(|| salvage.text.parse::<DocumentMut>()
-            .map_err(|error| error.to_string().trim_end().to_string())
-            .and_then(|document| parse_config(&document, target)
-                .map(|_| document)
-                .map_err(|message| not_valid_detail(target, &message))));
+        let checked = salvage.lossless.then(|| {
+            salvage
+                .text
+                .parse::<DocumentMut>()
+                .map_err(|error| error.to_string().trim_end().to_string())
+                .and_then(|document| {
+                    parse_config(&document, target)
+                        .map(|_| document)
+                        .map_err(|message| not_valid_detail(target, &message))
+                })
+        });
         let (whole, invalid) = match checked {
             Some(Ok(document)) => (Some(document), None),
             Some(Err(detail)) => (None, Some(detail)),
@@ -764,10 +834,13 @@ pub fn repair_warehouse_config(accept_loss: bool) -> Result<Option<ConfigRepaire
         let document = match whole {
             Some(document) => document,
             None => {
-                let mut document = WAREHOUSE_CONFIG_TEMPLATE.parse::<DocumentMut>()
-                    .map_err(|error| format!("The configuration template does not parse: {}", error))?;
+                let mut document =
+                    WAREHOUSE_CONFIG_TEMPLATE.parse::<DocumentMut>().map_err(|error| {
+                        format!("The configuration template does not parse: {}", error)
+                    })?;
                 for entry in &salvage.kept {
-                    insert_kept(&mut document, entry).map_err(|detail| not_valid(target, detail))?;
+                    insert_kept(&mut document, entry)
+                        .map_err(|detail| not_valid(target, detail))?;
                 }
                 document
             }
@@ -781,14 +854,20 @@ pub fn repair_warehouse_config(accept_loss: bool) -> Result<Option<ConfigRepaire
         return Ok(None);
     };
 
-    let dropped = salvage.dropped.iter().map(|entry| DroppedConfigEntry {
-        line: entry.line,
-        key: entry.key.clone(),
-        falls_back_to_global: entry.key.as_deref()
-            .filter(|key| KNOWN_KEYS.contains(key))
-            .and_then(|key| get_scoped_value(key, ConfigScope::Global).ok())
-            .map(|value| value.is_some()),
-    }).collect();
+    let dropped = salvage
+        .dropped
+        .iter()
+        .map(|entry| DroppedConfigEntry {
+            line: entry.line,
+            key: entry.key.clone(),
+            falls_back_to_global: entry
+                .key
+                .as_deref()
+                .filter(|key| KNOWN_KEYS.contains(key))
+                .and_then(|key| get_scoped_value(key, ConfigScope::Global).ok())
+                .map(|value| value.is_some()),
+        })
+        .collect();
 
     Ok(Some(ConfigRepaired { path, dropped, cut: salvage.cut, lossless, set_aside }))
 }
@@ -797,8 +876,11 @@ pub fn repair_warehouse_config(accept_loss: bool) -> Result<Option<ConfigRepaire
 /// value, or a profile's non-empty identifier. The per-entry form of [`parse_config`]'s checks.
 fn valid_entry(path: &[String], value: &str) -> bool {
     match path {
-        [section, name, field] if section == SECTION_PROFILE =>
-            !name.is_empty() && field == PROFILE_FIELD_IDENTIFIER && require_non_empty(field, value).is_ok(),
+        [section, name, field] if section == SECTION_PROFILE => {
+            !name.is_empty()
+                && field == PROFILE_FIELD_IDENTIFIER
+                && require_non_empty(field, value).is_ok()
+        }
         [section, field] if section != SECTION_PROFILE => {
             let key = format!("{}.{}", section, field);
             KNOWN_KEYS.contains(&key.as_str()) && validate_value(&key, value).is_ok()
@@ -810,26 +892,39 @@ fn valid_entry(path: &[String], value: &str) -> bool {
 /// The entries a refused repair would drop, named by line and key, never by value. `invalid` is
 /// why a salvage that drops no entry still does not validate as a whole.
 fn loss_summary(salvage: &crate::util::config_salvage::Salvage, invalid: Option<&str>) -> String {
-    let mut parts: Vec<String> = salvage.dropped.iter().map(|entry| match &entry.key {
-        Some(key) => format!("line {} ({})", entry.line, key),
-        None => format!("line {}", entry.line),
-    }).collect();
+    let mut parts: Vec<String> = salvage
+        .dropped
+        .iter()
+        .map(|entry| match &entry.key {
+            Some(key) => format!("line {} ({})", entry.line, key),
+            None => format!("line {}", entry.line),
+        })
+        .collect();
 
     match (salvage.cut, salvage.closed) {
-        (true, false) => parts.push("its last line, which no newline ends, and whatever followed it \
+        (true, false) => parts.push(
+            "its last line, which no newline ends, and whatever followed it \
                                      (if that line was edited by hand rather than cut, fix it by \
-                                     hand instead)".to_string()),
-        (true, true) => parts.push("its last line, which no newline ends, inside a multi-line \
+                                     hand instead)"
+                .to_string(),
+        ),
+        (true, true) => parts.push(
+            "its last line, which no newline ends, inside a multi-line \
                                     string, and whatever followed it (if that string was left open \
-                                    by hand rather than cut, close it by hand instead)".to_string()),
+                                    by hand rather than cut, close it by hand instead)"
+                .to_string(),
+        ),
         (false, _) => {}
     }
     if !salvage.parsed {
         parts.insert(0, "the rest of the file does not parse, so no entry can be kept".to_string());
     }
     if let (true, Some(detail)) = (parts.is_empty(), invalid) {
-        parts.push(format!("its comments, and whatever in it does not validate, since the file \
-                            as read does not hold a valid configuration: {}", detail.trim_end_matches('.')));
+        parts.push(format!(
+            "its comments, and whatever in it does not validate, since the file \
+                            as read does not hold a valid configuration: {}",
+            detail.trim_end_matches('.')
+        ));
     } else if parts.is_empty() {
         parts.push("a line its damage may have turned into comment text".to_string());
     }
@@ -854,10 +949,12 @@ fn set_damaged_bytes_aside(target: &Path, bytes: &[u8]) -> Result<PathBuf, Strin
                      that repair dropped; heal does not write over it. Nothing was changed. Move \
                      that copy elsewhere, keeping it until nothing in it is still wanted, and heal \
                      can set these bytes aside in its place.",
-                    named(target).to_string_lossy(), named(&aside).to_string_lossy()
+                    named(target).to_string_lossy(),
+                    named(&aside).to_string_lossy()
                 ),
                 "",
-            ).into()),
+            )
+            .into()),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             // The copy can hold a remote token, so before it holds a byte it takes the original's
@@ -866,12 +963,17 @@ fn set_damaged_bytes_aside(target: &Path, bytes: &[u8]) -> Result<PathBuf, Strin
             file_utils::replace_secret_file_atomically(&aside, bytes, target)?;
             Ok(aside)
         }
-        Err(error) => Err(format!("Error while reading \"{}\": {}", aside.to_string_lossy(), error)),
+        Err(error) => {
+            Err(format!("Error while reading \"{}\": {}", aside.to_string_lossy(), error))
+        }
     }
 }
 
 /// Put one salvaged entry into a document being rebuilt from the template.
-fn insert_kept(document: &mut DocumentMut, entry: &crate::util::config_salvage::KeptEntry) -> Result<(), String> {
+fn insert_kept(
+    document: &mut DocumentMut,
+    entry: &crate::util::config_salvage::KeptEntry,
+) -> Result<(), String> {
     match entry.path.as_slice() {
         [section, name, field] if section == SECTION_PROFILE => {
             let profiles = document.entry(SECTION_PROFILE).or_insert_with(|| {
@@ -879,10 +981,12 @@ fn insert_kept(document: &mut DocumentMut, entry: &crate::util::config_salvage::
                 table.set_implicit(true);
                 toml_edit::Item::Table(table)
             });
-            let profiles = profiles.as_table_like_mut()
+            let profiles = profiles
+                .as_table_like_mut()
                 .ok_or_else(|| format!("\"{}\" must be a table.", SECTION_PROFILE))?;
             let profile = profiles.entry(name).or_insert(toml_edit::table());
-            profile.as_table_like_mut()
+            profile
+                .as_table_like_mut()
                 .ok_or_else(|| format!("\"{}.{}\" must be a table.", SECTION_PROFILE, name))?
                 .insert(field, toml_edit::value(entry.value.as_str()));
             Ok(())
@@ -910,7 +1014,9 @@ pub fn get_warehouse_config_folder() -> PathBuf {
 /// * `Err(String)`  - If the home directory could not be determined (global scope only).
 pub fn get_config_path(scope: ConfigScope) -> Result<PathBuf, String> {
     match scope {
-        ConfigScope::Warehouse => Ok(get_warehouse_config_folder().join(FILE_NAME_WAREHOUSE_CONFIG)),
+        ConfigScope::Warehouse => {
+            Ok(get_warehouse_config_folder().join(FILE_NAME_WAREHOUSE_CONFIG))
+        }
         ConfigScope::Global => {
             if let Ok(path) = std::env::var(ENV_GLOBAL_CONFIG_PATH) {
                 return Ok(PathBuf::from(path));
@@ -919,7 +1025,10 @@ pub fn get_config_path(scope: ConfigScope) -> Result<PathBuf, String> {
             std::env::home_dir()
                 .filter(|home| !home.as_os_str().is_empty())
                 .map(|home| home.join(FILE_NAME_GLOBAL_CONFIG))
-                .ok_or("Could not determine the home directory for the global configuration file.".to_string())
+                .ok_or(
+                    "Could not determine the home directory for the global configuration file."
+                        .to_string(),
+                )
         }
     }
 }
@@ -939,8 +1048,15 @@ pub fn create_warehouse_config_if_not_exists() -> Result<bool, String> {
             return Ok(false);
         }
 
-        file_utils::replace_file_atomically(path, WAREHOUSE_CONFIG_TEMPLATE.as_bytes())
-            .map_err(|e| format!("Error while creating configuration file \"{}\": {}", path.to_string_lossy(), e))?;
+        file_utils::replace_file_atomically(path, WAREHOUSE_CONFIG_TEMPLATE.as_bytes()).map_err(
+            |e| {
+                format!(
+                    "Error while creating configuration file \"{}\": {}",
+                    path.to_string_lossy(),
+                    e
+                )
+            },
+        )?;
 
         Ok(true)
     })
@@ -1200,10 +1316,12 @@ pub fn resolve_operator() -> Result<(Operator, OperatorSource), String> {
 /// * `Err(String)`  - If the profile does not exist (naming `forklift profile create`), or the
 ///                    global configuration could not be read or written.
 pub fn get_profile_operator(profile: &str) -> Result<Operator, String> {
-    profile_identity(profile)?.ok_or_else(|| format!(
-        "The profile \"{}\" does not exist. Create it with \"forklift profile create {}\".",
-        profile, profile
-    ))
+    profile_identity(profile)?.ok_or_else(|| {
+        format!(
+            "The profile \"{}\" does not exist. Create it with \"forklift profile create {}\".",
+            profile, profile
+        )
+    })
 }
 
 /// A named profile's identity with its identifier minted on first use, or `None` when the
@@ -1294,9 +1412,7 @@ fn mint_profile_identifier(profile: &str) -> Result<String, String> {
 /// * `Ok(None)`           - If no such profile exists.
 /// * `Err(String)`        - If the global configuration could not be read.
 pub fn get_profile(profile: &str) -> Result<Option<Operator>, String> {
-    Ok(load_scope(ConfigScope::Global)?
-        .profile(profile)
-        .map(ProfileRecord::to_operator))
+    Ok(load_scope(ConfigScope::Global)?.profile(profile).map(ProfileRecord::to_operator))
 }
 
 /// List the named profiles in the global configuration (in file order).
@@ -1327,10 +1443,12 @@ pub fn list_profiles() -> Result<Vec<(String, Operator)>, String> {
 /// * `Err(String)` - The profile name or the identifier is empty, or `profile` (or the `[profile]`
 ///                   section itself) is present but is not a table. The input checks run before
 ///                   `document` is touched.
-fn set_profile_identifier_in_document(document: &mut DocumentMut,
-                                      path: &Path,
-                                      profile: &str,
-                                      identifier: &str) -> Result<(), String> {
+fn set_profile_identifier_in_document(
+    document: &mut DocumentMut,
+    path: &Path,
+    profile: &str,
+    identifier: &str,
+) -> Result<(), String> {
     // The write-side half of the parse's emptiness rule, so this function cannot lay down the
     // entry the parse refuses.
     //
@@ -1355,30 +1473,48 @@ fn set_profile_identifier_in_document(document: &mut DocumentMut,
         return Err(EMPTY_PROFILE_NAME.to_string());
     }
 
-    require_non_empty(&format!("{}.{}.{}", SECTION_PROFILE, profile, PROFILE_FIELD_IDENTIFIER), identifier)?;
+    require_non_empty(
+        &format!("{}.{}.{}", SECTION_PROFILE, profile, PROFILE_FIELD_IDENTIFIER),
+        identifier,
+    )?;
 
     let section_item = document.entry(SECTION_PROFILE).or_insert(toml_edit::table());
     let actual = section_item.type_name();
 
-    let profiles = section_item.as_table_like_mut()
-        .ok_or_else(|| not_valid(path, format!(
-            "\"{}\" must be a table (written \"[{}.<name>]\"), not {}.",
-            SECTION_PROFILE, SECTION_PROFILE, actual
-        )))?;
+    let profiles = section_item.as_table_like_mut().ok_or_else(|| {
+        not_valid(
+            path,
+            format!(
+                "\"{}\" must be a table (written \"[{}.<name>]\"), not {}.",
+                SECTION_PROFILE, SECTION_PROFILE, actual
+            ),
+        )
+    })?;
 
     if profiles.get(profile).is_none() {
         profiles.insert(profile, toml_edit::table());
     }
 
-    let profile_item = profiles.get_mut(profile).ok_or_else(|| not_valid(path, format!(
-        "\"{}.{}\" vanished between being created and being written.", SECTION_PROFILE, profile
-    )))?;
+    let profile_item = profiles.get_mut(profile).ok_or_else(|| {
+        not_valid(
+            path,
+            format!(
+                "\"{}.{}\" vanished between being created and being written.",
+                SECTION_PROFILE, profile
+            ),
+        )
+    })?;
     let actual = profile_item.type_name();
 
-    let table = profile_item.as_table_like_mut().ok_or_else(|| not_valid(path, format!(
-        "\"{}.{}\" must be a table (written \"[{}.{}]\"), not {}.",
-        SECTION_PROFILE, profile, SECTION_PROFILE, profile, actual
-    )))?;
+    let table = profile_item.as_table_like_mut().ok_or_else(|| {
+        not_valid(
+            path,
+            format!(
+                "\"{}.{}\" must be a table (written \"[{}.{}]\"), not {}.",
+                SECTION_PROFILE, profile, SECTION_PROFILE, profile, actual
+            ),
+        )
+    })?;
 
     table.insert(PROFILE_FIELD_IDENTIFIER, toml_edit::value(identifier));
 
@@ -1498,15 +1634,24 @@ fn validate_value(key: &str, value: &str) -> Result<(), String> {
 
     match key {
         KEY_REMOTE_TOR
-            if !REMOTE_TOR_VALUES.contains(&remote_utils::normalize_tor_value(value).as_str()) => {
+            if !REMOTE_TOR_VALUES.contains(&remote_utils::normalize_tor_value(value).as_str()) =>
+        {
             return Err(format!(
                 "\"{}\" is not a valid value for {}. Use one of: {}.",
-                value, KEY_REMOTE_TOR, REMOTE_TOR_VALUES.join(", ")
+                value,
+                KEY_REMOTE_TOR,
+                REMOTE_TOR_VALUES.join(", ")
             ));
         }
-        KEY_MAINTENANCE_AUTO | KEY_MIRROR_AUTO => { parse_switch(key, value)?; }
-        KEY_MIRROR_PALLETS => { parse_mirror_pallets(value)?; }
-        KEY_MIRROR_URL => { parse_mirror_url(value)?; }
+        KEY_MAINTENANCE_AUTO | KEY_MIRROR_AUTO => {
+            parse_switch(key, value)?;
+        }
+        KEY_MIRROR_PALLETS => {
+            parse_mirror_pallets(value)?;
+        }
+        KEY_MIRROR_URL => {
+            parse_mirror_url(value)?;
+        }
         KEY_MAINTENANCE_LOOSE | KEY_MAINTENANCE_PACKS | KEY_MAINTENANCE_SIGNATURE_TABLES => {
             parse_maintenance_threshold(key, value)?;
         }
@@ -1573,8 +1718,10 @@ fn storable_value(key: &str, value: &str) -> String {
         KEY_MAINTENANCE_AUTO | KEY_MIRROR_AUTO => value.trim().to_ascii_lowercase(),
         KEY_MIRROR_PALLETS => parse_mirror_pallets(value)
             .map_or_else(|_| value.to_string(), |pallets| pallets.join(",")),
-        KEY_MAINTENANCE_LOOSE | KEY_MAINTENANCE_PACKS | KEY_MAINTENANCE_SIGNATURE_TABLES => parse_maintenance_threshold(key, value)
-            .map_or_else(|_| value.to_string(), |count| count.to_string()),
+        KEY_MAINTENANCE_LOOSE | KEY_MAINTENANCE_PACKS | KEY_MAINTENANCE_SIGNATURE_TABLES => {
+            parse_maintenance_threshold(key, value)
+                .map_or_else(|_| value.to_string(), |count| count.to_string())
+        }
         _ => value.to_string(),
     }
 }
@@ -1602,20 +1749,30 @@ fn storable_value(key: &str, value: &str) -> String {
 fn load_document(path: &Path, scope: ConfigScope) -> Result<Option<DocumentMut>, String> {
     let content = match std::fs::read(path) {
         Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => match dangling_link_in(path) {
-            None => return Ok(None),
-            // Named absolute, like every other refusal of a configuration file: the warehouse
-            // path is relative to a root the user may not be standing in.
-            Some(link) => return Err(format!(
-                "Configuration file \"{}\" cannot be read: \"{}\" is a symbolic link to a path \
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match dangling_link_in(path) {
+                None => return Ok(None),
+                // Named absolute, like every other refusal of a configuration file: the warehouse
+                // path is relative to a root the user may not be standing in.
+                Some(link) => {
+                    return Err(format!(
+                        "Configuration file \"{}\" cannot be read: \"{}\" is a symbolic link to a path \
                  that does not exist. Create the target, or remove the link.",
-                std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy(),
-                std::path::absolute(&link).unwrap_or(link).to_string_lossy()
-            )),
-        },
-        Err(error) => return Err(format!(
-            "Error while reading configuration file \"{}\": {}", path.to_string_lossy(), error
-        )),
+                        std::path::absolute(path)
+                            .unwrap_or_else(|_| path.to_path_buf())
+                            .to_string_lossy(),
+                        std::path::absolute(&link).unwrap_or(link).to_string_lossy()
+                    ));
+                }
+            }
+        }
+        Err(error) => {
+            return Err(format!(
+                "Error while reading configuration file \"{}\": {}",
+                path.to_string_lossy(),
+                error
+            ));
+        }
     };
 
     if let Some(detail) = content_damage(&content) {
@@ -1623,13 +1780,11 @@ fn load_document(path: &Path, scope: ConfigScope) -> Result<Option<DocumentMut>,
     }
     let content = String::from_utf8(content).map_err(|_| damaged(path, scope, NOT_UTF8))?;
 
-    content.parse::<DocumentMut>()
-        .map(Some)
-        .map_err(|e| match is_cut(content.as_bytes()) {
-            Some(false) => damaged(path, scope, CUT_SHORT_OR_UNENDED),
-            Some(true) => damaged(path, scope, CUT_INSIDE_A_STRING),
-            None => not_valid(path, e.to_string().trim_end().to_string()),
-        })
+    content.parse::<DocumentMut>().map(Some).map_err(|e| match is_cut(content.as_bytes()) {
+        Some(false) => damaged(path, scope, CUT_SHORT_OR_UNENDED),
+        Some(true) => damaged(path, scope, CUT_INSIDE_A_STRING),
+        None => not_valid(path, e.to_string().trim_end().to_string()),
+    })
 }
 
 /// The detail of a file holding bytes that are not UTF-8.
@@ -1660,10 +1815,13 @@ fn content_damage(bytes: &[u8]) -> Option<String> {
 
     text.char_indices()
         .find(|&(at, c)| crate::util::config_salvage::is_damaged_char(text, at, c))
-        .map(|(at, c)| format!(
-            "line {} holds the control character U+{:04X}, which TOML never allows there",
-            text[..at].matches('\n').count() + 1, c as u32
-        ))
+        .map(|(at, c)| {
+            format!(
+                "line {} holds the control character U+{:04X}, which TOML never allows there",
+                text[..at].matches('\n').count() + 1,
+                c as u32
+            )
+        })
 }
 
 /// Whether a file that does not parse was cut short: it has bytes, the last is not the newline
@@ -1679,16 +1837,19 @@ fn is_cut(bytes: &[u8]) -> Option<bool> {
     if bytes.is_empty() || bytes.ends_with(b"\n") {
         return None;
     }
-    let (body, partial) = bytes.split_at(bytes.iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1));
+    let (body, partial) =
+        bytes.split_at(bytes.iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1));
     let body = std::str::from_utf8(body).ok()?;
-    crate::util::config_salvage::parse_closed(body, &String::from_utf8_lossy(partial)).map(|(_, closed)| closed)
+    crate::util::config_salvage::parse_closed(body, &String::from_utf8_lossy(partial))
+        .map(|(_, closed)| closed)
 }
 
 /// Whether a configuration file's bytes are damaged, as [`load_document`] refuses them with
 /// [`RefusalCode::ConfigDamaged`](crate::error::RefusalCode::ConfigDamaged).
 fn is_damaged(bytes: &[u8]) -> bool {
     content_damage(bytes).is_some()
-        || (std::str::from_utf8(bytes).is_ok_and(|text| text.parse::<DocumentMut>().is_err()) && is_cut(bytes).is_some())
+        || (std::str::from_utf8(bytes).is_ok_and(|text| text.parse::<DocumentMut>().is_err())
+            && is_cut(bytes).is_some())
 }
 
 /// The refusal of a damaged configuration file. Only the warehouse's own file has a next step:
@@ -1704,10 +1865,13 @@ fn damaged(path: &Path, scope: ConfigScope, detail: &str) -> String {
         crate::error::RefusalCode::ConfigDamaged,
         format!(
             "Configuration file \"{}\" is damaged: {}. Nothing was changed.{}",
-            named(path).to_string_lossy(), detail, remedy
+            named(path).to_string_lossy(),
+            detail,
+            remedy
         ),
         next_step,
-    ).into()
+    )
+    .into()
 }
 
 /// The dangling symbolic link that makes `path` unreachable, if one does — the path itself or
@@ -1720,7 +1884,8 @@ fn damaged(path: &Path, scope: ConfigScope, detail: &str) -> String {
 fn dangling_link_in(path: &Path) -> Option<PathBuf> {
     let entry = path.ancestors().find(|candidate| std::fs::symlink_metadata(candidate).is_ok())?;
 
-    let is_link = std::fs::symlink_metadata(entry).is_ok_and(|metadata| metadata.file_type().is_symlink());
+    let is_link =
+        std::fs::symlink_metadata(entry).is_ok_and(|metadata| metadata.file_type().is_symlink());
 
     (is_link && std::fs::metadata(entry).is_err()).then(|| entry.to_path_buf())
 }
@@ -1755,7 +1920,9 @@ fn write_validated(path: &Path, document: &DocumentMut) -> Result<(), String> {
         Some(_) => file_utils::replace_secret_file_atomically(path, content.as_bytes(), path),
         None => file_utils::replace_file_atomically(path, content.as_bytes()),
     };
-    written.map_err(|e| format!("Error while writing configuration file \"{}\": {}", path.to_string_lossy(), e))
+    written.map_err(|e| {
+        format!("Error while writing configuration file \"{}\": {}", path.to_string_lossy(), e)
+    })
 }
 
 /// Run one edit of the configuration file at `path` — its load, its decision and its write —
@@ -1822,7 +1989,8 @@ fn resolve_write_target(path: &Path) -> Result<PathBuf, String> {
         ));
     }
 
-    let is_link = std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink());
+    let is_link =
+        std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink());
 
     if !is_link {
         return Ok(path.to_path_buf());
@@ -1830,12 +1998,14 @@ fn resolve_write_target(path: &Path) -> Result<PathBuf, String> {
 
     std::fs::canonicalize(path)
         .map(|target| crate::globals::strip_verbatim_prefix(&target))
-        .map_err(|e| format!(
-            "Configuration file \"{}\" cannot be written: it is a symbolic link whose target \
+        .map_err(|e| {
+            format!(
+                "Configuration file \"{}\" cannot be written: it is a symbolic link whose target \
              cannot be resolved ({}).",
-            std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy(),
-            e
-        ))
+                std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy(),
+                e
+            )
+        })
 }
 
 /// Set a string value in a parsed configuration document, creating the section if needed.
@@ -1852,15 +2022,18 @@ fn resolve_write_target(path: &Path) -> Result<PathBuf, String> {
 ///                   for [`not_valid`] to wrap, since this function does not know the file.
 ///                   This *is* the text a user sees for that fixture: the edit runs before the
 ///                   parse now (see [`write_validated`]), so the mutation is what refuses.
-fn set_value_in_document(document: &mut DocumentMut,
-                         section: &str,
-                         field: &str,
-                         value: &str) -> Result<(), String> {
+fn set_value_in_document(
+    document: &mut DocumentMut,
+    section: &str,
+    field: &str,
+    value: &str,
+) -> Result<(), String> {
     let section_item = document.entry(section).or_insert(toml_edit::table());
     let actual = section_item.type_name();
 
     let table = section_item.as_table_like_mut().ok_or(format!(
-        "\"{}\" must be a table (written \"[{}]\"), not {}.", section, section, actual
+        "\"{}\" must be a table (written \"[{}]\"), not {}.",
+        section, section, actual
     ))?;
 
     table.insert(field, toml_edit::value(value));
@@ -1881,9 +2054,11 @@ fn set_value_in_document(document: &mut DocumentMut,
 /// * `Ok(false)`   - If the section or field was not present.
 /// * `Err(String)` - If the section exists but is not a table — a detail for [`not_valid`] to
 ///                   wrap, for the reason given on [`set_value_in_document`].
-fn remove_value_from_document(document: &mut DocumentMut,
-                              section: &str,
-                              field: &str) -> Result<bool, String> {
+fn remove_value_from_document(
+    document: &mut DocumentMut,
+    section: &str,
+    field: &str,
+) -> Result<bool, String> {
     let Some(section_item) = document.get_mut(section) else {
         return Ok(false);
     };
@@ -1891,7 +2066,8 @@ fn remove_value_from_document(document: &mut DocumentMut,
     let actual = section_item.type_name();
 
     let table = section_item.as_table_like_mut().ok_or(format!(
-        "\"{}\" must be a table (written \"[{}]\"), not {}.", section, section, actual
+        "\"{}\" must be a table (written \"[{}]\"), not {}.",
+        section, section, actual
     ))?;
 
     Ok(table.remove(field).is_some())
@@ -1910,16 +2086,27 @@ mod tests {
         assert_eq!(environment_token(Some(" t0k en ".into())), Ok(Some(" t0k en ".to_string())));
         for blank in ["", "  "] {
             let refused = environment_token(Some(blank.into())).unwrap_err();
-            assert!(refused.contains("FORKLIFT_REMOTE_TOKEN is set but empty"), "{:?}: {}", blank, refused);
+            assert!(
+                refused.contains("FORKLIFT_REMOTE_TOKEN is set but empty"),
+                "{:?}: {}",
+                blank,
+                refused
+            );
         }
         for controlled in ["tok\n", "t\tok"] {
             let refused = environment_token(Some(controlled.into())).unwrap_err();
-            assert!(refused.contains("FORKLIFT_REMOTE_TOKEN holds a control character"), "{:?}: {}", controlled, refused);
+            assert!(
+                refused.contains("FORKLIFT_REMOTE_TOKEN holds a control character"),
+                "{:?}: {}",
+                controlled,
+                refused
+            );
         }
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStringExt;
-            let refused = environment_token(Some(std::ffi::OsString::from_vec(vec![0x66, 0xff]))).unwrap_err();
+            let refused = environment_token(Some(std::ffi::OsString::from_vec(vec![0x66, 0xff])))
+                .unwrap_err();
             assert!(refused.contains("FORKLIFT_REMOTE_TOKEN is not valid Unicode"), "{}", refused);
         }
     }
@@ -1999,7 +2186,10 @@ mod tests {
     fn dotted_keys_written_by_hand_are_readable() {
         // Users may write `operator.identifier = "..."` at the top level instead of using
         // an `[operator]` section; both spellings must be readable.
-        assert_eq!(parse("operator.identifier = \"Dotted\"\n").unwrap().get(KEY_OPERATOR_IDENTIFIER), Some("Dotted"));
+        assert_eq!(
+            parse("operator.identifier = \"Dotted\"\n").unwrap().get(KEY_OPERATOR_IDENTIFIER),
+            Some("Dotted")
+        );
     }
 
     /// Reachable again, and therefore user-visible: since `write_validated` moved the parse to
@@ -2010,7 +2200,8 @@ mod tests {
     fn setting_a_value_in_a_section_that_is_not_a_table_is_reported() {
         let mut document: DocumentMut = "operator = 1\n".parse().unwrap();
 
-        let error = set_value_in_document(&mut document, "operator", "identifier", "x").unwrap_err();
+        let error =
+            set_value_in_document(&mut document, "operator", "identifier", "x").unwrap_err();
 
         assert!(error.contains("\"operator\" must be a table"), "unexpected error: {error}");
         assert!(error.contains("not integer"), "the error must name what is there: {error}");
@@ -2018,8 +2209,11 @@ mod tests {
         // The read path's wording for the same fault, minus the file-naming wrapper the caller
         // adds. Pinned together so the two cannot drift.
         let read = parse("operator = 1\n").unwrap_err();
-        assert!(read.contains(&error), "read and write must describe this fault identically.\n  \
-            write: {error}\n  read:  {read}");
+        assert!(
+            read.contains(&error),
+            "read and write must describe this fault identically.\n  \
+            write: {error}\n  read:  {read}"
+        );
     }
 
     /// The trap `write_validated` exists to remove, at the unit level: a document holding an
@@ -2046,8 +2240,13 @@ mod tests {
         let minted = mint_uuid_v4();
 
         let groups: Vec<&str> = minted.split('-').collect();
-        assert_eq!(groups.iter().map(|group| group.len()).collect::<Vec<_>>(), vec![8, 4, 4, 4, 12]);
-        assert!(minted.bytes().all(|b| b == b'-' || b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert_eq!(
+            groups.iter().map(|group| group.len()).collect::<Vec<_>>(),
+            vec![8, 4, 4, 4, 12]
+        );
+        assert!(
+            minted.bytes().all(|b| b == b'-' || b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        );
         assert_eq!(minted.as_bytes()[14], b'4');
         assert_ne!(minted, mint_uuid_v4());
     }
@@ -2072,7 +2271,10 @@ mod tests {
         assert!(error.contains("auto, on, off"));
 
         for value in ["auto", "on", "off", "OFF", "  On  "] {
-            assert!(validate_value(KEY_REMOTE_TOR, value).is_ok(), "\"{value}\" should be accepted");
+            assert!(
+                validate_value(KEY_REMOTE_TOR, value).is_ok(),
+                "\"{value}\" should be accepted"
+            );
         }
 
         // A free-form key is unconstrained.
@@ -2108,8 +2310,10 @@ mod tests {
                 .unwrap_or_else(|error| panic!("\"{}\" did not parse: {}", key, error));
 
             assert_eq!(
-                config.get(key), Some(value.as_str()),
-                "\"{}\" is in KNOWN_KEYS but the typed file has no field holding it", key
+                config.get(key),
+                Some(value.as_str()),
+                "\"{}\" is in KNOWN_KEYS but the typed file has no field holding it",
+                key
             );
         }
     }
@@ -2134,7 +2338,11 @@ mod tests {
 
         assert!(error.contains("operator.identifer"), "the refusal must name the key: {}", error);
         assert!(error.contains("not a known configuration key"), "unexpected refusal: {}", error);
-        assert!(error.contains(KEY_OPERATOR_IDENTIFIER), "the refusal must list the known keys: {}", error);
+        assert!(
+            error.contains(KEY_OPERATOR_IDENTIFIER),
+            "the refusal must list the known keys: {}",
+            error
+        );
     }
 
     /// A mistyped *section* header (`[opperator]`) hides every key inside it, which is the same
@@ -2144,8 +2352,16 @@ mod tests {
         let error = parse("[opperator]\nidentifier = \"alice\"\n").unwrap_err();
 
         assert!(error.contains("opperator"), "the refusal must name the section: {}", error);
-        assert!(error.contains("not a known configuration section"), "unexpected refusal: {}", error);
-        assert!(error.contains(SECTION_PROFILE), "the refusal must list the known sections: {}", error);
+        assert!(
+            error.contains("not a known configuration section"),
+            "unexpected refusal: {}",
+            error
+        );
+        assert!(
+            error.contains(SECTION_PROFILE),
+            "the refusal must list the known sections: {}",
+            error
+        );
     }
 
     #[test]
@@ -2209,7 +2425,10 @@ mod tests {
             let error = parse(&format!("[remote]\ntor = \"{}\"\n", spelling))
                 .expect_err(&format!("\"{spelling}\" must be refused"));
 
-            assert!(error.contains("not a valid value"), "unexpected refusal for \"{spelling}\": {error}");
+            assert!(
+                error.contains("not a valid value"),
+                "unexpected refusal for \"{spelling}\": {error}"
+            );
             assert!(error.contains("auto, on, off"), "the refusal must list the values: {error}");
         }
 
@@ -2314,14 +2533,22 @@ mod tests {
         use remote_utils::TorMode;
 
         for (spelling, mode) in [
-            ("auto", TorMode::Auto), ("on", TorMode::On), ("off", TorMode::Off),
-            ("  OFF  ", TorMode::Off), ("ON", TorMode::On), ("\tAuto ", TorMode::Auto),
+            ("auto", TorMode::Auto),
+            ("on", TorMode::On),
+            ("off", TorMode::Off),
+            ("  OFF  ", TorMode::Off),
+            ("ON", TorMode::On),
+            ("\tAuto ", TorMode::Auto),
         ] {
             assert!(
                 validate_value(KEY_REMOTE_TOR, spelling).is_ok(),
                 "{spelling:?} should be admissible"
             );
-            assert_eq!(TorMode::parse(spelling), mode, "{spelling:?} is admitted but read as another mode");
+            assert_eq!(
+                TorMode::parse(spelling),
+                mode,
+                "{spelling:?} is admitted but read as another mode"
+            );
         }
     }
 
@@ -2330,19 +2557,32 @@ mod tests {
     /// `mirror.url` git would read as an option is refused at both ends.
     #[test]
     fn mirror_values_are_read_as_written_or_refused() {
-        assert_eq!(parse_mirror_pallets(" main , feat,main"), Ok(vec!["main".to_string(), "feat".to_string()]));
+        assert_eq!(
+            parse_mirror_pallets(" main , feat,main"),
+            Ok(vec!["main".to_string(), "feat".to_string()])
+        );
         assert_eq!(storable_value(KEY_MIRROR_PALLETS, " main , feat,main"), "main,feat");
 
         for refused in ["main,,feat", "main,", "main,@office", "main,a b"] {
-            assert!(validate_value(KEY_MIRROR_PALLETS, refused).is_err(), "{refused:?} must be refused");
-            assert!(parse(&format!("[mirror]\npallets = \"{}\"\n", refused)).is_err(),
-                    "the file check must refuse {refused:?} too");
+            assert!(
+                validate_value(KEY_MIRROR_PALLETS, refused).is_err(),
+                "{refused:?} must be refused"
+            );
+            assert!(
+                parse(&format!("[mirror]\npallets = \"{}\"\n", refused)).is_err(),
+                "the file check must refuse {refused:?} too"
+            );
         }
 
         for refused in ["--upload-pack=touch x", "-x"] {
-            assert!(validate_value(KEY_MIRROR_URL, refused).is_err(), "{refused:?} must be refused");
-            assert!(parse(&format!("[mirror]\nurl = \"{}\"\n", refused)).is_err(),
-                    "the file check must refuse {refused:?} too");
+            assert!(
+                validate_value(KEY_MIRROR_URL, refused).is_err(),
+                "{refused:?} must be refused"
+            );
+            assert!(
+                parse(&format!("[mirror]\nurl = \"{}\"\n", refused)).is_err(),
+                "the file check must refuse {refused:?} too"
+            );
         }
         assert_eq!(parse_mirror_url("./-repo.git"), Ok("./-repo.git".to_string()));
 
@@ -2359,11 +2599,26 @@ mod tests {
     #[test]
     fn maintenance_values_are_read_as_written_or_refused() {
         for (spelling, on) in [
-            ("true", true), ("1", true), ("on", true), ("yes", true), (" ON ", true),
-            ("false", false), ("0", false), ("off", false), ("no", false), ("\tNo", false),
+            ("true", true),
+            ("1", true),
+            ("on", true),
+            ("yes", true),
+            (" ON ", true),
+            ("false", false),
+            ("0", false),
+            ("off", false),
+            ("no", false),
+            ("\tNo", false),
         ] {
-            assert!(validate_value(KEY_MAINTENANCE_AUTO, spelling).is_ok(), "{spelling:?} should be admissible");
-            assert_eq!(parse_switch(KEY_MAINTENANCE_AUTO, spelling), Ok(on), "{spelling:?} read as the wrong setting");
+            assert!(
+                validate_value(KEY_MAINTENANCE_AUTO, spelling).is_ok(),
+                "{spelling:?} should be admissible"
+            );
+            assert_eq!(
+                parse_switch(KEY_MAINTENANCE_AUTO, spelling),
+                Ok(on),
+                "{spelling:?} read as the wrong setting"
+            );
         }
 
         for typo in ["flase", "of", "enabled", "2"] {
@@ -2371,13 +2626,19 @@ mod tests {
                 .expect_err(&format!("{typo:?} must be refused"));
             assert_eq!(
                 refused,
-                format!("\"{typo}\" is not a valid value for maintenance.auto. \
-                         Use one of: true, 1, on, yes, false, 0, off, no.")
+                format!(
+                    "\"{typo}\" is not a valid value for maintenance.auto. \
+                         Use one of: true, 1, on, yes, false, 0, off, no."
+                )
             );
-            assert!(parse_switch(KEY_MAINTENANCE_AUTO, typo).is_err(), "the reader must refuse {typo:?} too");
+            assert!(
+                parse_switch(KEY_MAINTENANCE_AUTO, typo).is_err(),
+                "the reader must refuse {typo:?} too"
+            );
         }
 
-        for key in [KEY_MAINTENANCE_LOOSE, KEY_MAINTENANCE_PACKS, KEY_MAINTENANCE_SIGNATURE_TABLES] {
+        for key in [KEY_MAINTENANCE_LOOSE, KEY_MAINTENANCE_PACKS, KEY_MAINTENANCE_SIGNATURE_TABLES]
+        {
             assert_eq!(parse_maintenance_threshold(key, " 6700 "), Ok(6700));
             assert_eq!(parse_maintenance_threshold(key, "0"), Ok(0));
             assert!(validate_value(key, "20").is_ok());
@@ -2387,9 +2648,14 @@ mod tests {
                     .expect_err(&format!("{typo:?} must be refused for {key}"));
                 assert_eq!(
                     refused,
-                    format!("\"{typo}\" is not a valid value for {key}. Use a whole number, e.g. \"6700\".")
+                    format!(
+                        "\"{typo}\" is not a valid value for {key}. Use a whole number, e.g. \"6700\"."
+                    )
                 );
-                assert!(parse_maintenance_threshold(key, typo).is_err(), "the reader must refuse {typo:?} too");
+                assert!(
+                    parse_maintenance_threshold(key, typo).is_err(),
+                    "the reader must refuse {typo:?} too"
+                );
             }
         }
 
@@ -2419,13 +2685,14 @@ mod tests {
             .unwrap_or_else(|e| panic!("the guide must be readable at {}: {e}", guide.display()));
 
         assert_eq!(
-            text.lines().filter(|line| line.trim() == HEADER).count(), 1,
+            text.lines().filter(|line| line.trim() == HEADER).count(),
+            1,
             "exactly one table in the guide may carry this test's anchor header ({HEADER})"
         );
 
         text.lines()
             .skip_while(|line| line.trim() != HEADER)
-            .skip(2)                                        // the header itself, then `|---|---|`
+            .skip(2) // the header itself, then `|---|---|`
             .take_while(|line| line.starts_with('|'))
             .map(|line| line.to_string())
             .collect()
@@ -2453,39 +2720,111 @@ mod tests {
         // reason would otherwise keep this test green while the guide's explanation of it
         // quietly became wrong.
         let rows: [(&str, &[(&str, &str)]); 11] = [
-            ("any other unknown section",
-             &[("[opperator]\nidentifier = \"ada\"\n",   "\"opperator\" is not a known configuration section")]),
-            ("an unknown key inside a known section",
-             &[("[operator]\nidentifer = \"ada\"\n",     "\"operator.identifer\" is not a known configuration key")]),
-            ("Forklift records no names",
-             &[("[operator]\nname = \"Ada\"\n",          "\"operator.name\" is not a known configuration key")]),
-            ("an array-of-tables where a table is expected",
-             &[("[[operator]]\nidentifier = \"ada\"\n",  "\"operator\" must be a table (written \"[operator]\"), not array of tables"),
-               ("[[profile.work]]\nidentifier = \"ada\"\n",    "\"profile.work\" must be a table (written \"[profile.work]\"), not array of tables")]),
-            ("a section that is not a table at all",
-             &[("operator = 5\n",                        "\"operator\" must be a table (written \"[operator]\"), not integer")]),
-            ("every value is a **string on disk**",
-             &[("[maintenance]\nloose = 6700\n",         "\"maintenance.loose\" must be a string, not integer"),
-               ("[remote]\ntor = true\n",                "\"remote.tor\" must be a string, not boolean")]),
-            ("keys are case-sensitive",
-             &[("[remote]\ntorproxy = \"socks5h://x\"\n", "\"remote.torproxy\" is not a known configuration key")]),
-            ("accepts only `auto`, `on` or `off`",
-             &[("[remote]\ntor = \"onn\"\n",             "\"onn\" is not a valid value for remote.tor")]),
-            ("`maintenance.auto` accepts only",
-             &[("[maintenance]\nauto = \"flase\"\n",     "\"flase\" is not a valid value for maintenance.auto"),
-               ("[maintenance]\nloose = \"10k\"\n",      "\"10k\" is not a valid value for maintenance.loose")]),
-            ("profiles hold only `identifier`",
-             &[("[profile.work]\nnickname = \"w\"\n",    "\"profile.work.nickname\" is not a known profile field"),
-               ("[profile.work]\nname = \"Work\"\n",     "\"profile.work.name\" is not a known profile field")]),
-            ("there is no third state",
-             &[("[operator]\nidentifier = \"\"\n",       "\"operator.identifier\" cannot be empty"),
-               ("[profile.work]\nidentifier = \"   \"\n", "\"profile.work.identifier\" cannot be empty")]),
+            (
+                "any other unknown section",
+                &[(
+                    "[opperator]\nidentifier = \"ada\"\n",
+                    "\"opperator\" is not a known configuration section",
+                )],
+            ),
+            (
+                "an unknown key inside a known section",
+                &[(
+                    "[operator]\nidentifer = \"ada\"\n",
+                    "\"operator.identifer\" is not a known configuration key",
+                )],
+            ),
+            (
+                "Forklift records no names",
+                &[(
+                    "[operator]\nname = \"Ada\"\n",
+                    "\"operator.name\" is not a known configuration key",
+                )],
+            ),
+            (
+                "an array-of-tables where a table is expected",
+                &[
+                    (
+                        "[[operator]]\nidentifier = \"ada\"\n",
+                        "\"operator\" must be a table (written \"[operator]\"), not array of tables",
+                    ),
+                    (
+                        "[[profile.work]]\nidentifier = \"ada\"\n",
+                        "\"profile.work\" must be a table (written \"[profile.work]\"), not array of tables",
+                    ),
+                ],
+            ),
+            (
+                "a section that is not a table at all",
+                &[(
+                    "operator = 5\n",
+                    "\"operator\" must be a table (written \"[operator]\"), not integer",
+                )],
+            ),
+            (
+                "every value is a **string on disk**",
+                &[
+                    (
+                        "[maintenance]\nloose = 6700\n",
+                        "\"maintenance.loose\" must be a string, not integer",
+                    ),
+                    ("[remote]\ntor = true\n", "\"remote.tor\" must be a string, not boolean"),
+                ],
+            ),
+            (
+                "keys are case-sensitive",
+                &[(
+                    "[remote]\ntorproxy = \"socks5h://x\"\n",
+                    "\"remote.torproxy\" is not a known configuration key",
+                )],
+            ),
+            (
+                "accepts only `auto`, `on` or `off`",
+                &[("[remote]\ntor = \"onn\"\n", "\"onn\" is not a valid value for remote.tor")],
+            ),
+            (
+                "`maintenance.auto` accepts only",
+                &[
+                    (
+                        "[maintenance]\nauto = \"flase\"\n",
+                        "\"flase\" is not a valid value for maintenance.auto",
+                    ),
+                    (
+                        "[maintenance]\nloose = \"10k\"\n",
+                        "\"10k\" is not a valid value for maintenance.loose",
+                    ),
+                ],
+            ),
+            (
+                "profiles hold only `identifier`",
+                &[
+                    (
+                        "[profile.work]\nnickname = \"w\"\n",
+                        "\"profile.work.nickname\" is not a known profile field",
+                    ),
+                    (
+                        "[profile.work]\nname = \"Work\"\n",
+                        "\"profile.work.name\" is not a known profile field",
+                    ),
+                ],
+            ),
+            (
+                "there is no third state",
+                &[
+                    ("[operator]\nidentifier = \"\"\n", "\"operator.identifier\" cannot be empty"),
+                    (
+                        "[profile.work]\nidentifier = \"   \"\n",
+                        "\"profile.work.identifier\" cannot be empty",
+                    ),
+                ],
+            ),
         ];
 
         let guide_rows = guide_refusal_rows();
 
         assert_eq!(
-            rows.len(), guide_rows.len(),
+            rows.len(),
+            guide_rows.len(),
             "the guide's refusal table and this test's groups must correspond one to one — \
              a row added there needs a group here, and a row removed there leaves an orphan"
         );
@@ -2499,8 +2838,8 @@ mod tests {
         }
 
         for (content, expected) in rows.iter().flat_map(|(_, group)| group.iter()) {
-            let error = parse(content)
-                .expect_err(&format!("the guide says this is refused: {content:?}"));
+            let error =
+                parse(content).expect_err(&format!("the guide says this is refused: {content:?}"));
 
             assert!(
                 error.contains(expected),
@@ -2513,8 +2852,9 @@ mod tests {
         let good = parse(
             "[operator]\nidentifier = \"ada\"\n\n[maintenance]\nloose = \"6700\"\n\n\
              [remote]\ntor = \"on\"\ntorProxy = \"socks5h://127.0.0.1:9050\"\n\n\
-             [profile.work]\nidentifier = \"op-1\"\n"
-        ).unwrap();
+             [profile.work]\nidentifier = \"op-1\"\n",
+        )
+        .unwrap();
 
         assert_eq!(good.get(KEY_MAINTENANCE_LOOSE), Some("6700"));
         assert_eq!(good.get(KEY_REMOTE_TOR), Some("on"));
@@ -2524,10 +2864,17 @@ mod tests {
     /// The section list an error offers is derived from `KNOWN_KEYS`, not maintained beside it.
     #[test]
     fn known_sections_are_derived_from_the_key_list() {
-        assert_eq!(known_sections(), vec!["operator", "remote", "maintenance", "mirror", SECTION_PROFILE]);
+        assert_eq!(
+            known_sections(),
+            vec!["operator", "remote", "maintenance", "mirror", SECTION_PROFILE]
+        );
 
         for key in KNOWN_KEYS {
-            assert!(is_known_section(key.split_once('.').unwrap().0), "unhandled section in \"{}\"", key);
+            assert!(
+                is_known_section(key.split_once('.').unwrap().0),
+                "unhandled section in \"{}\"",
+                key
+            );
         }
 
         assert!(!is_known_section("opperator"));

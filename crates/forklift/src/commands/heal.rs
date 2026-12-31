@@ -1,20 +1,23 @@
-use serde::Serialize;
-use forklift_core::util::lock_utils::StoreAccessLock;
-use forklift_core::util::checkout_scope_heal::{self, Base, ScopeRestored};
-use forklift_core::util::merge_state_heal::{self, Agreement, MergeStateRestored};
-use forklift_core::util::position_heal::{self, PositionRebuilt};
-use forklift_core::util::scope_heal::{self, ScopeRebuilt};
-use forklift_core::util::inventory_heal::{self, TreeUnread};
-use forklift_core::util::operation_utils::{self, Operation, OperationKind, RecoveryOutcome};
+use crate::output::{self, CommandOutput};
 use forklift_core::error::{CoreError, RefusalCode};
+use forklift_core::util::applied_redactions::{self, RedactionState};
+use forklift_core::util::checkout_scope_heal::{self, Base, ScopeRestored};
+use forklift_core::util::inventory_heal::{self, TreeUnread};
+use forklift_core::util::lock_utils::StoreAccessLock;
+use forklift_core::util::merge_state_heal::{self, Agreement, MergeStateRestored};
+use forklift_core::util::operation_utils::{self, Operation, OperationKind, RecoveryOutcome};
+use forklift_core::util::position_heal::{self, PositionRebuilt};
+use forklift_core::util::recovery_utils::IndexRebuildRun;
 use forklift_core::util::ref_heal::{self, Pass};
 use forklift_core::util::reseal_utils::{self, ResealError};
-use forklift_core::util::warehouse_utils::{self, WarehouseMode};
-use forklift_core::util::applied_redactions::{self, RedactionState};
+use forklift_core::util::scope_heal::{self, ScopeRebuilt};
 use forklift_core::util::unavailable_heal::{self, RemoteError};
-use forklift_core::util::{config_utils, file_utils, office_utils, origin_utils, pallet_utils, park_utils, recovery_utils, redaction_utils, sealed_utils, tree_utils, unavailable};
-use forklift_core::util::recovery_utils::IndexRebuildRun;
-use crate::output::{self, CommandOutput};
+use forklift_core::util::warehouse_utils::{self, WarehouseMode};
+use forklift_core::util::{
+    config_utils, file_utils, office_utils, origin_utils, pallet_utils, park_utils, recovery_utils,
+    redaction_utils, sealed_utils, tree_utils, unavailable,
+};
+use serde::Serialize;
 
 /// The note of a re-apply of redactions that could not run, followed by why.
 const UNREAPPLIED: &str = "No redaction whose content is lost was applied again";
@@ -89,31 +92,50 @@ const UNRECORDED_SHORT: &str = "No absent object was recorded unavailable again:
 /// * `Err(String)` - A `durability_taint` refusal (torn, or an unresolved dangling reference), or
 ///                   the sealed-object record is damaged and could not be rebuilt, which stops
 ///                   the run before anything else.
-pub async fn handle_command(store_access: Option<&StoreAccessLock>,
-                            set_ref: &[String],
-                            remove_ref: &[String],
-                            fetch_scope: &[String],
-                            scope: &[String],
-                            position: Option<&str>,
-                            accept_config_loss: bool,
-                            accept_inventory_loss: bool) -> Result<(), String> {
+pub async fn handle_command(
+    store_access: Option<&StoreAccessLock>,
+    set_ref: &[String],
+    remove_ref: &[String],
+    fetch_scope: &[String],
+    scope: &[String],
+    position: Option<&str>,
+    accept_config_loss: bool,
+    accept_inventory_loss: bool,
+) -> Result<(), String> {
     // Every spec is read before anything is written, so a malformed one changes nothing.
-    let set_ref = set_ref.iter()
-        .map(|spec| spec.split_once('=').ok_or_else(|| format!(
-            "--ref takes PALLET=PARCEL, not \"{}\". Nothing was changed.", spec
-        )))
+    let set_ref = set_ref
+        .iter()
+        .map(|spec| {
+            spec.split_once('=').ok_or_else(|| {
+                format!("--ref takes PALLET=PARCEL, not \"{}\". Nothing was changed.", spec)
+            })
+        })
         .collect::<Result<Vec<_>, _>>()?;
     // Heal never sets or removes a meta pallet's ref by hand: it rebuilds one where it has a head to
     // rebuild it at, and otherwise names the way out.
-    refuse_meta("--remove-ref removes", "removes", remove_ref.iter().map(|pallet| (pallet.as_str(), format!("--remove-ref {}", pallet))))?;
-    refuse_meta("--ref sets", "sets", set_ref.iter().map(|(pallet, parcel)| (*pallet, format!("--ref {}={}", pallet, parcel))))?;
-    let named = set_ref.iter().map(|(pallet, _)| *pallet).chain(remove_ref.iter().map(String::as_str));
+    refuse_meta(
+        "--remove-ref removes",
+        "removes",
+        remove_ref.iter().map(|pallet| (pallet.as_str(), format!("--remove-ref {}", pallet))),
+    )?;
+    refuse_meta(
+        "--ref sets",
+        "sets",
+        set_ref.iter().map(|(pallet, parcel)| (*pallet, format!("--ref {}={}", pallet, parcel))),
+    )?;
+    let named =
+        set_ref.iter().map(|(pallet, _)| *pallet).chain(remove_ref.iter().map(String::as_str));
     // Every name is judged before anything is written, so `--ref main=<p> --ref 'bad name'=<q>`
     // leaves main as it was.
     for pallet in named.clone() {
-        pallet_utils::validate_pallet_name(pallet).map_err(|error| format!("{}. Nothing was changed.", error))?;
+        pallet_utils::validate_pallet_name(pallet)
+            .map_err(|error| format!("{}. Nothing was changed.", error))?;
     }
-    if let Some(twice) = named.clone().enumerate().find(|(at, pallet)| named.clone().skip(at + 1).any(|other| other == *pallet)) {
+    if let Some(twice) = named
+        .clone()
+        .enumerate()
+        .find(|(at, pallet)| named.clone().skip(at + 1).any(|other| other == *pallet))
+    {
         return Err(format!(
             "Pallet \"{}\" is named more than once by --ref and --remove-ref: name each pallet once. Nothing was changed.",
             twice.1
@@ -156,8 +178,9 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     // it could not rebuild stops the run, since everything after it would read the damage. One
     // that cannot be read at all does not: the readers below degrade around it and say so.
     let config_said = |error: String| match &config_repaired {
-        Some(repaired) => repaired.sentences().iter()
-            .fold(error, |error, sentence| forklift_core::error::append_to_message(error, sentence.trim_start())),
+        Some(repaired) => repaired.sentences().iter().fold(error, |error, sentence| {
+            forklift_core::error::append_to_message(error, sentence.trim_start())
+        }),
         None => error,
     };
 
@@ -168,16 +191,25 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     // stops the run, naming the office when its rebuild landed first; what this pass cannot
     // settle, or fails to write, the pass after the taint recovery judges again.
     let meta_first = ref_heal::repair_meta(Pass::BeforeTaint).map_err(|stopped| {
-        let error = stopped.rebuilt.iter().fold(config_said(stopped.error), |error, rebuilt| forklift_core::error::append_to_message(error, &rebuilt_sentence(rebuilt)));
-        let error = deferred_sentences(&stopped.deferred, stopped.held.as_ref(), &[]).iter().chain(&unjudged_sentences(&stopped.unjudged))
-            .fold(error, |error, sentence| forklift_core::error::append_to_message(error, sentence));
+        let error = stopped.rebuilt.iter().fold(config_said(stopped.error), |error, rebuilt| {
+            forklift_core::error::append_to_message(error, &rebuilt_sentence(rebuilt))
+        });
+        let error = deferred_sentences(&stopped.deferred, stopped.held.as_ref(), &[])
+            .iter()
+            .chain(&unjudged_sentences(&stopped.unjudged))
+            .fold(error, |error, sentence| {
+                forklift_core::error::append_to_message(error, sentence)
+            });
         append_notes(error, &stopped.notes)
     })?;
     let trust_repair = meta_first.trust;
     ref_notes.extend(trust_repair.notes);
     ref_notes.extend(meta_first.repair.notes);
     if let Some(error) = meta_first.repair.stopped {
-        ref_notes.push(format!("Not every meta pallet ref was judged before the taint recovery: {}", error.trim_end_matches('.')));
+        ref_notes.push(format!(
+            "Not every meta pallet ref was judged before the taint recovery: {}",
+            error.trim_end_matches('.')
+        ));
     }
     let meta_rebuilt = meta_first.repair.rebuilt;
     let meta_undurable = meta_first.repair.undurable;
@@ -185,7 +217,10 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     // the taint left for the pass after it, until that pass has judged them; then those it refused.
     let meta_deferred = meta_first.repair.deferred;
     let refs_left = std::cell::RefCell::new(RefsLeft {
-        deferred: meta_deferred.clone(), refused: Vec::new(), unjudged: meta_first.repair.unjudged, held: meta_first.repair.held,
+        deferred: meta_deferred.clone(),
+        refused: Vec::new(),
+        unjudged: meta_first.repair.unjudged,
+        held: meta_first.repair.held,
         kept: Vec::new(),
     });
 
@@ -193,13 +228,19 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     // refs among it, and the refs it left damaged.
     let config_said = |error: String| {
         let error = match &trust_repair.restored {
-            Some(restored) => forklift_core::error::append_to_message(config_said(error), &restored.sentence()),
+            Some(restored) => {
+                forklift_core::error::append_to_message(config_said(error), &restored.sentence())
+            }
             None => config_said(error),
         };
-        let error = meta_rebuilt.iter().fold(error, |error, rebuilt| forklift_core::error::append_to_message(error, &rebuilt_sentence(rebuilt)));
+        let error = meta_rebuilt.iter().fold(error, |error, rebuilt| {
+            forklift_core::error::append_to_message(error, &rebuilt_sentence(rebuilt))
+        });
         let left = refs_left.borrow();
         let error = refused_too(error, &left.refused);
-        deferred_sentences(&left.deferred, left.held.as_ref(), &left.kept).iter().chain(&unjudged_sentences(&left.unjudged))
+        deferred_sentences(&left.deferred, left.held.as_ref(), &left.kept)
+            .iter()
+            .chain(&unjudged_sentences(&left.unjudged))
             .fold(error, |error, sentence| forklift_core::error::append_to_message(error, sentence))
     };
 
@@ -210,10 +251,16 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     }
 
     let record_rebuilt = sealed_utils::rebuild()
-        .map_err(|error| config_said(append_notes(format!(
-            "{}{} Heal went no further: once that is fixed, run \"forklift heal\" again.",
-            error, if error.ends_with('.') { "" } else { "." },
-        ), &ref_notes)))?
+        .map_err(|error| {
+            config_said(append_notes(
+                format!(
+                    "{}{} Heal went no further: once that is fixed, run \"forklift heal\" again.",
+                    error,
+                    if error.ends_with('.') { "" } else { "." },
+                ),
+                &ref_notes,
+            ))
+        })?
         .map(RecordRebuilt::from);
 
     // Before the taint recovery too, whose walks read the record of content this warehouse cannot
@@ -246,9 +293,14 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
         }
     };
 
-    let records_said = |error: CoreError, notes: &[String], position: Option<&PositionRebuilt>, restored: Option<&ScopeRestored>| {
+    let records_said = |error: CoreError,
+                        notes: &[String],
+                        position: Option<&PositionRebuilt>,
+                        restored: Option<&ScopeRestored>| {
         let mut error = config_said(String::from(error));
-        let sentences = record_rebuilt.iter().map(RecordRebuilt::sentence)
+        let sentences = record_rebuilt
+            .iter()
+            .map(RecordRebuilt::sentence)
             .chain(unavailable_rebuilt.iter().map(UnavailableRebuilt::sentence))
             .chain(applied_rebuilt.iter().map(AppliedRebuilt::sentence))
             .chain(position.map(PositionRebuilt::sentence))
@@ -265,8 +317,10 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     // sets, on a pallet whose ref this run sets or removes, stands on that write, so it waits for
     // it below; one it refuses is refused here, before the steps below write anything.
     let early = !position.is_some_and(|pallet| {
-        set_ref.iter().any(|(named, _)| *named == pallet) || remove_ref.iter().any(|named| named == pallet)
-    }) || !position_heal::sets_chosen().map_err(|error| records_said(CoreError::from(error), &ref_notes, None, None))?;
+        set_ref.iter().any(|(named, _)| *named == pallet)
+            || remove_ref.iter().any(|named| named == pallet)
+    }) || !position_heal::sets_chosen()
+        .map_err(|error| records_said(CoreError::from(error), &ref_notes, None, None))?;
     let early_position = match early {
         true => position_heal::repair(position, &mut ref_notes)
             .map_err(|error| records_said(CoreError::from(error), &ref_notes, None, None))?,
@@ -313,15 +367,21 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     // operation's recovery, which read them.
     let agreement = match base {
         Base::Position => merge_state_heal::agreement_in(&forklift_core::globals::bay_root()),
-        Base::Parcel(head) => position.map(|pallet| Agreement { pallet: pallet.to_string(), head: head.to_string() }),
+        Base::Parcel(head) => {
+            position.map(|pallet| Agreement { pallet: pallet.to_string(), head: head.to_string() })
+        }
         Base::Unborn => None,
     };
-    let mut merge_repair = merge_state_heal::repair(agreement.as_ref(), &mut ref_notes)
-        .map_err(|error| records_said(error, &ref_notes, early_position.as_ref(), early_scope.as_ref()))?;
+    let mut merge_repair =
+        merge_state_heal::repair(agreement.as_ref(), &mut ref_notes).map_err(|error| {
+            records_said(error, &ref_notes, early_position.as_ref(), early_scope.as_ref())
+        })?;
     let early_restored = merge_repair.restored.clone();
     // A refusal heal ends with once every repair has run: a note until then, so a refusal that
     // ends the run earlier still names it. Rendered, since a note is plain text in a sentence.
-    let merge_note_of = |refusal: &Option<CoreError>| refusal.clone().map(|refusal| forklift_core::error::rendered_frames(&String::from(refusal)));
+    let merge_note_of = |refusal: &Option<CoreError>| {
+        refusal.clone().map(|refusal| forklift_core::error::rendered_frames(&String::from(refusal)))
+    };
     let mut merge_note = merge_note_of(&merge_repair.refusal);
     ref_notes.extend(merge_note.clone());
     let with_merge = |mut error: String| {
@@ -336,15 +396,26 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     let scope_rebuilt = match &exclusive {
         Some(exclusive) => Some(scope_heal::set_chosen(fetch_scope, exclusive).await),
         None => scope_heal::repair().transpose(),
-    }.transpose().map_err(|error| with_merge(records_said(error, &ref_notes, early_position.as_ref(), early_scope.as_ref())))?;
+    }
+    .transpose()
+    .map_err(|error| {
+        with_merge(records_said(error, &ref_notes, early_position.as_ref(), early_scope.as_ref()))
+    })?;
     drop(exclusive);
 
     let shared;
     let store_access = match store_access {
         Some(store_access) => store_access,
         None => {
-            shared = StoreAccessLock::shared(crate::announce_store_access_wait)
-                .map_err(|error| with_merge(records_said(CoreError::from(error), &ref_notes, early_position.as_ref(), early_scope.as_ref())))?;
+            shared =
+                StoreAccessLock::shared(crate::announce_store_access_wait).map_err(|error| {
+                    with_merge(records_said(
+                        CoreError::from(error),
+                        &ref_notes,
+                        early_position.as_ref(),
+                        early_scope.as_ref(),
+                    ))
+                })?;
             &shared
         }
     };
@@ -356,7 +427,10 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     let parked_rebuilt = match park_utils::rebuild() {
         Ok(rebuilt) => rebuilt.map(ParkedRebuilt::from),
         Err(error) => {
-            ref_notes.push(format!("The parked-work record was not rebuilt: {}", error.trim_end_matches('.')));
+            ref_notes.push(format!(
+                "The parked-work record was not rebuilt: {}",
+                error.trim_end_matches('.')
+            ));
             None
         }
     };
@@ -397,9 +471,11 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
         }
         error
     };
-    let changed = |error: String, rebuilt: &[ref_heal::Rebuilt], removed: &[ref_heal::Removed], notes: &[String]| {
-        append_notes(repairs(error, rebuilt, removed), notes)
-    };
+    let changed =
+        |error: String,
+         rebuilt: &[ref_heal::Rebuilt],
+         removed: &[ref_heal::Removed],
+         notes: &[String]| { append_notes(repairs(error, rebuilt, removed), notes) };
 
     for (pallet, parcel) in set_ref {
         match ref_heal::set_damaged_ref(pallet, parcel, &mut ref_notes) {
@@ -420,10 +496,14 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     // position.
     let late_position = match early {
         true => None,
-        false => position_heal::repair(position, &mut ref_notes).map_err(|error| changed(error, &refs_rebuilt, &refs_removed, &ref_notes))?,
+        false => position_heal::repair(position, &mut ref_notes)
+            .map_err(|error| changed(error, &refs_rebuilt, &refs_removed, &ref_notes))?,
     };
 
-    let changed_after = |error: String, rebuilt: &[ref_heal::Rebuilt], removed: &[ref_heal::Removed], notes: &[String]| {
+    let changed_after = |error: String,
+                         rebuilt: &[ref_heal::Rebuilt],
+                         removed: &[ref_heal::Removed],
+                         notes: &[String]| {
         let mut error = changed(error, rebuilt, removed, notes);
         if let Some(position) = &late_position {
             error = forklift_core::error::append_to_message(error, &position.sentence());
@@ -433,7 +513,8 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
 
     // Before the taint recovery, whose closure walk reads every ref: a ref rebuilt here roots
     // what it reaches for that walk.
-    let first = ref_heal::repair(Pass::BeforeTaint).map_err(|error| changed_after(error, &refs_rebuilt, &refs_removed, &ref_notes))?;
+    let first = ref_heal::repair(Pass::BeforeTaint)
+        .map_err(|error| changed_after(error, &refs_rebuilt, &refs_removed, &ref_notes))?;
     refs_rebuilt.extend(first.rebuilt);
     ref_notes.extend(first.notes);
     // What the run repaired before the taint recovery is said before it, by every failure after it.
@@ -443,7 +524,12 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     // before judging, beside the meta refs left.
     if let Some(error) = stopped_with(first.stopped, &first.undurable) {
         refs_left.borrow_mut().unjudged.extend(first.unjudged);
-        return Err(changed_after(refused_too(error, &first.refused), &refs_rebuilt, &refs_removed, &ref_notes));
+        return Err(changed_after(
+            refused_too(error, &first.refused),
+            &refs_rebuilt,
+            &refs_removed,
+            &ref_notes,
+        ));
     }
 
     // A torn taint's rescan (§8.3) can take a while on a large or uncompacted store — it reports
@@ -463,22 +549,35 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
             // report: the records it resolved before refusing are gone from the taint, so no
             // later run notes them.
             let notes: Vec<String> = refused.notes.iter().chain(&ref_notes).cloned().collect();
-            let mut error = changed_after(String::from(refused.error), &refs_rebuilt, &refs_removed, &notes);
+            let mut error =
+                changed_after(String::from(refused.error), &refs_rebuilt, &refs_removed, &notes);
             // A listing that fails (a link at the pallets folder, say) is said, never read as no
             // damaged refs: every user ref may be what it leaves unread.
             match ref_heal::detect(&mut Vec::new()) {
-                Ok(damaged) => for sentence in damaged_user_ref_sentences(&damaged, &kept) {
-                    error = forklift_core::error::append_to_message(error, &sentence);
-                },
-                Err(listing) => error = forklift_core::error::append_to_message(error, &format!(
-                    "Whether any pallet's ref is damaged could not be told: {}", listing
-                )),
+                Ok(damaged) => {
+                    for sentence in damaged_user_ref_sentences(&damaged, &kept) {
+                        error = forklift_core::error::append_to_message(error, &sentence);
+                    }
+                }
+                Err(listing) => {
+                    error = forklift_core::error::append_to_message(
+                        error,
+                        &format!(
+                            "Whether any pallet's ref is damaged could not be told: {}",
+                            listing
+                        ),
+                    )
+                }
             }
             return Err(match operation_utils::read() {
-                Ok(Some(operation)) => forklift_core::error::append_to_message(error, &format!(
-                    "An interrupted {} also stands in this bay; heal finishes or undoes it once the \
-                    taint is resolved.", operation.kind.as_str(),
-                )),
+                Ok(Some(operation)) => forklift_core::error::append_to_message(
+                    error,
+                    &format!(
+                        "An interrupted {} also stands in this bay; heal finishes or undoes it once the \
+                    taint is resolved.",
+                        operation.kind.as_str(),
+                    ),
+                ),
                 _ => error,
             });
         }
@@ -496,7 +595,9 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
         if let Some(position) = &late_position {
             error = forklift_core::error::append_to_message(error, &position.sentence());
         }
-        let error = since_taint.iter().fold(error, |error, sentence| forklift_core::error::append_to_message(error, sentence));
+        let error = since_taint.iter().fold(error, |error, sentence| {
+            forklift_core::error::append_to_message(error, sentence)
+        });
         let notes: Vec<String> = taint_notes.iter().chain(notes).cloned().collect();
         append_notes(error, &notes)
     };
@@ -506,11 +607,19 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     // The meta refs first, as before the taint: a user ref's rebuild reads the office.
     let meta_second = match ref_heal::repair_meta(Pass::AfterTaint) {
         Ok(meta) => {
-            refs_left.replace(RefsLeft::after_second(&meta_deferred, meta.repair.refused.clone(), meta.repair.unjudged.clone()));
+            refs_left.replace(RefsLeft::after_second(
+                &meta_deferred,
+                meta.repair.refused.clone(),
+                meta.repair.unjudged.clone(),
+            ));
             meta
         }
         Err(stopped) => {
-            refs_left.replace(RefsLeft::after_second(&meta_deferred, stopped.refused, stopped.unjudged));
+            refs_left.replace(RefsLeft::after_second(
+                &meta_deferred,
+                stopped.refused,
+                stopped.unjudged,
+            ));
             since_taint.extend(stopped.rebuilt.iter().map(rebuilt_sentence));
             refs_rebuilt.extend(stopped.rebuilt);
             ref_notes.extend(stopped.notes);
@@ -524,7 +633,10 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     // passes: the report names the first, and the second is noted.
     let trust_restored_after = meta_second.trust.restored;
     if let (Some(_), Some(after)) = (&trust_repair.restored, &trust_restored_after) {
-        ref_notes.push(format!("{} (after the taint recovery).", after.sentence().trim_end_matches('.')));
+        ref_notes.push(format!(
+            "{} (after the taint recovery).",
+            after.sentence().trim_end_matches('.')
+        ));
     }
     ref_notes.extend(meta_second.trust.notes);
     // So for the meta refs: one still damaged when this pass reads it was judged by the first
@@ -532,20 +644,28 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     // trust file only it restored.
     let meta_second = meta_second.repair;
     since_taint.extend(meta_second.rebuilt.iter().map(rebuilt_sentence));
-    since_taint.extend(trust_after_said(trust_repair.restored.as_ref(), trust_restored_after.as_ref()));
+    since_taint
+        .extend(trust_after_said(trust_repair.restored.as_ref(), trust_restored_after.as_ref()));
     refs_rebuilt.extend(meta_second.rebuilt);
     ref_notes.extend(meta_second.notes);
     if let Some(error) = stopped_with(meta_second.stopped, &meta_second.undurable) {
         return Err(changed_after_taint(error, &ref_notes, &since_taint));
     }
 
-    let second = ref_heal::repair(Pass::AfterTaint).map_err(|error| changed_after_taint(error, &ref_notes, &since_taint))?;
+    let second = ref_heal::repair(Pass::AfterTaint)
+        .map_err(|error| changed_after_taint(error, &ref_notes, &since_taint))?;
     since_taint.extend(second.rebuilt.iter().map(rebuilt_sentence));
     refs_rebuilt.extend(second.rebuilt);
     ref_notes.extend(second.notes);
     let mut refs_refused = second.refused;
     refs_refused.extend(meta_second.refused);
-    refs_left.replace(RefsLeft { deferred: Vec::new(), refused: refs_refused.clone(), unjudged: Vec::new(), held: None, kept: Vec::new() });
+    refs_left.replace(RefsLeft {
+        deferred: Vec::new(),
+        refused: refs_refused.clone(),
+        unjudged: Vec::new(),
+        held: None,
+        kept: Vec::new(),
+    });
     if let Some(error) = stopped_with(second.stopped, &second.undurable) {
         return Err(changed_after_taint(error, &ref_notes, &since_taint));
     }
@@ -553,8 +673,12 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     // An operation on a pallet whose ref is still damaged waits: its landed test would read the
     // damage as "not landed".
     let waits = match operation_utils::read() {
-        Ok(Some(operation)) => refs_refused.iter()
-            .any(|refused| refused.pallet == operation.source.pallet || refused.pallet == operation.target.pallet)
+        Ok(Some(operation)) => refs_refused
+            .iter()
+            .any(|refused| {
+                refused.pallet == operation.source.pallet
+                    || refused.pallet == operation.target.pallet
+            })
             .then_some(operation.kind),
         _ => None,
     };
@@ -567,17 +691,23 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     let mut inventory_rebuilt: Option<InventoryRebuilt> = None;
     let mut inventory_held: Option<InventoryRebuilt> = None;
     let marker = operation_utils::read().ok().flatten();
-    let partial_park = marker.as_ref()
+    let partial_park = marker
+        .as_ref()
         .filter(|marker| marker.kind == OperationKind::Park && !marker.pathspec.is_empty());
     // A metadata path that is not a file, or a rebuild that fails, ends the run like a held
     // rebuild: every other repair runs first, and the report says what they did. Either leaves the
     // set unreadable, so the recovery, which reads it, does not run.
     let mut inventory_error: Option<String> = None;
     match inventory_heal::damaged() {
-        Ok(true) if partial_park.is_some() => match rebuild_inventory(partial_park, accept_inventory_loss) {
-            Ok((view, written)) => *(if written { &mut inventory_rebuilt } else { &mut inventory_held }) = Some(view),
-            Err(error) => inventory_error = Some(error),
-        },
+        Ok(true) if partial_park.is_some() => {
+            match rebuild_inventory(partial_park, accept_inventory_loss) {
+                Ok((view, written)) => {
+                    *(if written { &mut inventory_rebuilt } else { &mut inventory_held }) =
+                        Some(view)
+                }
+                Err(error) => inventory_error = Some(error),
+            }
+        }
         Ok(_) => {}
         Err(error) => inventory_error = Some(error),
     }
@@ -606,7 +736,8 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     let recovered = match waits.is_some() || held_park || unreadable {
         true => Ok(None),
         false => operation_utils::recover(),
-    }.map_err(|error| changed_after_taint(error, &ref_notes, &since_taint))?;
+    }
+    .map_err(|error| changed_after_taint(error, &ref_notes, &since_taint))?;
     let operation = recovered.map(|recovery| OperationRecovery {
         operation: recovery.operation.as_str().to_string(),
         outcome: match recovery.outcome {
@@ -648,11 +779,17 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
 
     if waits.is_none() && !held_park && !unreadable {
         let rebuilt = inventory_heal::damaged().and_then(|damaged| match damaged {
-            true => rebuild_inventory(operation_utils::read().ok().flatten().as_ref(), accept_inventory_loss).map(Some),
+            true => rebuild_inventory(
+                operation_utils::read().ok().flatten().as_ref(),
+                accept_inventory_loss,
+            )
+            .map(Some),
             false => Ok(None),
         });
         match rebuilt {
-            Ok(Some((view, written))) => *(if written { &mut inventory_rebuilt } else { &mut inventory_held }) = Some(view),
+            Ok(Some((view, written))) => {
+                *(if written { &mut inventory_rebuilt } else { &mut inventory_held }) = Some(view)
+            }
             Ok(None) => {}
             Err(error) => inventory_error = Some(error),
         }
@@ -688,9 +825,11 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
     let mut restored_from_working_tree: Vec<String> = Vec::new();
     let redacted = match &lost {
         Ok(found) if !found.absent.is_empty() => match redaction_utils::read_redactions() {
-            Ok(read) if read.unreadable.is_empty() => {
-                Ok(read.redactions.into_iter().map(|attributed| attributed.redaction.hash).collect())
-            }
+            Ok(read) if read.unreadable.is_empty() => Ok(read
+                .redactions
+                .into_iter()
+                .map(|attributed| attributed.redaction.hash)
+                .collect()),
             Ok(read) => Err(format!("{} redaction(s) cannot be read", read.unreadable.len())),
             Err(why) => Err(why),
         },
@@ -793,17 +932,20 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
         _ => None,
     };
     let reapply_of = match &redactions {
-        Some((read, absent)) => applied_redactions::unapplied_among(read, absent).unwrap_or_else(|why| {
-            notes.push(format!("{}: {}", UNREAPPLIED, why.trim_end_matches('.')));
-            Vec::new()
-        }),
+        Some((read, absent)) => {
+            applied_redactions::unapplied_among(read, absent).unwrap_or_else(|why| {
+                notes.push(format!("{}: {}", UNREAPPLIED, why.trim_end_matches('.')));
+                Vec::new()
+            })
+        }
         None => Vec::new(),
     };
 
     // One handshake for both, so the remote's report and what its host withholds are one answer.
     let mut waits_for_remote: Vec<&str> = Vec::new();
     if rerecord_from.is_some() {
-        waits_for_remote.push("no absent object its host may withhold was recorded unavailable again");
+        waits_for_remote
+            .push("no absent object its host may withhold was recorded unavailable again");
     }
     if !reapply_of.is_empty() {
         waits_for_remote.push("no redaction whose content is lost was applied again");
@@ -819,7 +961,9 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
                 origin_unanswered |= rerecord_from.is_some();
                 remote_failed = true;
                 notes.push(format!(
-                    "The remote did not answer, so {}: {}", waits_for_remote.join(", and "), why.trim_end_matches('.')
+                    "The remote did not answer, so {}: {}",
+                    waits_for_remote.join(", and "),
+                    why.trim_end_matches('.')
                 ));
                 None
             }
@@ -827,7 +971,9 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
             Err(RemoteError::Refused(why)) => {
                 remote_failed = true;
                 match CoreError::from(why) {
-                    refused @ CoreError::Refusal { .. } if rerecord_from.is_some() => remote_refused = Some(refused),
+                    refused @ CoreError::Refusal { .. } if rerecord_from.is_some() => {
+                        remote_refused = Some(refused)
+                    }
                     // A note is prose: a refusal gives its message, never its machine frame.
                     other => notes.push(format!(
                         "The handshake with the remote failed, so {}: {}",
@@ -835,7 +981,8 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
                         match other {
                             CoreError::Refusal { message, .. } => message,
                             other => String::from(other),
-                        }.trim_end_matches('.')
+                        }
+                        .trim_end_matches('.')
                     )),
                 }
                 None
@@ -853,7 +1000,8 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
                         state => {
                             notes.push(format!(
                                 "The redaction of lost object {} is not applied again: it is {}.",
-                                status.hash, crate::commands::redact::StateView::from(&state).describe()
+                                status.hash,
+                                crate::commands::redact::StateView::from(&state).describe()
                             ));
                         }
                     }
@@ -972,7 +1120,9 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
         Some(Err(refused)) => Some(refused),
         _ => None,
     };
-    if origin_refused.is_some() && (objects_lost.is_some() || lost.is_err() || !refs_refused.is_empty()) {
+    if origin_refused.is_some()
+        && (objects_lost.is_some() || lost.is_err() || !refs_refused.is_empty())
+    {
         let url = configured.as_deref().map(|url| url.trim_end_matches('/')).unwrap_or("<url>");
         notes.push(match (mode, &objects_lost) {
             (Some(WarehouseMode::Cache), Some(_)) => format!(
@@ -1068,16 +1218,22 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
             return Err(match CoreError::from(error) {
                 refused @ CoreError::Refusal { .. } => with_report(&report, refused, also),
                 CoreError::Other(message) => CoreError::Other(
-                    std::iter::once(message).chain(json_said(&report)).chain(also).collect::<Vec<_>>().join("\n"),
+                    std::iter::once(message)
+                        .chain(json_said(&report))
+                        .chain(also)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
                 ),
-            }.into());
+            }
+            .into());
         }
         return Err(CoreError::refusal_with_details(
             RefusalCode::InventoryDamaged,
             lines.join("\n"),
             "forklift heal --inventory",
             serde_json::json!(report),
-        ).into());
+        )
+        .into());
     }
 
     if let Err(error) = lost {
@@ -1092,7 +1248,10 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
         if !report.refs_refused.is_empty() {
             return Err(ref_refusal(&report, Some(&unfinished)).into());
         }
-        return Err(std::iter::once(unfinished).chain(json_said(&report)).collect::<Vec<_>>().join("\n"));
+        return Err(std::iter::once(unfinished)
+            .chain(json_said(&report))
+            .collect::<Vec<_>>()
+            .join("\n"));
     }
 
     if report.refs_refused.is_empty() && report.objects_lost.is_none() && origin_refused.is_none() {
@@ -1114,10 +1273,14 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
 
     if let Some(lost) = &report.objects_lost {
         if let Some(refused) = remote_refused {
-            let lines = objects_lost_lines(&report, lost).into_iter().chain(index_rebuild_failed_line(&outcome.index_rebuild));
+            let lines = objects_lost_lines(&report, lost)
+                .into_iter()
+                .chain(index_rebuild_failed_line(&outcome.index_rebuild));
             return Err(with_report(&report, refused, lines.collect()).into());
         }
-        return Err(objects_lost_refusal(&report, lost, &outcome.index_rebuild, origin_unanswered).into());
+        return Err(
+            objects_lost_refusal(&report, lost, &outcome.index_rebuild, origin_unanswered).into()
+        );
     }
 
     if report.refs_refused.is_empty() {
@@ -1136,9 +1299,15 @@ pub async fn handle_command(store_access: Option<&StoreAccessLock>,
 /// * `flag_does` - The flag and its verb, opening the message ("--ref sets").
 /// * `verb`      - The verb heal never does to a metadata ref ("sets").
 /// * `specs`     - Each spec's pallet and the flag as given.
-fn refuse_meta<'a>(flag_does: &str, verb: &str, specs: impl Iterator<Item = (&'a str, String)>) -> Result<(), String> {
+fn refuse_meta<'a>(
+    flag_does: &str,
+    verb: &str,
+    specs: impl Iterator<Item = (&'a str, String)>,
+) -> Result<(), String> {
     let mut meta: Vec<(&str, String)> = Vec::new();
-    for (pallet, flag) in specs.filter(|(pallet, _)| pallet.starts_with(pallet_utils::META_QUALIFIER)) {
+    for (pallet, flag) in
+        specs.filter(|(pallet, _)| pallet.starts_with(pallet_utils::META_QUALIFIER))
+    {
         if !meta.iter().any(|(named, _)| *named == pallet) {
             meta.push((pallet, flag));
         }
@@ -1151,7 +1320,10 @@ fn refuse_meta<'a>(flag_does: &str, verb: &str, specs: impl Iterator<Item = (&'a
         "{} only a user pallet's ref, and \"{}\" is not one: heal never {} the ref of a metadata pallet. \
         Run the command again without {}: heal rebuilds a damaged metadata ref where it can and otherwise names the way out. \
         Nothing was changed.",
-        flag_does, first, verb, flags.join(" and ")
+        flag_does,
+        first,
+        verb,
+        flags.join(" and ")
     ))
 }
 
@@ -1160,7 +1332,10 @@ fn refuse_meta<'a>(flag_does: &str, verb: &str, specs: impl Iterator<Item = (&'a
 /// # Returns
 /// * `Ok((view, written))` - What the rebuild found, and whether it was written.
 /// * `Err(String)`         - If the shard store could not be listed, or the set not written.
-fn rebuild_inventory(marker: Option<&Operation>, accept_loss: bool) -> Result<(InventoryRebuilt, bool), String> {
+fn rebuild_inventory(
+    marker: Option<&Operation>,
+    accept_loss: bool,
+) -> Result<(InventoryRebuilt, bool), String> {
     let rebuild = inventory_heal::plan(marker)?;
     let written = rebuild.complete() || accept_loss;
     if written {
@@ -1228,11 +1403,14 @@ impl InventoryRebuilt {
         for over in &self.passed_over {
             sentence.push_str(&format!(
                 " The {} tree {} was passed over: {}.",
-                over.from, over.tree, over.reason.trim_end_matches('.')
+                over.from,
+                over.tree,
+                over.reason.trim_end_matches('.')
             ));
         }
         if !self.passed_over.is_empty() {
-            sentence.push_str(" A plain heal once the origin answers may find the folders it names.");
+            sentence
+                .push_str(" A plain heal once the origin answers may find the folders it names.");
         }
         sentence
     }
@@ -1339,22 +1517,39 @@ pub(crate) struct LostObject {
 
 impl ObjectsLost {
     fn of(lost: &recovery_utils::LostObjects) -> ObjectsLost {
-        let mut hashes: Vec<LostObject> = lost.absent.iter()
-            .map(|hash| LostObject { hash: hash.clone(), reason: "absent".to_string() })
-            .chain(lost.unreadable.iter().map(|(hash, reason)| LostObject { hash: hash.clone(), reason: reason.clone() }))
-            .chain(lost.corrupt.keys().map(|hash| LostObject { hash: hash.clone(), reason: "corrupt".to_string() }))
-            .collect();
+        let mut hashes: Vec<LostObject> =
+            lost.absent
+                .iter()
+                .map(|hash| LostObject { hash: hash.clone(), reason: "absent".to_string() })
+                .chain(lost.unreadable.iter().map(|(hash, reason)| LostObject {
+                    hash: hash.clone(),
+                    reason: reason.clone(),
+                }))
+                .chain(
+                    lost.corrupt.keys().map(|hash| LostObject {
+                        hash: hash.clone(),
+                        reason: "corrupt".to_string(),
+                    }),
+                )
+                .collect();
         hashes.sort_by(|a, b| (&a.reason, &a.hash).cmp(&(&b.reason, &b.hash)));
         hashes.truncate(LOST_HASHES_LISTED);
 
-        let all: std::collections::BTreeSet<String> =
-            lost.absent.iter().chain(lost.unreadable.keys()).chain(lost.corrupt.keys()).cloned().collect();
-        let (pallets, pallets_unread, pallets_unknown) = match recovery_utils::pallets_reaching(&all) {
-            Ok(found) => (found.reaching, found.unread, None),
-            Err(error) => (Vec::new(), Vec::new(), Some(error)),
-        };
+        let all: std::collections::BTreeSet<String> = lost
+            .absent
+            .iter()
+            .chain(lost.unreadable.keys())
+            .chain(lost.corrupt.keys())
+            .cloned()
+            .collect();
+        let (pallets, pallets_unread, pallets_unknown) =
+            match recovery_utils::pallets_reaching(&all) {
+                Ok(found) => (found.reaching, found.unread, None),
+                Err(error) => (Vec::new(), Vec::new(), Some(error)),
+            };
         // The read's own next step is left out: heal's line for that ref says what to do.
-        let pallets_unread = pallets_unread.into_iter()
+        let pallets_unread = pallets_unread
+            .into_iter()
             .map(|(pallet, error)| UnreadPallet {
                 pallet,
                 reason: forklift_core::error::deframe(&error)
@@ -1386,7 +1581,11 @@ impl ObjectsLost {
         let total = self.absent + self.unreadable + self.corrupt;
         let mut lines = vec![format!(
             "{} object(s) that {} still reaches cannot be read from this store: {} absent, {} unreadable, {} corrupt.",
-            total, if self.staged_only { "only staged content" } else { "history" }, self.absent, self.unreadable, self.corrupt
+            total,
+            if self.staged_only { "only staged content" } else { "history" },
+            self.absent,
+            self.unreadable,
+            self.corrupt
         )];
         let mut reason: Option<&str> = None;
         for object in &self.hashes {
@@ -1417,7 +1616,8 @@ impl ObjectsLost {
             ));
         }
         if !self.staged.is_empty() {
-            let listed: Vec<&str> = self.staged.iter().take(LOST_HASHES_LISTED).map(String::as_str).collect();
+            let listed: Vec<&str> =
+                self.staged.iter().take(LOST_HASHES_LISTED).map(String::as_str).collect();
             lines.push(format!(
                 "Staged in this checkout, with nothing else reaching that content: {}{}.",
                 listed.join(", "),
@@ -1463,13 +1663,19 @@ fn index_rebuild_failed_line(rebuild: &IndexRebuildRun) -> Option<String> {
 /// carrying the whole report. A damaged ref left standing is listed too. While this run's index
 /// rebuild did not run, or the origin did not answer, the loss may be short of final, so the step
 /// is another heal: after the failure that stopped the rebuild is fixed, when it failed.
-fn objects_lost_refusal(report: &HealReport, lost: &ObjectsLost, rebuild: &IndexRebuildRun, origin_unanswered: bool) -> CoreError {
+fn objects_lost_refusal(
+    report: &HealReport,
+    lost: &ObjectsLost,
+    rebuild: &IndexRebuildRun,
+    origin_unanswered: bool,
+) -> CoreError {
     let lines = objects_lost_lines(report, lost);
 
     // Exhaustive, so a new outcome is decided here rather than falling to the backup step.
     let rerun = match rebuild {
         IndexRebuildRun::Failed(why) => Some(format!(
-            "fix what stopped the pack-index rebuild, then run \"forklift heal\"; the rebuild failed with: {}", why
+            "fix what stopped the pack-index rebuild, then run \"forklift heal\"; the rebuild failed with: {}",
+            why
         )),
         IndexRebuildRun::Busy => Some("forklift heal".to_string()),
         IndexRebuildRun::Ran => origin_unanswered.then(|| "forklift heal".to_string()),
@@ -1482,7 +1688,10 @@ fn objects_lost_refusal(report: &HealReport, lost: &ObjectsLost, rebuild: &Index
         let unload = unload_step_when(&lost.staged, cfg!(windows));
         match lost.staged_elsewhere.is_empty() {
             true => unload,
-            false => format!("{}; then, from each other checkout named above, run \"forklift heal\"", unload),
+            false => format!(
+                "{}; then, from each other checkout named above, run \"forklift heal\"",
+                unload
+            ),
         }
     } else if lost.staged_only {
         "from each checkout named above, run \"forklift heal\"".to_string()
@@ -1514,7 +1723,8 @@ fn unload_step_when(paths: &[String], windows: bool) -> String {
             paths.len()
         );
     }
-    let arguments: Option<Vec<String>> = paths.iter().map(|path| tree_utils::remedy_path_when(path, windows)).collect();
+    let arguments: Option<Vec<String>> =
+        paths.iter().map(|path| tree_utils::remedy_path_when(path, windows)).collect();
     match (arguments, paths) {
         (Some(arguments), [_]) => format!(
             "from the working tree's root, run \"forklift unload {}\", then load the file again if you \
@@ -1523,7 +1733,11 @@ fn unload_step_when(paths: &[String], windows: bool) -> String {
         ),
         (Some(arguments), _) => format!(
             "from the working tree's root, run each of these, then load again what you mean to stage: {}",
-            arguments.iter().map(|argument| format!("\"forklift unload {}\"", argument)).collect::<Vec<_>>().join(", ")
+            arguments
+                .iter()
+                .map(|argument| format!("\"forklift unload {}\"", argument))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         (None, _) => format!(
             "from the working tree's root, run \"forklift unload -- <path>\" for each of these paths, with \
@@ -1555,7 +1769,9 @@ fn with_report(report: &HealReport, refused: CoreError, also: Vec<String>) -> Co
 
     let mut lines = vec![match message.strip_suffix("; nothing was changed.") {
         Some(described) => format!("{}.", described),
-        None => message.strip_suffix(" Nothing was changed.").map(str::to_string).unwrap_or(message),
+        None => {
+            message.strip_suffix(" Nothing was changed.").map(str::to_string).unwrap_or(message)
+        }
     }];
     lines.extend(also);
 
@@ -1600,15 +1816,26 @@ fn ref_refusal(report: &HealReport, unfinished: Option<&str>) -> CoreError {
     // and @redactions' come first, since a user ref's rebuild, --ref's among them, is verified
     // against the one and checked against the other; any other meta ref's waits behind a user
     // ref's --ref.
-    let gating = [forklift_core::util::office_utils::OFFICE_PALLET_NAME, forklift_core::util::redaction_utils::REDACTIONS_PALLET_NAME]
-        .map(|name| format!("@{}", name));
-    let meta_step = |refused: &ref_heal::Refused| ref_heal::meta_step(refused, &report.refs_refused);
-    let gate = gating.iter().find_map(|wire| report.refs_refused.iter().find(|refused| refused.pallet == *wire));
-    let next_step = match (gate, report.refs_refused.iter().find(|refused| !refused.pallet.starts_with('@'))) {
-        (Some(gate), _) => meta_step(gate),
-        (None, Some(user)) => format!("forklift heal --ref {}=<parcel>", user.pallet),
-        (None, None) => report.refs_refused.first().map(meta_step).unwrap_or_else(|| "forklift heal".to_string()),
-    };
+    let gating = [
+        forklift_core::util::office_utils::OFFICE_PALLET_NAME,
+        forklift_core::util::redaction_utils::REDACTIONS_PALLET_NAME,
+    ]
+    .map(|name| format!("@{}", name));
+    let meta_step =
+        |refused: &ref_heal::Refused| ref_heal::meta_step(refused, &report.refs_refused);
+    let gate = gating
+        .iter()
+        .find_map(|wire| report.refs_refused.iter().find(|refused| refused.pallet == *wire));
+    let next_step =
+        match (gate, report.refs_refused.iter().find(|refused| !refused.pallet.starts_with('@'))) {
+            (Some(gate), _) => meta_step(gate),
+            (None, Some(user)) => format!("forklift heal --ref {}=<parcel>", user.pallet),
+            (None, None) => report
+                .refs_refused
+                .first()
+                .map(meta_step)
+                .unwrap_or_else(|| "forklift heal".to_string()),
+        };
 
     CoreError::refusal_with_details(
         RefusalCode::RefDamaged,
@@ -1623,7 +1850,10 @@ fn refusal_lines(all: &[ref_heal::Refused]) -> Vec<String> {
     let mut lines = Vec::new();
 
     for refused in all {
-        lines.push(format!("The ref of pallet \"{}\" was not rebuilt: {}.", refused.pallet, refused.reason));
+        lines.push(format!(
+            "The ref of pallet \"{}\" was not rebuilt: {}.",
+            refused.pallet, refused.reason
+        ));
 
         if refused.candidates.is_empty() {
             lines.push("  No candidate head was found for it.".to_string());
@@ -1638,11 +1868,20 @@ fn refusal_lines(all: &[ref_heal::Refused]) -> Vec<String> {
 
 /// `error`, with a sentence for every ref refused before the pass stopped, naming its candidate
 /// heads inline, since the message is one paragraph.
-fn refused_too<'a>(error: String, refused: impl IntoIterator<Item = &'a ref_heal::Refused>) -> String {
+fn refused_too<'a>(
+    error: String,
+    refused: impl IntoIterator<Item = &'a ref_heal::Refused>,
+) -> String {
     refused.into_iter().fold(error, |error, refused| {
-        forklift_core::error::append_to_message(error, &format!(
-            "The ref of pallet \"{}\" was not rebuilt: {}; {}.", refused.pallet, refused.reason.trim_end_matches('.'), candidates_clause(&refused.candidates)
-        ))
+        forklift_core::error::append_to_message(
+            error,
+            &format!(
+                "The ref of pallet \"{}\" was not rebuilt: {}; {}.",
+                refused.pallet,
+                refused.reason.trim_end_matches('.'),
+                candidates_clause(&refused.candidates)
+            ),
+        )
     })
 }
 
@@ -1650,8 +1889,14 @@ fn refused_too<'a>(error: String, refused: impl IntoIterator<Item = &'a ref_heal
 fn candidates_clause(candidates: &[ref_heal::Candidate]) -> String {
     match candidates.is_empty() {
         true => "no candidate head was found for it".to_string(),
-        false => format!("candidates: {}", candidates.iter()
-            .map(|candidate| format!("{} ({})", candidate.head, candidate.source)).collect::<Vec<_>>().join(", ")),
+        false => format!(
+            "candidates: {}",
+            candidates
+                .iter()
+                .map(|candidate| format!("{} ({})", candidate.head, candidate.source))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -1673,22 +1918,32 @@ impl RefsLeft {
     /// `unjudged`: one of those the pass before it deferred keeps that pass's heads, and its
     /// reason, said as judged before the taint recovery. The recovery that ran before this pass
     /// resolved the taint, so it holds none of them.
-    fn after_second(deferred: &[ref_heal::Refused], refused: Vec<ref_heal::Refused>, unjudged: Vec<String>) -> RefsLeft {
-        let (deferred, unjudged) = unjudged.into_iter().fold((Vec::new(), Vec::new()), |(mut kept, mut rest), wire| {
-            match deferred.iter().find(|refused| refused.pallet == wire) {
-                Some(first) => kept.push(ref_heal::Refused {
-                    reason: format!("before the taint recovery, {}", first.reason), ..first.clone()
-                }),
-                None => rest.push(wire),
-            }
-            (kept, rest)
-        });
+    fn after_second(
+        deferred: &[ref_heal::Refused],
+        refused: Vec<ref_heal::Refused>,
+        unjudged: Vec<String>,
+    ) -> RefsLeft {
+        let (deferred, unjudged) =
+            unjudged.into_iter().fold((Vec::new(), Vec::new()), |(mut kept, mut rest), wire| {
+                match deferred.iter().find(|refused| refused.pallet == wire) {
+                    Some(first) => kept.push(ref_heal::Refused {
+                        reason: format!("before the taint recovery, {}", first.reason),
+                        ..first.clone()
+                    }),
+                    None => rest.push(wire),
+                }
+                (kept, rest)
+            });
         RefsLeft { deferred, refused, unjudged, held: None, kept: Vec::new() }
     }
 }
 
 /// Restore the checkout's scope from its copy, or set it to the paths `--scope` named.
-fn heal_checkout_scope(scope: &[String], base: Base, notes: &mut Vec<String>) -> Result<Option<ScopeRestored>, CoreError> {
+fn heal_checkout_scope(
+    scope: &[String],
+    base: Base,
+    notes: &mut Vec<String>,
+) -> Result<Option<ScopeRestored>, CoreError> {
     match scope.is_empty() {
         true => checkout_scope_heal::repair(base, notes),
         false => checkout_scope_heal::set_chosen(scope, base).map(Some),
@@ -1701,17 +1956,24 @@ fn scope_sentence(rebuilt: &ScopeRebuilt) -> String {
     let mut sentence = match rebuilt.chosen {
         true => format!(
             "The fetch scope {} and is set to {}, as chosen; {} object(s) were fetched for it.",
-            rebuilt.was.trim_end_matches('.'), prefixes, rebuilt.fetched_objects
+            rebuilt.was.trim_end_matches('.'),
+            prefixes,
+            rebuilt.fetched_objects
         ),
         false => format!(
             "The fetch scope {} and is rebuilt as {}, the paths {} check out. Paths fetched beyond those \
             are no longer checked for loss; \"forklift scope fetch\" adds one back.",
-            rebuilt.was.trim_end_matches('.'), prefixes, rebuilt.from.join(" and ")
+            rebuilt.was.trim_end_matches('.'),
+            prefixes,
+            rebuilt.from.join(" and ")
         ),
     };
 
     for unread in &rebuilt.left_out {
-        sentence.push_str(&format!(" The scope of {} was left out: {}.", unread.checkout, unread.reason));
+        sentence.push_str(&format!(
+            " The scope of {} was left out: {}.",
+            unread.checkout, unread.reason
+        ));
         if let Some(way_out) = &unread.way_out {
             sentence.push(' ');
             sentence.push_str(way_out);
@@ -1745,8 +2007,15 @@ fn append_notes(error: String, notes: &[String]) -> String {
 /// cannot check what it reaches, so that ref gets the way out for when the taint is not resolved.
 /// None for none.
 fn damaged_user_ref_sentences(damaged: &[ref_heal::DamagedRef], kept: &[String]) -> Vec<String> {
-    let wire = |damaged: &ref_heal::DamagedRef| pallet_utils::PalletRef { namespace: pallet_utils::PalletNamespace::User, name: damaged.pallet.clone() }.to_wire();
-    let (stuck, rest): (Vec<_>, Vec<_>) = damaged.iter().partition(|damaged| kept.contains(&wire(damaged)));
+    let wire = |damaged: &ref_heal::DamagedRef| {
+        pallet_utils::PalletRef {
+            namespace: pallet_utils::PalletNamespace::User,
+            name: damaged.pallet.clone(),
+        }
+        .to_wire()
+    };
+    let (stuck, rest): (Vec<_>, Vec<_>) =
+        damaged.iter().partition(|damaged| kept.contains(&wire(damaged)));
     // Heal's own writes are not refused by the taint, so `--ref` sets the ref and the run goes on
     // to the recovery; at the lost parcel itself it is refused, hence "still has".
     let mut sentences: Vec<String> = stuck.iter().map(|damaged| format!(
@@ -1757,7 +2026,10 @@ fn damaged_user_ref_sentences(damaged: &[ref_heal::DamagedRef], kept: &[String])
         wire(damaged)
     )).collect();
     if !rest.is_empty() {
-        sentences.push("A damaged pallet ref also stands; heal rebuilds it once the taint is resolved.".to_string());
+        sentences.push(
+            "A damaged pallet ref also stands; heal rebuilds it once the taint is resolved."
+                .to_string(),
+        );
     }
     sentences
 }
@@ -1766,8 +2038,13 @@ fn damaged_user_ref_sentences(damaged: &[ref_heal::DamagedRef], kept: &[String])
 /// recovery left for the pass after it, which the run did not reach; none for none. A ref `held`
 /// names says why a later heal does not settle it, or what it waits on, and so does one `kept`
 /// names, whose unread head kept the taint standing.
-fn deferred_sentences(deferred: &[ref_heal::Refused], held: Option<&ref_heal::TaintHold>, kept: &[String]) -> Vec<String> {
-    let is_held = |refused: &ref_heal::Refused| held.is_some_and(|held| held.refs.contains(&refused.pallet));
+fn deferred_sentences(
+    deferred: &[ref_heal::Refused],
+    held: Option<&ref_heal::TaintHold>,
+    kept: &[String],
+) -> Vec<String> {
+    let is_held =
+        |refused: &ref_heal::Refused| held.is_some_and(|held| held.refs.contains(&refused.pallet));
     // The taint recovery could not check what this ref reaches, so the taint may stand on it
     // for good, and the pass that would judge it again runs only once the taint is resolved.
     let is_kept = |refused: &ref_heal::Refused| !is_held(refused) && kept.contains(&refused.pallet);
@@ -1803,10 +2080,16 @@ fn deferred_sentences(deferred: &[ref_heal::Refused], held: Option<&ref_heal::Ta
     let other = if rest < deferred.len() { "the other " } else { "" };
     match rest {
         0 => {}
-        1 => sentences.push(format!("This run stopped before judging {}{} a second time; a later heal judges it again.",
-            other, if other.is_empty() { "that ref" } else { "ref" })),
-        _ => sentences.push(format!("This run stopped before judging {}{} a second time; a later heal judges them again.",
-            other, if other.is_empty() { "those refs" } else { "refs" })),
+        1 => sentences.push(format!(
+            "This run stopped before judging {}{} a second time; a later heal judges it again.",
+            other,
+            if other.is_empty() { "that ref" } else { "ref" }
+        )),
+        _ => sentences.push(format!(
+            "This run stopped before judging {}{} a second time; a later heal judges them again.",
+            other,
+            if other.is_empty() { "those refs" } else { "refs" }
+        )),
     }
     sentences
 }
@@ -1814,7 +2097,15 @@ fn deferred_sentences(deferred: &[ref_heal::Refused], held: Option<&ref_heal::Ta
 /// The sentences a refusal carries for the lost or damaged refs `unjudged`, which a pass stopped
 /// before judging.
 fn unjudged_sentences(unjudged: &[String]) -> Vec<String> {
-    unjudged.iter().map(|pallet| format!("The ref of pallet \"{}\" is lost or damaged; this run stopped before judging it.", pallet)).collect()
+    unjudged
+        .iter()
+        .map(|pallet| {
+            format!(
+                "The ref of pallet \"{}\" is lost or damaged; this run stopped before judging it.",
+                pallet
+            )
+        })
+        .collect()
 }
 
 /// The refusal for the rebuilds a ref pass left not durable ([`ref_heal::Repair::undurable`]), or
@@ -1826,13 +2117,18 @@ fn undurable_error(undurable: &[String]) -> Option<String> {
 /// Why a ref pass ends the run: where it `stopped`, and what it left `undurable` beside that.
 fn stopped_with(stopped: Option<String>, undurable: &[String]) -> Option<String> {
     match stopped {
-        Some(stopped) => Some(undurable.iter().fold(stopped, |error, sentence| forklift_core::error::append_to_message(error, sentence))),
+        Some(stopped) => Some(undurable.iter().fold(stopped, |error, sentence| {
+            forklift_core::error::append_to_message(error, sentence)
+        })),
         None => undurable_error(undurable),
     }
 }
 
 fn rebuilt_sentence(rebuilt: &ref_heal::Rebuilt) -> String {
-    format!("Rebuilt the ref of pallet \"{}\" at {}, from {}.", rebuilt.pallet, rebuilt.head, rebuilt.source)
+    format!(
+        "Rebuilt the ref of pallet \"{}\" at {}, from {}.",
+        rebuilt.pallet, rebuilt.head, rebuilt.source
+    )
 }
 
 fn removed_sentence(removed: &ref_heal::Removed) -> String {
@@ -2112,7 +2408,10 @@ impl UnavailableRebuilt {
             "The record of content this warehouse cannot get was damaged and is rebuilt from the {} \
             entr{} that still read whole; {} line(s) that did not are dropped, and a copy of it is kept \
             at \"{}\".",
-            self.kept, if self.kept == 1 { "y" } else { "ies" }, self.dropped, self.set_aside
+            self.kept,
+            if self.kept == 1 { "y" } else { "ies" },
+            self.dropped,
+            self.set_aside
         )
     }
 }
@@ -2222,13 +2521,18 @@ impl ParkedRebuilt {
                 ParkedRecordWas::Damaged => "was damaged",
                 ParkedRecordWas::Whole => "read, but a bay still held parked work of its own,",
             },
-            self.kept, self.recovered, self.dropped
+            self.kept,
+            self.recovered,
+            self.dropped
         );
         if self.merged_bays > 0 {
             sentence.push_str(&format!(", {} bay(s)' own parked work merged in", self.merged_bays));
         }
         if self.unreadable > 0 {
-            sentence.push_str(&format!(", {} object(s) or pack index(es) that did not read skipped", self.unreadable));
+            sentence.push_str(&format!(
+                ", {} object(s) or pack index(es) that did not read skipped",
+                self.unreadable
+            ));
         }
         match &self.set_aside {
             Some(path) => sentence.push_str(&format!("; a copy of it is kept at \"{}\".", path)),
@@ -2282,16 +2586,30 @@ pub(crate) struct OperationRecovery {
 impl HealReport {
     /// Whether the run found and did nothing: no repair, recovery, note or refusal to report.
     fn nothing_done(&self) -> bool {
-        self.operation.is_none() && self.unsealed.is_empty() && self.newly_held_by_hash.is_empty()
-            && self.resealed.is_empty() && self.recorded_unavailable.is_empty() && self.notes.is_empty()
-            && self.unseal_failed.is_none() && self.record_rebuilt.is_none() && self.unavailable_rebuilt.is_none()
-            && self.redactions_applied_rebuilt.is_none() && self.redactions_reapplied.is_empty()
+        self.operation.is_none()
+            && self.unsealed.is_empty()
+            && self.newly_held_by_hash.is_empty()
+            && self.resealed.is_empty()
+            && self.recorded_unavailable.is_empty()
+            && self.notes.is_empty()
+            && self.unseal_failed.is_none()
+            && self.record_rebuilt.is_none()
+            && self.unavailable_rebuilt.is_none()
+            && self.redactions_applied_rebuilt.is_none()
+            && self.redactions_reapplied.is_empty()
             && self.restored_from_working_tree.is_empty()
-            && self.checkout_scope_restored.is_none() && self.merge_state_restored.is_none()
-            && self.fetch_scope_rebuilt.is_none() && self.parked_rebuilt.is_none() && self.position_rebuilt.is_none()
-            && self.config_repaired.is_none() && self.trust_restored.is_none()
-            && self.inventory_rebuilt.is_none() && self.inventory_held.is_none()
-            && self.refs_rebuilt.is_empty() && self.refs_removed.is_empty() && self.refs_refused.is_empty()
+            && self.checkout_scope_restored.is_none()
+            && self.merge_state_restored.is_none()
+            && self.fetch_scope_rebuilt.is_none()
+            && self.parked_rebuilt.is_none()
+            && self.position_rebuilt.is_none()
+            && self.config_repaired.is_none()
+            && self.trust_restored.is_none()
+            && self.inventory_rebuilt.is_none()
+            && self.inventory_held.is_none()
+            && self.refs_rebuilt.is_empty()
+            && self.refs_removed.is_empty()
+            && self.refs_refused.is_empty()
             && self.objects_lost.is_none()
     }
 
@@ -2477,10 +2795,20 @@ impl OperationRecovery {
             None => format!("\"{}\" (unborn)", self.pallet),
         };
         match self.outcome {
-            OperationOutcome::Finished => format!("The interrupted {} had already finished; the bay stands on {}.", self.operation, at),
-            OperationOutcome::RolledForward => format!("Finished the interrupted {}; the bay stands on {}.", self.operation, at),
-            OperationOutcome::RolledBack => format!("Undid the interrupted {}; the bay is back on {}.", self.operation, at),
-            OperationOutcome::Cleared => format!("The interrupted {} had changed nothing to undo; its record is cleared.", self.operation),
+            OperationOutcome::Finished => format!(
+                "The interrupted {} had already finished; the bay stands on {}.",
+                self.operation, at
+            ),
+            OperationOutcome::RolledForward => {
+                format!("Finished the interrupted {}; the bay stands on {}.", self.operation, at)
+            }
+            OperationOutcome::RolledBack => {
+                format!("Undid the interrupted {}; the bay is back on {}.", self.operation, at)
+            }
+            OperationOutcome::Cleared => format!(
+                "The interrupted {} had changed nothing to undo; its record is cleared.",
+                self.operation
+            ),
         }
     }
 
@@ -2505,12 +2833,14 @@ impl OperationRecovery {
 }
 
 /// What [`OperationRecovery`] says before the files a recovery left unheld.
-const UNHELD: &str =
-    "These tracked files do not hold their recorded content and show as local changes (\"forklift restore --confirm <path>\" brings one back)";
+const UNHELD: &str = "These tracked files do not hold their recorded content and show as local changes (\"forklift restore --confirm <path>\" brings one back)";
 
 /// The trust file the meta pass after the taint recovery restored, as the sentence a failure after
 /// it says: only when the pass before it restored none, since a second restore is a note of its own.
-fn trust_after_said(before: Option<&office_utils::TrustRestored>, after: Option<&office_utils::TrustRestored>) -> Option<String> {
+fn trust_after_said(
+    before: Option<&office_utils::TrustRestored>,
+    after: Option<&office_utils::TrustRestored>,
+) -> Option<String> {
     match (before, after) {
         (None, Some(after)) => Some(after.sentence()),
         _ => None,
@@ -2539,14 +2869,16 @@ fn taint_sentence(outcome: &recovery_utils::HealOutcome) -> Option<String> {
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<HealReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<HealReport>()]
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{append_notes, deferred_sentences, index_rebuild_failed_line, ref_heal, taint_sentence, trust_after_said, unjudged_sentences, unload_step_when, LostObject, ObjectsLost, OperationOutcome, OperationRecovery, UnreadPallet};
+    use super::{
+        LostObject, ObjectsLost, OperationOutcome, OperationRecovery, UnreadPallet, append_notes,
+        deferred_sentences, index_rebuild_failed_line, ref_heal, taint_sentence, trust_after_said,
+        unjudged_sentences, unload_step_when,
+    };
     use forklift_core::util::office_utils::{TrustFileWritten, TrustRestored};
     use forklift_core::util::recovery_utils::{HealOutcome, IndexRebuildRun};
 
@@ -2556,9 +2888,14 @@ mod tests {
         assert_eq!(index_rebuild_failed_line(&IndexRebuildRun::Ran), None);
         assert_eq!(index_rebuild_failed_line(&IndexRebuildRun::Busy), None);
         assert_eq!(
-            index_rebuild_failed_line(&IndexRebuildRun::Failed("the lock file is a folder".to_string())).as_deref(),
-            Some("The check for lost objects may be short: the pack-index rebuild could not run, so fix what stopped it, \
-                then run \"forklift heal\"; it failed with: the lock file is a folder"),
+            index_rebuild_failed_line(&IndexRebuildRun::Failed(
+                "the lock file is a folder".to_string()
+            ))
+            .as_deref(),
+            Some(
+                "The check for lost objects may be short: the pack-index rebuild could not run, so fix what stopped it, \
+                then run \"forklift heal\"; it failed with: the lock file is a folder"
+            ),
         );
     }
 
@@ -2574,10 +2911,16 @@ mod tests {
             index_rebuild: IndexRebuildRun::Ran,
         };
         assert_eq!(taint_sentence(&outcome(false, &[], &[])), None);
-        assert_eq!(taint_sentence(&outcome(true, &[], &[])).as_deref(), Some("Durability taint cleared."));
         assert_eq!(
-            taint_sentence(&outcome(true, &["objects/aa/1", "objects/bb/2"], &["objects/cc/3"])).as_deref(),
-            Some("Durability taint cleared: restaged objects/aa/1, objects/bb/2; resolved (absent and unreferenced) objects/cc/3."),
+            taint_sentence(&outcome(true, &[], &[])).as_deref(),
+            Some("Durability taint cleared.")
+        );
+        assert_eq!(
+            taint_sentence(&outcome(true, &["objects/aa/1", "objects/bb/2"], &["objects/cc/3"]))
+                .as_deref(),
+            Some(
+                "Durability taint cleared: restaged objects/aa/1, objects/bb/2; resolved (absent and unreferenced) objects/cc/3."
+            ),
         );
         assert_eq!(
             taint_sentence(&outcome(true, &[], &["objects/cc/3"])).as_deref(),
@@ -2596,7 +2939,10 @@ mod tests {
             base: Some("abc".to_string()),
             unheld: unheld.iter().map(|path| path.to_string()).collect(),
         };
-        assert_eq!(recovery(&[]).sentence(), "Undid the interrupted shift; the bay is back on \"main\" at abc.");
+        assert_eq!(
+            recovery(&[]).sentence(),
+            "Undid the interrupted shift; the bay is back on \"main\" at abc."
+        );
         assert_eq!(
             recovery(&["a.txt", "b.txt"]).sentence(),
             "Undid the interrupted shift; the bay is back on \"main\" at abc. These tracked files do not hold their recorded content \
@@ -2616,7 +2962,9 @@ mod tests {
         let after = restored(TrustFileWritten::Trust);
         assert_eq!(
             trust_after_said(None, Some(&after)).as_deref(),
-            Some("The trust file \"t\" was missing or did not hold the anchor, and is restored from its copy \"c\"."),
+            Some(
+                "The trust file \"t\" was missing or did not hold the anchor, and is restored from its copy \"c\"."
+            ),
         );
         assert_eq!(trust_after_said(Some(&restored(TrustFileWritten::Copy)), Some(&after)), None);
         assert_eq!(trust_after_said(Some(&after), None), None);
@@ -2628,25 +2976,35 @@ mod tests {
     // Mutation: print "No pallet's history reaches them" whenever no pallet reaches them → red.
     #[test]
     fn a_lost_objects_report_names_a_ref_it_could_not_read_and_never_says_nothing_reaches_them() {
-        let report = |unread: Vec<UnreadPallet>| ObjectsLost {
-            absent: 1,
-            unreadable: 0,
-            corrupt: 0,
-            hashes: vec![LostObject { hash: "a".repeat(64), reason: "absent".to_string() }],
-            pallets: Vec::new(),
-            pallets_unknown: None,
-            pallets_unread: unread,
-            staged_only: false,
-            staged: Vec::new(),
-            staged_elsewhere: Vec::new(),
-            degraded_sources: Vec::new(),
-            foreign_index: false,
-        }.lines();
+        let report = |unread: Vec<UnreadPallet>| {
+            ObjectsLost {
+                absent: 1,
+                unreadable: 0,
+                corrupt: 0,
+                hashes: vec![LostObject { hash: "a".repeat(64), reason: "absent".to_string() }],
+                pallets: Vec::new(),
+                pallets_unknown: None,
+                pallets_unread: unread,
+                staged_only: false,
+                staged: Vec::new(),
+                staged_elsewhere: Vec::new(),
+                degraded_sources: Vec::new(),
+                foreign_index: false,
+            }
+            .lines()
+        };
         let nothing = "No pallet's history reaches them; other refs (staged content, parked work, a bay's operation, a tombstone) do.";
 
-        let lines = report(vec![UnreadPallet { pallet: "@tags".to_string(), reason: "its ref is lost.".to_string() }]);
+        let lines = report(vec![UnreadPallet {
+            pallet: "@tags".to_string(),
+            reason: "its ref is lost.".to_string(),
+        }]);
         assert!(lines.contains(&"Whether the history of pallet \"@tags\" reaches them could not be told: its ref is lost.".to_string()), "{:?}", lines);
-        assert!(!lines.iter().any(|line| line.contains("No pallet's history reaches them")), "{:?}", lines);
+        assert!(
+            !lines.iter().any(|line| line.contains("No pallet's history reaches them")),
+            "{:?}",
+            lines
+        );
 
         // With every ref read, the line stands.
         assert!(report(Vec::new()).contains(&nothing.to_string()));
@@ -2658,15 +3016,34 @@ mod tests {
     #[test]
     fn a_refusal_says_each_note_once_in_the_order_first_made() {
         // The repeat is not beside its first making: between them come the other notes of a pass.
-        let notes = ["The first.".to_string(), "The both.".to_string(), "The second.".to_string(), "The both.".to_string()];
-        assert_eq!(append_notes("It was refused.".to_string(), &notes), "It was refused. Note: The first. Note: The both. Note: The second.");
+        let notes = [
+            "The first.".to_string(),
+            "The both.".to_string(),
+            "The second.".to_string(),
+            "The both.".to_string(),
+        ];
+        assert_eq!(
+            append_notes("It was refused.".to_string(), &notes),
+            "It was refused. Note: The first. Note: The both. Note: The second."
+        );
         // Distinct notes are each said.
-        assert_eq!(append_notes("It was refused.".to_string(), &notes[..2]), "It was refused. Note: The first. Note: The both.");
+        assert_eq!(
+            append_notes("It was refused.".to_string(), &notes[..2]),
+            "It was refused. Note: The first. Note: The both."
+        );
         // A note carrying a refusal's frame is said rendered, and once beside its rendering.
         use forklift_core::error::{CoreError, RefusalCode};
-        let framed: String = CoreError::refusal(RefusalCode::SealedDamaged, "The record is damaged.", "forklift heal").into();
+        let framed: String = CoreError::refusal(
+            RefusalCode::SealedDamaged,
+            "The record is damaged.",
+            "forklift heal",
+        )
+        .into();
         let notes = [framed, "The record is damaged. (Next step: forklift heal)".to_string()];
-        assert_eq!(append_notes("It was refused.".to_string(), &notes), "It was refused. Note: The record is damaged. (Next step: forklift heal)");
+        assert_eq!(
+            append_notes("It was refused.".to_string(), &notes),
+            "It was refused. Note: The record is damaged. (Next step: forklift heal)"
+        );
     }
 
     #[test]
@@ -2674,7 +3051,13 @@ mod tests {
         let refused = |pallet: &str, candidates: &[(&str, &str)]| ref_heal::Refused {
             pallet: pallet.to_string(),
             reason: "it waits.".to_string(),
-            candidates: candidates.iter().map(|(head, source)| ref_heal::Candidate { head: head.to_string(), source: source.to_string() }).collect(),
+            candidates: candidates
+                .iter()
+                .map(|(head, source)| ref_heal::Candidate {
+                    head: head.to_string(),
+                    source: source.to_string(),
+                })
+                .collect(),
             meta: None,
         };
         let held = |unread: bool| ref_heal::TaintHold { unread, refs: vec!["@tags".to_string()] };
@@ -2683,7 +3066,17 @@ mod tests {
             "The ref of pallet \"@tags\" was not rebuilt yet: it waits; candidates: h1 (the ref's copy).".to_string(),
             "This run stopped before judging that ref a second time; a later heal judges it again.".to_string(),
         ]);
-        let two = deferred_sentences(&[refused("@kv", &[]), refused("@tags", &[("h1", "the ref's copy"), ("h2", "what the ref's own bytes still name")])], None, &[]);
+        let two = deferred_sentences(
+            &[
+                refused("@kv", &[]),
+                refused(
+                    "@tags",
+                    &[("h1", "the ref's copy"), ("h2", "what the ref's own bytes still name")],
+                ),
+            ],
+            None,
+            &[],
+        );
         assert_eq!(two, vec![
             "The ref of pallet \"@kv\" was not rebuilt yet: it waits; no candidate head was found for it.".to_string(),
             "The ref of pallet \"@tags\" was not rebuilt yet: it waits; candidates: h1 (the ref's copy), h2 (what the ref's own \
@@ -2761,7 +3154,8 @@ mod tests {
 
         // Past the refusal's cap, the step points at the report instead of spelling every path.
         // Mutation: drop the cap → red.
-        let many: Vec<String> = (0..=super::LOST_HASHES_LISTED).map(|n| format!("f{}.txt", n)).collect();
+        let many: Vec<String> =
+            (0..=super::LOST_HASHES_LISTED).map(|n| format!("f{}.txt", n)).collect();
         assert_eq!(
             unload_step_when(&many, false),
             format!(

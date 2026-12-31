@@ -12,44 +12,49 @@
 //! nothing new). Warehouse creation is explicit: `PUT /warehouses/{id}` on a
 //! token-protected multi-warehouse server (never a side effect of a lift).
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{on, MethodFilter, MethodRouter};
+use axum::routing::{MethodFilter, MethodRouter, on};
 use axum::{Extension, Json, RequestExt, Router};
-use forklift_core::globals::{StorageRootScope, FOLDER_NAME_FORKLIFT_ROOT};
+use forklift_core::globals::{FOLDER_NAME_FORKLIFT_ROOT, StorageRootScope};
 use forklift_core::model::hooks::{
     AdmissionHookRequest, AdmissionHookResponse, AuthenticationHookRequest,
-    AuthenticationHookResponse, HookEvent, ResolutionHookRequest, ResolutionHookResponse,
-    EVENT_KEY_REVOKED, EVENT_PALLET_DELETED, EVENT_PALLET_UPDATED, EVENT_TRUST_ESTABLISHED, EVENT_TRUST_RESET,
-    EVENT_WAREHOUSE_CREATED,
+    AuthenticationHookResponse, EVENT_KEY_REVOKED, EVENT_PALLET_DELETED, EVENT_PALLET_UPDATED,
+    EVENT_TRUST_ESTABLISHED, EVENT_TRUST_RESET, EVENT_WAREHOUSE_CREATED, HookEvent,
+    ResolutionHookRequest, ResolutionHookResponse,
 };
 use forklift_core::model::remote::{
-    ErrorResponse, HoldAnswer, HoldsRequest, HoldsResponse, MissingObjectsRequest,
-    MissingObjectsResponse, RefDeleteRequest, RefUpdateRequest,
-    ResolveRequest, ResolveResponse, ServedRedaction, ServedRedactionState, ServedWithholding, ServedWithholdingState, TrustAnchorDto, UploadTargetsRequest, UploadTargetsResponse,
-    WarehouseInfo, BATCH_BYTE_BUDGET, BATCH_CUT_BUDGET, BATCH_HEADER, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH, PROTOCOL_VERSION,
-    REFUSAL_NOT_AN_OBJECT_HASH, distinct_resolve_identifiers, resolve_answer_cap,
-};
-use forklift_core::util::authority_utils::{self, Denied, Principal};
-use forklift_core::util::office_utils::OFFICE_PALLET_NAME;
-use forklift_core::util::pallet_utils::{
-    AnchorPrecondition, BoundaryScope, OfficePrecondition, PalletsPrecondition, RefPreconditions, RefUpdateError,
-};
-use forklift_core::util::lock_utils::{self, BaseServeLock, FormatLease, ServeLock, StoreAccessLock};
-use forklift_core::util::token_utils::{Bearer, Credentials, TokenDigest};
-use forklift_core::util::{
-    applied_redactions, audit_utils, body_utils, bay_utils, bundle_utils, file_utils, franchise_utils, hook_utils, merge_utils, meta_tree,
-    object_utils, office_utils, origin_utils, pack_utils, pallet_utils, progress_utils, redaction_deleter, redaction_utils, scope_utils,
-    sealed_utils, sign_utils, unavailable, warehouse_utils,
+    BATCH_BYTE_BUDGET, BATCH_CUT_BUDGET, BATCH_HEADER, ErrorResponse, HoldAnswer, HoldsRequest,
+    HoldsResponse, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH, MissingObjectsRequest,
+    MissingObjectsResponse, PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH, RefDeleteRequest,
+    RefUpdateRequest, ResolveRequest, ResolveResponse, ServedRedaction, ServedRedactionState,
+    ServedWithholding, ServedWithholdingState, TrustAnchorDto, UploadTargetsRequest,
+    UploadTargetsResponse, WarehouseInfo, distinct_resolve_identifiers, resolve_answer_cap,
 };
 use forklift_core::util::applied_redactions::AppliedSet;
+use forklift_core::util::authority_utils::{self, Denied, Principal};
+use forklift_core::util::lock_utils::{
+    self, BaseServeLock, FormatLease, ServeLock, StoreAccessLock,
+};
+use forklift_core::util::office_utils::OFFICE_PALLET_NAME;
+use forklift_core::util::pallet_utils::{
+    AnchorPrecondition, BoundaryScope, OfficePrecondition, PalletsPrecondition, RefPreconditions,
+    RefUpdateError,
+};
+use forklift_core::util::token_utils::{Bearer, Credentials, TokenDigest};
 use forklift_core::util::withholding::{self, WithheldSet};
+use forklift_core::util::{
+    applied_redactions, audit_utils, bay_utils, body_utils, bundle_utils, file_utils,
+    franchise_utils, hook_utils, merge_utils, meta_tree, object_utils, office_utils, origin_utils,
+    pack_utils, pallet_utils, progress_utils, redaction_deleter, redaction_utils, scope_utils,
+    sealed_utils, sign_utils, unavailable, warehouse_utils,
+};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 mod request_limits;
 
@@ -276,19 +281,27 @@ impl WarehouseHandle {
         let (serve_lock, store_access, format_lease) = {
             // An unfinished clone has not finished fetching, so even one marked full may lack
             // what its heads name: it is refused before anything it holds is trusted.
-            franchise_utils::gate(&root).map_err(|e| ServingRefusal::Unfinished(String::from(e)))?;
+            franchise_utils::gate(&root)
+                .map_err(|e| ServingRefusal::Unfinished(String::from(e)))?;
 
             // A `--warehouses` route reaches here having only classified the root, which takes any
             // format. Before anything in the warehouse is read as this build's format.
-            let format_lease = warehouse_utils::hold_warehouse_format(&root, warehouse_utils::Head::Server)
-                .map_err(|e| match &e {
-                    forklift_core::error::CoreError::Refusal { code: RefusalCode::WarehouseUpgradeRunning, .. } =>
-                        ServingRefusal::Upgrading(String::from(e)),
-                    forklift_core::error::CoreError::Refusal { code: RefusalCode::WarehouseFormatOlder | RefusalCode::WarehouseFormatNewer
-                         | RefusalCode::WarehouseUpgradeIncomplete, .. } =>
-                        ServingRefusal::OtherFormat(String::from(e)),
-                    _ => ServingRefusal::Unreadable(String::from(e)),
-                })?;
+            let format_lease =
+                warehouse_utils::hold_warehouse_format(&root, warehouse_utils::Head::Server)
+                    .map_err(|e| match &e {
+                        forklift_core::error::CoreError::Refusal {
+                            code: RefusalCode::WarehouseUpgradeRunning,
+                            ..
+                        } => ServingRefusal::Upgrading(String::from(e)),
+                        forklift_core::error::CoreError::Refusal {
+                            code:
+                                RefusalCode::WarehouseFormatOlder
+                                | RefusalCode::WarehouseFormatNewer
+                                | RefusalCode::WarehouseUpgradeIncomplete,
+                            ..
+                        } => ServingRefusal::OtherFormat(String::from(e)),
+                        _ => ServingRefusal::Unreadable(String::from(e)),
+                    })?;
 
             let _scope = StorageRootScope::enter(&root);
 
@@ -299,7 +312,9 @@ impl WarehouseHandle {
             // mends: the origin and unavailable records are only ever replaced whole, and a sealed
             // record appended to meanwhile shows at most part of one frame past its end, which
             // reads as a torn tail, not damage.
-            if warehouse_utils::warehouse_mode().map_err(ServingRefusal::Unreadable)? != warehouse_utils::WarehouseMode::Full {
+            if warehouse_utils::warehouse_mode().map_err(ServingRefusal::Unreadable)?
+                != warehouse_utils::WarehouseMode::Full
+            {
                 return Err(ServingRefusal::Partial);
             }
             // A full root holding a fetch scope is refused as that damage.
@@ -324,8 +339,9 @@ impl WarehouseHandle {
             // install there is refused on its own ([`refuse_newer_trust_copy`]). After the
             // refusals that hold whatever version wrote the trust file, before the locks. A file or
             // a served state that cannot be read is left to the reads that judge it.
-            let first = forklift_core::util::tombstone_utils::served_state()
-                .is_ok_and(|state| state == forklift_core::util::tombstone_utils::ServedState::Never);
+            let first = forklift_core::util::tombstone_utils::served_state().is_ok_and(|state| {
+                state == forklift_core::util::tombstone_utils::ServedState::Never
+            });
             if let Ok(Some(reason)) = office_utils::trust_written_by_newer(first) {
                 return Err(ServingRefusal::NewerTrust(reason));
             }
@@ -333,18 +349,23 @@ impl WarehouseHandle {
             // Only a holder is busy (a 503 the client waits out). A lock file that cannot be opened
             // or locked is the server's own fault, a 500, even when it might clear: like every other
             // read here, and a failed open is not kept, so the next request tries again.
-            let serve_lock = ServeLock::try_acquire().map_err(ServingRefusal::Unreadable)?
+            let serve_lock = ServeLock::try_acquire()
+                .map_err(ServingRefusal::Unreadable)?
                 .map_err(|refused| ServingRefusal::Busy(refused.to_string()))?;
-            let store_access = StoreAccessLock::try_shared_or_held().map_err(ServingRefusal::Unreadable)?
+            let store_access = StoreAccessLock::try_shared_or_held()
+                .map_err(ServingRefusal::Unreadable)?
                 .map_err(ServingRefusal::Busy)?;
 
-            if !forklift_core::util::tombstone_utils::mark_served(wait).map_err(ServingRefusal::Unreadable)? {
+            if !forklift_core::util::tombstone_utils::mark_served(wait)
+                .map_err(ServingRefusal::Unreadable)?
+            {
                 return Err(ServingRefusal::Changing);
             }
 
             // After the serve lock, never before it: only a repair adds to the set, and it holds
             // that lock while it writes. So, while this handle lives, the count only falls.
-            let unaccounted = withholding::unaccounted_count().map_err(ServingRefusal::Unreadable)?;
+            let unaccounted =
+                withholding::unaccounted_count().map_err(ServingRefusal::Unreadable)?;
             if unaccounted > 0 {
                 return Err(ServingRefusal::Unaccounted(unaccounted));
             }
@@ -368,7 +389,8 @@ impl WarehouseHandle {
     /// write could let a redaction apply until an apply that began after it returned discharges it
     /// ([`apply_discharging`]).
     fn owe_apply(self: &Arc<Self>) -> OwedApply {
-        let mut in_flight = self.applies_in_flight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut in_flight =
+            self.applies_in_flight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let number = self.applies_owed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         in_flight.insert(number);
 
@@ -378,7 +400,8 @@ impl WarehouseHandle {
     /// The number up to which an apply beginning now may discharge the applies owed: every one
     /// owed so far, less those of ref writes still in flight and any owed after them.
     fn dischargeable(&self) -> u64 {
-        let in_flight = self.applies_in_flight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let in_flight =
+            self.applies_in_flight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
         match in_flight.first() {
             Some(earliest) => earliest - 1,
@@ -408,7 +431,9 @@ struct OwedApply {
 
 impl Drop for OwedApply {
     fn drop(&mut self) {
-        self.warehouse.applies_in_flight.lock()
+        self.warehouse
+            .applies_in_flight
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.number);
     }
@@ -565,7 +590,9 @@ const FILES_PER_LIVE_WAREHOUSE: u64 = 3;
 /// unlimited soft limit (`RLIM_INFINITY`) is capped the same way.
 fn live_warehouse_cap(open_file_limit: Option<u64>) -> usize {
     match open_file_limit {
-        Some(limit) => usize::try_from(limit / 2 / FILES_PER_LIVE_WAREHOUSE).unwrap_or(usize::MAX).clamp(1, MAX_LIVE_WAREHOUSES),
+        Some(limit) => usize::try_from(limit / 2 / FILES_PER_LIVE_WAREHOUSE)
+            .unwrap_or(usize::MAX)
+            .clamp(1, MAX_LIVE_WAREHOUSES),
         None => MAX_LIVE_WAREHOUSES,
     }
 }
@@ -629,7 +656,9 @@ impl WarehouseRegistry {
     /// warehouse that is not live while the registry is full.
     fn make_room(&mut self) {
         while self.entries.len() >= self.cap {
-            let idle = self.entries.iter()
+            let idle = self
+                .entries
+                .iter()
                 .filter(|(_, entry)| Arc::strong_count(&entry.handle) == 1)
                 .min_by_key(|(_, entry)| entry.last_used)
                 .map(|(id, _)| id.clone());
@@ -790,7 +819,9 @@ pub(crate) fn hook_url_shown(url: &str) -> String {
 pub(crate) fn hook_url_problem(url: &str) -> Option<String> {
     match reqwest::Url::parse(url) {
         Err(e) => Some(e.to_string()),
-        Ok(parsed) if parsed.scheme() != "http" && parsed.scheme() != "https" => Some("not http or https".to_string()),
+        Ok(parsed) if parsed.scheme() != "http" && parsed.scheme() != "https" => {
+            Some("not http or https".to_string())
+        }
         Ok(parsed) if parsed.host_str().is_none_or(str::is_empty) => Some("no host".to_string()),
         Ok(_) => None,
     }
@@ -980,19 +1011,21 @@ fn hook_client_armed_at(timeout: std::time::Duration) -> Result<reqwest::Client,
 /// in), and silently swapping in a default would hide exactly that.
 fn body_limit_bytes(max_body_mb: Option<u64>) -> Result<usize, String> {
     match max_body_mb {
-        Some(0) => Err(
-            "\"max_body_mb\" is 0, which would reject every request carrying a body (even a \
+        Some(0) => {
+            Err("\"max_body_mb\" is 0, which would reject every request carrying a body (even a \
             1-byte lift); pick a real limit, or leave it unset to use the default."
-                .to_string()
-        ),
+                .to_string())
+        }
         Some(mb) => mb
             .checked_mul(1024 * 1024)
             .and_then(|bytes| usize::try_from(bytes).ok())
-            .ok_or_else(|| format!(
-                "\"max_body_mb\" is {} MiB, which overflows converting to a byte count; pick a \
+            .ok_or_else(|| {
+                format!(
+                    "\"max_body_mb\" is {} MiB, which overflows converting to a byte count; pick a \
                 smaller value.",
-                mb
-            )),
+                    mb
+                )
+            }),
         None => Ok(object_utils::MAX_OBJECT_BYTES),
     }
 }
@@ -1063,7 +1096,7 @@ pub async fn serve(options: ServeOptions) -> Result<(), String> {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_writer(std::io::stderr)
@@ -1097,7 +1130,8 @@ pub async fn serve(options: ServeOptions) -> Result<(), String> {
     let authentication_cache_ttl = authentication_cache_ttl(options.authentication_cache_secs)?;
     let admission_cache_ttl = admission_cache_ttl(options.admission_cache_secs)?;
     let heavy_capacity = heavy_capacity(options.max_heavy_requests)?;
-    let limits = RequestLimits::new(options.light_requests_per_minute, options.heavy_requests_per_minute)?;
+    let limits =
+        RequestLimits::new(options.light_requests_per_minute, options.heavy_requests_per_minute)?;
 
     // Refuse to start rather than ever construct an `AppState` that would fall through to
     // `Principal::Open` by accident: `check_auth` only returns `Open` when `options.open` is
@@ -1261,18 +1295,17 @@ pub async fn serve(options: ServeOptions) -> Result<(), String> {
     // grandfathered-giant read path or lower it, via `max_body_mb`.
     let app = router(state, DefaultBodyLimit::max(body_limit_bytes(options.max_body_mb)?));
 
-    let listener = tokio::net::TcpListener::bind(&options.addr)
-        .await
-        .map_err(|e| {
-            let name = if options.config_places.addr {
-                config_place("address", "addr")
-            } else {
-                format!("\"{}\"", options.addr)
-            };
-            format!("Error while binding {}: {}", name, e)
-        })?;
+    let listener = tokio::net::TcpListener::bind(&options.addr).await.map_err(|e| {
+        let name = if options.config_places.addr {
+            config_place("address", "addr")
+        } else {
+            format!("\"{}\"", options.addr)
+        };
+        format!("Error while binding {}: {}", name, e)
+    })?;
 
-    let bound = listener.local_addr()
+    let bound = listener
+        .local_addr()
         .map_err(|e| format!("Error while reading the bound address: {}", e))?;
 
     if let Some(message) = startup_bind_warning(&bound, auth_configured) {
@@ -1413,58 +1446,177 @@ const MULTI_PROTOCOL_PREFIX: &str = "/warehouses/{warehouse}/v1";
 /// registering only through this list, and asks the built router which methods each path
 /// answers.
 const ROUTES: &[RouteEntry] = &[
-    RouteEntry { verb: Verb::Get, path: "/warehouse", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Light,
-        admission: Admission::Read { pallet_tail: false }, handler: |method| on(method, get_warehouse) },
-    RouteEntry { verb: Verb::Post, path: "/objects/missing", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Light,
-        admission: Admission::Read { pallet_tail: false }, handler: |method| on(method, post_missing) },
-    RouteEntry { verb: Verb::Post, path: "/objects/upload-targets", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Light,
-        admission: Admission::Read { pallet_tail: false }, handler: |method| on(method, post_upload_targets) },
-    RouteEntry { verb: Verb::Post, path: "/objects/batch", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Heavy,
-        admission: Admission::Fetch { pallet_tail: false }, handler: |method| on(method, post_objects_batch) },
-    RouteEntry { verb: Verb::Get, path: "/objects/{hash}", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Light,
-        admission: Admission::Fetch { pallet_tail: false }, handler: |method| on(method, get_object) },
-    RouteEntry { verb: Verb::Put, path: "/objects/{hash}", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Light,
-        admission: Admission::InHandler("upload"), handler: |method| on(method, put_object) },
-    RouteEntry { verb: Verb::Put, path: "/withheld/{hash}/recipe", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Light,
-        admission: Admission::InHandler("upload"), handler: |method| on(method, put_withheld_recipe) },
-    RouteEntry { verb: Verb::Get, path: "/signatures/{hash}", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Light,
-        admission: Admission::Fetch { pallet_tail: false }, handler: |method| on(method, get_signature) },
-    RouteEntry { verb: Verb::Put, path: "/signatures/{hash}", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Light,
-        admission: Admission::InHandler("upload"), handler: |method| on(method, put_signature) },
-    RouteEntry { verb: Verb::Put, path: "/trust", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Heavy,
-        admission: Admission::Unadmitted, handler: |method| on(method, put_trust) },
-    RouteEntry { verb: Verb::Post, path: "/pallets/{*name}", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Heavy,
-        admission: Admission::InHandler("ref_update"), handler: |method| on(method, post_ref_update) },
-    RouteEntry { verb: Verb::Delete, path: "/pallets/{*name}", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Heavy,
-        admission: Admission::InHandler("ref_delete"), handler: |method| on(method, delete_ref) },
-    RouteEntry { verb: Verb::Post, path: "/holds/{*name}", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Light,
-        admission: Admission::Read { pallet_tail: true }, handler: |method| on(method, post_holds) },
-    RouteEntry { verb: Verb::Post, path: "/resolve", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Light,
-        admission: Admission::Read { pallet_tail: false }, handler: |method| on(method, post_resolve) },
-    RouteEntry { verb: Verb::Get, path: "/bundles/latest", mount: Mount::Protocol, modes: Modes::Both,
-        access: Access::Authenticated, cost: Cost::Light,
-        admission: Admission::Fetch { pallet_tail: false }, handler: |method| on(method, get_bundle) },
-    RouteEntry { verb: Verb::Put, path: "/warehouses/{warehouse}", mount: Mount::Root, modes: Modes::Multi,
-        access: Access::Authenticated, cost: Cost::Light,
-        admission: Admission::InHandler("warehouse_create"), handler: |method| on(method, put_warehouse) },
+    RouteEntry {
+        verb: Verb::Get,
+        path: "/warehouse",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Light,
+        admission: Admission::Read { pallet_tail: false },
+        handler: |method| on(method, get_warehouse),
+    },
+    RouteEntry {
+        verb: Verb::Post,
+        path: "/objects/missing",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Light,
+        admission: Admission::Read { pallet_tail: false },
+        handler: |method| on(method, post_missing),
+    },
+    RouteEntry {
+        verb: Verb::Post,
+        path: "/objects/upload-targets",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Light,
+        admission: Admission::Read { pallet_tail: false },
+        handler: |method| on(method, post_upload_targets),
+    },
+    RouteEntry {
+        verb: Verb::Post,
+        path: "/objects/batch",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Heavy,
+        admission: Admission::Fetch { pallet_tail: false },
+        handler: |method| on(method, post_objects_batch),
+    },
+    RouteEntry {
+        verb: Verb::Get,
+        path: "/objects/{hash}",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Light,
+        admission: Admission::Fetch { pallet_tail: false },
+        handler: |method| on(method, get_object),
+    },
+    RouteEntry {
+        verb: Verb::Put,
+        path: "/objects/{hash}",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Light,
+        admission: Admission::InHandler("upload"),
+        handler: |method| on(method, put_object),
+    },
+    RouteEntry {
+        verb: Verb::Put,
+        path: "/withheld/{hash}/recipe",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Light,
+        admission: Admission::InHandler("upload"),
+        handler: |method| on(method, put_withheld_recipe),
+    },
+    RouteEntry {
+        verb: Verb::Get,
+        path: "/signatures/{hash}",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Light,
+        admission: Admission::Fetch { pallet_tail: false },
+        handler: |method| on(method, get_signature),
+    },
+    RouteEntry {
+        verb: Verb::Put,
+        path: "/signatures/{hash}",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Light,
+        admission: Admission::InHandler("upload"),
+        handler: |method| on(method, put_signature),
+    },
+    RouteEntry {
+        verb: Verb::Put,
+        path: "/trust",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Heavy,
+        admission: Admission::Unadmitted,
+        handler: |method| on(method, put_trust),
+    },
+    RouteEntry {
+        verb: Verb::Post,
+        path: "/pallets/{*name}",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Heavy,
+        admission: Admission::InHandler("ref_update"),
+        handler: |method| on(method, post_ref_update),
+    },
+    RouteEntry {
+        verb: Verb::Delete,
+        path: "/pallets/{*name}",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Heavy,
+        admission: Admission::InHandler("ref_delete"),
+        handler: |method| on(method, delete_ref),
+    },
+    RouteEntry {
+        verb: Verb::Post,
+        path: "/holds/{*name}",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Light,
+        admission: Admission::Read { pallet_tail: true },
+        handler: |method| on(method, post_holds),
+    },
+    RouteEntry {
+        verb: Verb::Post,
+        path: "/resolve",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Light,
+        admission: Admission::Read { pallet_tail: false },
+        handler: |method| on(method, post_resolve),
+    },
+    RouteEntry {
+        verb: Verb::Get,
+        path: "/bundles/latest",
+        mount: Mount::Protocol,
+        modes: Modes::Both,
+        access: Access::Authenticated,
+        cost: Cost::Light,
+        admission: Admission::Fetch { pallet_tail: false },
+        handler: |method| on(method, get_bundle),
+    },
+    RouteEntry {
+        verb: Verb::Put,
+        path: "/warehouses/{warehouse}",
+        mount: Mount::Root,
+        modes: Modes::Multi,
+        access: Access::Authenticated,
+        cost: Cost::Light,
+        admission: Admission::InHandler("warehouse_create"),
+        handler: |method| on(method, put_warehouse),
+    },
     // Liveness only: unauthenticated and warehouse-free on purpose.
-    RouteEntry { verb: Verb::Get, path: "/healthz", mount: Mount::Root, modes: Modes::Both,
-        access: Access::Public, cost: Cost::Light, admission: Admission::Unadmitted,
-        handler: |method| on(method, || async { "ok" }) },
+    RouteEntry {
+        verb: Verb::Get,
+        path: "/healthz",
+        mount: Mount::Root,
+        modes: Modes::Both,
+        access: Access::Public,
+        cost: Cost::Light,
+        admission: Admission::Unadmitted,
+        handler: |method| on(method, || async { "ok" }),
+    },
 ];
 
 /// Register every [`ROUTES`] entry for one mount and serving mode. An authenticated entry carries
@@ -1480,7 +1632,8 @@ fn register(state: &Arc<AppState>, mount: Mount, multi: bool) -> Router<Arc<AppS
 
         if entry.access == Access::Authenticated {
             answer = answer.route_layer(middleware::from_fn_with_state(
-                (Arc::clone(state), entry.cost, entry.admission), authenticate
+                (Arc::clone(state), entry.cost, entry.admission),
+                authenticate,
             ));
         }
 
@@ -1504,7 +1657,8 @@ fn router(state: Arc<AppState>, body_limit: DefaultBodyLimit) -> Router {
         root.nest(SINGLE_PROTOCOL_PREFIX, protocol)
     };
 
-    let app = app.layer(body_limit)
+    let app = app
+        .layer(body_limit)
         // Objects travel uncompressed on the wire by format (the hash covers the
         // uncompressed form, §4.4), so transport compression is nearly free wins;
         // bundle/batch responses are already zstd streams and mark themselves
@@ -1525,9 +1679,11 @@ fn router(state: Arc<AppState>, body_limit: DefaultBodyLimit) -> Router {
 /// admitted is charged whatever its handler then answers. A read or fetch route is then put to
 /// the admission hook ([`admit_in_layer`]), its refusal also answered before the body is read.
 /// See [`router`].
-async fn authenticate(State((state, cost, admission)): State<(Arc<AppState>, Cost, Admission)>,
-                      mut request: Request,
-                      next: Next) -> Response {
+async fn authenticate(
+    State((state, cost, admission)): State<(Arc<AppState>, Cost, Admission)>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let principal = match check_auth(&state, request.headers()).await {
         Ok(principal) => principal,
         Err(error) => return refuse_unread(request, error_response(error)),
@@ -1548,7 +1704,9 @@ async fn authenticate(State((state, cost, admission)): State<(Arc<AppState>, Cos
     }
 
     if let Some((action, pallet_tail)) = admission.in_layer() {
-        if let Err(error) = admit_in_layer(&state, &mut request, &principal, action, pallet_tail).await {
+        if let Err(error) =
+            admit_in_layer(&state, &mut request, &principal, action, pallet_tail).await
+        {
             return refuse_unread(request, error_response(error));
         }
     }
@@ -1563,18 +1721,22 @@ async fn authenticate(State((state, cost, admission)): State<(Arc<AppState>, Cos
 /// a failure is a `422` and the hook is not asked. The warehouse is not resolved here: resolving
 /// takes a registry reference and may touch the disk, so a well-formed id naming no warehouse is
 /// asked about, and a denied caller reads `403` where the handler would have answered `404`.
-async fn admit_in_layer(state: &AppState,
-                        request: &mut Request,
-                        principal: &Principal,
-                        action: &'static str,
-                        pallet_tail: bool) -> Result<(), HandlerError> {
+async fn admit_in_layer(
+    state: &AppState,
+    request: &mut Request,
+    principal: &Principal,
+    action: &'static str,
+    pallet_tail: bool,
+) -> Result<(), HandlerError> {
     if state.admission_hook.is_none() {
         return Ok(());
     }
 
     // A path that does not decode is the caller's: answered with the rejection's own status, the
     // one the handler's extractor answers when no hook is configured, and its text.
-    let Path(params) = request.extract_parts::<Path<PathParams>>().await
+    let Path(params) = request
+        .extract_parts::<Path<PathParams>>()
+        .await
         .map_err(|rejection| (rejection.status(), rejection.body_text()))?;
 
     if let Some(id) = params.get("warehouse") {
@@ -1589,7 +1751,8 @@ async fn admit_in_layer(state: &AppState,
         None
     };
 
-    ask_admission(state, admission_request(&params, principal, action, pallet.as_deref()), true).await
+    ask_admission(state, admission_request(&params, principal, action, pallet.as_deref()), true)
+        .await
 }
 
 /// Answer `request` with `refusal` without reading its body first: a body still arriving is read
@@ -1599,7 +1762,11 @@ fn refuse_unread(request: Request, refusal: Response) -> Response {
     let body = request.into_body();
 
     if !body.is_end_stream() {
-        tokio::spawn(discard_refused_body(body, REFUSED_BODY_DISCARD_TIME, REFUSED_BODY_DISCARD_BYTES));
+        tokio::spawn(discard_refused_body(
+            body,
+            REFUSED_BODY_DISCARD_TIME,
+            REFUSED_BODY_DISCARD_BYTES,
+        ));
     }
 
     refusal
@@ -1612,10 +1779,14 @@ fn throttled_response(retry_after_secs: u64) -> Response {
         StatusCode::TOO_MANY_REQUESTS,
         Json(error_body(
             "This caller has sent more requests than the server's request limit allows. Try again \
-            after the time Retry-After gives.".to_string()
+            after the time Retry-After gives."
+                .to_string(),
         )),
-    ).into_response();
-    response.headers_mut().insert(axum::http::header::RETRY_AFTER, HeaderValue::from(retry_after_secs));
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(axum::http::header::RETRY_AFTER, HeaderValue::from(retry_after_secs));
 
     response
 }
@@ -1644,7 +1815,8 @@ async fn discard_refused_body(body: Body, time: std::time::Duration, bytes: usiz
                 break;
             }
         }
-    }).await;
+    })
+    .await;
 }
 
 /// The startup-log risk to warn about for a bound address, or `None` when there is nothing to
@@ -1655,7 +1827,10 @@ async fn discard_refused_body(body: Body, time: std::time::Duration, bytes: usiz
 /// front of this process; with none configured — which, since `serve`'s startup check above
 /// refuses to bind at all otherwise, can only mean the operator passed `--open`/`open = true` —
 /// every request is served as `Principal::Open` to whoever can reach the address at all.
-fn startup_bind_warning(bound: &std::net::SocketAddr, auth_configured: bool) -> Option<&'static str> {
+fn startup_bind_warning(
+    bound: &std::net::SocketAddr,
+    auth_configured: bool,
+) -> Option<&'static str> {
     if bound.ip().is_loopback() {
         return None;
     }
@@ -1663,13 +1838,13 @@ fn startup_bind_warning(bound: &std::net::SocketAddr, auth_configured: bool) -> 
     if auth_configured {
         Some(
             "serving a non-loopback address: the bearer token still travels as plaintext HTTP \
-            unless a TLS-terminating proxy sits in front of this process"
+            unless a TLS-terminating proxy sits in front of this process",
         )
     } else {
         Some(
             "serving a non-loopback address with no token, operator tokens, or authentication \
             hook configured, and `open` explicitly set: every request is served as \
-            Principal::Open"
+            Principal::Open",
         )
     }
 }
@@ -1684,7 +1859,9 @@ async fn shutdown_signal() {
     #[cfg(unix)]
     let terminate = async {
         match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => { signal.recv().await; }
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
             Err(_) => std::future::pending().await,
         }
     };
@@ -1716,7 +1893,8 @@ fn parse_operator_tokens(path: &str, name: &str) -> Result<Vec<(TokenDigest, Str
     let content = std::fs::read_to_string(path)
         .map_err(|e| format!("Error while reading {}: {}", name, e))?;
 
-    let doc: toml_edit::DocumentMut = content.parse()
+    let doc: toml_edit::DocumentMut = content
+        .parse()
         .map_err(|e| format!("{} is not valid TOML{}.", named, toml_error_line(&content, &e)))?;
 
     if doc.contains_key("operators") {
@@ -1753,9 +1931,9 @@ fn parse_operator_tokens(path: &str, name: &str) -> Result<Vec<(TokenDigest, Str
 
         // An identifier is kept untrimmed: `authority_utils::office_user_of` matches it by exact
         // equality against the office roster, so a trimmed one could never match again.
-        let identifier = identifier.as_str().ok_or(format!(
-            "{} maps a token digest to a non-string value.", named
-        ))?;
+        let identifier = identifier
+            .as_str()
+            .ok_or(format!("{} maps a token digest to a non-string value.", named))?;
 
         tokens.push((digest, identifier.to_string()));
     }
@@ -1801,7 +1979,9 @@ fn error_response(error: HandlerError) -> Response {
     let mut response = (status, Json(body)).into_response();
 
     if status == StatusCode::SERVICE_UNAVAILABLE && !damaged {
-        response.headers_mut().insert(axum::http::header::RETRY_AFTER, HeaderValue::from(RETRY_AFTER_SECONDS));
+        response
+            .headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, HeaderValue::from(RETRY_AFTER_SECONDS));
     }
 
     response
@@ -1824,13 +2004,16 @@ fn partial_bundle(hashes: &[String]) -> Result<bundle_utils::PartialBundle, Hand
 /// repeats on every retry; else a fault of the server's own ([`internal`]).
 fn bundle_refusal(error: String) -> HandlerError {
     match forklift_core::error::deframe(&error) {
-        Some((code, _, _)) if code == scope_utils::CODE_OVERSIZED_TRANSPORT_UNSUPPORTED => (StatusCode::UNPROCESSABLE_ENTITY, error),
+        Some((code, _, _)) if code == scope_utils::CODE_OVERSIZED_TRANSPORT_UNSUPPORTED => {
+            (StatusCode::UNPROCESSABLE_ENTITY, error)
+        }
         _ => internal(error),
     }
 }
 
 /// What a client is told of a fault of the server's own ([`fault_body`]).
-const FAULT_MESSAGE: &str = "The server failed to answer the request. Its operator can find the cause in the server's log.";
+const FAULT_MESSAGE: &str =
+    "The server failed to answer the request. Its operator can find the cause in the server's log.";
 
 /// Build the JSON error body, threading a classified refusal's stable code (§7.4) onto the wire.
 /// A `forklift-core` refusal reaches this head as a sentinel-framed message; decoding it here sets
@@ -1866,7 +2049,8 @@ fn pallet_moved(current: Option<&str>, expected: Option<&str>) -> HandlerError {
 /// Whether user pallet `bare` is deleted at `head`: its tombstone holds that head. What a retried
 /// delete whose first try landed finds.
 fn already_deleted(bare: &str, head: &str) -> Result<bool, HandlerError> {
-    let tombstones = forklift_core::util::tombstone_utils::read_tombstones().map_err(damage_refusal)?;
+    let tombstones =
+        forklift_core::util::tombstone_utils::read_tombstones().map_err(damage_refusal)?;
 
     Ok(tombstones.named.get(bare).map(String::as_str) == Some(head))
 }
@@ -1874,17 +2058,22 @@ fn already_deleted(bare: &str, head: &str) -> Result<bool, HandlerError> {
 /// [`pallet_moved`], unless the pallet expected at a head is gone because it was deleted here: then
 /// a refusal naming the deletion, since lowering cannot resolve it (a lift after a lower would be
 /// a creation, which the tombstone binds).
-fn pallet_moved_or_deleted(namespace: pallet_utils::PalletNamespace,
-                           bare: &str,
-                           current: Option<&str>,
-                           expected: Option<&str>) -> HandlerError {
+fn pallet_moved_or_deleted(
+    namespace: pallet_utils::PalletNamespace,
+    bare: &str,
+    current: Option<&str>,
+    expected: Option<&str>,
+) -> HandlerError {
     if current.is_some() || expected.is_none() || namespace != pallet_utils::PalletNamespace::User {
         return pallet_moved(current, expected);
     }
 
     match forklift_core::util::tombstone_utils::read_tombstones() {
         Ok(tombstones) => match tombstones.named.get(bare) {
-            Some(head) => (StatusCode::CONFLICT, pallet_utils::pallet_deleted_refusal(bare, head, true).into()),
+            Some(head) => (
+                StatusCode::CONFLICT,
+                pallet_utils::pallet_deleted_refusal(bare, head, true).into(),
+            ),
             None => pallet_moved(current, expected),
         },
         Err(error) => damage_refusal(error),
@@ -1894,23 +2083,33 @@ fn pallet_moved_or_deleted(namespace: pallet_utils::PalletNamespace,
 /// The refusal for a creation of a pallet deleted on this head whose tombstone still stands: a `409`
 /// unless the writer acknowledged the tombstone and the new head descends from its head.
 fn pallet_deleted(pallet: &str, head: &str, acknowledged: bool) -> HandlerError {
-    (StatusCode::CONFLICT, pallet_utils::pallet_recreation_refusal(pallet, head, acknowledged, true).into())
+    (
+        StatusCode::CONFLICT,
+        pallet_utils::pallet_recreation_refusal(pallet, head, acknowledged, true).into(),
+    )
 }
 
 /// The refusal for a ref update whose audit consumed an office head that moved before the write:
 /// the pallet did not move, but the office state the audit trusted did. The same wording as the
 /// Lambda head's.
 fn office_moved(current: Option<&str>) -> HandlerError {
-    (StatusCode::CONFLICT, pallet_utils::remote_ahead_refusal(format!(
-        "The office pallet moved during the audit: its head is now {}. Lower and retry.",
-        current.unwrap_or("unborn")
-    )).into())
+    (
+        StatusCode::CONFLICT,
+        pallet_utils::remote_ahead_refusal(format!(
+            "The office pallet moved during the audit: its head is now {}. Lower and retry.",
+            current.unwrap_or("unborn")
+        ))
+        .into(),
+    )
 }
 
 /// The refusal for a ref update whose audit consumed a trust anchor that changed before the
 /// write (established, or replaced by a re-genesis). The same wording as the Lambda head's.
 fn anchor_moved() -> HandlerError {
-    (StatusCode::CONFLICT, "The trust anchor changed during the audit; re-read the warehouse and retry.".to_string())
+    (
+        StatusCode::CONFLICT,
+        "The trust anchor changed during the audit; re-read the warehouse and retry.".to_string(),
+    )
 }
 
 /// Resolve a root the command line names to an absolute path, for entering it as a storage-root
@@ -1945,7 +2144,10 @@ fn open_root_as(root: &str, name: &str) -> Result<warehouse_utils::OpenedWarehou
 /// broken redirect, an unreadable entry) is not a warehouse either: it is never served, and a
 /// creation finds the name taken.
 fn holds_warehouse(root: &std::path::Path) -> bool {
-    matches!(bay_utils::classify_forklift(&root.join(FOLDER_NAME_FORKLIFT_ROOT)), Ok(bay_utils::ForkliftKind::Warehouse))
+    matches!(
+        bay_utils::classify_forklift(&root.join(FOLDER_NAME_FORKLIFT_ROOT)),
+        Ok(bay_utils::ForkliftKind::Warehouse)
+    )
 }
 
 /// Whether nothing stands at `root`, or only an empty folder: what a creation would take.
@@ -1971,18 +2173,20 @@ fn trust_install_refusal(error: RefUpdateError) -> HandlerError {
         RefUpdateError::AnchorMoved => anchor_moved(),
         // The boundary is the client's, and whether its history holds this head is not known here,
         // so this names what is outside the listed heads and promises no way out.
-        RefUpdateError::PalletsMoved { pallet, found } => (StatusCode::CONFLICT, format!(
-            "Pallet \"{}\" here is at {}, which the trust anchor's boundary does not hold: \
+        RefUpdateError::PalletsMoved { pallet, found } => (
+            StatusCode::CONFLICT,
+            format!(
+                "Pallet \"{}\" here is at {}, which the trust anchor's boundary does not hold: \
             installing the anchor would leave that history outside trust. Nothing was written.",
-            pallet.to_wire(), found
-        )),
+                pallet.to_wire(),
+                found
+            ),
+        ),
         moved @ (RefUpdateError::Moved(_)
-            | RefUpdateError::Incomplete { .. }
-            | RefUpdateError::WitnessMoved { .. }
-            | RefUpdateError::Deleted { .. }
-            | RefUpdateError::Backward { .. }) => {
-            (StatusCode::CONFLICT, moved.to_string())
-        }
+        | RefUpdateError::Incomplete { .. }
+        | RefUpdateError::WitnessMoved { .. }
+        | RefUpdateError::Deleted { .. }
+        | RefUpdateError::Backward { .. }) => (StatusCode::CONFLICT, moved.to_string()),
         // Refused however often it is sent, as a ref update naming redacted content is.
         refused @ RefUpdateError::Redacted { .. } => unprocessable(refused.into()),
         RefUpdateError::Failed(message) => damage_refusal(message),
@@ -2008,8 +2212,12 @@ fn refuse_newer_trust_copy() -> Result<(), HandlerError> {
 
 /// The `409` for a trust anchor that would replace a different one without being its re-genesis.
 fn trust_one_way_door() -> HandlerError {
-    (StatusCode::CONFLICT, "This warehouse already has a different trust anchor; trust is a one-way \
-        door and cannot be replaced.".to_string())
+    (
+        StatusCode::CONFLICT,
+        "This warehouse already has a different trust anchor; trust is a one-way \
+        door and cannot be replaced."
+            .to_string(),
+    )
 }
 
 /// Whether `PUT /v1/trust` wrote `requested`, from what its install returned. An install found
@@ -2020,8 +2228,10 @@ fn trust_one_way_door() -> HandlerError {
 /// re-genesis of the held anchor that found the office elsewhere than it adopts is the `422` a
 /// client may answer by lifting the office there.
 /// Any other refusal is the request's own answer, as is a refusal whose anchor cannot be read back.
-fn trust_install_outcome(installed: Result<office_utils::TrustInstalled, RefUpdateError>,
-                         requested: &TrustAnchorDto) -> Result<bool, HandlerError> {
+fn trust_install_outcome(
+    installed: Result<office_utils::TrustInstalled, RefUpdateError>,
+    requested: &TrustAnchorDto,
+) -> Result<bool, HandlerError> {
     match installed {
         Ok(office_utils::TrustInstalled::Written) => Ok(true),
         Ok(office_utils::TrustInstalled::AlreadyInPlace(copy)) => {
@@ -2029,15 +2239,22 @@ fn trust_install_outcome(installed: Result<office_utils::TrustInstalled, RefUpda
             Ok(false)
         }
         Err(error @ (RefUpdateError::OfficeMoved { .. } | RefUpdateError::AnchorMoved)) => {
-            match office_utils::read_trust_anchor().map(|held| held.as_ref().map(TrustAnchorDto::from)) {
+            match office_utils::read_trust_anchor()
+                .map(|held| held.as_ref().map(TrustAnchorDto::from))
+            {
                 Ok(Some(held)) if held == *requested => Ok(false),
-                Ok(Some(held)) if requested.prior_genesis.as_deref() != Some(held.genesis.as_str()) => {
+                Ok(Some(held))
+                    if requested.prior_genesis.as_deref() != Some(held.genesis.as_str()) =>
+                {
                     Err(trust_one_way_door())
                 }
                 Ok(Some(_)) => Err(match error {
-                    RefUpdateError::OfficeMoved { found } => unprocessable(
-                        office_utils::adopts_mismatch(requested.adopts.as_deref(), found.as_deref())
-                    ),
+                    RefUpdateError::OfficeMoved { found } => {
+                        unprocessable(office_utils::adopts_mismatch(
+                            requested.adopts.as_deref(),
+                            found.as_deref(),
+                        ))
+                    }
                     error => trust_install_refusal(error),
                 }),
                 _ => Err(trust_install_refusal(error)),
@@ -2081,18 +2298,25 @@ fn served_redactions() -> Result<Vec<ServedRedaction>, HandlerError> {
     // that cannot be read reports the deletion owed, as a handshake must not fail over one object.
     let owing_chunks = redaction_deleter::recipes_owing_chunks();
 
-    redaction_utils::read_redactions().map_err(internal)?.redactions.iter().map(|attributed| {
-        let hash = attributed.redaction.hash.clone();
-        let state = match applied.contains(&hash) {
-            false => ServedRedactionState::Pending,
-            true => match (file_utils::does_object_exist(&hash), &owing_chunks) {
-                (Ok(false), Ok(owing)) if !owing.contains(&hash) => ServedRedactionState::Deleted,
-                _ => ServedRedactionState::DeletionOwed,
-            },
-        };
+    redaction_utils::read_redactions()
+        .map_err(internal)?
+        .redactions
+        .iter()
+        .map(|attributed| {
+            let hash = attributed.redaction.hash.clone();
+            let state = match applied.contains(&hash) {
+                false => ServedRedactionState::Pending,
+                true => match (file_utils::does_object_exist(&hash), &owing_chunks) {
+                    (Ok(false), Ok(owing)) if !owing.contains(&hash) => {
+                        ServedRedactionState::Deleted
+                    }
+                    _ => ServedRedactionState::DeletionOwed,
+                },
+            };
 
-        Ok(ServedRedaction { hash, state })
-    }).collect()
+            Ok(ServedRedaction { hash, state })
+        })
+        .collect()
 }
 
 /// What this head withholds, for the handshake: each hash with the host's statement, its deletion
@@ -2104,15 +2328,18 @@ fn served_withheld() -> Result<Vec<ServedWithholding>, HandlerError> {
 
     let withheld = read_withheld()?;
 
-    Ok(withheld.entries().map(|(hash, statement)| ServedWithholding {
-        hash: hash.clone(),
-        statement: statement.clone(),
-        state: match (file_utils::does_object_exist(hash), &owing_chunks) {
-            (Ok(false), Ok(owing)) if !owing.contains(hash) => ServedWithholdingState::Deleted,
-            _ => ServedWithholdingState::DeletionOwed,
-        },
-        chunks: withheld.digest(hash).and_then(|digest| digest.known()).map(str::to_string),
-    }).collect())
+    Ok(withheld
+        .entries()
+        .map(|(hash, statement)| ServedWithholding {
+            hash: hash.clone(),
+            statement: statement.clone(),
+            state: match (file_utils::does_object_exist(hash), &owing_chunks) {
+                (Ok(false), Ok(owing)) if !owing.contains(hash) => ServedWithholdingState::Deleted,
+                _ => ServedWithholdingState::DeletionOwed,
+            },
+            chunks: withheld.digest(hash).and_then(|digest| digest.known()).map(str::to_string),
+        })
+        .collect())
 }
 
 /// The redactions this warehouse applied, read for a request that serves or takes objects by hash.
@@ -2129,13 +2356,20 @@ fn read_withheld() -> Result<WithheldSet, HandlerError> {
 /// Refuse a request naming `hash` with a `410`, when a redaction this warehouse applied names it,
 /// or with a `451`, when its host withholds it: its bytes are not served or taken, whether or not
 /// they are deleted yet. A redaction wins, since it is for good.
-fn refuse_removed(applied: &AppliedSet, withheld: &WithheldSet, hash: &str) -> Result<(), HandlerError> {
+fn refuse_removed(
+    applied: &AppliedSet,
+    withheld: &WithheldSet,
+    hash: &str,
+) -> Result<(), HandlerError> {
     if applied.contains(hash) {
         return Err((StatusCode::GONE, applied_redactions::served_refusal(hash)));
     }
 
     match withheld.statement(hash) {
-        Some(statement) => Err((StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS, withholding::served_refusal(hash, statement))),
+        Some(statement) => Err((
+            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
+            withholding::served_refusal(hash, statement),
+        )),
         None => Ok(()),
     }
 }
@@ -2151,9 +2385,11 @@ fn refuse_removed(applied: &AppliedSet, withheld: &WithheldSet, hash: &str) -> R
 /// and not at all while nothing is removed: then no deletion ever ran, and no journal was written.
 /// Only a request naming a candidate needs the live set, walked once per ref write here (a walk
 /// a ref write overlapped is never kept) and at most every [`CHUNK_GATE_TTL`], one walk at a time.
-fn withheld_among(warehouse: &WarehouseHandle,
-                  removed: &AppliedSet,
-                  hashes: &[String]) -> Result<std::collections::HashSet<String>, HandlerError> {
+fn withheld_among(
+    warehouse: &WarehouseHandle,
+    removed: &AppliedSet,
+    hashes: &[String],
+) -> Result<std::collections::HashSet<String>, HandlerError> {
     use std::sync::atomic::Ordering;
 
     if removed.is_empty() {
@@ -2170,14 +2406,17 @@ fn withheld_among(warehouse: &WarehouseHandle,
             gate.withheld = None;
         }
 
-        let asked: Vec<&String> = hashes.iter().filter(|hash| gate.candidates.contains(*hash)).collect();
+        let asked: Vec<&String> =
+            hashes.iter().filter(|hash| gate.candidates.contains(*hash)).collect();
         if asked.is_empty() {
             return Ok(Ok(std::collections::HashSet::new()));
         }
 
         match &gate.withheld {
             Some((started, at, withheld))
-                if *started == warehouse.ref_writes_started.load(Ordering::SeqCst) && at.elapsed() < CHUNK_GATE_TTL => {
+                if *started == warehouse.ref_writes_started.load(Ordering::SeqCst)
+                    && at.elapsed() < CHUNK_GATE_TTL =>
+            {
                 Ok(Ok(asked.into_iter().filter(|hash| withheld.contains(*hash)).cloned().collect()))
             }
             _ => Ok(Err(gate.candidates.clone())),
@@ -2202,7 +2441,8 @@ fn withheld_among(warehouse: &WarehouseHandle,
     let settled = started == warehouse.ref_writes_finished.load(Ordering::SeqCst);
     let at = std::time::Instant::now();
 
-    let withheld = redaction_deleter::withheld_among_candidates(&candidates, removed).map_err(internal)?;
+    let withheld =
+        redaction_deleter::withheld_among_candidates(&candidates, removed).map_err(internal)?;
     let among = hashes.iter().filter(|hash| withheld.contains(*hash)).cloned().collect();
 
     let mut gate = lock_gate(warehouse);
@@ -2256,7 +2496,8 @@ const DAMAGE_CODES: &[forklift_core::error::RefusalCode] = forklift_core::error:
 
 /// Whether `message` is a refusal of one of the [`DAMAGE_CODES`].
 fn is_damage(message: &str) -> bool {
-    forklift_core::error::deframe(message).is_some_and(|(code, _, _)| DAMAGE_CODES.iter().any(|damage| damage.as_str() == code))
+    forklift_core::error::deframe(message)
+        .is_some_and(|(code, _, _)| DAMAGE_CODES.iter().any(|damage| damage.as_str() == code))
 }
 
 /// The operator's remedy for a damaged host record, as a client is told it: the server's own
@@ -2268,15 +2509,23 @@ fn is_damage(message: &str) -> bool {
 fn operator_remedy(code: forklift_core::error::RefusalCode, own: &str) -> String {
     use forklift_core::error::RefusalCode;
     match code {
-        RefusalCode::TombstonesDamaged => "forklift-server tombstone repair --root <warehouse>".to_string(),
-        RefusalCode::WithheldDamaged => "forklift-server withhold repair --root <warehouse>".to_string(),
+        RefusalCode::TombstonesDamaged => {
+            "forklift-server tombstone repair --root <warehouse>".to_string()
+        }
+        RefusalCode::WithheldDamaged => {
+            "forklift-server withhold repair --root <warehouse>".to_string()
+        }
         RefusalCode::ObjectUnreadable => "forklift heal".to_string(),
         // The served root's own position names heal; another bay's names nothing, since a heal in
         // the warehouse's root does not reach it.
-        RefusalCode::SealedDamaged | RefusalCode::UnavailableDamaged | RefusalCode::BayPositionDamaged => own.to_string(),
+        RefusalCode::SealedDamaged
+        | RefusalCode::UnavailableDamaged
+        | RefusalCode::BayPositionDamaged => own.to_string(),
         // The trust file's own next step names no path.
         RefusalCode::TrustDamaged => own.to_string(),
-        RefusalCode::FetchScopeStray | RefusalCode::OriginDamaged | RefusalCode::SignatureDamaged => String::new(),
+        RefusalCode::FetchScopeStray
+        | RefusalCode::OriginDamaged
+        | RefusalCode::SignatureDamaged => String::new(),
         _ => unreachable!("not a damage code"),
     }
 }
@@ -2320,7 +2569,15 @@ fn damage_refusal(message: String) -> HandlerError {
     match damage_in(&message) {
         Some((code, step)) => {
             tracing::error!(%message, "a host record or the store is damaged");
-            (StatusCode::SERVICE_UNAVAILABLE, forklift_core::error::CoreError::refusal(code, damage_message(code), operator_remedy(code, &step)).into())
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                forklift_core::error::CoreError::refusal(
+                    code,
+                    damage_message(code),
+                    operator_remedy(code, &step),
+                )
+                .into(),
+            )
         }
         None => server_fault(message),
     }
@@ -2335,7 +2592,10 @@ fn unprocessable(message: String) -> HandlerError {
 /// wrapped the damage in its own words, and the frame inside still names it.
 fn damage_in(message: &str) -> Option<(forklift_core::error::RefusalCode, String)> {
     forklift_core::error::frames_in(message).find_map(|(code, _, step)| {
-        DAMAGE_CODES.iter().find(|damage| damage.as_str() == code).map(|code| (*code, step.to_string()))
+        DAMAGE_CODES
+            .iter()
+            .find(|damage| damage.as_str() == code)
+            .map(|code| (*code, step.to_string()))
     })
 }
 
@@ -2352,7 +2612,10 @@ fn refused_or_damaged(message: String) -> HandlerError {
 /// Map a lifted office chain that did not verify: a 403 when a parcel the lift brings
 /// oversteps its signer's privileges, a 422 otherwise (see
 /// `audit_utils::classify_office_lift_refusal`).
-fn office_lift_refusal(error: audit_utils::OfficeChainError, held_head: Option<&str>) -> HandlerError {
+fn office_lift_refusal(
+    error: audit_utils::OfficeChainError,
+    held_head: Option<&str>,
+) -> HandlerError {
     match audit_utils::classify_office_lift_refusal(error, held_head) {
         audit_utils::OfficeLiftRefusal::Overstep(message) => (StatusCode::FORBIDDEN, message),
         audit_utils::OfficeLiftRefusal::Unprocessable(message) => refused_or_damaged(message),
@@ -2370,11 +2633,7 @@ fn strip_bearer_prefix(value: &str) -> Option<&str> {
 
     let prefix = value.get(..SCHEME_LEN)?;
 
-    if prefix.eq_ignore_ascii_case("bearer ") {
-        value.get(SCHEME_LEN..)
-    } else {
-        None
-    }
+    if prefix.eq_ignore_ascii_case("bearer ") { value.get(SCHEME_LEN..) } else { None }
 }
 
 /// Authenticate a request: who is this? Reads are open to every authenticated
@@ -2393,10 +2652,8 @@ fn strip_bearer_prefix(value: &str) -> Option<&str> {
 /// to parse as "no token", collapse into "nothing is configured", and serve every request as
 /// `Principal::Open` with no warning at all.
 async fn check_auth(state: &AppState, headers: &HeaderMap) -> Result<Principal, HandlerError> {
-    let unauthorized = || (
-        StatusCode::UNAUTHORIZED,
-        "A valid bearer token is required.".to_string()
-    );
+    let unauthorized =
+        || (StatusCode::UNAUTHORIZED, "A valid bearer token is required.".to_string());
 
     if state.credentials.is_empty() && state.authentication_hook.is_none() {
         return if state.open { Ok(Principal::Open) } else { Err(unauthorized()) };
@@ -2406,7 +2663,8 @@ async fn check_auth(state: &AppState, headers: &HeaderMap) -> Result<Principal, 
     // the hook. This checkpoint cannot assume a transport trims trailing whitespace off header
     // values (axum also serves h2c, where HPACK does not), so `Bearer    ` is refused like
     // `Bearer `. [`Credentials::match_bearer`] refuses one too; this guard also covers the hook.
-    let provided = headers.get("authorization")
+    let provided = headers
+        .get("authorization")
         .and_then(|value| value.to_str().ok())
         .and_then(strip_bearer_prefix)
         .filter(|token| !token.trim().is_empty());
@@ -2428,9 +2686,11 @@ async fn check_auth(state: &AppState, headers: &HeaderMap) -> Result<Principal, 
 /// Ask the authentication hook who a token is; positive answers are cached for the
 /// configured TTL. Failure policy: fail closed — a hook the server cannot reach
 /// refuses the request (503), it never becomes an open door.
-async fn authenticate_via_hook(state: &AppState,
-                               hook: &HookEndpoint,
-                               token: &str) -> Result<Principal, HandlerError> {
+async fn authenticate_via_hook(
+    state: &AppState,
+    hook: &HookEndpoint,
+    token: &str,
+) -> Result<Principal, HandlerError> {
     if let Ok(cache) = state.authentication_cache.lock() {
         if let Some((identifier, at)) = cache.get(token) {
             if at.elapsed() < state.authentication_cache_ttl {
@@ -2441,21 +2701,17 @@ async fn authenticate_via_hook(state: &AppState,
 
     let request = AuthenticationHookRequest { token: token.to_string() };
 
-    let response = post_hook(state, hook, "authentication", &request).await
-        .map_err(|reason| {
-            tracing::warn!(reason, "the authentication hook is unreachable; failing closed");
+    let response = post_hook(state, hook, "authentication", &request).await.map_err(|reason| {
+        tracing::warn!(reason, "the authentication hook is unreachable; failing closed");
 
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "The authentication service is unavailable; try again later.".to_string()
-            )
-        })?;
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The authentication service is unavailable; try again later.".to_string(),
+        )
+    })?;
 
     if !response.status().is_success() {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "A valid bearer token is required.".to_string()
-        ));
+        return Err((StatusCode::UNAUTHORIZED, "A valid bearer token is required.".to_string()));
     }
 
     let answer: AuthenticationHookResponse = body_utils::read_json_capped(
@@ -2481,7 +2737,7 @@ async fn authenticate_via_hook(state: &AppState,
 
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
-            "The authentication service is unavailable; try again later.".to_string()
+            "The authentication service is unavailable; try again later.".to_string(),
         ));
     }
 
@@ -2498,10 +2754,12 @@ async fn authenticate_via_hook(state: &AppState,
 
 /// POST one signed hook request (see `hook_utils`: Blake3 keyed MAC over
 /// timestamp + body).
-async fn post_hook<T: serde::Serialize>(state: &AppState,
-                                        hook: &HookEndpoint,
-                                        kind: &str,
-                                        payload: &T) -> Result<reqwest::Response, String> {
+async fn post_hook<T: serde::Serialize>(
+    state: &AppState,
+    hook: &HookEndpoint,
+    kind: &str,
+    payload: &T,
+) -> Result<reqwest::Response, String> {
     let body = serde_json::to_vec(payload)
         .map_err(|e| format!("Error while encoding the {} hook request: {}", kind, e))?;
 
@@ -2510,9 +2768,8 @@ async fn post_hook<T: serde::Serialize>(state: &AppState,
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    let mut request = state.http.post(&hook.url)
-        .header("content-type", "application/json")
-        .body(body.clone());
+    let mut request =
+        state.http.post(&hook.url).header("content-type", "application/json").body(body.clone());
 
     for (name, value) in hook_utils::hook_request_headers(kind, &hook.secret, timestamp, &body) {
         request = request.header(name, value);
@@ -2524,7 +2781,12 @@ async fn post_hook<T: serde::Serialize>(state: &AppState,
 /// Why a hook request failed, for the log: the hook's URL as [`hook_url_shown`] prints it, and
 /// the transport error's text without the URL it carries.
 fn hook_failure(kind: &str, url: &str, error: reqwest::Error) -> String {
-    format!("The {} hook at {} failed: {}", kind, hook_url_shown(url), error_chain(&error.without_url()))
+    format!(
+        "The {} hook at {} failed: {}",
+        kind,
+        hook_url_shown(url),
+        error_chain(&error.without_url())
+    )
 }
 
 /// Why a hook's answer could not be read, for the log: a transport error's text and causes
@@ -2535,10 +2797,14 @@ fn hook_answer_error(error: body_utils::JsonReadError) -> String {
 
     match error {
         JsonReadError::Body(BodyReadError::Transport(e)) => error_chain(&e.without_url()),
-        JsonReadError::Body(BodyReadError::OverCap { cap }) => format!("the answer is over {} bytes", cap),
+        JsonReadError::Body(BodyReadError::OverCap { cap }) => {
+            format!("the answer is over {} bytes", cap)
+        }
         JsonReadError::Parse(e) => format!(
             "the answer is not the expected JSON ({:?} error at line {}, column {})",
-            e.classify(), e.line(), e.column()
+            e.classify(),
+            e.line(),
+            e.column()
         ),
     }
 }
@@ -2546,20 +2812,24 @@ fn hook_answer_error(error: body_utils::JsonReadError) -> String {
 /// Ask the admission hook whether a write may proceed (soft policy: quotas, plan limits,
 /// suspensions), from the handler that makes it. Every write is asked, never answered from the
 /// cache. Reads and fetches are asked by the authentication layer instead ([`admit_in_layer`]).
-async fn check_admission(state: &AppState,
-                         params: &PathParams,
-                         principal: &Principal,
-                         action: &str,
-                         pallet: Option<&str>) -> Result<(), HandlerError> {
+async fn check_admission(
+    state: &AppState,
+    params: &PathParams,
+    principal: &Principal,
+    action: &str,
+    pallet: Option<&str>,
+) -> Result<(), HandlerError> {
     ask_admission(state, admission_request(params, principal, action, pallet), false).await
 }
 
 /// What the admission hook is told: the action, the warehouse id the path names, the operator
 /// a [`Principal::Operator`] is, and the pallet.
-fn admission_request(params: &PathParams,
-                     principal: &Principal,
-                     action: &str,
-                     pallet: Option<&str>) -> AdmissionHookRequest {
+fn admission_request(
+    params: &PathParams,
+    principal: &Principal,
+    action: &str,
+    pallet: Option<&str>,
+) -> AdmissionHookRequest {
     AdmissionHookRequest {
         action: action.to_string(),
         warehouse: params.get("warehouse").cloned(),
@@ -2575,9 +2845,11 @@ fn admission_request(params: &PathParams,
 /// carrying the hook's reason. No hook configured = everything admitted (the default server).
 /// With `cached`, an allow the hook gave for an equal request within the TTL is reused, and a
 /// new allow is stored ([`AdmissionCache`]); a denial or a failure is never stored.
-async fn ask_admission(state: &AppState,
-                       request: AdmissionHookRequest,
-                       cached: bool) -> Result<(), HandlerError> {
+async fn ask_admission(
+    state: &AppState,
+    request: AdmissionHookRequest,
+    cached: bool,
+) -> Result<(), HandlerError> {
     let Some(hook) = &state.admission_hook else {
         return Ok(());
     };
@@ -2595,20 +2867,19 @@ async fn ask_admission(state: &AppState,
     // An allow is dated from when the question was sent, not when the answer came: a caller the
     // hook suspends meanwhile is then admitted from the cache for no longer than the TTL.
     let asked_at = std::time::Instant::now();
-    let response = post_hook(state, hook, "admission", &request).await
-        .map_err(|reason| {
-            tracing::warn!(reason, "the admission hook is unreachable; failing closed");
+    let response = post_hook(state, hook, "admission", &request).await.map_err(|reason| {
+        tracing::warn!(reason, "the admission hook is unreachable; failing closed");
 
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "The admission service is unavailable; try again later.".to_string()
-            )
-        })?;
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The admission service is unavailable; try again later.".to_string(),
+        )
+    })?;
 
     if !response.status().is_success() {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
-            "The admission service is unavailable; try again later.".to_string()
+            "The admission service is unavailable; try again later.".to_string(),
         ));
     }
 
@@ -2626,7 +2897,9 @@ async fn ask_admission(state: &AppState,
     if !verdict.allow {
         return Err((
             StatusCode::FORBIDDEN,
-            verdict.reason.unwrap_or("The request was refused by the server's admission policy.".to_string())
+            verdict
+                .reason
+                .unwrap_or("The request was refused by the server's admission policy.".to_string()),
         ));
     }
 
@@ -2666,7 +2939,10 @@ impl AdmissionCache {
     fn charge(request: &AdmissionHookRequest) -> usize {
         let text = |field: &Option<String>| field.as_ref().map_or(0, String::len);
 
-        request.action.len() + text(&request.warehouse) + text(&request.operator) + text(&request.pallet)
+        request.action.len()
+            + text(&request.warehouse)
+            + text(&request.operator)
+            + text(&request.pallet)
             + ADMISSION_CACHE_ENTRY_BYTES
     }
 
@@ -2676,7 +2952,12 @@ impl AdmissionCache {
     }
 
     /// Record an allow the hook gave to a question sent at `asked_at`, when it fits the budget.
-    fn store(&mut self, request: AdmissionHookRequest, asked_at: std::time::Instant, ttl: std::time::Duration) {
+    fn store(
+        &mut self,
+        request: AdmissionHookRequest,
+        asked_at: std::time::Instant,
+        ttl: std::time::Duration,
+    ) {
         let charge = AdmissionCache::charge(&request);
 
         if self.allowed.remove(&request).is_some() {
@@ -2741,10 +3022,7 @@ fn emit_event(state: &Arc<AppState>, event: HookEvent) {
             }
         }
 
-        tracing::error!(
-            event = event.event,
-            "an event was dropped after 5 delivery attempts"
-        );
+        tracing::error!(event = event.event, "an event was dropped after 5 delivery attempts");
     });
 }
 
@@ -2764,7 +3042,8 @@ fn emit_event(state: &Arc<AppState>, event: HookEvent) {
 /// The armed seam: the identifier to rendezvous on, the channel the checkpoint
 /// signals it has been reached, and the gate it then waits on.
 #[cfg(test)]
-type OfficeLookupSeam = Option<(String, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>;
+type OfficeLookupSeam =
+    Option<(String, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>;
 
 #[cfg(test)]
 static OFFICE_LOOKUP_TEST_SEAM: Mutex<OfficeLookupSeam> = Mutex::new(None);
@@ -2843,13 +3122,18 @@ fn ref_write_owed_test_checkpoint(_name: &str) {}
 
 /// Test counter: the decisions each ref update made, by warehouse forklift root and pallet name.
 #[cfg(test)]
-static REF_UPDATE_ATTEMPTS_TEST_COUNT: Mutex<BTreeMap<(PathBuf, String), u32>> = Mutex::new(BTreeMap::new());
+static REF_UPDATE_ATTEMPTS_TEST_COUNT: Mutex<BTreeMap<(PathBuf, String), u32>> =
+    Mutex::new(BTreeMap::new());
 
 #[cfg(test)]
 fn ref_update_attempt_test_count(name: &str) {
     let key = (forklift_core::globals::forklift_root(), name.to_string());
 
-    *REF_UPDATE_ATTEMPTS_TEST_COUNT.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(0) += 1;
+    *REF_UPDATE_ATTEMPTS_TEST_COUNT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key)
+        .or_insert(0) += 1;
 }
 
 #[cfg(not(test))]
@@ -2864,7 +3148,9 @@ fn ref_update_attempt_test_count(_name: &str) {}
 /// Derived at each use rather than eagerly: on a ref update by a non-operator principal
 /// to a user pallet nothing consumes it, and the read costs one object per enrolled user
 /// and per key, on every attempt the update decides.
-fn office_state_at(office_head: &Option<String>) -> Result<office_utils::OfficeState, HandlerError> {
+fn office_state_at(
+    office_head: &Option<String>,
+) -> Result<office_utils::OfficeState, HandlerError> {
     match office_head {
         Some(head) => office_utils::read_office_state_of(head).map_err(internal),
         None => Ok(office_utils::OfficeState { users: Vec::new(), keys: Vec::new() }),
@@ -2894,7 +3180,8 @@ fn require_uploader(principal: &Principal) -> Result<(), HandlerError> {
 
 /// Get a path parameter of the matched route.
 fn param(params: &PathParams, key: &str) -> Result<String, HandlerError> {
-    params.get(key)
+    params
+        .get(key)
         .cloned()
         .ok_or_else(|| internal(format!("The \"{}\" path parameter is missing.", key)))
 }
@@ -2927,8 +3214,10 @@ fn validate_warehouse_id(id: &str) -> Result<(), HandlerError> {
 
 /// Resolve the warehouse a request addresses ([`resolve_handle`]), and start serving a handle
 /// served for it just now ([`start_serving`]).
-fn resolve_warehouse(state: &Arc<AppState>,
-                     params: &PathParams) -> Result<Arc<WarehouseHandle>, HandlerError> {
+fn resolve_warehouse(
+    state: &Arc<AppState>,
+    params: &PathParams,
+) -> Result<Arc<WarehouseHandle>, HandlerError> {
     let handle = resolve_handle(state, params)?;
 
     if handle.first_run_due.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -2951,10 +3240,13 @@ const RETRY_AFTER_SECONDS: u64 = 10;
 /// only a request resolving the handle meets it; the request-side checks (a Heavy permit's wait,
 /// owed applies, a bundle download) answer for a drain that began under them.
 fn drained_refusal(warehouse: &WarehouseHandle) -> HandlerError {
-    if let Some(fault) = warehouse.retake_fault.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+    if let Some(fault) =
+        warehouse.retake_fault.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()
+    {
         return server_fault(format!(
             "The warehouse at {} stays drained: its shared store-access hold cannot be taken back: {}",
-            warehouse.root.display(), fault
+            warehouse.root.display(),
+            fault
         ));
     }
 
@@ -2973,16 +3265,22 @@ fn drained_refusal(warehouse: &WarehouseHandle) -> HandlerError {
 /// Every reference to a served handle is taken here, under the registry mutex, which is what
 /// lets the deleter's drain ([`drain`]) tell that nothing holds the handle but the registry and
 /// itself.
-fn resolve_handle(state: &AppState,
-                  params: &PathParams) -> Result<Arc<WarehouseHandle>, HandlerError> {
-    let mut registry = state.warehouses.lock()
+fn resolve_handle(
+    state: &AppState,
+    params: &PathParams,
+) -> Result<Arc<WarehouseHandle>, HandlerError> {
+    let mut registry = state
+        .warehouses
+        .lock()
         .map_err(|_| internal("The warehouse registry lock is poisoned.".to_string()))?;
 
     let base = match &state.mode {
-        ServeMode::Single(handle) => return match handle.draining.load(std::sync::atomic::Ordering::SeqCst) {
-            true => Err(drained_refusal(handle)),
-            false => Ok(Arc::clone(handle)),
-        },
+        ServeMode::Single(handle) => {
+            return match handle.draining.load(std::sync::atomic::Ordering::SeqCst) {
+                true => Err(drained_refusal(handle)),
+                false => Ok(Arc::clone(handle)),
+            };
+        }
         ServeMode::Multi { base } => base,
     };
 
@@ -3004,32 +3302,40 @@ fn resolve_handle(state: &AppState,
     // be judged is a server fault, with no remedy offered. An unfinished clone, which may not
     // have marked its folder yet, goes on to `serving` and its 503.
     // A fault of the server's own: its cause is logged, never sent ([`error_response`]).
-    let unchecked = |error: String| server_fault(format!("Whether warehouse \"{}\" is one could not be checked: {}", id, error));
+    let unchecked = |error: String| {
+        server_fault(format!("Whether warehouse \"{}\" is one could not be checked: {}", id, error))
+    };
     let missing = match bay_utils::classify_forklift(&root.join(FOLDER_NAME_FORKLIFT_ROOT)) {
         Ok(bay_utils::ForkliftKind::Warehouse) => None,
         Ok(bay_utils::ForkliftKind::Unprepared) if franchise_utils::gate(&root).is_err() => None,
-        Ok(bay_utils::ForkliftKind::Absent) => Some(is_missing_or_empty_folder(&root).map_err(|e| unchecked(e.to_string()))?),
+        Ok(bay_utils::ForkliftKind::Absent) => {
+            Some(is_missing_or_empty_folder(&root).map_err(|e| unchecked(e.to_string()))?)
+        }
         Err(error) => return Err(unchecked(error)),
         Ok(_) => Some(false),
     };
     match missing {
         None => (),
-        Some(true) => return Err((
-            StatusCode::NOT_FOUND,
-            format!(
-                "No warehouse \"{}\" exists on this server. Create it first: \
+        Some(true) => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                format!(
+                    "No warehouse \"{}\" exists on this server. Create it first: \
                 PUT /warehouses/{}.",
-                id, id
-            )
-        )),
-        Some(false) => return Err((
-            StatusCode::CONFLICT,
-            format!(
-                "\"{}\" exists on this server but is not a usable warehouse. The server's operator must \
+                    id, id
+                ),
+            ));
+        }
+        Some(false) => {
+            return Err((
+                StatusCode::CONFLICT,
+                format!(
+                    "\"{}\" exists on this server but is not a usable warehouse. The server's operator must \
                 re-create it or remove it.",
-                id
-            )
-        )),
+                    id
+                ),
+            ));
+        }
     }
 
     // Acquire this warehouse's serve lock as it is served, and hold it in the registry's handle
@@ -3145,7 +3451,7 @@ fn resolve_handle(state: &AppState,
 /// straight. A request's handler uses [`request_blocking`] instead.
 async fn blocking<T: Send + 'static>(
     warehouse: Arc<WarehouseHandle>,
-    work: impl FnOnce() -> Result<T, HandlerError> + Send + 'static
+    work: impl FnOnce() -> Result<T, HandlerError> + Send + 'static,
 ) -> Result<T, HandlerError> {
     scoped_storage_task(warehouse, work).await.unwrap_or_else(|error| {
         let (failure, panic) = storage_task_failed(error);
@@ -3159,17 +3465,20 @@ async fn blocking<T: Send + 'static>(
 /// awaiting task ([`reraise_storage_panic`]), so a test driving the handler fails on it.
 async fn request_blocking<T: Send + 'static>(
     warehouse: Arc<WarehouseHandle>,
-    work: impl FnOnce() -> Result<T, HandlerError> + Send + 'static
+    work: impl FnOnce() -> Result<T, HandlerError> + Send + 'static,
 ) -> Result<T, HandlerError> {
-    scoped_storage_task(warehouse, work).await.unwrap_or_else(|error| Err(reported_request_failure(error)))
+    scoped_storage_task(warehouse, work)
+        .await
+        .unwrap_or_else(|error| Err(reported_request_failure(error)))
 }
 
 /// [`request_blocking`] outside any warehouse's scope — for work on the server's folders
 /// themselves, such as creating a warehouse.
 async fn request_blocking_unscoped<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, HandlerError> + Send + 'static
+    work: impl FnOnce() -> Result<T, HandlerError> + Send + 'static,
 ) -> Result<T, HandlerError> {
-    tokio::task::spawn_blocking(move || tag_storage_panic(work)).await
+    tokio::task::spawn_blocking(move || tag_storage_panic(work))
+        .await
         .unwrap_or_else(|error| Err(reported_request_failure(error)))
 }
 
@@ -3187,13 +3496,14 @@ fn reported_request_failure(error: tokio::task::JoinError) -> HandlerError {
 /// or raises it again.
 async fn scoped_storage_task<T: Send + 'static>(
     warehouse: Arc<WarehouseHandle>,
-    work: impl FnOnce() -> Result<T, HandlerError> + Send + 'static
+    work: impl FnOnce() -> Result<T, HandlerError> + Send + 'static,
 ) -> Result<Result<T, HandlerError>, tokio::task::JoinError> {
     tokio::task::spawn_blocking(move || {
         let _scope = StorageRootScope::enter(&warehouse.root);
 
         tag_storage_panic(work)
-    }).await
+    })
+    .await
 }
 
 /// What a panic raises: the value `resume_unwind` carries and a `JoinError` hands back.
@@ -3249,7 +3559,10 @@ impl Drop for StoragePanic {
 
 /// The message a panic was raised with, when its payload is one.
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<&str> {
-    payload.downcast_ref::<&'static str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+    payload
+        .downcast_ref::<&'static str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
 }
 
 /// The message a storage task's panic was raised with, through its [`StoragePanic`] in a debug
@@ -3291,7 +3604,10 @@ struct StoragePanicBoundary(std::pin::Pin<Box<dyn std::future::Future<Output = R
 impl std::future::Future for StoragePanicBoundary {
     type Output = Response;
 
-    fn poll(mut self: std::pin::Pin<&mut Self>, context: &mut std::task::Context<'_>) -> std::task::Poll<Response> {
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Response> {
         let request = self.0.as_mut();
 
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| request.poll(context))) {
@@ -3331,7 +3647,10 @@ fn reraise_storage_panic(error: tokio::task::JoinError) -> tokio::task::JoinErro
 }
 
 /// [`reraise_storage_panic`], raising the panic again when `reraise` holds.
-fn reraise_storage_panic_when(error: tokio::task::JoinError, reraise: bool) -> tokio::task::JoinError {
+fn reraise_storage_panic_when(
+    error: tokio::task::JoinError,
+    reraise: bool,
+) -> tokio::task::JoinError {
     if reraise && error.is_panic() {
         std::panic::resume_unwind(error.into_panic());
     }
@@ -3395,8 +3714,11 @@ fn create_warehouse(base: &std::path::Path, id: &str) -> Result<Creation, Handle
 }
 
 /// [`create_warehouse`] drawing its staging names from `counter`.
-fn create_warehouse_numbered(base: &std::path::Path, id: &str,
-                             counter: &std::sync::atomic::AtomicU64) -> Result<Creation, HandlerError> {
+fn create_warehouse_numbered(
+    base: &std::path::Path,
+    id: &str,
+    counter: &std::sync::atomic::AtomicU64,
+) -> Result<Creation, HandlerError> {
     let target = base.join(id);
     if holds_warehouse(&target) {
         return Ok(Creation::Existed);
@@ -3404,9 +3726,9 @@ fn create_warehouse_numbered(base: &std::path::Path, id: &str,
 
     // A name taken by a killed earlier process with this one's id, which the startup sweep could
     // not remove, is stepped past rather than failing every creation of `id`.
-    let candidates = file_utils::pid_numbered(counter, |pid, n| base.join(format!(
-        "{}{}-{}-{}", CREATING_PREFIX, id, pid, n
-    )));
+    let candidates = file_utils::pid_numbered(counter, |pid, n| {
+        base.join(format!("{}{}-{}-{}", CREATING_PREFIX, id, pid, n))
+    });
     let staging = file_utils::create_first_new_folder(candidates)
         .map_err(|e| internal(format!("Error while creating the warehouse folder: {}", e)))?;
 
@@ -3423,14 +3745,16 @@ fn create_warehouse_numbered(base: &std::path::Path, id: &str,
         return Err(internal(error));
     }
 
-    let conflict = || (
-        StatusCode::CONFLICT,
-        format!(
-            "\"{}\" already exists on this server and is not a warehouse; remove it or choose \
+    let conflict = || {
+        (
+            StatusCode::CONFLICT,
+            format!(
+                "\"{}\" already exists on this server and is not a warehouse; remove it or choose \
             another id.",
-            id
-        ),
-    );
+                id
+            ),
+        )
+    };
 
     // Unix renames over an empty folder and Windows over no folder at all; removing an empty one
     // first (and nothing else: `remove_dir` refuses a folder with anything in it) makes both agree.
@@ -3486,11 +3810,16 @@ fn sweep_interrupted_creations(base: &std::path::Path) {
         }
 
         let path = entry.path();
-        let removed = entry.file_type()
+        let removed = entry
+            .file_type()
             .or_else(|_| std::fs::symlink_metadata(&path).map(|metadata| metadata.file_type()))
-            .and_then(|file_type| forklift_core::util::file_utils::remove_entry_unfollowed(&path, file_type));
+            .and_then(|file_type| {
+                forklift_core::util::file_utils::remove_entry_unfollowed(&path, file_type)
+            });
         match removed {
-            Ok(()) => tracing::info!(path = %path.display(), "removed an interrupted warehouse creation"),
+            Ok(()) => {
+                tracing::info!(path = %path.display(), "removed an interrupted warehouse creation")
+            }
             Err(error) => tracing::warn!(
                 path = %path.display(), %error, "could not remove an interrupted warehouse creation"
             ),
@@ -3503,13 +3832,15 @@ fn sweep_interrupted_creations(base: &std::path::Path) {
 /// and a lift can never create a warehouse by accident. Idempotent: `201` when
 /// created, `200` when the warehouse already exists, `409` when something that is not a
 /// warehouse holds its name.
-async fn put_warehouse(State(state): State<Arc<AppState>>,
-                       Extension(principal): Extension<Principal>,
-                       Path(params): Path<PathParams>) -> Response {
+async fn put_warehouse(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<Principal>,
+    Path(params): Path<PathParams>,
+) -> Response {
     let ServeMode::Multi { base } = &state.mode else {
         return error_response((
             StatusCode::NOT_FOUND,
-            "This server serves a single warehouse; there is nothing to create.".to_string()
+            "This server serves a single warehouse; there is nothing to create.".to_string(),
         ));
     };
 
@@ -3520,18 +3851,19 @@ async fn put_warehouse(State(state): State<Arc<AppState>>,
         return error_response((
             StatusCode::FORBIDDEN,
             "Warehouse creation requires the server's static token (start the server \
-            with --token-sha256, or token_sha256 in the config file).".to_string()
+            with --token-sha256, or token_sha256 in the config file)."
+                .to_string(),
         ));
     }
 
-    let id = match param(&params, "warehouse").and_then(|id| {
-        validate_warehouse_id(&id).map(|_| id)
-    }) {
+    let id = match param(&params, "warehouse").and_then(|id| validate_warehouse_id(&id).map(|_| id))
+    {
         Ok(id) => id,
         Err(error) => return error_response(error),
     };
 
-    if let Err(error) = check_admission(&state, &params, &principal, "warehouse_create", None).await {
+    if let Err(error) = check_admission(&state, &params, &principal, "warehouse_create", None).await
+    {
         return error_response(error);
     }
 
@@ -3566,8 +3898,10 @@ async fn put_warehouse(State(state): State<Arc<AppState>>,
 }
 
 /// `GET /v1/warehouse` — the handshake: protocol version, refs and trust.
-async fn get_warehouse(State(state): State<Arc<AppState>>,
-                       Path(params): Path<PathParams>) -> Response {
+async fn get_warehouse(
+    State(state): State<Arc<AppState>>,
+    Path(params): Path<PathParams>,
+) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
@@ -3599,14 +3933,19 @@ async fn get_warehouse(State(state): State<Arc<AppState>>,
             // This head deletes pallets, and every tombstone it keeps is listed, as widely as the
             // live refs are. A kept head has no name, so it is not listed: a name would be a guess.
             // A damaged list refuses the handshake rather than list part of the set.
-            tombstones: Some(forklift_core::util::tombstone_utils::read_tombstones().map_err(damage_refusal)?.named),
+            tombstones: Some(
+                forklift_core::util::tombstone_utils::read_tombstones()
+                    .map_err(damage_refusal)?
+                    .named,
+            ),
             redactions: Some(served_redactions()?),
             withheld: Some(served_withheld()?),
             // `PUT /v1/withheld/{hash}/recipe` records the digest of a withheld recipe this head
             // never held a copy of.
             withheld_intake: forklift_core::model::remote::WithheldIntake::Direct,
         })
-    }).await;
+    })
+    .await;
 
     match result {
         Ok(info) => Json(info).into_response(),
@@ -3615,9 +3954,11 @@ async fn get_warehouse(State(state): State<Arc<AppState>>,
 }
 
 /// `POST /v1/objects/missing` — which of these objects does the remote lack?
-async fn post_missing(State(state): State<Arc<AppState>>,
-                      Path(params): Path<PathParams>,
-                      Json(request): Json<MissingObjectsRequest>) -> Response {
+async fn post_missing(
+    State(state): State<Arc<AppState>>,
+    Path(params): Path<PathParams>,
+    Json(request): Json<MissingObjectsRequest>,
+) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
@@ -3648,13 +3989,16 @@ async fn post_missing(State(state): State<Arc<AppState>>,
             if host_withheld.contains(&hash) {
                 continue;
             }
-            if owed_chunks.contains(&hash) || !file_utils::does_object_exist(&hash).map_err(internal)? {
+            if owed_chunks.contains(&hash)
+                || !file_utils::does_object_exist(&hash).map_err(internal)?
+            {
                 missing.push(hash);
             }
         }
 
         Ok(MissingObjectsResponse { missing })
-    }).await;
+    })
+    .await;
 
     match result {
         Ok(body) => Json(body).into_response(),
@@ -3665,16 +4009,19 @@ async fn post_missing(State(state): State<Arc<AppState>>,
 /// The most holds walks this server runs at once (see [`post_holds`]).
 const MAX_CONCURRENT_HOLDS_WALKS: usize = 4;
 
-static HOLDS_WALKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_CONCURRENT_HOLDS_WALKS);
+static HOLDS_WALKS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(MAX_CONCURRENT_HOLDS_WALKS);
 
 /// `POST /v1/holds/{name}` — which of these parcels does the pallet still hold, its head
 /// or one of the head's ancestors? A bounded walk ([`merge_utils::holds`]): a candidate it
 /// could not settle is answered `unknown`, never `not_held`. The admission hook is asked it as a
 /// `read` naming the pallet, by the authentication layer. A pallet deleted here is walked from
 /// the head its tombstone holds, which stays stored and served like a live ref's.
-async fn post_holds(State(state): State<Arc<AppState>>,
-                    Path(params): Path<PathParams>,
-                    Json(request): Json<HoldsRequest>) -> Response {
+async fn post_holds(
+    State(state): State<Arc<AppState>>,
+    Path(params): Path<PathParams>,
+    Json(request): Json<HoldsRequest>,
+) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
@@ -3685,7 +4032,9 @@ async fn post_holds(State(state): State<Arc<AppState>>,
         Err(error) => return error_response(error),
     };
 
-    if let Err(error) = merge_utils::check_holds_candidates(&request.candidates).map_err(unprocessable) {
+    if let Err(error) =
+        merge_utils::check_holds_candidates(&request.candidates).map_err(unprocessable)
+    {
         return error_response(error);
     }
 
@@ -3703,26 +4052,40 @@ async fn post_holds(State(state): State<Arc<AppState>>,
     // request too. Past the cap the answer is `unknown` at once: correct, and only keeps more. The
     // permit moves into the walk, so a client that hangs up does not free it while the walk runs.
     let Ok(permit) = HOLDS_WALKS.try_acquire() else {
-        let holds = request.candidates.into_iter().map(|candidate| (candidate, HoldAnswer::Unknown)).collect();
+        let holds = request
+            .candidates
+            .into_iter()
+            .map(|candidate| (candidate, HoldAnswer::Unknown))
+            .collect();
         return Json(HoldsResponse { holds }).into_response();
     };
 
     let result = request_blocking(warehouse, move || {
         let _permit = permit;
-        let head = match pallet_utils::get_pallet_head_in(pallet_ref.namespace, &pallet_ref.name).map_err(internal)? {
+        let head = match pallet_utils::get_pallet_head_in(pallet_ref.namespace, &pallet_ref.name)
+            .map_err(internal)?
+        {
             Some(head) => Some(head),
             None if pallet_ref.namespace == pallet_utils::PalletNamespace::User => {
-                forklift_core::util::tombstone_utils::read_tombstones().map_err(damage_refusal)?.named.remove(&pallet_ref.name)
+                forklift_core::util::tombstone_utils::read_tombstones()
+                    .map_err(damage_refusal)?
+                    .named
+                    .remove(&pallet_ref.name)
             }
             None => None,
         };
 
         let holds = merge_utils::holds(head.as_deref(), &request.candidates, None, |round| {
-            round.iter().map(|hash| object_utils::load_parcel(hash).map(|parcel| parcel.parents)).collect()
-        }).map_err(unprocessable)?;
+            round
+                .iter()
+                .map(|hash| object_utils::load_parcel(hash).map(|parcel| parcel.parents))
+                .collect()
+        })
+        .map_err(unprocessable)?;
 
         Ok(HoldsResponse { holds })
-    }).await;
+    })
+    .await;
 
     match result {
         Ok(body) => Json(body).into_response(),
@@ -3736,9 +4099,11 @@ async fn post_holds(State(state): State<Arc<AppState>>,
 /// in `direct` (upload those to `/v1/objects/{hash}` for inline verification), with `targets`
 /// empty. That is exactly what lets one client code path serve both this head and a storage-
 /// backed one (`REMOTE_PROTOCOL.md`), and it subsumes `missing` on the upload path.
-async fn post_upload_targets(State(state): State<Arc<AppState>>,
-                             Path(params): Path<PathParams>,
-                             Json(request): Json<UploadTargetsRequest>) -> Response {
+async fn post_upload_targets(
+    State(state): State<Arc<AppState>>,
+    Path(params): Path<PathParams>,
+    Json(request): Json<UploadTargetsRequest>,
+) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
@@ -3761,13 +4126,20 @@ async fn post_upload_targets(State(state): State<Arc<AppState>>,
 
         // A redacted hash refuses the lift: the client checks its history against its own
         // redactions first, so one asked about here is a client that did not.
-        request.hashes.iter().try_for_each(|hash| refuse_removed(&applied, &WithheldSet::default(), hash))?;
+        request
+            .hashes
+            .iter()
+            .try_for_each(|hash| refuse_removed(&applied, &WithheldSet::default(), hash))?;
 
         // A chunk an owed deletion withholds is answered `direct`, as `missing` lists it, so the
         // lift uploads it: should the deletion take the stored copy before the upload, the upload
         // stores it again. One the deletion takes between the upload and the ref write is gone,
         // and the ref write refuses the lift.
-        let owed_chunks = withheld_among(&gate, &withholding::removed_from(&applied, &withheld), &request.hashes)?;
+        let owed_chunks = withheld_among(
+            &gate,
+            &withholding::removed_from(&applied, &withheld),
+            &request.hashes,
+        )?;
 
         let mut response = UploadTargetsResponse {
             present: Vec::new(),
@@ -3787,7 +4159,9 @@ async fn post_upload_targets(State(state): State<Arc<AppState>>,
             // tolerates the absence. So it is answered apart rather than refusing the lift.
             if withheld.contains(&hash) {
                 response.withheld.push(hash);
-            } else if !owed_chunks.contains(&hash) && file_utils::does_object_exist(&hash).map_err(unprocessable)? {
+            } else if !owed_chunks.contains(&hash)
+                && file_utils::does_object_exist(&hash).map_err(unprocessable)?
+            {
                 response.present.push(hash);
             } else {
                 // No staging prefix here — the client PUTs the body and the head verifies it
@@ -3797,7 +4171,8 @@ async fn post_upload_targets(State(state): State<Arc<AppState>>,
         }
 
         Ok(response)
-    }).await;
+    })
+    .await;
 
     match result {
         Ok(body) => Json(body).into_response(),
@@ -3814,9 +4189,11 @@ async fn post_upload_targets(State(state): State<Arc<AppState>>,
 /// [`BATCH_BYTE_BUDGET`] object bytes and the answer is then marked [`BATCH_CUT_BUDGET`]: the
 /// client asks again for the rest. Building it whole is what lets a failure part way through still
 /// be answered with its own status and code.
-async fn post_objects_batch(State(state): State<Arc<AppState>>,
-                            Path(params): Path<PathParams>,
-                            Json(request): Json<MissingObjectsRequest>) -> Response {
+async fn post_objects_batch(
+    State(state): State<Arc<AppState>>,
+    Path(params): Path<PathParams>,
+    Json(request): Json<MissingObjectsRequest>,
+) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
@@ -3851,13 +4228,19 @@ async fn post_objects_batch(State(state): State<Arc<AppState>>,
     }
 
     let gate = Arc::clone(&warehouse);
-    let result = permit.run("A batch fetch failed", request_blocking(warehouse, move || {
-        let removed = withholding::removed().map_err(internal)?;
-        let withheld = withheld_among(&gate, &removed, &request.hashes)?;
-        let hashes: Vec<String> = request.hashes.into_iter().filter(|hash| !withheld.contains(hash)).collect();
+    let result = permit
+        .run(
+            "A batch fetch failed",
+            request_blocking(warehouse, move || {
+                let removed = withholding::removed().map_err(internal)?;
+                let withheld = withheld_among(&gate, &removed, &request.hashes)?;
+                let hashes: Vec<String> =
+                    request.hashes.into_iter().filter(|hash| !withheld.contains(hash)).collect();
 
-        partial_bundle(&hashes)
-    })).await;
+                partial_bundle(&hashes)
+            }),
+        )
+        .await;
 
     match result {
         Ok(bundle) => {
@@ -3869,10 +4252,13 @@ async fn post_objects_batch(State(state): State<Arc<AppState>>,
                     (axum::http::header::CONTENT_ENCODING, "identity"),
                 ],
                 bundle.bytes,
-            ).into_response();
+            )
+                .into_response();
 
             if bundle.cut {
-                response.headers_mut().insert(BATCH_HEADER, axum::http::HeaderValue::from_static(BATCH_CUT_BUDGET));
+                response
+                    .headers_mut()
+                    .insert(BATCH_HEADER, axum::http::HeaderValue::from_static(BATCH_CUT_BUDGET));
             }
 
             response
@@ -3903,8 +4289,10 @@ async fn post_objects_batch(State(state): State<Arc<AppState>>,
 /// EOF-terminated streaming store variant plus an async→sync body bridge. Neither is a
 /// handler-local change, and neither closes the grandfathered-blob gap above, so the boundedness is
 /// left as described rather than reworked here.
-async fn get_object(State(state): State<Arc<AppState>>,
-                    Path(params): Path<PathParams>) -> Response {
+async fn get_object(
+    State(state): State<Arc<AppState>>,
+    Path(params): Path<PathParams>,
+) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
@@ -3925,13 +4313,19 @@ async fn get_object(State(state): State<Arc<AppState>>,
         refuse_removed(&applied, &withheld, &hash)?;
 
         if !file_utils::does_object_exist(&hash).map_err(unprocessable)?
-            || !withheld_among(&gate, &withholding::removed_from(&applied, &withheld), std::slice::from_ref(&hash))?
-                .is_empty() {
+            || !withheld_among(
+                &gate,
+                &withholding::removed_from(&applied, &withheld),
+                std::slice::from_ref(&hash),
+            )?
+            .is_empty()
+        {
             return Err((StatusCode::NOT_FOUND, format!("No object {} exists.", hash)));
         }
 
         file_utils::retrieve_object_by_hash_shared(&hash).map_err(internal)
-    }).await;
+    })
+    .await;
 
     match result {
         Ok(object) => Bytes::from_owner(SharedObject(object)).into_response(),
@@ -3951,10 +4345,12 @@ impl AsRef<[u8]> for SharedObject {
 
 /// `PUT /v1/objects/{hash}` — store an object; the hash is verified before anything
 /// becomes fetchable (the non-negotiable invariant of the protocol).
-async fn put_object(State(state): State<Arc<AppState>>,
-                    Extension(principal): Extension<Principal>,
-                    Path(params): Path<PathParams>,
-                    body: Bytes) -> Response {
+async fn put_object(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<Principal>,
+    Path(params): Path<PathParams>,
+    body: Bytes,
+) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
@@ -3977,7 +4373,8 @@ async fn put_object(State(state): State<Arc<AppState>>,
         refuse_removed(&read_applied()?, &read_withheld()?, &hash)?;
 
         object_utils::store_object_bytes(&hash, &body).map_err(unprocessable)
-    }).await;
+    })
+    .await;
 
     match result {
         Ok(true) => StatusCode::CREATED.into_response(),
@@ -3991,10 +4388,12 @@ async fn put_object(State(state): State<Arc<AppState>>,
 /// redaction compares when it never held a copy to compute it from. The bytes must hash to `hash`
 /// and parse as a recipe; nothing of them is stored or served. A hash not withheld, or withheld
 /// with a digest already, is answered the same, with nothing changed.
-async fn put_withheld_recipe(State(state): State<Arc<AppState>>,
-                             Extension(principal): Extension<Principal>,
-                             Path(params): Path<PathParams>,
-                             body: Bytes) -> Response {
+async fn put_withheld_recipe(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<Principal>,
+    Path(params): Path<PathParams>,
+    body: Bytes,
+) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
@@ -4015,7 +4414,8 @@ async fn put_withheld_recipe(State(state): State<Arc<AppState>>,
         let digest = withholding::recipe_digest(&hash, &body).map_err(unprocessable)?;
 
         withholding::record_digest(&hash, &digest).map_err(internal)
-    }).await;
+    })
+    .await;
 
     match result {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
@@ -4024,8 +4424,10 @@ async fn put_withheld_recipe(State(state): State<Arc<AppState>>,
 }
 
 /// `GET /v1/signatures/{hash}` — a parcel's signature sidecar.
-async fn get_signature(State(state): State<Arc<AppState>>,
-                       Path(params): Path<PathParams>) -> Response {
+async fn get_signature(
+    State(state): State<Arc<AppState>>,
+    Path(params): Path<PathParams>,
+) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
@@ -4038,11 +4440,14 @@ async fn get_signature(State(state): State<Arc<AppState>>,
 
     let result = request_blocking(warehouse, move || {
         sign_utils::load_raw_parcel_signature(&hash).map_err(internal)
-    }).await;
+    })
+    .await;
 
     match result {
         Ok(Some(bytes)) => bytes.into_response(),
-        Ok(None) => error_response((StatusCode::NOT_FOUND, "The parcel carries no signature.".to_string())),
+        Ok(None) => {
+            error_response((StatusCode::NOT_FOUND, "The parcel carries no signature.".to_string()))
+        }
         Err(error) => error_response(error),
     }
 }
@@ -4050,10 +4455,12 @@ async fn get_signature(State(state): State<Arc<AppState>>,
 /// `PUT /v1/signatures/{hash}` — store a signature sidecar. Structure is validated
 /// here; whether the signature *verifies* is decided at ref update time. A conflicting
 /// sidecar for an already-signed parcel is refused (signatures are immutable).
-async fn put_signature(State(state): State<Arc<AppState>>,
-                       Extension(principal): Extension<Principal>,
-                       Path(params): Path<PathParams>,
-                       body: Bytes) -> Response {
+async fn put_signature(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<Principal>,
+    Path(params): Path<PathParams>,
+    body: Bytes,
+) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
@@ -4078,7 +4485,8 @@ async fn put_signature(State(state): State<Arc<AppState>>,
             Err(message) if message.contains("immutable") => Err((StatusCode::CONFLICT, message)),
             Err(message) => Err(unprocessable(message)),
         }
-    }).await;
+    })
+    .await;
 
     match result {
         Ok(true) => StatusCode::CREATED.into_response(),
@@ -4092,10 +4500,12 @@ async fn put_signature(State(state): State<Arc<AppState>>,
 /// the server's own operator authority (the static token — the authority *outside*
 /// the dead chain) may sanction it; per-operator tokens may not, since their roles
 /// come from exactly the chain being replaced.
-async fn put_trust(State(state): State<Arc<AppState>>,
-                   Extension(principal): Extension<Principal>,
-                   Path(params): Path<PathParams>,
-                   Json(anchor): Json<TrustAnchorDto>) -> Response {
+async fn put_trust(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<Principal>,
+    Path(params): Path<PathParams>,
+    Json(anchor): Json<TrustAnchorDto>,
+) -> Response {
     // Clients refuse a malformed anchor at the handshake, and trust here is a one-way door: one
     // stored would lock every client out of this warehouse for good.
     if let Err(problem) = anchor.validate() {
@@ -4118,114 +4528,125 @@ async fn put_trust(State(state): State<Arc<AppState>>,
     };
 
     let counted = RefWriteCounted::start(&warehouse);
-    let result = permit.run("A trust install failed", request_blocking(Arc::clone(&warehouse), move || {
-        let _counted = counted;
+    let result = permit
+        .run(
+            "A trust install failed",
+            request_blocking(Arc::clone(&warehouse), move || {
+                let _counted = counted;
 
-        match office_utils::read_trust_anchor_with_bytes().map_err(internal)? {
-            Some((existing, existing_bytes)) => {
-                if TrustAnchorDto::from(&existing) == anchor {
-                    // A retry of an install that stopped before its copy write brings the copy
-                    // level where heal would; it does not go through install_trust, whose
-                    // preconditions refuse once the office has moved on.
-                    let lock = forklift_core::util::lock_utils::RefLock::acquire().map_err(internal)?;
-                    log_trust_copy(office_utils::level_trust_copy(&lock, &existing_bytes).map_err(internal)?);
-                    return Ok(None);
+                match office_utils::read_trust_anchor_with_bytes().map_err(internal)? {
+                    Some((existing, existing_bytes)) => {
+                        if TrustAnchorDto::from(&existing) == anchor {
+                            // A retry of an install that stopped before its copy write brings the copy
+                            // level where heal would; it does not go through install_trust, whose
+                            // preconditions refuse once the office has moved on.
+                            let lock = forklift_core::util::lock_utils::RefLock::acquire()
+                                .map_err(internal)?;
+                            log_trust_copy(
+                                office_utils::level_trust_copy(&lock, &existing_bytes)
+                                    .map_err(internal)?,
+                            );
+                            return Ok(None);
+                        }
+
+                        // A re-genesis anchor: it must name the current genesis as its prior
+                        // and adopt the office head exactly as it stands — nothing of the old
+                        // chain may be silently dropped.
+                        let is_regenesis =
+                            anchor.prior_genesis.as_deref() == Some(existing.genesis.as_str());
+
+                        if !is_regenesis {
+                            return Err(trust_one_way_door());
+                        }
+
+                        authority_utils::may_regenesis(&principal).map_err(forbidden)?;
+
+                        refuse_newer_trust_copy()?;
+                        ref_write_test_checkpoint(TRUST_WRITE_SEAM);
+
+                        // That the office stands where the anchor adopts it is the install's to check, and
+                        // its last check: a client told of that mismatch moves the office and sends the
+                        // anchor again, so every other refusal has to come first.
+                        // The anchor is installed as it arrived, so a list of replaced anchors the held one
+                        // carried is dropped, and gc may then free the office histories it named; a clone
+                        // fetches only the anchor's `adopts`. The AWS head, which stores the anchor in its
+                        // wire form, cannot keep such a list at all.
+                        let installed = office_utils::install_trust(&office_utils::TrustInstall {
+                            anchor: &anchor.to_anchor(),
+                            replaces: Some(&existing_bytes),
+                            office: anchor.adopts.as_deref(),
+                            new_office: None,
+                            served: None,
+                            pallets: PalletsPrecondition::WithinBoundary {
+                                boundary: anchor.boundary.clone(),
+                                scope: BoundaryScope::AllButOffice,
+                            },
+                            mode: office_utils::TrustReadMode::Checked,
+                        });
+
+                        if !trust_install_outcome(installed, &anchor)? {
+                            return Ok(None);
+                        }
+
+                        tracing::warn!(
+                            old_genesis = existing.genesis,
+                            new_genesis = anchor.genesis,
+                            adopts = anchor.adopts.as_deref().unwrap_or(""),
+                            "TRUST RESET: the trust anchor was replaced by a re-genesis"
+                        );
+
+                        let mut event = HookEvent::new(EVENT_TRUST_RESET);
+                        event.detail = Some(anchor.genesis.clone());
+                        Ok(Some(event))
+                    }
+                    None => {
+                        // No anchor is held and nothing says one was ([`office_utils::read_trust_anchor`]
+                        // refuses a lost one). The install below conditions on the office still being
+                        // unborn, so a bay of this warehouse enrolling meanwhile refuses it.
+                        // A first anchor arrives over an unborn office, so nothing above ties its
+                        // `adopts` to held history — but every warehouse that adopts this anchor later
+                        // fetches that history from here. The client uploads it before the anchor.
+                        // Strictly, nothing tolerated: a pin is served whole to every adopter, so one naming
+                        // content this head withholds or redacted is a pin it can never serve.
+                        audit_utils::require_adopted_history(anchor.adopts.as_deref(), &|head| {
+                            audit_utils::verify_parcel_closure(head, None)
+                        })
+                        .or_else(|refusal| {
+                            Err((
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                audit_utils::withheld_beyond_files(refusal, &read_withheld()?),
+                            ))
+                        })?;
+
+                        ref_write_test_checkpoint(TRUST_WRITE_SEAM);
+
+                        // Every pallet head but the office's must be inside the boundary: unsigned history
+                        // outside it — a meta pallet's included — would stand under the anchor unvouched.
+                        let installed = office_utils::install_trust(&office_utils::TrustInstall {
+                            anchor: &anchor.to_anchor(),
+                            replaces: None,
+                            office: None,
+                            new_office: None,
+                            served: None,
+                            pallets: PalletsPrecondition::WithinBoundary {
+                                boundary: anchor.boundary.clone(),
+                                scope: BoundaryScope::AllButOffice,
+                            },
+                            mode: office_utils::TrustReadMode::Checked,
+                        });
+
+                        if !trust_install_outcome(installed, &anchor)? {
+                            return Ok(None);
+                        }
+
+                        let mut event = HookEvent::new(EVENT_TRUST_ESTABLISHED);
+                        event.detail = Some(anchor.genesis.clone());
+                        Ok(Some(event))
+                    }
                 }
-
-                // A re-genesis anchor: it must name the current genesis as its prior
-                // and adopt the office head exactly as it stands — nothing of the old
-                // chain may be silently dropped.
-                let is_regenesis = anchor.prior_genesis.as_deref() == Some(existing.genesis.as_str());
-
-                if !is_regenesis {
-                    return Err(trust_one_way_door());
-                }
-
-                authority_utils::may_regenesis(&principal).map_err(forbidden)?;
-
-                refuse_newer_trust_copy()?;
-                ref_write_test_checkpoint(TRUST_WRITE_SEAM);
-
-                // That the office stands where the anchor adopts it is the install's to check, and
-                // its last check: a client told of that mismatch moves the office and sends the
-                // anchor again, so every other refusal has to come first.
-                // The anchor is installed as it arrived, so a list of replaced anchors the held one
-                // carried is dropped, and gc may then free the office histories it named; a clone
-                // fetches only the anchor's `adopts`. The AWS head, which stores the anchor in its
-                // wire form, cannot keep such a list at all.
-                let installed = office_utils::install_trust(&office_utils::TrustInstall {
-                    anchor: &anchor.to_anchor(),
-                    replaces: Some(&existing_bytes),
-                    office: anchor.adopts.as_deref(),
-                    new_office: None,
-                    served: None,
-                    pallets: PalletsPrecondition::WithinBoundary {
-                        boundary: anchor.boundary.clone(),
-                        scope: BoundaryScope::AllButOffice,
-                    },
-                    mode: office_utils::TrustReadMode::Checked,
-                });
-
-                if !trust_install_outcome(installed, &anchor)? {
-                    return Ok(None);
-                }
-
-                tracing::warn!(
-                    old_genesis = existing.genesis,
-                    new_genesis = anchor.genesis,
-                    adopts = anchor.adopts.as_deref().unwrap_or(""),
-                    "TRUST RESET: the trust anchor was replaced by a re-genesis"
-                );
-
-                let mut event = HookEvent::new(EVENT_TRUST_RESET);
-                event.detail = Some(anchor.genesis.clone());
-                Ok(Some(event))
-            }
-            None => {
-                // No anchor is held and nothing says one was ([`office_utils::read_trust_anchor`]
-                // refuses a lost one). The install below conditions on the office still being
-                // unborn, so a bay of this warehouse enrolling meanwhile refuses it.
-                // A first anchor arrives over an unborn office, so nothing above ties its
-                // `adopts` to held history — but every warehouse that adopts this anchor later
-                // fetches that history from here. The client uploads it before the anchor.
-                // Strictly, nothing tolerated: a pin is served whole to every adopter, so one naming
-                // content this head withholds or redacted is a pin it can never serve.
-                audit_utils::require_adopted_history(
-                    anchor.adopts.as_deref(),
-                    &|head| audit_utils::verify_parcel_closure(head, None),
-                )
-                .or_else(|refusal| Err((
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    audit_utils::withheld_beyond_files(refusal, &read_withheld()?),
-                )))?;
-
-                ref_write_test_checkpoint(TRUST_WRITE_SEAM);
-
-                // Every pallet head but the office's must be inside the boundary: unsigned history
-                // outside it — a meta pallet's included — would stand under the anchor unvouched.
-                let installed = office_utils::install_trust(&office_utils::TrustInstall {
-                    anchor: &anchor.to_anchor(),
-                    replaces: None,
-                    office: None,
-                    new_office: None,
-                    served: None,
-                    pallets: PalletsPrecondition::WithinBoundary {
-                        boundary: anchor.boundary.clone(),
-                        scope: BoundaryScope::AllButOffice,
-                    },
-                    mode: office_utils::TrustReadMode::Checked,
-                });
-
-                if !trust_install_outcome(installed, &anchor)? {
-                    return Ok(None);
-                }
-
-                let mut event = HookEvent::new(EVENT_TRUST_ESTABLISHED);
-                event.detail = Some(anchor.genesis.clone());
-                Ok(Some(event))
-            }
-        }
-    })).await;
+            }),
+        )
+        .await;
 
     match result {
         Ok(Some(mut event)) => {
@@ -4243,10 +4664,12 @@ async fn put_trust(State(state): State<Arc<AppState>>,
 /// place where the server enforces everything (DESIGN.html §4.2 step 6): presence of
 /// the full closure, fast-forward-ness, and — on trusted warehouses — the same audit
 /// the CLI runs offline.
-async fn post_ref_update(State(state): State<Arc<AppState>>,
-                         Extension(principal): Extension<Principal>,
-                         Path(params): Path<PathParams>,
-                         Json(request): Json<RefUpdateRequest>) -> Response {
+async fn post_ref_update(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<Principal>,
+    Path(params): Path<PathParams>,
+    Json(request): Json<RefUpdateRequest>,
+) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
@@ -4263,7 +4686,9 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
         Err(error) => return error_response(error),
     };
 
-    if let Err(error) = check_admission(&state, &params, &principal, "ref_update", Some(&name)).await {
+    if let Err(error) =
+        check_admission(&state, &params, &principal, "ref_update", Some(&name)).await
+    {
         return error_response(error);
     }
 
@@ -4314,16 +4739,18 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
             // write conditions on the anchor's bytes and the office head being the ones read here,
             // so a writer moving either refuses the write rather than committing what a stale audit
             // settled, and the update then decides again from fresh reads.
-            let (anchor, anchor_bytes) = match office_utils::read_trust_anchor_with_bytes().map_err(internal)? {
-                Some((anchor, bytes)) => (Some(anchor), Some(bytes)),
-                None => (None, None),
-            };
+            let (anchor, anchor_bytes) =
+                match office_utils::read_trust_anchor_with_bytes().map_err(internal)? {
+                    Some((anchor, bytes)) => (Some(anchor), Some(bytes)),
+                    None => (None, None),
+                };
 
             // The office head, read once, is an `Option`: `Some` derives the state
             // through the hash-taking accessor (content-addressed reads only, no second
             // head lookup); `None` is the ordinary bootstrap window — trust established
             // but the office not yet lifted — not an error.
-            let office_head = pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).map_err(internal)?;
+            let office_head =
+                pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).map_err(internal)?;
             let office_head_read = office_head.clone();
 
             // Transport authorization: may this principal move this ref? The role and
@@ -4334,7 +4761,8 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
             // and never leaks whether some other precondition also happened to fail.
             if let Principal::Operator(identifier) = &principal {
                 let office_state = office_state_at(&office_head)?;
-                let decision = authority_utils::may_move(&principal, &anchor, &office_state, &pallet_ref);
+                let decision =
+                    authority_utils::may_move(&principal, &anchor, &office_state, &pallet_ref);
 
                 // No-op outside a test that has armed the seam for this identifier (see
                 // `office_lookup_test_checkpoint`'s doc): a falsifier's rendezvous point, right
@@ -4349,14 +4777,19 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
             let current = pallet_utils::get_pallet_head_in(namespace, &bare).map_err(internal)?;
 
             if current != request.old_head {
-                return Err(pallet_moved_or_deleted(namespace, &bare, current.as_deref(), request.old_head.as_deref()));
+                return Err(pallet_moved_or_deleted(
+                    namespace,
+                    &bare,
+                    current.as_deref(),
+                    request.old_head.as_deref(),
+                ));
             }
 
             // The head is stored as given; a spelling the ref reader refuses is the request's fault,
             // and on a case-insensitive filesystem the presence check below would not catch it.
             if !forklift_core::util::object_utils::is_object_hash(&request.new_head) {
                 return Err(unprocessable(
-                    "The new head is not an object hash (64 lowercase hex characters).".to_string()
+                    "The new head is not an object hash (64 lowercase hex characters).".to_string(),
                 ));
             }
 
@@ -4378,8 +4811,11 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
             let verified = match verified_closure.take() {
                 Some(verified) => verified,
                 // An incomplete history is classified, so a lift can tell it apart and upload again.
-                None => audit_utils::verify_parcel_closure_for_write(&request.new_head, request.old_head.as_deref())
-                    .map_err(|refusal| unprocessable(refusal.for_ref_update()))?,
+                None => audit_utils::verify_parcel_closure_for_write(
+                    &request.new_head,
+                    request.old_head.as_deref(),
+                )
+                .map_err(|refusal| unprocessable(refusal.for_ref_update()))?,
             };
 
             // An early refusal too, after the closure check, so its walk of the new history reads
@@ -4387,7 +4823,11 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
             let mut recreated: Option<String> = None;
 
             if request.old_head.is_none() && !is_meta {
-                if let Some(head) = forklift_core::util::tombstone_utils::read_tombstones().map_err(damage_refusal)?.named.remove(&bare) {
+                if let Some(head) = forklift_core::util::tombstone_utils::read_tombstones()
+                    .map_err(damage_refusal)?
+                    .named
+                    .remove(&bare)
+                {
                     let acknowledged = request.tombstone.as_deref() == Some(head.as_str());
 
                     let descends = acknowledged
@@ -4406,13 +4846,17 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
                 // re-genesis, where the (already replaced) anchor adopts exactly the head
                 // being moved away from — the old chain is pinned, not dropped.
                 let adopted_reset = is_office
-                    && anchor.as_ref().and_then(|anchor| anchor.adopts.as_deref()) == Some(old_head.as_str());
+                    && anchor.as_ref().and_then(|anchor| anchor.adopts.as_deref())
+                        == Some(old_head.as_str());
 
-                if !adopted_reset && !merge_utils::is_ancestor(old_head, &request.new_head).map_err(internal)? {
+                if !adopted_reset
+                    && !merge_utils::is_ancestor(old_head, &request.new_head).map_err(internal)?
+                {
                     return Err((
                         StatusCode::CONFLICT,
                         "The update is not a fast-forward; the protocol has no force \
-                        push. Lower, consolidate, and lift the merge.".to_string()
+                        push. Lower, consolidate, and lift the merge."
+                            .to_string(),
                     ));
                 }
             }
@@ -4425,8 +4869,14 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
                 let base = request.old_head.as_deref().or(recreated.as_deref());
 
                 if let Some(path) = audit_utils::first_metadata_folder_path(
-                    &request.new_head, base, &object_utils::load_parcel, &object_utils::load_tree, &object_utils::load_tree,
-                ).map_err(internal)? {
+                    &request.new_head,
+                    base,
+                    &object_utils::load_parcel,
+                    &object_utils::load_tree,
+                    &object_utils::load_tree,
+                )
+                .map_err(internal)?
+                {
                     return Err(unprocessable(audit_utils::head_not_materializable_message(&path)));
                 }
             }
@@ -4447,7 +4897,8 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
             if is_office {
                 // The office chain carries the keys; it must verify against the anchor.
                 let anchor = anchor.ok_or(unprocessable(
-                    "Establish the trust anchor (PUT /v1/trust) before lifting the office.".to_string()
+                    "Establish the trust anchor (PUT /v1/trust) before lifting the office."
+                        .to_string(),
                 ))?;
 
                 // Authentic is not authorized: the walk also holds every office parcel within
@@ -4455,8 +4906,9 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
                 // own keys). That is a content invariant, so it holds no matter which token
                 // transported the chain. Its refusal is a 403 when the lift brought the overstep,
                 // and a 422 when the office already held it.
-                let new_office_state = audit_utils::verify_office_chain_memoized(&anchor, &request.new_head)
-                    .map_err(|error| office_lift_refusal(error, office_head.as_deref()))?;
+                let new_office_state =
+                    audit_utils::verify_office_chain_memoized(&anchor, &request.new_head)
+                        .map_err(|error| office_lift_refusal(error, office_head.as_deref()))?;
 
                 // Newly revoked keys (active before, revoked after) become events. The
                 // pre-lift roster is the office state already read above: on this branch
@@ -4466,7 +4918,8 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
                 let old_office_state = office_state_at(&office_head)?;
 
                 for key in &new_office_state.keys {
-                    let was_active = old_office_state.find_key(&key.key_id)
+                    let was_active = old_office_state
+                        .find_key(&key.key_id)
                         .map(|old| old.is_active())
                         .unwrap_or(true);
 
@@ -4475,8 +4928,8 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
                         event.warehouse = warehouse_id.clone();
                         event.operator = Some(key.operator.clone());
                         event.key_id = Some(key.key_id.clone());
-                        event.detail = key.revocation_reason
-                            .map(|reason| reason.as_str().to_string());
+                        event.detail =
+                            key.revocation_reason.map(|reason| reason.as_str().to_string());
                         events.push(event);
                     }
                 }
@@ -4493,15 +4946,18 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
                     anchor.as_ref(),
                     office_head.as_deref(),
                     request.old_head.as_deref(),
-                    &request.new_head
-                ).map_err(String::from).map_err(refused_or_damaged)?;
+                    &request.new_head,
+                )
+                .map_err(String::from)
+                .map_err(refused_or_damaged)?;
             } else if let Some(anchor) = anchor {
                 // A trusted warehouse accepts nothing a local audit would reject. This is the
                 // user-pallet path (the office and the meta-tree pallets took the branches above). The office head is the one
                 // already read above, not a second lookup.
                 let office_head = office_head.ok_or(unprocessable(
                     "Trust is established but the office pallet is missing; lift the \
-                    office first.".to_string()
+                    office first."
+                        .to_string(),
                 ))?;
 
                 let office_state = audit_utils::verify_office_chain_memoized(&anchor, &office_head)
@@ -4513,8 +4969,9 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
                     &request.new_head,
                     &anchor,
                     &office_state,
-                    request.old_head.as_deref().as_slice()
-                ).map_err(|refusal| refused_or_damaged(refusal.into()))?;
+                    request.old_head.as_deref().as_slice(),
+                )
+                .map_err(|refusal| refused_or_damaged(refusal.into()))?;
             }
 
             ref_write_test_checkpoint(&name);
@@ -4536,8 +4993,13 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
             let owed = counted.0.owe_apply();
             ref_write_owed_test_checkpoint(&name);
             let written = pallet_utils::update_pallet_head_verified(
-                namespace, &bare, request.old_head.as_deref(), &request.new_head, &preconditions, &verified,
-                request.tombstone.as_deref()
+                namespace,
+                &bare,
+                request.old_head.as_deref(),
+                &request.new_head,
+                &preconditions,
+                &verified,
+                request.tombstone.as_deref(),
             );
             drop(owed);
 
@@ -4548,19 +5010,32 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
                 // pallet that never moved. A grant revoked meanwhile is then refused as a later
                 // request is.
                 Err(RefUpdateError::OfficeMoved { .. } | RefUpdateError::AnchorMoved)
-                    if attempt < REF_UPDATE_ATTEMPTS => {
+                    if attempt < REF_UPDATE_ATTEMPTS =>
+                {
                     verified_closure = Some(verified);
                 }
                 Err(RefUpdateError::Moved(moved)) => {
-                    return Err(pallet_moved_or_deleted(namespace, &bare, moved.found.as_deref(), request.old_head.as_deref()));
+                    return Err(pallet_moved_or_deleted(
+                        namespace,
+                        &bare,
+                        moved.found.as_deref(),
+                        request.old_head.as_deref(),
+                    ));
                 }
-                Err(RefUpdateError::OfficeMoved { found }) => return Err(office_moved(found.as_deref())),
+                Err(RefUpdateError::OfficeMoved { found }) => {
+                    return Err(office_moved(found.as_deref()));
+                }
                 Err(RefUpdateError::AnchorMoved) => return Err(anchor_moved()),
-                Err(moved @ (RefUpdateError::PalletsMoved { .. } | RefUpdateError::WitnessMoved { .. })) => {
+                Err(
+                    moved @ (RefUpdateError::PalletsMoved { .. }
+                    | RefUpdateError::WitnessMoved { .. }),
+                ) => {
                     return Err((StatusCode::CONFLICT, moved.to_string()));
                 }
                 // The fast-forward check above refuses such a move first; a conflict all the same.
-                Err(backward @ RefUpdateError::Backward { .. }) => return Err((StatusCode::CONFLICT, backward.to_string())),
+                Err(backward @ RefUpdateError::Backward { .. }) => {
+                    return Err((StatusCode::CONFLICT, backward.to_string()));
+                }
                 Err(refused @ RefUpdateError::Incomplete { .. }) => {
                     return Err(unprocessable(refused.to_string()));
                 }
@@ -4574,34 +5049,41 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
                 }
                 Err(RefUpdateError::Failed(e)) => return Err(damage_refusal(e)),
             }
-
         }
     });
 
     // The write and what follows it run apart from the request, so a client that hangs up never
     // leaves an apply the write owed undischarged and unasked for. The permit goes with them, so
     // the Heavy slot stays taken until the apply the write answers after is done.
-    let settled = permit.run("A ref write failed", {
-        let state = Arc::clone(&state);
-        async move {
-            match write.await {
-                Ok(Ok(events)) => {
-                    for event in events {
-                        emit_event(&state, event);
-                    }
+    let settled = permit
+        .run("A ref write failed", {
+            let state = Arc::clone(&state);
+            async move {
+                match write.await {
+                    Ok(Ok(events)) => {
+                        for event in events {
+                            emit_event(&state, event);
+                        }
 
-                    after_ref_write(&state, warehouse).await;
-                    Ok(())
-                }
-                failed => {
-                    after_failed_ref_write(&state, warehouse, took.load(std::sync::atomic::Ordering::SeqCst)).await;
-                    // Raised again only now, once the apply the write took is asked for again.
-                    failed.unwrap_or_else(|error| Err(reported_request_failure(error)))
-                        .map(|_| ())
+                        after_ref_write(&state, warehouse).await;
+                        Ok(())
+                    }
+                    failed => {
+                        after_failed_ref_write(
+                            &state,
+                            warehouse,
+                            took.load(std::sync::atomic::Ordering::SeqCst),
+                        )
+                        .await;
+                        // Raised again only now, once the apply the write took is asked for again.
+                        failed
+                            .unwrap_or_else(|error| Err(reported_request_failure(error)))
+                            .map(|_| ())
+                    }
                 }
             }
-        }
-    }).await;
+        })
+        .await;
 
     match settled {
         Ok(()) => StatusCode::OK.into_response(),
@@ -4616,10 +5098,12 @@ async fn post_ref_update(State(state): State<Arc<AppState>>,
 /// authorization (deleting a ref is moving it), decided again when the office or the anchor moved
 /// under the write. Refused, as the local delete is, for the pallet a bay of this root stands on
 /// (the default pallet first, which a clone checks out) and for one an open haul names.
-async fn delete_ref(State(state): State<Arc<AppState>>,
-                    Extension(principal): Extension<Principal>,
-                    Path(params): Path<PathParams>,
-                    Query(request): Query<RefDeleteRequest>) -> Response {
+async fn delete_ref(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<Principal>,
+    Path(params): Path<PathParams>,
+    Query(request): Query<RefDeleteRequest>,
+) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
@@ -4636,7 +5120,9 @@ async fn delete_ref(State(state): State<Arc<AppState>>,
         Err(error) => return error_response(error),
     };
 
-    if let Err(error) = check_admission(&state, &params, &principal, "ref_delete", Some(&name)).await {
+    if let Err(error) =
+        check_admission(&state, &params, &principal, "ref_delete", Some(&name)).await
+    {
         return error_response(error);
     }
 
@@ -4674,18 +5160,23 @@ async fn delete_ref(State(state): State<Arc<AppState>>,
 
             // Read once per attempt, and pinned by the removal's preconditions below, as
             // post_ref_update reads and pins them.
-            let (anchor, anchor_bytes) = match office_utils::read_trust_anchor_with_bytes().map_err(internal)? {
-                Some((anchor, bytes)) => (Some(anchor), Some(bytes)),
-                None => (None, None),
-            };
-            let office_head = pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).map_err(internal)?;
+            let (anchor, anchor_bytes) =
+                match office_utils::read_trust_anchor_with_bytes().map_err(internal)? {
+                    Some((anchor, bytes)) => (Some(anchor), Some(bytes)),
+                    None => (None, None),
+                };
+            let office_head =
+                pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).map_err(internal)?;
 
             if let Principal::Operator(_) = &principal {
                 let office_state = office_state_at(&office_head)?;
-                authority_utils::may_move(&principal, &anchor, &office_state, &pallet_ref).map_err(forbidden)?;
+                authority_utils::may_move(&principal, &anchor, &office_state, &pallet_ref)
+                    .map_err(forbidden)?;
             }
 
-            let current = pallet_utils::get_pallet_head_in(pallet_utils::PalletNamespace::User, &bare).map_err(internal)?;
+            let current =
+                pallet_utils::get_pallet_head_in(pallet_utils::PalletNamespace::User, &bare)
+                    .map_err(internal)?;
 
             if current.as_deref() != Some(old_head.as_str()) {
                 // A retried delete whose first try landed (its answer lost) finds the tombstone it
@@ -4694,7 +5185,12 @@ async fn delete_ref(State(state): State<Arc<AppState>>,
                     return Ok(None);
                 }
 
-                return Err(pallet_moved_or_deleted(pallet_utils::PalletNamespace::User, &bare, current.as_deref(), Some(&old_head)));
+                return Err(pallet_moved_or_deleted(
+                    pallet_utils::PalletNamespace::User,
+                    &bare,
+                    current.as_deref(),
+                    Some(&old_head),
+                ));
             }
 
             if pallet_utils::read_position().map_err(internal)?.pallet == bare {
@@ -4708,7 +5204,9 @@ async fn delete_ref(State(state): State<Arc<AppState>>,
                 ));
             }
 
-            if let Some((which, _)) = bay_utils::bays_on(&bare).map_err(internal)?.into_iter().next() {
+            if let Some((which, _)) =
+                bay_utils::bays_on(&bare).map_err(internal)?.into_iter().next()
+            {
                 return Err((
                     StatusCode::CONFLICT,
                     format!(
@@ -4721,8 +5219,11 @@ async fn delete_ref(State(state): State<Arc<AppState>>,
 
             // A read-time check, as the local delete's is: a haul opened after it still holds its
             // proposed head, and the tombstone the target's last one.
-            forklift_core::util::haul_utils::refuse_an_open_haul(&bare, &forklift_core::util::haul_utils::read_hauls().map_err(internal)?)
-                .map_err(|refusal| (StatusCode::CONFLICT, refusal))?;
+            forklift_core::util::haul_utils::refuse_an_open_haul(
+                &bare,
+                &forklift_core::util::haul_utils::read_hauls().map_err(internal)?,
+            )
+            .map_err(|refusal| (StatusCode::CONFLICT, refusal))?;
 
             let preconditions = RefPreconditions {
                 office: OfficePrecondition::At(office_head),
@@ -4737,30 +5238,54 @@ async fn delete_ref(State(state): State<Arc<AppState>>,
             took_owe.store(true, std::sync::atomic::Ordering::SeqCst);
             let owed = counted.0.owe_apply();
             let removal = pallet_utils::remove_pallet_head_in(
-                pallet_utils::PalletNamespace::User, &bare, &old_head, &preconditions, None
+                pallet_utils::PalletNamespace::User,
+                &bare,
+                &old_head,
+                &preconditions,
+                None,
             );
             drop(owed);
 
             let removed = match removal {
                 Ok(()) => true,
-                Err(RefUpdateError::OfficeMoved { .. } | RefUpdateError::AnchorMoved) if attempt < REF_UPDATE_ATTEMPTS => false,
+                Err(RefUpdateError::OfficeMoved { .. } | RefUpdateError::AnchorMoved)
+                    if attempt < REF_UPDATE_ATTEMPTS =>
+                {
+                    false
+                }
                 // A retry racing the try that landed finds the ref gone under the lock: its
                 // tombstone at the head the client read says it is done.
-                Err(RefUpdateError::Moved(moved)) if moved.found.is_none() && already_deleted(&bare, &old_head)? => return Ok(None),
-                Err(RefUpdateError::Moved(moved)) => return Err(pallet_moved_or_deleted(
-                    pallet_utils::PalletNamespace::User, &bare, moved.found.as_deref(), Some(&old_head)
-                )),
-                Err(RefUpdateError::OfficeMoved { found }) => return Err(office_moved(found.as_deref())),
+                Err(RefUpdateError::Moved(moved))
+                    if moved.found.is_none() && already_deleted(&bare, &old_head)? =>
+                {
+                    return Ok(None);
+                }
+                Err(RefUpdateError::Moved(moved)) => {
+                    return Err(pallet_moved_or_deleted(
+                        pallet_utils::PalletNamespace::User,
+                        &bare,
+                        moved.found.as_deref(),
+                        Some(&old_head),
+                    ));
+                }
+                Err(RefUpdateError::OfficeMoved { found }) => {
+                    return Err(office_moved(found.as_deref()));
+                }
                 Err(RefUpdateError::AnchorMoved) => return Err(anchor_moved()),
                 // A failed removal can still have landed, and then its tombstone stands: what the
                 // ref holds now decides.
-                Err(RefUpdateError::Failed(e)) => match pallet_utils::get_pallet_head_in(pallet_utils::PalletNamespace::User, &bare) {
+                Err(RefUpdateError::Failed(e)) => match pallet_utils::get_pallet_head_in(
+                    pallet_utils::PalletNamespace::User,
+                    &bare,
+                ) {
                     Ok(None) => true,
                     _ => return Err(damage_refusal(e)),
                 },
                 // Refused however often it is sent, as the ref update answers it; a removal names
                 // no new head, so this is not reached today.
-                Err(refused @ RefUpdateError::Redacted { .. }) => return Err(unprocessable(refused.into())),
+                Err(refused @ RefUpdateError::Redacted { .. }) => {
+                    return Err(unprocessable(refused.into()));
+                }
                 Err(error) => return Err((StatusCode::CONFLICT, error.into())),
             };
 
@@ -4777,29 +5302,42 @@ async fn delete_ref(State(state): State<Arc<AppState>>,
     });
 
     // Apart from the request, with its permit, as a ref update's is ([`post_ref_update`]).
-    let settled = permit.run("A pallet deletion failed", {
-        let state = Arc::clone(&state);
-        async move {
-            match deletion.await {
-                Ok(Ok(Some(event))) => {
-                    emit_event(&state, event);
+    let settled = permit
+        .run("A pallet deletion failed", {
+            let state = Arc::clone(&state);
+            async move {
+                match deletion.await {
+                    Ok(Ok(Some(event))) => {
+                        emit_event(&state, event);
 
-                    after_ref_write(&state, warehouse).await;
-                    Ok(())
-                }
-                Ok(Ok(None)) => {
-                    after_failed_ref_write(&state, warehouse, took.load(std::sync::atomic::Ordering::SeqCst)).await;
-                    Ok(())
-                }
-                failed => {
-                    after_failed_ref_write(&state, warehouse, took.load(std::sync::atomic::Ordering::SeqCst)).await;
-                    // Raised again only now, once the apply the deletion took is asked for again.
-                    failed.unwrap_or_else(|error| Err(reported_request_failure(error)))
-                        .map(|_| ())
+                        after_ref_write(&state, warehouse).await;
+                        Ok(())
+                    }
+                    Ok(Ok(None)) => {
+                        after_failed_ref_write(
+                            &state,
+                            warehouse,
+                            took.load(std::sync::atomic::Ordering::SeqCst),
+                        )
+                        .await;
+                        Ok(())
+                    }
+                    failed => {
+                        after_failed_ref_write(
+                            &state,
+                            warehouse,
+                            took.load(std::sync::atomic::Ordering::SeqCst),
+                        )
+                        .await;
+                        // Raised again only now, once the apply the deletion took is asked for again.
+                        failed
+                            .unwrap_or_else(|error| Err(reported_request_failure(error)))
+                            .map(|_| ())
+                    }
                 }
             }
-        }
-    }).await;
+        })
+        .await;
 
     match settled {
         Ok(()) => StatusCode::OK.into_response(),
@@ -4845,7 +5383,11 @@ async fn after_ref_write(state: &Arc<AppState>, warehouse: Arc<WarehouseHandle>)
 /// does one that settles it while a round has left the bundle rebuild for after it. One
 /// refused before its write owes nothing and does nothing here: it neither scans the warehouse
 /// nor cuts short the wait of a run retrying an apply or a deletion.
-async fn after_failed_ref_write(state: &Arc<AppState>, warehouse: Arc<WarehouseHandle>, owed: bool) {
+async fn after_failed_ref_write(
+    state: &Arc<AppState>,
+    warehouse: Arc<WarehouseHandle>,
+    owed: bool,
+) {
     if !owed || !warehouse.apply_owed() {
         return;
     }
@@ -4862,7 +5404,10 @@ async fn after_failed_ref_write(state: &Arc<AppState>, warehouse: Arc<WarehouseH
     }
 
     // A rebuild a round left for after the apply ([`finish_round`]) is a run's to carry out.
-    if applied || warehouse.apply_owed() || warehouse.rebuild_after_drain.load(std::sync::atomic::Ordering::SeqCst) {
+    if applied
+        || warehouse.apply_owed()
+        || warehouse.rebuild_after_drain.load(std::sync::atomic::Ordering::SeqCst)
+    {
         run_redactions(Arc::clone(state), warehouse);
     }
 
@@ -4954,15 +5499,17 @@ fn heavy_capacity(max_heavy_requests: Option<u32>) -> Result<usize, String> {
 /// [`FALLBACK_HEAVY_REQUESTS`]. Zero is refused, here as well as in `main.rs`'s config reader,
 /// because [`ServeOptions`] is `pub`: a cap of zero would refuse every Heavy request. A cap the
 /// semaphore cannot hold is refused rather than left to panic it.
-fn heavy_capacity_when(max_heavy_requests: Option<u32>,
-                       parallelism: Option<usize>,
-                       max_permits: usize) -> Result<usize, String> {
+fn heavy_capacity_when(
+    max_heavy_requests: Option<u32>,
+    parallelism: Option<usize>,
+    max_permits: usize,
+) -> Result<usize, String> {
     match max_heavy_requests {
         Some(0) => Err(
             "--max-heavy-requests (\"max_heavy_requests\" in the config file) is 0, which would \
             refuse every ref update, pallet deletion, trust install and batch fetch; pick a real \
             limit, or leave it unset to use the host's available parallelism."
-                .to_string()
+                .to_string(),
         ),
         Some(cap) => match usize::try_from(cap) {
             Ok(cap) if cap <= max_permits => Ok(cap),
@@ -4998,7 +5545,7 @@ impl HeavyPermit {
     async fn run<T: Send + 'static>(
         self,
         failed: &str,
-        work: impl std::future::Future<Output = Result<T, HandlerError>> + Send + 'static
+        work: impl std::future::Future<Output = Result<T, HandlerError>> + Send + 'static,
     ) -> Result<T, HandlerError> {
         self.run_when(failed, work, cfg!(debug_assertions)).await
     }
@@ -5009,13 +5556,17 @@ impl HeavyPermit {
         self,
         failed: &str,
         work: impl std::future::Future<Output = Result<T, HandlerError>> + Send + 'static,
-        reraise: bool
+        reraise: bool,
     ) -> Result<T, HandlerError> {
         tokio::spawn(async move {
             let _permit = self;
 
             work.await
-        }).await.unwrap_or_else(|error| Err(internal(format!("{}: {}", failed, reraise_storage_panic_when(error, reraise)))))
+        })
+        .await
+        .unwrap_or_else(|error| {
+            Err(internal(format!("{}: {}", failed, reraise_storage_panic_when(error, reraise))))
+        })
     }
 }
 
@@ -5026,7 +5577,10 @@ impl HeavyPermit {
 /// ([`RefWriteCounted::start`]) or builds its work, so a refusal changes nothing and no permit sits
 /// idle while a request is not yet working. A warehouse that started draining while the request
 /// waited is answered as drained.
-async fn acquire_heavy(state: &AppState, warehouse: &WarehouseHandle) -> Result<HeavyPermit, HandlerError> {
+async fn acquire_heavy(
+    state: &AppState,
+    warehouse: &WarehouseHandle,
+) -> Result<HeavyPermit, HandlerError> {
     use std::sync::atomic::Ordering;
 
     let deadline = tokio::time::Instant::now() + state.heavy_wait;
@@ -5129,7 +5683,9 @@ fn run_redactions(state: Arc<AppState>, warehouse: Arc<WarehouseHandle>) {
 
                 // Asked for between the look above and the store: the ask found this run still
                 // marked, so this run serves it, unless another has started since.
-                if !warehouse.redact_again.load(Ordering::SeqCst) || warehouse.redacting.swap(true, Ordering::SeqCst) {
+                if !warehouse.redact_again.load(Ordering::SeqCst)
+                    || warehouse.redacting.swap(true, Ordering::SeqCst)
+                {
                     return;
                 }
 
@@ -5173,20 +5729,31 @@ fn run_redactions(state: Arc<AppState>, warehouse: Arc<WarehouseHandle>) {
 /// being let go is never taken back. With `undrained`, a handle being drained is not taken either,
 /// as no request's is ([`drain`]): it is found by the served reference alone, so no reference to
 /// it is taken meanwhile.
-fn still_served(state: &AppState, weak: &std::sync::Weak<WarehouseHandle>, undrained: bool) -> Served {
+fn still_served(
+    state: &AppState,
+    weak: &std::sync::Weak<WarehouseHandle>,
+    undrained: bool,
+) -> Served {
     let Ok(registry) = state.warehouses.lock() else {
         return Served::Gone;
     };
 
     let served = match &state.mode {
-        ServeMode::Single(served) => std::ptr::eq(Arc::as_ptr(served), weak.as_ptr()).then_some(served),
-        ServeMode::Multi { .. } => registry.entries.values().map(|entry| &entry.handle)
+        ServeMode::Single(served) => {
+            std::ptr::eq(Arc::as_ptr(served), weak.as_ptr()).then_some(served)
+        }
+        ServeMode::Multi { .. } => registry
+            .entries
+            .values()
+            .map(|entry| &entry.handle)
             .find(|handle| std::ptr::eq(Arc::as_ptr(handle), weak.as_ptr())),
     };
 
     match served {
         None => Served::Gone,
-        Some(handle) if undrained && handle.draining.load(std::sync::atomic::Ordering::SeqCst) => Served::Draining,
+        Some(handle) if undrained && handle.draining.load(std::sync::atomic::Ordering::SeqCst) => {
+            Served::Draining
+        }
         Some(handle) => Served::Handle(Arc::clone(handle)),
     }
 }
@@ -5219,7 +5786,12 @@ const WITHHELD_POLL: std::time::Duration = std::time::Duration::from_secs(5);
 /// The trust file's copy is levelled beside all that ([`level_served_copy`]), in a task of its
 /// own, since it may have to wait for the ref lock and content waits for the first redaction apply.
 fn start_serving(state: &Arc<AppState>, handle: &Arc<WarehouseHandle>) {
-    tokio::spawn(level_served_copy(Arc::clone(state), Arc::clone(handle), TRUST_COPY_TRIES, TRUST_COPY_RETRY));
+    tokio::spawn(level_served_copy(
+        Arc::clone(state),
+        Arc::clone(handle),
+        TRUST_COPY_TRIES,
+        TRUST_COPY_RETRY,
+    ));
 
     let state = Arc::clone(state);
     let handle = Arc::clone(handle);
@@ -5227,10 +5799,12 @@ fn start_serving(state: &Arc<AppState>, handle: &Arc<WarehouseHandle>) {
     tokio::spawn(async move {
         let baseline = blocking(Arc::clone(&handle), || {
             let withheld = read_withheld()?;
-            let withdrawn = !withheld.is_empty() && !bundle_utils::get_latest_bundle_path().exists();
+            let withdrawn =
+                !withheld.is_empty() && !bundle_utils::get_latest_bundle_path().exists();
 
             Ok((withheld_hashes(&withheld), withdrawn))
-        }).await;
+        })
+        .await;
 
         let seen = match baseline {
             Ok((seen, withdrawn)) => {
@@ -5241,7 +5815,10 @@ fn start_serving(state: &Arc<AppState>, handle: &Arc<WarehouseHandle>) {
                 Some(seen)
             }
             Err((_, error)) => {
-                tracing::error!(error, "the withheld record could not be read; reading it again later");
+                tracing::error!(
+                    error,
+                    "the withheld record could not be read; reading it again later"
+                );
                 None
             }
         };
@@ -5274,7 +5851,7 @@ async fn level_served_copy(
     state: Arc<AppState>,
     mut warehouse: Arc<WarehouseHandle>,
     tries: usize,
-    wait: std::time::Duration
+    wait: std::time::Duration,
 ) {
     let weak = Arc::downgrade(&warehouse);
     let root = warehouse.root.clone();
@@ -5336,11 +5913,15 @@ fn try_level_trust_copy(first: bool) -> Result<bool, HandlerError> {
         }
     };
 
-    if first && office_utils::judge_trust_copy(&anchor_bytes) == Some(office_utils::TrustCopyLevel::Unchanged) {
+    if first
+        && office_utils::judge_trust_copy(&anchor_bytes)
+            == Some(office_utils::TrustCopyLevel::Unchanged)
+    {
         return Ok(true);
     }
 
-    let Some(lock) = forklift_core::util::lock_utils::RefLock::try_acquire().map_err(internal)? else {
+    let Some(lock) = forklift_core::util::lock_utils::RefLock::try_acquire().map_err(internal)?
+    else {
         return Ok(false);
     };
     log_trust_copy(office_utils::level_trust_copy(&lock, &anchor_bytes).map_err(internal)?);
@@ -5364,9 +5945,11 @@ fn withheld_hashes(withheld: &WithheldSet) -> std::collections::BTreeSet<String>
 /// drained, so a drain and an idle let-go are not held up by it; it ends once the handle is no
 /// longer served. A record that cannot be read is read again at the next poll: the requests that
 /// read it are refused meanwhile.
-async fn watch_withheld(state: Arc<AppState>,
-                        weak: std::sync::Weak<WarehouseHandle>,
-                        mut seen: Option<std::collections::BTreeSet<String>>) {
+async fn watch_withheld(
+    state: Arc<AppState>,
+    weak: std::sync::Weak<WarehouseHandle>,
+    mut seen: Option<std::collections::BTreeSet<String>>,
+) {
     loop {
         tokio::time::sleep(WITHHELD_POLL).await;
 
@@ -5380,7 +5963,10 @@ async fn watch_withheld(state: Arc<AppState>,
         let now = match blocking(Arc::clone(&warehouse), || read_withheld()).await {
             Ok(withheld) => withheld_hashes(&withheld),
             Err((_, error)) => {
-                tracing::error!(error, "the withheld record could not be read; reading it again later");
+                tracing::error!(
+                    error,
+                    "the withheld record could not be read; reading it again later"
+                );
                 continue;
             }
         };
@@ -5457,7 +6043,13 @@ async fn redaction_round(state: &Arc<AppState>, warehouse: &Arc<WarehouseHandle>
 ///
 /// A write that applied nothing leaves the rebuild here, so a steady stream of them does not put
 /// it off.
-fn finish_round(state: &Arc<AppState>, warehouse: &Arc<WarehouseHandle>, applied: bool, held_back: bool, owed: bool) {
+fn finish_round(
+    state: &Arc<AppState>,
+    warehouse: &Arc<WarehouseHandle>,
+    applied: bool,
+    held_back: bool,
+    owed: bool,
+) {
     use std::sync::atomic::Ordering;
 
     // An asked-for rebuild (`rebuild_again`) is carried on as one an apply calls for is: one the
@@ -5505,18 +6097,25 @@ async fn delete_applied_content(state: &AppState, warehouse: &Arc<WarehouseHandl
         return false;
     }
 
-    match blocking(Arc::clone(warehouse), || redaction_deleter::applied_copies().map_err(internal)).await {
+    match blocking(Arc::clone(warehouse), || redaction_deleter::applied_copies().map_err(internal))
+        .await
+    {
         Ok(copies) if !copies.owes_deletion() => return false,
         Ok(_) => {}
         Err((_, error)) => {
-            tracing::error!(error, "which redacted content is held could not be told; its deletion is owed");
+            tracing::error!(
+                error,
+                "which redacted content is held could not be told; its deletion is owed"
+            );
             return true;
         }
     }
 
     // A rebuild running now would hold the drain open; it ends first.
     let rebuilding = tokio::time::Instant::now() + REBUILD_WAIT;
-    while warehouse.bundling.load(std::sync::atomic::Ordering::SeqCst) && tokio::time::Instant::now() < rebuilding {
+    while warehouse.bundling.load(std::sync::atomic::Ordering::SeqCst)
+        && tokio::time::Instant::now() < rebuilding
+    {
         tokio::time::sleep(DRAIN_POLL).await;
     }
 
@@ -5537,8 +6136,12 @@ async fn delete_applied_content(state: &AppState, warehouse: &Arc<WarehouseHandl
     }
 
     let worker = Arc::clone(warehouse);
-    let (deletion, holds_store) = tokio::task::spawn_blocking(move || delete_drained(&worker, store_lock)).await
-        .unwrap_or_else(|error| (Err(NotDeleted::Failed(format!("The deletion task failed: {}", error))), false));
+    let (deletion, holds_store) =
+        tokio::task::spawn_blocking(move || delete_drained(&worker, store_lock))
+            .await
+            .unwrap_or_else(|error| {
+                (Err(NotDeleted::Failed(format!("The deletion task failed: {}", error))), false)
+            });
 
     let owed = match deletion {
         Ok(deletion) => {
@@ -5574,7 +6177,11 @@ async fn delete_applied_content(state: &AppState, warehouse: &Arc<WarehouseHandl
 ///
 /// # Returns
 /// Whether the warehouse is drained. When it is not, the mark is withdrawn.
-async fn drain(state: &AppState, warehouse: &Arc<WarehouseHandle>, wait: std::time::Duration) -> bool {
+async fn drain(
+    state: &AppState,
+    warehouse: &Arc<WarehouseHandle>,
+    wait: std::time::Duration,
+) -> bool {
     use std::sync::atomic::Ordering;
 
     let Ok(registry) = state.warehouses.lock() else {
@@ -5616,7 +6223,9 @@ fn undrain(state: &AppState, warehouse: &WarehouseHandle) {
 fn deletion_owed(not_deleted: NotDeleted) -> bool {
     match not_deleted {
         NotDeleted::Held(error) => tracing::warn!(error, "deleting redacted content is owed"),
-        NotDeleted::Failed(error) => tracing::error!(error, "deleting redacted content failed; a later round tries again"),
+        NotDeleted::Failed(error) => {
+            tracing::error!(error, "deleting redacted content failed; a later round tries again")
+        }
     }
 
     true
@@ -5631,7 +6240,9 @@ fn take_store_lock() -> Result<lock_utils::StoreLock, NotDeleted> {
     // its next step, which tells a command's user to run it again: the server retries by itself.
     match lock_utils::StoreLock::acquire() {
         Ok(lock) => Ok(lock),
-        Err(forklift_core::error::CoreError::Refusal { message, .. }) => Err(NotDeleted::Held(message)),
+        Err(forklift_core::error::CoreError::Refusal { message, .. }) => {
+            Err(NotDeleted::Held(message))
+        }
         Err(forklift_core::error::CoreError::Other(fault)) => Err(NotDeleted::Failed(fault)),
     }
 }
@@ -5659,14 +6270,17 @@ enum NotDeleted {
 /// The deletion, or why it did not land ([`NotDeleted`]), and whether the handle holds its shared
 /// store-access hold again: when it was released and another process took the exclusive side
 /// before it was taken back, it does not.
-fn delete_drained(warehouse: &WarehouseHandle,
-                  store_lock: lock_utils::StoreLock) -> (Result<redaction_deleter::Deletion, NotDeleted>, bool) {
+fn delete_drained(
+    warehouse: &WarehouseHandle,
+    store_lock: lock_utils::StoreLock,
+) -> (Result<redaction_deleter::Deletion, NotDeleted>, bool) {
     let _scope = StorageRootScope::enter(&warehouse.root);
 
     let Some(serve_lock) = warehouse._serve_lock.as_ref() else {
         return (Err(NotDeleted::Failed("The warehouse is not served.".to_string())), true);
     };
-    let mut store_access = warehouse.store_access.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut store_access =
+        warehouse.store_access.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let deletion = (|| {
         // `store_lock` was taken before the shared hold is let go, so other maintenance refuses
@@ -5679,8 +6293,13 @@ fn delete_drained(warehouse: &WarehouseHandle,
             .map_err(NotDeleted::Failed)?
             .map_err(NotDeleted::Held)?;
 
-        redaction_deleter::delete_applied(&store_lock, serve_lock, &exclusive, &progress_utils::Progress::NONE)
-            .map_err(NotDeleted::Failed)
+        redaction_deleter::delete_applied(
+            &store_lock,
+            serve_lock,
+            &exclusive,
+            &progress_utils::Progress::NONE,
+        )
+        .map_err(NotDeleted::Failed)
     })();
 
     pack_utils::forget_warehouse();
@@ -5717,10 +6336,11 @@ async fn retake_store_access(warehouse: &Arc<WarehouseHandle>) {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
         let worker = Arc::clone(warehouse);
-        let retaken = tokio::task::spawn_blocking(move || retake_once(&worker)).await
-            .unwrap_or_else(|e| {
+        let retaken =
+            tokio::task::spawn_blocking(move || retake_once(&worker)).await.unwrap_or_else(|e| {
                 let error = format!("The retake of the store-access hold did not finish: {}", e);
-                *warehouse.retake_fault.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.clone());
+                *warehouse.retake_fault.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(error.clone());
                 Err(error)
             });
 
@@ -5754,7 +6374,8 @@ async fn retake_store_access(warehouse: &Arc<WarehouseHandle>) {
 /// * `Err(String)`  - The sidecar could not be opened or locked.
 fn retake_once(warehouse: &WarehouseHandle) -> Result<bool, String> {
     let _scope = StorageRootScope::enter(&warehouse.root);
-    let mut store_access = warehouse.store_access.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut store_access =
+        warehouse.store_access.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     take_shared_back(warehouse, &mut store_access)
 }
@@ -5767,9 +6388,13 @@ fn retake_once(warehouse: &WarehouseHandle) -> Result<bool, String> {
 /// * `Ok(true)`     - The shared hold is the handle's again.
 /// * `Ok(false)`    - Another process still holds the store exclusively.
 /// * `Err(String)`  - The sidecar could not be opened or locked.
-fn take_shared_back(warehouse: &WarehouseHandle, store_access: &mut Option<StoreAccessLock>) -> Result<bool, String> {
+fn take_shared_back(
+    warehouse: &WarehouseHandle,
+    store_access: &mut Option<StoreAccessLock>,
+) -> Result<bool, String> {
     let tried = StoreAccessLock::try_shared_or_held();
-    *warehouse.retake_fault.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = tried.as_ref().err().cloned();
+    *warehouse.retake_fault.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+        tried.as_ref().err().cloned();
 
     match tried? {
         Ok(hold) => {
@@ -5795,7 +6420,7 @@ fn take_shared_back(warehouse: &WarehouseHandle, store_access: &mut Option<Store
 /// * `Err(JoinError)`    - The storage task itself failed: the caller decides whether a panic is
 ///                         raised again ([`apply_discharging`]).
 async fn apply_redactions(
-    warehouse: Arc<WarehouseHandle>
+    warehouse: Arc<WarehouseHandle>,
 ) -> Result<Result<ApplyOutcome, HandlerError>, tokio::task::JoinError> {
     scoped_storage_task(warehouse, || {
         ref_write_test_checkpoint(APPLY_SEAM);
@@ -5812,7 +6437,9 @@ async fn apply_redactions(
         // Damage leaves a redaction undecided until the operator repairs it, so it is answered as
         // the damage, coded, not as a scan to retry.
         if let Some(damage) = statuses.iter().find_map(|status| match &status.state {
-            applied_redactions::RedactionState::Undecided(why) if is_damage(why) => Some(why.clone()),
+            applied_redactions::RedactionState::Undecided(why) if is_damage(why) => {
+                Some(why.clone())
+            }
             _ => None,
         }) {
             return Err(damage_refusal(damage));
@@ -5820,13 +6447,18 @@ async fn apply_redactions(
 
         let undecided = statuses.iter().find_map(|status| match &status.state {
             applied_redactions::RedactionState::Undecided(why) => Some(format!(
-                "Whether anything names the content of redaction {} could not be told: {}", status.hash, why
+                "Whether anything names the content of redaction {} could not be told: {}",
+                status.hash, why
             )),
             _ => None,
         });
 
-        Ok(ApplyOutcome { applied: read_applied()?.hashes().any(|hash| !before.contains(hash)), undecided })
-    }).await
+        Ok(ApplyOutcome {
+            applied: read_applied()?.hashes().any(|hash| !before.contains(hash)),
+            undecided,
+        })
+    })
+    .await
 }
 
 /// What [`apply_redactions`] did.
@@ -5850,7 +6482,7 @@ struct ApplyOutcome {
 /// back for a request's caller to raise again once that caller has settled too
 /// ([`StorageFailure`]).
 async fn apply_discharging(
-    warehouse: &Arc<WarehouseHandle>
+    warehouse: &Arc<WarehouseHandle>,
 ) -> (bool, Result<(), String>, StorageFailure) {
     use std::sync::atomic::Ordering;
 
@@ -5870,7 +6502,8 @@ async fn apply_discharging(
         Err((_, error)) => {
             let damage = is_damage(&error).then(|| error.clone());
             let wake = damage.is_some();
-            *warehouse.apply_damage.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = damage;
+            *warehouse.apply_damage.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                damage;
 
             if wake {
                 warehouse.applies_wake.notify_waiters();
@@ -5939,7 +6572,9 @@ fn applies_settled(warehouse: &WarehouseHandle) -> Result<bool, HandlerError> {
         return Ok(true);
     }
 
-    if let Some(damage) = warehouse.apply_damage.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone() {
+    if let Some(damage) =
+        warehouse.apply_damage.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    {
         return Err(damage_refusal(damage));
     }
 
@@ -6053,7 +6688,11 @@ fn queue_rebuild(state: &Arc<AppState>, warehouse: &Arc<WarehouseHandle>) {
 
 /// Run one build of `warehouse`'s bundle with `permit`, when one is still asked for, then give
 /// the rebuild up ([`finish_rebuild`]). The caller set `bundling`.
-async fn run_rebuild(state: &Arc<AppState>, warehouse: Arc<WarehouseHandle>, permit: tokio::sync::OwnedSemaphorePermit) {
+async fn run_rebuild(
+    state: &Arc<AppState>,
+    warehouse: Arc<WarehouseHandle>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) {
     use std::sync::atomic::Ordering;
 
     // This build starts after whatever asked for it, so it serves that ask.
@@ -6068,7 +6707,8 @@ async fn run_rebuild(state: &Arc<AppState>, warehouse: Arc<WarehouseHandle>, per
             bundle_build_test_checkpoint(&worker.root);
 
             bundle_utils::build_bundle()
-        }).await;
+        })
+        .await;
 
         match result {
             Ok(Ok(stats)) => tracing::info!(
@@ -6095,7 +6735,8 @@ fn finish_rebuild(state: &Arc<AppState>, warehouse: &Arc<WarehouseHandle>) {
 
     warehouse.bundling.store(false, Ordering::SeqCst);
 
-    if warehouse.rebuild_again.load(Ordering::SeqCst) && !warehouse.draining.load(Ordering::SeqCst) {
+    if warehouse.rebuild_again.load(Ordering::SeqCst) && !warehouse.draining.load(Ordering::SeqCst)
+    {
         queue_rebuild(state, warehouse);
     }
 }
@@ -6106,10 +6747,12 @@ fn finish_rebuild(state: &Arc<AppState>, warehouse: &Arc<WarehouseHandle>) {
 /// configured) which of the requested names this caller may see. No hook — or nothing
 /// the caller may see — is an empty map, and the client shows the pseudonymous
 /// identifiers. This only ever feeds display; it is never a verification input.
-async fn post_resolve(State(state): State<Arc<AppState>>,
-                      Extension(principal): Extension<Principal>,
-                      Path(params): Path<PathParams>,
-                      Json(request): Json<ResolveRequest<'static>>) -> Response {
+async fn post_resolve(
+    State(state): State<Arc<AppState>>,
+    Extension(principal): Extension<Principal>,
+    Path(params): Path<PathParams>,
+    Json(request): Json<ResolveRequest<'static>>,
+) -> Response {
     // A request against a warehouse that does not exist is a `404`, like every other
     // endpoint (resolution reads no warehouse state, but the route is warehouse-scoped).
     if let Err(error) = resolve_warehouse(&state, &params) {
@@ -6149,11 +6792,15 @@ async fn post_resolve(State(state): State<Arc<AppState>>,
 
     let names = match post_hook(&state, hook, "resolution", &hook_request).await {
         Ok(response) if response.status().is_success() => {
-            match body_utils::read_json_capped::<ResolutionHookResponse>(response, answer_cap).await {
+            match body_utils::read_json_capped::<ResolutionHookResponse>(response, answer_cap).await
+            {
                 // Only what was asked is answered: a directory naming identifiers outside the
                 // request does not reach the client. The identifiers are sorted and distinct.
-                Ok(answer) => answer.names.into_iter()
-                    .filter(|(id, _)| hook_request.identifiers.binary_search(id).is_ok()).collect(),
+                Ok(answer) => answer
+                    .names
+                    .into_iter()
+                    .filter(|(id, _)| hook_request.identifiers.binary_search(id).is_ok())
+                    .collect(),
                 Err(e) => {
                     tracing::warn!(hook = %hook_url_shown(&hook.url), error = %hook_answer_error(e),
                         "the resolution hook's answer is unreadable, oversized or malformed; showing pseudonyms");
@@ -6185,23 +6832,22 @@ async fn post_resolve(State(state): State<Arc<AppState>>,
 /// applied redaction cuts every download of the bundle it withdrew, which may hold the content, and
 /// the redaction deleter's drain cuts whatever still streams. The client sees a download cut off,
 /// and its resume finds the bundle gone or replaced.
-fn bundle_body(file: tokio::fs::File,
-               length: u64,
-               warehouse: Arc<WarehouseHandle>,
-               cut: tokio_util::sync::CancellationToken) -> Body {
+fn bundle_body(
+    file: tokio::fs::File,
+    length: u64,
+    warehouse: Arc<WarehouseHandle>,
+    cut: tokio_util::sync::CancellationToken,
+) -> Body {
     use tokio_stream::StreamExt;
 
     let (sender, receiver) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(4);
 
-    let body = CutBody {
-        receiver,
-        cut: Box::pin(cut.clone().cancelled_owned()),
-        ended: false,
-    };
+    let body = CutBody { receiver, cut: Box::pin(cut.clone().cancelled_owned()), ended: false };
 
     tokio::spawn(async move {
         let _warehouse = warehouse;
-        let mut chunks = tokio_util::io::ReaderStream::new(tokio::io::AsyncReadExt::take(file, length));
+        let mut chunks =
+            tokio_util::io::ReaderStream::new(tokio::io::AsyncReadExt::take(file, length));
 
         loop {
             let chunk = tokio::select! {
@@ -6240,8 +6886,10 @@ struct CutBody {
 impl tokio_stream::Stream for CutBody {
     type Item = std::io::Result<Bytes>;
 
-    fn poll_next(mut self: std::pin::Pin<&mut Self>,
-                 context: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
         use std::future::Future;
 
         if self.ended {
@@ -6250,7 +6898,9 @@ impl tokio_stream::Stream for CutBody {
 
         if self.cut.as_mut().poll(context).is_ready() {
             self.ended = true;
-            return std::task::Poll::Ready(Some(Err(std::io::Error::other("the bundle download was cut"))));
+            return std::task::Poll::Ready(Some(Err(std::io::Error::other(
+                "the bundle download was cut",
+            ))));
         }
 
         self.receiver.poll_recv(context)
@@ -6278,9 +6928,11 @@ fn cut_bundle_downloads(warehouse: &WarehouseHandle) {
 /// A file in another version than this build writes — one built before an upgrade — is answered
 /// `404`, as if none were built, with a warning naming the rebuild: a client would only download it
 /// to refuse it, then fall back to fetching objects anyway.
-async fn get_bundle(State(state): State<Arc<AppState>>,
-                    headers: HeaderMap,
-                    Path(params): Path<PathParams>) -> Response {
+async fn get_bundle(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(params): Path<PathParams>,
+) -> Response {
     let warehouse = match resolve_warehouse(&state, &params) {
         Ok(warehouse) => warehouse,
         Err(error) => return error_response(error),
@@ -6292,7 +6944,8 @@ async fn get_bundle(State(state): State<Arc<AppState>>,
 
     // Taken before the bundle is opened: an apply withdraws the bundle before it cuts the
     // downloads, so a download that takes the token after the cut finds no bundle to open.
-    let cut = warehouse.bundle_cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    let cut =
+        warehouse.bundle_cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
 
     // Resolved before a drain's mark, but took the token after its cut: the drain waits for this
     // request, so it stops here rather than stream past the cut.
@@ -6310,9 +6963,14 @@ async fn get_bundle(State(state): State<Arc<AppState>>,
     let mut file = match tokio::fs::File::open(&path).await {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return error_response((StatusCode::NOT_FOUND, "No bundle has been built.".to_string()));
+            return error_response((
+                StatusCode::NOT_FOUND,
+                "No bundle has been built.".to_string(),
+            ));
         }
-        Err(e) => return error_response(internal(format!("Error while opening the bundle: {}", e))),
+        Err(e) => {
+            return error_response(internal(format!("Error while opening the bundle: {}", e)));
+        }
     };
 
     bundle_open_test_checkpoint(&warehouse.root);
@@ -6328,17 +6986,22 @@ async fn get_bundle(State(state): State<Arc<AppState>>,
                 (or the next automatic rebuild, when --rebuild-after-lifts is set)"
             );
             return error_response((
-                StatusCode::NOT_FOUND, "No bundle in the current format has been built.".to_string()
+                StatusCode::NOT_FOUND,
+                "No bundle in the current format has been built.".to_string(),
             ));
         }
-        Err(e) => return error_response(internal(format!("Error while reading the bundle: {}", e))),
+        Err(e) => {
+            return error_response(internal(format!("Error while reading the bundle: {}", e)));
+        }
     }
 
     // The validator and the length come from the handle that streams, never from the path: a
     // rebuild renamed over the path after the open must not lend this response its tag.
     let metadata = match file.metadata().await {
         Ok(metadata) => metadata,
-        Err(e) => return error_response(internal(format!("Error while reading the bundle: {}", e))),
+        Err(e) => {
+            return error_response(internal(format!("Error while reading the bundle: {}", e)));
+        }
     };
     let length = metadata.len();
     let etag = bundle_etag(&metadata);
@@ -6361,16 +7024,21 @@ async fn get_bundle(State(state): State<Arc<AppState>>,
     let mut response = bundle_body(file, length - offset, warehouse, cut).into_response();
     let response_headers = response.headers_mut();
 
-    response_headers.insert(axum::http::header::CONTENT_TYPE,
-                            HeaderValue::from_static("application/octet-stream"));
+    response_headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
     // Its packs are already compressed; the compression layer must not re-wrap them.
-    response_headers.insert(axum::http::header::CONTENT_ENCODING, HeaderValue::from_static("identity"));
+    response_headers
+        .insert(axum::http::header::CONTENT_ENCODING, HeaderValue::from_static("identity"));
     response_headers.insert(axum::http::header::CONTENT_LENGTH, HeaderValue::from(length - offset));
     response_headers.insert(axum::http::header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
 
     if let Some(etag) = etag {
-        response_headers.insert(axum::http::header::ETAG,
-                                HeaderValue::from_str(&etag).expect("a quoted run of hex digits"));
+        response_headers.insert(
+            axum::http::header::ETAG,
+            HeaderValue::from_str(&etag).expect("a quoted run of hex digits"),
+        );
     }
 
     let content_range = match range {
@@ -6386,8 +7054,10 @@ async fn get_bundle(State(state): State<Arc<AppState>>,
     };
 
     if let Some(content_range) = content_range {
-        response.headers_mut().insert(axum::http::header::CONTENT_RANGE,
-                                      HeaderValue::from_str(&content_range).expect("digits and punctuation"));
+        response.headers_mut().insert(
+            axum::http::header::CONTENT_RANGE,
+            HeaderValue::from_str(&content_range).expect("digits and punctuation"),
+        );
     }
 
     response
@@ -6549,19 +7219,21 @@ mod tests {
         for message in [framed.clone(), format!("Error while reading the tree: {}", framed)] {
             let (status, body) = internal(message);
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-            let (code, human, next_step) = forklift_core::error::deframe(&body).expect("a framed refusal");
+            let (code, human, next_step) =
+                forklift_core::error::deframe(&body).expect("a framed refusal");
             assert_eq!((code, next_step), ("object_unreadable", "forklift heal"));
             assert!(!human.contains("/srv/wh"), "{}", human);
         }
     }
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use axum::routing::post;
-    use forklift_core::globals::{StorageRootScope, FOLDER_NAME_FORKLIFT_ROOT};
+    use forklift_core::globals::{FOLDER_NAME_FORKLIFT_ROOT, StorageRootScope};
     use forklift_core::model::operator::Operator;
     use forklift_core::model::tree_item::TreeItem;
+    use forklift_core::util::office_utils::{
+        IdentityClass, OfficeState, Role, TrustAnchor, UserRecord,
+    };
     use forklift_core::util::{office_utils, scope_utils, warehouse_utils};
-    use forklift_core::util::office_utils::{IdentityClass, OfficeState, Role, TrustAnchor, UserRecord};
-
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     /// Establish `anchor` over whatever office this warehouse holds, as a fixture would without
     /// an enrollment ceremony.
@@ -6579,7 +7251,8 @@ mod tests {
             // moves both in the install: the checked read would take that born office for a lost
             // anchor.
             mode: office_utils::TrustReadMode::Adopt,
-        }).map(|_| ())
+        })
+        .map(|_| ())
     }
     /// The durable-taint machinery (module `taint_utils` in `forklift_core`) is activation-gated
     /// all-or-nothing: a process that taints or gates existence checks without ever healing them
@@ -6646,7 +7319,10 @@ mod tests {
     #[test]
     fn a_hook_url_is_shown_by_scheme_host_and_port() {
         for (url, shown) in [
-            ("https://user:pw-7f3a@hooks.example:8443/path-7f3a?key=q-7f3a#f-7f3a", "https://hooks.example:8443"),
+            (
+                "https://user:pw-7f3a@hooks.example:8443/path-7f3a?key=q-7f3a#f-7f3a",
+                "https://hooks.example:8443",
+            ),
             ("http://hooks.example/path-7f3a", "http://hooks.example"),
             ("https://hooks.example:443/", "https://hooks.example"),
             ("unix:/run/secret-7f3a", "a URL that is not http or https with a host"),
@@ -6669,15 +7345,30 @@ mod tests {
         let url = format!("http://user:pw-7f3a@127.0.0.1:{}/path-7f3a?key=q-7f3a", port);
 
         let error = reqwest::Client::new().post(&url).send().await.unwrap_err();
-        assert!(format!("{}", error).contains("path-7f3a"), "the fixture's error carries the URL: {}", error);
+        assert!(
+            format!("{}", error).contains("path-7f3a"),
+            "the fixture's error carries the URL: {}",
+            error
+        );
         let failure = hook_failure("admission", &url, error);
-        assert!(failure.starts_with(&format!("The admission hook at http://127.0.0.1:{} failed: ", port)), "{}", failure);
+        assert!(
+            failure
+                .starts_with(&format!("The admission hook at http://127.0.0.1:{} failed: ", port)),
+            "{}",
+            failure
+        );
         assert!(!failure.contains("7f3a"), "{}", failure);
 
-        assert!(failure.contains("error sending request: "), "the cause follows the kind: {}", failure);
+        assert!(
+            failure.contains("error sending request: "),
+            "the cause follows the kind: {}",
+            failure
+        );
 
         let error = reqwest::Client::new().post(&url).send().await.unwrap_err();
-        let answer = hook_answer_error(body_utils::JsonReadError::Body(body_utils::BodyReadError::Transport(error)));
+        let answer = hook_answer_error(body_utils::JsonReadError::Body(
+            body_utils::BodyReadError::Transport(error),
+        ));
         assert!(answer.starts_with("error sending request: "), "{}", answer);
         assert!(!answer.contains("7f3a"), "{}", answer);
 
@@ -6685,7 +7376,11 @@ mod tests {
         let Err(parse) = serde_json::from_str::<AuthenticationHookResponse>("\"7f3a\"") else {
             panic!("a JSON string is not an authentication answer");
         };
-        assert!(parse.to_string().contains("7f3a"), "the fixture's error quotes the answer: {}", parse);
+        assert!(
+            parse.to_string().contains("7f3a"),
+            "the fixture's error quotes the answer: {}",
+            parse
+        );
         let answer = hook_answer_error(body_utils::JsonReadError::Parse(parse));
         assert_eq!(answer, "the answer is not the expected JSON (Data error at line 1, column 6)");
     }
@@ -6714,11 +7409,17 @@ mod tests {
     /// classified refusal through at `500` → its path and `forklift heal` reach the client → red.
     #[tokio::test]
     async fn a_500_answers_a_fixed_text_and_no_code() {
-        let plain = "Error while reading \"/srv/wh/.forklift/objects/pack/x.idx\": denied".to_string();
+        let plain =
+            "Error while reading \"/srv/wh/.forklift/objects/pack/x.idx\": denied".to_string();
 
         let body = body_text(error_response(server_fault(plain.clone()))).await;
         let error: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(error["error"], "The server failed to answer the request. Its operator can find the cause in the server's log.", "{}", body);
+        assert_eq!(
+            error["error"],
+            "The server failed to answer the request. Its operator can find the cause in the server's log.",
+            "{}",
+            body
+        );
         assert!(error.get("code").is_none() && error.get("next_step").is_none(), "{}", body);
         assert!(!body.contains("/srv/wh"), "{}", body);
 
@@ -6726,15 +7427,25 @@ mod tests {
             forklift_core::error::RefusalCode::RefDamaged,
             "The ref of pallet \"main\" (\"/srv/wh/.forklift/pallets/main\") is damaged.",
             "forklift heal",
-        ).into();
+        )
+        .into();
         let body = body_text(error_response(server_fault(framed))).await;
         let error: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(error["error"], "The server failed to answer the request. Its operator can find the cause in the server's log.", "{}", body);
+        assert_eq!(
+            error["error"],
+            "The server failed to answer the request. Its operator can find the cause in the server's log.",
+            "{}",
+            body
+        );
         assert!(error.get("code").is_none() && error.get("next_step").is_none(), "{}", body);
         assert!(!body.contains("/srv/wh") && !body.contains("heal"), "{}", body);
 
         let body = body_text(error_response((StatusCode::UNPROCESSABLE_ENTITY, plain))).await;
-        assert!(body.contains("/srv/wh/.forklift/objects/pack/x.idx"), "another status keeps its message: {}", body);
+        assert!(
+            body.contains("/srv/wh/.forklift/objects/pack/x.idx"),
+            "another status keeps its message: {}",
+            body
+        );
     }
 
     /// A batch asking for an object over the ceiling (one stored before the ceiling existed) is
@@ -6747,15 +7458,25 @@ mod tests {
     async fn a_batch_over_the_object_ceiling_is_a_422_with_its_code() {
         let fixture = OfficeFixture::genesis("batch-giant");
         let state = Arc::new(single_mode_state(fixture.root.clone()));
-        let giant = forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
-            &forklift_core::model::blob::Blob { content: vec![0u8; object_utils::MAX_OBJECT_BYTES + 1] },
-        );
-        object_utils::store_object_stream(&giant.hash, &mut std::io::Cursor::new(&giant.content), giant.content.len() as u64)
-            .expect("the giant stores through the unchecked stream path");
+        let giant =
+            forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
+                &forklift_core::model::blob::Blob {
+                    content: vec![0u8; object_utils::MAX_OBJECT_BYTES + 1],
+                },
+            );
+        object_utils::store_object_stream(
+            &giant.hash,
+            &mut std::io::Cursor::new(&giant.content),
+            giant.content.len() as u64,
+        )
+        .expect("the giant stores through the unchecked stream path");
 
         let response = post_objects_batch(
-            State(state), Path(PathParams::new()), Json(MissingObjectsRequest { hashes: vec![giant.hash.clone()] }),
-        ).await;
+            State(state),
+            Path(PathParams::new()),
+            Json(MissingObjectsRequest { hashes: vec![giant.hash.clone()] }),
+        )
+        .await;
 
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = body_text(response).await;
@@ -6763,10 +7484,16 @@ mod tests {
         assert_eq!(error["code"], "oversized_transport_unsupported", "{}", body);
 
         let damaged: String = forklift_core::error::CoreError::refusal(
-            forklift_core::error::RefusalCode::RefDamaged, "damaged", "forklift heal",
-        ).into();
+            forklift_core::error::RefusalCode::RefDamaged,
+            "damaged",
+            "forklift heal",
+        )
+        .into();
         assert_eq!(bundle_refusal(damaged).0, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(bundle_refusal("Error while reading x".to_string()).0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            bundle_refusal("Error while reading x".to_string()).0,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 
     /// A served batch stops at 32 MiB of object bytes, marked as cut at the budget, and the rest
@@ -6796,21 +7523,44 @@ mod tests {
         for (what, asked, carried, marked) in [
             ("cut", vec![&nearly, &crossing, &left_out], vec![&nearly, &crossing], true),
             ("asked again", vec![&left_out], vec![&left_out], false),
-            ("only absent ones left", vec![&nearly, &crossing, &absent], vec![&nearly, &crossing], false),
+            (
+                "only absent ones left",
+                vec![&nearly, &crossing, &absent],
+                vec![&nearly, &crossing],
+                false,
+            ),
         ] {
-            let request = MissingObjectsRequest { hashes: asked.iter().map(|hash| hash.to_string()).collect() };
-            let response = reqwest::Client::new().post(format!("http://{}/v1/objects/batch", addr))
-                .json(&request).send().await.unwrap();
+            let request = MissingObjectsRequest {
+                hashes: asked.iter().map(|hash| hash.to_string()).collect(),
+            };
+            let response = reqwest::Client::new()
+                .post(format!("http://{}/v1/objects/batch", addr))
+                .json(&request)
+                .send()
+                .await
+                .unwrap();
 
             assert_eq!(response.status().as_u16(), 200, "{}", what);
-            let mark = response.headers().get("forklift-batch").map(|value| value.to_str().unwrap().to_string());
+            let mark = response
+                .headers()
+                .get("forklift-batch")
+                .map(|value| value.to_str().unwrap().to_string());
             assert_eq!(mark.as_deref(), marked.then_some("budget"), "{}", what);
 
-            let bytes = forklift_core::util::body_utils::read_body_capped(response, 1024 * 1024).await.ok().unwrap();
+            let bytes = forklift_core::util::body_utils::read_body_capped(response, 1024 * 1024)
+                .await
+                .ok()
+                .unwrap();
             let (_landing, _scope) = trust_warehouse("batch-budget-landing");
-            bundle_utils::import_streamed_bundle(std::io::Cursor::new(&bytes), request.hashes.iter().cloned().collect()).unwrap();
-            let landed: Vec<&String> = asked.into_iter()
-                .filter(|hash| forklift_core::util::file_utils::does_object_exist(hash).unwrap()).collect();
+            bundle_utils::import_streamed_bundle(
+                std::io::Cursor::new(&bytes),
+                request.hashes.iter().cloned().collect(),
+            )
+            .unwrap();
+            let landed: Vec<&String> = asked
+                .into_iter()
+                .filter(|hash| forklift_core::util::file_utils::does_object_exist(hash).unwrap())
+                .collect();
             assert_eq!(landed, carried, "{}", what);
         }
     }
@@ -6824,11 +7574,13 @@ mod tests {
 
         let (root, _scope) = trust_warehouse("object-shared");
         // Small enough for the read cache to keep: an object it does not keep has no shared buffer.
-        let mut blob = forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
-            &forklift_core::model::blob::Blob { content: vec![7u8; 64 * 1024] },
-        );
+        let mut blob =
+            forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
+                &forklift_core::model::blob::Blob { content: vec![7u8; 64 * 1024] },
+            );
         blob.store().unwrap();
-        let cached = forklift_core::util::file_utils::retrieve_object_by_hash_shared(&blob.hash).unwrap();
+        let cached =
+            forklift_core::util::file_utils::retrieve_object_by_hash_shared(&blob.hash).unwrap();
         let mut params = PathParams::new();
         params.insert("hash".to_string(), blob.hash.clone());
 
@@ -6862,7 +7614,12 @@ mod tests {
     fn credentials(static_token: Option<&str>, operators: &[(&str, &str)]) -> Credentials {
         Credentials::new(
             static_token.map(|token| TokenDigest::of_token(token).unwrap()),
-            operators.iter().map(|(token, identifier)| (TokenDigest::of_token(token).unwrap(), identifier.to_string())).collect(),
+            operators
+                .iter()
+                .map(|(token, identifier)| {
+                    (TokenDigest::of_token(token).unwrap(), identifier.to_string())
+                })
+                .collect(),
         )
         .unwrap()
     }
@@ -6889,7 +7646,7 @@ mod tests {
             resolution_hook: None,
             http: build_hook_client().expect(
                 "the hook HTTP client must build with this module's fixed config: only a \
-                malformed TLS/proxy setting could fail this, and none is set here"
+                malformed TLS/proxy setting could fail this, and none is set here",
             ),
             authentication_cache: Mutex::new(HashMap::new()),
             authentication_cache_ttl: std::time::Duration::from_secs(60),
@@ -6933,7 +7690,10 @@ mod tests {
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
 
         let path = std::env::temp_dir().join(format!(
-            "forklift-server-test-{}-{}-{}", name, std::process::id(), id
+            "forklift-server-test-{}-{}-{}",
+            name,
+            std::process::id(),
+            id
         ));
         let _ = forklift_core::util::file_utils::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
@@ -6944,27 +7704,32 @@ mod tests {
     /// body, recording the most recent request body it received and how many requests it
     /// has handled. The hook protocol is ordinary HTTP, so this is a faithful stand-in for
     /// a hosting provider's hook endpoint — no subprocess needed.
-    async fn spawn_hook(status: StatusCode, body: &'static str)
-        -> (String, Arc<Mutex<Vec<u8>>>, Arc<AtomicUsize>) {
+    async fn spawn_hook(
+        status: StatusCode,
+        body: &'static str,
+    ) -> (String, Arc<Mutex<Vec<u8>>>, Arc<AtomicUsize>) {
         let received = Arc::new(Mutex::new(Vec::new()));
         let hits = Arc::new(AtomicUsize::new(0));
 
         let received_for_handler = Arc::clone(&received);
         let hits_for_handler = Arc::clone(&hits);
 
-        let app = Router::new().route("/hook", post(move |bytes: Bytes| {
-            let received = Arc::clone(&received_for_handler);
-            let hits = Arc::clone(&hits_for_handler);
+        let app = Router::new().route(
+            "/hook",
+            post(move |bytes: Bytes| {
+                let received = Arc::clone(&received_for_handler);
+                let hits = Arc::clone(&hits_for_handler);
 
-            async move {
-                if let Ok(mut guard) = received.lock() {
-                    *guard = bytes.to_vec();
+                async move {
+                    if let Ok(mut guard) = received.lock() {
+                        *guard = bytes.to_vec();
+                    }
+                    hits.fetch_add(1, Ordering::SeqCst);
+
+                    (status, body).into_response()
                 }
-                hits.fetch_add(1, Ordering::SeqCst);
-
-                (status, body).into_response()
-            }
-        }));
+            }),
+        );
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -7043,12 +7808,18 @@ mod tests {
 
     /// Send a request head announcing `content_length` bytes, and none of them. Returns the open
     /// connection, so the caller decides what to send next.
-    async fn send_head(addr: std::net::SocketAddr, method: &str, path: &str, token: Option<&str>,
-                       content_length: usize) -> tokio::net::TcpStream {
+    async fn send_head(
+        addr: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        content_length: usize,
+    ) -> tokio::net::TcpStream {
         use tokio::io::AsyncWriteExt;
 
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let authorization = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+        let authorization =
+            token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
         let head = format!(
             "{method} {path} HTTP/1.1\r\nHost: test\r\n{authorization}\
             Content-Type: application/json\r\nContent-Length: {content_length}\r\n\r\n"
@@ -7072,7 +7843,8 @@ mod tests {
                 assert!(count > 0, "the connection closed with no response");
                 received.extend_from_slice(&chunk[..count]);
             }
-        }).await;
+        })
+        .await;
 
         assert!(read.is_ok(), "no response while the body was owed: the server is waiting for it");
 
@@ -7081,7 +7853,11 @@ mod tests {
     }
 
     fn token_state(mode: ServeMode) -> Arc<AppState> {
-        Arc::new(AppState { credentials: credentials(Some("the-token"), &[]), open: false, ..base_state(mode) })
+        Arc::new(AppState {
+            credentials: credentials(Some("the-token"), &[]),
+            open: false,
+            ..base_state(mode)
+        })
     }
 
     fn verb_name(verb: Verb) -> &'static str {
@@ -7130,7 +7906,8 @@ mod tests {
     fn registered_routes(multi: bool) -> Vec<(&'static RouteEntry, String)> {
         let prefix = if multi { "/warehouses/w1/v1" } else { "/v1" };
 
-        ROUTES.iter()
+        ROUTES
+            .iter()
             .filter(|entry| entry.modes.includes(multi))
             .map(|entry| {
                 let path = concrete_path(entry.path);
@@ -7199,7 +7976,8 @@ mod tests {
                 assert!(count > 0, "the connection closed with no response");
                 received.extend_from_slice(&chunk[..count]);
             }
-        }).await;
+        })
+        .await;
 
         assert!(read.is_ok(), "no response while the body was owed: the server is waiting for it");
 
@@ -7226,11 +8004,14 @@ mod tests {
         let state_for = |mode: ServeMode| {
             // alice and bob, and one fresh caller for each request that must be admitted, since
             // every admitted request spends from its caller's bucket.
-            let operators = [("tok-alice".to_string(), "alice".to_string()), ("tok-bob".to_string(), "bob".to_string())]
-                .into_iter()
-                .chain((0..64).map(|index| (format!("tok-{index}"), format!("fresh-{index}"))))
-                .map(|(token, identifier)| (TokenDigest::of_token(&token).unwrap(), identifier))
-                .collect();
+            let operators = [
+                ("tok-alice".to_string(), "alice".to_string()),
+                ("tok-bob".to_string(), "bob".to_string()),
+            ]
+            .into_iter()
+            .chain((0..64).map(|index| (format!("tok-{index}"), format!("fresh-{index}"))))
+            .map(|(token, identifier)| (TokenDigest::of_token(&token).unwrap(), identifier))
+            .collect();
             Arc::new(AppState {
                 credentials: Credentials::new(None, operators).unwrap(),
                 open: false,
@@ -7254,7 +8035,10 @@ mod tests {
                 if entry.access == Access::Public {
                     for _ in 0..10 {
                         let mut stream = send_head(addr, method, &path, None, 0).await;
-                        assert!(status_line(&mut stream).await.contains(" 200 "), "{method} {path}");
+                        assert!(
+                            status_line(&mut stream).await.contains(" 200 "),
+                            "{method} {path}"
+                        );
                     }
                     continue;
                 }
@@ -7270,7 +8054,8 @@ mod tests {
                 let mut stream = send_head(addr, method, &path, Some(spent), 1 << 19).await;
                 let head = response_head(&mut stream).await;
                 assert!(head.starts_with("http/1.1 429 "), "{method} {path} as {spent}: {head}");
-                let wait: u64 = head.lines()
+                let wait: u64 = head
+                    .lines()
                     .find_map(|line| line.strip_prefix("retry-after: "))
                     .unwrap_or_else(|| panic!("{method} {path}: no retry-after in {head}"))
                     .trim()
@@ -7281,11 +8066,13 @@ mod tests {
 
                 // The caller that spent only the other class's bucket, once per mode and class,
                 // and a fresh caller on every route.
-                let unspent_asks = refused.iter()
+                let unspent_asks = refused
+                    .iter()
                     .filter(|(multi, cost, _)| *multi == is_multi && *cost == entry.cost)
-                    .count() == 1;
-                let tokens = unspent_asks.then(|| unspent.to_string()).into_iter()
-                    .chain(fresh.next());
+                    .count()
+                    == 1;
+                let tokens =
+                    unspent_asks.then(|| unspent.to_string()).into_iter().chain(fresh.next());
 
                 for token in tokens {
                     let mut stream = send_head(addr, method, &path, Some(&token), 0).await;
@@ -7319,7 +8106,9 @@ mod tests {
 
         let batch = br#"{"hashes":[]}"#;
 
-        for (method, path, body) in [("POST", "/v1/objects/batch", &batch[..]), ("GET", "/v1/bundles/latest", &[][..])] {
+        for (method, path, body) in
+            [("POST", "/v1/objects/batch", &batch[..]), ("GET", "/v1/bundles/latest", &[][..])]
+        {
             for attempt in 1..=5 {
                 use tokio::io::AsyncWriteExt;
 
@@ -7328,16 +8117,26 @@ mod tests {
                 let head = response_head(&mut stream).await;
 
                 if attempt <= 4 {
-                    assert!(head.starts_with("http/1.1 503 "), "{method} {path}, request {attempt}: {head}");
-                    assert!(head.contains("\r\nretry-after: "), "{method} {path}, request {attempt}: {head}");
+                    assert!(
+                        head.starts_with("http/1.1 503 "),
+                        "{method} {path}, request {attempt}: {head}"
+                    );
+                    assert!(
+                        head.contains("\r\nretry-after: "),
+                        "{method} {path}, request {attempt}: {head}"
+                    );
                 } else {
-                    assert!(head.starts_with("http/1.1 429 "), "{method} {path}, request {attempt}: {head}");
+                    assert!(
+                        head.starts_with("http/1.1 429 "),
+                        "{method} {path}, request {attempt}: {head}"
+                    );
                 }
             }
         }
     }
 
-    const REMOTE_PROTOCOL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/format/REMOTE_PROTOCOL.md");
+    const REMOTE_PROTOCOL: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/format/REMOTE_PROTOCOL.md");
 
     /// The rows of the table between `<!-- {name}:start -->` and `<!-- {name}:end -->`, each a list
     /// of its cells with the code quotes taken off. Panics when a marker is missing or a row does
@@ -7345,18 +8144,27 @@ mod tests {
     fn delimited_rows(document: &str, name: &str, columns: usize) -> Vec<Vec<String>> {
         let start = format!("<!-- {name}:start -->");
         let end = format!("<!-- {name}:end -->");
-        let begin = document.find(&start).unwrap_or_else(|| panic!("REMOTE_PROTOCOL.md has no {start}"));
+        let begin =
+            document.find(&start).unwrap_or_else(|| panic!("REMOTE_PROTOCOL.md has no {start}"));
         let body = &document[begin + start.len()..];
-        let body = &body[..body.find(&end).unwrap_or_else(|| panic!("REMOTE_PROTOCOL.md has no {end}"))];
+        let body =
+            &body[..body.find(&end).unwrap_or_else(|| panic!("REMOTE_PROTOCOL.md has no {end}"))];
 
         body.lines()
             .filter(|line| line.starts_with('|'))
             .skip(2)
             .map(|line| {
-                let cells: Vec<String> = line.trim().trim_matches('|').split('|')
+                let cells: Vec<String> = line
+                    .trim()
+                    .trim_matches('|')
+                    .split('|')
                     .map(|cell| cell.trim().trim_matches('`').to_string())
                     .collect();
-                assert_eq!(cells.len(), columns, "a {name} row with the wrong number of cells: {line}");
+                assert_eq!(
+                    cells.len(),
+                    columns,
+                    "a {name} row with the wrong number of cells: {line}"
+                );
                 cells
             })
             .collect()
@@ -7377,10 +8185,18 @@ mod tests {
         let mut list = BTreeMap::new();
 
         for entry in ROUTES {
-            let key = (verb_name(entry.verb).to_string(), entry.path.to_string(),
-                       mount_name(entry.mount).to_string(), modes_name(entry.modes).to_string());
-            assert!(list.insert(key, access_name(entry.access).to_string()).is_none(),
-                    "ROUTES holds {} {} twice", verb_name(entry.verb), entry.path);
+            let key = (
+                verb_name(entry.verb).to_string(),
+                entry.path.to_string(),
+                mount_name(entry.mount).to_string(),
+                modes_name(entry.modes).to_string(),
+            );
+            assert!(
+                list.insert(key, access_name(entry.access).to_string()).is_none(),
+                "ROUTES holds {} {} twice",
+                verb_name(entry.verb),
+                entry.path
+            );
         }
 
         assert!(table.len() > 10 && list.len() > 10, "a table or list read as nearly empty");
@@ -7391,23 +8207,31 @@ mod tests {
         let unregistered: Vec<_> = table.keys().filter(|key| !list.contains_key(*key)).collect();
         assert!(unregistered.is_empty(), "table rows no route registers: {unregistered:?}");
 
-        let disagreeing: Vec<_> = list.iter()
+        let disagreeing: Vec<_> = list
+            .iter()
             .filter(|(key, access)| table.get(*key) != Some(*access))
             .map(|(key, access)| (key, access, &table[key]))
             .collect();
-        assert!(disagreeing.is_empty(), "routes whose access the table states differently \
-            (route, list, table): {disagreeing:?}");
+        assert!(
+            disagreeing.is_empty(),
+            "routes whose access the table states differently \
+            (route, list, table): {disagreeing:?}"
+        );
     }
 
     /// Reverts: either prefix changed in the source and not in the mounts table, or the other way.
     #[test]
     fn the_mount_table_is_the_protocol_prefixes() {
         let document = std::fs::read_to_string(REMOTE_PROTOCOL).unwrap();
-        let rows: BTreeSet<Vec<String>> = delimited_rows(&document, "mounts", 3).into_iter().collect();
+        let rows: BTreeSet<Vec<String>> =
+            delimited_rows(&document, "mounts", 3).into_iter().collect();
         let expected: BTreeSet<Vec<String>> = [
             ["protocol", "single", SINGLE_PROTOCOL_PREFIX],
             ["protocol", "multi", MULTI_PROTOCOL_PREFIX],
-        ].iter().map(|row| row.iter().map(|cell| cell.to_string()).collect()).collect();
+        ]
+        .iter()
+        .map(|row| row.iter().map(|cell| cell.to_string()).collect())
+        .collect();
 
         assert_eq!(rows, expected);
     }
@@ -7416,8 +8240,15 @@ mod tests {
     /// register a route, a service, a nested router or a fallback, or reset one.
     const AXUM_VERSION_READ: &str = "0.8.9";
     const REGISTRATION_METHODS: &[&str] = &[
-        "route", "route_service", "nest", "nest_service", "merge", "fallback", "fallback_service",
-        "method_not_allowed_fallback", "reset_fallback",
+        "route",
+        "route_service",
+        "nest",
+        "nest_service",
+        "merge",
+        "fallback",
+        "fallback_service",
+        "method_not_allowed_fallback",
+        "reset_fallback",
     ];
 
     /// Every call of a registration method in non-test source, named by the function it is in. A
@@ -7436,13 +8267,16 @@ mod tests {
     /// for a field; `<expr>` for anything that is not a chain of calls and fields on a bare name.
     fn expression_shape(expression: &syn::Expr) -> String {
         match expression {
-            syn::Expr::MethodCall(call) => format!("{}.{}", expression_shape(&call.receiver), call.method),
+            syn::Expr::MethodCall(call) => {
+                format!("{}.{}", expression_shape(&call.receiver), call.method)
+            }
             syn::Expr::Field(field) => match &field.member {
                 syn::Member::Named(name) => format!("{}.{name}", expression_shape(&field.base)),
                 syn::Member::Unnamed(_) => "<expr>".to_string(),
             },
-            syn::Expr::Path(path) if path.qself.is_none() && path.path.segments.len() == 1 =>
-                path.path.segments[0].ident.to_string(),
+            syn::Expr::Path(path) if path.qself.is_none() && path.path.segments.len() == 1 => {
+                path.path.segments[0].ident.to_string()
+            }
             _ => "<expr>".to_string(),
         }
     }
@@ -7473,7 +8307,9 @@ mod tests {
     fn is_test_only(attributes: &[syn::Attribute]) -> bool {
         attributes.iter().any(|attribute| {
             attribute.path().is_ident("cfg")
-                && attribute.parse_args::<syn::Meta>().is_ok_and(|meta| meta.path().is_ident("test"))
+                && attribute
+                    .parse_args::<syn::Meta>()
+                    .is_ok_and(|meta| meta.path().is_ident("test"))
         })
     }
 
@@ -7486,7 +8322,8 @@ mod tests {
             if self.iterables.is_empty() || !REGISTRATION_METHODS.contains(&method.as_str()) {
                 self.note(&method);
             } else {
-                let arguments: Vec<String> = arguments.iter().map(|argument| expression_shape(argument)).collect();
+                let arguments: Vec<String> =
+                    arguments.iter().map(|argument| expression_shape(argument)).collect();
                 self.record(format!("{method}({})", arguments.join(", ")));
             }
         }
@@ -7621,20 +8458,24 @@ mod tests {
 
         let found = registrations_in(source);
 
-        assert_eq!(found, [
-            ("inline", "merge"),
-            ("inline", "route"),
-            ("by_path", "fallback"),
-            ("by_qself", "method_not_allowed_fallback"),
-            ("method", "nest_service"),
-            ("looped", "route(entry.path, <expr>) over ROUTES.iter.chain"),
-            ("in_macro", "route"),
-            ("<item>", "include!"),
-            ("<item>", "include!"),
-            ("<item>", "use include as"),
-            ("<item>", "#[path]"),
-            ("<item>", "#[path]"),
-        ].map(|(within, what)| (within.to_string(), what.to_string())));
+        assert_eq!(
+            found,
+            [
+                ("inline", "merge"),
+                ("inline", "route"),
+                ("by_path", "fallback"),
+                ("by_qself", "method_not_allowed_fallback"),
+                ("method", "nest_service"),
+                ("looped", "route(entry.path, <expr>) over ROUTES.iter.chain"),
+                ("in_macro", "route"),
+                ("<item>", "include!"),
+                ("<item>", "include!"),
+                ("<item>", "use include as"),
+                ("<item>", "#[path]"),
+                ("<item>", "#[path]"),
+            ]
+            .map(|(within, what)| (within.to_string(), what.to_string()))
+        );
     }
 
     /// Reverts: any route, service, nested router or fallback registered anywhere in the crate's
@@ -7649,13 +8490,18 @@ mod tests {
 
         while let Some(path) = pending.pop() {
             if path.is_dir() {
-                pending.extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+                pending
+                    .extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
             } else if path.extension().is_some_and(|extension| extension == "rs") {
                 files += 1;
                 let source = std::fs::read_to_string(&path).unwrap();
 
                 for (within, method) in registrations_in(&source) {
-                    found.push((path.file_name().unwrap().to_string_lossy().into_owned(), within, method));
+                    found.push((
+                        path.file_name().unwrap().to_string_lossy().into_owned(),
+                        within,
+                        method,
+                    ));
                 }
             }
         }
@@ -7667,7 +8513,8 @@ mod tests {
             ("server.rs", "register", "route(entry.path, answer) over ROUTES.iter.filter"),
             ("server.rs", "router", "nest"),
             ("server.rs", "router", "nest"),
-        ].map(|(file, within, method)| (file.to_string(), within.to_string(), method.to_string()));
+        ]
+        .map(|(file, within, method)| (file.to_string(), within.to_string(), method.to_string()));
 
         assert_eq!(found, expected, "a route registered outside ROUTES");
     }
@@ -7676,15 +8523,24 @@ mod tests {
     /// version's `Router`.
     #[test]
     fn the_registration_methods_were_read_from_the_pinned_axum() {
-        let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock")).unwrap();
-        let versions: Vec<&str> = lock.split("[[package]]")
+        let lock =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
+                .unwrap();
+        let versions: Vec<&str> = lock
+            .split("[[package]]")
             .filter(|package| package.lines().any(|line| line.trim() == "name = \"axum\""))
-            .filter_map(|package| package.lines().find_map(|line| line.trim().strip_prefix("version = ")))
+            .filter_map(|package| {
+                package.lines().find_map(|line| line.trim().strip_prefix("version = "))
+            })
             .map(|version| version.trim_matches('"'))
             .collect();
 
-        assert_eq!(versions, [AXUM_VERSION_READ], "Cargo.lock pins another axum: re-read the methods \
-            its Router registers through, update REGISTRATION_METHODS, then AXUM_VERSION_READ");
+        assert_eq!(
+            versions,
+            [AXUM_VERSION_READ],
+            "Cargo.lock pins another axum: re-read the methods \
+            its Router registers through, update REGISTRATION_METHODS, then AXUM_VERSION_READ"
+        );
     }
 
     /// Reverts: an entry whose handler answers more than its own method, such as a chained
@@ -7716,10 +8572,17 @@ mod tests {
             }
 
             for (path, methods) in listed {
-                let response = client.request(unlisted.clone(), format!("http://{addr}{path}"))
-                    .send().await.unwrap();
-                let allow: BTreeSet<String> = response.headers().get("allow")
-                    .map(|value| value.to_str().unwrap().split(',').map(|m| m.trim().to_string()).collect())
+                let response = client
+                    .request(unlisted.clone(), format!("http://{addr}{path}"))
+                    .send()
+                    .await
+                    .unwrap();
+                let allow: BTreeSet<String> = response
+                    .headers()
+                    .get("allow")
+                    .map(|value| {
+                        value.to_str().unwrap().split(',').map(|m| m.trim().to_string()).collect()
+                    })
                     .unwrap_or_default();
                 let methods: BTreeSet<String> = methods.into_iter().map(str::to_string).collect();
 
@@ -7749,20 +8612,33 @@ mod tests {
 
         for (state, is_multi) in cases {
             let addr = serve_router(state, 1 << 20).await;
-            let registered: BTreeSet<String> = registered_routes(is_multi).into_iter().map(|(_, path)| path).collect();
+            let registered: BTreeSet<String> =
+                registered_routes(is_multi).into_iter().map(|(_, path)| path).collect();
 
             for entry in ROUTES {
                 let path = concrete_path(entry.path);
 
-                for place in [path.clone(), format!("/v1{path}"), format!("/warehouses/w1/v1{path}")] {
+                for place in
+                    [path.clone(), format!("/v1{path}"), format!("/warehouses/w1/v1{path}")]
+                {
                     if registered.contains(&place) {
                         continue;
                     }
-                    let method = reqwest::Method::from_bytes(verb_name(entry.verb).as_bytes()).unwrap();
-                    let response = client.request(method, format!("http://{addr}{place}")).send().await.unwrap();
+                    let method =
+                        reqwest::Method::from_bytes(verb_name(entry.verb).as_bytes()).unwrap();
+                    let response = client
+                        .request(method, format!("http://{addr}{place}"))
+                        .send()
+                        .await
+                        .unwrap();
 
-                    assert_eq!(response.status(), StatusCode::NOT_FOUND,
-                        "{} {place} answers in {} mode", verb_name(entry.verb), if is_multi { "multi" } else { "single" });
+                    assert_eq!(
+                        response.status(),
+                        StatusCode::NOT_FOUND,
+                        "{} {place} answers in {} mode",
+                        verb_name(entry.verb),
+                        if is_multi { "multi" } else { "single" }
+                    );
                     asked += 1;
                 }
             }
@@ -7780,9 +8656,14 @@ mod tests {
 
         let root = scratch_dir("auth-layer-admitted");
         let _scope = StorageRootScope::enter(&root);
-        let addr = serve_router(token_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root)))), 1 << 20).await;
+        let addr = serve_router(
+            token_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root)))),
+            1 << 20,
+        )
+        .await;
 
-        let bytes: &[u8] = &object_utils::blob_bytes(b"an object the admitted caller uploads in two writes");
+        let bytes: &[u8] =
+            &object_utils::blob_bytes(b"an object the admitted caller uploads in two writes");
         let hash = object_utils::hash_object_bytes(bytes);
         let path = format!("/v1/objects/{hash}");
 
@@ -7804,10 +8685,15 @@ mod tests {
 
         let root = scratch_dir("auth-layer-cap");
         let _scope = StorageRootScope::enter(&root);
-        let addr = serve_router(token_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root)))), 1024).await;
+        let addr = serve_router(
+            token_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root)))),
+            1024,
+        )
+        .await;
 
         let hash = object_utils::hash_object_bytes(b"whatever");
-        let mut stream = send_head(addr, "PUT", &format!("/v1/objects/{hash}"), Some("the-token"), 4096).await;
+        let mut stream =
+            send_head(addr, "PUT", &format!("/v1/objects/{hash}"), Some("the-token"), 4096).await;
         stream.write_all(&[0u8; 4096]).await.unwrap();
         let status = status_line(&mut stream).await;
 
@@ -7820,14 +8706,20 @@ mod tests {
     #[tokio::test]
     async fn a_client_uploading_with_a_bad_token_reads_the_refusal() {
         let root = scratch_dir("auth-layer-client");
-        let addr = serve_router(token_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root)))), 64 << 20).await;
+        let addr = serve_router(
+            token_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root)))),
+            64 << 20,
+        )
+        .await;
         let client = reqwest::Client::new();
 
         for _ in 0..20 {
-            let response = client.put(format!("http://{addr}/v1/objects/abc"))
+            let response = client
+                .put(format!("http://{addr}/v1/objects/abc"))
                 .bearer_auth("not-the-token")
                 .body(vec![0u8; 32 << 20])
-                .send().await
+                .send()
+                .await
                 .expect("the refusal must reach the client as a response, not a transport error");
 
             assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
@@ -7841,15 +8733,19 @@ mod tests {
         use tokio::io::AsyncReadExt;
 
         let root = scratch_dir("auth-layer-close");
-        let addr = serve_router(token_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root)))), 1 << 20).await;
+        let addr = serve_router(
+            token_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root)))),
+            1 << 20,
+        )
+        .await;
 
         let mut stream = send_head(addr, "PUT", "/v1/objects/abc", None, 1 << 19).await;
         assert!(status_line(&mut stream).await.contains(" 401 "));
 
         let mut rest = Vec::new();
-        let closed = tokio::time::timeout(
-            REFUSED_BODY_DISCARD_TIME * 3, stream.read_to_end(&mut rest)
-        ).await;
+        let closed =
+            tokio::time::timeout(REFUSED_BODY_DISCARD_TIME * 3, stream.read_to_end(&mut rest))
+                .await;
 
         assert!(closed.is_ok(), "the connection outlived the discard's time bound");
     }
@@ -7865,7 +8761,11 @@ mod tests {
         const ANNOUNCED: usize = 512 * CHUNK;
 
         let root = scratch_dir("auth-layer-cutoff");
-        let addr = serve_router(token_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root)))), 1 << 20).await;
+        let addr = serve_router(
+            token_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root)))),
+            1 << 20,
+        )
+        .await;
 
         let mut stream = send_head(addr, "PUT", "/v1/objects/abc", None, ANNOUNCED).await;
         assert!(status_line(&mut stream).await.contains(" 401 "));
@@ -7883,30 +8783,41 @@ mod tests {
             }
 
             false
-        }).await;
+        })
+        .await;
 
         assert_eq!(cut_off, Ok(true), "wrote {written} bytes");
-        assert!(written > 16 * CHUNK, "only {written} bytes were read before the connection closed");
+        assert!(
+            written > 16 * CHUNK,
+            "only {written} bytes were read before the connection closed"
+        );
     }
 
     /// The byte bound stops a body that never ends. Reverts: the bound removed — this times out.
     #[tokio::test]
     async fn the_discard_stops_at_its_byte_bound() {
-        let endless = tokio_stream::iter(std::iter::repeat_with(
-            || Ok::<_, std::io::Error>(Bytes::from_static(b"0123456789"))
-        ));
+        let endless = tokio_stream::iter(std::iter::repeat_with(|| {
+            Ok::<_, std::io::Error>(Bytes::from_static(b"0123456789"))
+        }));
         let discard = discard_refused_body(
-            Body::from_stream(endless), std::time::Duration::from_secs(3600), 1000
+            Body::from_stream(endless),
+            std::time::Duration::from_secs(3600),
+            1000,
         );
 
-        tokio::time::timeout(std::time::Duration::from_secs(10), discard).await
+        tokio::time::timeout(std::time::Duration::from_secs(10), discard)
+            .await
             .expect("the discard must stop at its byte bound");
     }
 
     #[tokio::test]
     async fn healthz_stays_open() {
         let root = scratch_dir("auth-layer-healthz");
-        let addr = serve_router(token_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root)))), 1024).await;
+        let addr = serve_router(
+            token_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root)))),
+            1024,
+        )
+        .await;
 
         let mut stream = send_head(addr, "GET", "/healthz", None, 0).await;
         let status = status_line(&mut stream).await;
@@ -7920,7 +8831,8 @@ mod tests {
 
     /// The JoinError of a blocking task that panicked with `message`.
     async fn panicked_task(message: &'static str) -> tokio::task::JoinError {
-        tokio::task::spawn_blocking::<_, ()>(move || panic!("{}", message)).await
+        tokio::task::spawn_blocking::<_, ()>(move || panic!("{}", message))
+            .await
             .expect_err("the task panicked")
     }
 
@@ -7932,25 +8844,35 @@ mod tests {
     /// cancelled task raises tokio's own panic instead of coming back.
     #[tokio::test]
     async fn a_storage_task_panic_is_raised_again_only_when_asked() {
-        let reported = reraise_storage_panic_when(panicked_task("planted storage panic").await, false);
+        let reported =
+            reraise_storage_panic_when(panicked_task("planted storage panic").await, false);
         assert!(reported.is_panic(), "{reported}");
 
         let error = panicked_task("planted storage panic").await;
-        let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reraise_storage_panic_when(error, true)))
-            .expect_err("the panic is raised again");
-        assert_eq!(raised.downcast_ref::<String>().map(String::as_str), Some("planted storage panic"));
+        let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            reraise_storage_panic_when(error, true)
+        }))
+        .expect_err("the panic is raised again");
+        assert_eq!(
+            raised.downcast_ref::<String>().map(String::as_str),
+            Some("planted storage panic")
+        );
 
         let cancelled = tokio::spawn(std::future::pending::<()>());
         cancelled.abort();
         let cancelled = cancelled.await.expect_err("the task was cancelled");
-        let handed_back = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reraise_storage_panic_when(cancelled, true)))
-            .expect("a cancelled task raises nothing");
+        let handed_back = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            reraise_storage_panic_when(cancelled, true)
+        }))
+        .expect("a cancelled task raises nothing");
         assert!(handed_back.is_cancelled(), "{handed_back}");
     }
 
     /// A Heavy permit of a cap of one, for driving [`HeavyPermit::run`] directly.
     async fn lone_heavy_permit() -> HeavyPermit {
-        HeavyPermit { _held: Arc::new(tokio::sync::Semaphore::new(1)).acquire_owned().await.unwrap() }
+        HeavyPermit {
+            _held: Arc::new(tokio::sync::Semaphore::new(1)).acquire_owned().await.unwrap(),
+        }
     }
 
     /// Heavy work whose task panics with a literal message.
@@ -7971,23 +8893,42 @@ mod tests {
     /// the suites run debug builds only.
     #[tokio::test]
     async fn a_heavy_permits_task_panic_is_raised_on_the_request_only_when_asked() {
-        let finished = lone_heavy_permit().await.run_when("A planted Heavy request failed", async { Ok::<_, HandlerError>(7) }, true).await;
+        let finished = lone_heavy_permit()
+            .await
+            .run_when("A planted Heavy request failed", async { Ok::<_, HandlerError>(7) }, true)
+            .await;
         assert_eq!(finished, Ok(7));
 
-        let (status, message) = lone_heavy_permit().await.run_when("A planted Heavy request failed", planted_heavy_panic(), false).await
+        let (status, message) = lone_heavy_permit()
+            .await
+            .run_when("A planted Heavy request failed", planted_heavy_panic(), false)
+            .await
             .expect_err("the panic is an error");
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(message.starts_with("A planted Heavy request failed: ") && message.contains("planted heavy panic"), "{message}");
+        assert!(
+            message.starts_with("A planted Heavy request failed: ")
+                && message.contains("planted heavy panic"),
+            "{message}"
+        );
 
-        let raising = tokio::spawn(lone_heavy_permit().await.run_when("A planted Heavy request failed", planted_heavy_panic(), true));
+        let raising = tokio::spawn(lone_heavy_permit().await.run_when(
+            "A planted Heavy request failed",
+            planted_heavy_panic(),
+            true,
+        ));
         let raised = raising.await.expect_err("the panic is raised again").into_panic();
         assert_eq!(raised.downcast_ref::<&'static str>().copied(), Some("planted heavy panic"));
 
         // A debug build's `run` asks to, for any panic of its task, a storage panic or not.
         #[cfg(debug_assertions)]
         {
-            let running = tokio::spawn(lone_heavy_permit().await.run("A planted Heavy request failed", planted_heavy_panic()));
-            let raised = running.await.expect_err("a debug build's run raises the panic").into_panic();
+            let running = tokio::spawn(
+                lone_heavy_permit()
+                    .await
+                    .run("A planted Heavy request failed", planted_heavy_panic()),
+            );
+            let raised =
+                running.await.expect_err("a debug build's run raises the panic").into_panic();
             assert_eq!(raised.downcast_ref::<&'static str>().copied(), Some("planted heavy panic"));
         }
     }
@@ -8016,13 +8957,17 @@ mod tests {
     #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_debug_build_raises_a_storage_panic_on_the_requests_task() {
-        let unscoped = tokio::spawn(request_blocking_unscoped(|| -> Result<(), HandlerError> { panic!("planted storage panic") }));
+        let unscoped = tokio::spawn(request_blocking_unscoped(|| -> Result<(), HandlerError> {
+            panic!("planted storage panic")
+        }));
         let raised = unscoped.await.expect_err("the unscoped storage panic is raised again");
         assert_eq!(storage_panic_literal(raised.into_panic()), Some("planted storage panic"));
 
         let root = scratch_dir("storage-panic-scoped");
         let warehouse = Arc::new(WarehouseHandle::new(root.clone()));
-        let scoped = tokio::spawn(request_blocking(warehouse, || -> Result<(), HandlerError> { panic!("planted storage panic") }));
+        let scoped = tokio::spawn(request_blocking(warehouse, || -> Result<(), HandlerError> {
+            panic!("planted storage panic")
+        }));
         let raised = scoped.await.expect_err("the scoped storage panic is raised again");
         assert_eq!(storage_panic_literal(raised.into_panic()), Some("planted storage panic"));
 
@@ -8041,12 +8986,21 @@ mod tests {
     async fn work_no_request_awaits_gets_a_storage_panic_back_as_an_error() {
         let root = scratch_dir("storage-panic-background");
         let warehouse = Arc::new(WarehouseHandle::new(root.clone()));
-        let background = tokio::spawn(blocking(Arc::clone(&warehouse), || -> Result<(), HandlerError> { panic!("planted storage panic") }));
-        let (status, message) = background.await.expect("a background caller gets an error back")
+        let background =
+            tokio::spawn(blocking(Arc::clone(&warehouse), || -> Result<(), HandlerError> {
+                panic!("planted storage panic")
+            }));
+        let (status, message) = background
+            .await
+            .expect("a background caller gets an error back")
             .expect_err("the panic is an error");
 
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(message.starts_with("A storage task failed: ") && message.contains("planted storage panic"), "{message}");
+        assert!(
+            message.starts_with("A storage task failed: ")
+                && message.contains("planted storage panic"),
+            "{message}"
+        );
 
         let _seam = arm_write_seam(&root, APPLY_SEAM, || panic!("planted storage panic"));
         let (applied, apply, failed) = apply_discharging(&warehouse).await;
@@ -8054,7 +9008,11 @@ mod tests {
         let message = apply.expect_err("the apply failed");
 
         assert!(!applied);
-        assert!(message.starts_with("A storage task failed: ") && message.contains("planted storage panic"), "{message}");
+        assert!(
+            message.starts_with("A storage task failed: ")
+                && message.contains("planted storage panic"),
+            "{message}"
+        );
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
@@ -8130,7 +9088,9 @@ mod tests {
             return;
         }
 
-        let inner = tokio::spawn(request_blocking_unscoped(|| -> Result<(), HandlerError> { panic!("planted storage panic") }));
+        let inner = tokio::spawn(request_blocking_unscoped(|| -> Result<(), HandlerError> {
+            panic!("planted storage panic")
+        }));
         let error = inner.await.expect_err("the storage panic is raised again");
         let (status, _) = internal(format!("A request failed: {}", error));
 
@@ -8147,8 +9107,13 @@ mod tests {
     fn a_storage_panic_a_request_raises_ends_at_the_requests_boundary() {
         let child = run_child_test("child_serves_a_storage_panic_through_the_router");
 
-        assert!(child.status.success(), "the child exited cleanly: {:?}\n{}\n{}", child.status,
-            String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        assert!(
+            child.status.success(),
+            "the child exited cleanly: {:?}\n{}\n{}",
+            child.status,
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
     }
 
     #[cfg(debug_assertions)]
@@ -8163,7 +9128,8 @@ mod tests {
 
         let fixture = HeavyFixture::new(HeavyRoute::RefUpdate);
         let heavy = Arc::new(tokio::sync::Semaphore::new(1));
-        let state = heavy_capped_state(fixture.root.clone(), &heavy, std::time::Duration::from_secs(30));
+        let state =
+            heavy_capped_state(fixture.root.clone(), &heavy, std::time::Duration::from_secs(30));
         let fired = Arc::new(AtomicUsize::new(0));
         let _seam = arm_write_seam(&fixture.root, "pushed/owed", {
             let fired = Arc::clone(&fired);
@@ -8174,11 +9140,20 @@ mod tests {
         });
         let addr = serve_router(state, 1 << 20).await;
 
-        let body = serde_json::to_vec(&RefUpdateRequest { old_head: None, new_head: fixture.pushed.clone(), tombstone: None }).unwrap();
+        let body = serde_json::to_vec(&RefUpdateRequest {
+            old_head: None,
+            new_head: fixture.pushed.clone(),
+            tombstone: None,
+        })
+        .unwrap();
         let mut stream = send_head(addr, "POST", "/v1/pallets/pushed", None, body.len()).await;
         stream.write_all(&body).await.unwrap();
         let mut received = Vec::new();
-        let read = tokio::time::timeout(std::time::Duration::from_secs(10), stream.read_to_end(&mut received)).await;
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            stream.read_to_end(&mut received),
+        )
+        .await;
 
         assert!(read.is_ok(), "the connection was not closed");
         assert_eq!(fired.load(Ordering::SeqCst), 1, "the push reached its planted panic");
@@ -8198,8 +9173,13 @@ mod tests {
     fn a_redaction_runs_reported_storage_panic_ends_there() {
         let child = run_child_test("child_reports_a_redaction_rounds_storage_panic");
 
-        assert!(child.status.success(), "the child exited cleanly: {:?}\n{}\n{}", child.status,
-            String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        assert!(
+            child.status.success(),
+            "the child exited cleanly: {:?}\n{}\n{}",
+            child.status,
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
     }
 
     #[cfg(debug_assertions)]
@@ -8242,7 +9222,12 @@ mod tests {
         let child = run_child_test("child_raises_a_storage_panic_to_its_top");
         let stderr = String::from_utf8_lossy(&child.stderr);
 
-        assert_eq!(child.status.code(), Some(101), "the child failed as a panic: {:?}\n{stderr}", child.status);
+        assert_eq!(
+            child.status.code(),
+            Some(101),
+            "the child failed as a panic: {:?}\n{stderr}",
+            child.status
+        );
         assert!(!stderr.contains(LOST_STORAGE_PANIC_LINE), "{stderr}");
     }
 
@@ -8254,7 +9239,10 @@ mod tests {
             return;
         }
 
-        let _ = request_blocking_unscoped(|| -> Result<(), HandlerError> { panic!("planted storage panic") }).await;
+        let _ = request_blocking_unscoped(|| -> Result<(), HandlerError> {
+            panic!("planted storage panic")
+        })
+        .await;
     }
 
     /// Push `pushed` with `seam` armed to panic in its warehouse, and return the request's task's
@@ -8266,7 +9254,8 @@ mod tests {
         observe: impl Fn(&WarehouseHandle) + Send + 'static,
     ) -> (tokio::task::JoinError, Arc<WarehouseHandle>, Arc<AppState>) {
         let heavy = Arc::new(tokio::sync::Semaphore::new(1));
-        let state = heavy_capped_state(fixture.root.clone(), &heavy, std::time::Duration::from_secs(30));
+        let state =
+            heavy_capped_state(fixture.root.clone(), &heavy, std::time::Duration::from_secs(30));
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
         let _seam = arm_write_seam(&fixture.root, seam, {
             let handle = Arc::clone(&handle);
@@ -8281,9 +9270,13 @@ mod tests {
             let pushed = fixture.pushed.clone();
             async move {
                 post_ref_update(
-                    State(state), Extension(Principal::Open), Path(ref_update_params("pushed")),
+                    State(state),
+                    Extension(Principal::Open),
+                    Path(ref_update_params("pushed")),
                     Json(RefUpdateRequest { old_head: None, new_head: pushed, tombstone: None }),
-                ).await.into_response()
+                )
+                .await
+                .into_response()
             }
         });
         let raised = push.await.expect_err("the storage panic is raised again");
@@ -8318,15 +9311,24 @@ mod tests {
         let fixture = HeavyFixture::new(HeavyRoute::RefUpdate);
         let closed_at_the_panic = Arc::new(AtomicUsize::new(0));
         let closed = Arc::clone(&closed_at_the_panic);
-        let (raised, handle, state) = push_with_a_planted_panic(&fixture, APPLY_SEAM, move |handle| {
-            closed.store(usize::from(handle.applies_closed()) + 1, Ordering::SeqCst);
-        }).await;
+        let (raised, handle, state) =
+            push_with_a_planted_panic(&fixture, APPLY_SEAM, move |handle| {
+                closed.store(usize::from(handle.applies_closed()) + 1, Ordering::SeqCst);
+            })
+            .await;
 
         assert_eq!(storage_panic_literal(raised.into_panic()), Some("planted storage panic"));
         assert!(fixture.changed(HeavyRoute::RefUpdate), "the push landed before its apply");
-        assert_eq!(closed_at_the_panic.load(Ordering::SeqCst), 2, "the write's apply was owed when it panicked");
+        assert_eq!(
+            closed_at_the_panic.load(Ordering::SeqCst),
+            2,
+            "the write's apply was owed when it panicked"
+        );
         redactions_settled(&handle).await;
-        assert!(!handle.applies_closed(), "the run started before the panic was raised applied what the write owed");
+        assert!(
+            !handle.applies_closed(),
+            "the run started before the panic was raised applied what the write owed"
+        );
 
         drop((handle, state));
         let _ = forklift_core::util::file_utils::remove_dir_all(&fixture.root);
@@ -8346,14 +9348,23 @@ mod tests {
         let fixture = HeavyFixture::new(HeavyRoute::RefUpdate);
         let closed_at_the_panic = Arc::new(AtomicUsize::new(0));
         let closed = Arc::clone(&closed_at_the_panic);
-        let (raised, handle, state) = push_with_a_planted_panic(&fixture, "pushed/owed", move |handle| {
-            closed.store(usize::from(handle.applies_closed()) + 1, Ordering::SeqCst);
-        }).await;
+        let (raised, handle, state) =
+            push_with_a_planted_panic(&fixture, "pushed/owed", move |handle| {
+                closed.store(usize::from(handle.applies_closed()) + 1, Ordering::SeqCst);
+            })
+            .await;
 
         assert_eq!(storage_panic_literal(raised.into_panic()), Some("planted storage panic"));
         assert!(!fixture.changed(HeavyRoute::RefUpdate), "the push did not land");
-        assert_eq!(closed_at_the_panic.load(Ordering::SeqCst), 2, "the write owed its apply when it panicked");
-        assert!(!handle.applies_closed(), "the apply the write owed was settled before the panic was raised");
+        assert_eq!(
+            closed_at_the_panic.load(Ordering::SeqCst),
+            2,
+            "the write owed its apply when it panicked"
+        );
+        assert!(
+            !handle.applies_closed(),
+            "the apply the write owed was settled before the panic was raised"
+        );
 
         redactions_settled(&handle).await;
         drop((handle, state));
@@ -8387,7 +9398,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_static_token_authenticates_as_static() {
-        let state = AppState { credentials: credentials(Some("secret"), &[]), ..single_mode_state(PathBuf::from("/unused")) };
+        let state = AppState {
+            credentials: credentials(Some("secret"), &[]),
+            ..single_mode_state(PathBuf::from("/unused"))
+        };
         let principal = check_auth(&state, &headers_with_bearer("secret")).await.unwrap();
         assert!(principal == Principal::Static);
     }
@@ -8399,7 +9413,10 @@ mod tests {
     /// other test here, since they all use tokens of different lengths.
     #[tokio::test]
     async fn an_equal_length_near_miss_token_is_unauthorized() {
-        let state = AppState { credentials: credentials(Some("secret"), &[]), ..single_mode_state(PathBuf::from("/unused")) };
+        let state = AppState {
+            credentials: credentials(Some("secret"), &[]),
+            ..single_mode_state(PathBuf::from("/unused"))
+        };
         let error = check_auth(&state, &headers_with_bearer("secrft")).await.err().unwrap();
         assert_eq!(error.0, StatusCode::UNAUTHORIZED);
     }
@@ -8414,7 +9431,10 @@ mod tests {
         let released = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let state = AppState {
             credentials: credentials(Some("secret"), &[]),
-            authentication_hook: Some(HookEndpoint { url: format!("http://{}/", released), secret: "s".to_string() }),
+            authentication_hook: Some(HookEndpoint {
+                url: format!("http://{}/", released),
+                secret: "s".to_string(),
+            }),
             ..single_mode_state(PathBuf::from("/unused"))
         };
 
@@ -8429,7 +9449,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_known_operator_token_authenticates_as_that_operator() {
-        let state = AppState { credentials: credentials(None, &[("tok-bob", "bob")]), ..single_mode_state(PathBuf::from("/unused")) };
+        let state = AppState {
+            credentials: credentials(None, &[("tok-bob", "bob")]),
+            ..single_mode_state(PathBuf::from("/unused"))
+        };
 
         let principal = check_auth(&state, &headers_with_bearer("tok-bob")).await.unwrap();
         assert!(principal == Principal::Operator("bob".to_string()));
@@ -8437,21 +9460,30 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_token_with_no_hook_is_unauthorized() {
-        let state = AppState { credentials: credentials(Some("secret"), &[]), ..single_mode_state(PathBuf::from("/unused")) };
+        let state = AppState {
+            credentials: credentials(Some("secret"), &[]),
+            ..single_mode_state(PathBuf::from("/unused"))
+        };
         let error = check_auth(&state, &headers_with_bearer("guess")).await.err().unwrap();
         assert_eq!(error.0, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
     async fn a_missing_authorization_header_is_unauthorized_when_auth_is_configured() {
-        let state = AppState { credentials: credentials(Some("secret"), &[]), ..single_mode_state(PathBuf::from("/unused")) };
+        let state = AppState {
+            credentials: credentials(Some("secret"), &[]),
+            ..single_mode_state(PathBuf::from("/unused"))
+        };
         let error = check_auth(&state, &HeaderMap::new()).await.err().unwrap();
         assert_eq!(error.0, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
     async fn a_non_bearer_scheme_is_unauthorized() {
-        let state = AppState { credentials: credentials(Some("secret"), &[]), ..single_mode_state(PathBuf::from("/unused")) };
+        let state = AppState {
+            credentials: credentials(Some("secret"), &[]),
+            ..single_mode_state(PathBuf::from("/unused"))
+        };
         let error = check_auth(&state, &headers_with_raw("Basic secret")).await.err().unwrap();
         assert_eq!(error.0, StatusCode::UNAUTHORIZED);
     }
@@ -8461,7 +9493,10 @@ mod tests {
     /// same-length, wrong-case token must still refuse.
     #[tokio::test]
     async fn the_bearer_scheme_is_accepted_case_insensitively_but_the_token_stays_case_sensitive() {
-        let state = AppState { credentials: credentials(Some("secret"), &[]), ..single_mode_state(PathBuf::from("/unused")) };
+        let state = AppState {
+            credentials: credentials(Some("secret"), &[]),
+            ..single_mode_state(PathBuf::from("/unused"))
+        };
 
         for scheme in ["bearer", "Bearer", "BEARER", "BeArEr"] {
             let principal = check_auth(&state, &headers_with_raw(&format!("{scheme} secret")))
@@ -8531,13 +9566,20 @@ mod tests {
     #[test]
     fn the_hook_client_is_armed_at_the_production_timeout() {
         let client = format!("{:?}", build_hook_client().unwrap());
-        assert!(client.contains("TotalTimeout: 10s"), "the hook client is not armed at 10s: {}", client);
+        assert!(
+            client.contains("TotalTimeout: 10s"),
+            "the hook client is not armed at 10s: {}",
+            client
+        );
     }
 
     #[tokio::test]
     async fn an_unreachable_authentication_hook_fails_closed() {
         let state = AppState {
-            authentication_hook: Some(HookEndpoint { url: unreachable_url(), secret: "s".to_string() }),
+            authentication_hook: Some(HookEndpoint {
+                url: unreachable_url(),
+                secret: "s".to_string(),
+            }),
             ..single_mode_state(PathBuf::from("/unused"))
         };
 
@@ -8567,7 +9609,10 @@ mod tests {
     async fn an_authentication_hook_that_never_answers_fails_closed_near_the_hook_timeout() {
         let hook = SilentHook::start();
         let state = AppState {
-            authentication_hook: Some(HookEndpoint { url: hook.url.clone(), secret: "s".to_string() }),
+            authentication_hook: Some(HookEndpoint {
+                url: hook.url.clone(),
+                secret: "s".to_string(),
+            }),
             http: hook_client_armed_at(TEST_HOOK_TIMEOUT).unwrap(),
             ..single_mode_state(PathBuf::from("/unused"))
         };
@@ -8576,16 +9621,19 @@ mod tests {
         let outer_ceiling = std::time::Duration::from_secs(15);
 
         let started = std::time::Instant::now();
-        let outcome = tokio::time::timeout(
-            outer_ceiling, check_auth(&state, &headers_with_bearer("tok"))
-        ).await;
+        let outcome =
+            tokio::time::timeout(outer_ceiling, check_auth(&state, &headers_with_bearer("tok")))
+                .await;
         let elapsed = started.elapsed();
 
         let error = outcome
-            .unwrap_or_else(|_| panic!(
-                "check_auth hung past the test's own {:?} outer ceiling against a hook that \
-                never answers — AppState.http is not timeout-armed", outer_ceiling
-            ))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "check_auth hung past the test's own {:?} outer ceiling against a hook that \
+                never answers — AppState.http is not timeout-armed",
+                    outer_ceiling
+                )
+            })
             .err()
             .expect("a hook that never answers must fail closed, not appear to succeed");
 
@@ -8594,7 +9642,9 @@ mod tests {
             elapsed >= lower_bound && elapsed < upper_bound,
             "elapsed {:?} is outside [{:?}, {:?}) — the client that fired was armed with some \
             other bound than the one `hook_client_armed_at` was given (TEST_HOOK_TIMEOUT, 1.5s)",
-            elapsed, lower_bound, upper_bound
+            elapsed,
+            lower_bound,
+            upper_bound
         );
     }
 
@@ -8651,7 +9701,8 @@ mod tests {
     /// trimming it here would make this check the reason a legitimately-enrolled " bob " never
     /// matches.
     #[tokio::test]
-    async fn a_hook_answer_with_incidental_whitespace_around_a_real_identifier_still_authenticates() {
+    async fn a_hook_answer_with_incidental_whitespace_around_a_real_identifier_still_authenticates()
+    {
         let (url, _received, _hits) = spawn_hook(StatusCode::OK, r#"{"identifier":" bob "}"#).await;
         let state = AppState {
             authentication_hook: Some(HookEndpoint { url, secret: "s".to_string() }),
@@ -8670,8 +9721,13 @@ mod tests {
     async fn no_admission_hook_always_admits() {
         let state = single_mode_state(PathBuf::from("/unused"));
         let result = check_admission(
-            &state, &PathParams::new(), &Principal::Operator("bob".to_string()), "upload", None
-        ).await;
+            &state,
+            &PathParams::new(),
+            &Principal::Operator("bob".to_string()),
+            "upload",
+            None,
+        )
+        .await;
         assert!(result.is_ok());
     }
 
@@ -8684,24 +9740,34 @@ mod tests {
         };
 
         let result = check_admission(
-            &state, &PathParams::new(), &Principal::Operator("bob".to_string()), "upload", None
-        ).await;
+            &state,
+            &PathParams::new(),
+            &Principal::Operator("bob".to_string()),
+            "upload",
+            None,
+        )
+        .await;
         assert!(result.is_ok());
     }
 
     #[tokio::test]
     async fn the_admission_hook_denies_with_its_reason() {
-        let (url, _received, _hits) = spawn_hook(
-            StatusCode::OK, r#"{"allow":false,"reason":"quota exceeded"}"#
-        ).await;
+        let (url, _received, _hits) =
+            spawn_hook(StatusCode::OK, r#"{"allow":false,"reason":"quota exceeded"}"#).await;
         let state = AppState {
             admission_hook: Some(HookEndpoint { url, secret: "s".to_string() }),
             ..single_mode_state(PathBuf::from("/unused"))
         };
 
         let error = check_admission(
-            &state, &PathParams::new(), &Principal::Operator("bob".to_string()), "upload", None
-        ).await.unwrap_err();
+            &state,
+            &PathParams::new(),
+            &Principal::Operator("bob".to_string()),
+            "upload",
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.0, StatusCode::FORBIDDEN);
         assert_eq!(error.1, "quota exceeded");
     }
@@ -8715,8 +9781,14 @@ mod tests {
         };
 
         let error = check_admission(
-            &state, &PathParams::new(), &Principal::Operator("bob".to_string()), "upload", None
-        ).await.unwrap_err();
+            &state,
+            &PathParams::new(),
+            &Principal::Operator("bob".to_string()),
+            "upload",
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.0, StatusCode::FORBIDDEN);
         assert!(error.1.contains("admission policy"), "{}", error.1);
     }
@@ -8729,8 +9801,14 @@ mod tests {
         };
 
         let error = check_admission(
-            &state, &PathParams::new(), &Principal::Operator("bob".to_string()), "upload", None
-        ).await.unwrap_err();
+            &state,
+            &PathParams::new(),
+            &Principal::Operator("bob".to_string()),
+            "upload",
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
     }
 
@@ -8754,9 +9832,14 @@ mod tests {
         let outcome = tokio::time::timeout(
             outer_ceiling,
             check_admission(
-                &state, &PathParams::new(), &Principal::Operator("bob".to_string()), "upload", None
-            )
-        ).await;
+                &state,
+                &PathParams::new(),
+                &Principal::Operator("bob".to_string()),
+                "upload",
+                None,
+            ),
+        )
+        .await;
         let elapsed = started.elapsed();
 
         let error = outcome
@@ -8771,7 +9854,9 @@ mod tests {
             elapsed >= lower_bound && elapsed < upper_bound,
             "elapsed {:?} is outside [{:?}, {:?}) — the client that fired was armed with some \
             other bound than the one `hook_client_armed_at` was given (TEST_HOOK_TIMEOUT, 1.5s)",
-            elapsed, lower_bound, upper_bound
+            elapsed,
+            lower_bound,
+            upper_bound
         );
     }
 
@@ -8784,8 +9869,14 @@ mod tests {
         };
 
         let error = check_admission(
-            &state, &PathParams::new(), &Principal::Operator("bob".to_string()), "upload", None
-        ).await.unwrap_err();
+            &state,
+            &PathParams::new(),
+            &Principal::Operator("bob".to_string()),
+            "upload",
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
     }
 
@@ -8798,8 +9889,14 @@ mod tests {
         };
 
         let error = check_admission(
-            &state, &PathParams::new(), &Principal::Operator("bob".to_string()), "upload", None
-        ).await.unwrap_err();
+            &state,
+            &PathParams::new(),
+            &Principal::Operator("bob".to_string()),
+            "upload",
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
     }
 
@@ -8815,8 +9912,14 @@ mod tests {
         params.insert("warehouse".to_string(), "tenant-a".to_string());
 
         check_admission(
-            &state, &params, &Principal::Operator("bob".to_string()), "ref_update", Some("main")
-        ).await.unwrap();
+            &state,
+            &params,
+            &Principal::Operator("bob".to_string()),
+            "ref_update",
+            Some("main"),
+        )
+        .await
+        .unwrap();
 
         let body = received.lock().unwrap().clone();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -8844,22 +9947,30 @@ mod tests {
             let allow = Arc::new(std::sync::atomic::AtomicBool::new(allow));
             let delay_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let received = Arc::new(Mutex::new(Vec::new()));
-            let (allowing, delaying, recording) = (Arc::clone(&allow), Arc::clone(&delay_ms), Arc::clone(&received));
+            let (allowing, delaying, recording) =
+                (Arc::clone(&allow), Arc::clone(&delay_ms), Arc::clone(&received));
 
-            let app = Router::new().route("/hook", post(move |bytes: Bytes| {
-                let (allowing, delaying, recording) = (Arc::clone(&allowing), Arc::clone(&delaying), Arc::clone(&recording));
+            let app = Router::new().route(
+                "/hook",
+                post(move |bytes: Bytes| {
+                    let (allowing, delaying, recording) =
+                        (Arc::clone(&allowing), Arc::clone(&delaying), Arc::clone(&recording));
 
-                async move {
-                    recording.lock().unwrap().push(serde_json::from_slice(&bytes).unwrap());
-                    tokio::time::sleep(std::time::Duration::from_millis(delaying.load(Ordering::SeqCst))).await;
+                    async move {
+                        recording.lock().unwrap().push(serde_json::from_slice(&bytes).unwrap());
+                        tokio::time::sleep(std::time::Duration::from_millis(
+                            delaying.load(Ordering::SeqCst),
+                        ))
+                        .await;
 
-                    if allowing.load(Ordering::SeqCst) {
-                        r#"{"allow":true}"#.into_response()
-                    } else {
-                        r#"{"allow":false,"reason":"reads are suspended"}"#.into_response()
+                        if allowing.load(Ordering::SeqCst) {
+                            r#"{"allow":true}"#.into_response()
+                        } else {
+                            r#"{"allow":false,"reason":"reads are suspended"}"#.into_response()
+                        }
                     }
-                }
-            }));
+                }),
+            );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -8881,7 +9992,12 @@ mod tests {
     }
 
     /// An admission request as the hook sees it, for the cache tests.
-    fn admission(action: &str, warehouse: Option<&str>, operator: Option<&str>, pallet: Option<&str>) -> AdmissionHookRequest {
+    fn admission(
+        action: &str,
+        warehouse: Option<&str>,
+        operator: Option<&str>,
+        pallet: Option<&str>,
+    ) -> AdmissionHookRequest {
         AdmissionHookRequest {
             action: action.to_string(),
             warehouse: warehouse.map(str::to_string),
@@ -8920,39 +10036,64 @@ mod tests {
             let addr = serve_router(state, 1 << 20).await;
 
             for (entry, path) in registered_routes(is_multi) {
-                if entry.admission.in_layer().is_none() { continue }
+                if entry.admission.in_layer().is_none() {
+                    continue;
+                }
                 let asked = hook.asked();
                 let method = reqwest::Method::from_bytes(verb_name(entry.verb).as_bytes()).unwrap();
-                let response = client.request(method, format!("http://{addr}{path}"))
+                let response = client
+                    .request(method, format!("http://{addr}{path}"))
                     .bearer_auth("the-token")
                     .header("content-type", "application/json")
                     .body("{}")
-                    .send().await.unwrap();
+                    .send()
+                    .await
+                    .unwrap();
                 let status = response.status();
-                let body = String::from_utf8(body_utils::read_body_capped(response, 1 << 16).await.unwrap()).unwrap();
+                let body = String::from_utf8(
+                    body_utils::read_body_capped(response, 1 << 16).await.unwrap(),
+                )
+                .unwrap();
 
                 assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
                 assert!(body.contains("reads are suspended"), "{path}: {body}");
                 assert_eq!(hook.asked(), asked + 1, "{path}: the hook asked once");
 
                 let told = hook.last();
-                assert_eq!(told["warehouse"], if is_multi { serde_json::json!("w1") } else { serde_json::Value::Null }, "{path}");
-                refused.insert((is_multi, format!("{} {}", verb_name(entry.verb), entry.path),
-                                told["action"].as_str().unwrap_or("").to_string(), told["pallet"].as_str().map(str::to_string)));
+                assert_eq!(
+                    told["warehouse"],
+                    if is_multi { serde_json::json!("w1") } else { serde_json::Value::Null },
+                    "{path}"
+                );
+                refused.insert((
+                    is_multi,
+                    format!("{} {}", verb_name(entry.verb), entry.path),
+                    told["action"].as_str().unwrap_or("").to_string(),
+                    told["pallet"].as_str().map(str::to_string),
+                ));
             }
         }
 
         // A literal, not read from ROUTES or the layer: the routes this test must have reached in
         // each mode, with the action and pallet the hook must have been told for each.
         let expected: BTreeSet<(bool, String, String, Option<String>)> = [
-            ("GET /warehouse", "read", None), ("POST /objects/missing", "read", None),
-            ("POST /objects/upload-targets", "read", None), ("POST /objects/batch", "fetch", None),
-            ("GET /objects/{hash}", "fetch", None), ("GET /signatures/{hash}", "fetch", None),
-            ("POST /holds/{*name}", "read", Some("a/b")), ("POST /resolve", "read", None),
+            ("GET /warehouse", "read", None),
+            ("POST /objects/missing", "read", None),
+            ("POST /objects/upload-targets", "read", None),
+            ("POST /objects/batch", "fetch", None),
+            ("GET /objects/{hash}", "fetch", None),
+            ("GET /signatures/{hash}", "fetch", None),
+            ("POST /holds/{*name}", "read", Some("a/b")),
+            ("POST /resolve", "read", None),
             ("GET /bundles/latest", "fetch", None),
-        ].into_iter().flat_map(|(route, action, pallet)| [false, true].map(|is_multi| {
-            (is_multi, route.to_string(), action.to_string(), pallet.map(str::to_string))
-        })).collect();
+        ]
+        .into_iter()
+        .flat_map(|(route, action, pallet)| {
+            [false, true].map(|is_multi| {
+                (is_multi, route.to_string(), action.to_string(), pallet.map(str::to_string))
+            })
+        })
+        .collect();
         assert_eq!(refused, expected);
     }
 
@@ -8970,11 +10111,21 @@ mod tests {
         let multi = scratch_dir("read-admission-invalid-multi");
         let single = scratch_dir("read-admission-invalid-single");
         let cases = [
-            (ServeMode::Multi { base: multi }, vec![("GET", "/warehouses/-flag/v1/warehouse"),
-                                                    ("GET", "/warehouses/Acme/v1/objects/x1")]),
-            (ServeMode::Single(Arc::new(WarehouseHandle::new(single))), vec![("POST", "/v1/holds/..%2Fmain"),
-                                                                             ("POST", "/v1/holds/feature/X"),
-                                                                             ("GET", "/v1/objects/%FF")]),
+            (
+                ServeMode::Multi { base: multi },
+                vec![
+                    ("GET", "/warehouses/-flag/v1/warehouse"),
+                    ("GET", "/warehouses/Acme/v1/objects/x1"),
+                ],
+            ),
+            (
+                ServeMode::Single(Arc::new(WarehouseHandle::new(single))),
+                vec![
+                    ("POST", "/v1/holds/..%2Fmain"),
+                    ("POST", "/v1/holds/feature/X"),
+                    ("GET", "/v1/objects/%FF"),
+                ],
+            ),
         ];
 
         for (mode, requests) in cases {
@@ -8987,15 +10138,25 @@ mod tests {
             let addr = serve_router(state, 1 << 20).await;
 
             for (method, path) in requests {
-                let response = client.request(reqwest::Method::from_bytes(method.as_bytes()).unwrap(), format!("http://{addr}{path}"))
+                let response = client
+                    .request(
+                        reqwest::Method::from_bytes(method.as_bytes()).unwrap(),
+                        format!("http://{addr}{path}"),
+                    )
                     .bearer_auth("the-token")
                     .header("content-type", "application/json")
                     .body("{}")
-                    .send().await.unwrap();
+                    .send()
+                    .await
+                    .unwrap();
 
                 // A path that does not decode is the extractor's 400, as without a hook; an
                 // invalid id or name is the handlers' 422.
-                let expected = if path.ends_with("%FF") { StatusCode::BAD_REQUEST } else { StatusCode::UNPROCESSABLE_ENTITY };
+                let expected = if path.ends_with("%FF") {
+                    StatusCode::BAD_REQUEST
+                } else {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                };
                 assert_eq!(response.status(), expected, "{method} {path}");
             }
         }
@@ -9067,7 +10228,10 @@ mod tests {
     #[tokio::test]
     async fn requests_differing_in_any_one_field_each_reach_the_admission_hook() {
         let hook = SwitchedHook::start(true).await;
-        let state = AppState { admission_hook: hook.endpoint(), ..single_mode_state(PathBuf::from("/unused")) };
+        let state = AppState {
+            admission_hook: hook.endpoint(),
+            ..single_mode_state(PathBuf::from("/unused"))
+        };
         let requests = [
             admission("read", Some("w1"), Some("bob"), Some("main")),
             admission("fetch", Some("w1"), Some("bob"), Some("main")),
@@ -9079,7 +10243,11 @@ mod tests {
         for request in &requests {
             ask_admission(&state, request.clone(), true).await.unwrap();
         }
-        assert_eq!(hook.asked(), requests.len(), "a request differing in one field was answered from the cache");
+        assert_eq!(
+            hook.asked(),
+            requests.len(),
+            "a request differing in one field was answered from the cache"
+        );
 
         // The domain was not empty: each of them, asked again, is now cached.
         for request in &requests {
@@ -9093,7 +10261,10 @@ mod tests {
     #[tokio::test]
     async fn equal_uploads_each_reach_the_admission_hook() {
         let hook = SwitchedHook::start(true).await;
-        let state = AppState { admission_hook: hook.endpoint(), ..single_mode_state(PathBuf::from("/unused")) };
+        let state = AppState {
+            admission_hook: hook.endpoint(),
+            ..single_mode_state(PathBuf::from("/unused"))
+        };
         let mut params = PathParams::new();
         params.insert("warehouse".to_string(), "w1".to_string());
         let bob = Principal::Operator("bob".to_string());
@@ -9180,7 +10351,9 @@ mod tests {
 
     /// A token's digest, spelled as a deployer computes it: independently of [`TokenDigest`].
     fn hex_digest(token: &str) -> String {
-        forklift_core::util::sign_utils::to_hex(&<sha2::Sha256 as sha2::Digest>::digest(token.as_bytes()))
+        forklift_core::util::sign_utils::to_hex(&<sha2::Sha256 as sha2::Digest>::digest(
+            token.as_bytes(),
+        ))
     }
 
     /// The tokens file is an `[operators_sha256]` table of digest → identifier, read in file
@@ -9219,10 +10392,14 @@ mod tests {
             (format!("operators_sha256 = {{ \"{MARK}\" = \"a\" }}\n"), no_table),
             (format!("[operators_sha256]\n\"{MARK} = \"a\"\n"), "is not valid TOML (line 2)."),
             (format!("[operators_sha256]\n{MARK}+x = \"a\"\n"), "is not valid TOML (line 2)."),
-            (format!("[operators_sha256]\n\"{MARK}\" = \"a\"\n\"{MARK}\" = \"b\"\n"), "is not valid TOML (line 3)."),
+            (
+                format!("[operators_sha256]\n\"{MARK}\" = \"a\"\n\"{MARK}\" = \"b\"\n"),
+                "is not valid TOML (line 3).",
+            ),
         ] {
             std::fs::write(&path, &content).unwrap();
-            let error = parse_operator_tokens(path.to_str().unwrap(), "the token file").unwrap_err();
+            let error =
+                parse_operator_tokens(path.to_str().unwrap(), "the token file").unwrap_err();
             assert!(error.contains(expected), "{:?}: {}", content, error);
             assert!(!error.contains(MARK), "{:?}: the refusal quotes the file: {}", content, error);
         }
@@ -9236,12 +10413,17 @@ mod tests {
         let path = dir.join("tokens.toml");
         let parse = |content: &str| {
             std::fs::write(&path, content).unwrap();
-            parse_operator_tokens(path.to_str().unwrap(), &format!("the token file \"{}\"", path.to_str().unwrap()))
+            parse_operator_tokens(
+                path.to_str().unwrap(),
+                &format!("the token file \"{}\"", path.to_str().unwrap()),
+            )
         };
         let alice = hex_digest("tok-a");
         let bob = hex_digest("tok-b");
 
-        let tokens = parse(&format!("[operators_sha256]\n\"{alice}\" = \"alice\"\n\"{bob}\" = \" bob \"\n")).unwrap();
+        let tokens =
+            parse(&format!("[operators_sha256]\n\"{alice}\" = \"alice\"\n\"{bob}\" = \" bob \"\n"))
+                .unwrap();
         assert_eq!(
             tokens,
             vec![
@@ -9252,24 +10434,61 @@ mod tests {
         );
 
         for (content, expected, why) in [
-            ("[operators]\n\"tok-a\" = \"alice\"\n".to_string(), "has an [operators] table of plaintext tokens", "the plaintext table"),
-            (format!("[operators_sha256]\n\"{alice}\" = \"alice\"\n[operators]\n"), "[operators] table", "the plaintext table beside the digests"),
-            (format!("[operators_sha265]\n\"{alice}\" = \"alice\"\n"), "holds something other than an [operators_sha256] table", "a misnamed table"),
+            (
+                "[operators]\n\"tok-a\" = \"alice\"\n".to_string(),
+                "has an [operators] table of plaintext tokens",
+                "the plaintext table",
+            ),
+            (
+                format!("[operators_sha256]\n\"{alice}\" = \"alice\"\n[operators]\n"),
+                "[operators] table",
+                "the plaintext table beside the digests",
+            ),
+            (
+                format!("[operators_sha265]\n\"{alice}\" = \"alice\"\n"),
+                "holds something other than an [operators_sha256] table",
+                "a misnamed table",
+            ),
             ("".to_string(), "has no [operators_sha256] table", "no table"),
-            ("operators_sha256 = 1\n".to_string(), "has no [operators_sha256] table", "not a table"),
-            ("[operators_sha256]\n\"tok-a\" = \"alice\"\n".to_string(), "invalid key: a token digest must be 64 lowercase hex", "a plaintext key"),
-            (format!("[operators_sha256]\n\"{}\" = \"alice\"\n", hex_digest("")), "must not be the SHA-256 of the empty string", "the empty string's digest"),
-            (format!("[operators_sha256]\n\"{alice}\" = 42\n"), "maps a token digest to a non-string value", "a non-string value"),
+            (
+                "operators_sha256 = 1\n".to_string(),
+                "has no [operators_sha256] table",
+                "not a table",
+            ),
+            (
+                "[operators_sha256]\n\"tok-a\" = \"alice\"\n".to_string(),
+                "invalid key: a token digest must be 64 lowercase hex",
+                "a plaintext key",
+            ),
+            (
+                format!("[operators_sha256]\n\"{}\" = \"alice\"\n", hex_digest("")),
+                "must not be the SHA-256 of the empty string",
+                "the empty string's digest",
+            ),
+            (
+                format!("[operators_sha256]\n\"{alice}\" = 42\n"),
+                "maps a token digest to a non-string value",
+                "a non-string value",
+            ),
             ("not [ valid toml".to_string(), "is not valid TOML (line 1).", "invalid TOML"),
         ] {
             let error = parse(&content).unwrap_err();
             assert!(error.contains(expected), "{}: {}", why, error);
-            assert!(!error.contains("tok-a"), "{}: the refusal must not echo a token: {}", why, error);
+            assert!(
+                !error.contains("tok-a"),
+                "{}: the refusal must not echo a token: {}",
+                why,
+                error
+            );
         }
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&dir);
 
-        let missing = parse_operator_tokens(dir.join("missing.toml").to_str().unwrap(), "the token file \"t\"").unwrap_err();
+        let missing = parse_operator_tokens(
+            dir.join("missing.toml").to_str().unwrap(),
+            "the token file \"t\"",
+        )
+        .unwrap_err();
         assert!(missing.starts_with("Error while reading the token file \"t\": "), "{}", missing);
     }
 
@@ -9281,7 +10500,9 @@ mod tests {
         let dir = scratch_dir("tokens-file-named");
         let path = dir.join("tokens.toml");
         std::fs::write(&path, "").unwrap();
-        let error = parse_operator_tokens(path.to_str().unwrap(), &config_place("token file", "tokens")).unwrap_err();
+        let error =
+            parse_operator_tokens(path.to_str().unwrap(), &config_place("token file", "tokens"))
+                .unwrap_err();
         let _ = forklift_core::util::file_utils::remove_dir_all(&dir);
 
         assert!(error.starts_with("The token file named by \"tokens\" in the config file has no [operators_sha256] table"), "{}", error);
@@ -9369,17 +10590,36 @@ mod tests {
         assert_ne!(newer, current, "the fixture's anchor names its version");
 
         #[derive(PartialEq)]
-        enum Served { Never, Before, Stopped }
+        enum Served {
+            Never,
+            Before,
+            Stopped,
+        }
         // (what, the trust file, its copy, served, the file a refusal names)
         for (what, trust, copy, served, refused) in [
             ("newer trust file", Some(&newer), None, Served::Never, Some("trust")),
-            ("newer trust file, served before", Some(&newer), Some(&current), Served::Before, Some("trust")),
+            (
+                "newer trust file, served before",
+                Some(&newer),
+                Some(&current),
+                Served::Before,
+                Some("trust"),
+            ),
             ("newer copy", Some(&current), Some(&newer), Served::Never, Some("trust-copy")),
             ("newer copy, served before", Some(&current), Some(&newer), Served::Before, None),
-            ("newer copy, first serve stopped", Some(&current), Some(&newer), Served::Stopped, None),
+            (
+                "newer copy, first serve stopped",
+                Some(&current),
+                Some(&newer),
+                Served::Stopped,
+                None,
+            ),
             ("newer copy, no trust file", None, Some(&newer), Served::Never, None),
         ] {
-            let base = scratch_dir(&format!("resolve-multi-newer-trust-{}", what.replace([' ', ','], "-")));
+            let base = scratch_dir(&format!(
+                "resolve-multi-newer-trust-{}",
+                what.replace([' ', ','], "-")
+            ));
             let root = base.join("w");
             mark_warehouse(&root);
             let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
@@ -9388,7 +10628,12 @@ mod tests {
                 assert!(tombstone_utils::mark_served(false).unwrap(), "{}", what);
                 if served == Served::Stopped {
                     forklift_core::util::file_utils::remove_file(forklift.join("served")).unwrap();
-                    assert!(tombstone_utils::served_state().unwrap() == tombstone_utils::ServedState::Unfinished, "{}", what);
+                    assert!(
+                        tombstone_utils::served_state().unwrap()
+                            == tombstone_utils::ServedState::Unfinished,
+                        "{}",
+                        what
+                    );
                 }
             }
             for (name, bytes) in [("trust", trust), ("trust-copy", copy)] {
@@ -9406,7 +10651,12 @@ mod tests {
             if served == Served::Stopped {
                 let _ = forklift_core::util::file_utils::remove_file(forklift.join("served"));
                 let _scope = StorageRootScope::enter(&root);
-                assert!(tombstone_utils::served_state().unwrap() == tombstone_utils::ServedState::Unfinished, "{}", what);
+                assert!(
+                    tombstone_utils::served_state().unwrap()
+                        == tombstone_utils::ServedState::Unfinished,
+                    "{}",
+                    what
+                );
             }
             let state = base_state(ServeMode::Multi { base: base.clone() });
             let resolved = resolve_handle(&state, &warehouse_params("w"));
@@ -9418,7 +10668,12 @@ mod tests {
                         // The lost anchor's coded refusal, not the newer copy's.
                         let (status, body) = resolved.err().expect(what);
                         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{}: {}", what, body);
-                        assert!(body.contains("trust file") && !body.contains("newer version"), "{}: {}", what, body);
+                        assert!(
+                            body.contains("trust file") && !body.contains("newer version"),
+                            "{}: {}",
+                            what,
+                            body
+                        );
                     }
                     _ => assert!(resolved.is_ok(), "{}: {:?}", what, resolved.err()),
                 }
@@ -9430,14 +10685,30 @@ mod tests {
             let path = forklift.join(file).to_string_lossy().into_owned();
             assert!(reason.contains(&format!("\"{}\"", path)), "{}: {}", what, reason);
             let (status, body) = resolved.err().expect(what);
-            assert_eq!((status, body.as_str()), (StatusCode::CONFLICT,
-                "Warehouse \"w\" is unavailable: a newer version of Forklift wrote its trust file or that \
-                file's copy. The server's operator has to upgrade this server."), "{}", what);
+            assert_eq!(
+                (status, body.as_str()),
+                (
+                    StatusCode::CONFLICT,
+                    "Warehouse \"w\" is unavailable: a newer version of Forklift wrote its trust file or that \
+                file's copy. The server's operator has to upgrade this server."
+                ),
+                "{}",
+                what
+            );
             let answered = error_response((status, body));
             assert_eq!(answered.status(), StatusCode::CONFLICT, "{}", what);
-            assert!(!answered.headers().contains_key(axum::http::header::RETRY_AFTER), "{}: no wait ends it", what);
+            assert!(
+                !answered.headers().contains_key(axum::http::header::RETRY_AFTER),
+                "{}: no wait ends it",
+                what
+            );
             assert!(!serve_lock_held(&base, "w"), "{}: the root is not served", what);
-            assert_eq!(forklift.join("served").exists(), served == Served::Before, "{}: no served mark is written", what);
+            assert_eq!(
+                forklift.join("served").exists(),
+                served == Served::Before,
+                "{}: no served mark is written",
+                what
+            );
 
             // The refusal is the newer file's: with no trust file and no copy, the root is served.
             for name in ["trust", "trust-copy"] {
@@ -9465,25 +10736,60 @@ mod tests {
             upgrade of it stopped before it finished. Only the server's operator can fix it, and the server's log says how.";
         // (what, the marker's entries, an upgrade holds the format lock, the status, `Retry-After`, the body)
         for (what, marker, upgrading, status, wait, body) in [
-            ("older format", "format 0\nfull\n", false, StatusCode::CONFLICT, false, refused_for_good),
-            ("newer format", "format 2\nfull\n", false, StatusCode::CONFLICT, false, refused_for_good),
-            ("stopped upgrade", "format 1\nfull\nupgrading 2 0\n", false, StatusCode::CONFLICT, false, refused_for_good),
+            (
+                "older format",
+                "format 0\nfull\n",
+                false,
+                StatusCode::CONFLICT,
+                false,
+                refused_for_good,
+            ),
+            (
+                "newer format",
+                "format 2\nfull\n",
+                false,
+                StatusCode::CONFLICT,
+                false,
+                refused_for_good,
+            ),
+            (
+                "stopped upgrade",
+                "format 1\nfull\nupgrading 2 0\n",
+                false,
+                StatusCode::CONFLICT,
+                false,
+                refused_for_good,
+            ),
             // The marker an upgrade writes while it runs: only its lock tells it from a stopped one.
-            ("running upgrade", "format 1\nfull\nupgrading 2 0\n", true, StatusCode::SERVICE_UNAVAILABLE, true,
-                "Warehouse \"w\" is unavailable while it is being upgraded. Try again once the upgrade finishes."),
+            (
+                "running upgrade",
+                "format 1\nfull\nupgrading 2 0\n",
+                true,
+                StatusCode::SERVICE_UNAVAILABLE,
+                true,
+                "Warehouse \"w\" is unavailable while it is being upgraded. Try again once the upgrade finishes.",
+            ),
         ] {
             let base = scratch_dir(&format!("resolve-multi-format-{}", what.replace(' ', "-")));
             let state = capped_state(&base, 8, &["w", "fine"]);
             let forklift = base.join("w").join(FOLDER_NAME_FORKLIFT_ROOT);
             let marker_path = forklift.join(warehouse_utils::FILE_NAME_WAREHOUSE_MARKER);
             std::fs::write(&marker_path, warehouse_utils::framed_marker_bytes(marker)).unwrap();
-            let upgrade = upgrading.then(|| forklift_core::util::lock_utils::FormatLease::exclusive(&forklift).unwrap());
+            let upgrade = upgrading.then(|| {
+                forklift_core::util::lock_utils::FormatLease::exclusive(&forklift).unwrap()
+            });
 
-            let (answered_status, answered_body) = resolve_handle(&state, &warehouse_params("w")).err().expect(what);
+            let (answered_status, answered_body) =
+                resolve_handle(&state, &warehouse_params("w")).err().expect(what);
             assert_eq!((answered_status, answered_body.as_str()), (status, body), "{}", what);
             let answered = error_response((answered_status, answered_body));
             assert_eq!(answered.status(), status, "{}", what);
-            assert_eq!(answered.headers().contains_key(axum::http::header::RETRY_AFTER), wait, "{}: Retry-After", what);
+            assert_eq!(
+                answered.headers().contains_key(axum::http::header::RETRY_AFTER),
+                wait,
+                "{}: Retry-After",
+                what
+            );
             assert!(!serve_lock_held(&base, "w"), "{}: the root is not served", what);
             // The others are served all the same.
             resolve_handle(&state, &warehouse_params("fine")).unwrap();
@@ -9491,7 +10797,8 @@ mod tests {
 
             // The refusal is the format's: in this server's format with no upgrade running, it is served.
             drop(upgrade);
-            std::fs::write(&marker_path, warehouse_utils::framed_marker_bytes("format 1\nfull\n")).unwrap();
+            std::fs::write(&marker_path, warehouse_utils::framed_marker_bytes("format 1\nfull\n"))
+                .unwrap();
             assert!(resolve_handle(&state, &warehouse_params("w")).is_ok(), "{}", what);
 
             drop(state);
@@ -9506,13 +10813,22 @@ mod tests {
     #[test]
     fn multi_mode_409s_for_an_unmarked_warehouse() {
         let base = scratch_dir("resolve-multi-unmarked");
-        std::fs::create_dir_all(base.join("old").join(FOLDER_NAME_FORKLIFT_ROOT).join("objects")).unwrap();
+        std::fs::create_dir_all(base.join("old").join(FOLDER_NAME_FORKLIFT_ROOT).join("objects"))
+            .unwrap();
         let state = base_state(ServeMode::Multi { base: base.clone() });
 
         let error = resolve_handle(&state, &warehouse_params("old")).err().unwrap();
         assert_eq!(error.0, StatusCode::CONFLICT, "{}", error.1);
-        assert!(error.1.starts_with("\"old\" exists on this server but is not a usable warehouse"), "{}", error.1);
-        assert!(!error.1.contains(&*base.to_string_lossy()), "no server path reaches the client: {}", error.1);
+        assert!(
+            error.1.starts_with("\"old\" exists on this server but is not a usable warehouse"),
+            "{}",
+            error.1
+        );
+        assert!(
+            !error.1.contains(&*base.to_string_lossy()),
+            "no server path reaches the client: {}",
+            error.1
+        );
         assert!(!serve_lock_held(&base, "old"));
 
         // Nor is anything else there that is not a warehouse: a bay's folder, or a marker this
@@ -9521,7 +10837,13 @@ mod tests {
         std::fs::create_dir_all(&bay).unwrap();
         std::fs::write(bay.join(bay_utils::FILE_NAME_BAY_REDIRECT), b"x").unwrap();
         mark_warehouse(&base.join("newer"));
-        std::fs::write(base.join("newer").join(FOLDER_NAME_FORKLIFT_ROOT).join(warehouse_utils::FILE_NAME_WAREHOUSE_MARKER), b"/forklift-warehouse 99\n").unwrap();
+        std::fs::write(
+            base.join("newer")
+                .join(FOLDER_NAME_FORKLIFT_ROOT)
+                .join(warehouse_utils::FILE_NAME_WAREHOUSE_MARKER),
+            b"/forklift-warehouse 99\n",
+        )
+        .unwrap();
         let error = resolve_handle(&state, &warehouse_params("bay")).err().unwrap();
         assert_eq!(error.0, StatusCode::CONFLICT, "{}", error.1);
         // One that cannot be judged is offered no remedy that would destroy it.
@@ -9533,7 +10855,11 @@ mod tests {
         std::fs::create_dir_all(base.join("full")).unwrap();
         std::fs::write(base.join("full").join("data.txt"), b"x").unwrap();
         std::fs::create_dir_all(base.join("empty")).unwrap();
-        for (id, status) in [("file", StatusCode::CONFLICT), ("full", StatusCode::CONFLICT), ("empty", StatusCode::NOT_FOUND)] {
+        for (id, status) in [
+            ("file", StatusCode::CONFLICT),
+            ("full", StatusCode::CONFLICT),
+            ("empty", StatusCode::NOT_FOUND),
+        ] {
             let error = resolve_handle(&state, &warehouse_params(id)).err().unwrap();
             assert_eq!(error.0, status, "{}: {}", id, error.1);
         }
@@ -9622,8 +10948,11 @@ mod tests {
     fn mark_warehouse_as(root: &std::path::Path, mode: &str) {
         let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
         std::fs::create_dir_all(forklift.join("config")).unwrap();
-        std::fs::write(forklift.join(warehouse_utils::FILE_NAME_WAREHOUSE_MARKER),
-            warehouse_utils::framed_marker_bytes(&format!("format 1\n{}\n", mode))).unwrap();
+        std::fs::write(
+            forklift.join(warehouse_utils::FILE_NAME_WAREHOUSE_MARKER),
+            warehouse_utils::framed_marker_bytes(&format!("format 1\n{}\n", mode)),
+        )
+        .unwrap();
     }
 
     /// A multi-mode state over `base` that keeps at most `cap` warehouses live while any is idle,
@@ -9655,7 +10984,9 @@ mod tests {
 
     /// [`serve_lock_held`] for the warehouse at `root`.
     fn root_serve_lock_held(root: &std::path::Path) -> bool {
-        let Ok(sidecar) = std::fs::File::open(root.join(FOLDER_NAME_FORKLIFT_ROOT).join("serve.lock")) else {
+        let Ok(sidecar) =
+            std::fs::File::open(root.join(FOLDER_NAME_FORKLIFT_ROOT).join("serve.lock"))
+        else {
             return false;
         };
         matches!(sidecar.try_lock(), Err(std::fs::TryLockError::WouldBlock))
@@ -9693,7 +11024,10 @@ mod tests {
         let base = scratch_dir("format-lease");
         let state = capped_state(&base, 1, &["w1", "w2"]);
         let exclusive = |id: &str| {
-            let file = std::fs::File::open(base.join(id).join(FOLDER_NAME_FORKLIFT_ROOT).join("format.lock")).unwrap();
+            let file = std::fs::File::open(
+                base.join(id).join(FOLDER_NAME_FORKLIFT_ROOT).join("format.lock"),
+            )
+            .unwrap();
             file.try_lock().is_ok()
         };
 
@@ -9785,33 +11119,54 @@ mod tests {
             let held = {
                 let _scope = StorageRootScope::enter(&root);
                 match sidecar {
-                    "serve.lock" => Box::new(ServeLock::acquire().unwrap()) as Box<dyn std::any::Any>,
+                    "serve.lock" => {
+                        Box::new(ServeLock::acquire().unwrap()) as Box<dyn std::any::Any>
+                    }
                     _ => Box::new(StoreAccessLock::try_exclusive().unwrap()),
                 }
             };
-            let refused = WarehouseHandle::serving(root.clone(), false).err().expect("a held lock is refused");
+            let refused = WarehouseHandle::serving(root.clone(), false)
+                .err()
+                .expect("a held lock is refused");
             assert!(matches!(refused, ServingRefusal::Busy(_)), "{}: {:?}", sidecar, refused);
             drop(held);
 
             let path = forklift.join(sidecar);
             let _ = forklift_core::util::file_utils::remove_file(&path);
             std::fs::create_dir(&path).unwrap();
-            match WarehouseHandle::serving(root.clone(), false).err().expect("an unopenable sidecar is refused") {
+            match WarehouseHandle::serving(root.clone(), false)
+                .err()
+                .expect("an unopenable sidecar is refused")
+            {
                 ServingRefusal::Unreadable(reason) => {
-                    assert!(reason.contains(&*path.to_string_lossy()), "{}: the reason names the sidecar: {}", sidecar, reason);
+                    assert!(
+                        reason.contains(&*path.to_string_lossy()),
+                        "{}: the reason names the sidecar: {}",
+                        sidecar,
+                        reason
+                    );
                     let response = error_response(damage_refusal(reason));
                     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR, "{}", sidecar);
                     let body = body_text(response).await;
-                    assert!(!body.contains(&*root.to_string_lossy()) && body.contains("operator can find the cause"),
-                        "{}: the client is told the server failed, and no path: {}", sidecar, body);
+                    assert!(
+                        !body.contains(&*root.to_string_lossy())
+                            && body.contains("operator can find the cause"),
+                        "{}: the client is told the server failed, and no path: {}",
+                        sidecar,
+                        body
+                    );
                 }
-                other => panic!("{}: an unopenable sidecar is refused as unreadable, not {:?}", sidecar, other),
+                other => panic!(
+                    "{}: an unopenable sidecar is refused as unreadable, not {:?}",
+                    sidecar, other
+                ),
             }
             forklift_core::util::file_utils::remove_dir(&path).unwrap();
         }
         // A drained handle's retake: a deleter's hold waits, an unopenable sidecar is its own error
         // naming the file, and once mended the hold is taken back.
-        let handle = WarehouseHandle::serving(root.clone(), false).expect("served once the sidecars open again");
+        let handle = WarehouseHandle::serving(root.clone(), false)
+            .expect("served once the sidecars open again");
         *handle.store_access.lock().unwrap() = None;
         let path = forklift.join("store-access.lock");
         let exclusive = {
@@ -9823,7 +11178,11 @@ mod tests {
         forklift_core::util::file_utils::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         match retake_once(&handle) {
-            Err(error) => assert!(error.contains(&*path.to_string_lossy()), "the retake names the sidecar: {}", error),
+            Err(error) => assert!(
+                error.contains(&*path.to_string_lossy()),
+                "the retake names the sidecar: {}",
+                error
+            ),
             other => panic!("an unopenable sidecar is no other process's hold: {:?}", other),
         }
         forklift_core::util::file_utils::remove_dir(&path).unwrap();
@@ -9862,7 +11221,11 @@ mod tests {
 
         let refused = resolve_handle(&state, &warehouse_params("sparse")).err().expect("refused");
         assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
-        assert!(refused.1.starts_with("Warehouse \"sparse\" is a partial warehouse"), "{}", refused.1);
+        assert!(
+            refused.1.starts_with("Warehouse \"sparse\" is a partial warehouse"),
+            "{}",
+            refused.1
+        );
         assert!(refused.1.contains("without --only or --cache"), "{}", refused.1);
         assert!(!serve_lock_held(&base, "sparse"), "a refused warehouse keeps no serve lock");
 
@@ -9892,7 +11255,9 @@ mod tests {
         let sparse = base.join("sparse");
         mark_warehouse(&sparse);
         make_sparse(&sparse);
-        let refused = WarehouseHandle::serving(sparse.clone(), false).err().expect("a sparse root is refused");
+        let refused = WarehouseHandle::serving(sparse.clone(), false)
+            .err()
+            .expect("a sparse root is refused");
         assert!(matches!(refused, ServingRefusal::Partial), "{:?}", refused);
         let message = refused.message("\"/srv/wh\"");
         assert!(message.starts_with("\"/srv/wh\" is a partial warehouse"), "{}", message);
@@ -9900,12 +11265,14 @@ mod tests {
         // A cache holds its full fetch scope, so only its marker says it may lack content.
         let cache = base.join("cache");
         mark_warehouse_as(&cache, "cache");
-        let refused = WarehouseHandle::serving(cache.clone(), false).err().expect("a cache root is refused");
+        let refused =
+            WarehouseHandle::serving(cache.clone(), false).err().expect("a cache root is refused");
         assert!(matches!(refused, ServingRefusal::Partial), "{:?}", refused);
 
         // A marker whose mode this build cannot read is refused rather than read as full.
         mark_warehouse_as(&cache, "shallow");
-        let refused = WarehouseHandle::serving(cache, false).err().expect("an unreadable marker is refused");
+        let refused =
+            WarehouseHandle::serving(cache, false).err().expect("an unreadable marker is refused");
         assert!(matches!(refused, ServingRefusal::Unreadable(_)), "{:?}", refused);
 
         let garbled = base.join("garbled");
@@ -9915,7 +11282,8 @@ mod tests {
             let _scope = StorageRootScope::enter(&garbled);
             std::fs::write(scope_utils::fetch_scope_path(), b"not a scope file").unwrap();
         }
-        let refused = WarehouseHandle::serving(garbled, false).err().expect("an unreadable scope is refused");
+        let refused =
+            WarehouseHandle::serving(garbled, false).err().expect("an unreadable scope is refused");
         assert!(matches!(refused, ServingRefusal::Partial), "{:?}", refused);
 
         // The mode is recorded in the marker, so neither deleting a sparse root's fetch scope nor
@@ -9924,16 +11292,31 @@ mod tests {
         let gone = base.join("gone");
         mark_warehouse(&gone);
         make_sparse(&gone);
-        forklift_core::util::file_utils::remove_file(gone.join(FOLDER_NAME_FORKLIFT_ROOT).join("config").join("fetch-scope")).unwrap();
-        let refused = WarehouseHandle::serving(gone, false).err().expect("a sparse root without its scope is refused");
+        forklift_core::util::file_utils::remove_file(
+            gone.join(FOLDER_NAME_FORKLIFT_ROOT).join("config").join("fetch-scope"),
+        )
+        .unwrap();
+        let refused = WarehouseHandle::serving(gone, false)
+            .err()
+            .expect("a sparse root without its scope is refused");
         assert!(matches!(refused, ServingRefusal::Partial), "{:?}", refused);
 
         let stray = base.join("stray");
         mark_warehouse(&stray);
-        std::fs::write(stray.join(FOLDER_NAME_FORKLIFT_ROOT).join("config").join("fetch-scope"), b"").unwrap();
-        let refused = WarehouseHandle::serving(stray, false).err().expect("a full root with a fetch scope is refused");
-        assert!(matches!(&refused, ServingRefusal::Unreadable(reason) if reason.contains("holds a fetch scope")
-            && forklift_core::error::frames_code(reason, forklift_core::error::RefusalCode::FetchScopeStray)), "{:?}", refused);
+        std::fs::write(
+            stray.join(FOLDER_NAME_FORKLIFT_ROOT).join("config").join("fetch-scope"),
+            b"",
+        )
+        .unwrap();
+        let refused = WarehouseHandle::serving(stray, false)
+            .err()
+            .expect("a full root with a fetch scope is refused");
+        assert!(
+            matches!(&refused, ServingRefusal::Unreadable(reason) if reason.contains("holds a fetch scope")
+            && forklift_core::error::frames_code(reason, forklift_core::error::RefusalCode::FetchScopeStray)),
+            "{:?}",
+            refused
+        );
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
@@ -9967,12 +11350,27 @@ mod tests {
 
         let sealed = base.join("sealed");
         mark_warehouse(&sealed);
-        write_sealed(&sealed, &[(SealOp::Record, &one), (SealOp::Record, &two), (SealOp::Remove, &two)]);
-        let refused = WarehouseHandle::serving(sealed.clone(), false).err().expect("a sealed root is refused");
+        write_sealed(
+            &sealed,
+            &[(SealOp::Record, &one), (SealOp::Record, &two), (SealOp::Remove, &two)],
+        );
+        let refused = WarehouseHandle::serving(sealed.clone(), false)
+            .err()
+            .expect("a sealed root is refused");
         assert!(matches!(refused, ServingRefusal::Sealed(1)), "{:?}", refused);
         let message = refused.message("\"/srv/wh\"");
-        assert!(message.starts_with("\"/srv/wh\" records 1 object it holds by hash alone"), "{}", message);
-        assert!(message.contains("clone the warehouse it was copied from again, from its server, into a new root"), "{}", message);
+        assert!(
+            message.starts_with("\"/srv/wh\" records 1 object it holds by hash alone"),
+            "{}",
+            message
+        );
+        assert!(
+            message.contains(
+                "clone the warehouse it was copied from again, from its server, into a new root"
+            ),
+            "{}",
+            message
+        );
         assert!(!root_serve_lock_held(&sealed), "a refused root keeps no serve lock");
 
         let emptied = base.join("emptied");
@@ -9986,7 +11384,10 @@ mod tests {
             bytes.extend(torn);
             std::fs::write(sealed_utils::sealed_path(), bytes).unwrap();
         }
-        drop(WarehouseHandle::serving(emptied, false).expect("a record that replays to nothing is served"));
+        drop(
+            WarehouseHandle::serving(emptied, false)
+                .expect("a record that replays to nothing is served"),
+        );
 
         let garbled = base.join("garbled");
         mark_warehouse(&garbled);
@@ -9994,8 +11395,14 @@ mod tests {
             let _scope = StorageRootScope::enter(&garbled);
             std::fs::write(sealed_utils::sealed_path(), b"/forklift-sealed 999\n").unwrap();
         }
-        let refused = WarehouseHandle::serving(garbled, false).err().expect("an unreadable record is refused");
-        assert!(matches!(&refused, ServingRefusal::Unreadable(reason) if reason.contains("sealed-object record")), "{:?}", refused);
+        let refused = WarehouseHandle::serving(garbled, false)
+            .err()
+            .expect("an unreadable record is refused");
+        assert!(
+            matches!(&refused, ServingRefusal::Unreadable(reason) if reason.contains("sealed-object record")),
+            "{:?}",
+            refused
+        );
 
         // An origin is what lets a new entry be recorded, so a full root that records one is
         // refused even with nothing recorded yet.
@@ -10005,12 +11412,22 @@ mod tests {
             let _scope = StorageRootScope::enter(&origined);
             origin_utils::write_for_tests("http://origin.example");
         }
-        let refused = WarehouseHandle::serving(origined, false).err().expect("a root recording an origin is refused");
+        let refused = WarehouseHandle::serving(origined, false)
+            .err()
+            .expect("a root recording an origin is refused");
         assert!(matches!(refused, ServingRefusal::Origin), "{:?}", refused);
         let message = refused.message("Warehouse \"origined\"");
-        assert!(message.starts_with("Warehouse \"origined\" records an origin (.forklift/origin)"), "{}", message);
+        assert!(
+            message.starts_with("Warehouse \"origined\" records an origin (.forklift/origin)"),
+            "{}",
+            message
+        );
         assert!(message.contains("Clone that origin again into a new root"), "{}", message);
-        assert!(!message.contains("origin.example"), "the origin URL never reaches a client: {}", message);
+        assert!(
+            !message.contains("origin.example"),
+            "the origin URL never reaches a client: {}",
+            message
+        );
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
@@ -10039,11 +11456,21 @@ mod tests {
             unavailable::record([entry(&absent), entry(&blob.hash)]).unwrap();
             blob.hash
         };
-        let refused = WarehouseHandle::serving(lacking.clone(), false).err().expect("a root lacking content is refused");
+        let refused = WarehouseHandle::serving(lacking.clone(), false)
+            .err()
+            .expect("a root lacking content is refused");
         assert!(matches!(refused, ServingRefusal::Unavailable(1)), "{:?}", refused);
         let message = refused.message("\"/srv/wh\"");
-        assert!(message.starts_with("\"/srv/wh\" lacks 1 file its record of unavailable content lists"), "{}", message);
-        assert!(message.contains("Load the missing files' bytes into this warehouse"), "{}", message);
+        assert!(
+            message.starts_with("\"/srv/wh\" lacks 1 file its record of unavailable content lists"),
+            "{}",
+            message
+        );
+        assert!(
+            message.contains("Load the missing files' bytes into this warehouse"),
+            "{}",
+            message
+        );
         assert!(!root_serve_lock_held(&lacking), "a refused root keeps no serve lock");
 
         let back = base.join("back");
@@ -10054,13 +11481,26 @@ mod tests {
             blob.store().unwrap();
             unavailable::record([entry(&present)]).unwrap();
         }
-        drop(WarehouseHandle::serving(back, false).expect("a root holding every listed object is served"));
+        drop(
+            WarehouseHandle::serving(back, false)
+                .expect("a root holding every listed object is served"),
+        );
 
         let garbled = base.join("garbled");
         mark_warehouse(&garbled);
-        std::fs::write(garbled.join(FOLDER_NAME_FORKLIFT_ROOT).join("unavailable"), b"/forklift-unavailable 999\n").unwrap();
-        let refused = WarehouseHandle::serving(garbled, false).err().expect("an unreadable record is refused");
-        assert!(matches!(&refused, ServingRefusal::Unreadable(reason) if reason.contains("cannot get")), "{:?}", refused);
+        std::fs::write(
+            garbled.join(FOLDER_NAME_FORKLIFT_ROOT).join("unavailable"),
+            b"/forklift-unavailable 999\n",
+        )
+        .unwrap();
+        let refused = WarehouseHandle::serving(garbled, false)
+            .err()
+            .expect("an unreadable record is refused");
+        assert!(
+            matches!(&refused, ServingRefusal::Unreadable(reason) if reason.contains("cannot get")),
+            "{:?}",
+            refused
+        );
 
         let multi = base.join("multi");
         let state = capped_state(&multi, 4, &["lacking"]);
@@ -10090,21 +11530,34 @@ mod tests {
         use forklift_core::util::record_utils;
         let base = scratch_dir("unaccounted");
         let absent = "1".repeat(64);
-        let record = |root: &std::path::Path, lines: &[String]| std::fs::write(root.join(FOLDER_NAME_FORKLIFT_ROOT).join("withheld"),
-            record_utils::to_bytes("withheld", 4, lines)).unwrap();
+        let record = |root: &std::path::Path, lines: &[String]| {
+            std::fs::write(
+                root.join(FOLDER_NAME_FORKLIFT_ROOT).join("withheld"),
+                record_utils::to_bytes("withheld", 4, lines),
+            )
+            .unwrap()
+        };
 
         let unaccounted = base.join("unaccounted");
         mark_warehouse(&unaccounted);
-        record(&unaccounted, &[format!("unaccounted {}", absent), format!("undescended {}", "2".repeat(64))]);
-        let refused = WarehouseHandle::serving(unaccounted.clone(), false).err().expect("a root left unaccounted is refused");
+        record(
+            &unaccounted,
+            &[format!("unaccounted {}", absent), format!("undescended {}", "2".repeat(64))],
+        );
+        let refused = WarehouseHandle::serving(unaccounted.clone(), false)
+            .err()
+            .expect("a root left unaccounted is refused");
         assert!(matches!(refused, ServingRefusal::Unaccounted(2)), "{:?}", refused);
-        assert_eq!(refused.message("Warehouse \"wh\""), "Warehouse \"wh\" is not served: a repair of its damaged record of withheld \
+        assert_eq!(
+            refused.message("Warehouse \"wh\""),
+            "Warehouse \"wh\" is not served: a repair of its damaged record of withheld \
             content left 2 files, folders or parts of history unaccounted. A takedown whose entry was lost may be among them, and a client \
             trusts a server to list every file it withholds. `forklift-server withhold list` names each. For a file: put its bytes \
             back from any copy, then run `forklift-server withhold repair` again; or withhold it with `forklift-server withhold add`, if it was taken down or is gone for good (a \
             withholding is never lifted); or, once nothing a sweep keeps (pallets, hauls, bays, staged work) names it, run \
             `forklift-server withhold repair` again, which drops it. For a folder or part of history: put it back from a copy and \
-            run the repair again; or run the repair again once nothing a sweep keeps reaches it. Then serve it again.");
+            run the repair again; or run the repair again once nothing a sweep keeps reaches it. Then serve it again."
+        );
         assert!(!root_serve_lock_held(&unaccounted), "a refused root keeps no serve lock");
 
         let back = base.join("back");
@@ -10115,13 +11568,25 @@ mod tests {
             blob.store().unwrap();
             record(&back, &[format!("unaccounted {}", blob.hash)]);
         }
-        drop(WarehouseHandle::serving(back, false).expect("a root holding every unaccounted file is served"));
+        drop(
+            WarehouseHandle::serving(back, false)
+                .expect("a root holding every unaccounted file is served"),
+        );
 
         let damaged = base.join("damaged");
         mark_warehouse(&damaged);
-        std::fs::write(damaged.join(FOLDER_NAME_FORKLIFT_ROOT).join("withheld"), b"/forklift-withheld 4\n").unwrap();
-        let refused = WarehouseHandle::serving(damaged, false).err().expect("a damaged record is refused");
-        assert!(matches!(&refused, ServingRefusal::Unreadable(reason) if reason.contains("withheld_damaged")), "{:?}", refused);
+        std::fs::write(
+            damaged.join(FOLDER_NAME_FORKLIFT_ROOT).join("withheld"),
+            b"/forklift-withheld 4\n",
+        )
+        .unwrap();
+        let refused =
+            WarehouseHandle::serving(damaged, false).err().expect("a damaged record is refused");
+        assert!(
+            matches!(&refused, ServingRefusal::Unreadable(reason) if reason.contains("withheld_damaged")),
+            "{:?}",
+            refused
+        );
 
         let multi = base.join("multi");
         let state = capped_state(&multi, 4, &["lacking", "damaged"]);
@@ -10130,8 +11595,16 @@ mod tests {
         assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
         assert!(refused.1.starts_with("Warehouse \"lacking\" is not served: a repair of its damaged record of withheld content \
             left 1 file, folder or part of history unaccounted."), "{}", refused.1);
-        assert!(!refused.1.contains(&*multi.to_string_lossy()), "no path of the server's: {}", refused.1);
-        std::fs::write(multi.join("damaged").join(FOLDER_NAME_FORKLIFT_ROOT).join("withheld"), b"garbage").unwrap();
+        assert!(
+            !refused.1.contains(&*multi.to_string_lossy()),
+            "no path of the server's: {}",
+            refused.1
+        );
+        std::fs::write(
+            multi.join("damaged").join(FOLDER_NAME_FORKLIFT_ROOT).join("withheld"),
+            b"garbage",
+        )
+        .unwrap();
         let refused = resolve_handle(&state, &warehouse_params("damaged")).err().expect("refused");
         assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "{}", refused.1);
 
@@ -10159,8 +11632,18 @@ mod tests {
             ("stray", "a fetch scope in a full root", "fetch_scope_stray", false),
             ("sealed-cut", "a sealed record damaged past a frame", "sealed_damaged", true),
             ("sealed-newer", "a sealed record another version wrote", "sealed_damaged", false),
-            ("unavailable-entry", "an unavailable record with a bad entry", "unavailable_damaged", true),
-            ("unavailable-newer", "an unavailable record a newer version wrote", "unavailable_damaged", false),
+            (
+                "unavailable-entry",
+                "an unavailable record with a bad entry",
+                "unavailable_damaged",
+                true,
+            ),
+            (
+                "unavailable-newer",
+                "an unavailable record a newer version wrote",
+                "unavailable_damaged",
+                false,
+            ),
             ("origin", "an origin record that does not parse", "origin_damaged", false),
         ];
         let state = Arc::new(capped_state(&base, 8, &cases.map(|(id, ..)| id)));
@@ -10184,20 +11667,40 @@ mod tests {
         let mut entry = std::fs::read(forklift("unavailable-entry").join("unavailable")).unwrap();
         entry.extend(b"not an entry\n");
         std::fs::write(forklift("unavailable-entry").join("unavailable"), entry).unwrap();
-        std::fs::write(forklift("unavailable-newer").join("unavailable"),
-                       forklift_core::util::record_utils::with_digest(b"/forklift-unavailable 999\n".to_vec())).unwrap();
+        std::fs::write(
+            forklift("unavailable-newer").join("unavailable"),
+            forklift_core::util::record_utils::with_digest(b"/forklift-unavailable 999\n".to_vec()),
+        )
+        .unwrap();
         std::fs::write(forklift("origin").join("origin"), b"not a record").unwrap();
 
         for (id, what, code, heal) in cases {
-            let response = get_warehouse(State(Arc::clone(&state)), Path(warehouse_params(id))).await.into_response();
+            let response = get_warehouse(State(Arc::clone(&state)), Path(warehouse_params(id)))
+                .await
+                .into_response();
 
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{}", what);
-            assert!(response.headers().get(axum::http::header::RETRY_AFTER).is_none(), "{}: no wait mends it", what);
+            assert!(
+                response.headers().get(axum::http::header::RETRY_AFTER).is_none(),
+                "{}: no wait mends it",
+                what
+            );
             let body = body_text(response).await;
             let error: serde_json::Value = serde_json::from_str(&body).unwrap();
             assert_eq!(error["code"], code, "{}: {}", what, body);
-            assert_eq!(error["next_step"], if heal { "forklift heal" } else { "" }, "{}: {}", what, body);
-            assert!(!body.contains(base.to_string_lossy().as_ref()), "{}: no server path: {}", what, body);
+            assert_eq!(
+                error["next_step"],
+                if heal { "forklift heal" } else { "" },
+                "{}: {}",
+                what,
+                body
+            );
+            assert!(
+                !body.contains(base.to_string_lossy().as_ref()),
+                "{}: no server path: {}",
+                what,
+                body
+            );
         }
 
         drop(state);
@@ -10216,15 +11719,25 @@ mod tests {
         {
             let _scope = StorageRootScope::enter(&root);
             unavailable::record([("1".repeat(64), "DMCA notice 5".to_string())]).unwrap();
-            let pack = std::path::PathBuf::from(forklift_core::util::file_utils::get_path_objects_root()).join("pack");
+            let pack =
+                std::path::PathBuf::from(forklift_core::util::file_utils::get_path_objects_root())
+                    .join("pack");
             std::fs::create_dir_all(&pack).unwrap();
             std::fs::write(pack.join("pack-garbage.idx"), b"not an index").unwrap();
         }
 
-        let refused = WarehouseHandle::serving(root.clone(), false).err().expect("the count cannot be made");
+        let refused =
+            WarehouseHandle::serving(root.clone(), false).err().expect("the count cannot be made");
         let ServingRefusal::Unreadable(reason) = &refused else { panic!("{:?}", refused) };
         assert!(reason.contains("could not be parsed"), "{}", reason);
-        assert!(!forklift_core::error::frames_code(reason, forklift_core::error::RefusalCode::UnavailableDamaged), "{}", reason);
+        assert!(
+            !forklift_core::error::frames_code(
+                reason,
+                forklift_core::error::RefusalCode::UnavailableDamaged
+            ),
+            "{}",
+            reason
+        );
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
@@ -10244,7 +11757,9 @@ mod tests {
         {
             let _scope = StorageRootScope::enter(&base.join("w"));
             unavailable::record([("1".repeat(64), "DMCA notice 5".to_string())]).unwrap();
-            let pack = std::path::PathBuf::from(forklift_core::util::file_utils::get_path_objects_root()).join("pack");
+            let pack =
+                std::path::PathBuf::from(forklift_core::util::file_utils::get_path_objects_root())
+                    .join("pack");
             std::fs::create_dir_all(&pack).unwrap();
             std::fs::write(pack.join("pack-garbage.idx"), b"not an index").unwrap();
         }
@@ -10252,17 +11767,32 @@ mod tests {
         let probe = Arc::new(capped_state(&base, 4, &["w"]));
         let refused = resolve_handle(&probe, &warehouse_params("w")).map(|_| ()).unwrap_err();
         assert_eq!(refused.0, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(refused.1.contains("pack-garbage.idx") && refused.1.contains("could not be parsed"), "{}", refused.1);
+        assert!(
+            refused.1.contains("pack-garbage.idx") && refused.1.contains("could not be parsed"),
+            "{}",
+            refused.1
+        );
         drop(probe);
 
-        let response = get_warehouse(State(Arc::clone(&state)), Path(warehouse_params("w"))).await.into_response();
+        let response = get_warehouse(State(Arc::clone(&state)), Path(warehouse_params("w")))
+            .await
+            .into_response();
 
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let body = body_text(response).await;
         let error: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(error["error"], "The server failed to answer the request. Its operator can find the cause in the server's log.", "{}", body);
+        assert_eq!(
+            error["error"],
+            "The server failed to answer the request. Its operator can find the cause in the server's log.",
+            "{}",
+            body
+        );
         assert!(error.get("code").is_none() && error.get("next_step").is_none(), "{}", body);
-        assert!(!body.contains("pack-garbage") && !body.contains(base.to_string_lossy().as_ref()), "{}", body);
+        assert!(
+            !body.contains("pack-garbage") && !body.contains(base.to_string_lossy().as_ref()),
+            "{}",
+            body
+        );
 
         drop(state);
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -10284,7 +11814,13 @@ mod tests {
         let refused = resolve_handle(&state, &warehouse_params("w")).map(|_| ()).unwrap_err();
 
         assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(refused.1.starts_with("Warehouse \"w\" is temporarily unavailable: the server could not take its locks"), "{}", refused.1);
+        assert!(
+            refused.1.starts_with(
+                "Warehouse \"w\" is temporarily unavailable: the server could not take its locks"
+            ),
+            "{}",
+            refused.1
+        );
         assert!(!refused.1.contains(base.to_string_lossy().as_ref()), "{}", refused.1);
 
         drop((held, state));
@@ -10334,7 +11870,8 @@ mod tests {
             std::fs::write(sealed_utils::sealed_path(), b"/forklift-sealed 999\n").unwrap();
         }
 
-        let refused = WarehouseHandle::serving(root.clone(), false).err().expect("a cache root is refused");
+        let refused =
+            WarehouseHandle::serving(root.clone(), false).err().expect("a cache root is refused");
         assert!(matches!(refused, ServingRefusal::Partial), "{:?}", refused);
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
@@ -10356,12 +11893,20 @@ mod tests {
 
         let refused = resolve_handle(&state, &warehouse_params("sealed")).err().expect("refused");
         assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
-        assert!(refused.1.starts_with("Warehouse \"sealed\" records 1 object it holds by hash alone"), "{}", refused.1);
+        assert!(
+            refused.1.starts_with("Warehouse \"sealed\" records 1 object it holds by hash alone"),
+            "{}",
+            refused.1
+        );
         assert!(!serve_lock_held(&base, "sealed"), "a refused warehouse keeps no serve lock");
 
         let refused = resolve_handle(&state, &warehouse_params("origined")).err().expect("refused");
         assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
-        assert!(refused.1.starts_with("Warehouse \"origined\" records an origin (.forklift/origin)"), "{}", refused.1);
+        assert!(
+            refused.1.starts_with("Warehouse \"origined\" records an origin (.forklift/origin)"),
+            "{}",
+            refused.1
+        );
         assert!(!serve_lock_held(&base, "origined"), "a refused warehouse keeps no serve lock");
 
         drop(resolve_handle(&state, &warehouse_params("full")).unwrap());
@@ -10383,10 +11928,19 @@ mod tests {
 
         let forklift = base.join("unfinished").join(FOLDER_NAME_FORKLIFT_ROOT);
         std::fs::write(franchise_utils::record_path(&forklift), b"torn").unwrap();
-        let refused = resolve_handle(&state, &warehouse_params("unfinished")).err().expect("refused");
+        let refused =
+            resolve_handle(&state, &warehouse_params("unfinished")).err().expect("refused");
         assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "{}", refused.1);
-        assert!(refused.1.starts_with("Warehouse \"unfinished\" is temporarily unavailable"), "{}", refused.1);
-        assert!(!refused.1.contains(&*base.to_string_lossy()), "no server path reaches the client: {}", refused.1);
+        assert!(
+            refused.1.starts_with("Warehouse \"unfinished\" is temporarily unavailable"),
+            "{}",
+            refused.1
+        );
+        assert!(
+            !refused.1.contains(&*base.to_string_lossy()),
+            "no server path reaches the client: {}",
+            refused.1
+        );
         assert!(!serve_lock_held(&base, "unfinished"), "a refused warehouse keeps no serve lock");
 
         make_sparse(&base.join("garbled"));
@@ -10439,8 +11993,11 @@ mod tests {
         withholding::withhold(&stored, "statement").unwrap();
         withholding::withhold(&gone, "statement").unwrap();
 
-        let states: HashMap<String, ServedWithholdingState> = served_withheld().unwrap().into_iter()
-            .map(|served| (served.hash, served.state)).collect();
+        let states: HashMap<String, ServedWithholdingState> = served_withheld()
+            .unwrap()
+            .into_iter()
+            .map(|served| (served.hash, served.state))
+            .collect();
         assert!(matches!(states[&stored], ServedWithholdingState::DeletionOwed));
         assert!(matches!(states[&gone], ServedWithholdingState::Deleted));
 
@@ -10461,12 +12018,19 @@ mod tests {
         let chunk_bytes: &[u8] = &object_utils::blob_bytes(b"a chunk the journal still owes");
         let chunk = object_utils::hash_object_bytes(chunk_bytes);
         object_utils::store_object_bytes(&chunk, chunk_bytes).unwrap();
-        let recipe = object_utils::hash_object_bytes(&object_utils::blob_bytes(b"a deleted recipe"));
+        let recipe =
+            object_utils::hash_object_bytes(&object_utils::blob_bytes(b"a deleted recipe"));
         withholding::withhold(&recipe, "statement").unwrap();
         let journal = forklift_core::util::record_utils::to_bytes(
-            "redactions-chunks-owed", 2, [format!("{} {}", recipe, chunk)]
+            "redactions-chunks-owed",
+            2,
+            [format!("{} {}", recipe, chunk)],
         );
-        std::fs::write(root.join(FOLDER_NAME_FORKLIFT_ROOT).join("redactions-chunks-owed"), journal).unwrap();
+        std::fs::write(
+            root.join(FOLDER_NAME_FORKLIFT_ROOT).join("redactions-chunks-owed"),
+            journal,
+        )
+        .unwrap();
         assert_eq!(redaction_deleter::recipes_owing_chunks().unwrap(), [recipe.clone()].into());
 
         let served = served_withheld().unwrap();
@@ -10497,8 +12061,13 @@ mod tests {
             let bytes: &[u8] = &object_utils::blob_bytes(b"an object only a pack holds");
             let hash = object_utils::hash_object_bytes(bytes);
             object_utils::store_object_bytes(&hash, bytes).unwrap();
-            pack_utils::compact(false, false, false, &forklift_core::util::progress_utils::Progress::NONE)
-                .unwrap();
+            pack_utils::compact(
+                false,
+                false,
+                false,
+                &forklift_core::util::progress_utils::Progress::NONE,
+            )
+            .unwrap();
             hash
         };
         let pack_folder = root.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects").join("pack");
@@ -10562,7 +12131,10 @@ mod tests {
 
         let handle = resolve_handle(&state, &warehouse_params("w1")).unwrap();
         let _scope = StorageRootScope::enter(&handle.root);
-        assert!(file_utils::retrieve_object_by_hash(&blob).is_err(), "the deleted blob must not load");
+        assert!(
+            file_utils::retrieve_object_by_hash(&blob).is_err(),
+            "the deleted blob must not load"
+        );
         assert!(object_utils::load_tree_shared(&tree).is_err(), "the deleted tree must not load");
 
         drop((_scope, handle, state));
@@ -10575,7 +12147,8 @@ mod tests {
     async fn settle(state: &AppState, id: &str) {
         for _ in 0..500 {
             let settled = state.warehouses.lock().unwrap().entries.get(id).is_none_or(|entry| {
-                Arc::strong_count(&entry.handle) == 1 && !entry.handle.redacting.load(Ordering::SeqCst)
+                Arc::strong_count(&entry.handle) == 1
+                    && !entry.handle.redacting.load(Ordering::SeqCst)
             });
 
             if settled {
@@ -10601,15 +12174,17 @@ mod tests {
             let _scope = StorageRootScope::enter(&base.join("w1"));
             let path = bundle_utils::get_latest_bundle_path();
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, format!("{}\nbundle bytes", bundle_utils::BUNDLE_HEADER)).unwrap();
+            std::fs::write(&path, format!("{}\nbundle bytes", bundle_utils::BUNDLE_HEADER))
+                .unwrap();
         }
 
         // Its first redaction run, which also holds it, ends before the download starts.
         drop(resolve_warehouse(&state, &warehouse_params("w1")).unwrap());
         settle(&state, "w1").await;
 
-        let response = get_bundle(State(Arc::clone(&state)), HeaderMap::new(),
-                                  Path(warehouse_params("w1"))).await;
+        let response =
+            get_bundle(State(Arc::clone(&state)), HeaderMap::new(), Path(warehouse_params("w1")))
+                .await;
         assert_eq!(response.status(), StatusCode::OK);
 
         drop(resolve_handle(&state, &warehouse_params("w2")).unwrap());
@@ -10638,11 +12213,18 @@ mod tests {
         let state = capped_state(&base, 4, &["w1"]);
         let handle = resolve_handle(&state, &warehouse_params("w1")).unwrap();
 
-        assert!(drain(&state, &handle, std::time::Duration::from_secs(5)).await, "nothing else holds it");
-        let refused = resolve_handle(&state, &warehouse_params("w1")).err().expect("refused while drained");
+        assert!(
+            drain(&state, &handle, std::time::Duration::from_secs(5)).await,
+            "nothing else holds it"
+        );
+        let refused =
+            resolve_handle(&state, &warehouse_params("w1")).err().expect("refused while drained");
         assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE);
         let response = error_response(refused);
-        assert_eq!(response.headers().get(axum::http::header::RETRY_AFTER).unwrap(), &RETRY_AFTER_SECONDS.to_string());
+        assert_eq!(
+            response.headers().get(axum::http::header::RETRY_AFTER).unwrap(),
+            &RETRY_AFTER_SECONDS.to_string()
+        );
 
         // The deleter let the shared hold go, and its lock file can no longer be opened.
         *handle.store_access.lock().unwrap() = None;
@@ -10650,19 +12232,41 @@ mod tests {
         forklift_core::util::file_utils::remove_file(&sidecar).unwrap();
         std::fs::create_dir(&sidecar).unwrap();
         assert!(retake_once(&handle).is_err(), "the folder in its place cannot be opened");
-        let refused = resolve_handle(&state, &warehouse_params("w1")).err().expect("refused while the hold is not back");
-        assert_eq!(refused.0, StatusCode::INTERNAL_SERVER_ERROR, "a lock-file fault is the server's own: {:?}", refused);
-        assert!(refused.1.contains(&*sidecar.to_string_lossy()), "the log names the lock file: {}", refused.1);
+        let refused = resolve_handle(&state, &warehouse_params("w1"))
+            .err()
+            .expect("refused while the hold is not back");
+        assert_eq!(
+            refused.0,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "a lock-file fault is the server's own: {:?}",
+            refused
+        );
+        assert!(
+            refused.1.contains(&*sidecar.to_string_lossy()),
+            "the log names the lock file: {}",
+            refused.1
+        );
         let response = error_response(refused);
-        assert!(response.headers().get(axum::http::header::RETRY_AFTER).is_none(), "no wait is promised");
+        assert!(
+            response.headers().get(axum::http::header::RETRY_AFTER).is_none(),
+            "no wait is promised"
+        );
         let body = body_text(response).await;
-        assert!(!body.contains(&*base.to_string_lossy()) && body.contains("operator can find the cause"),
-            "the client is told the server failed, and no path: {}", body);
+        assert!(
+            !body.contains(&*base.to_string_lossy())
+                && body.contains("operator can find the cause"),
+            "the client is told the server failed, and no path: {}",
+            body
+        );
 
         forklift_core::util::file_utils::remove_dir(&sidecar).unwrap();
         assert_eq!(retake_once(&handle), Ok(true), "taken back once the lock file opens");
         let refused = resolve_handle(&state, &warehouse_params("w1")).err().expect("still drained");
-        assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "the fault is cleared once the hold is back");
+        assert_eq!(
+            refused.0,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the fault is cleared once the hold is back"
+        );
 
         undrain(&state, &handle);
         let again = resolve_handle(&state, &warehouse_params("w1")).expect("served again");
@@ -10684,11 +12288,20 @@ mod tests {
         let handle = resolve_handle(&state, &warehouse_params("w1")).unwrap();
         let request = resolve_handle(&state, &warehouse_params("w1")).unwrap();
 
-        assert!(!drain(&state, &handle, std::time::Duration::from_millis(100)).await, "a request holds it");
-        drop(resolve_handle(&state, &warehouse_params("w1")).expect("served again after the drain gave up"));
+        assert!(
+            !drain(&state, &handle, std::time::Duration::from_millis(100)).await,
+            "a request holds it"
+        );
+        drop(
+            resolve_handle(&state, &warehouse_params("w1"))
+                .expect("served again after the drain gave up"),
+        );
 
         drop(request);
-        assert!(drain(&state, &handle, std::time::Duration::from_secs(5)).await, "the request ended");
+        assert!(
+            drain(&state, &handle, std::time::Duration::from_secs(5)).await,
+            "the request ended"
+        );
         undrain(&state, &handle);
 
         drop((handle, state));
@@ -10721,14 +12334,24 @@ mod tests {
         let (deletion, holds_store) = delete_drained(&handle, store_lock());
         deletion.expect("nothing else holds the store");
         assert!(holds_store);
-        assert!(StoreAccessLock::try_exclusive().is_err(), "the served warehouse holds the store again");
+        assert!(
+            StoreAccessLock::try_exclusive().is_err(),
+            "the served warehouse holds the store again"
+        );
 
         let other = StoreAccessLock::try_shared().unwrap();
         let (deletion, holds_store) = delete_drained(&handle, store_lock());
-        assert!(matches!(deletion, Err(NotDeleted::Held(_))), "owed while another holder shares the store: {:?}", deletion);
+        assert!(
+            matches!(deletion, Err(NotDeleted::Held(_))),
+            "owed while another holder shares the store: {:?}",
+            deletion
+        );
         assert!(holds_store);
         drop(other);
-        assert!(StoreAccessLock::try_exclusive().is_err(), "the served warehouse still holds the store");
+        assert!(
+            StoreAccessLock::try_exclusive().is_err(),
+            "the served warehouse still holds the store"
+        );
 
         // A lock file that cannot be opened: the deletion's own try to take the hold back records
         // the fault at once, so a request is not told to wait in the second before the retake loop.
@@ -10740,11 +12363,17 @@ mod tests {
         let (deletion, holds_store) = delete_drained(&handle, store_lock);
         assert!(
             matches!(&deletion, Err(NotDeleted::Failed(why)) if why.contains("store-access.lock\"")),
-            "an unopenable store-access lock is a failure: {:?}", deletion
+            "an unopenable store-access lock is a failure: {:?}",
+            deletion
         );
         assert!(!holds_store, "nothing is held on a lock file that cannot be opened");
         let refused = drained_refusal(&handle);
-        assert_eq!(refused.0, StatusCode::INTERNAL_SERVER_ERROR, "the deletion's retake records the fault: {:?}", refused);
+        assert_eq!(
+            refused.0,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the deletion's retake records the fault: {:?}",
+            refused
+        );
         forklift_core::util::file_utils::remove_dir(&sidecar).unwrap();
         assert_eq!(retake_once(&handle), Ok(true));
 
@@ -10805,11 +12434,13 @@ mod tests {
             assert!(
                 matches!(&held, Err(NotDeleted::Held(why)) if why.contains("maintaining the object store")
                     && !why.contains("run the command again")),
-                "a holder is held, its reason without a command's next step: {:?}", held.as_ref().err()
+                "a holder is held, its reason without a command's next step: {:?}",
+                held.as_ref().err()
             );
             holder
         };
-        let owed = tokio::time::timeout(bounded, delete_applied_content(&state, &handle)).await
+        let owed = tokio::time::timeout(bounded, delete_applied_content(&state, &handle))
+            .await
             .expect("owed at once, with no drain behind the request");
         assert!(owed, "the deletion is owed while another process holds the store lock");
         drop(resolve_handle(&state, &warehouse_params("w1")).expect("never drained"));
@@ -10826,10 +12457,12 @@ mod tests {
             let fault = take_store_lock();
             assert!(
                 matches!(&fault, Err(NotDeleted::Failed(why)) if why.contains("store.lock\"")),
-                "an unopenable store lock is a failure, naming it: {:?}", fault.as_ref().err()
+                "an unopenable store lock is a failure, naming it: {:?}",
+                fault.as_ref().err()
             );
         }
-        let owed = tokio::time::timeout(bounded, delete_applied_content(&state, &handle)).await
+        let owed = tokio::time::timeout(bounded, delete_applied_content(&state, &handle))
+            .await
             .expect("owed at once, with no drain behind the request");
         assert!(owed, "the deletion is owed while the store lock file is at fault");
         drop(resolve_handle(&state, &warehouse_params("w1")).expect("never drained"));
@@ -10842,13 +12475,19 @@ mod tests {
         let (deleted, ()) = tokio::join!(delete_applied_content(&state, &handle), async {
             let deadline = tokio::time::Instant::now() + bounded;
             while !handle.draining.load(std::sync::atomic::Ordering::SeqCst) {
-                assert!(tokio::time::Instant::now() < deadline, "the round drains behind the request");
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the round drains behind the request"
+                );
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             {
                 let _scope = StorageRootScope::enter(&handle.root);
                 assert!(
-                    matches!(lock_utils::StoreLock::acquire(), Err(forklift_core::error::CoreError::Refusal { .. })),
+                    matches!(
+                        lock_utils::StoreLock::acquire(),
+                        Err(forklift_core::error::CoreError::Refusal { .. })
+                    ),
                     "the round holds the store lock while it drains"
                 );
             }
@@ -10856,7 +12495,10 @@ mod tests {
         });
         assert!(!deleted, "deleted");
         assert!(!still_stored(), "the withheld copy is gone");
-        drop(resolve_handle(&state, &warehouse_params("w1")).expect("served again after the deletion"));
+        drop(
+            resolve_handle(&state, &warehouse_params("w1"))
+                .expect("served again after the deletion"),
+        );
 
         drop((handle, state));
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -10881,7 +12523,9 @@ mod tests {
             bundle
         };
 
-        let stalled = get_bundle(State(Arc::clone(&state)), HeaderMap::new(), Path(warehouse_params("w1"))).await;
+        let stalled =
+            get_bundle(State(Arc::clone(&state)), HeaderMap::new(), Path(warehouse_params("w1")))
+                .await;
         assert_eq!(stalled.status(), StatusCode::OK);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
@@ -10889,8 +12533,13 @@ mod tests {
         let received = axum::body::to_bytes(stalled.into_body(), usize::MAX).await;
         assert!(received.is_err(), "the cut download ends in an error, never as if whole");
 
-        let whole = get_bundle(State(Arc::clone(&state)), HeaderMap::new(), Path(warehouse_params("w1"))).await;
-        assert_eq!(axum::body::to_bytes(whole.into_body(), usize::MAX).await.unwrap().len(), bundle.len());
+        let whole =
+            get_bundle(State(Arc::clone(&state)), HeaderMap::new(), Path(warehouse_params("w1")))
+                .await;
+        assert_eq!(
+            axum::body::to_bytes(whole.into_body(), usize::MAX).await.unwrap().len(),
+            bundle.len()
+        );
 
         drop(state);
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -10909,11 +12558,17 @@ mod tests {
         let handle = resolve_warehouse(&state, &warehouse_params("w1")).unwrap();
         drop(resolve_warehouse(&state, &warehouse_params("w1")).unwrap());
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        while handle.redactions_asked.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < deadline {
+        while handle.redactions_asked.load(Ordering::SeqCst) == 0
+            && tokio::time::Instant::now() < deadline
+        {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert_eq!(handle.redactions_asked.load(Ordering::SeqCst), 1, "one run, at the first serve");
+        assert_eq!(
+            handle.redactions_asked.load(Ordering::SeqCst),
+            1,
+            "one run, at the first serve"
+        );
 
         drop(handle);
         settle(&state, "w1").await;
@@ -10931,9 +12586,13 @@ mod tests {
         let root = scratch_dir("apply-owed");
         mark_warehouse(&root);
         // A record this build cannot read fails every apply.
-        std::fs::write(root.join(FOLDER_NAME_FORKLIFT_ROOT).join("redactions-applied"),
-                       b"/forklift-redactions-applied 2\n").unwrap();
-        let state = Arc::new(base_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root.clone())))));
+        std::fs::write(
+            root.join(FOLDER_NAME_FORKLIFT_ROOT).join("redactions-applied"),
+            b"/forklift-redactions-applied 2\n",
+        )
+        .unwrap();
+        let state =
+            Arc::new(base_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root.clone())))));
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
         // A run is under way, so the write starts none.
         handle.redacting.store(true, Ordering::SeqCst);
@@ -10942,7 +12601,10 @@ mod tests {
         after_ref_write(&state, Arc::clone(&handle)).await;
         assert!(handle.applies_closed(), "the write's failed apply is owed");
 
-        assert!(redaction_round(&state, &handle).await.apply, "the round that fails it again owes it");
+        assert!(
+            redaction_round(&state, &handle).await.apply,
+            "the round that fails it again owes it"
+        );
         assert!(handle.applies_closed(), "and it stays owed for the next round");
 
         drop((handle, state));
@@ -10983,7 +12645,8 @@ mod tests {
     async fn a_content_wait_ends_on_a_discharge_or_a_drain() {
         let root = scratch_dir("apply-wait");
         mark_warehouse(&root);
-        let state = Arc::new(base_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root.clone())))));
+        let state =
+            Arc::new(base_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root.clone())))));
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
         let bound = std::time::Duration::from_secs(1);
 
@@ -11004,8 +12667,10 @@ mod tests {
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         // The drain waits for the waiter to let go of the handle, which it does once woken.
-        let (_, refused) = tokio::join!(drain(&state, &handle, std::time::Duration::from_millis(200)),
-                                        tokio::time::timeout(bound, waiting));
+        let (_, refused) = tokio::join!(
+            drain(&state, &handle, std::time::Duration::from_millis(200)),
+            tokio::time::timeout(bound, waiting)
+        );
         let refused = refused.expect("woken by the drain").unwrap().unwrap_err();
         assert_eq!(refused, drained_refusal(&handle));
 
@@ -11021,13 +12686,18 @@ mod tests {
     async fn an_ask_leaves_no_wake_behind() {
         let root = scratch_dir("wake-permit");
         mark_warehouse(&root);
-        let state = Arc::new(base_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root.clone())))));
+        let state =
+            Arc::new(base_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root.clone())))));
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
         handle.redacting.store(true, Ordering::SeqCst);
 
         run_redactions(Arc::clone(&state), Arc::clone(&handle));
 
-        let waited = tokio::time::timeout(std::time::Duration::from_millis(50), handle.redaction_wake.notified()).await;
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            handle.redaction_wake.notified(),
+        )
+        .await;
         assert!(waited.is_err(), "no wake was left behind");
 
         drop((handle, state));
@@ -11050,17 +12720,26 @@ mod tests {
         };
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 
-        for previous in ["forklift-bundle 2026-07-13\nnative packs", "forklift-bundle 2026-07-11\nrecords", "short"] {
+        for previous in [
+            "forklift-bundle 2026-07-13\nnative packs",
+            "forklift-bundle 2026-07-11\nrecords",
+            "short",
+        ] {
             std::fs::write(&path, previous).unwrap();
-            let response = get_bundle(State(Arc::clone(&state)), HeaderMap::new(),
-                                      Path(warehouse_params("w1"))).await;
+            let response = get_bundle(
+                State(Arc::clone(&state)),
+                HeaderMap::new(),
+                Path(warehouse_params("w1")),
+            )
+            .await;
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{:?}", previous);
         }
 
         let current = format!("{}\nthe rest of the bundle", bundle_utils::BUNDLE_HEADER);
         std::fs::write(&path, &current).unwrap();
-        let response = get_bundle(State(Arc::clone(&state)), HeaderMap::new(),
-                                  Path(warehouse_params("w1"))).await;
+        let response =
+            get_bundle(State(Arc::clone(&state)), HeaderMap::new(), Path(warehouse_params("w1")))
+                .await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         assert_eq!(&body[..], current.as_bytes(), "the whole file is served from its first byte");
@@ -11088,14 +12767,17 @@ mod tests {
     }
 
     /// `GET /v1/bundles/latest` with `headers` (name, value), answered: status, headers and body.
-    async fn get_bundle_with(state: &Arc<AppState>,
-                             headers: &[(&'static str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
+    async fn get_bundle_with(
+        state: &Arc<AppState>,
+        headers: &[(&'static str, &str)],
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
         let mut request = HeaderMap::new();
         for (name, value) in headers {
             request.append(*name, HeaderValue::from_str(value).unwrap());
         }
 
-        let response = get_bundle(State(Arc::clone(state)), request, Path(warehouse_params("w1"))).await;
+        let response =
+            get_bundle(State(Arc::clone(state)), request, Path(warehouse_params("w1"))).await;
         let status = response.status();
         let headers = response.headers().clone();
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -11115,7 +12797,8 @@ mod tests {
     async fn a_ranged_bundle_request_under_the_current_tag_gets_the_rest() {
         let base = scratch_dir("bundle-range");
         let (state, path) = bundle_state(&base);
-        let bundle = format!("{}\nthe rest of the bundle", bundle_utils::BUNDLE_HEADER).into_bytes();
+        let bundle =
+            format!("{}\nthe rest of the bundle", bundle_utils::BUNDLE_HEADER).into_bytes();
         let length = bundle.len();
         publish_bundle(&path, &bundle);
 
@@ -11126,9 +12809,14 @@ mod tests {
         assert_eq!(header(&headers, "accept-ranges"), Some("bytes"));
         assert_eq!(header(&headers, "content-range"), None);
         let etag = header(&headers, "etag").expect("a whole bundle carries a tag").to_string();
-        assert!(etag.len() == 34 && etag.starts_with('"') && etag.ends_with('"')
-                    && etag[1..33].bytes().all(|byte| byte.is_ascii_hexdigit()),
-                "a strong tag of 32 hex digits: {}", etag);
+        assert!(
+            etag.len() == 34
+                && etag.starts_with('"')
+                && etag.ends_with('"')
+                && etag[1..33].bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "a strong tag of 32 hex digits: {}",
+            etag
+        );
 
         let start = 7;
         let range = format!("bytes={}-", start);
@@ -11136,8 +12824,10 @@ mod tests {
             get_bundle_with(&state, &[("range", &range), ("if-range", &etag)]).await;
         assert_eq!(status, StatusCode::PARTIAL_CONTENT);
         assert_eq!(body, &bundle[start..], "exactly the bytes from the offset asked for");
-        assert_eq!(header(&headers, "content-range"),
-                   Some(format!("bytes {}-{}/{}", start, length - 1, length).as_str()));
+        assert_eq!(
+            header(&headers, "content-range"),
+            Some(format!("bytes {}-{}/{}", start, length - 1, length).as_str())
+        );
         assert_eq!(header(&headers, "content-length"), Some((length - start).to_string().as_str()));
         assert_eq!(header(&headers, "etag"), Some(etag.as_str()));
 
@@ -11156,19 +12846,28 @@ mod tests {
             let (status, headers, body) = get_bundle_with(&state, request).await;
             assert_eq!(status, StatusCode::PARTIAL_CONTENT, "{}", case);
             assert_eq!(body, &bundle[from..], "{}", case);
-            assert_eq!(header(&headers, "content-range"),
-                       Some(format!("bytes {}-{}/{}", from, length - 1, length).as_str()), "{}", case);
+            assert_eq!(
+                header(&headers, "content-range"),
+                Some(format!("bytes {}-{}/{}", from, length - 1, length).as_str()),
+                "{}",
+                case
+            );
         }
 
         // An offset at or past the end, under the current tag or none, is not satisfiable.
         let at_end = format!("bytes={}-", length);
         let past_end = format!("bytes={}-", length + 5);
-        for request in [&[("range", at_end.as_str()), ("if-range", etag.as_str())][..],
-                        &[("range", past_end.as_str())][..]] {
+        for request in [
+            &[("range", at_end.as_str()), ("if-range", etag.as_str())][..],
+            &[("range", past_end.as_str())][..],
+        ] {
             let (status, headers, body) = get_bundle_with(&state, request).await;
             assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE, "{:?}", request);
             assert!(body.is_empty(), "{:?}", request);
-            assert_eq!(header(&headers, "content-range"), Some(format!("bytes */{}", length).as_str()));
+            assert_eq!(
+                header(&headers, "content-range"),
+                Some(format!("bytes */{}", length).as_str())
+            );
             assert_eq!(header(&headers, "content-length"), Some("0"));
             assert_eq!(header(&headers, "etag"), Some(etag.as_str()));
         }
@@ -11192,7 +12891,8 @@ mod tests {
         let (_, headers, _) = get_bundle_with(&state, &[]).await;
         let first_tag = header(&headers, "etag").unwrap().to_string();
 
-        let rebuilt = format!("{}\nthe rebuilt bundle, longer", bundle_utils::BUNDLE_HEADER).into_bytes();
+        let rebuilt =
+            format!("{}\nthe rebuilt bundle, longer", bundle_utils::BUNDLE_HEADER).into_bytes();
         publish_bundle(&path, &rebuilt);
 
         let weak = format!("W/{}", first_tag);
@@ -11211,8 +12911,10 @@ mod tests {
             ("a closed range", &[("range", "bytes=5-9"), ("if-range", &current_tag)]),
             ("two ranges", &[("range", "bytes=5-,7-"), ("if-range", &current_tag)]),
             ("a repeated Range", &[("range", "bytes=5-"), ("range", "bytes=7-")]),
-            ("a repeated If-Range", &[("range", "bytes=5-"), ("if-range", &current_tag),
-                                      ("if-range", &current_tag)]),
+            (
+                "a repeated If-Range",
+                &[("range", "bytes=5-"), ("if-range", &current_tag), ("if-range", &current_tag)],
+            ),
         ];
 
         for (case, request) in cases {
@@ -11220,7 +12922,12 @@ mod tests {
             assert_eq!(status, StatusCode::OK, "{}", case);
             assert_eq!(body, rebuilt, "{}: the whole current bundle", case);
             assert_eq!(header(&headers, "etag"), Some(current_tag.as_str()), "{}", case);
-            assert_eq!(header(&headers, "content-length"), Some(rebuilt.len().to_string().as_str()), "{}", case);
+            assert_eq!(
+                header(&headers, "content-length"),
+                Some(rebuilt.len().to_string().as_str()),
+                "{}",
+                case
+            );
             assert_eq!(header(&headers, "content-range"), None, "{}", case);
         }
 
@@ -11276,10 +12983,18 @@ mod tests {
             } else {
                 old_modified + std::time::Duration::from_secs(1)
             };
-            std::fs::File::options().write(true).open(&temp).unwrap().set_modified(modified).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&temp)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
             file_utils::rename(&temp, &swap_path).unwrap();
         };
-        BUNDLE_OPEN_TEST_SEAMS.lock().unwrap_or_else(|e| e.into_inner()).insert(root, Box::new(swap));
+        BUNDLE_OPEN_TEST_SEAMS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(root, Box::new(swap));
 
         let (status, headers, body) = get_bundle_with(&state, &[]).await;
         assert_eq!(status, StatusCode::OK);
@@ -11288,7 +13003,11 @@ mod tests {
 
         let (_, headers, body) = get_bundle_with(&state, &[]).await;
         assert_eq!(body, format!("{}\nthe new build", bundle_utils::BUNDLE_HEADER).into_bytes());
-        assert_ne!(header(&headers, "etag"), Some(old_tag.as_str()), "the rebuild has a tag of its own");
+        assert_ne!(
+            header(&headers, "etag"),
+            Some(old_tag.as_str()),
+            "the rebuild has a tag of its own"
+        );
 
         drop(state);
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -11312,7 +13031,8 @@ mod tests {
     // ---------------------------------------------------------------------------------
 
     fn creation_litter(base: &std::path::Path) -> Vec<String> {
-        std::fs::read_dir(base).unwrap()
+        std::fs::read_dir(base)
+            .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|name| name.starts_with(CREATING_PREFIX))
             .collect()
@@ -11326,11 +13046,18 @@ mod tests {
         assert!(base.join("w").join(FOLDER_NAME_FORKLIFT_ROOT).is_dir());
         {
             let _scope = StorageRootScope::enter(&base.join("w"));
-            assert_eq!(pallet_utils::read_position().unwrap().pallet, pallet_utils::DEFAULT_PALLET_NAME,
-                       "the warehouse arrives fully prepared");
+            assert_eq!(
+                pallet_utils::read_position().unwrap().pallet,
+                pallet_utils::DEFAULT_PALLET_NAME,
+                "the warehouse arrives fully prepared"
+            );
         }
         assert_eq!(create_warehouse(&base, "w").unwrap(), Creation::Existed);
-        assert!(creation_litter(&base).is_empty(), "nothing is left behind: {:?}", creation_litter(&base));
+        assert!(
+            creation_litter(&base).is_empty(),
+            "nothing is left behind: {:?}",
+            creation_litter(&base)
+        );
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
@@ -11357,17 +13084,33 @@ mod tests {
         // nor marked into one. Revert: `holds_warehouse` taking an unmarked folder → `Existed` → red.
         for (id, content) in [("hollow", None), ("old", Some("objects"))] {
             let forklift = base.join(id).join(FOLDER_NAME_FORKLIFT_ROOT);
-            std::fs::create_dir_all(content.map_or(forklift.clone(), |content| forklift.join(content))).unwrap();
-            let error = create_warehouse(&base, id).err().unwrap_or_else(|| panic!("{} must not read as a warehouse", id));
+            std::fs::create_dir_all(
+                content.map_or(forklift.clone(), |content| forklift.join(content)),
+            )
+            .unwrap();
+            let error = create_warehouse(&base, id)
+                .err()
+                .unwrap_or_else(|| panic!("{} must not read as a warehouse", id));
             assert_eq!(error.0, StatusCode::CONFLICT, "{}: {}", id, error.1);
-            assert!(!forklift.join(warehouse_utils::FILE_NAME_WAREHOUSE_MARKER).exists(), "{}: never marked", id);
+            assert!(
+                !forklift.join(warehouse_utils::FILE_NAME_WAREHOUSE_MARKER).exists(),
+                "{}: never marked",
+                id
+            );
         }
 
         std::fs::write(base.join("file"), b"not a folder").unwrap();
-        assert_eq!(create_warehouse(&base, "file").err().expect("a file is refused").0, StatusCode::CONFLICT);
+        assert_eq!(
+            create_warehouse(&base, "file").err().expect("a file is refused").0,
+            StatusCode::CONFLICT
+        );
         assert_eq!(std::fs::read(base.join("file")).unwrap(), b"not a folder", "never replaced");
 
-        assert!(creation_litter(&base).is_empty(), "nothing is left behind: {:?}", creation_litter(&base));
+        assert!(
+            creation_litter(&base).is_empty(),
+            "nothing is left behind: {:?}",
+            creation_litter(&base)
+        );
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
@@ -11383,20 +13126,41 @@ mod tests {
         std::fs::write(forklift.join(bay_utils::FILE_NAME_BAY_REDIRECT), b"redirect").unwrap();
         let state = base_state(ServeMode::Multi { base: base.clone() });
 
-        let error = resolve_handle(&state, &warehouse_params("bay")).err().expect("a bay must not be served");
+        let error = resolve_handle(&state, &warehouse_params("bay"))
+            .err()
+            .expect("a bay must not be served");
         assert_eq!(error.0, StatusCode::CONFLICT, "{}", error.1);
 
-        let error = create_warehouse(&base, "bay").err().expect("a bay must not read as an existing warehouse");
+        let error = create_warehouse(&base, "bay")
+            .err()
+            .expect("a bay must not read as an existing warehouse");
         assert_eq!(error.0, StatusCode::CONFLICT, "{}", error.1);
-        assert_eq!(std::fs::read_dir(&forklift).unwrap().count(), 1, "the bay's folder is left as it was");
-        assert!(creation_litter(&base).is_empty(), "nothing is left behind: {:?}", creation_litter(&base));
+        assert_eq!(
+            std::fs::read_dir(&forklift).unwrap().count(),
+            1,
+            "the bay's folder is left as it was"
+        );
+        assert!(
+            creation_litter(&base).is_empty(),
+            "nothing is left behind: {:?}",
+            creation_litter(&base)
+        );
 
         // A `.forklift` that is neither (a redirect that is a folder) cannot be judged: a lookup
         // answers it as a server fault with no remedy, and a creation finds the name taken.
-        std::fs::create_dir_all(base.join("broken").join(FOLDER_NAME_FORKLIFT_ROOT).join(bay_utils::FILE_NAME_BAY_REDIRECT)).unwrap();
-        let error = resolve_handle(&state, &warehouse_params("broken")).err().expect("a broken entry must not be served");
+        std::fs::create_dir_all(
+            base.join("broken")
+                .join(FOLDER_NAME_FORKLIFT_ROOT)
+                .join(bay_utils::FILE_NAME_BAY_REDIRECT),
+        )
+        .unwrap();
+        let error = resolve_handle(&state, &warehouse_params("broken"))
+            .err()
+            .expect("a broken entry must not be served");
         assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR, "{}", error.1);
-        let error = create_warehouse(&base, "broken").err().expect("a broken entry must not read as a warehouse");
+        let error = create_warehouse(&base, "broken")
+            .err()
+            .expect("a broken entry must not read as a warehouse");
         assert_eq!(error.0, StatusCode::CONFLICT, "{}", error.1);
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -11423,7 +13187,11 @@ mod tests {
         assert!(base.join("w").join(FOLDER_NAME_FORKLIFT_ROOT).is_dir());
         assert!(!base.join("w").join("left.txt").exists(), "the litter was adopted");
         for folder in &litter {
-            assert_eq!(std::fs::read(folder.join("left.txt")).unwrap(), b"litter", "litter is left as it was");
+            assert_eq!(
+                std::fs::read(folder.join("left.txt")).unwrap(),
+                b"litter",
+                "litter is left as it was"
+            );
         }
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -11450,8 +13218,17 @@ mod tests {
             .map(|thread| thread.join().unwrap())
             .collect();
 
-        assert_eq!(outcomes.iter().filter(|o| **o == Creation::Created).count(), 1, "{:?}", outcomes);
-        assert!(creation_litter(&base).is_empty(), "nothing is left behind: {:?}", creation_litter(&base));
+        assert_eq!(
+            outcomes.iter().filter(|o| **o == Creation::Created).count(),
+            1,
+            "{:?}",
+            outcomes
+        );
+        assert!(
+            creation_litter(&base).is_empty(),
+            "nothing is left behind: {:?}",
+            creation_litter(&base)
+        );
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     }
@@ -11459,8 +13236,10 @@ mod tests {
     #[test]
     fn the_startup_sweep_removes_only_interrupted_creations() {
         let base = scratch_dir("create-sweep");
-        std::fs::create_dir_all(base.join(format!("{}w-1-0", CREATING_PREFIX)).join(FOLDER_NAME_FORKLIFT_ROOT))
-            .unwrap();
+        std::fs::create_dir_all(
+            base.join(format!("{}w-1-0", CREATING_PREFIX)).join(FOLDER_NAME_FORKLIFT_ROOT),
+        )
+        .unwrap();
         mark_warehouse(&base.join("w"));
         std::fs::write(base.join(format!("{}stray", CREATING_PREFIX)), b"").unwrap();
         std::fs::write(base.join(lock_utils::FILE_NAME_BASE_SERVE_LOCK), b"").unwrap();
@@ -11534,7 +13313,10 @@ mod tests {
         ///   the fixture `None` means `drop(fixture)` only drops the fixture, not
         ///   the lock; the caller's own guard, still alive in its own scope, keeps
         ///   every assertion covered and is released only when that scope ends.
-        fn build(name: &str, keys_lock: Option<std::sync::MutexGuard<'static, ()>>) -> OfficeFixture {
+        fn build(
+            name: &str,
+            keys_lock: Option<std::sync::MutexGuard<'static, ()>>,
+        ) -> OfficeFixture {
             let root = scratch_dir(name);
             let keys_dir = root.join("keys");
             std::fs::create_dir_all(&keys_dir).unwrap();
@@ -11545,9 +13327,17 @@ mod tests {
             warehouse_utils::prepare_warehouse(warehouse_utils::PrepareMode::Full).unwrap();
 
             let admin = Operator { identifier: "alice".to_string() };
-            let (key_id, public_key) = forklift_core::util::sign_utils::generate_keypair(&admin.identifier).unwrap();
+            let (key_id, public_key) =
+                forklift_core::util::sign_utils::generate_keypair(&admin.identifier).unwrap();
             let pop = office_utils::sign_key_pop(&key_id, &public_key, &admin.identifier).unwrap();
-            let root_key = office_utils::endorse_key(&public_key, &admin.identifier, &key_id, &pop, 1_700_000_000).unwrap();
+            let root_key = office_utils::endorse_key(
+                &public_key,
+                &admin.identifier,
+                &key_id,
+                &pop,
+                1_700_000_000,
+            )
+            .unwrap();
 
             let state = OfficeState {
                 users: vec![UserRecord {
@@ -11563,10 +13353,16 @@ mod tests {
             };
 
             let genesis = office_utils::stack_office_parcel(
-                &state, &admin, "genesis".to_string(), &key_id,
-                forklift_core::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap().as_deref(),
+                &state,
+                &admin,
+                "genesis".to_string(),
+                &key_id,
+                forklift_core::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)
+                    .unwrap()
+                    .as_deref(),
                 &RefPreconditions::NONE,
-            ).unwrap();
+            )
+            .unwrap();
 
             plant_trust_anchor(&TrustAnchor {
                 genesis,
@@ -11575,10 +13371,15 @@ mod tests {
                 prior_genesis: None,
                 adopts: None,
                 replaced: Vec::new(),
-            }).unwrap();
+            })
+            .unwrap();
 
             OfficeFixture {
-                root, _scope: scope, _keys_lock: keys_lock, admin, admin_key_id: key_id,
+                root,
+                _scope: scope,
+                _keys_lock: keys_lock,
+                admin,
+                admin_key_id: key_id,
                 previous_keys_dir,
             }
         }
@@ -11587,19 +13388,27 @@ mod tests {
         /// Returns the admitted user's own key id, so a caller that needs to sign as
         /// them (a falsifier pushing a real parcel under their identity) doesn't have
         /// to re-derive it.
-        fn admit(&self,
-                identifier: &str,
-                role: Role,
-                pallets: Vec<String>,
-                class: IdentityClass,
-                supervisor: Option<String>) -> String {
+        fn admit(
+            &self,
+            identifier: &str,
+            role: Role,
+            pallets: Vec<String>,
+            class: IdentityClass,
+            supervisor: Option<String>,
+        ) -> String {
             let mut state = office_utils::read_office_state().unwrap();
 
-            let (key_id, public_key) = forklift_core::util::sign_utils::generate_keypair(identifier).unwrap();
+            let (key_id, public_key) =
+                forklift_core::util::sign_utils::generate_keypair(identifier).unwrap();
             let pop = office_utils::sign_key_pop(&key_id, &public_key, identifier).unwrap();
             let key = office_utils::endorse_key(
-                &public_key, identifier, &self.admin_key_id, &pop, 1_700_000_001
-            ).unwrap();
+                &public_key,
+                identifier,
+                &self.admin_key_id,
+                &pop,
+                1_700_000_001,
+            )
+            .unwrap();
 
             state.users.push(UserRecord {
                 identifier: identifier.to_string(),
@@ -11613,10 +13422,16 @@ mod tests {
             state.keys.push(key);
 
             office_utils::stack_office_parcel(
-                &state, &self.admin, format!("admit {}", identifier), &self.admin_key_id,
-                forklift_core::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap().as_deref(),
+                &state,
+                &self.admin,
+                format!("admit {}", identifier),
+                &self.admin_key_id,
+                forklift_core::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)
+                    .unwrap()
+                    .as_deref(),
                 &RefPreconditions::NONE,
-            ).unwrap();
+            )
+            .unwrap();
 
             key_id
         }
@@ -11658,12 +13473,14 @@ mod tests {
             std::env::set_var("FORKLIFT_KEYS_DIR", SENTINEL);
             let fixture = OfficeFixture::build("restore-check-was-set", None);
             assert_ne!(
-                std::env::var("FORKLIFT_KEYS_DIR").ok(), Some(SENTINEL.to_string()),
+                std::env::var("FORKLIFT_KEYS_DIR").ok(),
+                Some(SENTINEL.to_string()),
                 "fixture construction should have repointed FORKLIFT_KEYS_DIR at its own directory"
             );
             drop(fixture);
             assert_eq!(
-                std::env::var("FORKLIFT_KEYS_DIR").ok(), Some(SENTINEL.to_string()),
+                std::env::var("FORKLIFT_KEYS_DIR").ok(),
+                Some(SENTINEL.to_string()),
                 "dropping the fixture must restore FORKLIFT_KEYS_DIR to what it held before construction"
             );
             drop(keys_lock);
@@ -11687,7 +13504,9 @@ mod tests {
     /// production callers pass in the values their own audit consumed. These tests
     /// have no audit of their own to agree with, so they read fresh, exactly as
     /// `require_uploader` now does, and pass the result straight through.
-    fn office_user_of_now(identifier: &str) -> Result<Option<office_utils::UserRecord>, HandlerError> {
+    fn office_user_of_now(
+        identifier: &str,
+    ) -> Result<Option<office_utils::UserRecord>, HandlerError> {
         let anchor = office_utils::read_trust_anchor().map_err(internal)?;
         let office_state = office_utils::read_office_state().map_err(internal)?;
         authority_utils::office_user_of(identifier, &anchor, &office_state).map_err(forbidden)
@@ -11721,7 +13540,8 @@ mod tests {
             prior_genesis: None,
             adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         assert!(office_user_of_now("anyone").unwrap().is_none());
         assert!(require_uploader(&Principal::Operator("anyone".to_string())).is_ok());
@@ -11741,7 +13561,11 @@ mod tests {
     fn an_enrolled_reader_is_found_with_their_role_and_identity_class() {
         let fixture = OfficeFixture::genesis("office-reader");
         fixture.admit(
-            "bob", Role::Reader, Vec::new(), IdentityClass::Agent, Some("alice".to_string())
+            "bob",
+            Role::Reader,
+            Vec::new(),
+            IdentityClass::Agent,
+            Some("alice".to_string()),
         );
 
         let user = office_user_of_now("bob").unwrap().expect("bob must be enrolled");
@@ -11768,9 +13592,7 @@ mod tests {
     #[test]
     fn require_uploader_allows_writers_and_admins() {
         let fixture = OfficeFixture::genesis("office-writer-admin");
-        fixture.admit(
-            "carol", Role::Writer, vec!["main".to_string()], IdentityClass::Bot, None
-        );
+        fixture.admit("carol", Role::Writer, vec!["main".to_string()], IdentityClass::Bot, None);
 
         assert!(require_uploader(&Principal::Operator("carol".to_string())).is_ok());
         assert!(require_uploader(&Principal::Operator(fixture.admin.identifier.clone())).is_ok());
@@ -11793,18 +13615,23 @@ mod tests {
         params.insert("hash".to_string(), hash.clone());
 
         let response = put_object(
-            State(Arc::clone(&state)), as_operator("mallory"), Path(params.clone()),
-            Bytes::from(bytes.clone())
-        ).await;
+            State(Arc::clone(&state)),
+            as_operator("mallory"),
+            Path(params.clone()),
+            Bytes::from(bytes.clone()),
+        )
+        .await;
 
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let body = body_text(response).await;
         assert!(body.contains("is not enrolled in this warehouse's office."), "{}", body);
-        assert!(!file_utils::does_object_exist(&hash).unwrap(), "a refused upload must store nothing");
+        assert!(
+            !file_utils::does_object_exist(&hash).unwrap(),
+            "a refused upload must store nothing"
+        );
 
-        let response = put_object(
-            State(state), as_operator("carol"), Path(params), Bytes::from(bytes)
-        ).await;
+        let response =
+            put_object(State(state), as_operator("carol"), Path(params), Bytes::from(bytes)).await;
 
         assert_eq!(response.status(), StatusCode::CREATED);
     }
@@ -11828,9 +13655,8 @@ mod tests {
         let params = ref_update_params("@office");
         let body = RefUpdateRequest { old_head: None, new_head: "a".repeat(64), tombstone: None };
 
-        let response = post_ref_update(
-            State(state), as_operator("dana"), Path(params), Json(body)
-        ).await;
+        let response =
+            post_ref_update(State(state), as_operator("dana"), Path(params), Json(body)).await;
 
         assert_eq!(response.into_response().status(), StatusCode::FORBIDDEN);
     }
@@ -11839,7 +13665,11 @@ mod tests {
     async fn a_writer_outside_their_grant_may_not_move_a_pallet() {
         let fixture = OfficeFixture::genesis("post-ref-writer-outside-grant");
         fixture.admit(
-            "erin", Role::Writer, vec!["only-this-one".to_string()], IdentityClass::Human, None
+            "erin",
+            Role::Writer,
+            vec!["only-this-one".to_string()],
+            IdentityClass::Human,
+            None,
         );
 
         let state = Arc::new(single_mode_state(fixture.root.clone()));
@@ -11847,9 +13677,8 @@ mod tests {
         let params = ref_update_params("someone-elses-pallet");
         let body = RefUpdateRequest { old_head: None, new_head: "a".repeat(64), tombstone: None };
 
-        let response = post_ref_update(
-            State(state), as_operator("erin"), Path(params), Json(body)
-        ).await;
+        let response =
+            post_ref_update(State(state), as_operator("erin"), Path(params), Json(body)).await;
 
         assert_eq!(response.into_response().status(), StatusCode::FORBIDDEN);
     }
@@ -11857,9 +13686,7 @@ mod tests {
     #[tokio::test]
     async fn a_writer_inside_their_grant_clears_the_authorization_gate() {
         let fixture = OfficeFixture::genesis("post-ref-writer-inside-grant");
-        fixture.admit(
-            "frank", Role::Writer, vec!["main".to_string()], IdentityClass::Human, None
-        );
+        fixture.admit("frank", Role::Writer, vec!["main".to_string()], IdentityClass::Human, None);
 
         let state = Arc::new(single_mode_state(fixture.root.clone()));
 
@@ -11869,13 +13696,16 @@ mod tests {
         // operator who is allowed to write this pallet.
         let body = RefUpdateRequest { old_head: None, new_head: "b".repeat(64), tombstone: None };
 
-        let response = post_ref_update(
-            State(state), as_operator("frank"), Path(params), Json(body)
-        ).await;
+        let response =
+            post_ref_update(State(state), as_operator("frank"), Path(params), Json(body)).await;
 
         let status = response.into_response().status();
         assert_ne!(status, StatusCode::FORBIDDEN, "an in-grant writer must clear the auth gate");
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "it must instead fail on the missing object");
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "it must instead fail on the missing object"
+        );
     }
 
     /// FORK-77: a pallet name outside the portable grammar never reaches the store. `Main`
@@ -11884,16 +13714,19 @@ mod tests {
     #[tokio::test]
     async fn a_ref_update_to_a_mixed_case_pallet_is_refused() {
         let fixture = OfficeFixture::genesis("post-ref-mixed-case");
-        fixture.admit(
-            "frank", Role::Writer, vec!["main".to_string()], IdentityClass::Human, None
-        );
+        fixture.admit("frank", Role::Writer, vec!["main".to_string()], IdentityClass::Human, None);
 
         let state = Arc::new(single_mode_state(fixture.root.clone()));
 
         let body = RefUpdateRequest { old_head: None, new_head: "b".repeat(64), tombstone: None };
         let response = post_ref_update(
-            State(state), as_operator("frank"), Path(ref_update_params("Main")), Json(body)
-        ).await.into_response();
+            State(state),
+            as_operator("frank"),
+            Path(ref_update_params("Main")),
+            Json(body),
+        )
+        .await
+        .into_response();
 
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -11906,7 +13739,11 @@ mod tests {
     /// Lift an office parcel promoting "bob" (a writer) to admin, signed by `signer`'s key and
     /// stacked on the fixture's current office head, as the admin, and return the
     /// status. The admin may transport the office, so any refusal comes from its content check.
-    async fn lift_bob_promotion(fixture: &OfficeFixture, signer: &Operator, signer_key_id: &str) -> StatusCode {
+    async fn lift_bob_promotion(
+        fixture: &OfficeFixture,
+        signer: &Operator,
+        signer_key_id: &str,
+    ) -> StatusCode {
         let head = forklift_core::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)
             .unwrap()
             .expect("the fixture's office head");
@@ -11915,14 +13752,23 @@ mod tests {
         state.users.iter_mut().find(|user| user.identifier == "bob").unwrap().role = Role::Admin;
 
         let promotion = office_utils::build_and_sign_office_parcel(
-            &state, signer, "promote bob".to_string(), signer_key_id, vec![head.clone()]
-        ).unwrap();
+            &state,
+            signer,
+            "promote bob".to_string(),
+            signer_key_id,
+            vec![head.clone()],
+        )
+        .unwrap();
 
         post_ref_update(
-            State(office_state(fixture)), as_operator(&fixture.admin.identifier),
+            State(office_state(fixture)),
+            as_operator(&fixture.admin.identifier),
             Path(ref_update_params("@office")),
-            Json(RefUpdateRequest { old_head: Some(head), new_head: promotion, tombstone: None })
-        ).await.into_response().status()
+            Json(RefUpdateRequest { old_head: Some(head), new_head: promotion, tombstone: None }),
+        )
+        .await
+        .into_response()
+        .status()
     }
 
     /// FORK-220: an office parcel that oversteps its signer's privileges is a 403, even now that
@@ -11935,7 +13781,10 @@ mod tests {
         let bob = Operator { identifier: "bob".to_string() };
 
         assert_eq!(lift_bob_promotion(&fixture, &bob, &bob_key_id).await, StatusCode::FORBIDDEN);
-        assert_eq!(lift_bob_promotion(&fixture, &fixture.admin, &fixture.admin_key_id).await, StatusCode::OK);
+        assert_eq!(
+            lift_bob_promotion(&fixture, &fixture.admin, &fixture.admin_key_id).await,
+            StatusCode::OK
+        );
     }
 
     /// FORK-220: a 403 names the lifter's own overstep, so an overstep the warehouse already
@@ -11949,24 +13798,42 @@ mod tests {
 
         let mut promoted = office_utils::read_office_state().unwrap();
         promoted.users.iter_mut().find(|user| user.identifier == "bob").unwrap().role = Role::Admin;
-        let base = forklift_core::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap();
+        let base =
+            forklift_core::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap();
         let held = office_utils::stack_office_parcel(
-            &promoted, &bob, "bob promotes himself".to_string(), &bob_key_id, base.as_deref(),
+            &promoted,
+            &bob,
+            "bob promotes himself".to_string(),
+            &bob_key_id,
+            base.as_deref(),
             &RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // The admin demotes Bob again: legitimate in itself.
         let mut demoted = promoted.clone();
         demoted.users.iter_mut().find(|user| user.identifier == "bob").unwrap().role = Role::Writer;
         let lifted = office_utils::build_and_sign_office_parcel(
-            &demoted, &fixture.admin, "demote bob".to_string(), &fixture.admin_key_id, vec![held.clone()]
-        ).unwrap();
+            &demoted,
+            &fixture.admin,
+            "demote bob".to_string(),
+            &fixture.admin_key_id,
+            vec![held.clone()],
+        )
+        .unwrap();
 
         let response = post_ref_update(
-            State(office_state(&fixture)), as_operator(&fixture.admin.identifier),
+            State(office_state(&fixture)),
+            as_operator(&fixture.admin.identifier),
             Path(ref_update_params("@office")),
-            Json(RefUpdateRequest { old_head: Some(held.clone()), new_head: lifted, tombstone: None })
-        ).await.into_response();
+            Json(RefUpdateRequest {
+                old_head: Some(held.clone()),
+                new_head: lifted,
+                tombstone: None,
+            }),
+        )
+        .await
+        .into_response();
 
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -11983,7 +13850,8 @@ mod tests {
         fixture.admit("bob", Role::Writer, Vec::new(), IdentityClass::Human, None);
 
         let stranger = Operator { identifier: "mallory".to_string() };
-        let (stranger_key_id, _) = forklift_core::util::sign_utils::generate_keypair("mallory").unwrap();
+        let (stranger_key_id, _) =
+            forklift_core::util::sign_utils::generate_keypair("mallory").unwrap();
 
         assert_eq!(
             lift_bob_promotion(&fixture, &stranger, &stranger_key_id).await,
@@ -12002,10 +13870,12 @@ mod tests {
     /// needs the object *present* (so `does_object_exist` and the deep audit have
     /// something real to check) without the pallet already having moved, so it can
     /// drive the move itself through `post_ref_update`.
-    fn store_signed_parcel(actor: &Operator,
-                           signing_key_id: &str,
-                           parents: Vec<String>,
-                           description: &str) -> String {
+    fn store_signed_parcel(
+        actor: &Operator,
+        signing_key_id: &str,
+        parents: Vec<String>,
+        description: &str,
+    ) -> String {
         use forklift_core::enums::dir_entry_type::DirEntryType;
 
         let root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
@@ -12013,11 +13883,13 @@ mod tests {
     }
 
     /// [`store_signed_parcel`] over `root_tree`, stored with it.
-    fn store_signed_parcel_over(actor: &Operator,
-                                signing_key_id: &str,
-                                parents: Vec<String>,
-                                description: &str,
-                                root_tree: &TreeItem) -> String {
+    fn store_signed_parcel_over(
+        actor: &Operator,
+        signing_key_id: &str,
+        parents: Vec<String>,
+        description: &str,
+        root_tree: &TreeItem,
+    ) -> String {
         use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
         use forklift_core::enums::parcel_action_type::ParcelActionType;
         use forklift_core::model::parcel::Parcel;
@@ -12050,10 +13922,11 @@ mod tests {
         let mut parcel_object = LooseObjectBuilder::build_parcel(&parcel);
         parcel_object.store().unwrap();
 
-        let signature = forklift_core::util::sign_utils::sign_parcel_hash(
-            signing_key_id, &parcel_object.hash
-        ).unwrap();
-        forklift_core::util::sign_utils::store_parcel_signature(&parcel_object.hash, &signature).unwrap();
+        let signature =
+            forklift_core::util::sign_utils::sign_parcel_hash(signing_key_id, &parcel_object.hash)
+                .unwrap();
+        forklift_core::util::sign_utils::store_parcel_signature(&parcel_object.hash, &signature)
+            .unwrap();
 
         parcel_object.hash
     }
@@ -12067,7 +13940,13 @@ mod tests {
         use forklift_core::enums::dir_entry_type::DirEntryType;
 
         let fixture = OfficeFixture::genesis("post-ref-metadata-root");
-        let quinn_key_id = fixture.admit("quinn", Role::Writer, vec!["crafted".to_string()], IdentityClass::Human, None);
+        let quinn_key_id = fixture.admit(
+            "quinn",
+            Role::Writer,
+            vec!["crafted".to_string()],
+            IdentityClass::Human,
+            None,
+        );
         let quinn = Operator { identifier: "quinn".to_string() };
         let state = single_mode_state(fixture.root.clone());
 
@@ -12075,13 +13954,22 @@ mod tests {
         let mut metadata_object = LooseObjectBuilder::build_tree(&metadata);
         metadata_object.store().unwrap();
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        root_tree.add_child(TreeItem::new(FOLDER_NAME_FORKLIFT_ROOT.to_string(), metadata_object.hash, DirEntryType::Tree));
-        let crafted = store_signed_parcel_over(&quinn, &quinn_key_id, Vec::new(), "crafted", &root_tree);
+        root_tree.add_child(TreeItem::new(
+            FOLDER_NAME_FORKLIFT_ROOT.to_string(),
+            metadata_object.hash,
+            DirEntryType::Tree,
+        ));
+        let crafted =
+            store_signed_parcel_over(&quinn, &quinn_key_id, Vec::new(), "crafted", &root_tree);
 
         let response = post_ref_update(
-            State(Arc::new(state)), as_operator("quinn"), Path(ref_update_params("crafted")),
+            State(Arc::new(state)),
+            as_operator("quinn"),
+            Path(ref_update_params("crafted")),
             Json(RefUpdateRequest { old_head: None, new_head: crafted.clone(), tombstone: None }),
-        ).await.into_response();
+        )
+        .await
+        .into_response();
 
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = body_text(response).await;
@@ -12097,7 +13985,11 @@ mod tests {
         use forklift_core::enums::dir_entry_type::DirEntryType;
         use forklift_core::model::parcel::Parcel;
 
-        let mut root_object = LooseObjectBuilder::build_tree(&TreeItem::new(String::new(), String::new(), DirEntryType::Tree));
+        let mut root_object = LooseObjectBuilder::build_tree(&TreeItem::new(
+            String::new(),
+            String::new(),
+            DirEntryType::Tree,
+        ));
         root_object.store().unwrap();
 
         let mut parcel_object = LooseObjectBuilder::build_parcel(&Parcel {
@@ -12144,8 +14036,9 @@ mod tests {
     /// rendezvous with. Keyed by identifier so an unrelated concurrent lookup cannot
     /// consume the arm — but the key is only sound while no other test pushes as the
     /// same operator, so seam tests use an identifier of their own.
-    fn arm_office_lookup_checkpoint(identifier: &str)
-        -> (OfficeLookupSeamGuard, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    fn arm_office_lookup_checkpoint(
+        identifier: &str,
+    ) -> (OfficeLookupSeamGuard, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
         let (reached_tx, reached_rx) = std::sync::mpsc::channel();
         let (gate_tx, gate_rx) = std::sync::mpsc::channel();
 
@@ -12180,7 +14073,11 @@ mod tests {
     async fn a_grant_revoked_while_its_push_is_audited_is_refused_on_the_new_office() {
         let fixture = OfficeFixture::genesis("post-ref-revoke-race");
         let quinn_key_id = fixture.admit(
-            "quinn-seam", Role::Writer, vec!["main".to_string()], IdentityClass::Human, None
+            "quinn-seam",
+            Role::Writer,
+            vec!["main".to_string()],
+            IdentityClass::Human,
+            None,
         );
         let quinn = Operator { identifier: "quinn-seam".to_string() };
         let new_head = store_signed_parcel(&quinn, &quinn_key_id, Vec::new(), "quinn-seam's push");
@@ -12192,33 +14089,55 @@ mod tests {
         let params = ref_update_params("main");
         let body = RefUpdateRequest { old_head: None, new_head, tombstone: None };
         let push = tokio::spawn(post_ref_update(
-            State(Arc::clone(&state)), as_operator("quinn-seam"), Path(params), Json(body)
+            State(Arc::clone(&state)),
+            as_operator("quinn-seam"),
+            Path(params),
+            Json(body),
         ));
 
-        reached.recv_timeout(std::time::Duration::from_secs(5))
+        reached
+            .recv_timeout(std::time::Duration::from_secs(5))
             .expect("the move gate must reach its test checkpoint");
 
         let mut office_state = office_utils::read_office_state().unwrap();
-        office_state.users.iter_mut()
+        office_state
+            .users
+            .iter_mut()
             .find(|user| user.identifier == "quinn-seam")
             .expect("quinn-seam must be enrolled")
             .role = Role::Reader;
         office_utils::stack_office_parcel(
-            &office_state, &fixture.admin, "revoke quinn".to_string(), &fixture.admin_key_id,
-            forklift_core::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap().as_deref(),
+            &office_state,
+            &fixture.admin,
+            "revoke quinn".to_string(),
+            &fixture.admin_key_id,
+            forklift_core::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)
+                .unwrap()
+                .as_deref(),
             &RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         gate.send(()).expect("the push's checkpoint must still be waiting on the gate");
         let response = push.await.unwrap().into_response();
 
-        assert_eq!(forklift_core::util::pallet_utils::get_pallet_head("main").unwrap(), None,
-            "a revoked grant must not move the pallet");
+        assert_eq!(
+            forklift_core::util::pallet_utils::get_pallet_head("main").unwrap(),
+            None,
+            "a revoked grant must not move the pallet"
+        );
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let body = body_text(response).await;
-        assert!(body.contains("\\\"quinn-seam\\\" (reader) may not move pallet \\\"main\\\"."), "{}", body);
-        assert_eq!(ref_update_attempts(&fixture.root, "main"), 2,
-            "the refusal comes from deciding again against the new office");
+        assert!(
+            body.contains("\\\"quinn-seam\\\" (reader) may not move pallet \\\"main\\\"."),
+            "{}",
+            body
+        );
+        assert_eq!(
+            ref_update_attempts(&fixture.root, "main"),
+            2,
+            "the refusal comes from deciding again against the new office"
+        );
     }
 
     /// Falsifier 2 (reverted → red): the office-head `Option` this fix reads once has
@@ -12255,9 +14174,9 @@ mod tests {
         let (key_id, public_key) =
             forklift_core::util::sign_utils::generate_keypair(&admin.identifier).unwrap();
         let pop = office_utils::sign_key_pop(&key_id, &public_key, &admin.identifier).unwrap();
-        let root_key = office_utils::endorse_key(
-            &public_key, &admin.identifier, &key_id, &pop, 1_700_000_000
-        ).unwrap();
+        let root_key =
+            office_utils::endorse_key(&public_key, &admin.identifier, &key_id, &pop, 1_700_000_000)
+                .unwrap();
 
         // Trust is established; the office pallet itself has never been lifted —
         // `get_meta_pallet_head(OFFICE_PALLET_NAME)` is `None` here, the bootstrap
@@ -12281,8 +14200,13 @@ mod tests {
             keys: vec![root_key],
         };
         let genesis_hash = office_utils::build_and_sign_office_parcel(
-            &genesis_state, &admin, "genesis".to_string(), &key_id, Vec::new()
-        ).unwrap();
+            &genesis_state,
+            &admin,
+            "genesis".to_string(),
+            &key_id,
+            Vec::new(),
+        )
+        .unwrap();
 
         plant_trust_anchor(&TrustAnchor {
             genesis: genesis_hash.clone(),
@@ -12291,19 +14215,20 @@ mod tests {
             prior_genesis: None,
             adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         let state = Arc::new(single_mode_state(root.clone()));
 
         let params = ref_update_params("@office");
         let body = RefUpdateRequest { old_head: None, new_head: genesis_hash, tombstone: None };
 
-        let response = post_ref_update(
-            State(state), as_operator("alice"), Path(params), Json(body)
-        ).await;
+        let response =
+            post_ref_update(State(state), as_operator("alice"), Path(params), Json(body)).await;
 
         assert_eq!(
-            response.into_response().status(), StatusCode::OK,
+            response.into_response().status(),
+            StatusCode::OK,
             "the first office lift, in the ordinary bootstrap window, must commit"
         );
 
@@ -12328,9 +14253,16 @@ mod tests {
 
     /// Arm the write seam for `name` in the warehouse at `root` with `run`, which every checkpoint
     /// for that pair runs until the returned guard drops.
-    fn arm_write_seam(root: &std::path::Path, name: &str, run: impl FnMut() + Send + 'static) -> WriteSeamGuard {
+    fn arm_write_seam(
+        root: &std::path::Path,
+        name: &str,
+        run: impl FnMut() + Send + 'static,
+    ) -> WriteSeamGuard {
         let key = (root.join(FOLDER_NAME_FORKLIFT_ROOT), name.to_string());
-        REF_WRITE_TEST_SEAMS.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), Box::new(run));
+        REF_WRITE_TEST_SEAMS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone(), Box::new(run));
 
         WriteSeamGuard(key)
     }
@@ -12338,8 +14270,10 @@ mod tests {
     /// Arm the write seam for `name` in the warehouse at `root` to park its first checkpoint until
     /// the returned sender sends (or drops), signalling the returned receiver when it parks. Later
     /// checkpoints run through.
-    fn park_first_write(root: &std::path::Path, name: &str)
-        -> (WriteSeamGuard, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    fn park_first_write(
+        root: &std::path::Path,
+        name: &str,
+    ) -> (WriteSeamGuard, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
         let (reached_tx, reached_rx) = std::sync::mpsc::channel();
         let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
         let mut parked = false;
@@ -12358,11 +14292,19 @@ mod tests {
     fn ref_update_attempts(root: &std::path::Path, name: &str) -> u32 {
         let key = (root.join(FOLDER_NAME_FORKLIFT_ROOT), name.to_string());
 
-        REF_UPDATE_ATTEMPTS_TEST_COUNT.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied().unwrap_or(0)
+        REF_UPDATE_ATTEMPTS_TEST_COUNT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .copied()
+            .unwrap_or(0)
     }
 
     async fn body_text(response: Response) -> String {
-        String::from_utf8(axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
+        String::from_utf8(
+            axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec(),
+        )
+        .unwrap()
     }
 
     // Reverts: the final write passes `OfficePrecondition::NotConsumed` → the push lands on the
@@ -12371,7 +14313,13 @@ mod tests {
     #[tokio::test]
     async fn a_push_whose_office_moves_after_every_audit_is_refused_after_three_attempts() {
         let fixture = OfficeFixture::genesis("post-ref-office-moved");
-        let quinn_key_id = fixture.admit("quinn", Role::Writer, vec!["office-moved".to_string()], IdentityClass::Human, None);
+        let quinn_key_id = fixture.admit(
+            "quinn",
+            Role::Writer,
+            vec!["office-moved".to_string()],
+            IdentityClass::Human,
+            None,
+        );
         let quinn = Operator { identifier: "quinn".to_string() };
         let new_head = store_signed_parcel(&quinn, &quinn_key_id, Vec::new(), "quinn's push");
         let state = Arc::new(single_mode_state(fixture.root.clone()));
@@ -12383,23 +14331,45 @@ mod tests {
         let _seam = arm_write_seam(&fixture.root, "office-moved", move || {
             let office_state = office_utils::read_office_state().unwrap();
             office_utils::stack_office_parcel(
-                &office_state, &admin, "a bay moves the office".to_string(), &admin_key_id,
-                forklift_core::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap().as_deref(),
+                &office_state,
+                &admin,
+                "a bay moves the office".to_string(),
+                &admin_key_id,
+                forklift_core::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)
+                    .unwrap()
+                    .as_deref(),
                 &RefPreconditions::NONE,
-            ).unwrap();
+            )
+            .unwrap();
         });
 
         let response = post_ref_update(
-            State(state), as_operator("quinn"), Path(ref_update_params("office-moved")),
+            State(state),
+            as_operator("quinn"),
+            Path(ref_update_params("office-moved")),
             Json(RefUpdateRequest { old_head: None, new_head, tombstone: None }),
-        ).await.into_response();
+        )
+        .await
+        .into_response();
 
-        assert_eq!(forklift_core::util::pallet_utils::get_pallet_head("office-moved").unwrap(), None,
-            "the pallet must be unchanged");
+        assert_eq!(
+            forklift_core::util::pallet_utils::get_pallet_head("office-moved").unwrap(),
+            None,
+            "the pallet must be unchanged"
+        );
         assert_eq!(response.status(), StatusCode::CONFLICT);
-        let moved = forklift_core::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap().unwrap();
+        let moved = forklift_core::util::pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME)
+            .unwrap()
+            .unwrap();
         let body = body_text(response).await;
-        assert!(body.contains(&format!("The office pallet moved during the audit: its head is now {}.", moved)), "{}", body);
+        assert!(
+            body.contains(&format!(
+                "The office pallet moved during the audit: its head is now {}.",
+                moved
+            )),
+            "{}",
+            body
+        );
         assert_eq!(ref_update_attempts(&fixture.root, "office-moved"), 3);
     }
 
@@ -12408,7 +14378,13 @@ mod tests {
     #[tokio::test]
     async fn a_push_whose_anchor_changes_after_every_audit_is_refused_after_three_attempts() {
         let fixture = OfficeFixture::genesis("post-ref-anchor-moved");
-        let quinn_key_id = fixture.admit("quinn", Role::Writer, vec!["anchor-moved".to_string()], IdentityClass::Human, None);
+        let quinn_key_id = fixture.admit(
+            "quinn",
+            Role::Writer,
+            vec!["anchor-moved".to_string()],
+            IdentityClass::Human,
+            None,
+        );
         let quinn = Operator { identifier: "quinn".to_string() };
         let new_head = store_signed_parcel(&quinn, &quinn_key_id, Vec::new(), "quinn's push");
         let state = Arc::new(single_mode_state(fixture.root.clone()));
@@ -12422,22 +14398,41 @@ mod tests {
         });
 
         let response = post_ref_update(
-            State(state), as_operator("quinn"), Path(ref_update_params("anchor-moved")),
+            State(state),
+            as_operator("quinn"),
+            Path(ref_update_params("anchor-moved")),
             Json(RefUpdateRequest { old_head: None, new_head, tombstone: None }),
-        ).await.into_response();
+        )
+        .await
+        .into_response();
 
-        assert_eq!(forklift_core::util::pallet_utils::get_pallet_head("anchor-moved").unwrap(), None,
-            "the pallet must be unchanged");
+        assert_eq!(
+            forklift_core::util::pallet_utils::get_pallet_head("anchor-moved").unwrap(),
+            None,
+            "the pallet must be unchanged"
+        );
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let body = body_text(response).await;
-        assert!(body.contains("The trust anchor changed during the audit; re-read the warehouse and retry."), "{}", body);
+        assert!(
+            body.contains(
+                "The trust anchor changed during the audit; re-read the warehouse and retry."
+            ),
+            "{}",
+            body
+        );
         assert_eq!(ref_update_attempts(&fixture.root, "anchor-moved"), 3);
     }
 
     /// A ref update to `name` from an unborn head, by an open principal, as a spawned task.
-    fn spawn_open_push(state: &Arc<AppState>, name: &str, new_head: String) -> tokio::task::JoinHandle<Response> {
+    fn spawn_open_push(
+        state: &Arc<AppState>,
+        name: &str,
+        new_head: String,
+    ) -> tokio::task::JoinHandle<Response> {
         tokio::spawn(post_ref_update(
-            State(Arc::clone(state)), Extension(Principal::Open), Path(ref_update_params(name)),
+            State(Arc::clone(state)),
+            Extension(Principal::Open),
+            Path(ref_update_params(name)),
             Json(RefUpdateRequest { old_head: None, new_head, tombstone: None }),
         ))
     }
@@ -12453,18 +14448,29 @@ mod tests {
 
         let (_seam, reached, gate) = park_first_write(&root, "parked");
         let parked = spawn_open_push(&state, "parked", parked_head.clone());
-        reached.recv_timeout(std::time::Duration::from_secs(5)).expect("the first push must park at its write");
+        reached
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the first push must park at its write");
 
-        let free = tokio::time::timeout(std::time::Duration::from_secs(5), spawn_open_push(&state, "free", free_head.clone()))
-            .await
-            .expect("a push to another pallet must not wait for the parked one")
-            .unwrap();
+        let free = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            spawn_open_push(&state, "free", free_head.clone()),
+        )
+        .await
+        .expect("a push to another pallet must not wait for the parked one")
+        .unwrap();
         assert_eq!(free.status(), StatusCode::OK);
 
         gate.send(()).unwrap();
         assert_eq!(parked.await.unwrap().status(), StatusCode::OK);
-        assert_eq!(forklift_core::util::pallet_utils::get_pallet_head("parked").unwrap(), Some(parked_head));
-        assert_eq!(forklift_core::util::pallet_utils::get_pallet_head("free").unwrap(), Some(free_head));
+        assert_eq!(
+            forklift_core::util::pallet_utils::get_pallet_head("parked").unwrap(),
+            Some(parked_head)
+        );
+        assert_eq!(
+            forklift_core::util::pallet_utils::get_pallet_head("free").unwrap(),
+            Some(free_head)
+        );
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
@@ -12485,15 +14491,22 @@ mod tests {
 
         let (_seam, reached, gate) = park_first_write(&root, "hung-up");
         let push = spawn_open_push(&state, "hung-up", head.clone());
-        reached.recv_timeout(std::time::Duration::from_secs(5)).expect("the push must park at its write");
+        reached
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the push must park at its write");
         push.abort();
         assert!(push.await.unwrap_err().is_cancelled());
-        assert_eq!(heavy.available_permits(), 0, "the hung-up write keeps its permit while it runs");
+        assert_eq!(
+            heavy.available_permits(),
+            0,
+            "the hung-up write keeps its permit while it runs"
+        );
         gate.send(()).unwrap();
 
         let mut open = false;
         for _ in 0..250 {
-            if forklift_core::util::pallet_utils::get_pallet_head("hung-up").unwrap().is_some() && !handle.applies_closed()
+            if forklift_core::util::pallet_utils::get_pallet_head("hung-up").unwrap().is_some()
+                && !handle.applies_closed()
                 && heavy.available_permits() == 1
             {
                 open = true;
@@ -12515,7 +14528,8 @@ mod tests {
     async fn a_round_owes_no_apply_a_write_in_flight_owes() {
         let root = scratch_dir("round-in-flight");
         mark_warehouse(&root);
-        let state = Arc::new(base_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root.clone())))));
+        let state =
+            Arc::new(base_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root.clone())))));
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
         handle.redacting.store(true, Ordering::SeqCst);
 
@@ -12569,9 +14583,15 @@ mod tests {
         handle.rebuild_after_drain.store(false, Ordering::SeqCst);
         finish_round(&state, &handle, true, false, true);
         assert!(!handle.rebuild_again.load(Ordering::SeqCst), "the drain goes first");
-        assert!(handle.rebuild_after_drain.swap(false, Ordering::SeqCst), "and the rebuild is carried on");
+        assert!(
+            handle.rebuild_after_drain.swap(false, Ordering::SeqCst),
+            "and the rebuild is carried on"
+        );
         finish_round(&state, &handle, false, true, true);
-        assert!(handle.rebuild_again.swap(false, Ordering::SeqCst), "a carried rebuild is not put off again");
+        assert!(
+            handle.rebuild_again.swap(false, Ordering::SeqCst),
+            "a carried rebuild is not put off again"
+        );
 
         // An apply is owed: no bundle is served until one settles it.
         handle.rebuild_after_drain.store(false, Ordering::SeqCst);
@@ -12587,7 +14607,10 @@ mod tests {
         handle.rebuild_after_drain.store(false, Ordering::SeqCst);
         handle.rebuild_again.store(true, Ordering::SeqCst);
         finish_round(&state, &handle, false, false, false);
-        assert!(handle.rebuild_after_drain.load(Ordering::SeqCst), "a held-back rebuild is carried on");
+        assert!(
+            handle.rebuild_after_drain.load(Ordering::SeqCst),
+            "a held-back rebuild is carried on"
+        );
         handle.rebuild_again.store(false, Ordering::SeqCst);
 
         // A refused write that settles the apply without applying anything asks for that run.
@@ -12613,7 +14636,8 @@ mod tests {
     async fn a_refused_write_asks_for_a_run_only_when_its_apply_fails() {
         let root = scratch_dir("refused-write");
         mark_warehouse(&root);
-        let state = Arc::new(base_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root.clone())))));
+        let state =
+            Arc::new(base_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root.clone())))));
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
         handle.redacting.store(true, Ordering::SeqCst);
 
@@ -12624,12 +14648,23 @@ mod tests {
         drop(writing);
 
         // A record this build cannot read fails every apply, so one stays owed.
-        std::fs::write(root.join(FOLDER_NAME_FORKLIFT_ROOT).join("redactions-applied"),
-                       b"/forklift-redactions-applied 2\n").unwrap();
+        std::fs::write(
+            root.join(FOLDER_NAME_FORKLIFT_ROOT).join("redactions-applied"),
+            b"/forklift-redactions-applied 2\n",
+        )
+        .unwrap();
         after_failed_ref_write(&state, Arc::clone(&handle), false).await;
-        assert_eq!(handle.redactions_asked.load(Ordering::SeqCst), 0, "a request refused before its write");
+        assert_eq!(
+            handle.redactions_asked.load(Ordering::SeqCst),
+            0,
+            "a request refused before its write"
+        );
         after_failed_ref_write(&state, Arc::clone(&handle), true).await;
-        assert_eq!(handle.redactions_asked.load(Ordering::SeqCst), 1, "the failed apply is the run's");
+        assert_eq!(
+            handle.redactions_asked.load(Ordering::SeqCst),
+            1,
+            "the failed apply is the run's"
+        );
         assert!(handle.applies_closed());
 
         drop((handle, state));
@@ -12645,15 +14680,19 @@ mod tests {
     async fn a_malformed_content_request_is_refused_without_waiting_for_an_apply() {
         let root = scratch_dir("malformed-wait");
         mark_warehouse(&root);
-        let state = Arc::new(base_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root.clone())))));
+        let state =
+            Arc::new(base_state(ServeMode::Single(Arc::new(WarehouseHandle::new(root.clone())))));
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
         drop(handle.owe_apply());
 
         let mut params = PathParams::new();
         params.insert("hash".to_string(), "not-a-hash".to_string());
-        let answer = tokio::time::timeout(std::time::Duration::from_secs(2),
-                                          get_object(State(Arc::clone(&state)), Path(params)))
-            .await.expect("refused at once");
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            get_object(State(Arc::clone(&state)), Path(params)),
+        )
+        .await
+        .expect("refused at once");
         assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
         drop((handle, state));
@@ -12670,12 +14709,22 @@ mod tests {
 
         let (_seam, reached, gate) = park_first_write(&root, "parked");
         let parked = spawn_open_push(&state, "parked", parked_head);
-        reached.recv_timeout(std::time::Duration::from_secs(5)).expect("the push must park at its write");
+        reached
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the push must park at its write");
 
         let trust = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            put_trust(State(Arc::clone(&state)), Extension(Principal::Open), Path(PathParams::new()), Json(first_anchor(Vec::new()))),
-        ).await.expect("trust establishment must not wait for the parked push").into_response();
+            put_trust(
+                State(Arc::clone(&state)),
+                Extension(Principal::Open),
+                Path(PathParams::new()),
+                Json(first_anchor(Vec::new())),
+            ),
+        )
+        .await
+        .expect("trust establishment must not wait for the parked push")
+        .into_response();
         assert_eq!(trust.status(), StatusCode::CREATED);
 
         gate.send(()).unwrap();
@@ -12695,7 +14744,9 @@ mod tests {
 
         let (_seam, reached, gate) = park_first_write(&root, "contested");
         let loser = spawn_open_push(&state, "contested", loser_head);
-        reached.recv_timeout(std::time::Duration::from_secs(5)).expect("the loser must park at its write");
+        reached
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the loser must park at its write");
 
         let winner = spawn_open_push(&state, "contested", winner_head.clone()).await.unwrap();
         assert_eq!(winner.status(), StatusCode::OK);
@@ -12703,8 +14754,11 @@ mod tests {
         gate.send(()).unwrap();
         let loser = loser.await.unwrap();
 
-        assert_eq!(forklift_core::util::pallet_utils::get_pallet_head("contested").unwrap(), Some(winner_head.clone()),
-            "the winner's head must stand");
+        assert_eq!(
+            forklift_core::util::pallet_utils::get_pallet_head("contested").unwrap(),
+            Some(winner_head.clone()),
+            "the winner's head must stand"
+        );
         assert_eq!(loser.status(), StatusCode::CONFLICT);
         let body = body_text(loser).await;
         assert!(body.contains(&winner_head), "the refusal names the head that won: {}", body);
@@ -12714,7 +14768,13 @@ mod tests {
 
     /// A first anchor for an empty warehouse, adopting nothing.
     fn first_anchor(boundary: Vec<String>) -> TrustAnchorDto {
-        TrustAnchorDto { genesis: "0".repeat(64), enabled_at: 1, boundary, prior_genesis: None, adopts: None }
+        TrustAnchorDto {
+            genesis: "0".repeat(64),
+            enabled_at: 1,
+            boundary,
+            prior_genesis: None,
+            adopts: None,
+        }
     }
 
     /// A parcel on `parent`, so a head on it descends from `parent`.
@@ -12723,7 +14783,11 @@ mod tests {
         use forklift_core::enums::dir_entry_type::DirEntryType;
         use forklift_core::model::parcel::Parcel;
 
-        let mut root_object = LooseObjectBuilder::build_tree(&TreeItem::new(String::new(), String::new(), DirEntryType::Tree));
+        let mut root_object = LooseObjectBuilder::build_tree(&TreeItem::new(
+            String::new(),
+            String::new(),
+            DirEntryType::Tree,
+        ));
         root_object.store().unwrap();
 
         let mut parcel_object = LooseObjectBuilder::build_parcel(&Parcel {
@@ -12750,7 +14814,8 @@ mod tests {
             let side = store_bare_parcel("side");
             pallet_utils::update_pallet_head("main", None, &main, &RefPreconditions::NONE).unwrap();
             pallet_utils::update_pallet_head("side", None, &side, &RefPreconditions::NONE).unwrap();
-            pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(main))).unwrap();
+            pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(main)))
+                .unwrap();
             assert!(tombstone_utils::mark_served(false).unwrap());
 
             (root, scope, side)
@@ -12758,16 +14823,33 @@ mod tests {
 
         async fn delete(root: &std::path::Path, name: &str, old_head: &str) -> Response {
             delete_ref(
-                State(Arc::new(single_mode_state(root.to_path_buf()))), Extension(Principal::Open), Path(ref_update_params(name)),
+                State(Arc::new(single_mode_state(root.to_path_buf()))),
+                Extension(Principal::Open),
+                Path(ref_update_params(name)),
                 Query(RefDeleteRequest { old_head: old_head.to_string() }),
-            ).await.into_response()
+            )
+            .await
+            .into_response()
         }
 
-        async fn create(root: &std::path::Path, name: &str, new_head: &str, tombstone: Option<&str>) -> Response {
+        async fn create(
+            root: &std::path::Path,
+            name: &str,
+            new_head: &str,
+            tombstone: Option<&str>,
+        ) -> Response {
             post_ref_update(
-                State(Arc::new(single_mode_state(root.to_path_buf()))), Extension(Principal::Open), Path(ref_update_params(name)),
-                Json(RefUpdateRequest { old_head: None, new_head: new_head.to_string(), tombstone: tombstone.map(str::to_string) }),
-            ).await.into_response()
+                State(Arc::new(single_mode_state(root.to_path_buf()))),
+                Extension(Principal::Open),
+                Path(ref_update_params(name)),
+                Json(RefUpdateRequest {
+                    old_head: None,
+                    new_head: new_head.to_string(),
+                    tombstone: tombstone.map(str::to_string),
+                }),
+            )
+            .await
+            .into_response()
         }
 
         /// Revert: drop the `mark_served` call from `serving` → the served root carries no mark →
@@ -12791,18 +14873,37 @@ mod tests {
         async fn a_root_whose_mark_was_lost_beside_its_tombstones_is_not_served() {
             let (root, scope, side) = served_with_side("mark-lost");
             assert_eq!(delete(&root, "side", &side).await.status(), StatusCode::OK);
-            forklift_core::util::file_utils::remove_file(forklift_core::globals::forklift_root().join("served")).unwrap();
+            forklift_core::util::file_utils::remove_file(
+                forklift_core::globals::forklift_root().join("served"),
+            )
+            .unwrap();
             drop(scope);
 
-            let refused = WarehouseHandle::serving(root.clone(), false).err().expect("the root is refused");
-            assert!(matches!(&refused, ServingRefusal::Unreadable(reason) if reason.contains("served mark")), "{:?}", refused);
+            let refused =
+                WarehouseHandle::serving(root.clone(), false).err().expect("the root is refused");
+            assert!(
+                matches!(&refused, ServingRefusal::Unreadable(reason) if reason.contains("served mark")),
+                "{:?}",
+                refused
+            );
 
-            let (status, message) = damage_refusal(match refused { ServingRefusal::Unreadable(reason) => reason, _ => unreachable!() });
+            let (status, message) = damage_refusal(match refused {
+                ServingRefusal::Unreadable(reason) => reason,
+                _ => unreachable!(),
+            });
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-            assert!(forklift_core::error::deframe(&message).is_some_and(|(code, _, _)| code == "tombstones_damaged"), "{}", message);
+            assert!(
+                forklift_core::error::deframe(&message)
+                    .is_some_and(|(code, _, _)| code == "tombstones_damaged"),
+                "{}",
+                message
+            );
 
             let _scope = StorageRootScope::enter(&root);
-            assert!(!forklift_core::globals::forklift_root().join("served").exists(), "no mark is written over the damage");
+            assert!(
+                !forklift_core::globals::forklift_root().join("served").exists(),
+                "no mark is written over the damage"
+            );
             drop(_scope);
             let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         }
@@ -12816,8 +14917,12 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK, "{}", body_text(response).await);
             assert_eq!(pallet_utils::get_pallet_head("side").unwrap(), None);
 
-            let info = get_warehouse(State(Arc::new(single_mode_state(root.clone()))), Path(PathParams::new()))
-                .await.into_response();
+            let info = get_warehouse(
+                State(Arc::new(single_mode_state(root.clone()))),
+                Path(PathParams::new()),
+            )
+            .await
+            .into_response();
             let info: WarehouseInfo = serde_json::from_str(&body_text(info).await).unwrap();
             assert_eq!(info.tombstones, Some(BTreeMap::from([("side".to_string(), side)])));
             assert!(!info.pallets.contains_key("side"), "a deleted pallet is not listed");
@@ -12849,18 +14954,35 @@ mod tests {
             let (root, _scope, side) = served_with_side("handshake-damaged");
             let list = forklift_core::globals::forklift_root().join("tombstones");
             let mark = forklift_core::globals::forklift_root().join("served");
-            let (good_list, good_mark) = (std::fs::read(&list).unwrap(), std::fs::read(&mark).unwrap());
+            let (good_list, good_mark) =
+                (std::fs::read(&list).unwrap(), std::fs::read(&mark).unwrap());
             let (first, second) = (format!("{} gone", side), format!("{} gone", "b".repeat(64)));
             let holding = record_utils::to_bytes("tombstones", 3, [first.as_str()]);
 
             // (what, the list's bytes, the mark's bytes), `None` for an absent file.
             let damages = [
                 ("a list not text", Some(b"\xff\xfe not text".to_vec()), Some(good_mark.clone())),
-                ("a bad entry", Some(record_utils::to_bytes("tombstones", 3, ["nothash gone"])), Some(good_mark.clone())),
-                ("a duplicate", Some(record_utils::to_bytes("tombstones", 3, [first.as_str(), second.as_str()])), Some(good_mark.clone())),
+                (
+                    "a bad entry",
+                    Some(record_utils::to_bytes("tombstones", 3, ["nothash gone"])),
+                    Some(good_mark.clone()),
+                ),
+                (
+                    "a duplicate",
+                    Some(record_utils::to_bytes(
+                        "tombstones",
+                        3,
+                        [first.as_str(), second.as_str()],
+                    )),
+                    Some(good_mark.clone()),
+                ),
                 ("an absent list", None, Some(good_mark.clone())),
                 ("a mark not text", Some(good_list.clone()), Some(b"\xff\xfe not text".to_vec())),
-                ("a mark with no digest", Some(good_list.clone()), Some(b"/forklift-served 2\n".to_vec())),
+                (
+                    "a mark with no digest",
+                    Some(good_list.clone()),
+                    Some(b"/forklift-served 2\n".to_vec()),
+                ),
                 ("a lost mark beside a tombstone", Some(holding), None),
             ];
 
@@ -12872,16 +14994,34 @@ mod tests {
                     }
                 }
 
-                let response = get_warehouse(State(Arc::new(single_mode_state(root.clone()))), Path(PathParams::new()))
-                    .await.into_response();
+                let response = get_warehouse(
+                    State(Arc::new(single_mode_state(root.clone()))),
+                    Path(PathParams::new()),
+                )
+                .await
+                .into_response();
 
                 assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{}", what);
-                assert!(response.headers().get(axum::http::header::RETRY_AFTER).is_none(), "{}: no wait mends it", what);
+                assert!(
+                    response.headers().get(axum::http::header::RETRY_AFTER).is_none(),
+                    "{}: no wait mends it",
+                    what
+                );
                 let body = body_text(response).await;
                 assert!(body.contains(r#""code":"tombstones_damaged""#), "{}: {}", what, body);
-                assert!(body.contains("forklift-server tombstone repair --root <warehouse>"), "{}: {}", what, body);
+                assert!(
+                    body.contains("forklift-server tombstone repair --root <warehouse>"),
+                    "{}: {}",
+                    what,
+                    body
+                );
                 let absolute = std::path::absolute(&root).unwrap();
-                assert!(!body.contains(&*absolute.to_string_lossy()) && !body.contains(".forklift"), "{}: no server path: {}", what, body);
+                assert!(
+                    !body.contains(&*absolute.to_string_lossy()) && !body.contains(".forklift"),
+                    "{}: no server path: {}",
+                    what,
+                    body
+                );
             }
             let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         }
@@ -12913,12 +15053,18 @@ mod tests {
                 for (path, bytes) in [(&trust, trust_bytes), (&copy, copy_bytes)] {
                     match bytes {
                         Some(bytes) => std::fs::write(path, bytes).unwrap(),
-                        None => { let _ = forklift_core::util::file_utils::remove_file(path); }
+                        None => {
+                            let _ = forklift_core::util::file_utils::remove_file(path);
+                        }
                     }
                 }
 
-                let response = get_warehouse(State(Arc::new(single_mode_state(root.clone()))), Path(PathParams::new()))
-                    .await.into_response();
+                let response = get_warehouse(
+                    State(Arc::new(single_mode_state(root.clone()))),
+                    Path(PathParams::new()),
+                )
+                .await
+                .into_response();
 
                 assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{}", what);
                 let body = body_text(response).await;
@@ -12927,7 +15073,12 @@ mod tests {
                 let value: serde_json::Value = serde_json::from_str(&body).unwrap();
                 assert_eq!(value["next_step"].as_str().unwrap_or(""), step, "{}: {}", what, body);
                 let absolute = std::path::absolute(&root).unwrap();
-                assert!(!body.contains(&*absolute.to_string_lossy()) && !body.contains(".forklift"), "{}: no server path: {}", what, body);
+                assert!(
+                    !body.contains(&*absolute.to_string_lossy()) && !body.contains(".forklift"),
+                    "{}: no server path: {}",
+                    what,
+                    body
+                );
             }
             let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         }
@@ -12938,17 +15089,24 @@ mod tests {
         #[tokio::test]
         async fn a_handshake_over_a_damaged_position_refuses_with_its_code() {
             let (root, _scope, _side) = served_with_side("handshake-position");
-            let position = forklift_core::globals::bay_root().join(forklift_core::util::pallet_utils::FILE_NAME_POSITION);
+            let position = forklift_core::globals::bay_root()
+                .join(forklift_core::util::pallet_utils::FILE_NAME_POSITION);
             let bytes = std::fs::read(&position).unwrap();
 
-            for (what, damaged) in [("cut", Some(bytes[..bytes.len() / 2].to_vec())), ("missing", None)] {
+            for (what, damaged) in
+                [("cut", Some(bytes[..bytes.len() / 2].to_vec())), ("missing", None)]
+            {
                 match damaged {
                     Some(damaged) => std::fs::write(&position, damaged).unwrap(),
                     None => forklift_core::util::file_utils::remove_file(&position).unwrap(),
                 }
 
-                let response = get_warehouse(State(Arc::new(single_mode_state(root.clone()))), Path(PathParams::new()))
-                    .await.into_response();
+                let response = get_warehouse(
+                    State(Arc::new(single_mode_state(root.clone()))),
+                    Path(PathParams::new()),
+                )
+                .await
+                .into_response();
 
                 assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{}", what);
                 let body = body_text(response).await;
@@ -12968,13 +15126,25 @@ mod tests {
             assert_eq!(delete(&root, "side", &side).await.status(), StatusCode::OK);
 
             let response = post_ref_update(
-                State(Arc::new(single_mode_state(root.clone()))), Extension(Principal::Open), Path(ref_update_params("side")),
-                Json(RefUpdateRequest { old_head: Some(side.clone()), new_head: on_it, tombstone: None }),
-            ).await.into_response();
+                State(Arc::new(single_mode_state(root.clone()))),
+                Extension(Principal::Open),
+                Path(ref_update_params("side")),
+                Json(RefUpdateRequest {
+                    old_head: Some(side.clone()),
+                    new_head: on_it,
+                    tombstone: None,
+                }),
+            )
+            .await
+            .into_response();
 
             assert_eq!(response.status(), StatusCode::CONFLICT);
             let body = body_text(response).await;
-            assert!(body.contains("was deleted on this remote") && !body.contains("Lower and retry"), "{}", body);
+            assert!(
+                body.contains("was deleted on this remote") && !body.contains("Lower and retry"),
+                "{}",
+                body
+            );
             assert!(body.contains("tombstone drop --root <warehouse> side"), "{}", body);
             assert!(body.contains(r#""code":"pallet_deleted_on_remote""#), "{}", body);
             let _ = forklift_core::util::file_utils::remove_dir_all(&root);
@@ -12982,7 +15152,8 @@ mod tests {
 
         /// Revert: drop the replay's tombstone check → the retry reads as a moved ref → red.
         #[tokio::test]
-        async fn a_retried_delete_that_already_landed_answers_ok_and_another_head_still_conflicts() {
+        async fn a_retried_delete_that_already_landed_answers_ok_and_another_head_still_conflicts()
+        {
             let (root, _scope, side) = served_with_side("delete-replay");
             let main = pallet_utils::get_pallet_head("main").unwrap().unwrap();
             assert_eq!(delete(&root, "side", &side).await.status(), StatusCode::OK);
@@ -12991,8 +15162,15 @@ mod tests {
             assert_eq!(replay.status(), StatusCode::OK, "{}", body_text(replay).await);
 
             let other = delete(&root, "side", &main).await;
-            assert_eq!(other.status(), StatusCode::CONFLICT, "a delete at a head the tombstone does not hold is refused");
-            assert_eq!(tombstone_utils::read_tombstones().unwrap().named, BTreeMap::from([("side".to_string(), side)]));
+            assert_eq!(
+                other.status(),
+                StatusCode::CONFLICT,
+                "a delete at a head the tombstone does not hold is refused"
+            );
+            assert_eq!(
+                tombstone_utils::read_tombstones().unwrap().named,
+                BTreeMap::from([("side".to_string(), side)])
+            );
             let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         }
 
@@ -13002,7 +15180,8 @@ mod tests {
         async fn a_delete_refuses_a_meta_pallet_a_moved_ref_and_the_default_pallet() {
             let (root, _scope, side) = served_with_side("delete-refusals");
             let tags = store_bare_parcel("tags");
-            pallet_utils::update_meta_pallet_head("tags", None, &tags, &RefPreconditions::NONE).unwrap();
+            pallet_utils::update_meta_pallet_head("tags", None, &tags, &RefPreconditions::NONE)
+                .unwrap();
             let main = pallet_utils::get_pallet_head("main").unwrap().unwrap();
 
             let meta = delete(&root, "@tags", &tags).await;
@@ -13010,7 +15189,11 @@ mod tests {
 
             let moved = delete(&root, "side", &main).await;
             assert_eq!(moved.status(), StatusCode::CONFLICT);
-            assert_eq!(pallet_utils::get_pallet_head("side").unwrap(), Some(side), "a moved ref stays");
+            assert_eq!(
+                pallet_utils::get_pallet_head("side").unwrap(),
+                Some(side),
+                "a moved ref stays"
+            );
 
             let default = delete(&root, "main", &main).await;
             assert_eq!(default.status(), StatusCode::CONFLICT);
@@ -13018,7 +15201,10 @@ mod tests {
             assert_eq!(pallet_utils::get_pallet_head("main").unwrap(), Some(main));
 
             assert_eq!(pallet_utils::get_meta_pallet_head("tags").unwrap(), Some(tags));
-            assert!(tombstone_utils::read_tombstones().unwrap().is_empty(), "no refusal leaves a tombstone");
+            assert!(
+                tombstone_utils::read_tombstones().unwrap().is_empty(),
+                "no refusal leaves a tombstone"
+            );
             let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         }
 
@@ -13037,7 +15223,11 @@ mod tests {
             assert_eq!(unacknowledged.status(), StatusCode::CONFLICT);
             let body = body_text(unacknowledged).await;
             assert!(body.contains("acknowledge the deletion"), "{}", body);
-            assert!(body.contains(r#""code":"pallet_deleted_on_remote""#), "a client branches on the code: {}", body);
+            assert!(
+                body.contains(r#""code":"pallet_deleted_on_remote""#),
+                "a client branches on the code: {}",
+                body
+            );
 
             let unrelated = create(&root, "side", &unrelated, Some(&side)).await;
             assert_eq!(unrelated.status(), StatusCode::CONFLICT);
@@ -13047,7 +15237,10 @@ mod tests {
             let acknowledged = create(&root, "side", &on_it, Some(&side)).await;
             assert_eq!(acknowledged.status(), StatusCode::OK, "{}", body_text(acknowledged).await);
             assert_eq!(pallet_utils::get_pallet_head("side").unwrap(), Some(on_it));
-            assert!(tombstone_utils::read_tombstones().unwrap().is_empty(), "the re-creation clears the tombstone");
+            assert!(
+                tombstone_utils::read_tombstones().unwrap().is_empty(),
+                "the re-creation clears the tombstone"
+            );
             let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         }
 
@@ -13063,7 +15256,8 @@ mod tests {
             let absent = store_child_parcel(&side, "never uploaded");
             let on_absent = store_child_parcel(&absent, "uploaded");
             let (folder, file) = file_utils::get_path_for_object(&absent).unwrap();
-            forklift_core::util::file_utils::remove_file(std::path::Path::new(&folder).join(file)).unwrap();
+            forklift_core::util::file_utils::remove_file(std::path::Path::new(&folder).join(file))
+                .unwrap();
 
             let response = create(&root, "side", &on_absent, Some(&side)).await;
 
@@ -13071,7 +15265,11 @@ mod tests {
             // Revert: answer the closure refusal as plain text → no code → a lift cannot tell it
             // apart and never uploads again → red.
             let body = body_text(response).await;
-            assert!(body.contains(r#""code":"remote_history_incomplete""#), "a client branches on the code: {}", body);
+            assert!(
+                body.contains(r#""code":"remote_history_incomplete""#),
+                "a client branches on the code: {}",
+                body
+            );
             let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         }
 
@@ -13083,9 +15281,12 @@ mod tests {
             assert_eq!(delete(&root, "side", &side).await.status(), StatusCode::OK);
 
             let response = post_holds(
-                State(Arc::new(single_mode_state(root.clone()))), Path(ref_update_params("side")),
+                State(Arc::new(single_mode_state(root.clone()))),
+                Path(ref_update_params("side")),
                 Json(HoldsRequest { candidates: vec![side.clone()] }),
-            ).await.into_response();
+            )
+            .await
+            .into_response();
 
             let holds: HoldsResponse = serde_json::from_str(&body_text(response).await).unwrap();
             assert_eq!(holds.holds.get(&side), Some(&HoldAnswer::Held));
@@ -13104,7 +15305,8 @@ mod tests {
         use forklift_core::util::tombstone_utils;
 
         fn file(name: &str, content: &str) -> TreeItem {
-            let mut blob = LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
+            let mut blob =
+                LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
             blob.store().unwrap();
             TreeItem::new(name.to_string(), blob.hash, DirEntryType::Normal)
         }
@@ -13139,7 +15341,8 @@ mod tests {
             let (root, scope) = trust_warehouse(name);
             let main = store_bare_parcel("main");
             pallet_utils::update_pallet_head("main", None, &main, &RefPreconditions::NONE).unwrap();
-            pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(main))).unwrap();
+            pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(main)))
+                .unwrap();
             assert!(tombstone_utils::mark_served(false).unwrap());
 
             (root, scope)
@@ -13150,16 +15353,25 @@ mod tests {
             pallet_utils::update_pallet_head(name, None, head, &RefPreconditions::NONE).unwrap();
         }
 
-        async fn update(root: &std::path::Path, name: &str, old_head: Option<&str>, new_head: &str,
-                        tombstone: Option<&str>) -> (StatusCode, String) {
+        async fn update(
+            root: &std::path::Path,
+            name: &str,
+            old_head: Option<&str>,
+            new_head: &str,
+            tombstone: Option<&str>,
+        ) -> (StatusCode, String) {
             let response = post_ref_update(
-                State(Arc::new(single_mode_state(root.to_path_buf()))), Extension(Principal::Open), Path(ref_update_params(name)),
+                State(Arc::new(single_mode_state(root.to_path_buf()))),
+                Extension(Principal::Open),
+                Path(ref_update_params(name)),
                 Json(RefUpdateRequest {
                     old_head: old_head.map(str::to_string),
                     new_head: new_head.to_string(),
                     tombstone: tombstone.map(str::to_string),
                 }),
-            ).await.into_response();
+            )
+            .await
+            .into_response();
             let status = response.status();
 
             (status, body_text(response).await)
@@ -13171,7 +15383,8 @@ mod tests {
         async fn a_head_holding_the_metadata_folder_at_any_depth_is_refused() {
             let (root, _scope) = served("gate-any-depth");
             let at_root = parcel(&[], vec![dir(".forklift", vec![file("config", "x")])]);
-            let below = parcel(&[], vec![dir("docs", vec![file("a", "1"), file(".ForkLift", "x")])]);
+            let below =
+                parcel(&[], vec![dir("docs", vec![file("a", "1"), file(".ForkLift", "x")])]);
             let clean = parcel(&[], vec![dir("docs", vec![file("a", "1")])]);
 
             let (status, body) = update(&root, "side", None, &at_root, None).await;
@@ -13180,7 +15393,11 @@ mod tests {
 
             let (status, body) = update(&root, "side", None, &below, None).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", body);
-            assert!(body.contains(r#"holds \"docs/.ForkLift\""#), "the path is named whole: {}", body);
+            assert!(
+                body.contains(r#"holds \"docs/.ForkLift\""#),
+                "the path is named whole: {}",
+                body
+            );
             assert_eq!(pallet_utils::get_pallet_head("side").unwrap(), None);
 
             let (status, body) = update(&root, "side", None, &clean, None).await;
@@ -13218,9 +15435,13 @@ mod tests {
             let wedged = parcel(&[], vec![file(".forklift", "x")]);
             plant("side", &wedged);
             let deleted = delete_ref(
-                State(Arc::new(single_mode_state(root.clone()))), Extension(Principal::Open), Path(ref_update_params("side")),
+                State(Arc::new(single_mode_state(root.clone()))),
+                Extension(Principal::Open),
+                Path(ref_update_params("side")),
                 Query(RefDeleteRequest { old_head: wedged.clone() }),
-            ).await.into_response();
+            )
+            .await
+            .into_response();
             assert_eq!(deleted.status(), StatusCode::OK);
 
             let (status, body) = update(&root, "side", None, &wedged, Some(&wedged)).await;
@@ -13239,15 +15460,25 @@ mod tests {
         async fn an_edit_beside_an_old_bad_name_is_refused_and_one_elsewhere_passes() {
             let (root, _scope) = served("gate-old-name");
             let e = dir("e", vec![file("g", "1")]);
-            let wedged = parcel(&[], vec![dir("d", vec![file(".forklift", "x"), file("f", "1")]), e.clone()]);
+            let wedged = parcel(
+                &[],
+                vec![dir("d", vec![file(".forklift", "x"), file("f", "1")]), e.clone()],
+            );
             plant("side", &wedged);
 
-            let beside = parcel(&[&wedged], vec![dir("d", vec![file(".forklift", "x"), file("f", "2")]), e]);
+            let beside =
+                parcel(&[&wedged], vec![dir("d", vec![file(".forklift", "x"), file("f", "2")]), e]);
             let (status, body) = update(&root, "side", Some(&wedged), &beside, None).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", body);
             assert!(body.contains(r#"holds \"d/.forklift\""#), "{}", body);
 
-            let elsewhere = parcel(&[&wedged], vec![dir("d", vec![file(".forklift", "x"), file("f", "1")]), dir("e", vec![file("g", "2")])]);
+            let elsewhere = parcel(
+                &[&wedged],
+                vec![
+                    dir("d", vec![file(".forklift", "x"), file("f", "1")]),
+                    dir("e", vec![file("g", "2")]),
+                ],
+            );
             let (status, body) = update(&root, "side", Some(&wedged), &elsewhere, None).await;
             assert_eq!(status, StatusCode::OK, "{}", body);
             assert_eq!(pallet_utils::get_pallet_head("side").unwrap(), Some(elsewhere));
@@ -13285,7 +15516,10 @@ mod tests {
             let s = dir("s", vec![file(".forklift", "x")]);
             let wedged = parcel(&[], vec![dir("a", vec![s.clone(), file("x", "1")])]);
             plant("side", &wedged);
-            let copied = parcel(&[&wedged], vec![dir("a", vec![s.clone(), file("x", "2")]), dir("b", vec![s, file("x", "2")])]);
+            let copied = parcel(
+                &[&wedged],
+                vec![dir("a", vec![s.clone(), file("x", "2")]), dir("b", vec![s, file("x", "2")])],
+            );
 
             let (status, body) = update(&root, "side", Some(&wedged), &copied, None).await;
 
@@ -13310,7 +15544,10 @@ mod tests {
     // stays missing. Write the copy unjudged there → the "differ" copy is lost.
     #[tokio::test]
     async fn a_trust_put_retried_levels_its_copy_only_where_heal_would() {
-        let differing = office_utils::encode_trust_anchor(&TrustAnchorDto { enabled_at: 2, ..first_anchor(Vec::new()) }.to_anchor()).into_bytes();
+        let differing = office_utils::encode_trust_anchor(
+            &TrustAnchorDto { enabled_at: 2, ..first_anchor(Vec::new()) }.to_anchor(),
+        )
+        .into_bytes();
 
         // (what, the copy left, whether the retry writes it)
         for (what, left, written) in [
@@ -13323,12 +15560,23 @@ mod tests {
             // A server marks its root served before it answers anything.
             assert!(forklift_core::util::tombstone_utils::mark_served(false).unwrap());
 
-            let put = || put_trust(State(Arc::new(single_mode_state(root.clone()))), Extension(Principal::Open), Path(PathParams::new()),
-                Json(first_anchor(Vec::new())));
+            let put = || {
+                put_trust(
+                    State(Arc::new(single_mode_state(root.clone()))),
+                    Extension(Principal::Open),
+                    Path(PathParams::new()),
+                    Json(first_anchor(Vec::new())),
+                )
+            };
             assert_eq!(put().await.into_response().status(), StatusCode::CREATED, "{}", what);
             let (trust, copy) = (forklift.join("trust"), forklift.join("trust-copy"));
             let anchor = std::fs::read(&trust).unwrap();
-            assert_eq!(std::fs::read(&copy).unwrap(), anchor, "{}: the install writes its copy", what);
+            assert_eq!(
+                std::fs::read(&copy).unwrap(),
+                anchor,
+                "{}: the install writes its copy",
+                what
+            );
 
             match &left {
                 Some(left) => std::fs::write(&copy, left).unwrap(),
@@ -13338,7 +15586,12 @@ mod tests {
 
             assert_eq!(put().await.into_response().status(), StatusCode::OK, "{}", what);
             assert_eq!(std::fs::read(&trust).unwrap(), anchor, "{}: the anchor is unchanged", what);
-            assert_eq!(std::fs::read(&copy).ok(), if written { Some(anchor) } else { left }, "{}: the copy", what);
+            assert_eq!(
+                std::fs::read(&copy).ok(),
+                if written { Some(anchor) } else { left },
+                "{}: the copy",
+                what
+            );
             let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         }
     }
@@ -13353,8 +15606,12 @@ mod tests {
     // last try → no line names the root.
     #[tokio::test]
     async fn serving_a_root_levels_its_trust_copy_only_where_heal_would() {
-        let encode = |enabled_at| office_utils::encode_trust_anchor(
-            &TrustAnchorDto { enabled_at, ..first_anchor(Vec::new()) }.to_anchor()).into_bytes();
+        let encode = |enabled_at| {
+            office_utils::encode_trust_anchor(
+                &TrustAnchorDto { enabled_at, ..first_anchor(Vec::new()) }.to_anchor(),
+            )
+            .into_bytes()
+        };
         let anchor = encode(1);
 
         // (what, the copy left, the copy once served)
@@ -13375,7 +15632,8 @@ mod tests {
                 if let Some(left) = &left {
                     std::fs::write(&copy, left).unwrap();
                 }
-                (what == "lock held").then(|| forklift_core::util::lock_utils::RefLock::acquire().unwrap())
+                (what == "lock held")
+                    .then(|| forklift_core::util::lock_utils::RefLock::acquire().unwrap())
             };
 
             drop(resolve_warehouse(&state, &warehouse_params("w1")).unwrap());
@@ -13384,30 +15642,59 @@ mod tests {
             if held.is_some() {
                 // The log is taken on this thread alone, where the last try's line is written.
                 let log = base.join("log");
-                let logging = tracing::subscriber::set_default(tracing_subscriber::fmt().with_ansi(false)
-                    .with_writer(Arc::new(std::fs::File::create(&log).unwrap())).finish());
+                let logging = tracing::subscriber::set_default(
+                    tracing_subscriber::fmt()
+                        .with_ansi(false)
+                        .with_writer(Arc::new(std::fs::File::create(&log).unwrap()))
+                        .finish(),
+                );
                 let handle = resolve_warehouse(&state, &warehouse_params("w1")).unwrap();
-                tokio::time::timeout(std::time::Duration::from_secs(30), level_served_copy(
-                    Arc::clone(&state), handle, 3, std::time::Duration::from_millis(1))).await
-                    .expect("the tries must end while the lock stays held");
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    level_served_copy(
+                        Arc::clone(&state),
+                        handle,
+                        3,
+                        std::time::Duration::from_millis(1),
+                    ),
+                )
+                .await
+                .expect("the tries must end while the lock stays held");
                 drop(logging);
                 let logged = std::fs::read_to_string(&log).unwrap();
-                assert!(logged.lines().any(|line| line.contains("ref lock was busy at every try")
-                    && line.contains("w1") && line.contains("forklift heal")), "{}: the log: {}", what, logged);
+                assert!(
+                    logged.lines().any(|line| line.contains("ref lock was busy at every try")
+                        && line.contains("w1")
+                        && line.contains("forklift heal")),
+                    "{}: the log: {}",
+                    what,
+                    logged
+                );
 
                 assert!(!copy.exists(), "{}: nothing is written without the lock", what);
                 // Idle again once its first try found the lock held: what writes the copy is a later one.
                 let handle = resolve_warehouse(&state, &warehouse_params("w1")).unwrap();
                 let levelling = tokio::spawn(level_served_copy(
-                    Arc::clone(&state), handle, usize::MAX, std::time::Duration::from_millis(10)));
+                    Arc::clone(&state),
+                    handle,
+                    usize::MAX,
+                    std::time::Duration::from_millis(10),
+                ));
                 settle(&state, "w1").await;
                 drop(held);
-                tokio::time::timeout(std::time::Duration::from_secs(30), levelling).await
-                    .expect("the tries must end once the lock is free").unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(30), levelling)
+                    .await
+                    .expect("the tries must end once the lock is free")
+                    .unwrap();
                 settle(&state, "w1").await;
             }
 
-            assert_eq!(std::fs::read(forklift.join("trust")).unwrap(), anchor, "{}: the anchor is unchanged", what);
+            assert_eq!(
+                std::fs::read(forklift.join("trust")).unwrap(),
+                anchor,
+                "{}: the anchor is unchanged",
+                what
+            );
             assert_eq!(std::fs::read(&copy).ok(), Some(levelled), "{}: the copy", what);
             drop(state);
             let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -13424,7 +15711,11 @@ mod tests {
         let (root, _scope) = trust_warehouse("put-trust-adopts-non-office");
         let state = Arc::new(single_mode_state(root.clone()));
 
-        let mut tree = LooseObjectBuilder::build_tree(&TreeItem::new(String::new(), String::new(), DirEntryType::Tree));
+        let mut tree = LooseObjectBuilder::build_tree(&TreeItem::new(
+            String::new(),
+            String::new(),
+            DirEntryType::Tree,
+        ));
         tree.store().unwrap();
         let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
             tree_hash: tree.hash,
@@ -13434,10 +15725,16 @@ mod tests {
         });
         parcel.store().unwrap();
 
-        let anchor = TrustAnchorDto { adopts: Some(parcel.hash.clone()), ..first_anchor(Vec::new()) };
-        let response = put_trust(State(state), Extension(Principal::Open), Path(PathParams::new()), Json(anchor))
-            .await
-            .into_response();
+        let anchor =
+            TrustAnchorDto { adopts: Some(parcel.hash.clone()), ..first_anchor(Vec::new()) };
+        let response = put_trust(
+            State(state),
+            Extension(Principal::Open),
+            Path(PathParams::new()),
+            Json(anchor),
+        )
+        .await
+        .into_response();
 
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = body_text(response).await;
@@ -13455,20 +15752,33 @@ mod tests {
     #[tokio::test]
     async fn a_re_genesis_adopting_no_office_head_is_refused_over_an_unborn_office() {
         let (root, _scope) = trust_warehouse("put-trust-adopts-nothing");
-        let put = |anchor| put_trust(
-            State(Arc::new(single_mode_state(root.clone()))), Extension(Principal::Static), Path(PathParams::new()), Json(anchor),
-        );
+        let put = |anchor| {
+            put_trust(
+                State(Arc::new(single_mode_state(root.clone()))),
+                Extension(Principal::Static),
+                Path(PathParams::new()),
+                Json(anchor),
+            )
+        };
         let held = first_anchor(Vec::new());
         assert_eq!(put(held.clone()).await.into_response().status(), StatusCode::CREATED);
         let trust = std::fs::read(root.join(".forklift").join("trust")).unwrap();
 
-        let reset = TrustAnchorDto { genesis: "1".repeat(64), prior_genesis: Some(held.genesis.clone()), ..held };
+        let reset = TrustAnchorDto {
+            genesis: "1".repeat(64),
+            prior_genesis: Some(held.genesis.clone()),
+            ..held
+        };
         let response = put(reset).await.into_response();
 
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = body_text(response).await;
         assert!(body.contains("adopts no office head"), "{}", body);
-        assert_eq!(std::fs::read(root.join(".forklift").join("trust")).unwrap(), trust, "the held anchor stands");
+        assert_eq!(
+            std::fs::read(root.join(".forklift").join("trust")).unwrap(),
+            trust,
+            "the held anchor stands"
+        );
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
@@ -13486,33 +15796,69 @@ mod tests {
 
         for office in [None, Some(&elsewhere)] {
             for (obstacle, status, words) in [
-                ("none", StatusCode::UNPROCESSABLE_ENTITY, "The re-genesis anchor adopts office head"),
+                (
+                    "none",
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "The re-genesis anchor adopts office head",
+                ),
                 ("unvouched pallet", StatusCode::CONFLICT, "boundary does not hold"),
                 ("copy not a file", StatusCode::SERVICE_UNAVAILABLE, "\"code\":\"trust_damaged\""),
-                ("unjudged copy", StatusCode::SERVICE_UNAVAILABLE, "\"code\":\"tombstones_damaged\""),
-                ("newer copy", StatusCode::CONFLICT, "The trust anchor cannot be installed here: a newer version of \
-                    Forklift wrote this warehouse's copy of its trust file. The server's operator has to upgrade this server."),
+                (
+                    "unjudged copy",
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "\"code\":\"tombstones_damaged\"",
+                ),
+                (
+                    "newer copy",
+                    StatusCode::CONFLICT,
+                    "The trust anchor cannot be installed here: a newer version of \
+                    Forklift wrote this warehouse's copy of its trust file. The server's operator has to upgrade this server.",
+                ),
             ] {
                 let row = format!("{}, office {:?}", obstacle, office);
-                let (root, _scope) = trust_warehouse(&format!("put-trust-last-{}-{}", obstacle.replace(' ', "-"), office.is_some()));
+                let (root, _scope) = trust_warehouse(&format!(
+                    "put-trust-last-{}-{}",
+                    obstacle.replace(' ', "-"),
+                    office.is_some()
+                ));
                 let folder = root.join(".forklift");
-                let put = |anchor| put_trust(
-                    State(Arc::new(single_mode_state(root.clone()))), Extension(Principal::Static), Path(PathParams::new()), Json(anchor),
-                );
+                let put = |anchor| {
+                    put_trust(
+                        State(Arc::new(single_mode_state(root.clone()))),
+                        Extension(Principal::Static),
+                        Path(PathParams::new()),
+                        Json(anchor),
+                    )
+                };
                 let held = first_anchor(Vec::new());
-                assert_eq!(put(held.clone()).await.into_response().status(), StatusCode::CREATED, "{}", row);
+                assert_eq!(
+                    put(held.clone()).await.into_response().status(),
+                    StatusCode::CREATED,
+                    "{}",
+                    row
+                );
 
                 if let Some(office) = office {
                     forklift_core::util::pallet_utils::update_meta_pallet_head(
-                        OFFICE_PALLET_NAME, None, office, &RefPreconditions::NONE,
-                    ).unwrap();
+                        OFFICE_PALLET_NAME,
+                        None,
+                        office,
+                        &RefPreconditions::NONE,
+                    )
+                    .unwrap();
                 }
 
                 let copy = folder.join("trust-copy");
                 match obstacle {
                     "unvouched pallet" => {
                         let head = store_bare_parcel("main");
-                        forklift_core::util::pallet_utils::update_pallet_head("main", None, &head, &RefPreconditions::NONE).unwrap();
+                        forklift_core::util::pallet_utils::update_pallet_head(
+                            "main",
+                            None,
+                            &head,
+                            &RefPreconditions::NONE,
+                        )
+                        .unwrap();
                     }
                     "copy not a file" => {
                         forklift_core::util::file_utils::remove_file(&copy).unwrap();
@@ -13529,7 +15875,10 @@ mod tests {
 
                 let trust = std::fs::read(folder.join("trust")).unwrap();
                 let reset = TrustAnchorDto {
-                    genesis: "1".repeat(64), prior_genesis: Some(held.genesis.clone()), adopts: Some(adopted.clone()), ..held
+                    genesis: "1".repeat(64),
+                    prior_genesis: Some(held.genesis.clone()),
+                    adopts: Some(adopted.clone()),
+                    ..held
                 };
                 let response = put(reset).await.into_response();
                 let answered = response.status();
@@ -13538,11 +15887,21 @@ mod tests {
 
                 assert_eq!(answered, status, "{}: {}", row, body);
                 assert!(body.contains(words), "{}: {}", row, body);
-                assert!(!body.contains(&*root.to_string_lossy()), "{}: no server path: {}", row, body);
+                assert!(
+                    !body.contains(&*root.to_string_lossy()),
+                    "{}: no server path: {}",
+                    row,
+                    body
+                );
                 if obstacle == "newer copy" {
                     assert!(!retry_after, "{}: no wait ends it", row);
                 }
-                assert_eq!(std::fs::read(folder.join("trust")).unwrap(), trust, "{}: the held anchor stands", row);
+                assert_eq!(
+                    std::fs::read(folder.join("trust")).unwrap(),
+                    trust,
+                    "{}: the held anchor stands",
+                    row
+                );
                 let _ = forklift_core::util::file_utils::remove_dir_all(&root);
             }
         }
@@ -13555,30 +15914,52 @@ mod tests {
     async fn a_re_genesis_whose_office_moved_meanwhile_is_told_of_the_mismatch() {
         let (root, _scope) = trust_warehouse("put-trust-regenesis-office-moved");
         let state = Arc::new(single_mode_state(root.clone()));
-        let put = |anchor| put_trust(State(Arc::clone(&state)), Extension(Principal::Static), Path(PathParams::new()), Json(anchor));
+        let put = |anchor| {
+            put_trust(
+                State(Arc::clone(&state)),
+                Extension(Principal::Static),
+                Path(PathParams::new()),
+                Json(anchor),
+            )
+        };
         let held = first_anchor(Vec::new());
         let adopted = "a".repeat(64);
         assert_eq!(put(held.clone()).await.into_response().status(), StatusCode::CREATED);
         forklift_core::util::pallet_utils::update_meta_pallet_head(
-            OFFICE_PALLET_NAME, None, &adopted, &RefPreconditions::NONE,
-        ).unwrap();
+            OFFICE_PALLET_NAME,
+            None,
+            &adopted,
+            &RefPreconditions::NONE,
+        )
+        .unwrap();
 
         let stood = adopted.clone();
         let _seam = arm_write_seam(&root, TRUST_WRITE_SEAM, move || {
             forklift_core::util::pallet_utils::update_meta_pallet_head(
-                OFFICE_PALLET_NAME, Some(&stood), &"e".repeat(64), &RefPreconditions::NONE,
-            ).unwrap();
+                OFFICE_PALLET_NAME,
+                Some(&stood),
+                &"e".repeat(64),
+                &RefPreconditions::NONE,
+            )
+            .unwrap();
         });
         let reset = TrustAnchorDto {
-            genesis: "1".repeat(64), prior_genesis: Some(held.genesis.clone()), adopts: Some(adopted), ..held.clone()
+            genesis: "1".repeat(64),
+            prior_genesis: Some(held.genesis.clone()),
+            adopts: Some(adopted),
+            ..held.clone()
         };
         let response = put(reset).await.into_response();
 
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = body_text(response).await;
         assert!(body.contains(&"e".repeat(64)) && body.contains("would drop history"), "{}", body);
-        assert!(office_utils::read_trust_anchor().unwrap().is_some_and(|anchor| TrustAnchorDto::from(&anchor) == held),
-            "the held anchor stands");
+        assert!(
+            office_utils::read_trust_anchor()
+                .unwrap()
+                .is_some_and(|anchor| TrustAnchorDto::from(&anchor) == held),
+            "the held anchor stands"
+        );
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
@@ -13590,12 +15971,22 @@ mod tests {
         let state = Arc::new(single_mode_state(root.clone()));
         let _seam = arm_write_seam(&root, TRUST_WRITE_SEAM, || {
             forklift_core::util::pallet_utils::update_meta_pallet_head(
-                OFFICE_PALLET_NAME, None, &"e".repeat(64), &RefPreconditions::NONE,
-            ).unwrap();
+                OFFICE_PALLET_NAME,
+                None,
+                &"e".repeat(64),
+                &RefPreconditions::NONE,
+            )
+            .unwrap();
         });
 
-        let response = put_trust(State(state), Extension(Principal::Open), Path(PathParams::new()), Json(first_anchor(Vec::new())))
-            .await.into_response();
+        let response = put_trust(
+            State(state),
+            Extension(Principal::Open),
+            Path(PathParams::new()),
+            Json(first_anchor(Vec::new())),
+        )
+        .await
+        .into_response();
 
         // The office is born now, so the checked read refuses the missing file: look for the file.
         assert!(!root.join(".forklift").join("trust").exists(), "no anchor may be written");
@@ -13609,22 +16000,47 @@ mod tests {
     async fn a_first_anchor_whose_boundary_misses_a_head_is_refused_and_writes_nothing() {
         let (root, _scope) = trust_warehouse("put-trust-boundary");
         let head = store_bare_parcel("main");
-        forklift_core::util::pallet_utils::update_pallet_head("main", None, &head, &RefPreconditions::NONE).unwrap();
+        forklift_core::util::pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &head,
+            &RefPreconditions::NONE,
+        )
+        .unwrap();
         let state = Arc::new(single_mode_state(root.clone()));
 
-        let response = put_trust(State(state), Extension(Principal::Open), Path(PathParams::new()), Json(first_anchor(vec!["2".repeat(64)])))
-            .await.into_response();
+        let response = put_trust(
+            State(state),
+            Extension(Principal::Open),
+            Path(PathParams::new()),
+            Json(first_anchor(vec!["2".repeat(64)])),
+        )
+        .await
+        .into_response();
 
         assert_eq!(office_utils::read_trust_anchor().unwrap(), None, "no anchor may be written");
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let body = body_text(response).await;
-        assert!(body.contains("Pallet \\\"main\\\" here is at") && body.contains("boundary does not hold"), "{}", body);
+        assert!(
+            body.contains("Pallet \\\"main\\\" here is at")
+                && body.contains("boundary does not hold"),
+            "{}",
+            body
+        );
 
         let accepted = put_trust(
-            State(Arc::new(single_mode_state(root.clone()))), Extension(Principal::Open), Path(PathParams::new()),
+            State(Arc::new(single_mode_state(root.clone()))),
+            Extension(Principal::Open),
+            Path(PathParams::new()),
             Json(first_anchor(vec![head])),
-        ).await.into_response();
-        assert!(accepted.status().is_success(), "a boundary holding every head installs: {}", accepted.status());
+        )
+        .await
+        .into_response();
+        assert!(
+            accepted.status().is_success(),
+            "a boundary holding every head installs: {}",
+            accepted.status()
+        );
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
 
@@ -13632,24 +16048,43 @@ mod tests {
     /// the second (of `second_anchor`) installs; with `move_office`, a bay then also stacks the
     /// office before the first resumes, so its install is refused rather than found in place.
     /// Returns the parked PUT's status and body, and the second's status.
-    async fn racing_first_contacts(name: &str, second_anchor: TrustAnchorDto, move_office: bool)
-                                   -> (StatusCode, String, StatusCode) {
+    async fn racing_first_contacts(
+        name: &str,
+        second_anchor: TrustAnchorDto,
+        move_office: bool,
+    ) -> (StatusCode, String, StatusCode) {
         let (root, _scope) = trust_warehouse(name);
         let state = Arc::new(single_mode_state(root.clone()));
 
         let (_seam, reached, gate) = park_first_write(&root, TRUST_WRITE_SEAM);
         let parked = tokio::spawn(put_trust(
-            State(Arc::clone(&state)), Extension(Principal::Open), Path(PathParams::new()), Json(first_anchor(Vec::new())),
+            State(Arc::clone(&state)),
+            Extension(Principal::Open),
+            Path(PathParams::new()),
+            Json(first_anchor(Vec::new())),
         ));
-        reached.recv_timeout(std::time::Duration::from_secs(5)).expect("the first PUT must park at its install");
+        reached
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the first PUT must park at its install");
 
-        let second = put_trust(State(Arc::clone(&state)), Extension(Principal::Open), Path(PathParams::new()), Json(second_anchor.clone()))
-            .await.into_response().status();
+        let second = put_trust(
+            State(Arc::clone(&state)),
+            Extension(Principal::Open),
+            Path(PathParams::new()),
+            Json(second_anchor.clone()),
+        )
+        .await
+        .into_response()
+        .status();
 
         if move_office {
             forklift_core::util::pallet_utils::update_meta_pallet_head(
-                OFFICE_PALLET_NAME, None, &"e".repeat(64), &RefPreconditions::NONE,
-            ).unwrap();
+                OFFICE_PALLET_NAME,
+                None,
+                &"e".repeat(64),
+                &RefPreconditions::NONE,
+            )
+            .unwrap();
         }
 
         gate.send(()).unwrap();
@@ -13657,8 +16092,12 @@ mod tests {
         let parked_status = parked.status();
         let parked_body = body_text(parked).await;
 
-        assert!(office_utils::read_trust_anchor().unwrap().is_some_and(|anchor| TrustAnchorDto::from(&anchor) == second_anchor),
-            "the second PUT's anchor must be installed");
+        assert!(
+            office_utils::read_trust_anchor()
+                .unwrap()
+                .is_some_and(|anchor| TrustAnchorDto::from(&anchor) == second_anchor),
+            "the second PUT's anchor must be installed"
+        );
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
 
         (parked_status, parked_body, second)
@@ -13666,7 +16105,8 @@ mod tests {
 
     /// Two identical first-contact trust PUTs: [`racing_first_contacts`]'s statuses.
     async fn identical_first_contacts(name: &str, move_office: bool) -> (StatusCode, StatusCode) {
-        let (parked, _, second) = racing_first_contacts(name, first_anchor(Vec::new()), move_office).await;
+        let (parked, _, second) =
+            racing_first_contacts(name, first_anchor(Vec::new()), move_office).await;
 
         (parked, second)
     }
@@ -13677,14 +16117,20 @@ mod tests {
     // parked PUT also answers 201, a second event.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn identical_racing_first_contacts_establish_trust_once() {
-        assert_eq!(identical_first_contacts("put-trust-identical", false).await, (StatusCode::OK, StatusCode::CREATED));
+        assert_eq!(
+            identical_first_contacts("put-trust-identical", false).await,
+            (StatusCode::OK, StatusCode::CREATED)
+        );
     }
 
     // Revert: put_trust answers a refused install without re-reading the anchor → the parked PUT
     // gets the office-moved 409 for an anchor that is the one it asked for.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn identical_racing_first_contacts_establish_trust_once_when_the_office_moves_between() {
-        assert_eq!(identical_first_contacts("put-trust-identical-moved", true).await, (StatusCode::OK, StatusCode::CREATED));
+        assert_eq!(
+            identical_first_contacts("put-trust-identical-moved", true).await,
+            (StatusCode::OK, StatusCode::CREATED)
+        );
     }
 
     // The loser of two different first contacts gets the answer a request arriving after the
@@ -13694,7 +16140,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_loser_of_two_different_first_contacts_meets_the_one_way_door() {
         let other = TrustAnchorDto { enabled_at: 2, ..first_anchor(Vec::new()) };
-        let (parked, body, second) = racing_first_contacts("put-trust-different", other, false).await;
+        let (parked, body, second) =
+            racing_first_contacts("put-trust-different", other, false).await;
 
         assert_eq!((parked, second), (StatusCode::CONFLICT, StatusCode::CREATED));
         assert!(body.contains("trust is a one-way door"), "{}", body);
@@ -13710,12 +16157,16 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_meta_pallet_name_is_refused() {
         let fixture = OfficeFixture::genesis("post-ref-unknown-meta");
-        let new_head = store_signed_parcel(&fixture.admin, &fixture.admin_key_id, Vec::new(), "@foo");
+        let new_head =
+            store_signed_parcel(&fixture.admin, &fixture.admin_key_id, Vec::new(), "@foo");
 
         let response = post_ref_update(
-            State(office_state(&fixture)), as_operator(&fixture.admin.identifier),
-            Path(ref_update_params("@foo")), Json(RefUpdateRequest { old_head: None, new_head, tombstone: None })
-        ).await;
+            State(office_state(&fixture)),
+            as_operator(&fixture.admin.identifier),
+            Path(ref_update_params("@foo")),
+            Json(RefUpdateRequest { old_head: None, new_head, tombstone: None }),
+        )
+        .await;
 
         assert_eq!(response.into_response().status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
@@ -13738,22 +16189,33 @@ mod tests {
             forklift_core::util::sign_utils::sign_parcel_hash(&fixture.admin_key_id, hash)
         });
         let edit = meta_tree::set_cell(
-            &kv_utils::cell_path(&"c".repeat(64), "ci"), &meta_tree::Stamp::Signer(bob_key_id.clone()),
-            kv_utils::KV_TEXT_SCHEMA, &kv_utils::text_value("green")
-        ).unwrap();
+            &kv_utils::cell_path(&"c".repeat(64), "ci"),
+            &meta_tree::Stamp::Signer(bob_key_id.clone()),
+            kv_utils::KV_TEXT_SCHEMA,
+            &kv_utils::text_value("green"),
+        )
+        .unwrap();
 
         let writer = meta_tree::MetaWriter::Signed { office, signer };
         let refused = meta_tree::stack_meta_edits(
-            kv_utils::KV_PALLET_NAME, &kv_utils::KvRules, &writer, &[edit], &fixture.admin, "forged"
+            kv_utils::KV_PALLET_NAME,
+            &kv_utils::KvRules,
+            &writer,
+            &[edit],
+            &fixture.admin,
+            "forged",
         );
         assert!(refused.is_err(), "the writer must refuse its own forged stamp");
         drop(writer);
 
         let new_head = forged.into_inner().expect("the forged parcel was signed");
         let response = post_ref_update(
-            State(office_state(&fixture)), as_operator(&fixture.admin.identifier),
-            Path(ref_update_params("@kv")), Json(RefUpdateRequest { old_head: None, new_head, tombstone: None })
-        ).await;
+            State(office_state(&fixture)),
+            as_operator(&fixture.admin.identifier),
+            Path(ref_update_params("@kv")),
+            Json(RefUpdateRequest { old_head: None, new_head, tombstone: None }),
+        )
+        .await;
 
         assert_eq!(response.into_response().status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
@@ -13775,13 +16237,17 @@ mod tests {
         warehouse_utils::prepare_warehouse(warehouse_utils::PrepareMode::Full).unwrap();
 
         let actor = Operator { identifier: "alice".to_string() };
-        let (key_id, _) = forklift_core::util::sign_utils::generate_keypair(&actor.identifier).unwrap();
+        let (key_id, _) =
+            forklift_core::util::sign_utils::generate_keypair(&actor.identifier).unwrap();
         let new_head = store_signed_parcel(&actor, &key_id, Vec::new(), "@kv without an office");
 
         let response = post_ref_update(
-            State(Arc::new(single_mode_state(root.clone()))), Extension(Principal::Open),
-            Path(ref_update_params("@kv")), Json(RefUpdateRequest { old_head: None, new_head, tombstone: None })
-        ).await;
+            State(Arc::new(single_mode_state(root.clone()))),
+            Extension(Principal::Open),
+            Path(ref_update_params("@kv")),
+            Json(RefUpdateRequest { old_head: None, new_head, tombstone: None }),
+        )
+        .await;
 
         assert_eq!(response.into_response().status(), StatusCode::UNPROCESSABLE_ENTITY);
 
@@ -13809,10 +16275,18 @@ mod tests {
     async fn concurrent_pushes_to_different_pallets_do_not_force_each_other_into_a_re_audit() {
         let fixture = OfficeFixture::genesis("post-ref-unrelated-pallets");
         let quinn_key_id = fixture.admit(
-            "quinn", Role::Writer, vec!["main".to_string()], IdentityClass::Human, None
+            "quinn",
+            Role::Writer,
+            vec!["main".to_string()],
+            IdentityClass::Human,
+            None,
         );
         let roger_key_id = fixture.admit(
-            "roger", Role::Writer, vec!["side".to_string()], IdentityClass::Human, None
+            "roger",
+            Role::Writer,
+            vec!["side".to_string()],
+            IdentityClass::Human,
+            None,
         );
 
         let quinn = Operator { identifier: "quinn".to_string() };
@@ -13883,7 +16357,11 @@ mod tests {
 
         assert!(error.contains("No authentication is configured"), "{}", error);
         assert!(error.contains("--open"), "{}", error);
-        assert!(error.contains("no --token-sha256/token_sha256, no --tokens/tokens file"), "{}", error);
+        assert!(
+            error.contains("no --token-sha256/token_sha256, no --tokens/tokens file"),
+            "{}",
+            error
+        );
     }
 
     /// The explicit opt-in must still work: `open: true` with nothing else configured must
@@ -13904,7 +16382,10 @@ mod tests {
     /// looks at all three auth sources (token, operator tokens, hook), not just `open`.
     #[tokio::test]
     async fn serve_with_a_token_passes_the_auth_gate_even_without_open() {
-        let options = ServeOptions { token_sha256: Some(TokenDigest::of_token("secret").unwrap()), ..bare_serve_options() };
+        let options = ServeOptions {
+            token_sha256: Some(TokenDigest::of_token("secret").unwrap()),
+            ..bare_serve_options()
+        };
         let error = serve(options).await.unwrap_err();
 
         assert!(!error.contains("No authentication is configured"), "{}", error);
@@ -13918,7 +16399,11 @@ mod tests {
     async fn serve_refuses_an_operator_token_that_is_also_the_static_token() {
         let dir = scratch_dir("serve-static-operator");
         let path = dir.join("tokens.toml");
-        std::fs::write(&path, format!("[operators_sha256]\n\"{}\" = \"alice\"\n", hex_digest("shared"))).unwrap();
+        std::fs::write(
+            &path,
+            format!("[operators_sha256]\n\"{}\" = \"alice\"\n", hex_digest("shared")),
+        )
+        .unwrap();
 
         let options = ServeOptions {
             token_sha256: Some(TokenDigest::of_token("shared").unwrap()),
@@ -13992,10 +16477,12 @@ mod tests {
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), serve(options)).await;
 
         let error = outcome
-            .unwrap_or_else(|_| panic!(
-                "serve() did not return within 5s — the blank-hook-URL startup refusal has \
+            .unwrap_or_else(|_| {
+                panic!(
+                    "serve() did not return within 5s — the blank-hook-URL startup refusal has \
                 regressed and serve is binding and running the axum server loop instead"
-            ))
+                )
+            })
             .unwrap_err();
         assert!(error.contains("has a blank URL or secret"), "{}", error);
 
@@ -14021,10 +16508,12 @@ mod tests {
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), serve(options)).await;
 
         let error = outcome
-            .unwrap_or_else(|_| panic!(
-                "serve() did not return within 5s — the blank-hook-secret startup refusal has \
+            .unwrap_or_else(|_| {
+                panic!(
+                    "serve() did not return within 5s — the blank-hook-secret startup refusal has \
                 regressed and serve is binding and running the axum server loop instead"
-            ))
+                )
+            })
             .unwrap_err();
         assert!(error.contains("has a blank URL or secret"), "{}", error);
 
@@ -14052,10 +16541,12 @@ mod tests {
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), serve(options)).await;
 
         let error = outcome
-            .unwrap_or_else(|_| panic!(
-                "serve() did not return within 5s — the non-absolute-hook-URL startup refusal \
+            .unwrap_or_else(|_| {
+                panic!(
+                    "serve() did not return within 5s — the non-absolute-hook-URL startup refusal \
                 has regressed and serve is binding and running the axum server loop instead"
-            ))
+                )
+            })
             .unwrap_err();
         assert!(error.contains("The authentication hook's URL is not an http or https URL with a host (relative URL without a base)"), "{}", error);
         assert!(!error.contains("provider.example"), "the refusal quotes the URL: {}", error);
@@ -14193,7 +16684,10 @@ mod tests {
     async fn admission_cache_secs_is_bounded_at_the_serve_options_boundary() {
         assert_eq!(admission_cache_ttl(None).unwrap(), std::time::Duration::from_secs(60));
         assert_eq!(admission_cache_ttl(Some(7)).unwrap(), std::time::Duration::from_secs(7));
-        assert_eq!(admission_cache_ttl(Some(86_400)).unwrap(), std::time::Duration::from_secs(86_400));
+        assert_eq!(
+            admission_cache_ttl(Some(86_400)).unwrap(),
+            std::time::Duration::from_secs(86_400)
+        );
 
         let options = ServeOptions { admission_cache_secs: Some(86_401), ..bare_serve_options() };
         let error = serve(options).await.unwrap_err();
@@ -14210,7 +16704,11 @@ mod tests {
     const HEAVY_TEST_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
 
     /// A single-mode state on `root` whose Heavy cap is `heavy`, waiting `wait` for a permit.
-    fn heavy_capped_state(root: PathBuf, heavy: &Arc<tokio::sync::Semaphore>, wait: std::time::Duration) -> Arc<AppState> {
+    fn heavy_capped_state(
+        root: PathBuf,
+        heavy: &Arc<tokio::sync::Semaphore>,
+        wait: std::time::Duration,
+    ) -> Arc<AppState> {
         Arc::new(AppState { heavy: Arc::clone(heavy), heavy_wait: wait, ..single_mode_state(root) })
     }
 
@@ -14243,9 +16741,15 @@ mod tests {
                 _ => {
                     let main = store_bare_parcel("main");
                     let side = store_bare_parcel("side");
-                    pallet_utils::update_pallet_head("main", None, &main, &RefPreconditions::NONE).unwrap();
-                    pallet_utils::update_pallet_head("side", None, &side, &RefPreconditions::NONE).unwrap();
-                    pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(main))).unwrap();
+                    pallet_utils::update_pallet_head("main", None, &main, &RefPreconditions::NONE)
+                        .unwrap();
+                    pallet_utils::update_pallet_head("side", None, &side, &RefPreconditions::NONE)
+                        .unwrap();
+                    pallet_utils::write_position(&pallet_utils::BayPosition::new(
+                        "main",
+                        Some(main),
+                    ))
+                    .unwrap();
                     assert!(forklift_core::util::tombstone_utils::mark_served(false).unwrap());
 
                     (side, store_bare_parcel("pushed"))
@@ -14260,26 +16764,50 @@ mod tests {
 
             match route {
                 HeavyRoute::RefUpdate => post_ref_update(
-                    state, Extension(Principal::Open), Path(ref_update_params("pushed")),
-                    Json(RefUpdateRequest { old_head: None, new_head: self.pushed.clone(), tombstone: None }),
-                ).await.into_response(),
+                    state,
+                    Extension(Principal::Open),
+                    Path(ref_update_params("pushed")),
+                    Json(RefUpdateRequest {
+                        old_head: None,
+                        new_head: self.pushed.clone(),
+                        tombstone: None,
+                    }),
+                )
+                .await
+                .into_response(),
                 HeavyRoute::RefDelete => delete_ref(
-                    state, Extension(Principal::Open), Path(ref_update_params("side")),
+                    state,
+                    Extension(Principal::Open),
+                    Path(ref_update_params("side")),
                     Query(RefDeleteRequest { old_head: self.side.clone() }),
-                ).await.into_response(),
+                )
+                .await
+                .into_response(),
                 HeavyRoute::Trust => put_trust(
-                    state, Extension(Principal::Open), Path(PathParams::new()), Json(first_anchor(Vec::new())),
-                ).await.into_response(),
-                HeavyRoute::Batch => post_objects_batch(
-                    state, Path(PathParams::new()), Json(MissingObjectsRequest { hashes: vec![self.pushed.clone()] }),
-                ).await,
+                    state,
+                    Extension(Principal::Open),
+                    Path(PathParams::new()),
+                    Json(first_anchor(Vec::new())),
+                )
+                .await
+                .into_response(),
+                HeavyRoute::Batch => {
+                    post_objects_batch(
+                        state,
+                        Path(PathParams::new()),
+                        Json(MissingObjectsRequest { hashes: vec![self.pushed.clone()] }),
+                    )
+                    .await
+                }
             }
         }
 
         /// Whether the change `route` makes is in place.
         fn changed(&self, route: HeavyRoute) -> bool {
             match route {
-                HeavyRoute::RefUpdate => pallet_utils::get_pallet_head("pushed").unwrap() == Some(self.pushed.clone()),
+                HeavyRoute::RefUpdate => {
+                    pallet_utils::get_pallet_head("pushed").unwrap() == Some(self.pushed.clone())
+                }
                 HeavyRoute::RefDelete => pallet_utils::get_pallet_head("side").unwrap().is_none(),
                 HeavyRoute::Trust => office_utils::read_trust_anchor().unwrap().is_some(),
                 // A fetch changes nothing; its answer is checked by status alone.
@@ -14315,17 +16843,33 @@ mod tests {
             let refused = fixture.send(route, &state).await;
 
             assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE, "{route:?} at capacity");
-            assert_eq!(refused.headers().get(axum::http::header::RETRY_AFTER).map(|value| value.to_str().unwrap()),
-                Some("10"), "{route:?}: a refusal for now says when to try again");
+            assert_eq!(
+                refused
+                    .headers()
+                    .get(axum::http::header::RETRY_AFTER)
+                    .map(|value| value.to_str().unwrap()),
+                Some("10"),
+                "{route:?}: a refusal for now says when to try again"
+            );
             let body = body_text(refused).await;
-            assert!(body.contains("The server is at capacity for costly requests. Try again shortly."), "{route:?}: {body}");
+            assert!(
+                body.contains("The server is at capacity for costly requests. Try again shortly."),
+                "{route:?}: {body}"
+            );
             assert!(!fixture.changed(route), "{route:?}: the refused request changed nothing");
-            assert_eq!(handle.ref_writes_started.load(Ordering::SeqCst), started, "{route:?}: no ref write was counted");
+            assert_eq!(
+                handle.ref_writes_started.load(Ordering::SeqCst),
+                started,
+                "{route:?}: no ref write was counted"
+            );
 
             drop(held);
             let answered = fixture.send(route, &state).await;
             assert_eq!(answered.status(), served, "{route:?} with a permit free");
-            assert!(fixture.changed(route) || matches!(route, HeavyRoute::Batch), "{route:?}: the admitted request made its change");
+            assert!(
+                fixture.changed(route) || matches!(route, HeavyRoute::Batch),
+                "{route:?}: the admitted request made its change"
+            );
             assert_eq!(heavy.available_permits(), 1, "{route:?}: the permit came back");
 
             drop((handle, state));
@@ -14341,7 +16885,8 @@ mod tests {
     async fn a_heavy_request_granted_while_its_warehouse_drains_is_refused_as_drained() {
         let fixture = HeavyFixture::new(HeavyRoute::RefUpdate);
         let heavy = Arc::new(tokio::sync::Semaphore::new(1));
-        let state = heavy_capped_state(fixture.root.clone(), &heavy, std::time::Duration::from_secs(30));
+        let state =
+            heavy_capped_state(fixture.root.clone(), &heavy, std::time::Duration::from_secs(30));
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
         let held = Arc::clone(&heavy).try_acquire_owned().unwrap();
 
@@ -14350,9 +16895,13 @@ mod tests {
             let pushed = fixture.pushed.clone();
             async move {
                 post_ref_update(
-                    State(state), Extension(Principal::Open), Path(ref_update_params("pushed")),
+                    State(state),
+                    Extension(Principal::Open),
+                    Path(ref_update_params("pushed")),
                     Json(RefUpdateRequest { old_head: None, new_head: pushed, tombstone: None }),
-                ).await.into_response()
+                )
+                .await
+                .into_response()
             }
         });
 
@@ -14370,7 +16919,12 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let body = body_text(response).await;
-        assert!(body.contains("briefly unavailable while content redacted or withheld from it is deleted"), "{body}");
+        assert!(
+            body.contains(
+                "briefly unavailable while content redacted or withheld from it is deleted"
+            ),
+            "{body}"
+        );
         assert!(!fixture.changed(HeavyRoute::RefUpdate), "the push did not land");
 
         drop((handle, state));
@@ -14386,7 +16940,8 @@ mod tests {
     async fn a_heavy_request_waiting_when_its_warehouse_drains_is_refused_at_once() {
         let fixture = HeavyFixture::new(HeavyRoute::RefUpdate);
         let heavy = Arc::new(tokio::sync::Semaphore::new(1));
-        let state = heavy_capped_state(fixture.root.clone(), &heavy, std::time::Duration::from_secs(30));
+        let state =
+            heavy_capped_state(fixture.root.clone(), &heavy, std::time::Duration::from_secs(30));
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
         let held = Arc::clone(&heavy).try_acquire_owned().unwrap();
 
@@ -14395,9 +16950,13 @@ mod tests {
             let pushed = fixture.pushed.clone();
             async move {
                 post_ref_update(
-                    State(state), Extension(Principal::Open), Path(ref_update_params("pushed")),
+                    State(state),
+                    Extension(Principal::Open),
+                    Path(ref_update_params("pushed")),
                     Json(RefUpdateRequest { old_head: None, new_head: pushed, tombstone: None }),
-                ).await.into_response()
+                )
+                .await
+                .into_response()
             }
         });
 
@@ -14409,13 +16968,20 @@ mod tests {
         // What `drain` does to the warehouse's waiters.
         handle.draining.store(true, Ordering::SeqCst);
         handle.applies_wake.notify_waiters();
-        let response = tokio::time::timeout(std::time::Duration::from_secs(5), push).await
-            .expect("the waiting request is refused without waiting for a permit").unwrap();
+        let response = tokio::time::timeout(std::time::Duration::from_secs(5), push)
+            .await
+            .expect("the waiting request is refused without waiting for a permit")
+            .unwrap();
         handle.draining.store(false, Ordering::SeqCst);
 
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let body = body_text(response).await;
-        assert!(body.contains("briefly unavailable while content redacted or withheld from it is deleted"), "{body}");
+        assert!(
+            body.contains(
+                "briefly unavailable while content redacted or withheld from it is deleted"
+            ),
+            "{body}"
+        );
         assert!(!fixture.changed(HeavyRoute::RefUpdate), "the push did not land");
         assert_eq!(heavy.available_permits(), 0, "the permit is still the holder's");
 
@@ -14432,7 +16998,8 @@ mod tests {
     async fn a_batch_granted_while_an_apply_is_owed_is_refused_for_now() {
         let fixture = HeavyFixture::new(HeavyRoute::Batch);
         let heavy = Arc::new(tokio::sync::Semaphore::new(1));
-        let state = heavy_capped_state(fixture.root.clone(), &heavy, std::time::Duration::from_secs(30));
+        let state =
+            heavy_capped_state(fixture.root.clone(), &heavy, std::time::Duration::from_secs(30));
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
         assert!(!handle.applies_closed(), "no apply is owed before the batch waits");
         let held = Arc::clone(&heavy).try_acquire_owned().unwrap();
@@ -14441,7 +17008,12 @@ mod tests {
             let state = Arc::clone(&state);
             let pushed = fixture.pushed.clone();
             async move {
-                post_objects_batch(State(state), Path(PathParams::new()), Json(MissingObjectsRequest { hashes: vec![pushed] })).await
+                post_objects_batch(
+                    State(state),
+                    Path(PathParams::new()),
+                    Json(MissingObjectsRequest { hashes: vec![pushed] }),
+                )
+                .await
             }
         });
 
@@ -14454,11 +17026,18 @@ mod tests {
         handle.applies_owed.fetch_add(1, Ordering::SeqCst);
         drop(held);
         let response = batch.await.unwrap();
-        handle.applies_discharged.fetch_max(handle.applies_owed.load(Ordering::SeqCst), Ordering::SeqCst);
+        handle
+            .applies_discharged
+            .fetch_max(handle.applies_owed.load(Ordering::SeqCst), Ordering::SeqCst);
 
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let body = body_text(response).await;
-        assert!(body.contains("unavailable while it settles which content redacted from it is no longer served"), "{body}");
+        assert!(
+            body.contains(
+                "unavailable while it settles which content redacted from it is no longer served"
+            ),
+            "{body}"
+        );
         assert_eq!(heavy.available_permits(), 1, "the refused batch gave its permit back");
 
         // The same batch with nothing owed answers.
@@ -14513,7 +17092,8 @@ mod tests {
     async fn a_rebuild_at_capacity_waits_its_turn_without_holding_the_warehouse() {
         let root = scratch_dir("rebuild-at-capacity");
         mark_warehouse(&root);
-        let (heavy, slots) = (Arc::new(tokio::sync::Semaphore::new(4)), Arc::new(tokio::sync::Semaphore::new(1)));
+        let (heavy, slots) =
+            (Arc::new(tokio::sync::Semaphore::new(4)), Arc::new(tokio::sync::Semaphore::new(1)));
         let state = rebuilding_state(root.clone(), &heavy, &slots, 2);
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
         let held = Arc::clone(&slots).try_acquire_owned().unwrap();
@@ -14528,17 +17108,29 @@ mod tests {
         assert!(!handle.bundling.load(Ordering::SeqCst), "no build started at capacity");
         assert!(handle.rebuild_queued.load(Ordering::SeqCst), "the rebuild waits for a slot");
         assert_eq!(handle.lifts_since_bundle.load(Ordering::SeqCst), 2, "the lift count is kept");
-        assert!(drain(&state, &handle, std::time::Duration::from_secs(2)).await, "a drain completes");
+        assert!(
+            drain(&state, &handle, std::time::Duration::from_secs(2)).await,
+            "a drain completes"
+        );
         undrain(&state, &handle);
 
         let later = Arc::clone(&slots).acquire_owned();
         tokio::pin!(later);
-        assert!(tokio::time::timeout(std::time::Duration::ZERO, &mut later).await.is_err(), "the later waiter queues");
+        assert!(
+            tokio::time::timeout(std::time::Duration::ZERO, &mut later).await.is_err(),
+            "the later waiter queues"
+        );
         drop(held);
-        let granted = tokio::time::timeout(std::time::Duration::from_secs(30), &mut later).await
-            .expect("the later waiter gets the slot after the build").unwrap();
+        let granted = tokio::time::timeout(std::time::Duration::from_secs(30), &mut later)
+            .await
+            .expect("the later waiter gets the slot after the build")
+            .unwrap();
 
-        assert_eq!(handle.lifts_since_bundle.load(Ordering::SeqCst), 0, "the build started before the later waiter");
+        assert_eq!(
+            handle.lifts_since_bundle.load(Ordering::SeqCst),
+            0,
+            "the build started before the later waiter"
+        );
         eventually("the rebuild settles", || rebuilds_settled(&handle)).await;
         drop(granted);
         assert_eq!(slots.available_permits(), 1, "the build gave its slot back");
@@ -14554,7 +17146,8 @@ mod tests {
     #[tokio::test]
     async fn a_lift_with_the_only_permit_still_gets_its_rebuild() {
         let fixture = HeavyFixture::new(HeavyRoute::RefUpdate);
-        let (heavy, slots) = (Arc::new(tokio::sync::Semaphore::new(1)), Arc::new(tokio::sync::Semaphore::new(1)));
+        let (heavy, slots) =
+            (Arc::new(tokio::sync::Semaphore::new(1)), Arc::new(tokio::sync::Semaphore::new(1)));
         let state = rebuilding_state(fixture.root.clone(), &heavy, &slots, 1);
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
 
@@ -14563,7 +17156,8 @@ mod tests {
 
         eventually("the lift's rebuild ran", || {
             handle.lifts_since_bundle.load(Ordering::SeqCst) == 0 && rebuilds_settled(&handle)
-        }).await;
+        })
+        .await;
         assert_eq!(slots.available_permits(), 1, "the build gave its slot back");
 
         drop((handle, state));
@@ -14580,7 +17174,8 @@ mod tests {
     async fn a_rebuild_asked_again_waits_its_turn_without_holding_the_warehouse() {
         let root = scratch_dir("rebuild-again-at-capacity");
         mark_warehouse(&root);
-        let (heavy, slots) = (Arc::new(tokio::sync::Semaphore::new(4)), Arc::new(tokio::sync::Semaphore::new(1)));
+        let (heavy, slots) =
+            (Arc::new(tokio::sync::Semaphore::new(4)), Arc::new(tokio::sync::Semaphore::new(1)));
         let state = rebuilding_state(root.clone(), &heavy, &slots, 1000);
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
         let held = Arc::clone(&slots).try_acquire_owned().unwrap();
@@ -14591,30 +17186,45 @@ mod tests {
         }
         let other = Arc::clone(&slots).acquire_owned();
         tokio::pin!(other);
-        assert!(tokio::time::timeout(std::time::Duration::ZERO, &mut other).await.is_err(), "the other waiter queues");
+        assert!(
+            tokio::time::timeout(std::time::Duration::ZERO, &mut other).await.is_err(),
+            "the other waiter queues"
+        );
         drop(held);
 
         // The first build has started; asked again now, its build waits behind the other waiter,
         // whether or not the first build has ended by then.
-        eventually("the first build started", || handle.lifts_since_bundle.load(Ordering::SeqCst) == 0
-            && !handle.rebuild_again.load(Ordering::SeqCst)).await;
+        eventually("the first build started", || {
+            handle.lifts_since_bundle.load(Ordering::SeqCst) == 0
+                && !handle.rebuild_again.load(Ordering::SeqCst)
+        })
+        .await;
         handle.lifts_since_bundle.store(7, Ordering::SeqCst);
         rebuild_bundle(&state, Arc::clone(&handle), true);
-        let granted = tokio::time::timeout(std::time::Duration::from_secs(30), &mut other).await
-            .expect("the other waiter gets the slot after the first build").unwrap();
+        let granted = tokio::time::timeout(std::time::Duration::from_secs(30), &mut other)
+            .await
+            .expect("the other waiter gets the slot after the first build")
+            .unwrap();
 
         eventually("the first build let the warehouse go", || {
             !handle.bundling.load(Ordering::SeqCst) && Arc::strong_count(&handle) == 2
-        }).await;
-        assert!(handle.rebuild_queued.load(Ordering::SeqCst), "the second rebuild waits for a slot");
-        assert!(drain(&state, &handle, std::time::Duration::from_secs(2)).await,
-            "a drain completes while the other waiter holds the slot");
+        })
+        .await;
+        assert!(
+            handle.rebuild_queued.load(Ordering::SeqCst),
+            "the second rebuild waits for a slot"
+        );
+        assert!(
+            drain(&state, &handle, std::time::Duration::from_secs(2)).await,
+            "a drain completes while the other waiter holds the slot"
+        );
         undrain(&state, &handle);
 
         drop(granted);
         eventually("the second build ran", || {
             handle.lifts_since_bundle.load(Ordering::SeqCst) == 0 && rebuilds_settled(&handle)
-        }).await;
+        })
+        .await;
 
         drop((handle, state));
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
@@ -14633,7 +17243,8 @@ mod tests {
     async fn an_ask_met_by_a_running_build_is_queued_when_that_build_ends() {
         let root = scratch_dir("rebuild-ask-during-build");
         mark_warehouse(&root);
-        let (heavy, slots) = (Arc::new(tokio::sync::Semaphore::new(3)), Arc::new(tokio::sync::Semaphore::new(1)));
+        let (heavy, slots) =
+            (Arc::new(tokio::sync::Semaphore::new(3)), Arc::new(tokio::sync::Semaphore::new(1)));
         let state = rebuilding_state(root.clone(), &heavy, &slots, 1000);
         let handle = resolve_handle(&state, &PathParams::new()).unwrap();
 
@@ -14643,23 +17254,33 @@ mod tests {
         rebuild_bundle(&state, Arc::clone(&handle), true);
         eventually("the waiter was granted and stepped aside", || {
             !handle.rebuild_queued.load(Ordering::SeqCst) && slots.available_permits() == 1
-        }).await;
-        assert!(handle.rebuild_again.load(Ordering::SeqCst), "the ask is left to the running build");
+        })
+        .await;
+        assert!(
+            handle.rebuild_again.load(Ordering::SeqCst),
+            "the ask is left to the running build"
+        );
         assert_eq!(handle.lifts_since_bundle.load(Ordering::SeqCst), 7, "and no build served it");
 
         let free_during_build = Arc::new(std::sync::Mutex::new(None));
         {
-            let (heavy, slots, seen) = (Arc::clone(&heavy), Arc::clone(&slots), Arc::clone(&free_during_build));
-            BUNDLE_BUILD_TEST_SEAMS.lock().unwrap().insert(root.clone(), Box::new(move || {
-                *seen.lock().unwrap() = Some((slots.available_permits(), heavy.available_permits()));
-            }));
+            let (heavy, slots, seen) =
+                (Arc::clone(&heavy), Arc::clone(&slots), Arc::clone(&free_during_build));
+            BUNDLE_BUILD_TEST_SEAMS.lock().unwrap().insert(
+                root.clone(),
+                Box::new(move || {
+                    *seen.lock().unwrap() =
+                        Some((slots.available_permits(), heavy.available_permits()));
+                }),
+            );
         }
 
         // That build ends.
         finish_rebuild(&state, &handle);
         eventually("the ask got a build of its own", || {
             handle.lifts_since_bundle.load(Ordering::SeqCst) == 0 && rebuilds_settled(&handle)
-        }).await;
+        })
+        .await;
         let (free_slots, free_heavy) = free_during_build.lock().unwrap().expect("the build ran");
         assert_eq!(free_slots, 0, "the build holds its slot while it runs");
         assert_eq!(free_heavy, 3, "the build holds no Heavy permit");
@@ -14723,13 +17344,17 @@ mod tests {
             if call.method == "run"
                 && matches!(&*call.receiver, syn::Expr::Path(path) if path.path.is_ident("permit"))
             {
-                self.running.insert(self.within.last().cloned().unwrap_or_else(|| "<item>".to_string()));
+                self.running
+                    .insert(self.within.last().cloned().unwrap_or_else(|| "<item>".to_string()));
             }
             syn::visit::visit_expr_method_call(self, call);
         }
 
         fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-            if identifiers(syn::buffer::TokenBuffer::new2(mac.tokens.clone())).iter().any(|word| word == "acquire_heavy") {
+            if identifiers(syn::buffer::TokenBuffer::new2(mac.tokens.clone()))
+                .iter()
+                .any(|word| word == "acquire_heavy")
+            {
                 self.record();
             }
             syn::visit::visit_macro(self, mac);
@@ -14793,13 +17418,19 @@ mod tests {
                 if path.path.segments.last().is_some_and(|segment| segment.ident == "check_admission"))
             {
                 let action = match call.args.iter().nth(3) {
-                    Some(syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(action), .. })) => action.value(),
+                    Some(syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(action), .. })) => {
+                        action.value()
+                    }
                     _ => "<expr>".to_string(),
                 };
                 self.record(action);
             }
             if let syn::Expr::Path(path) = &*call.func {
-                if let Some(callee) = path.path.segments.last().map(|segment| segment.ident.to_string())
+                if let Some(callee) = path
+                    .path
+                    .segments
+                    .last()
+                    .map(|segment| segment.ident.to_string())
                     .filter(|callee| callee == "ask_admission" || callee == "admit_in_layer")
                 {
                     let within = self.here();
@@ -14835,10 +17466,13 @@ mod tests {
     /// a handler asking through `ask_admission` itself → red.
     #[test]
     fn a_route_is_admitted_as_its_entry_says() {
-        let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/server.rs")).unwrap();
+        let source =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/server.rs")).unwrap();
         let file = syn::parse_file(&source).unwrap();
         let handlers = route_handlers(&file);
-        let handler = |entry: &RouteEntry| handlers[&(format!("{:?}", entry.verb), entry.path.to_string())].clone();
+        let handler = |entry: &RouteEntry| {
+            handlers[&(format!("{:?}", entry.verb), entry.path.to_string())].clone()
+        };
 
         for entry in ROUTES {
             if entry.access == Access::Public {
@@ -14847,31 +17481,47 @@ mod tests {
 
             if let Some((_, pallet_tail)) = entry.admission.in_layer() {
                 assert_eq!(entry.access, Access::Authenticated, "{}", entry.path);
-                assert_eq!(pallet_tail, entry.path.ends_with("/{*name}"), "{} {:?}", entry.path, entry.admission);
+                assert_eq!(
+                    pallet_tail,
+                    entry.path.ends_with("/{*name}"),
+                    "{} {:?}",
+                    entry.path,
+                    entry.admission
+                );
             }
         }
 
         let mut callers = AdmissionCallers::default();
         syn::visit::Visit::visit_file(&mut callers, &file);
 
-        let in_handler: BTreeSet<(String, String)> = ROUTES.iter()
+        let in_handler: BTreeSet<(String, String)> = ROUTES
+            .iter()
             .filter_map(|entry| match entry.admission {
                 Admission::InHandler(action) => Some((handler(entry), action.to_string())),
                 _ => None,
             })
             .collect();
-        assert_eq!(in_handler, callers.found, "InHandler routes' handlers and actions (left), check_admission calls (right)");
+        assert_eq!(
+            in_handler, callers.found,
+            "InHandler routes' handlers and actions (left), check_admission calls (right)"
+        );
 
         // The hook is reached only through those two doors: the layer through `admit_in_layer`,
         // called by `authenticate` alone, and a handler through `check_admission`, which never
         // caches. A handler calling `ask_admission` itself could cache a write.
         let askers: BTreeSet<(String, String)> = [
-            ("authenticate", "admit_in_layer"), ("admit_in_layer", "ask_admission"), ("check_admission", "ask_admission"),
-        ].into_iter().map(|(within, callee)| (within.to_string(), callee.to_string())).collect();
+            ("authenticate", "admit_in_layer"),
+            ("admit_in_layer", "ask_admission"),
+            ("check_admission", "ask_admission"),
+        ]
+        .into_iter()
+        .map(|(within, callee)| (within.to_string(), callee.to_string()))
+        .collect();
         assert_eq!(callers.askers, askers, "the callers of ask_admission and admit_in_layer");
 
         // A literal, not read from ROUTES: changing how a route is admitted is an edit here too.
-        let admissions: BTreeMap<String, Admission> = ROUTES.iter()
+        let admissions: BTreeMap<String, Admission> = ROUTES
+            .iter()
             .map(|entry| (format!("{} {}", verb_name(entry.verb), entry.path), entry.admission))
             .collect();
         let read = Admission::Read { pallet_tail: false };
@@ -14894,41 +17544,67 @@ mod tests {
             ("GET /bundles/latest", fetch),
             ("PUT /warehouses/{warehouse}", Admission::InHandler("warehouse_create")),
             ("GET /healthz", Admission::Unadmitted),
-        ].into_iter().map(|(route, admission)| (route.to_string(), admission)).collect();
+        ]
+        .into_iter()
+        .map(|(route, admission)| (route.to_string(), admission))
+        .collect();
         assert_eq!(admissions, expected);
     }
 
     /// Each `ROUTES` literal's handler, by its verb and path as the source spells them: the
     /// function `on(method, …)` is given, or `<closure>` for an inline one.
     fn route_handlers(file: &syn::File) -> BTreeMap<(String, String), String> {
-        let routes = file.items.iter()
+        let routes = file
+            .items
+            .iter()
             .find_map(|item| match item {
                 syn::Item::Const(constant) if constant.ident == "ROUTES" => Some(constant),
                 _ => None,
             })
             .expect("server.rs declares ROUTES");
-        let syn::Expr::Reference(reference) = &*routes.expr else { panic!("ROUTES is not a slice literal") };
-        let syn::Expr::Array(array) = &*reference.expr else { panic!("ROUTES is not an array literal") };
+        let syn::Expr::Reference(reference) = &*routes.expr else {
+            panic!("ROUTES is not a slice literal")
+        };
+        let syn::Expr::Array(array) = &*reference.expr else {
+            panic!("ROUTES is not an array literal")
+        };
         let last_name = |path: &syn::ExprPath| path.path.segments.last().unwrap().ident.to_string();
 
-        array.elems.iter().map(|element| {
-            let syn::Expr::Struct(entry) = element else { panic!("a ROUTES entry that is not a struct literal") };
-            let field = |name: &str| &entry.fields.iter()
+        array
+            .elems
+            .iter()
+            .map(|element| {
+                let syn::Expr::Struct(entry) = element else {
+                    panic!("a ROUTES entry that is not a struct literal")
+                };
+                let field = |name: &str| {
+                    &entry.fields.iter()
                 .find(|field| matches!(&field.member, syn::Member::Named(ident) if ident == name))
                 .unwrap_or_else(|| panic!("a ROUTES entry with no {name}"))
-                .expr;
+                .expr
+                };
 
-            let syn::Expr::Path(verb) = field("verb") else { panic!("a verb that is not a path") };
-            let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(path), .. }) = field("path") else { panic!("a path that is not a string") };
-            let syn::Expr::Closure(closure) = field("handler") else { panic!("a handler that is not a closure") };
-            let syn::Expr::Call(call) = &*closure.body else { panic!("a handler closure that is not a call") };
-            let handler = match call.args.last() {
-                Some(syn::Expr::Path(handler)) => last_name(handler),
-                _ => "<closure>".to_string(),
-            };
+                let syn::Expr::Path(verb) = field("verb") else {
+                    panic!("a verb that is not a path")
+                };
+                let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(path), .. }) = field("path")
+                else {
+                    panic!("a path that is not a string")
+                };
+                let syn::Expr::Closure(closure) = field("handler") else {
+                    panic!("a handler that is not a closure")
+                };
+                let syn::Expr::Call(call) = &*closure.body else {
+                    panic!("a handler closure that is not a call")
+                };
+                let handler = match call.args.last() {
+                    Some(syn::Expr::Path(handler)) => last_name(handler),
+                    _ => "<closure>".to_string(),
+                };
 
-            ((last_name(verb), path.value()), handler)
-        }).collect()
+                ((last_name(verb), path.value()), handler)
+            })
+            .collect()
     }
 
     /// The cost class each route declares matches its handler: a route is `Heavy` exactly when its
@@ -14943,7 +17619,8 @@ mod tests {
     /// permit in the request → red.
     #[test]
     fn a_route_is_heavy_exactly_when_its_handler_calls_acquire_heavy() {
-        let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/server.rs")).unwrap();
+        let source =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/server.rs")).unwrap();
         let file = syn::parse_file(&source).unwrap();
         let handlers = route_handlers(&file);
         assert_eq!(handlers.len(), ROUTES.len(), "every ROUTES entry read from the source once");
@@ -14951,17 +17628,26 @@ mod tests {
         let mut callers = HeavyCallers::default();
         syn::visit::Visit::visit_file(&mut callers, &file);
 
-        let heavy: BTreeSet<String> = ROUTES.iter()
+        let heavy: BTreeSet<String> = ROUTES
+            .iter()
             .filter(|entry| entry.cost == Cost::Heavy)
             .map(|entry| handlers[&(format!("{:?}", entry.verb), entry.path.to_string())].clone())
             .collect();
 
-        assert_eq!(heavy, callers.found, "Heavy routes' handlers (left), functions calling acquire_heavy (right)");
-        assert_eq!(callers.found, callers.running, "functions calling acquire_heavy (left), functions running on `permit` (right)");
+        assert_eq!(
+            heavy, callers.found,
+            "Heavy routes' handlers (left), functions calling acquire_heavy (right)"
+        );
+        assert_eq!(
+            callers.found, callers.running,
+            "functions calling acquire_heavy (left), functions running on `permit` (right)"
+        );
 
         // A literal, not read from ROUTES: making a route Heavy or Light is an edit here too.
-        let expected: BTreeSet<String> = ["delete_ref", "post_objects_batch", "post_ref_update", "put_trust"]
-            .map(str::to_string).into();
+        let expected: BTreeSet<String> =
+            ["delete_ref", "post_objects_batch", "post_ref_update", "put_trust"]
+                .map(str::to_string)
+                .into();
         assert_eq!(heavy, expected, "the Heavy routes");
     }
 
@@ -15021,10 +17707,13 @@ mod tests {
         }
 
         fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
-            let segments: Vec<String> = path.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+            let segments: Vec<String> =
+                path.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
 
             if let Some(last) = segments.last() {
-                let name = match segments.first().is_some_and(|first| first == "tokio") && last == "spawn" {
+                let name = match segments.first().is_some_and(|first| first == "tokio")
+                    && last == "spawn"
+                {
                     true => "tokio::spawn".to_string(),
                     false => last.clone(),
                 };
@@ -15048,7 +17737,10 @@ mod tests {
 
             match mac.parse_body_with(Args::parse_terminated) {
                 Ok(args) => {
-                    let mut inner = NamedBy { within: self.within.clone(), names: std::mem::take(&mut self.names) };
+                    let mut inner = NamedBy {
+                        within: self.within.clone(),
+                        names: std::mem::take(&mut self.names),
+                    };
 
                     for arg in &args {
                         syn::visit::Visit::visit_expr(&mut inner, arg);
@@ -15091,50 +17783,107 @@ mod tests {
     /// formats and disarms a storage panic on a handler's path → the two disarm/format sets fail.
     #[test]
     fn storage_wrappers_are_named_where_this_test_pins_them() {
-        let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/server.rs")).unwrap();
+        let source =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/server.rs")).unwrap();
         let file = syn::parse_file(&source).unwrap();
         let handlers: BTreeSet<String> = route_handlers(&file).into_values().collect();
         let named = NamedBy::of(&file);
-        let set = |names: &[&str]| -> BTreeSet<String> { names.iter().map(|name| name.to_string()).collect() };
+        let set = |names: &[&str]| -> BTreeSet<String> {
+            names.iter().map(|name| name.to_string()).collect()
+        };
 
-        assert_eq!(named.by("spawn_blocking"), set(&[
-            "delete_applied_content", "request_blocking_unscoped", "retake_store_access", "run_rebuild",
-            "scoped_storage_task",
-        ]), "the functions spawning blocking work");
-        assert_eq!(named.by("scoped_storage_task"), set(&[
-            "apply_redactions", "blocking", "delete_ref", "post_ref_update", "request_blocking",
-        ]), "the functions taking a storage task's raw result");
-        assert_eq!(named.by("blocking"), set(&[
-            "delete_applied_content", "level_served_copy", "start_serving", "watch_withheld",
-        ]),
-            "the functions reporting a storage task's panic");
-        assert!(named.by("blocking").is_disjoint(&handlers), "no route handler reports a storage panic");
+        assert_eq!(
+            named.by("spawn_blocking"),
+            set(&[
+                "delete_applied_content",
+                "request_blocking_unscoped",
+                "retake_store_access",
+                "run_rebuild",
+                "scoped_storage_task",
+            ]),
+            "the functions spawning blocking work"
+        );
+        assert_eq!(
+            named.by("scoped_storage_task"),
+            set(&[
+                "apply_redactions",
+                "blocking",
+                "delete_ref",
+                "post_ref_update",
+                "request_blocking",
+            ]),
+            "the functions taking a storage task's raw result"
+        );
+        assert_eq!(
+            named.by("blocking"),
+            set(&[
+                "delete_applied_content",
+                "level_served_copy",
+                "start_serving",
+                "watch_withheld",
+            ]),
+            "the functions reporting a storage task's panic"
+        );
+        assert!(
+            named.by("blocking").is_disjoint(&handlers),
+            "no route handler reports a storage panic"
+        );
 
-        let request_wrapped: BTreeSet<String> = named.by("request_blocking").union(&named.by("request_blocking_unscoped")).cloned().collect();
-        assert!(!request_wrapped.is_empty() && request_wrapped.is_subset(&handlers),
-            "only route handlers raise through a request wrapper: {request_wrapped:?}");
+        let request_wrapped: BTreeSet<String> = named
+            .by("request_blocking")
+            .union(&named.by("request_blocking_unscoped"))
+            .cloned()
+            .collect();
+        assert!(
+            !request_wrapped.is_empty() && request_wrapped.is_subset(&handlers),
+            "only route handlers raise through a request wrapper: {request_wrapped:?}"
+        );
 
-        assert_eq!(named.by("reraise_storage_panic"), set(&["reported_request_failure"]),
-            "the functions raising a request's storage task's panic");
-        assert_eq!(named.by("reraise_storage_panic_when"), set(&["reraise_storage_panic", "run_when"]),
-            "the functions raising a request's task's panic: a storage task's and a Heavy permit's");
+        assert_eq!(
+            named.by("reraise_storage_panic"),
+            set(&["reported_request_failure"]),
+            "the functions raising a request's storage task's panic"
+        );
+        assert_eq!(
+            named.by("reraise_storage_panic_when"),
+            set(&["reraise_storage_panic", "run_when"]),
+            "the functions raising a request's task's panic: a storage task's and a Heavy permit's"
+        );
 
         // A redaction apply's failure: raised where a write's answer waits for it, reported where
         // a run's does, and dropped nowhere.
         assert_eq!(named.by("apply_redactions"), set(&["apply_discharging"]));
         assert_eq!(named.by(".raise"), set(&["after_failed_ref_write", "after_ref_write"]));
         assert_eq!(named.by(".reported"), set(&["redaction_round"]));
-        let disposed: BTreeSet<String> = named.by(".raise").union(&named.by(".reported")).cloned().collect();
-        assert_eq!(named.by("apply_discharging"), disposed, "every apply's caller disposes of its failure");
-        let raising_callers: BTreeSet<String> = named.by("after_ref_write").union(&named.by("after_failed_ref_write")).cloned().collect();
-        assert!(raising_callers.is_subset(&handlers), "only route handlers await an apply they raise: {raising_callers:?}");
+        let disposed: BTreeSet<String> =
+            named.by(".raise").union(&named.by(".reported")).cloned().collect();
+        assert_eq!(
+            named.by("apply_discharging"),
+            disposed,
+            "every apply's caller disposes of its failure"
+        );
+        let raising_callers: BTreeSet<String> = named
+            .by("after_ref_write")
+            .union(&named.by("after_failed_ref_write"))
+            .cloned()
+            .collect();
+        assert!(
+            raising_callers.is_subset(&handlers),
+            "only route handlers await an apply they raise: {raising_callers:?}"
+        );
 
         // A storage panic disarmed only at a request's boundary (its future's `poll`) and by the
         // background dispositions; formatted only where it is then raised or disposed of.
-        assert_eq!(named.by("disarm_storage_panic"), set(&["blocking", "poll", "reported"]),
-            "the functions disarming a storage panic");
-        assert_eq!(named.by("storage_task_failed"), set(&["apply_discharging", "blocking", "reported_request_failure"]),
-            "the functions formatting a storage task's failure");
+        assert_eq!(
+            named.by("disarm_storage_panic"),
+            set(&["blocking", "poll", "reported"]),
+            "the functions disarming a storage panic"
+        );
+        assert_eq!(
+            named.by("storage_task_failed"),
+            set(&["apply_discharging", "blocking", "reported_request_failure"]),
+            "the functions formatting a storage task's failure"
+        );
     }
 
     /// `serve`'s capacity: a set value is used as given; zero, and more than the semaphore can
@@ -15153,12 +17902,20 @@ mod tests {
         assert_eq!(heavy_capacity_when(None, None, 9), Ok(4));
 
         let error = heavy_capacity_when(Some(0), Some(7), 9).unwrap_err();
-        assert!(error.starts_with("--max-heavy-requests (\"max_heavy_requests\" in the config file) is 0, \
-            which would refuse every ref update"), "{error}");
+        assert!(
+            error.starts_with(
+                "--max-heavy-requests (\"max_heavy_requests\" in the config file) is 0, \
+            which would refuse every ref update"
+            ),
+            "{error}"
+        );
 
         let error = heavy_capacity_when(Some(10), Some(7), 9).unwrap_err();
-        assert_eq!(error, "--max-heavy-requests (\"max_heavy_requests\" in the config file) is 10, more than \
-            this server can count; the most it accepts is 9.");
+        assert_eq!(
+            error,
+            "--max-heavy-requests (\"max_heavy_requests\" in the config file) is 10, more than \
+            this server can count; the most it accepts is 9."
+        );
 
         // On this host: its own parallelism, read where `serve` reads it.
         let parallelism = std::thread::available_parallelism().map(usize::from).ok();
@@ -15171,10 +17928,16 @@ mod tests {
     /// resolved instead → red.
     #[tokio::test]
     async fn serve_refuses_a_max_heavy_requests_of_zero() {
-        let options = ServeOptions { max_heavy_requests: Some(0), open: true, ..bare_serve_options() };
+        let options =
+            ServeOptions { max_heavy_requests: Some(0), open: true, ..bare_serve_options() };
         let error = serve(options).await.unwrap_err();
 
-        assert!(error.starts_with("--max-heavy-requests (\"max_heavy_requests\" in the config file) is 0"), "{error}");
+        assert!(
+            error.starts_with(
+                "--max-heavy-requests (\"max_heavy_requests\" in the config file) is 0"
+            ),
+            "{error}"
+        );
     }
 
     /// Each request limit of a `ServeOptions` reaches the server's limits as its own class: a
@@ -15184,11 +17947,13 @@ mod tests {
     /// the other's flag → red.
     #[tokio::test]
     async fn serve_builds_its_request_limits_from_its_options() {
-        let light = ServeOptions { light_requests_per_minute: Some(2), open: true, ..bare_serve_options() };
+        let light =
+            ServeOptions { light_requests_per_minute: Some(2), open: true, ..bare_serve_options() };
         let error = serve(light).await.unwrap_err();
         assert!(error.starts_with("--light-requests-per-minute (\"light_requests_per_minute\" in the config file) is 2"), "{error}");
 
-        let heavy = ServeOptions { heavy_requests_per_minute: Some(3), open: true, ..bare_serve_options() };
+        let heavy =
+            ServeOptions { heavy_requests_per_minute: Some(3), open: true, ..bare_serve_options() };
         let error = serve(heavy).await.unwrap_err();
         assert!(error.starts_with("--heavy-requests-per-minute (\"heavy_requests_per_minute\" in the config file) is 3"), "{error}");
     }

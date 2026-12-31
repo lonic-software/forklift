@@ -50,7 +50,11 @@ static SHARD_MUTATION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// # Returns
 /// * `Ok(())`      - The clear was staged (or there was nothing to clear).
 /// * `Err(String)` - If the shard could not be read, parsed, or staged.
-fn stage_rollup_clear(ledger: &ShardLedger, key: &str, batch: &file_utils::WriteBatch) -> Result<(), String> {
+fn stage_rollup_clear(
+    ledger: &ShardLedger,
+    key: &str,
+    batch: &file_utils::WriteBatch,
+) -> Result<(), String> {
     // Read through the ledger: an unregistered key has no shard to clear, whatever its address
     // holds.
     let Some(bytes) = ledger.retrieve(key)? else {
@@ -101,7 +105,11 @@ fn clear_ancestors_batched(ledger: &ShardLedger, key: &str) -> Result<(), String
 /// * `Ok(())`      - The shard is written, and every rollup above it that its content change
 ///                   made stale is cleared.
 /// * `Err(String)` - See [`publish_shards`].
-pub(super) fn write_shard_mutation(ledger: &mut ShardLedger, key: &str, inventory: Inventory) -> Result<(), String> {
+pub(super) fn write_shard_mutation(
+    ledger: &mut ShardLedger,
+    key: &str,
+    inventory: Inventory,
+) -> Result<(), String> {
     publish_shards(ledger, ShardPublish::one(key, inventory))
 }
 
@@ -127,7 +135,13 @@ pub(super) struct ShardPublish<'a> {
 impl<'a> ShardPublish<'a> {
     /// Publish `writes`, every key of which is registered already.
     pub(super) fn of(writes: BTreeMap<String, Inventory>) -> Self {
-        ShardPublish { writes, removed: BTreeSet::new(), register: BTreeSet::new(), expected: None, extra: None }
+        ShardPublish {
+            writes,
+            removed: BTreeSet::new(),
+            register: BTreeSet::new(),
+            expected: None,
+            extra: None,
+        }
     }
 
     /// Publish the one shard `key`, registered already.
@@ -183,7 +197,10 @@ impl<'a> ShardPublish<'a> {
 /// * `Ok(())`      - Every shard of `writes` is durably published, every ancestor clear owed is
 ///                   durable, and the metadata registers exactly what `publish` asked.
 /// * `Err(String)` - A refusal above, or a failed read, metadata write, or phase.
-pub(super) fn publish_shards(ledger: &mut ShardLedger, publish: ShardPublish) -> Result<(), String> {
+pub(super) fn publish_shards(
+    ledger: &mut ShardLedger,
+    publish: ShardPublish,
+) -> Result<(), String> {
     let ShardPublish { mut writes, removed, register, expected, extra } = publish;
 
     let _guard = SHARD_MUTATION_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -196,18 +213,22 @@ pub(super) fn publish_shards(ledger: &mut ShardLedger, publish: ShardPublish) ->
         }
     }
 
-    let mut clear_keys: BTreeSet<String> = removed.iter()
-        .flat_map(|key| ancestor_keys_root_first(key))
-        .collect();
+    let mut clear_keys: BTreeSet<String> =
+        removed.iter().flat_map(|key| ancestor_keys_root_first(key)).collect();
 
     // Every shard on disk read and parsed across every core; judged below in key order, so the
     // first refusal in key order wins, as a serial loop would.
     let keys: Vec<String> = writes.keys().cloned().collect();
-    let read = fanout_utils::fanout_map(&keys, |key| ledger.retrieve(key).map(|bytes| {
-        let parsed = bytes.as_ref().map(|bytes| parser::inventory::inventory_parser::parse_inventory(bytes)
-            .map_err(|e| format!("Error while parsing the inventory of folder \"{}\": {}", key, e)));
-        (bytes, parsed)
-    }));
+    let read = fanout_utils::fanout_map(&keys, |key| {
+        ledger.retrieve(key).map(|bytes| {
+            let parsed = bytes.as_ref().map(|bytes| {
+                parser::inventory::inventory_parser::parse_inventory(bytes).map_err(|e| {
+                    format!("Error while parsing the inventory of folder \"{}\": {}", key, e)
+                })
+            });
+            (bytes, parsed)
+        })
+    });
 
     for ((key, inventory), read) in writes.iter_mut().zip(read) {
         let (bytes, parsed) = read?;
@@ -289,9 +310,11 @@ impl ShardLedger {
     /// # Returns
     /// * `Ok(())`      - If the subtree was replaced.
     /// * `Err(String)` - If a folder or file operation failed.
-    pub fn replace_subtree(&mut self,
-                           key: &str,
-                           shards: &std::collections::BTreeMap<String, Inventory>) -> Result<(), String> {
+    pub fn replace_subtree(
+        &mut self,
+        key: &str,
+        shards: &std::collections::BTreeMap<String, Inventory>,
+    ) -> Result<(), String> {
         // The subtree at `key` is about to be replaced wholesale — a content change from any
         // ancestor's point of view — so their rollups (if any) must be cleared before the new
         // content lands, exactly as `publish_shards` orders it. `shards` itself carries
@@ -303,7 +326,8 @@ impl ShardLedger {
 
         // `path_utils::covers("", _)` is always true, so this one predicate already subsumes the
         // former separate `key.is_empty()` case (drop everything) without a special-cased branch.
-        let replaced: BTreeSet<String> = self.keys()
+        let replaced: BTreeSet<String> = self
+            .keys()
             .filter(|entry_key| path_utils::covers(key, entry_key))
             .map(str::to_string)
             .collect();
@@ -336,7 +360,6 @@ impl ShardLedger {
         Ok(())
     }
 
-
     /// The shard path of `key` in the active checkout, for a write. It is refused when `key` is
     /// not registered, or when its address is damaged, so that nothing is written through a link.
     /// The path judged is the one returned.
@@ -355,7 +378,6 @@ impl ShardLedger {
         Ok(shard_path)
     }
 }
-
 
 /// Replace the whole staging area with the given shards, so that the store holds exactly them and
 /// the metadata registers exactly their directories. Used when `shift` repopulates the inventory
@@ -463,8 +485,10 @@ fn replace_differing_inventories(shards: &BTreeMap<String, Inventory>) -> Result
 
     let mut ledger = ShardLedger { entries: metadata };
 
-    let wanted = close_under_ancestors(&shards.keys().map(|key| key_to_metadata_entry(key)).collect());
-    let keys: Vec<String> = wanted.iter().map(|entry| metadata_entry_to_key(entry).to_string()).collect();
+    let wanted =
+        close_under_ancestors(&shards.keys().map(|key| key_to_metadata_entry(key)).collect());
+    let keys: Vec<String> =
+        wanted.iter().map(|entry| metadata_entry_to_key(entry).to_string()).collect();
 
     // A wanted key not registered yet reads as no shard: its address is cleared when it registers.
     let compared = fanout_utils::fanout_map(&keys, |key| -> Option<ShardDiff> {
@@ -473,7 +497,8 @@ fn replace_differing_inventories(shards: &BTreeMap<String, Inventory>) -> Result
         let differs = on_disk != fresh;
 
         let on_disk_stamp = match on_disk {
-            Some(bytes) if differs => parser::inventory::inventory_parser::parse_inventory(&bytes).ok()?
+            Some(bytes) if differs => parser::inventory::inventory_parser::parse_inventory(&bytes)
+                .ok()?
                 .get_rollup_hash()
                 .cloned(),
             _ => None,
@@ -486,7 +511,9 @@ fn replace_differing_inventories(shards: &BTreeMap<String, Inventory>) -> Result
         return Ok(false);
     };
 
-    let mut unregistered: BTreeSet<String> = ledger.entries.difference(&wanted)
+    let mut unregistered: BTreeSet<String> = ledger
+        .entries
+        .difference(&wanted)
         .map(|entry| metadata_entry_to_key(entry).to_string())
         .collect();
     let mut stamps_going: Vec<&str> = Vec::new();
@@ -497,7 +524,9 @@ fn replace_differing_inventories(shards: &BTreeMap<String, Inventory>) -> Result
             continue;
         }
 
-        if diff.on_disk_stamp.is_some() && diff.on_disk_stamp.as_ref() != shards.get(key).and_then(Inventory::get_rollup_hash) {
+        if diff.on_disk_stamp.is_some()
+            && diff.on_disk_stamp.as_ref() != shards.get(key).and_then(Inventory::get_rollup_hash)
+        {
             stamps_going.push(key);
         }
 
@@ -509,7 +538,9 @@ fn replace_differing_inventories(shards: &BTreeMap<String, Inventory>) -> Result
         }
     }
 
-    let changed_ancestors: BTreeSet<String> = writes.iter().map(|(key, _)| *key)
+    let changed_ancestors: BTreeSet<String> = writes
+        .iter()
+        .map(|(key, _)| *key)
         .chain(unregistered.iter().map(String::as_str))
         .flat_map(ancestor_keys_root_first)
         .collect();
@@ -594,8 +625,10 @@ fn replace_every_inventory(shards: &BTreeMap<String, Inventory>) -> Result<(), S
 /// # Returns
 /// * `Ok(())`      - If the cleanup completed.
 /// * `Err(String)` - If a shard could not be written, or a folder could not be removed.
-pub fn cleanup_after_stack_with(prepared: &PreparedInventory,
-                                stamp_hashes: &BTreeMap<String, String>) -> Result<(), String> {
+pub fn cleanup_after_stack_with(
+    prepared: &PreparedInventory,
+    stamp_hashes: &BTreeMap<String, String>,
+) -> Result<(), String> {
     let Some(metadata) = &prepared.metadata else {
         return Ok(());
     };
@@ -624,12 +657,14 @@ pub fn cleanup_after_stack_with(prepared: &PreparedInventory,
         }
 
         let inventory = prepared.shards.get(key);
-        let has_survivor = inventory.is_some_and(|inventory| inventory.get_items()
-            .any(|(_, item)| item.state != InventoryItemState::Deleted));
+        let has_survivor = inventory.is_some_and(|inventory| {
+            inventory.get_items().any(|(_, item)| item.state != InventoryItemState::Deleted)
+        });
 
         if !key.is_empty() && !has_survivor {
             let prefix = format!("{}/", key);
-            let has_registered_descendant = metadata.range(prefix.clone()..)
+            let has_registered_descendant = metadata
+                .range(prefix.clone()..)
                 .take_while(|other| other.starts_with(&prefix))
                 .any(|other| !removed_keys.contains(metadata_entry_to_key(other)));
 
@@ -646,8 +681,8 @@ pub fn cleanup_after_stack_with(prepared: &PreparedInventory,
             continue;
         };
 
-        let has_staged_removals = inventory.get_items()
-            .any(|(_, item)| item.state == InventoryItemState::Deleted);
+        let has_staged_removals =
+            inventory.get_items().any(|(_, item)| item.state == InventoryItemState::Deleted);
 
         let target_rollup = stamp_hashes.get(key).cloned();
 
@@ -743,9 +778,13 @@ pub fn remove_inventories_under(prefix: &str) -> Result<(), String> {
 fn remove_shard_folder(key: &str) -> Result<(), String> {
     let folder = file_utils::get_inventory_folder_for_key(key)?;
 
-    remove_store_entry(&folder).map_err(|e| format!(
-        "Error while removing the inventory of folder \"{}\": {}", load_guard_utils::display_path(key), e
-    ))
+    remove_store_entry(&folder).map_err(|e| {
+        format!(
+            "Error while removing the inventory of folder \"{}\": {}",
+            load_guard_utils::display_path(key),
+            e
+        )
+    })
 }
 
 /// Stage a shard write into `batch` instead of writing (and fsyncing) it immediately, for a funnel
@@ -759,23 +798,32 @@ fn remove_shard_folder(key: &str) -> Result<(), String> {
 /// The caller must call [`file_utils::WriteBatch::finish`] once every shard for this operation
 /// has been staged — nothing staged here is visible or durable before that returns `Ok`.
 /// `key` must already be registered in `ledger` (see [`ShardLedger`]).
-fn save_inventory_deferred(ledger: &ShardLedger,
-                           key: &str,
-                           inventory: &Inventory,
-                           batch: &file_utils::WriteBatch) -> Result<(), String> {
+fn save_inventory_deferred(
+    ledger: &ShardLedger,
+    key: &str,
+    inventory: &Inventory,
+    batch: &file_utils::WriteBatch,
+) -> Result<(), String> {
     stage_shard_at(&ledger.shard_path_for_write(key)?, inventory, batch)
 }
 
 /// Stage `inventory` into `batch` at `inventory_path`, a path `ShardLedger::shard_path_for_write`
 /// already judged.
-fn stage_shard_at(inventory_path: &DurablePath, inventory: &Inventory, batch: &file_utils::WriteBatch) -> Result<(), String> {
+fn stage_shard_at(
+    inventory_path: &DurablePath,
+    inventory: &Inventory,
+    batch: &file_utils::WriteBatch,
+) -> Result<(), String> {
     let bytes = ensure_inventory_folder_and_build(inventory, inventory_path.as_path())?;
 
     batch.stage(inventory_path, &bytes)
 }
 
 /// Make sure a shard's parent folder exists, and serialize its bytes.
-fn ensure_inventory_folder_and_build(inventory: &Inventory, inventory_path: &Path) -> Result<Vec<u8>, String> {
+fn ensure_inventory_folder_and_build(
+    inventory: &Inventory,
+    inventory_path: &Path,
+) -> Result<Vec<u8>, String> {
     create_shard_folder(inventory_path)?;
 
     Ok(InventoryBuilder::build(inventory))
@@ -792,7 +840,9 @@ fn create_shard_folder(inventory_path: &Path) -> Result<(), String> {
 
     if file_utils::create_folder_if_not_exists(shard_folder)? {
         if let Some(created_in) = shard_folder.parent() {
-            file_utils::sync_folders_before_flushed_write(&BTreeSet::from([created_in.to_path_buf()]))?;
+            file_utils::sync_folders_before_flushed_write(&BTreeSet::from([
+                created_in.to_path_buf()
+            ]))?;
         }
     }
 

@@ -48,16 +48,17 @@ use crate::error::CoreError;
 use crate::globals::bay_root;
 use crate::util::cherry_pick_utils::{self, FILE_NAME_CHERRY_PICK, FILE_NAME_CHERRY_PICK_COPY};
 use crate::util::merge_utils::{self, OutOfScopeSkeleton, Unusable};
-use crate::util::{file_utils, operation_utils, pallet_utils};
 use crate::util::operation_utils::OperationKind;
 use crate::util::taint_utils::{Checkout, DurablePath};
+use crate::util::{file_utils, operation_utils, pallet_utils};
 
 /// The command a damaged merge record names when heal can run for it.
 const HEAL_COMMAND: &str = "forklift heal";
 
 /// What [`HEAL_COMMAND`] does for a damaged record with a usable copy, as a sentence that does not
 /// name it.
-const HEAL_FROM_COPY_EFFECT: &str = "A copy of that record kept beside it still reads, and heal writes it back.";
+const HEAL_FROM_COPY_EFFECT: &str =
+    "A copy of that record kept beside it still reads, and heal writes it back.";
 
 /// What [`HEAL_COMMAND`] does for a damaged record under an operation marker, as a sentence that does
 /// not name it.
@@ -125,7 +126,9 @@ impl MergeRecord {
     /// The way out when heal cannot run for it: what it does, and the command.
     fn way_out(self) -> (&'static str, &'static str) {
         match self {
-            MergeRecord::State | MergeRecord::Pick => (merge_utils::KEEPING_FILES_EFFECT, merge_utils::ABORT_KEEPING_FILES),
+            MergeRecord::State | MergeRecord::Pick => {
+                (merge_utils::KEEPING_FILES_EFFECT, merge_utils::ABORT_KEEPING_FILES)
+            }
             MergeRecord::Skeleton => (merge_utils::SKELETON_EFFECT, merge_utils::ABORT_COMMAND),
         }
     }
@@ -151,7 +154,12 @@ pub fn agreement_in(dir: &Path) -> Option<Agreement> {
 /// The bytes of the copy of `record` in `dir` when heal could write them back: they read, and a
 /// state's copy names `agreement` (any, when `agreement` is `Err(())`, as under a merge marker),
 /// while a skeleton's hashes to `digest`.
-fn restorable_copy(dir: &Path, record: MergeRecord, agreement: Result<Option<&Agreement>, ()>, digest: Option<&str>) -> Option<Vec<u8>> {
+fn restorable_copy(
+    dir: &Path,
+    record: MergeRecord,
+    agreement: Result<Option<&Agreement>, ()>,
+    digest: Option<&str>,
+) -> Option<Vec<u8>> {
     let bytes = match merge_utils::read_record_bytes(&dir.join(record.copy_name())) {
         Ok(Some(bytes)) => bytes,
         _ => return None,
@@ -168,7 +176,9 @@ fn restorable_copy(dir: &Path, record: MergeRecord, agreement: Result<Option<&Ag
             .is_ok_and(|state| agrees(&state.our_pallet, &state.our_head)),
         MergeRecord::Pick => cherry_pick_utils::parse_state(&bytes)
             .is_ok_and(|state| agrees(&state.our_pallet, &state.our_head)),
-        MergeRecord::Skeleton => digest.is_some_and(|digest| OutOfScopeSkeleton::parse(&bytes, digest).is_ok()),
+        MergeRecord::Skeleton => {
+            digest.is_some_and(|digest| OutOfScopeSkeleton::parse(&bytes, digest).is_ok())
+        }
     };
 
     usable.then_some(bytes)
@@ -177,8 +187,14 @@ fn restorable_copy(dir: &Path, record: MergeRecord, agreement: Result<Option<&Ag
 /// Whether heal is the step that can run for a damaged `record` in the bay whose state lives in
 /// `dir`: an operation marker stands there, or none does and a usable copy agrees with the bay
 /// (`agreement`) and, for a skeleton, hashes to `digest`.
-fn heal_can_run(dir: &Path, record: MergeRecord, agreement: Option<&Agreement>, digest: Option<&str>) -> bool {
-    operation_utils::marker_stands_in(dir) || restorable_copy(dir, record, Ok(agreement), digest).is_some()
+fn heal_can_run(
+    dir: &Path,
+    record: MergeRecord,
+    agreement: Option<&Agreement>,
+    digest: Option<&str>,
+) -> bool {
+    operation_utils::marker_stands_in(dir)
+        || restorable_copy(dir, record, Ok(agreement), digest).is_some()
 }
 
 /// The `merge_state_damaged` refusal for `record` in the bay whose state lives in `dir`, whose
@@ -187,13 +203,22 @@ fn heal_can_run(dir: &Path, record: MergeRecord, agreement: Option<&Agreement>, 
 ///
 /// # Arguments
 /// * `digest` - For a skeleton, the digest its consolidation state records.
-pub(crate) fn damaged_in(dir: &Path, found: &str, record: MergeRecord, digest: Option<&str>) -> String {
+pub(crate) fn damaged_in(
+    dir: &Path,
+    found: &str,
+    record: MergeRecord,
+    digest: Option<&str>,
+) -> String {
     damaged_with(dir, found, record, agreement_in(dir).as_ref(), digest)
 }
 
 /// The step [`damaged_in`] names for a damaged `record` in the bay whose state lives in `dir`:
 /// `forklift heal` when heal can run for it ([`heal_can_run`]), the record's way out otherwise.
-pub(crate) fn damaged_step_in(dir: &Path, record: MergeRecord, digest: Option<&str>) -> &'static str {
+pub(crate) fn damaged_step_in(
+    dir: &Path,
+    record: MergeRecord,
+    digest: Option<&str>,
+) -> &'static str {
     match heal_can_run(dir, record, agreement_in(dir).as_ref(), digest) {
         true => HEAL_COMMAND,
         false => record.way_out().1,
@@ -201,7 +226,13 @@ pub(crate) fn damaged_step_in(dir: &Path, record: MergeRecord, digest: Option<&s
 }
 
 /// [`damaged_in`] against `agreement`, the pallet and head heal resolved for the bay.
-fn damaged_with(dir: &Path, found: &str, record: MergeRecord, agreement: Option<&Agreement>, digest: Option<&str>) -> String {
+fn damaged_with(
+    dir: &Path,
+    found: &str,
+    record: MergeRecord,
+    agreement: Option<&Agreement>,
+    digest: Option<&str>,
+) -> String {
     let (effect, step) = match heal_can_run(dir, record, agreement, digest) {
         true if operation_utils::marker_stands_in(dir) => (HEAL_MARKER_EFFECT, HEAL_COMMAND),
         true => (HEAL_FROM_COPY_EFFECT, HEAL_COMMAND),
@@ -322,7 +353,9 @@ fn status(dir: &Path, record: MergeRecord, digest: Option<&str>) -> Result<Statu
     let parsed = match record {
         MergeRecord::State => merge_utils::parse_consolidation_state(&bytes).map(|_| ()),
         MergeRecord::Pick => cherry_pick_utils::parse_state(&bytes).map(|_| ()),
-        MergeRecord::Skeleton => OutOfScopeSkeleton::parse(&bytes, digest.unwrap_or_default()).map(|_| ()),
+        MergeRecord::Skeleton => {
+            OutOfScopeSkeleton::parse(&bytes, digest.unwrap_or_default()).map(|_| ())
+        }
     };
 
     Ok(match parsed {
@@ -349,7 +382,11 @@ pub fn repair(agreement: Option<&Agreement>, notes: &mut Vec<String>) -> Result<
     let marker = match operation_utils::marker_stands_in(&dir) {
         false => Marker::None,
         true => match operation_utils::read_in(&dir) {
-            Ok(Some(operation)) if matches!(operation.kind, OperationKind::Merge | OperationKind::CherryPick) => Marker::Merge,
+            Ok(Some(operation))
+                if matches!(operation.kind, OperationKind::Merge | OperationKind::CherryPick) =>
+            {
+                Marker::Merge
+            }
             _ => Marker::Other,
         },
     };
@@ -371,9 +408,18 @@ pub fn repair(agreement: Option<&Agreement>, notes: &mut Vec<String>) -> Result<
         let durable = record.durable(&place);
         let path = durable.as_path();
         // The readers below name the record and its copy in `dir`, the writers in `place`.
-        debug_assert_eq!(path, dir.join(record.file_name()), "heal reads and writes one checkout's {}", record.what());
-        debug_assert_eq!(record.durable_copy(&place).as_path(), dir.join(record.copy_name()),
-            "heal reads and writes one checkout's copy of the {}", record.what());
+        debug_assert_eq!(
+            path,
+            dir.join(record.file_name()),
+            "heal reads and writes one checkout's {}",
+            record.what()
+        );
+        debug_assert_eq!(
+            record.durable_copy(&place).as_path(),
+            dir.join(record.copy_name()),
+            "heal reads and writes one checkout's copy of the {}",
+            record.what()
+        );
         let was = match status(&dir, record, digest.as_deref())? {
             Status::Newer => continue,
             Status::Absent if record != MergeRecord::Skeleton => continue,
@@ -399,32 +445,60 @@ pub fn repair(agreement: Option<&Agreement>, notes: &mut Vec<String>) -> Result<
             if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
                 merge_utils::remove_record(path)?;
             }
-            file_utils::write_file_atomically(&durable, &bytes)
-                .map_err(|e| format!("Error while restoring the {} \"{}\": {}", record.what(), path.to_string_lossy(), e))?;
+            file_utils::write_file_atomically(&durable, &bytes).map_err(|e| {
+                format!(
+                    "Error while restoring the {} \"{}\": {}",
+                    record.what(),
+                    path.to_string_lossy(),
+                    e
+                )
+            })?;
             if record == MergeRecord::State {
                 digest = Some(state_digest(&bytes));
             }
-            records.push(MergeRecordRestored { record: record.what().to_string(), file: path.to_string_lossy().into_owned(), removed: false, was });
+            records.push(MergeRecordRestored {
+                record: record.what().to_string(),
+                file: path.to_string_lossy().into_owned(),
+                removed: false,
+                was,
+            });
             continue;
         }
 
         match marker {
             Marker::Merge => {
                 let copy = dir.join(record.copy_name());
-                if !matches!(merge_utils::read_record_bytes(&copy), Ok(Some(bytes)) if copy_is_newer(record, &bytes)) {
+                if !matches!(merge_utils::read_record_bytes(&copy), Ok(Some(bytes)) if copy_is_newer(record, &bytes))
+                {
                     merge_utils::remove_record(&copy)?;
                 }
                 // A missing skeleton has nothing to remove, and is reported as nothing removed.
                 if std::fs::symlink_metadata(path).is_ok() {
                     merge_utils::remove_record(path)?;
-                    records.push(MergeRecordRestored { record: record.what().to_string(), file: path.to_string_lossy().into_owned(), removed: true, was });
+                    records.push(MergeRecordRestored {
+                        record: record.what().to_string(),
+                        file: path.to_string_lossy().into_owned(),
+                        removed: true,
+                        was,
+                    });
                 }
             }
             Marker::Other => repaired.deferred = true,
             Marker::None => {
                 if repaired.refusal.is_none() {
-                    let found = format!("The {} file \"{}\" {}", record.what(), path.to_string_lossy(), with_stop(&was));
-                    let mut refusal = CoreError::from(damaged_with(&dir, &found, record, agreement, digest.as_deref()));
+                    let found = format!(
+                        "The {} file \"{}\" {}",
+                        record.what(),
+                        path.to_string_lossy(),
+                        with_stop(&was)
+                    );
+                    let mut refusal = CoreError::from(damaged_with(
+                        &dir,
+                        &found,
+                        record,
+                        agreement,
+                        digest.as_deref(),
+                    ));
                     // Heal ends with it after its other repairs, which may have changed files.
                     if let CoreError::Refusal { message, .. } = &mut refusal {
                         *message = message.replacen(" Nothing was changed.", "", 1);
@@ -443,7 +517,9 @@ pub fn repair(agreement: Option<&Agreement>, notes: &mut Vec<String>) -> Result<
 
 /// The skeleton digest a consolidation state's bytes record; they were already found usable.
 fn state_digest(bytes: &[u8]) -> String {
-    merge_utils::parse_consolidation_state(bytes).map(|state| state.skeleton_digest).unwrap_or_default()
+    merge_utils::parse_consolidation_state(bytes)
+        .map(|state| state.skeleton_digest)
+        .unwrap_or_default()
 }
 
 /// `reason` ending in a full stop.
@@ -464,7 +540,13 @@ fn copy_is_newer(record: MergeRecord, bytes: &[u8]) -> bool {
 
 /// Rewrite the copy of a usable record when it is missing, damaged or different. A copy a newer
 /// Forklift wrote is left as it is. A failure is a note, not an error: the record is sound.
-fn resync_copy(place: &Checkout, record: MergeRecord, bytes: &[u8], shown: &str, notes: &mut Vec<String>) {
+fn resync_copy(
+    place: &Checkout,
+    record: MergeRecord,
+    bytes: &[u8],
+    shown: &str,
+    notes: &mut Vec<String>,
+) {
     let copy = record.durable_copy(place);
     match merge_utils::read_record_bytes(copy.as_path()) {
         Ok(Some(held)) if held == bytes || copy_is_newer(record, &held) => return,
@@ -479,5 +561,3 @@ fn resync_copy(place: &Checkout, record: MergeRecord, bytes: &[u8], shown: &str,
         ));
     }
 }
-
-

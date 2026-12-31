@@ -11,12 +11,13 @@ use forklift_core::util::sign_utils;
 /// unlocked there. Called once, from `main`.
 pub fn install_provider() {
     sign_utils::set_passphrase_provider(Box::new(|key_id: &str| {
-        rpassword::prompt_password(format!("Passphrase for key {}: ", key_id))
-            .map_err(|_| format!(
+        rpassword::prompt_password(format!("Passphrase for key {}: ", key_id)).map_err(|_| {
+            format!(
                 "Key {} is passphrase-protected and no terminal is available to ask for \
                 its passphrase — this key cannot be used non-interactively.",
                 key_id
-            ))
+            )
+        })
     }));
 }
 

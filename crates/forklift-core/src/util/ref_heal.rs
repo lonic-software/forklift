@@ -57,8 +57,11 @@ use serde::Serialize;
 use crate::globals::forklift_root;
 use crate::util::operation_utils::OperationKind;
 use crate::util::pallet_utils::{self, PalletNamespace, RefDamage, RefUpdateError};
-use crate::util::{bay_utils, file_utils, heal_utils, journal_utils, merge_utils, object_utils, operation_utils, taint_utils};
 use crate::util::taint_utils::DurablePath;
+use crate::util::{
+    bay_utils, file_utils, heal_utils, journal_utils, merge_utils, object_utils, operation_utils,
+    taint_utils,
+};
 
 /// The shortest hex prefix a damaged ref's bytes are salvaged from.
 const MIN_SALVAGE_PREFIX: usize = 8;
@@ -258,8 +261,12 @@ impl Source {
         match self {
             Source::Base(which) => format!("the base of {}", which),
             Source::Journal(which) => format!("the latest journal entry of {}", which),
-            Source::Started(which, kind) => format!("the start of the interrupted {} in {}", kind.as_str(), which),
-            Source::Completing(which, kind) => format!("the parcel the interrupted {} in {} completes with", kind.as_str(), which),
+            Source::Started(which, kind) => {
+                format!("the start of the interrupted {} in {}", kind.as_str(), which)
+            }
+            Source::Completing(which, kind) => {
+                format!("the parcel the interrupted {} in {} completes with", kind.as_str(), which)
+            }
             Source::Salvage => "what the ref's own bytes still name".to_string(),
             Source::Copy => FROM_COPY.to_string(),
         }
@@ -352,11 +359,20 @@ fn checkouts(notes: &mut Vec<String>) -> (Vec<(String, PathBuf)>, bool) {
 
     match bay_utils::list_bays() {
         Ok(bays) => {
-            checkouts.extend(bays.into_iter().map(|name| (format!("bay \"{}\"", name), bay_utils::bay_state_dir(&name))));
+            checkouts.extend(
+                bays.into_iter()
+                    .map(|name| (format!("bay \"{}\"", name), bay_utils::bay_state_dir(&name))),
+            );
             (checkouts, false)
         }
         Err(error) => {
-            push_note(notes, format!("The bays could not be listed, so only the warehouse's own working tree was asked about damaged pallet refs: {}", error));
+            push_note(
+                notes,
+                format!(
+                    "The bays could not be listed, so only the warehouse's own working tree was asked about damaged pallet refs: {}",
+                    error
+                ),
+            );
             (checkouts, true)
         }
     }
@@ -368,7 +384,8 @@ fn not_a_file_note(pallet: &str, path: &Path) -> String {
     format!(
         "Something that is not a file stands at the ref of pallet \"{}\" (\"{}\"), so heal did not judge it. \
         Move it aside, then run heal again.",
-        pallet, path.to_string_lossy()
+        pallet,
+        path.to_string_lossy()
     )
 }
 
@@ -388,7 +405,11 @@ fn checkout_not_a_file_note(which: &str, pallet: &str, path: &Path) -> String {
             It may hold the refs of pallets named under \"{}/\", so do not move it aside: \
             run \"forklift pallet create <new pallet>\" in {} to put it on a new pallet at the parcel it stands on, \
             which keeps that parcel held, then run heal again.",
-            pallet, path.to_string_lossy(), which, pallet, which
+            pallet,
+            path.to_string_lossy(),
+            which,
+            pallet,
+            which
         ),
         _ => not_a_file_note(pallet, path),
     }
@@ -406,7 +427,8 @@ fn push_note(notes: &mut Vec<String>, note: String) {
 /// * `Ok(Vec<DamagedRef>)` - The damaged refs, by pallet name.
 /// * `Err(String)`         - If the user refs could not be listed.
 pub fn detect(notes: &mut Vec<String>) -> Result<Vec<DamagedRef>, String> {
-    let mut found: std::collections::BTreeMap<String, RefDamage> = std::collections::BTreeMap::new();
+    let mut found: std::collections::BTreeMap<String, RefDamage> =
+        std::collections::BTreeMap::new();
 
     for pallet in pallet_utils::list_pallets_in(PalletNamespace::User)? {
         let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, &pallet);
@@ -419,10 +441,16 @@ pub fn detect(notes: &mut Vec<String>) -> Result<Vec<DamagedRef>, String> {
                 }
             }
             Ok(pallet_utils::MetaCopyState::Absent) => {}
-            Ok(pallet_utils::MetaCopyState::Other) => push_note(notes, not_a_file_note(&pallet, &path)),
-            Err(error) => push_note(notes, format!(
-                "The ref of pallet \"{}\" could not be read to tell whether it is damaged: {}", pallet, error
-            )),
+            Ok(pallet_utils::MetaCopyState::Other) => {
+                push_note(notes, not_a_file_note(&pallet, &path))
+            }
+            Err(error) => push_note(
+                notes,
+                format!(
+                    "The ref of pallet \"{}\" could not be read to tell whether it is damaged: {}",
+                    pallet, error
+                ),
+            ),
         }
     }
 
@@ -432,23 +460,36 @@ pub fn detect(notes: &mut Vec<String>) -> Result<Vec<DamagedRef>, String> {
             // else standing there (a folder, a link) is no ref and is named, and a path whose state
             // cannot be read tells nothing of a loss.
             Ok(position) if position.base.is_some() => {
-                let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, &position.pallet);
+                let path =
+                    pallet_utils::get_pallet_ref_path(PalletNamespace::User, &position.pallet);
                 match pallet_utils::read_file_state(&path) {
                     Ok(pallet_utils::MetaCopyState::Bytes(_)) => {}
                     Ok(pallet_utils::MetaCopyState::Absent) => {
                         found.entry(position.pallet).or_insert(RefDamage::Missing);
                     }
-                    Ok(pallet_utils::MetaCopyState::Other) => push_note(notes, checkout_not_a_file_note(&which, &position.pallet, &path)),
-                    Err(error) => push_note(notes, format!(
-                        "Whether {} stands on a lost pallet ref could not be told: the ref of pallet \"{}\" (\"{}\") could not be read: {}",
-                        which, position.pallet, path.to_string_lossy(), error
-                    )),
+                    Ok(pallet_utils::MetaCopyState::Other) => {
+                        push_note(notes, checkout_not_a_file_note(&which, &position.pallet, &path))
+                    }
+                    Err(error) => push_note(
+                        notes,
+                        format!(
+                            "Whether {} stands on a lost pallet ref could not be told: the ref of pallet \"{}\" (\"{}\") could not be read: {}",
+                            which,
+                            position.pallet,
+                            path.to_string_lossy(),
+                            error
+                        ),
+                    ),
                 }
             }
             Ok(_) => {}
-            Err(error) => push_note(notes, format!(
-                "Whether {} stands on a lost pallet ref could not be told: {}", which, error
-            )),
+            Err(error) => push_note(
+                notes,
+                format!(
+                    "Whether {} stands on a lost pallet ref could not be told: {}",
+                    which, error
+                ),
+            ),
         }
     }
 
@@ -471,13 +512,23 @@ impl Tainted {
     fn read(notes: &mut Vec<String>) -> Tainted {
         match taint_utils::read_taints(&forklift_root()) {
             Ok(state) => Tainted {
-                hashes: state.recorded.iter().filter_map(|path| heal_utils::loose_object_hash(path)).collect(),
+                hashes: state
+                    .recorded
+                    .iter()
+                    .filter_map(|path| heal_utils::loose_object_hash(path))
+                    .collect(),
                 torn: state.torn,
                 unread: false,
                 standing: state.standing(),
             },
             Err(error) => {
-                push_note(notes, format!("The durability taint could not be read, so every object salvaged from a damaged ref counts as possibly lost: {}", error));
+                push_note(
+                    notes,
+                    format!(
+                        "The durability taint could not be read, so every object salvaged from a damaged ref counts as possibly lost: {}",
+                        error
+                    ),
+                );
                 Tainted { hashes: BTreeSet::new(), torn: true, unread: true, standing: true }
             }
         }
@@ -496,7 +547,11 @@ impl Tainted {
 fn head_decided_absent(head: &str, tainted: &Tainted) -> bool {
     use crate::util::file_utils::{Decided, ReadFault};
 
-    !tainted.covers(head) && matches!(object_utils::load_parcel_judged(head), Err((_, ReadFault::Decided(Decided::Absent))))
+    !tainted.covers(head)
+        && matches!(
+            object_utils::load_parcel_judged(head),
+            Err((_, ReadFault::Decided(Decided::Absent)))
+        )
 }
 
 /// Whether the store gives `head` as a whole parcel, and the durability taint does not cover it.
@@ -522,22 +577,38 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
             Ok(_) => {}
             Err(error) => {
                 evidence.narrowed = true;
-                push_note(notes, format!("Whether {} stands on a lost pallet ref could not be told: {}", which, error));
+                push_note(
+                    notes,
+                    format!(
+                        "Whether {} stands on a lost pallet ref could not be told: {}",
+                        which, error
+                    ),
+                );
             }
         }
 
         match journal_utils::read_in(&dir) {
             Ok(entries) => {
-                if let Some(entry) = entries.iter().rev().find(|entry| entry.after.heads.contains_key(pallet)) {
+                if let Some(entry) =
+                    entries.iter().rev().find(|entry| entry.after.heads.contains_key(pallet))
+                {
                     match &entry.after.heads[pallet] {
-                        Some(head) => evidence.candidates.push((head.clone(), Source::Journal(which.clone()))),
+                        Some(head) => {
+                            evidence.candidates.push((head.clone(), Source::Journal(which.clone())))
+                        }
                         None => evidence.deleted_in.push(which.clone()),
                     }
                 }
             }
             Err(error) => {
                 evidence.narrowed = true;
-                push_note(notes, format!("The journal of {} was not asked about the head of pallet \"{}\": {}", which, pallet, error));
+                push_note(
+                    notes,
+                    format!(
+                        "The journal of {} was not asked about the head of pallet \"{}\": {}",
+                        which, pallet, error
+                    ),
+                );
             }
         }
 
@@ -546,7 +617,9 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
             Ok(Some(operation)) => {
                 if operation.source.pallet == pallet {
                     if let Some(base) = &operation.source.base {
-                        evidence.candidates.push((base.clone(), Source::Started(which.clone(), operation.kind)));
+                        evidence
+                            .candidates
+                            .push((base.clone(), Source::Started(which.clone(), operation.kind)));
                     }
                 }
 
@@ -557,13 +630,22 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
                     && operation.target.pallet == pallet
                 {
                     if let Some(base) = &operation.target.base {
-                        evidence.candidates.push((base.clone(), Source::Completing(which.clone(), operation.kind)));
+                        evidence.candidates.push((
+                            base.clone(),
+                            Source::Completing(which.clone(), operation.kind),
+                        ));
                     }
                 }
             }
             Err(error) => {
                 evidence.narrowed = true;
-                push_note(notes, format!("The interrupted operation of {} was not asked about the head of pallet \"{}\": {}", which, pallet, error));
+                push_note(
+                    notes,
+                    format!(
+                        "The interrupted operation of {} was not asked about the head of pallet \"{}\": {}",
+                        which, pallet, error
+                    ),
+                );
             }
         }
     }
@@ -573,13 +655,21 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
             Ok(Salvage::Nothing) => {}
             Ok(Salvage::Absent(parcel)) => evidence.salvage_absent = Some(parcel),
             Ok(Salvage::Found(head)) => evidence.candidates.push((head, Source::Salvage)),
-            Ok(Salvage::Unknown(reason) | Salvage::Untold(reason) | Salvage::Newer(reason)) => evidence.salvage_unknown = Some(reason),
+            Ok(Salvage::Unknown(reason) | Salvage::Untold(reason) | Salvage::Newer(reason)) => {
+                evidence.salvage_unknown = Some(reason)
+            }
             Ok(Salvage::Ambiguous(parcels, dropped)) => {
-                evidence.salvage_unknown = Some(format!("its bytes match more than one parcel: {}", parcels.join(", ")));
+                evidence.salvage_unknown =
+                    Some(format!("its bytes match more than one parcel: {}", parcels.join(", ")));
                 evidence.salvage_ambiguous = parcels;
                 evidence.salvage_dropped = dropped;
             }
-            Err(error) => evidence.salvage_unknown = Some(format!("the store could not be searched for what its bytes name: {}", error)),
+            Err(error) => {
+                evidence.salvage_unknown = Some(format!(
+                    "the store could not be searched for what its bytes name: {}",
+                    error
+                ))
+            }
         }
     }
 
@@ -594,29 +684,45 @@ fn gather(damaged: &DamagedRef, tainted: &Tainted, notes: &mut Vec<String>) -> E
     // is unknown here, and the removal is refused.
     // Such a copy names a held head once that parcel is back, through a link's target, or after a
     // hand edit or a removal run before heal read copies.
-    let copy = pallet_utils::read_file_state(pallet_utils::copy_durable_path(PalletNamespace::User, pallet).as_path());
+    let copy = pallet_utils::read_file_state(
+        pallet_utils::copy_durable_path(PalletNamespace::User, pallet).as_path(),
+    );
     match &copy {
-        Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => match pallet_utils::parse_ref_bytes(bytes) {
+        Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => match pallet_utils::parse_ref_bytes(bytes)
+        {
             // A collection keeps what a copy names only while its ref file is gone, so beside a
             // damaged ref a collection may have freed it, and a copy may name a parcel lost by
             // other means too: it decides nothing on its own.
             Some(head) if head_decided_absent(&head, tainted) => {
-                push_note(notes, format!(
-                    "The copy of pallet \"{}\"'s ref names {}, which is not in the store, so it names no head to rebuild at.",
-                    pallet, head
-                ));
+                push_note(
+                    notes,
+                    format!(
+                        "The copy of pallet \"{}\"'s ref names {}, which is not in the store, so it names no head to rebuild at.",
+                        pallet, head
+                    ),
+                );
                 evidence.copy_absent = Some(head);
             }
             Some(head) => evidence.candidates.push((head, Source::Copy)),
-            None => push_note(notes, format!("The copy of pallet \"{}\"'s ref names no head.", pallet)),
+            None => {
+                push_note(notes, format!("The copy of pallet \"{}\"'s ref names no head.", pallet))
+            }
         },
         Ok(pallet_utils::MetaCopyState::Absent) => {}
-        Ok(pallet_utils::MetaCopyState::Other) => push_note(notes, format!("The copy of pallet \"{}\"'s ref names no head: it is not a file.", pallet)),
+        Ok(pallet_utils::MetaCopyState::Other) => push_note(
+            notes,
+            format!("The copy of pallet \"{}\"'s ref names no head: it is not a file.", pallet),
+        ),
         Err(error) => {
-            push_note(notes, format!(
-                "The copy of pallet \"{}\"'s ref could not be read: {}{}",
-                pallet, error, blocked_copy_path(pallet, "run \"forklift heal\" again").unwrap_or_default()
-            ));
+            push_note(
+                notes,
+                format!(
+                    "The copy of pallet \"{}\"'s ref could not be read: {}{}",
+                    pallet,
+                    error,
+                    blocked_copy_path(pallet, "run \"forklift heal\" again").unwrap_or_default()
+                ),
+            );
             evidence.copy_unknown = Some(error.clone());
         }
     }
@@ -657,7 +763,8 @@ fn salvage(bytes: &[u8], tainted: &Tainted) -> Result<Salvage, String> {
         };
         if let Some(why) = packs.reason_for(prefix) {
             return Ok(Err(Salvage::Untold(format!(
-                "what its bytes name cannot be looked up in full, since {}", why
+                "what its bytes name cannot be looked up in full, since {}",
+                why
             ))));
         }
         let mut matches = pallet_utils::object_hashes_with_prefix(prefix)?;
@@ -695,7 +802,9 @@ fn salvage(bytes: &[u8], tainted: &Tainted) -> Result<Salvage, String> {
                 let mut near = Vec::new();
                 for candidate in nearby {
                     if !tainted.hashes.contains(&candidate)
-                        && unlisted.get().is_some_and(|packs| packs.reason_for(&candidate).is_none())
+                        && unlisted
+                            .get()
+                            .is_some_and(|packs| packs.reason_for(&candidate).is_none())
                         && !crate::util::file_utils::raw_object_present(&candidate)?
                     {
                         continue;
@@ -719,7 +828,9 @@ fn salvage(bytes: &[u8], tainted: &Tainted) -> Result<Salvage, String> {
 
     let mut matches = Vec::new();
 
-    if bytes.len() >= HASH_LENGTH && bytes[..HASH_LENGTH].iter().filter(|byte| !is_hex(**byte)).count() == 1 {
+    if bytes.len() >= HASH_LENGTH
+        && bytes[..HASH_LENGTH].iter().filter(|byte| !is_hex(**byte)).count() == 1
+    {
         for digit in b"0123456789abcdef" {
             let mut hash = bytes[..HASH_LENGTH].to_vec();
             hash[run] = *digit;
@@ -755,7 +866,8 @@ fn named_hash(bytes: &[u8]) -> Option<String> {
 fn names_a_prefix(bytes: &[u8]) -> bool {
     let run = bytes.iter().take_while(|byte| is_hex(**byte)).count();
     run >= MIN_SALVAGE_PREFIX
-        || (bytes.len() >= HASH_LENGTH && bytes[..HASH_LENGTH].iter().filter(|byte| !is_hex(**byte)).count() == 1)
+        || (bytes.len() >= HASH_LENGTH
+            && bytes[..HASH_LENGTH].iter().filter(|byte| !is_hex(**byte)).count() == 1)
 }
 
 /// Whether a damaged ref's `bytes` name the one parcel heal rebuilds it at.
@@ -799,24 +911,30 @@ fn judge(matches: Vec<String>, tainted: &Tainted) -> Salvage {
     }
 
     if parcels.len() > 1 {
-        return Salvage::Ambiguous(parcels, !unknown.is_empty() || !untold.is_empty() || !newer.is_empty());
+        return Salvage::Ambiguous(
+            parcels,
+            !unknown.is_empty() || !untold.is_empty() || !newer.is_empty(),
+        );
     }
 
     if let Some(hash) = newer.first() {
         return Salvage::Newer(format!(
-            "what its bytes name may be object {}, which this Forklift cannot read: a newer Forklift may have written it", hash
+            "what its bytes name may be object {}, which this Forklift cannot read: a newer Forklift may have written it",
+            hash
         ));
     }
 
     if let Some(hash) = untold.first() {
         return Salvage::Untold(format!(
-            "what its bytes name may be object {}, which the store could not be read for", hash
+            "what its bytes name may be object {}, which the store could not be read for",
+            hash
         ));
     }
 
     if let Some(hash) = unknown.first() {
         return Salvage::Unknown(format!(
-            "what its bytes name may be object {}, which is possibly lost or cannot be read", hash
+            "what its bytes name may be object {}, which is possibly lost or cannot be read",
+            hash
         ));
     }
 
@@ -864,7 +982,10 @@ enum Choice {
 }
 
 fn listed(candidates: &[(String, Source)]) -> Vec<Candidate> {
-    candidates.iter().map(|(head, source)| Candidate { head: head.clone(), source: source.describe() }).collect()
+    candidates
+        .iter()
+        .map(|(head, source)| Candidate { head: head.clone(), source: source.describe() })
+        .collect()
 }
 
 /// Choose the head to rebuild `pallet` at from `evidence`.
@@ -896,12 +1017,25 @@ fn choose(pallet: &str, evidence: &Evidence, pass: Pass) -> Choice {
     let mut floors = Vec::new();
     // A copy that cannot be read may name a floor, so it waits for the taint recovery as an
     // unknown salvage does, and refuses after it.
-    let mut unknown: Option<String> = evidence.salvage_unknown.clone().map(|reason| format!("its salvage is unknown: {}", reason))
-        .or_else(|| evidence.copy_unknown.clone().map(|error| format!("its copy could not be read: {}", error)));
+    let mut unknown: Option<String> = evidence
+        .salvage_unknown
+        .clone()
+        .map(|reason| format!("its salvage is unknown: {}", reason))
+        .or_else(|| {
+            evidence
+                .copy_unknown
+                .clone()
+                .map(|error| format!("its copy could not be read: {}", error))
+        });
     let mut journal_unverified = false;
 
     for head in heads {
-        let sources: Vec<&Source> = evidence.candidates.iter().filter(|(h, _)| h == head).map(|(_, source)| source).collect();
+        let sources: Vec<&Source> = evidence
+            .candidates
+            .iter()
+            .filter(|(h, _)| h == head)
+            .map(|(_, source)| source)
+            .collect();
         let floor = sources.iter().any(|source| source.is_floor());
 
         match check_closure(pallet, head) {
@@ -914,7 +1048,10 @@ fn choose(pallet: &str, evidence: &Evidence, pass: Pass) -> Choice {
                 }
             }
             Closure::Unknown(error) => {
-                unknown.get_or_insert(format!("the history of {} could not be checked: {}", head, error));
+                unknown.get_or_insert(format!(
+                    "the history of {} could not be checked: {}",
+                    head, error
+                ));
             }
         }
 
@@ -931,7 +1068,10 @@ fn choose(pallet: &str, evidence: &Evidence, pass: Pass) -> Choice {
                 Ok(true) => {}
                 Ok(false) => continue 'candidates,
                 Err(error) => {
-                    unknown.get_or_insert(format!("whether {} descends from {} could not be told: {}", head, other, error));
+                    unknown.get_or_insert(format!(
+                        "whether {} descends from {} could not be told: {}",
+                        head, other, error
+                    ));
                     continue 'candidates;
                 }
             }
@@ -941,7 +1081,8 @@ fn choose(pallet: &str, evidence: &Evidence, pass: Pass) -> Choice {
         break;
     }
 
-    if pass == Pass::BeforeTaint && (journal_unverified || unknown.is_some() || qualifier.is_none()) {
+    if pass == Pass::BeforeTaint && (journal_unverified || unknown.is_some() || qualifier.is_none())
+    {
         return Choice::Defer;
     }
 
@@ -1016,7 +1157,11 @@ pub fn repair(pass: Pass) -> Result<Repair, String> {
 /// evidence are said in either pass, as for a damaged ref.
 fn repair_orphans(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
     let said = pass == Pass::AfterTaint;
-    let say = |report: &mut Repair, note: String| if said { push_note(&mut report.notes, note) };
+    let say = |report: &mut Repair, note: String| {
+        if said {
+            push_note(&mut report.notes, note)
+        }
+    };
 
     let (copies, walked) = pallet_utils::list_user_copies();
     for finding in &walked {
@@ -1076,9 +1221,11 @@ fn repair_orphans(detected: &[DamagedRef], pass: Pass, report: &mut Repair) {
     // what is left was judged before a write, or after one that did not land at its head.
     match orphaned.stopped {
         Some(error) => say(report, orphans_tombstones_note(&error)),
-        None => for refused in orphaned.refused {
-            say(report, orphan_note(&refused.pallet, &refused.reason));
-        },
+        None => {
+            for refused in orphaned.refused {
+                say(report, orphan_note(&refused.pallet, &refused.reason));
+            }
+        }
     }
 }
 
@@ -1091,28 +1238,37 @@ fn copy_finding_note(finding: &pallet_utils::CopyFinding) -> String {
     match finding {
         CopyFinding::FolderUnread { path, error } => format!(
             "The folder that holds the copies of the pallets' refs (\"{}\") could not be read to find a pallet whose ref is lost: {}",
-            path.to_string_lossy(), error
+            path.to_string_lossy(),
+            error
         ),
         CopyFinding::Unread { path, error } | CopyFinding::Gone { path, error } => format!(
             "\"{}\", {}, could not be read to find a pallet whose ref is lost: {}",
-            path.to_string_lossy(), IN_FOLDER, error
+            path.to_string_lossy(),
+            IN_FOLDER,
+            error
         ),
         CopyFinding::Link { path, at_folder: true } => format!(
             "A link stands at \"{}\", the folder that holds the copies of the pallets' refs, so no copy was read through it \
             to find a pallet whose ref is lost. {}",
-            path.to_string_lossy(), pallet_utils::link_step(path, rerun)
+            path.to_string_lossy(),
+            pallet_utils::link_step(path, rerun)
         ),
         CopyFinding::Link { path, at_folder: false } => format!(
             "A link stands at \"{}\", {}, so heal did not judge it as a copy of a pallet's ref. {}",
-            path.to_string_lossy(), IN_FOLDER, pallet_utils::link_step(path, rerun)
+            path.to_string_lossy(),
+            IN_FOLDER,
+            pallet_utils::link_step(path, rerun)
         ),
         CopyFinding::NotUtf8 { path } => format!(
             "\"{}\", {}, does not name a valid pallet: its name is not UTF-8, so heal did not judge it as a copy.",
-            path.to_string_lossy(), IN_FOLDER
+            path.to_string_lossy(),
+            IN_FOLDER
         ),
         CopyFinding::InvalidName { path, error } => format!(
             "\"{}\", {}, does not name a valid pallet: {}, so heal did not judge it as a copy.",
-            path.to_string_lossy(), IN_FOLDER, error.trim_end_matches('.')
+            path.to_string_lossy(),
+            IN_FOLDER,
+            error.trim_end_matches('.')
         ),
     }
 }
@@ -1124,14 +1280,19 @@ fn copy_finding_note(finding: &pallet_utils::CopyFinding) -> String {
 fn unread_ref_path_note(pallet: &str, error: &str) -> String {
     format!(
         "The ref of pallet \"{}\" could not be read, so its copy at \"{}\" was not judged: {}. The copy is left as it is.",
-        pallet, orphan_copy_path(pallet), error.trim_end_matches('.')
+        pallet,
+        orphan_copy_path(pallet),
+        error.trim_end_matches('.')
     )
 }
 
 /// The absolute path of user pallet `pallet`'s copy, as an orphan's notes name it.
 fn orphan_copy_path(pallet: &str) -> String {
     let path = pallet_utils::copy_durable_path(PalletNamespace::User, pallet);
-    std::path::absolute(path.as_path()).unwrap_or_else(|_| path.as_path().to_path_buf()).to_string_lossy().into_owned()
+    std::path::absolute(path.as_path())
+        .unwrap_or_else(|_| path.as_path().to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// How every note about an orphan copy opens.
@@ -1139,45 +1300,62 @@ fn orphan_opening(pallet: &str) -> String {
     format!(
         "Pallet \"{}\" has no ref, and no checkout whose position heal could read stands on it at a head, but a copy of its \
         ref stands at \"{}\".",
-        pallet, orphan_copy_path(pallet)
+        pallet,
+        orphan_copy_path(pallet)
     )
 }
 
 /// The way out of an orphan's note when its pallet is not wanted.
-const ORPHAN_UNWANTED_STEP: &str =
-    "if the pallet is not wanted, move the copy out of the warehouse folder, since a copy left with no ref blocks every pallet name nesting with it";
+const ORPHAN_UNWANTED_STEP: &str = "if the pallet is not wanted, move the copy out of the warehouse folder, since a copy left with no ref blocks every pallet name nesting with it";
 
 /// The note for an orphan copy whose ref was not rebuilt, for `reason`: a refusal's, whose way
 /// out by `heal --ref` is dropped, since that surface refuses a pallet with no ref.
 fn orphan_note(pallet: &str, reason: &str) -> String {
-    let reason = reason.strip_suffix("; otherwise set its head yourself").unwrap_or(reason).trim_end_matches('.');
+    let reason = reason
+        .strip_suffix("; otherwise set its head yourself")
+        .unwrap_or(reason)
+        .trim_end_matches('.');
     format!(
         "{} Heal did not rebuild the ref from it: {}. The copy is left as it is: {}.",
-        orphan_opening(pallet), reason, ORPHAN_UNWANTED_STEP
+        orphan_opening(pallet),
+        reason,
+        ORPHAN_UNWANTED_STEP
     )
 }
 
 /// The note for an orphan copy beside the refs `heal --remove-ref` kept for its name, at `kept`.
 fn orphan_kept_note(pallet: &str, kept: &[PathBuf]) -> String {
-    let kept: Vec<String> = kept.iter()
-        .map(|path| format!("\"{}\"", std::path::absolute(path).unwrap_or_else(|_| path.clone()).to_string_lossy()))
+    let kept: Vec<String> = kept
+        .iter()
+        .map(|path| {
+            format!(
+                "\"{}\"",
+                std::path::absolute(path).unwrap_or_else(|_| path.clone()).to_string_lossy()
+            )
+        })
         .collect();
     format!(
         "{} Heal did not rebuild the ref from it, since a ref removed from a pallet of that name is kept at {}, so the copy \
         may be what that removal left in place. The copy is left as it is: {}; if it is wanted, move every ref kept for it \
         out of the {} folder and run \"forklift heal\" again to rebuild the ref from the copy.",
-        orphan_opening(pallet), kept.join(" and "), ORPHAN_UNWANTED_STEP, FOLDER_NAME_REMOVED_REFS
+        orphan_opening(pallet),
+        kept.join(" and "),
+        ORPHAN_UNWANTED_STEP,
+        FOLDER_NAME_REMOVED_REFS
     )
 }
 
 /// The one note for the orphan copies left unjudged over damaged tombstones, `error` their
 /// refusal.
 fn orphans_tombstones_note(error: &str) -> String {
-    let detail = crate::error::deframe(error).map(|(_, human, _)| human.into_owned()).unwrap_or_else(|| error.to_string());
+    let detail = crate::error::deframe(error)
+        .map(|(_, human, _)| human.into_owned())
+        .unwrap_or_else(|| error.to_string());
     format!(
         "No copy of a pallet's ref that stands with no ref was judged, since the tombstones are damaged and would refuse \
         every rebuild from one: {} Run \"{}\", then run \"forklift heal\" again.",
-        detail.trim_end(), crate::util::tombstone_utils::repair_command()
+        detail.trim_end(),
+        crate::util::tombstone_utils::repair_command()
     )
 }
 
@@ -1190,22 +1368,35 @@ fn orphans_tombstones_note(error: &str) -> String {
 ///                   not be read, so a copy could not be told apart from what a removal left.
 fn keepsakes() -> Result<BTreeMap<String, Vec<PathBuf>>, String> {
     let folder = crate::globals::forklift_root().join(FOLDER_NAME_REMOVED_REFS);
-    let unjudged = |why: String| format!(
-        "No copy of a pallet's ref that stands with no ref was judged, since {}, so such a copy could not be told apart \
+    let unjudged = |why: String| {
+        format!(
+            "No copy of a pallet's ref that stands with no ref was judged, since {}, so such a copy could not be told apart \
         from one \"forklift heal --remove-ref\" left in place.",
-        why
-    );
-    let at = std::path::absolute(&folder).unwrap_or_else(|_| folder.clone()).to_string_lossy().into_owned();
-    let unread = |error: std::io::Error| unjudged(format!(
-        "the folder that holds the refs heal removed (\"{}\") could not be read: {}", at, error
-    ));
+            why
+        )
+    };
+    let at = std::path::absolute(&folder)
+        .unwrap_or_else(|_| folder.clone())
+        .to_string_lossy()
+        .into_owned();
+    let unread = |error: std::io::Error| {
+        unjudged(format!(
+            "the folder that holds the refs heal removed (\"{}\") could not be read: {}",
+            at, error
+        ))
+    };
 
     match std::fs::symlink_metadata(&folder) {
-        Ok(metadata) if metadata.file_type().is_symlink() => return Err(format!(
-            "{} {}",
-            unjudged(format!("a link stands at \"{}\", the folder that holds the refs heal removed", at)),
-            pallet_utils::link_step(&folder, "run \"forklift heal\" again")
-        )),
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(format!(
+                "{} {}",
+                unjudged(format!(
+                    "a link stands at \"{}\", the folder that holds the refs heal removed",
+                    at
+                )),
+                pallet_utils::link_step(&folder, "run \"forklift heal\" again")
+            ));
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(error) => return Err(unread(error)),
         Ok(_) => {}
@@ -1266,8 +1457,16 @@ fn repair_detected(detected: &[DamagedRef], pass: Pass, judging: Judging, report
                 // since refuses it. A rebuild with no copy read would be refused unwritten, never
                 // written uncompared; choose does not rebuild while the copy could not be read.
                 let Some(copy) = evidence.copy.as_ref() else {
-                    let reason = format!("its copy could not be read: {}", evidence.copy_unknown.as_deref().unwrap_or("no reason was recorded"));
-                    report.refused.push(Refused { pallet: damaged.pallet.clone(), reason, candidates: listed(&evidence.candidates), meta: None });
+                    let reason = format!(
+                        "its copy could not be read: {}",
+                        evidence.copy_unknown.as_deref().unwrap_or("no reason was recorded")
+                    );
+                    report.refused.push(Refused {
+                        pallet: damaged.pallet.clone(),
+                        reason,
+                        candidates: listed(&evidence.candidates),
+                        meta: None,
+                    });
                     continue;
                 };
 
@@ -1279,7 +1478,12 @@ fn repair_detected(detected: &[DamagedRef], pass: Pass, judging: Judging, report
                     Err(_) if pass == Pass::BeforeTaint => continue,
                     Err(error) => {
                         let reason = format!("the rebuild at {} was not written: {}", head, error);
-                        report.refused.push(Refused { pallet: damaged.pallet.clone(), reason, candidates: listed(&evidence.candidates), meta: None });
+                        report.refused.push(Refused {
+                            pallet: damaged.pallet.clone(),
+                            reason,
+                            candidates: listed(&evidence.candidates),
+                            meta: None,
+                        });
                         continue;
                     }
                 };
@@ -1303,27 +1507,60 @@ fn repair_detected(detected: &[DamagedRef], pass: Pass, judging: Judging, report
                 let refused: Option<String> = None;
                 let written = match refused {
                     Some(error) => Err(RefUpdateError::Failed(error)),
-                    None => pallet_utils::repair_pallet_head(&damaged.pallet, &damaged.damage, Some(copy), &head, &preconditions),
+                    None => pallet_utils::repair_pallet_head(
+                        &damaged.pallet,
+                        &damaged.damage,
+                        Some(copy),
+                        &head,
+                        &preconditions,
+                    ),
                 };
 
                 match written {
-                    Ok(()) => report.rebuilt.push(Rebuilt { pallet: damaged.pallet.clone(), head, source }),
+                    Ok(()) => report.rebuilt.push(Rebuilt {
+                        pallet: damaged.pallet.clone(),
+                        head,
+                        source,
+                    }),
                     Err(error) => {
                         let mut read = read_back(PalletNamespace::User, &damaged.pallet, &head);
-                        let attempt = WriteAttempt::of_ref(pass, judging, PalletNamespace::User, &damaged.pallet, &head, Some(&error), &read);
+                        let attempt = WriteAttempt::of_ref(
+                            pass,
+                            judging,
+                            PalletNamespace::User,
+                            &damaged.pallet,
+                            &head,
+                            Some(&error),
+                            &read,
+                        );
                         let attempted = attempt.is_some();
-                        if let Some((_, settled)) = attempt.and_then(|attempt| settle_attempts(vec![attempt], report).pop()) {
+                        if let Some((_, settled)) =
+                            attempt.and_then(|attempt| settle_attempts(vec![attempt], report).pop())
+                        {
                             read = settled;
                         }
 
                         match read {
-                            ReadBack::Landed => landed(report, PalletNamespace::User, &damaged.pallet, head, source, Some(&error)),
+                            ReadBack::Landed => landed(
+                                report,
+                                PalletNamespace::User,
+                                &damaged.pallet,
+                                head,
+                                source,
+                                Some(&error),
+                            ),
                             // The pass after the taint recovery may read a write that landed as an
                             // undamaged ref, and then says nothing of it: the head is named here.
-                            ReadBack::Unread(why) if attempted => push_note(&mut report.notes, format!(
-                                "The ref of pallet \"{}\" may have been rebuilt at {}: the write reported {}, and its ref could not be read back: {}.",
-                                damaged.pallet, head, error, why.trim_end_matches('.')
-                            )),
+                            ReadBack::Unread(why) if attempted => push_note(
+                                &mut report.notes,
+                                format!(
+                                    "The ref of pallet \"{}\" may have been rebuilt at {}: the write reported {}, and its ref could not be read back: {}.",
+                                    damaged.pallet,
+                                    head,
+                                    error,
+                                    why.trim_end_matches('.')
+                                ),
+                            ),
                             // The first pass leaves a failed write to the second, which reports it.
                             _ if pass == Pass::BeforeTaint => {}
                             read => report.refused.push(Refused {
@@ -1342,7 +1579,9 @@ fn repair_detected(detected: &[DamagedRef], pass: Pass, judging: Judging, report
     // A pass that stopped wrote nothing, so the damaged refs it did not refuse are exactly those it
     // left for the pass after the taint recovery, which the run ends before.
     if report.stopped.is_some() {
-        report.unjudged = detected.iter().map(|damaged| damaged.pallet.clone())
+        report.unjudged = detected
+            .iter()
+            .map(|damaged| damaged.pallet.clone())
             .filter(|pallet| !report.refused.iter().any(|refused| refused.pallet == *pallet))
             .collect();
     }
@@ -1364,9 +1603,13 @@ fn mend_user_copies(pass: Pass, report: &mut Repair) {
         Ok(pallets) => pallets,
         Err(error) => {
             if pass == Pass::AfterTaint {
-                push_note(&mut report.notes, format!(
-                    "The user pallets could not be listed again, so no pallet's copy was set to its ref: {}", error
-                ));
+                push_note(
+                    &mut report.notes,
+                    format!(
+                        "The user pallets could not be listed again, so no pallet's copy was set to its ref: {}",
+                        error
+                    ),
+                );
             }
             return;
         }
@@ -1374,19 +1617,36 @@ fn mend_user_copies(pass: Pass, report: &mut Repair) {
 
     for pallet in &pallets {
         let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, pallet);
-        let Ok(pallet_utils::MetaCopyState::Bytes(reference)) = pallet_utils::read_file_state(&path) else { continue };
+        let Ok(pallet_utils::MetaCopyState::Bytes(reference)) =
+            pallet_utils::read_file_state(&path)
+        else {
+            continue;
+        };
         let Some(head) = pallet_utils::parse_ref_bytes(&reference) else { continue };
 
-        match pallet_utils::read_file_state(pallet_utils::copy_durable_path(PalletNamespace::User, pallet).as_path()) {
+        match pallet_utils::read_file_state(
+            pallet_utils::copy_durable_path(PalletNamespace::User, pallet).as_path(),
+        ) {
             Ok(pallet_utils::MetaCopyState::Bytes(bytes)) if bytes == reference => {}
             Ok(copy) => {
-                let judged = CopyJudged { namespace: PalletNamespace::User, name: pallet, reference: &reference, copy: &copy };
+                let judged = CopyJudged {
+                    namespace: PalletNamespace::User,
+                    name: pallet,
+                    reference: &reference,
+                    copy: &copy,
+                };
                 mend_copy(&judged, &head, pass, report);
             }
-            Err(error) if pass == Pass::AfterTaint => push_note(&mut report.notes, format!(
-                "The copy of pallet \"{}\"'s ref could not be read, so it was not set to the ref's head {}: {}{}",
-                pallet, head, error, blocked_copy_path(pallet, "run \"forklift heal\" again").unwrap_or_default()
-            )),
+            Err(error) if pass == Pass::AfterTaint => push_note(
+                &mut report.notes,
+                format!(
+                    "The copy of pallet \"{}\"'s ref could not be read, so it was not set to the ref's head {}: {}{}",
+                    pallet,
+                    head,
+                    error,
+                    blocked_copy_path(pallet, "run \"forklift heal\" again").unwrap_or_default()
+                ),
+            ),
             Err(_) => {}
         }
     }
@@ -1400,8 +1660,13 @@ fn store_refusal(head: &str) -> Option<String> {
     match object_utils::load_parcel_judged(head) {
         Ok(Ok(_)) | Ok(Err(object_utils::NotAParcel::Newer(_))) => None,
         Ok(Err(object_utils::NotAParcel::Other(_))) => Some("is not a parcel".to_string()),
-        Err((_, crate::util::file_utils::ReadFault::Decided(crate::util::file_utils::Decided::Absent))) => Some("is not in the store".to_string()),
-        Err((error, crate::util::file_utils::ReadFault::Decided(_))) => Some(format!("cannot be read: {}", error)),
+        Err((
+            _,
+            crate::util::file_utils::ReadFault::Decided(crate::util::file_utils::Decided::Absent),
+        )) => Some("is not in the store".to_string()),
+        Err((error, crate::util::file_utils::ReadFault::Decided(_))) => {
+            Some(format!("cannot be read: {}", error))
+        }
         Err((error, _)) => Some(format!("could not be read from the store: {}", error)),
     }
 }
@@ -1424,13 +1689,20 @@ fn blocked_copy_path(name: &str, rerun: &str) -> Option<String> {
         let at = std::path::absolute(&at).unwrap_or(at);
         return Some(format!(
             " A link stands at \"{}\", where a folder of the copy's path must be. {}",
-            at.to_string_lossy(), pallet_utils::link_on_the_way_step(rerun)
+            at.to_string_lossy(),
+            pallet_utils::link_on_the_way_step(rerun)
         ));
     }
     let copy_of = match std::fs::symlink_metadata(&at) {
-        Ok(metadata) if metadata.is_file() => at.strip_prefix(&root).ok()
-            .filter(|below| !below.as_os_str().is_empty())
-            .map(|below| below.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")),
+        Ok(metadata) if metadata.is_file() => {
+            at.strip_prefix(&root).ok().filter(|below| !below.as_os_str().is_empty()).map(|below| {
+                below
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+        }
         _ => None,
     };
     let at = std::path::absolute(&at).unwrap_or(at);
@@ -1439,12 +1711,17 @@ fn blocked_copy_path(name: &str, rerun: &str) -> Option<String> {
             " A file stands at \"{}\", where a folder of the copy's path must be. It is where the copy of pallet \
             \"{}\"'s ref goes and may be the only record of a head, so keep it: move it out of the {} folder to a \
             place of your own, and {}.",
-            at.to_string_lossy(), shorter, pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT, rerun
+            at.to_string_lossy(),
+            shorter,
+            pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT,
+            rerun
         ),
         None => format!(
             " Something other than a folder stands at \"{}\", where a folder of the copy's path must be; move it \
             out of the {} folder, and {}.",
-            at.to_string_lossy(), pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT, rerun
+            at.to_string_lossy(),
+            pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT,
+            rerun
         ),
     })
 }
@@ -1476,7 +1753,11 @@ fn taint_unrecorded(error: &RefUpdateError) -> bool {
 /// Mend a rebuild of the ref of pallet `name` in `namespace` that landed although its write
 /// reported `error`: one that says a folder was not synced and no taint records it is synced again
 /// ([`sync_again`]); any other already stands durable or has a taint recording it.
-fn mended(error: &RefUpdateError, namespace: PalletNamespace, name: &str) -> Result<Option<String>, String> {
+fn mended(
+    error: &RefUpdateError,
+    namespace: PalletNamespace,
+    name: &str,
+) -> Result<Option<String>, String> {
     match taint_unrecorded(error) {
         true => sync_again(namespace, name),
         false => Ok(None),
@@ -1493,22 +1774,30 @@ fn mended(error: &RefUpdateError, namespace: PalletNamespace, name: &str) -> Res
 /// * `Err(why)` - If a sync failed and no taint records it either: which file is not durable, and
 ///   the error.
 fn sync_again(namespace: PalletNamespace, name: &str) -> Result<Option<String>, String> {
-    sync_files_again(&[("ref", pallet_utils::ref_durable_path(namespace, name)), ("copy", pallet_utils::copy_durable_path(namespace, name))])
+    sync_files_again(&[
+        ("ref", pallet_utils::ref_durable_path(namespace, name)),
+        ("copy", pallet_utils::copy_durable_path(namespace, name)),
+    ])
 }
 
 /// [`sync_again`] for the folder of each of `written`, each named by the word its error says.
 fn sync_files_again(written: &[(&str, DurablePath)]) -> Result<Option<String>, String> {
     let mut tainted = None;
     // A copy the write did not get as far as leaves nothing to sync.
-    for (file, path) in written.iter().filter(|(_, path)| path.as_path().symlink_metadata().is_ok()) {
+    for (file, path) in written.iter().filter(|(_, path)| path.as_path().symlink_metadata().is_ok())
+    {
         let Some(folder) = path.as_path().parent() else { continue };
         // Not sync_dir_or_taint: wherever no exemption is armed, its standing-taint re-check
         // would file a sync that held as failed. Heal arms one for its run today, so this keeps
         // the re-sync right without depending on that exemption's scope.
         match file_utils::sync_dir_again_or_taint(folder, &[path]) {
             Ok(()) => {}
-            Err(error) if file_utils::is_taint_unrecorded(&error) => return Err(format!("its {} is not durable: {}", file, error)),
-            Err(error) => { tainted.get_or_insert(error); }
+            Err(error) if file_utils::is_taint_unrecorded(&error) => {
+                return Err(format!("its {} is not durable: {}", file, error));
+            }
+            Err(error) => {
+                tainted.get_or_insert(error);
+            }
         }
     }
     Ok(tainted)
@@ -1518,7 +1807,10 @@ fn sync_files_again(written: &[(&str, DurablePath)]) -> Result<Option<String>, S
 /// synced again after its write left it unsynced, where that sync failed too and a taint records
 /// it: `error`.
 fn synced_again(pallet: &str, error: &str) -> String {
-    format!("Heal synced the folder of the ref of pallet \"{}\" again, which reported: {}", pallet, error)
+    format!(
+        "Heal synced the folder of the ref of pallet \"{}\" again, which reported: {}",
+        pallet, error
+    )
 }
 
 /// The sentence for a rebuild of the ref of `pallet` (as it is written on the wire) at `head` that
@@ -1528,7 +1820,9 @@ fn undurable(pallet: &str, head: &str, why: &str) -> String {
         "The ref of pallet \"{}\" was rebuilt at {}, but {}. Heal synced its folder again, and neither \
         that sync nor a taint recording it held, so a crash can still lose the rebuild. Every heal syncs the \
         folder of every ref first, so once what stopped the sync is fixed, running \"forklift heal\" again syncs it again.",
-        pallet, head, why.trim_end_matches('.')
+        pallet,
+        head,
+        why.trim_end_matches('.')
     )
 }
 
@@ -1537,7 +1831,10 @@ fn undurable(pallet: &str, head: &str, why: &str) -> String {
 /// synced, or a taint recorded while the write was in flight) leaves the ref written, and what the
 /// write reported stands beside it.
 fn landed_despite(pallet: &str, head: &str, error: &RefUpdateError) -> String {
-    format!("The ref of pallet \"{}\" was rebuilt at {}, though its write reported: {}", pallet, head, error)
+    format!(
+        "The ref of pallet \"{}\" was rebuilt at {}, though its write reported: {}",
+        pallet, head, error
+    )
 }
 
 /// The sentence for a rebuild of the ref of `pallet` (as it is written on the wire) at `head`
@@ -1548,7 +1845,9 @@ fn undurable_if_landed(pallet: &str, head: &str, why: &str) -> String {
         "The ref of pallet \"{}\" may have been rebuilt at {}, and if it was, {}. Heal synced its folder again, and \
         neither that sync nor a taint recording it held, so a crash can still lose the rebuild. Every heal syncs the \
         folder of every ref first, so once what stopped the sync is fixed, running \"forklift heal\" again syncs it again.",
-        pallet, head, why.trim_end_matches('.')
+        pallet,
+        head,
+        why.trim_end_matches('.')
     )
 }
 
@@ -1556,7 +1855,14 @@ fn undurable_if_landed(pallet: &str, head: &str, why: &str) -> String {
 /// whose ref read back at `head` though its write may have reported `error`: rebuilt, with what
 /// the write reported beside it once what it left unsynced with no taint recording it is synced
 /// again ([`mended`]), or not durable when that sync does not hold either.
-fn landed(report: &mut Repair, namespace: PalletNamespace, name: &str, head: String, source: String, error: Option<&RefUpdateError>) {
+fn landed(
+    report: &mut Repair,
+    namespace: PalletNamespace,
+    name: &str,
+    head: String,
+    source: String,
+    error: Option<&RefUpdateError>,
+) {
     let wire = pallet_utils::PalletRef { namespace, name: name.to_string() }.to_wire();
     let Some(error) = error else {
         report.rebuilt.push(Rebuilt { pallet: wire, head, source });
@@ -1595,10 +1901,23 @@ impl WriteAttempt {
     /// can have landed, and one that stopped on damaged tombstones is the pass's stop instead; only
     /// an unread ref leaves it unanswered; and for a damaged ref [`Pass::AfterTaint`] refuses what
     /// it cannot answer, with no pass after it, while an orphan's is settled in either pass.
-    fn of_ref(pass: Pass, judging: Judging, namespace: PalletNamespace, name: &str, head: &str, error: Option<&RefUpdateError>, read: &ReadBack) -> Option<WriteAttempt> {
+    fn of_ref(
+        pass: Pass,
+        judging: Judging,
+        namespace: PalletNamespace,
+        name: &str,
+        head: &str,
+        error: Option<&RefUpdateError>,
+        read: &ReadBack,
+    ) -> Option<WriteAttempt> {
         let settled_here = pass == Pass::BeforeTaint || judging == Judging::Orphan;
-        (settled_here && matches!(read, ReadBack::Unread(_)) && may_have_landed(error)).then(|| WriteAttempt::Ref {
-            namespace, name: name.to_string(), head: head.to_string(), error: error.cloned(),
+        (settled_here && matches!(read, ReadBack::Unread(_)) && may_have_landed(error)).then(|| {
+            WriteAttempt::Ref {
+                namespace,
+                name: name.to_string(),
+                head: head.to_string(),
+                error: error.cloned(),
+            }
         })
     }
 }
@@ -1623,20 +1942,27 @@ fn may_have_landed(error: Option<&RefUpdateError>) -> bool {
 /// # Returns
 /// Each attempt, with what its ref read back as now, which the write is judged on in place of its
 /// first read. Nothing is refused or deferred here.
-fn settle_attempts(attempts: Vec<WriteAttempt>, report: &mut Repair) -> Vec<(WriteAttempt, ReadBack)> {
-    attempts.into_iter().map(|attempt| {
-        let WriteAttempt::Ref { namespace, name, head, error } = &attempt;
-        let read = read_back(*namespace, name, head);
-        if let (ReadBack::Unread(_), Some(error)) = (&read, error) {
-            let wire = pallet_utils::PalletRef { namespace: *namespace, name: name.clone() }.to_wire();
-            match mended(error, *namespace, name) {
-                Ok(None) => {}
-                Ok(Some(again)) => push_note(&mut report.notes, synced_again(&wire, &again)),
-                Err(why) => report.undurable.push(undurable_if_landed(&wire, head, &why)),
+fn settle_attempts(
+    attempts: Vec<WriteAttempt>,
+    report: &mut Repair,
+) -> Vec<(WriteAttempt, ReadBack)> {
+    attempts
+        .into_iter()
+        .map(|attempt| {
+            let WriteAttempt::Ref { namespace, name, head, error } = &attempt;
+            let read = read_back(*namespace, name, head);
+            if let (ReadBack::Unread(_), Some(error)) = (&read, error) {
+                let wire =
+                    pallet_utils::PalletRef { namespace: *namespace, name: name.clone() }.to_wire();
+                match mended(error, *namespace, name) {
+                    Ok(None) => {}
+                    Ok(Some(again)) => push_note(&mut report.notes, synced_again(&wire, &again)),
+                    Err(why) => report.undurable.push(undurable_if_landed(&wire, head, &why)),
+                }
             }
-        }
-        (attempt, read)
-    }).collect()
+            (attempt, read)
+        })
+        .collect()
 }
 
 /// The trust state a ref of `pallet` rebuilt or set at `head` is written under: in a warehouse
@@ -1649,7 +1975,10 @@ fn trusted(pallet: &str, head: &str) -> Result<pallet_utils::RefPreconditions, S
     }
 
     journal_utils::trust_preconditions_saying(
-        &format!("The history of parcel {} does not pass this warehouse's trust check, so the ref of pallet \"{}\" is not set to it:", head, pallet),
+        &format!(
+            "The history of parcel {} does not pass this warehouse's trust check, so the ref of pallet \"{}\" is not set to it:",
+            head, pallet
+        ),
         head,
         "Nothing was changed.",
     )
@@ -1680,12 +2009,17 @@ fn damaged_ref(pallet: &str, notes: &mut Vec<String>) -> Result<DamagedRef, Stri
 /// is not user history. In a served warehouse, whose clones may rely on the head the damage hides,
 /// `parcel` must descend from every floor the evidence still records (see
 /// [`refuse_below_a_floor`]): the hidden head itself cannot be checked.
-pub fn set_damaged_ref(pallet: &str, parcel: &str, notes: &mut Vec<String>) -> Result<Rebuilt, String> {
+pub fn set_damaged_ref(
+    pallet: &str,
+    parcel: &str,
+    notes: &mut Vec<String>,
+) -> Result<Rebuilt, String> {
     let (damaged, head, preconditions) = admit_set(pallet, parcel, notes)?;
     // The head is the operator's parcel, not one chosen from the copy, so the write expects no
     // copy: a served warehouse's copy is a floor judged before the hold only, as the checkouts'
     // bases and interrupted operations' parcels are.
-    pallet_utils::repair_pallet_head(&damaged.pallet, &damaged.damage, None, &head, &preconditions).map_err(|error| error.to_string())?;
+    pallet_utils::repair_pallet_head(&damaged.pallet, &damaged.damage, None, &head, &preconditions)
+        .map_err(|error| error.to_string())?;
 
     Ok(Rebuilt { pallet: damaged.pallet, head, source: "the parcel given".to_string() })
 }
@@ -1693,7 +2027,11 @@ pub fn set_damaged_ref(pallet: &str, parcel: &str, notes: &mut Vec<String>) -> R
 /// Whether [`set_damaged_ref`] would refuse `pallet`'s ref at `parcel`, judged as it judges and
 /// writing nothing: the parcel's full hash when it would not. Its `notes` explain a refusal; on
 /// success the write says them again.
-pub fn check_set_damaged_ref(pallet: &str, parcel: &str, notes: &mut Vec<String>) -> Result<String, String> {
+pub fn check_set_damaged_ref(
+    pallet: &str,
+    parcel: &str,
+    notes: &mut Vec<String>,
+) -> Result<String, String> {
     admit_set(pallet, parcel, notes).map(|(_, head, _)| head)
 }
 
@@ -1701,7 +2039,11 @@ pub fn check_set_damaged_ref(pallet: &str, parcel: &str, notes: &mut Vec<String>
 /// hash, and the preconditions the write holds it to. It also backs the dry run and comes before
 /// every refusal, so its `notes` say what was judged, or what the write would do, never what was
 /// done.
-fn admit_set(pallet: &str, parcel: &str, notes: &mut Vec<String>) -> Result<(DamagedRef, String, pallet_utils::RefPreconditions), String> {
+fn admit_set(
+    pallet: &str,
+    parcel: &str,
+    notes: &mut Vec<String>,
+) -> Result<(DamagedRef, String, pallet_utils::RefPreconditions), String> {
     let damaged = damaged_ref(pallet, notes)?;
 
     let head = pallet_utils::resolve_revision(parcel)?;
@@ -1723,10 +2065,13 @@ fn admit_set(pallet: &str, parcel: &str, notes: &mut Vec<String>) -> Result<(Dam
         // The write would replace the only record of a parcel the bytes name and the store does
         // not hold, so the note keeps it. A lookup that fails only leaves the note out.
         if let Ok(Salvage::Absent(parcel)) = salvage(bytes, &Tainted::read(notes)) {
-            push_note(notes, format!(
-                "The ref of pallet \"{}\" names {}, which is not in the store; setting the ref replaces those bytes, which are not kept.",
-                damaged.pallet, parcel
-            ));
+            push_note(
+                notes,
+                format!(
+                    "The ref of pallet \"{}\" names {}, which is not in the store; setting the ref replaces those bytes, which are not kept.",
+                    damaged.pallet, parcel
+                ),
+            );
         }
     }
 
@@ -1737,10 +2082,21 @@ fn admit_set(pallet: &str, parcel: &str, notes: &mut Vec<String>) -> Result<(Dam
 /// Refuse `head`, resolved from `parcel`, when it is a meta pallet's head or one of its ancestors.
 /// A meta pallet whose head or history cannot be read is not checked, with a note: refusing on it
 /// would block every `--ref` over a meta pallet unrelated to the damaged ref.
-fn refuse_meta_history(pallet: &str, parcel: &str, head: &str, notes: &mut Vec<String>) -> Result<(), String> {
-    let mut unchecked = |meta: &str, error: String| push_note(notes, format!(
-        "Whether {} is history of meta pallet \"@{}\" could not be told, so that was not checked: {}", head, meta, error
-    ));
+fn refuse_meta_history(
+    pallet: &str,
+    parcel: &str,
+    head: &str,
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
+    let mut unchecked = |meta: &str, error: String| {
+        push_note(
+            notes,
+            format!(
+                "Whether {} is history of meta pallet \"@{}\" could not be told, so that was not checked: {}",
+                head, meta, error
+            ),
+        )
+    };
 
     for meta in pallet_utils::list_meta_pallets()? {
         let meta_head = match pallet_utils::get_meta_pallet_head(&meta) {
@@ -1754,10 +2110,12 @@ fn refuse_meta_history(pallet: &str, parcel: &str, head: &str, notes: &mut Vec<S
 
         match at_or_below(head, &meta_head) {
             Ok(false) => {}
-            Ok(true) => return Err(format!(
-                "\"{}\" is meta history (of pallet \"@{}\"), not user history, so the ref of pallet \"{}\" is not set to it. Nothing was changed.",
-                parcel, meta, pallet
-            )),
+            Ok(true) => {
+                return Err(format!(
+                    "\"{}\" is meta history (of pallet \"@{}\"), not user history, so the ref of pallet \"{}\" is not set to it. Nothing was changed.",
+                    parcel, meta, pallet
+                ));
+            }
             Err(error) => unchecked(&meta, error),
         }
     }
@@ -1774,9 +2132,15 @@ fn refuse_meta_history(pallet: &str, parcel: &str, head: &str, notes: &mut Vec<S
 /// note instead, since refusing on them would leave the ref no way out, as does a parcel the bytes
 /// name that the store does not hold. With no floor at all it passes: what clones fetched is then
 /// the operator's to know.
-fn refuse_below_a_floor(damaged: &DamagedRef, head: &str, notes: &mut Vec<String>) -> Result<(), String> {
+fn refuse_below_a_floor(
+    damaged: &DamagedRef,
+    head: &str,
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
     let evidence = gather(damaged, &Tainted::read(notes), notes);
-    let mut partial = evidence.narrowed || evidence.salvage_dropped || evidence.copy_unknown.is_some()
+    let mut partial = evidence.narrowed
+        || evidence.salvage_dropped
+        || evidence.copy_unknown.is_some()
         || (evidence.salvage_unknown.is_some() && evidence.salvage_ambiguous.is_empty());
 
     // Where the ref's own bytes name one parcel the store holds, that is its last durable state,
@@ -1788,10 +2152,12 @@ fn refuse_below_a_floor(damaged: &DamagedRef, head: &str, notes: &mut Vec<String
     let salvaged = evidence.candidates.iter().any(|(_, source)| *source == Source::Salvage);
     let floor = |source: &Source| source.is_floor() && (*source != Source::Copy || !salvaged);
 
-    let below = |what: String| format!(
-        "This warehouse is served, and {} does not descend from {}, so the ref of pallet \"{}\" is not set to it: its clones may rely on that head. Nothing was changed.",
-        head, what, damaged.pallet
-    );
+    let below = |what: String| {
+        format!(
+            "This warehouse is served, and {} does not descend from {}, so the ref of pallet \"{}\" is not set to it: its clones may rely on that head. Nothing was changed.",
+            head, what, damaged.pallet
+        )
+    };
 
     for (at, source) in evidence.candidates.iter().filter(|(_, source)| floor(source)) {
         match at_or_below(at, head) {
@@ -1820,33 +2186,46 @@ fn refuse_below_a_floor(damaged: &DamagedRef, head: &str, notes: &mut Vec<String
 
         // Which match the bytes name cannot be told, so the one satisfied is said.
         if let Some(parcel) = below_one {
-            push_note(notes, format!(
-                "This warehouse is served, and the ref of pallet \"{}\" may have named any of {}: {} was checked only against {}.",
-                damaged.pallet, evidence.salvage_ambiguous.join(", "), head, parcel
-            ));
+            push_note(
+                notes,
+                format!(
+                    "This warehouse is served, and the ref of pallet \"{}\" may have named any of {}: {} was checked only against {}.",
+                    damaged.pallet,
+                    evidence.salvage_ambiguous.join(", "),
+                    head,
+                    parcel
+                ),
+            );
         }
 
         // A lost match may be the one the bytes name, so only a "no" from every match refuses.
         if below_one.is_none() && !unanswered && !evidence.salvage_dropped {
             return Err(below(format!(
-                "any of the parcels the ref's own bytes may name ({})", evidence.salvage_ambiguous.join(", ")
+                "any of the parcels the ref's own bytes may name ({})",
+                evidence.salvage_ambiguous.join(", ")
             )));
         }
     }
 
     // The bytes stand on a parcel the store does not hold, so no ancestry can be walked from it.
     if let Some(parcel) = &evidence.salvage_absent {
-        push_note(notes, format!(
-            "This warehouse is served, and the ref of pallet \"{}\" names {}, which is not in the store, so {} could not be checked against it: its clones may rely on that parcel, and setting the ref replaces those bytes, which are not kept.",
-            damaged.pallet, parcel, head
-        ));
+        push_note(
+            notes,
+            format!(
+                "This warehouse is served, and the ref of pallet \"{}\" names {}, which is not in the store, so {} could not be checked against it: its clones may rely on that parcel, and setting the ref replaces those bytes, which are not kept.",
+                damaged.pallet, parcel, head
+            ),
+        );
     }
 
     if partial {
-        push_note(notes, format!(
-            "This warehouse is served, and not everything that records the head of pallet \"{}\" could be read, so {} was checked only against what could.",
-            damaged.pallet, head
-        ));
+        push_note(
+            notes,
+            format!(
+                "This warehouse is served, and not everything that records the head of pallet \"{}\" could be read, so {} was checked only against what could.",
+                damaged.pallet, head
+            ),
+        );
     }
 
     Ok(())
@@ -1883,7 +2262,8 @@ pub fn remove_damaged_ref(pallet: &str, notes: &mut Vec<String>) -> Result<Remov
 
     // The copy compared is the one admission judged, never one read again here: a copy read
     // after admission could name a held head no refusal saw.
-    pallet_utils::remove_damaged_ref(pallet, bytes, &copy, &kept).map_err(|error| error.to_string())?;
+    pallet_utils::remove_damaged_ref(pallet, bytes, &copy, &kept)
+        .map_err(|error| error.to_string())?;
 
     Ok(Removed { pallet: pallet.to_string(), kept: kept.as_path().to_string_lossy().into_owned() })
 }
@@ -1891,7 +2271,8 @@ pub fn remove_damaged_ref(pallet: &str, notes: &mut Vec<String>) -> Result<Remov
 /// The first free path under the removed-refs folder for bytes removed from `pallet`'s ref:
 /// [`kept_name`]'s slots in order.
 fn kept_path(pallet: &str) -> DurablePath {
-    (0..).map(|n| DurablePath::keepsake(&kept_name(pallet, n)))
+    (0..)
+        .map(|n| DurablePath::keepsake(&kept_name(pallet, n)))
         // A slot whose state cannot be read is taken as free, and keeping the bytes there then
         // refuses it ([`pallet_utils`]'s keep reads it back), so it is never written over.
         .find(|path| std::fs::symlink_metadata(path.as_path()).is_err())
@@ -1903,7 +2284,10 @@ fn kept_path(pallet: &str) -> DurablePath {
 /// pallet-name grammar, so every name is one pallet's slot ([`kept_pallet`] reads it back).
 pub(crate) fn kept_name(pallet: &str, slot: usize) -> String {
     let stem = pallet.replace('/', "%2F");
-    match slot { 0 => stem, n => format!("{}+{}", stem, n) }
+    match slot {
+        0 => stem,
+        n => format!("{}+{}", stem, n),
+    }
 }
 
 /// The pallet whose keepsake slot `name` is, or `None` when [`kept_name`] gives it for no
@@ -1920,7 +2304,8 @@ pub(crate) fn kept_pallet(name: &str) -> Option<String> {
 
     // Reading back only what the encoder writes leaves no second spelling of a slot (`+01`, a
     // lowercase `%2f`) to be taken for one.
-    (pallet_utils::validate_pallet_name(&pallet).is_ok() && kept_name(&pallet, slot) == name).then_some(pallet)
+    (pallet_utils::validate_pallet_name(&pallet).is_ok() && kept_name(&pallet, slot) == name)
+        .then_some(pallet)
 }
 
 /// The step that lets a later heal judge meta ref `refused` again, among the refusals `all` of
@@ -1942,14 +2327,32 @@ pub fn meta_step(refused: &Refused, all: &[Refused]) -> String {
             },
             // While something not a file stands at the copy's path, replacing it is the way out
             // a read names too.
-            Some(Owner::Unrebuildable) => return match at.meta.as_ref().is_some_and(|meta| pallet_utils::copy_blocks(&at.pallet[1..], &meta.copy)) {
-                true => pallet_utils::blocked_copy_step(&at.pallet[1..], "run \"forklift heal\" again"),
-                false => unrebuildable_step(&at.pallet, "run \"forklift heal\" again"),
-            },
-            Some(Owner::Lost(parcel)) => return match at.meta.as_ref().is_some_and(|meta| pallet_utils::copy_blocks(&at.pallet[1..], &meta.copy)) {
-                true => pallet_utils::blocked_copy_step(&at.pallet[1..], "run \"forklift heal\" again"),
-                false => lost_step(&at.pallet, parcel, "run \"forklift heal\" again"),
-            },
+            Some(Owner::Unrebuildable) => {
+                return match at
+                    .meta
+                    .as_ref()
+                    .is_some_and(|meta| pallet_utils::copy_blocks(&at.pallet[1..], &meta.copy))
+                {
+                    true => pallet_utils::blocked_copy_step(
+                        &at.pallet[1..],
+                        "run \"forklift heal\" again",
+                    ),
+                    false => unrebuildable_step(&at.pallet, "run \"forklift heal\" again"),
+                };
+            }
+            Some(Owner::Lost(parcel)) => {
+                return match at
+                    .meta
+                    .as_ref()
+                    .is_some_and(|meta| pallet_utils::copy_blocks(&at.pallet[1..], &meta.copy))
+                {
+                    true => pallet_utils::blocked_copy_step(
+                        &at.pallet[1..],
+                        "run \"forklift heal\" again",
+                    ),
+                    false => lost_step(&at.pallet, parcel, "run \"forklift heal\" again"),
+                };
+            }
             Some(Owner::OfficeUnborn) => return crate::util::office_utils::office_unborn_step(),
             Some(Owner::Newer) => return newer_step(),
             Some(Owner::Trust(step)) => return step.clone(),
@@ -1966,13 +2369,19 @@ pub fn meta_step(refused: &Refused, all: &[Refused]) -> String {
 /// The way out of meta ref `wire`'s refusal heal could not read for: a rerun alone would read
 /// the same, so the step is to settle what its refusal names first.
 pub fn unread_step(wire: &str) -> String {
-    format!("Settle what heal could not read for {}, as its refusal says, then run \"forklift heal\" again.", wire)
+    format!(
+        "Settle what heal could not read for {}, as its refusal says, then run \"forklift heal\" again.",
+        wire
+    )
 }
 
 /// The way out of meta ref `wire`'s refusal heal could not write the rebuild for: a rerun meets a
 /// lasting fault again, so the step is to settle why it failed first.
 pub fn unwritten_step(wire: &str) -> String {
-    format!("Settle why heal could not write the ref of {}, as its refusal says, then run \"forklift heal\" again.", wire)
+    format!(
+        "Settle why heal could not write the ref of {}, as its refusal says, then run \"forklift heal\" again.",
+        wire
+    )
 }
 
 /// The way out of a meta ref's refusal over what a newer Forklift may have written: a build that
@@ -2030,7 +2439,10 @@ pub fn check_remove_damaged_ref(pallet: &str, notes: &mut Vec<String>) -> Result
 
 /// Every refusal of [`remove_damaged_ref`], before its write: the damaged ref, always unreadable,
 /// and the state its copy was read in, which the write compares under the ref lock.
-fn admit_remove(pallet: &str, notes: &mut Vec<String>) -> Result<(DamagedRef, pallet_utils::MetaCopyState), String> {
+fn admit_remove(
+    pallet: &str,
+    notes: &mut Vec<String>,
+) -> Result<(DamagedRef, pallet_utils::MetaCopyState), String> {
     let damaged = damaged_ref(pallet, notes)?;
 
     let RefDamage::Unreadable(_) = &damaged.damage else {
@@ -2044,7 +2456,10 @@ fn admit_remove(pallet: &str, notes: &mut Vec<String>) -> Result<(DamagedRef, pa
     let mut evidence = gather(&damaged, &tainted, notes);
 
     if evidence.stood_on {
-        return Err(format!("A checkout stands on pallet \"{}\", so its ref is not removed. Nothing was changed.", pallet));
+        return Err(format!(
+            "A checkout stands on pallet \"{}\", so its ref is not removed. Nothing was changed.",
+            pallet
+        ));
     }
 
     if evidence.narrowed {
@@ -2058,11 +2473,14 @@ fn admit_remove(pallet: &str, notes: &mut Vec<String>) -> Result<(DamagedRef, pa
     // be. This is a fault of its own, so its step is its own whether or not a taint stands.
     let Some(copy) = evidence.copy.take() else {
         let rerun = format!("run \"forklift heal --remove-ref {}\" again", pallet);
-        let step = blocked_copy_path(pallet, &rerun)
-            .unwrap_or_else(|| format!(" Settle why the copy could not be read, as the error says, then {}.", rerun));
+        let step = blocked_copy_path(pallet, &rerun).unwrap_or_else(|| {
+            format!(" Settle why the copy could not be read, as the error says, then {}.", rerun)
+        });
         return Err(format!(
             "The copy of pallet \"{}\"'s ref could not be read, so its ref is not removed: {}.{} Nothing was changed.",
-            pallet, evidence.copy_unknown.as_deref().unwrap_or("no reason was recorded"), step
+            pallet,
+            evidence.copy_unknown.as_deref().unwrap_or("no reason was recorded"),
+            step
         ));
     };
 
@@ -2070,11 +2488,15 @@ fn admit_remove(pallet: &str, notes: &mut Vec<String>) -> Result<(DamagedRef, pa
     // resolves the taint first; once it has, the removal is judged again.
     let taint = tainted.standing.then_some(
         "A durability taint stands, so this removal is refused until it is resolved: \
-        run \"forklift heal\" first, which resolves it or says what keeps it standing."
+        run \"forklift heal\" first, which resolves it or says what keeps it standing.",
     );
 
-    if !evidence.candidates.is_empty() || evidence.salvage_unknown.is_some() || !evidence.deleted_in.is_empty() {
-        let named: Vec<String> = listed(&evidence.candidates).into_iter()
+    if !evidence.candidates.is_empty()
+        || evidence.salvage_unknown.is_some()
+        || !evidence.deleted_in.is_empty()
+    {
+        let named: Vec<String> = listed(&evidence.candidates)
+            .into_iter()
             .map(|candidate| format!("{} ({})", candidate.head, candidate.source))
             .collect();
         let step = match taint {
@@ -2091,7 +2513,10 @@ fn admit_remove(pallet: &str, notes: &mut Vec<String>) -> Result<(DamagedRef, pa
     }
 
     if let Some(taint) = taint {
-        return Err(format!("The ref of pallet \"{}\" is not removed. {} Nothing was changed.", pallet, taint));
+        return Err(format!(
+            "The ref of pallet \"{}\" is not removed. {} Nothing was changed.",
+            pallet, taint
+        ));
     }
 
     // Judged last, as the write judges it after the ref and its copy: a link at the removed-refs
@@ -2167,9 +2592,15 @@ fn meta_states_skipping(skipped: &mut Vec<(String, String)>) -> Result<Vec<MetaS
     // Judged as each is read below, so a pallet is left out only when nothing is known to stand at
     // either path: one whose ref or copy cannot be judged, a link on the way included, is kept and
     // noted there.
-    let present = |path: std::path::PathBuf| !matches!(pallet_utils::read_file_state(&path), Ok(pallet_utils::MetaCopyState::Absent));
-    let names = crate::util::meta_tree::META_PALLET_NAMES.iter()
-        .filter(|name| present(pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, name)) || present(pallet_utils::get_meta_copy_path(name)))
+    let present = |path: std::path::PathBuf| {
+        !matches!(pallet_utils::read_file_state(&path), Ok(pallet_utils::MetaCopyState::Absent))
+    };
+    let names = crate::util::meta_tree::META_PALLET_NAMES
+        .iter()
+        .filter(|name| {
+            present(pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, name))
+                || present(pallet_utils::get_meta_copy_path(name))
+        })
         .map(|name| name.to_string());
 
     let mut states = Vec::new();
@@ -2213,7 +2644,9 @@ fn meta_states_skipping(skipped: &mut Vec<(String, String)>) -> Result<Vec<MetaS
         if is_office(state) {
             continue;
         }
-        let (Some(head), Some(copy)) = (state.reference.as_deref().and_then(named_hash), state.copy_head()) else {
+        let (Some(head), Some(copy)) =
+            (state.reference.as_deref().and_then(named_hash), state.copy_head())
+        else {
             continue;
         };
         if head == copy {
@@ -2248,7 +2681,13 @@ struct DescentWalk {
 
 impl DescentWalk {
     fn new(head: &str, target: &str) -> Self {
-        DescentWalk { at: Some(head.to_string()), target: target.to_string(), seen: BTreeSet::new(), failed: None, reached: false }
+        DescentWalk {
+            at: Some(head.to_string()),
+            target: target.to_string(),
+            seen: BTreeSet::new(),
+            failed: None,
+            reached: false,
+        }
     }
 
     /// Take one step; false once the walk has reached its target, ended or failed.
@@ -2277,7 +2716,10 @@ impl DescentWalk {
 /// # Returns
 /// * `Err((copy_side, error))` - Neither walk settled it and one failed: whether it was the
 ///                               copy's walk, and what the failed parcel read tells.
-fn which_descends(copy: &str, salvaged: &str) -> Result<Descent, (bool, (String, crate::util::file_utils::ReadFault))> {
+fn which_descends(
+    copy: &str,
+    salvaged: &str,
+) -> Result<Descent, (bool, (String, crate::util::file_utils::ReadFault))> {
     let mut from_copy = DescentWalk::new(copy, salvaged);
     let mut from_ref = DescentWalk::new(salvaged, copy);
 
@@ -2325,9 +2767,13 @@ type MetaRefusal = (String, Vec<Candidate>, Owner);
 /// the store decided is gone is never rebuilt over: with no copy that names a head, a copy naming
 /// the same parcel, or on the office, heal refuses and names the parcel ([`Owner::Lost`]); beside
 /// a copy whose own head the store does not give whole, the copy's head is what it waits on.
-fn choose_meta(state: &MetaState, tainted: &Tainted) -> Result<(String, &'static str), MetaRefusal> {
+fn choose_meta(
+    state: &MetaState,
+    tainted: &Tainted,
+) -> Result<(String, &'static str), MetaRefusal> {
     let copy = state.copy_head();
-    let mut candidates: Vec<Candidate> = copy.iter()
+    let mut candidates: Vec<Candidate> = copy
+        .iter()
         .map(|head| Candidate { head: head.clone(), source: FROM_COPY.to_string() })
         .collect();
 
@@ -2336,9 +2782,16 @@ fn choose_meta(state: &MetaState, tainted: &Tainted) -> Result<(String, &'static
         None => Ok(Salvage::Nothing),
     };
     // A lookup that failed says nothing of the ref.
-    let salvaged = salvaged.map_err(|error| (
-        format!("what its own bytes name could not be looked up: {}", error.trim_end_matches('.')), candidates.clone(), Owner::Unread(None)
-    ))?;
+    let salvaged = salvaged.map_err(|error| {
+        (
+            format!(
+                "what its own bytes name could not be looked up: {}",
+                error.trim_end_matches('.')
+            ),
+            candidates.clone(),
+            Owner::Unread(None),
+        )
+    })?;
 
     // Whose a salvage that names no head heal takes is: nothing named with no copy, several
     // parcels, or a match the store decided is unknown leave heal no head to rebuild at; a newer
@@ -2347,36 +2800,62 @@ fn choose_meta(state: &MetaState, tainted: &Tainted) -> Result<(String, &'static
     match salvaged {
         Salvage::Nothing => match copy {
             Some(head) => Ok((head, FROM_COPY)),
-            None => Err(("neither its copy nor its own bytes name a head".to_string(), candidates, Owner::Unrebuildable)),
+            None => Err((
+                "neither its copy nor its own bytes name a head".to_string(),
+                candidates,
+                Owner::Unrebuildable,
+            )),
         },
         // Never a head to rebuild at. A stale ref goes back to its copy's head, which the store
         // holds, and its note names the parcel. With no copy to go back to, one naming the same
         // parcel, or on the office, the parcel is what it waits on.
         Salvage::Absent(parcel) => {
-            let lost = |why: String| Err((
-                format!("its own bytes name {}, which is not in the store, and {}", parcel, why), candidates.clone(), Owner::Lost(parcel.clone())
-            ));
+            let lost = |why: String| {
+                Err((
+                    format!(
+                        "its own bytes name {}, which is not in the store, and {}",
+                        parcel, why
+                    ),
+                    candidates.clone(),
+                    Owner::Lost(parcel.clone()),
+                ))
+            };
             match copy {
                 Some(head) if state.stale => Ok((head, FROM_COPY)),
                 Some(head) if head == parcel => lost("its copy names it too".to_string()),
-                Some(head) if is_office(state) => lost(format!("it is not rebuilt at its copy's head {} in its place", head)),
+                Some(head) if is_office(state) => {
+                    lost(format!("it is not rebuilt at its copy's head {} in its place", head))
+                }
                 // A copy the store holds, beside a ref the state's reading did not find stale (the
                 // taint covered the copy's head then, or one of the two answers moved since), is
                 // not gone back to without the note a stale ref gets: it is judged again. Any other
                 // is verified as before, and refuses as its read says.
-                Some(head) if matches!(object_utils::load_parcel_judged(&head), Ok(Ok(_))) => Err((format!(
-                    "its own bytes name {}, which is not in the store, and its copy's head {} is in the store now, though the durability taint covered it or the store did not hold it when heal first read the ref", parcel, head
-                ), candidates, Owner::Again)),
+                Some(head) if matches!(object_utils::load_parcel_judged(&head), Ok(Ok(_))) => {
+                    Err((
+                        format!(
+                            "its own bytes name {}, which is not in the store, and its copy's head {} is in the store now, though the durability taint covered it or the store did not hold it when heal first read the ref",
+                            parcel, head
+                        ),
+                        candidates,
+                        Owner::Again,
+                    ))
+                }
                 Some(head) => Ok((head, FROM_COPY)),
-                None => lost(match state.copy {
-                    pallet_utils::MetaCopyState::Absent => "it has no copy",
-                    pallet_utils::MetaCopyState::Other => "what stands at its copy's path is not a file",
-                    pallet_utils::MetaCopyState::Bytes(_) => "its copy does not name a head",
-                }.to_string()),
+                None => lost(
+                    match state.copy {
+                        pallet_utils::MetaCopyState::Absent => "it has no copy",
+                        pallet_utils::MetaCopyState::Other => {
+                            "what stands at its copy's path is not a file"
+                        }
+                        pallet_utils::MetaCopyState::Bytes(_) => "its copy does not name a head",
+                    }
+                    .to_string(),
+                ),
             }
         }
         Salvage::Found(salvaged) => {
-            candidates.push(Candidate { head: salvaged.clone(), source: Source::Salvage.describe() });
+            candidates
+                .push(Candidate { head: salvaged.clone(), source: Source::Salvage.describe() });
 
             match copy {
                 None => Ok((salvaged, "what the ref's own bytes still name")),
@@ -2387,31 +2866,71 @@ fn choose_meta(state: &MetaState, tainted: &Tainted) -> Result<(String, &'static
                 Some(copy) => {
                     // History the store decided is damaged or gone proves neither the newer, and
                     // both still name a head; a read that said nothing of it is no verdict.
-                    let untold = |(descendant, ancestor): (&str, &str), (error, fault): (String, crate::util::file_utils::ReadFault), candidates| (format!(
-                        "whether {} descends from {} could not be told: {}",
-                        descendant, ancestor, error.trim_end_matches('.')
-                    ), candidates, match fault {
-                        crate::util::file_utils::ReadFault::Decided(_) => Owner::Unrebuildable,
-                        crate::util::file_utils::ReadFault::Newer => Owner::Newer,
-                        crate::util::file_utils::ReadFault::Untold => Owner::Unread(None),
-                    });
+                    let untold = |(descendant, ancestor): (&str, &str),
+                                  (error, fault): (String, crate::util::file_utils::ReadFault),
+                                  candidates| {
+                        (
+                            format!(
+                                "whether {} descends from {} could not be told: {}",
+                                descendant,
+                                ancestor,
+                                error.trim_end_matches('.')
+                            ),
+                            candidates,
+                            match fault {
+                                crate::util::file_utils::ReadFault::Decided(_) => {
+                                    Owner::Unrebuildable
+                                }
+                                crate::util::file_utils::ReadFault::Newer => Owner::Newer,
+                                crate::util::file_utils::ReadFault::Untold => Owner::Unread(None),
+                            },
+                        )
+                    };
 
                     match which_descends(&copy, &salvaged) {
                         Ok(Descent::CopyAhead) => Ok((copy, FROM_COPY)),
-                        Ok(Descent::RefAhead) => Ok((salvaged, "what the ref's own bytes still name")),
-                        Ok(Descent::Neither) => Err((format!(
-                            "its copy names {} and its own bytes name {}, and neither descends along first parents from the other, so nothing proves either the newer",
-                            copy, salvaged
-                        ), candidates, Owner::Unrebuildable)),
-                        Err((false, error)) => Err(untold((&format!("what its own bytes name, {},", salvaged), &format!("its copy's head {}", copy)), error, candidates)),
-                        Err((true, error)) => Err(untold((&format!("its copy's head {}", copy), &format!("{}, what its own bytes name,", salvaged)), error, candidates)),
+                        Ok(Descent::RefAhead) => {
+                            Ok((salvaged, "what the ref's own bytes still name"))
+                        }
+                        Ok(Descent::Neither) => Err((
+                            format!(
+                                "its copy names {} and its own bytes name {}, and neither descends along first parents from the other, so nothing proves either the newer",
+                                copy, salvaged
+                            ),
+                            candidates,
+                            Owner::Unrebuildable,
+                        )),
+                        Err((false, error)) => Err(untold(
+                            (
+                                &format!("what its own bytes name, {},", salvaged),
+                                &format!("its copy's head {}", copy),
+                            ),
+                            error,
+                            candidates,
+                        )),
+                        Err((true, error)) => Err(untold(
+                            (
+                                &format!("its copy's head {}", copy),
+                                &format!("{}, what its own bytes name,", salvaged),
+                            ),
+                            error,
+                            candidates,
+                        )),
                     }
                 }
             }
         }
         Salvage::Ambiguous(parcels, _) => {
-            candidates.extend(parcels.into_iter().map(|head| Candidate { head, source: Source::Salvage.describe() }));
-            Err(("its own bytes name one of several parcels, not which".to_string(), candidates, Owner::Unrebuildable))
+            candidates.extend(
+                parcels
+                    .into_iter()
+                    .map(|head| Candidate { head, source: Source::Salvage.describe() }),
+            );
+            Err((
+                "its own bytes name one of several parcels, not which".to_string(),
+                candidates,
+                Owner::Unrebuildable,
+            ))
         }
         Salvage::Unknown(why) => Err((why, candidates, Owner::Unrebuildable)),
         Salvage::Untold(why) => Err((why, candidates, Owner::Unread(None))),
@@ -2429,10 +2948,20 @@ fn choose_meta(state: &MetaState, tainted: &Tainted) -> Result<(String, &'static
 ///                            read's owner ([`trust_read_owner`]) when the anchor could not be
 ///                            read, else as [`verify_meta_against`] says; [`Owner::Unread`] when
 ///                            the office could not be read.
-fn verify_meta_head(name: &str, head: &str) -> Result<pallet_utils::RefPreconditions, (String, Owner)> {
-    let anchor = crate::util::office_utils::read_trust_anchor_judged(crate::util::office_utils::TrustReadMode::Checked)
-        .map_err(|error| { let owner = trust_read_owner(&error); (String::from(error), owner) })?;
-    let office_head = pallet_utils::get_meta_pallet_head(crate::util::office_utils::OFFICE_PALLET_NAME).map_err(|error| (error, Owner::Unread(None)))?;
+fn verify_meta_head(
+    name: &str,
+    head: &str,
+) -> Result<pallet_utils::RefPreconditions, (String, Owner)> {
+    let anchor = crate::util::office_utils::read_trust_anchor_judged(
+        crate::util::office_utils::TrustReadMode::Checked,
+    )
+    .map_err(|error| {
+        let owner = trust_read_owner(&error);
+        (String::from(error), owner)
+    })?;
+    let office_head =
+        pallet_utils::get_meta_pallet_head(crate::util::office_utils::OFFICE_PALLET_NAME)
+            .map_err(|error| (error, Owner::Unread(None)))?;
 
     // Said here rather than by the verifier, whose step (lift the office) is no step in a store
     // that lacks its office.
@@ -2440,7 +2969,12 @@ fn verify_meta_head(name: &str, head: &str) -> Result<pallet_utils::RefPrecondit
         return Err(("the trust file holds this warehouse's anchor, but the office pallet is unborn, so nothing a meta pallet holds can be verified".to_string(), Owner::OfficeUnborn));
     }
 
-    verify_meta_against(name, head, anchor.as_ref().map(|(anchor, _)| anchor), office_head.as_deref())?;
+    verify_meta_against(
+        name,
+        head,
+        anchor.as_ref().map(|(anchor, _)| anchor),
+        office_head.as_deref(),
+    )?;
 
     Ok(pallet_utils::RefPreconditions {
         office: pallet_utils::OfficePrecondition::At(office_head),
@@ -2464,7 +2998,9 @@ fn choice_owner(owner: Owner, blocking: &[String]) -> Owner {
     if let Some(cause) = blocking.first() {
         return Owner::Cascade(cause.clone());
     }
-    let anchor = crate::util::office_utils::read_trust_anchor_judged(crate::util::office_utils::TrustReadMode::Checked);
+    let anchor = crate::util::office_utils::read_trust_anchor_judged(
+        crate::util::office_utils::TrustReadMode::Checked,
+    );
     let office = pallet_utils::get_meta_pallet_head(crate::util::office_utils::OFFICE_PALLET_NAME);
     match (anchor, office) {
         (Err(error), _) => trust_read_owner(&error),
@@ -2481,10 +3017,12 @@ fn choice_owner(owner: Owner, blocking: &[String]) -> Owner {
 /// lost, and otherwise taking one of them; a newer build's; or unread.
 fn trust_read_owner(error: &crate::util::office_utils::TrustReadError) -> Owner {
     match error {
-        crate::util::office_utils::TrustReadError::Refused(_) => Owner::Trust(match trust_remedy().0 {
-            step if step.is_empty() => TRUST_REFUSED_STEP.to_string(),
-            step => step,
-        }),
+        crate::util::office_utils::TrustReadError::Refused(_) => {
+            Owner::Trust(match trust_remedy().0 {
+                step if step.is_empty() => TRUST_REFUSED_STEP.to_string(),
+                step => step,
+            })
+        }
         crate::util::office_utils::TrustReadError::Newer(_) => Owner::Newer,
         crate::util::office_utils::TrustReadError::Unread(_) => Owner::Unread(None),
     }
@@ -2500,26 +3038,53 @@ fn trust_read_owner(error: &crate::util::office_utils::TrustReadError) -> Owner 
 ///                            build does not know; [`Owner::OfficeUnborn`] or [`Owner::Trust`]
 ///                            when the trust state it is checked against refuses, read whole;
 ///                            [`Owner::Unread`] when the refusal says nothing of it.
-fn verify_meta_against(name: &str, head: &str, anchor: Option<&crate::util::office_utils::TrustAnchor>, office_head: Option<&str>) -> Result<(), (String, Owner)> {
+fn verify_meta_against(
+    name: &str,
+    head: &str,
+    anchor: Option<&crate::util::office_utils::TrustAnchor>,
+    office_head: Option<&str>,
+) -> Result<(), (String, Owner)> {
     use crate::util::meta_tree::{MetaCheckError, TrustGap};
 
     let Some(rules) = crate::util::meta_tree::meta_rules(name) else {
-        return Err(("it is not a meta pallet heal has rules to verify against".to_string(), Owner::Unrebuildable));
+        return Err((
+            "it is not a meta pallet heal has rules to verify against".to_string(),
+            Owner::Unrebuildable,
+        ));
     };
 
-    crate::util::meta_tree::verify_meta_update(name, rules, crate::util::meta_tree::Admission::Audit, anchor, office_head, None, head)
-        .map(|_| ())
-        .map_err(|error| {
-            let owner = match error {
-                MetaCheckError::Verdict(_) => Owner::Unrebuildable,
-                MetaCheckError::Newer(_) => Owner::Newer,
-                MetaCheckError::Trust(_, TrustGap::OfficeUnborn) => Owner::OfficeUnborn,
-                MetaCheckError::Trust(_, TrustGap::AnchorLost) => Owner::Trust(trust_step(TrustGap::AnchorLost)),
-                MetaCheckError::Trust(_, TrustGap::ChainRefused) => Owner::Trust(trust_step(TrustGap::ChainRefused)),
-                MetaCheckError::Untold(_) => Owner::Unread(None),
-            };
-            (format!("parcel {} does not pass verification: {}", head, error.message().trim_end_matches('.')), owner)
-        })
+    crate::util::meta_tree::verify_meta_update(
+        name,
+        rules,
+        crate::util::meta_tree::Admission::Audit,
+        anchor,
+        office_head,
+        None,
+        head,
+    )
+    .map(|_| ())
+    .map_err(|error| {
+        let owner = match error {
+            MetaCheckError::Verdict(_) => Owner::Unrebuildable,
+            MetaCheckError::Newer(_) => Owner::Newer,
+            MetaCheckError::Trust(_, TrustGap::OfficeUnborn) => Owner::OfficeUnborn,
+            MetaCheckError::Trust(_, TrustGap::AnchorLost) => {
+                Owner::Trust(trust_step(TrustGap::AnchorLost))
+            }
+            MetaCheckError::Trust(_, TrustGap::ChainRefused) => {
+                Owner::Trust(trust_step(TrustGap::ChainRefused))
+            }
+            MetaCheckError::Untold(_) => Owner::Unread(None),
+        };
+        (
+            format!(
+                "parcel {} does not pass verification: {}",
+                head,
+                error.message().trim_end_matches('.')
+            ),
+            owner,
+        )
+    })
 }
 
 /// What settles the trust state `gap` that refuses a meta ref: for an unborn office, what brings
@@ -2556,8 +3121,10 @@ fn trust_remedy() -> (String, std::borrow::Cow<'static, str>) {
         return remedy;
     }
     let remedy = crate::util::office_utils::trust_remedy();
-    TRUST_REMEDY.with(|cell| if let Some(slot) = cell.borrow_mut().as_mut() {
-        *slot = Some(remedy.clone());
+    TRUST_REMEDY.with(|cell| {
+        if let Some(slot) = cell.borrow_mut().as_mut() {
+            *slot = Some(remedy.clone());
+        }
     });
     remedy
 }
@@ -2581,7 +3148,8 @@ impl Drop for RemedyScope {
 
 /// The step of a meta ref refused over a trust file that reads and refuses, whose refusal names
 /// the ways out: they are in the reason, so the step does not restate them.
-const TRUST_REFUSED_STEP: &str = "Take one of the ways out the trust file's refusal names, then run \"forklift heal\" again.";
+const TRUST_REFUSED_STEP: &str =
+    "Take one of the ways out the trust file's refusal names, then run \"forklift heal\" again.";
 
 /// An intact ref and its copy, as heal read them before any hold: what a copy mend is judged
 /// against.
@@ -2628,12 +3196,18 @@ fn mend_copy(state: &CopyJudged, head: &str, pass: Pass, report: &mut Repair) {
     let notes = &mut report.notes;
     let reference = state.reference;
 
-    if state.namespace == PalletNamespace::Meta && *state.copy == pallet_utils::MetaCopyState::Other {
+    if state.namespace == PalletNamespace::Meta && *state.copy == pallet_utils::MetaCopyState::Other
+    {
         if pass == Pass::AfterTaint {
-            push_note(notes, format!(
-                "Something that is not a file stands at the copy of pallet \"{}\"'s ref (\"{}\"), so the copy was not set to the ref's head {}; move it aside and run \"forklift heal\" again.",
-                state.wire(), pallet_utils::get_meta_copy_path(state.name).to_string_lossy(), head
-            ));
+            push_note(
+                notes,
+                format!(
+                    "Something that is not a file stands at the copy of pallet \"{}\"'s ref (\"{}\"), so the copy was not set to the ref's head {}; move it aside and run \"forklift heal\" again.",
+                    state.wire(),
+                    pallet_utils::get_meta_copy_path(state.name).to_string_lossy(),
+                    head
+                ),
+            );
         }
         return;
     }
@@ -2645,32 +3219,50 @@ fn mend_copy(state: &CopyJudged, head: &str, pass: Pass, report: &mut Repair) {
     // before that pass reports nothing of this copy; the next run does.
     if let Some(said) = store_refusal(head) {
         if pass == Pass::AfterTaint {
-            push_note(notes, match state.copy_head() {
-                Some(other) => format!(
-                    "The copy of pallet \"{}\"'s ref names {}, and was left as it is: the ref's head {} {}, so the copy was not set to it.",
-                    state.wire(), other, head, said
-                ),
-                None => format!(
-                    "The copy of pallet \"{}\"'s ref is lost or damaged, and was left as it is: the ref's head {} {}, so the copy was not set to it.",
-                    state.wire(), head, said
-                ),
-            });
+            push_note(
+                notes,
+                match state.copy_head() {
+                    Some(other) => format!(
+                        "The copy of pallet \"{}\"'s ref names {}, and was left as it is: the ref's head {} {}, so the copy was not set to it.",
+                        state.wire(),
+                        other,
+                        head,
+                        said
+                    ),
+                    None => format!(
+                        "The copy of pallet \"{}\"'s ref is lost or damaged, and was left as it is: the ref's head {} {}, so the copy was not set to it.",
+                        state.wire(),
+                        head,
+                        said
+                    ),
+                },
+            );
         }
         return;
     }
 
     match pallet_utils::mend_ref_copy(state.namespace, state.name, reference, state.copy) {
-        Ok(pallet_utils::CopyMend::Mended) => push_note(notes, match state.copy_head() {
-            Some(other) if other == head => format!(
-                "The copy of pallet \"{}\"'s ref named the ref's head {}, in other bytes; it was set to the ref's bytes.",
-                state.wire(), head
-            ),
-            Some(other) => format!(
-                "The copy of pallet \"{}\"'s ref named {}, not the ref's head {}, as an interrupted write or a hand edit leaves it; it was set to the ref's head.",
-                state.wire(), other, head
-            ),
-            None => format!("The copy of pallet \"{}\"'s ref was lost or damaged; it was set to the ref's head {}.", state.wire(), head),
-        }),
+        Ok(pallet_utils::CopyMend::Mended) => push_note(
+            notes,
+            match state.copy_head() {
+                Some(other) if other == head => format!(
+                    "The copy of pallet \"{}\"'s ref named the ref's head {}, in other bytes; it was set to the ref's bytes.",
+                    state.wire(),
+                    head
+                ),
+                Some(other) => format!(
+                    "The copy of pallet \"{}\"'s ref named {}, not the ref's head {}, as an interrupted write or a hand edit leaves it; it was set to the ref's head.",
+                    state.wire(),
+                    other,
+                    head
+                ),
+                None => format!(
+                    "The copy of pallet \"{}\"'s ref was lost or damaged; it was set to the ref's head {}.",
+                    state.wire(),
+                    head
+                ),
+            },
+        ),
         // A taint still standing after the recovery is reported by the recovery.
         Ok(pallet_utils::CopyMend::AfterTaint) => {}
         Err(error) => copy_write_failed(state, head, pass, &error, report),
@@ -2689,7 +3281,13 @@ fn mend_copy(state: &CopyJudged, head: &str, pass: Pass, report: &mut Repair) {
 /// does not hold is said in `report.undurable`. A mend that refused before writing, and a copy
 /// that reads and holds something else, are left for the pass after the taint recovery, which
 /// judges them again, or said by that pass.
-fn copy_write_failed(state: &CopyJudged, head: &str, pass: Pass, error: &pallet_utils::CopyMendError, report: &mut Repair) {
+fn copy_write_failed(
+    state: &CopyJudged,
+    head: &str,
+    pass: Pass,
+    error: &pallet_utils::CopyMendError,
+    report: &mut Repair,
+) {
     use pallet_utils::CopyMendError;
 
     let wire = state.wire();
@@ -2702,9 +3300,10 @@ fn copy_write_failed(state: &CopyJudged, head: &str, pass: Pass, error: &pallet_
         CopyMendError::Moved(_) | CopyMendError::Refused(_) => (ReadBack::Elsewhere, false),
     };
     let again = match read {
-        ReadBack::Landed | ReadBack::Unread(_) if unrecorded => {
-            sync_files_again(&[("copy", pallet_utils::copy_durable_path(state.namespace, state.name))])
-        }
+        ReadBack::Landed | ReadBack::Unread(_) if unrecorded => sync_files_again(&[(
+            "copy",
+            pallet_utils::copy_durable_path(state.namespace, state.name),
+        )]),
         _ => Ok(None),
     };
 
@@ -2759,7 +3358,8 @@ fn copy_read_back(namespace: PalletNamespace, name: &str, reference: &[u8]) -> R
         return ReadBack::Unread("the read was refused for the test".to_string());
     }
 
-    match pallet_utils::read_file_state(pallet_utils::copy_durable_path(namespace, name).as_path()) {
+    match pallet_utils::read_file_state(pallet_utils::copy_durable_path(namespace, name).as_path())
+    {
         Ok(pallet_utils::MetaCopyState::Bytes(bytes)) if bytes == reference => ReadBack::Landed,
         Ok(_) => ReadBack::Elsewhere,
         Err(why) => ReadBack::Unread(why),
@@ -2874,20 +3474,31 @@ pub fn repair_meta(pass: Pass) -> Result<MetaRepair, TrustStopped> {
     if trust.is_err() || report.stopped.is_some() {
         report.unjudged = unjudged_in(&mut report);
     }
-    report.held = tainted.as_ref().filter(|tainted| tainted.torn).and_then(|tainted| held_in(tainted, &mut report));
+    report.held = tainted
+        .as_ref()
+        .filter(|tainted| tainted.torn)
+        .and_then(|tainted| held_in(tainted, &mut report));
 
     match trust {
         Ok(trust) => Ok(MetaRepair { repair: report, trust }),
         Err(error) => {
             let mut notes = std::mem::take(&mut report.notes);
             if let Some(stopped) = report.stopped.take() {
-                notes.push(format!("The office pallet's ref was not rebuilt: {}", stopped.trim_end_matches('.')));
+                notes.push(format!(
+                    "The office pallet's ref was not rebuilt: {}",
+                    stopped.trim_end_matches('.')
+                ));
             }
             // The run ends on the trust refusal, and what landed not durable is said beside it.
             notes.append(&mut report.undurable);
             Err(TrustStopped {
-                error, rebuilt: std::mem::take(&mut report.rebuilt), deferred: std::mem::take(&mut report.deferred),
-                refused: std::mem::take(&mut report.refused), unjudged: std::mem::take(&mut report.unjudged), held: report.held.take(), notes,
+                error,
+                rebuilt: std::mem::take(&mut report.rebuilt),
+                deferred: std::mem::take(&mut report.deferred),
+                refused: std::mem::take(&mut report.refused),
+                unjudged: std::mem::take(&mut report.unjudged),
+                held: report.held.take(),
+                notes,
             })
         }
     }
@@ -2902,9 +3513,16 @@ fn unjudged_in(report: &mut Repair) -> Vec<String> {
     for note in notes {
         push_note(&mut report.notes, note);
     }
-    let judged = |wire: &str| report.rebuilt.iter().any(|rebuilt| rebuilt.pallet == wire)
-        || report.refused.iter().chain(&report.deferred).any(|refused| refused.pallet == wire);
-    states.iter().filter(|state| state.damage().is_some()).map(MetaState::wire).filter(|wire| !judged(wire)).collect()
+    let judged = |wire: &str| {
+        report.rebuilt.iter().any(|rebuilt| rebuilt.pallet == wire)
+            || report.refused.iter().chain(&report.deferred).any(|refused| refused.pallet == wire)
+    };
+    states
+        .iter()
+        .filter(|state| state.damage().is_some())
+        .map(MetaState::wire)
+        .filter(|wire| !judged(wire))
+        .collect()
 }
 
 /// The refs `report` deferred whose own bytes, read again, name only objects `tainted` counts as
@@ -2918,10 +3536,19 @@ fn held_in(tainted: &Tainted, report: &mut Repair) -> Option<TaintHold> {
     for note in notes {
         push_note(&mut report.notes, note);
     }
-    let held = |wire: &str| states.iter().find(|state| state.wire() == wire)
-        .and_then(|state| state.reference.as_deref())
-        .is_some_and(|bytes| matches!(salvage(bytes, tainted), Ok(Salvage::Unknown(_))));
-    let refs: Vec<String> = report.deferred.iter().map(|deferred| deferred.pallet.clone()).filter(|wire| held(wire)).collect();
+    let held = |wire: &str| {
+        states
+            .iter()
+            .find(|state| state.wire() == wire)
+            .and_then(|state| state.reference.as_deref())
+            .is_some_and(|bytes| matches!(salvage(bytes, tainted), Ok(Salvage::Unknown(_))))
+    };
+    let refs: Vec<String> = report
+        .deferred
+        .iter()
+        .map(|deferred| deferred.pallet.clone())
+        .filter(|wire| held(wire))
+        .collect();
     (!refs.is_empty()).then_some(TaintHold { unread: tainted.unread, refs })
 }
 
@@ -2943,7 +3570,13 @@ enum RedactionsJudged {
 /// # Returns
 /// * `Some(RedactionsJudged)` - What was judged of `redactions`, when the office's own judgment
 ///                              got that far.
-fn rebuild_office(state: &MetaState, redactions: Option<&MetaState>, tainted: &Tainted, pass: Pass, report: &mut Repair) -> Option<RedactionsJudged> {
+fn rebuild_office(
+    state: &MetaState,
+    redactions: Option<&MetaState>,
+    tainted: &Tainted,
+    pass: Pass,
+    report: &mut Repair,
+) -> Option<RedactionsJudged> {
     let (head, source) = match choose_meta(state, tainted) {
         Ok(chosen) => chosen,
         Err((reason, candidates, owner)) => {
@@ -2975,19 +3608,32 @@ fn rebuild_office(state: &MetaState, redactions: Option<&MetaState>, tainted: &T
         None => None,
         Some(redactions) => {
             let refused = |why: &str, unjudged: MetaRefusal| {
-                (format!(
-                    "it is checked against the redactions, and the ref of pallet \"{}\" is damaged too, {}: set that first",
-                    redactions.wire(), why
-                ), RedactionsJudged::Refused(unjudged.0, unjudged.1, unjudged.2))
+                (
+                    format!(
+                        "it is checked against the redactions, and the ref of pallet \"{}\" is damaged too, {}: set that first",
+                        redactions.wire(),
+                        why
+                    ),
+                    RedactionsJudged::Refused(unjudged.0, unjudged.1, unjudged.2),
+                )
             };
             let outcome = match choose_meta(redactions, tainted) {
                 Err(unjudged) => Err(refused("and heal chose no head for it", unjudged)),
                 Ok((chosen, chosen_source)) => {
-                    match verify_meta_against(crate::util::redaction_utils::REDACTIONS_PALLET_NAME, &chosen, Some(&judged_anchor), Some(&head)) {
+                    match verify_meta_against(
+                        crate::util::redaction_utils::REDACTIONS_PALLET_NAME,
+                        &chosen,
+                        Some(&judged_anchor),
+                        Some(&head),
+                    ) {
                         Ok(()) => Ok((judged_redactions(redactions, chosen), chosen_source)),
                         Err((reason, owner)) => Err(refused(
                             "with no head heal can verify",
-                            (reason, vec![Candidate { head: chosen, source: chosen_source.to_string() }], owner),
+                            (
+                                reason,
+                                vec![Candidate { head: chosen, source: chosen_source.to_string() }],
+                                owner,
+                            ),
                         )),
                     }
                 }
@@ -2995,7 +3641,14 @@ fn rebuild_office(state: &MetaState, redactions: Option<&MetaState>, tainted: &T
             match outcome {
                 Ok(judged) => Some(judged),
                 Err((reason, unjudged)) => {
-                    refuse_in(report, state, pass, reason, candidates(), Owner::Cascade(redactions.wire()));
+                    refuse_in(
+                        report,
+                        state,
+                        pass,
+                        reason,
+                        candidates(),
+                        Owner::Cascade(redactions.wire()),
+                    );
                     return Some(unjudged);
                 }
             }
@@ -3008,12 +3661,23 @@ fn rebuild_office(state: &MetaState, redactions: Option<&MetaState>, tainted: &T
         pallets: pallet_utils::PalletsPrecondition::NotConsumed,
     };
 
-    write_meta_rebuild(state, head, source, &preconditions, judged.as_ref().map(|(judged, _)| judged), pass, report);
+    write_meta_rebuild(
+        state,
+        head,
+        source,
+        &preconditions,
+        judged.as_ref().map(|(judged, _)| judged),
+        pass,
+        report,
+    );
     judged.map(|(judged, source)| RedactionsJudged::Verified(judged, source))
 }
 
 /// Damaged `@redactions` ref `state` as heal judged it, to be rebuilt at `head`.
-fn judged_redactions(state: &MetaState, head: String) -> crate::util::redaction_utils::JudgedRedactions {
+fn judged_redactions(
+    state: &MetaState,
+    head: String,
+) -> crate::util::redaction_utils::JudgedRedactions {
     crate::util::redaction_utils::JudgedRedactions {
         head,
         damage: state.damage().expect("only a damaged @redactions is judged"),
@@ -3031,7 +3695,14 @@ fn lifted_step(reason: &str) -> Option<String> {
 
 /// Refuse meta ref `state` for `reason`, listing `candidates`: in [`Pass::AfterTaint`]; the pass
 /// before the taint recovery defers it to that pass instead.
-fn refuse_in(report: &mut Repair, state: &MetaState, pass: Pass, reason: String, candidates: Vec<Candidate>, owner: Owner) {
+fn refuse_in(
+    report: &mut Repair,
+    state: &MetaState,
+    pass: Pass,
+    reason: String,
+    candidates: Vec<Candidate>,
+    owner: Owner,
+) {
     // The refusal's step is its owner's (meta_step), so every frame keeps only its message. An
     // unread one's way out is the first step a frame of its reason names other than heal itself
     // (the very command that refused), carried as the owner's step; so is an unwritten one's.
@@ -3040,7 +3711,11 @@ fn refuse_in(report: &mut Repair, state: &MetaState, pass: Pass, reason: String,
         Owner::Unwritten(None) => Owner::Unwritten(lifted_step(&reason)),
         owner => owner,
     };
-    let meta = MetaVerdict { owner, damage: state.damage().expect("only a damaged meta ref is refused"), copy: state.copy.clone() };
+    let meta = MetaVerdict {
+        owner,
+        damage: state.damage().expect("only a damaged meta ref is refused"),
+        copy: state.copy.clone(),
+    };
     let reason = crate::error::frames_without_steps(&reason);
     let refused = Refused { pallet: state.wire(), reason, candidates, meta: Some(meta) };
     match pass {
@@ -3095,7 +3770,11 @@ thread_local! {
 /// Read back the ref of pallet `name` after heal wrote it at `head`.
 fn read_back(namespace: PalletNamespace, name: &str, head: &str) -> ReadBack {
     #[cfg(test)]
-    READS_BACK.with(|reads| reads.borrow_mut().push(pallet_utils::PalletRef { namespace, name: name.to_string() }.to_wire()));
+    READS_BACK.with(|reads| {
+        reads
+            .borrow_mut()
+            .push(pallet_utils::PalletRef { namespace, name: name.to_string() }.to_wire())
+    });
     #[cfg(test)]
     if READ_BACK_UNREAD.with(|unread| unread.replace(unread.get().saturating_sub(1)) > 0) {
         return ReadBack::Unread("the read was refused for the test".to_string());
@@ -3106,7 +3785,11 @@ fn read_back(namespace: PalletNamespace, name: &str, head: &str) -> ReadBack {
     }
 
     match pallet_utils::read_file_state(&pallet_utils::get_pallet_ref_path(namespace, name)) {
-        Ok(pallet_utils::MetaCopyState::Bytes(bytes)) if pallet_utils::parse_ref_bytes(&bytes).as_deref() == Some(head) => ReadBack::Landed,
+        Ok(pallet_utils::MetaCopyState::Bytes(bytes))
+            if pallet_utils::parse_ref_bytes(&bytes).as_deref() == Some(head) =>
+        {
+            ReadBack::Landed
+        }
         Ok(_) => ReadBack::Elsewhere,
         Err(why) => ReadBack::Unread(why),
     }
@@ -3131,13 +3814,15 @@ fn unwritten_reason(head: &str, error: &RefUpdateError, read: &ReadBack) -> Stri
 ///
 /// # Returns
 /// * `true` - If the pass stops here (`report.stopped` says why).
-fn write_meta_rebuild(state: &MetaState,
-                      head: String,
-                      source: &str,
-                      preconditions: &pallet_utils::RefPreconditions,
-                      judged: Option<&crate::util::redaction_utils::JudgedRedactions>,
-                      pass: Pass,
-                      report: &mut Repair) -> bool {
+fn write_meta_rebuild(
+    state: &MetaState,
+    head: String,
+    source: &str,
+    preconditions: &pallet_utils::RefPreconditions,
+    judged: Option<&crate::util::redaction_utils::JudgedRedactions>,
+    pass: Pass,
+    report: &mut Repair,
+) -> bool {
     let damage = state.damage().expect("only a damaged ref is rebuilt");
     // A ref rebuilt over a head the store decided is gone loses the only record of that head. So
     // the head it named is noted before the write, in the past tense: the state heal judged and
@@ -3149,10 +3834,16 @@ fn write_meta_rebuild(state: &MetaState,
         _ => None,
     };
     if let Some(gone) = gone {
-        push_note(&mut report.notes, format!(
-            "The ref of pallet \"{}\" named {}, which was not in the store, when heal set out to rebuild it at {} from {}.",
-            state.wire(), gone, head, source
-        ));
+        push_note(
+            &mut report.notes,
+            format!(
+                "The ref of pallet \"{}\" named {}, which was not in the store, when heal set out to rebuild it at {} from {}.",
+                state.wire(),
+                gone,
+                head,
+                source
+            ),
+        );
     }
     #[cfg(test)]
     let refused = META_WRITE_REFUSED.with(|refused| refused.borrow_mut().take());
@@ -3160,12 +3851,29 @@ fn write_meta_rebuild(state: &MetaState,
     let refused: Option<String> = None;
     let written = match refused {
         Some(error) => Err(RefUpdateError::Failed(error)),
-        None => pallet_utils::repair_meta_pallet_head(&state.name, &damage, &state.copy, &head, preconditions, judged),
+        None => pallet_utils::repair_meta_pallet_head(
+            &state.name,
+            &damage,
+            &state.copy,
+            &head,
+            preconditions,
+            judged,
+        ),
     };
 
     let mut read = read_back(PalletNamespace::Meta, &state.name, &head);
-    let attempt = WriteAttempt::of_ref(pass, Judging::DamagedRef, PalletNamespace::Meta, &state.name, &head, written.as_ref().err(), &read);
-    if let Some((_, settled)) = attempt.and_then(|attempt| settle_attempts(vec![attempt], report).pop()) {
+    let attempt = WriteAttempt::of_ref(
+        pass,
+        Judging::DamagedRef,
+        PalletNamespace::Meta,
+        &state.name,
+        &head,
+        written.as_ref().err(),
+        &read,
+    );
+    if let Some((_, settled)) =
+        attempt.and_then(|attempt| settle_attempts(vec![attempt], report).pop())
+    {
         read = settled;
     }
 
@@ -3182,20 +3890,35 @@ fn write_meta_rebuild(state: &MetaState,
         }
         // As in the user pass.
         _ if matches!(read, ReadBack::Landed) => {
-            landed(report, PalletNamespace::Meta, &state.name, head, source.to_string(), written.as_ref().err());
+            landed(
+                report,
+                PalletNamespace::Meta,
+                &state.name,
+                head,
+                source.to_string(),
+                written.as_ref().err(),
+            );
             return false;
         }
         // A precondition that moved is heal's own race: a later heal judges the ref afresh.
-        Err(error @ (RefUpdateError::Moved(_) | RefUpdateError::OfficeMoved { .. } | RefUpdateError::AnchorMoved
-            | RefUpdateError::PalletsMoved { .. } | RefUpdateError::WitnessMoved { .. })) =>
-            (format!("the rebuild at {} was not written: {}", head, error), Owner::Again),
+        Err(
+            error @ (RefUpdateError::Moved(_)
+            | RefUpdateError::OfficeMoved { .. }
+            | RefUpdateError::AnchorMoved
+            | RefUpdateError::PalletsMoved { .. }
+            | RefUpdateError::WitnessMoved { .. }),
+        ) => (format!("the rebuild at {} was not written: {}", head, error), Owner::Again),
         // Any other refusal may meet heal the same way on every rerun (a full disk, a folder it
         // may not write, a head the write itself refuses), so its way out is to settle why,
         // which a passing fault needs nothing for.
         Err(error) => (unwritten_reason(&head, &error, &read), Owner::Unwritten(None)),
         // Written, but its ref could not be read back: no answer on whether it landed.
         Ok(()) if matches!(read, ReadBack::Unread(_)) => (
-            format!("the rebuild at {} was written, but its ref could not be read back: {}", head, read.unread().unwrap_or_default()),
+            format!(
+                "the rebuild at {} was written, but its ref could not be read back: {}",
+                head,
+                read.unread().unwrap_or_default()
+            ),
             Owner::Unwritten(None),
         ),
         // Written, and the ref reads at another head: it moved under heal.
@@ -3205,12 +3928,23 @@ fn write_meta_rebuild(state: &MetaState,
     // The pass after the taint recovery keeps a deferral only for a ref it leaves unjudged, so a
     // deferral is not where the outcome of a write this pass attempted can rest: it is noted too.
     if pass == Pass::BeforeTaint {
-        push_note(&mut report.notes, format!(
-            "The pass before the taint recovery left the ref of pallet \"{}\" for the pass after it: {}.",
-            state.wire(), crate::error::frames_without_steps(&reason).trim_end_matches('.')
-        ));
+        push_note(
+            &mut report.notes,
+            format!(
+                "The pass before the taint recovery left the ref of pallet \"{}\" for the pass after it: {}.",
+                state.wire(),
+                crate::error::frames_without_steps(&reason).trim_end_matches('.')
+            ),
+        );
     }
-    refuse_in(report, state, pass, reason, vec![Candidate { head, source: source.to_string() }], owner);
+    refuse_in(
+        report,
+        state,
+        pass,
+        reason,
+        vec![Candidate { head, source: source.to_string() }],
+        owner,
+    );
     stops
 }
 
@@ -3218,19 +3952,31 @@ fn write_meta_rebuild(state: &MetaState,
 /// before its write and stopped the pass: their refusal, said where the pass stopped, carries the
 /// detail and the step.
 fn tombstones_stopped_reason(head: &str) -> String {
-    format!("the rebuild at {} was not written: the damaged tombstones refused it, and the pass stopped there", head)
+    format!(
+        "the rebuild at {} was not written: the damaged tombstones refused it, and the pass stopped there",
+        head
+    )
 }
 
 /// Why a user pass refuses the rebuild at `head` over damaged tombstones, which it read before
 /// writing anything: their refusal, which ends the run, carries the detail and the step.
 fn tombstones_unattempted_reason(head: &str) -> String {
-    format!("the rebuild at {} was not attempted: the tombstones are damaged, which stop the run", head)
+    format!(
+        "the rebuild at {} was not attempted: the tombstones are damaged, which stop the run",
+        head
+    )
 }
 
 /// Step 3 of [`repair_meta`], over the meta refs as the steps before it left them. The office is
 /// skipped when step 1 judged it (`office_judged`), which reported it; `judged` is what step 1
 /// judged of a damaged `@redactions` beside it.
-fn repair_other_meta(pass: Pass, office_judged: bool, judged: Option<RedactionsJudged>, tainted: &mut Option<Tainted>, report: &mut Repair) {
+fn repair_other_meta(
+    pass: Pass,
+    office_judged: bool,
+    judged: Option<RedactionsJudged>,
+    tainted: &mut Option<Tainted>,
+    report: &mut Repair,
+) {
     // This runs after the trust repair and writes neither trust file nor the office ref (an
     // office met here is refused), so the trust state's remedy holds throughout.
     let _remedy = RemedyScope::enter();
@@ -3240,13 +3986,16 @@ fn repair_other_meta(pass: Pass, office_judged: bool, judged: Option<RedactionsJ
         *tainted = Some(Tainted::read(&mut report.notes));
     }
 
-    let mut blocking: Vec<String> = states.iter()
+    let mut blocking: Vec<String> = states
+        .iter()
         .filter(|state| state.damage().is_some() && is_office(state))
         .map(MetaState::wire)
         .collect();
 
     // Every other meta ref's rebuild is checked against the redactions, so @redactions goes first.
-    if let Some(state) = states.iter().find(|state| state.damage().is_some() && is_redactions(state)) {
+    if let Some(state) =
+        states.iter().find(|state| state.damage().is_some() && is_redactions(state))
+    {
         let tainted = tainted.as_ref().expect("read when a ref is damaged");
 
         if !rebuild_redactions(state, &blocking, judged, tainted, pass, report) {
@@ -3261,7 +4010,11 @@ fn repair_other_meta(pass: Pass, office_judged: bool, judged: Option<RedactionsJ
     for state in &states {
         if state.damage().is_none() {
             if let Some(head) = state.reference.as_deref().and_then(pallet_utils::parse_ref_bytes) {
-                if state.copy != pallet_utils::MetaCopyState::Bytes(state.reference.clone().unwrap_or_default()) {
+                if state.copy
+                    != pallet_utils::MetaCopyState::Bytes(
+                        state.reference.clone().unwrap_or_default(),
+                    )
+                {
                     mend_copy(&state.judged(), &head, pass, report);
                 }
             }
@@ -3273,7 +4026,9 @@ fn repair_other_meta(pass: Pass, office_judged: bool, judged: Option<RedactionsJ
             continue;
         }
 
-        let mut refuse = |reason: String, candidates: Vec<Candidate>, owner: Owner| refuse_in(report, state, pass, reason, candidates, owner);
+        let mut refuse = |reason: String, candidates: Vec<Candidate>, owner: Owner| {
+            refuse_in(report, state, pass, reason, candidates, owner)
+        };
 
         let choice = choose_meta(state, tainted.as_ref().expect("read when a ref is damaged"));
 
@@ -3298,10 +4053,18 @@ fn repair_other_meta(pass: Pass, office_judged: bool, judged: Option<RedactionsJ
         let candidates = vec![Candidate { head: head.clone(), source: source.to_string() }];
 
         if !blocking.is_empty() {
-            refuse(format!(
-                "it is verified against the office and checked against the redactions, and the ref of {} is damaged too: set that first",
-                blocking.iter().map(|wire| format!("pallet \"{}\"", wire)).collect::<Vec<_>>().join(" and ")
-            ), candidates, Owner::Cascade(blocking[0].clone()));
+            refuse(
+                format!(
+                    "it is verified against the office and checked against the redactions, and the ref of {} is damaged too: set that first",
+                    blocking
+                        .iter()
+                        .map(|wire| format!("pallet \"{}\"", wire))
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                ),
+                candidates,
+                Owner::Cascade(blocking[0].clone()),
+            );
             continue;
         }
 
@@ -3328,7 +4091,14 @@ fn repair_other_meta(pass: Pass, office_judged: bool, judged: Option<RedactionsJ
 ///
 /// # Returns
 /// * `true` - If the ref was rebuilt.
-fn rebuild_redactions(state: &MetaState, blocking: &[String], judged: Option<RedactionsJudged>, tainted: &Tainted, pass: Pass, report: &mut Repair) -> bool {
+fn rebuild_redactions(
+    state: &MetaState,
+    blocking: &[String],
+    judged: Option<RedactionsJudged>,
+    tainted: &Tainted,
+    pass: Pass,
+    report: &mut Repair,
+) -> bool {
     let judged = match judged {
         Some(RedactionsJudged::Refused(reason, candidates, owner)) => {
             refuse_in(report, state, pass, reason, candidates, owner);
@@ -3340,16 +4110,29 @@ fn rebuild_redactions(state: &MetaState, blocking: &[String], judged: Option<Red
 
     if !blocking.is_empty() {
         let candidates = match &judged {
-            Some((judged, source)) => vec![Candidate { head: judged.head.clone(), source: source.to_string() }],
+            Some((judged, source)) => {
+                vec![Candidate { head: judged.head.clone(), source: source.to_string() }]
+            }
             None => match choose_meta(state, tainted) {
                 Ok((head, source)) => vec![Candidate { head, source: source.to_string() }],
                 Err((_, candidates, _)) => candidates,
             },
         };
-        refuse_in(report, state, pass, format!(
-            "it is verified against the office, and the ref of {} is damaged too: set that first",
-            blocking.iter().map(|wire| format!("pallet \"{}\"", wire)).collect::<Vec<_>>().join(" and ")
-        ), candidates, Owner::Cascade(blocking[0].clone()));
+        refuse_in(
+            report,
+            state,
+            pass,
+            format!(
+                "it is verified against the office, and the ref of {} is damaged too: set that first",
+                blocking
+                    .iter()
+                    .map(|wire| format!("pallet \"{}\"", wire))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            ),
+            candidates,
+            Owner::Cascade(blocking[0].clone()),
+        );
         return false;
     }
 
@@ -3362,7 +4145,14 @@ fn rebuild_redactions(state: &MetaState, blocking: &[String], judged: Option<Red
                     Ok((head, source)) => vec![Candidate { head, source: source.to_string() }],
                     Err((_, candidates, _)) => candidates,
                 };
-                refuse_in(report, state, pass, "it changed while heal ran".to_string(), candidates, Owner::Again);
+                refuse_in(
+                    report,
+                    state,
+                    pass,
+                    "it changed while heal ran".to_string(),
+                    candidates,
+                    Owner::Again,
+                );
                 return false;
             }
             (judged, source)
@@ -3379,13 +4169,28 @@ fn rebuild_redactions(state: &MetaState, blocking: &[String], judged: Option<Red
     let preconditions = match verify_meta_head(&state.name, &judged.head) {
         Ok(preconditions) => preconditions,
         Err((reason, owner)) => {
-            refuse_in(report, state, pass, reason, vec![Candidate { head: judged.head.clone(), source: source.to_string() }], owner);
+            refuse_in(
+                report,
+                state,
+                pass,
+                reason,
+                vec![Candidate { head: judged.head.clone(), source: source.to_string() }],
+                owner,
+            );
             return false;
         }
     };
 
     let before = report.rebuilt.len();
-    write_meta_rebuild(state, judged.head.clone(), source, &preconditions, Some(&judged), pass, report);
+    write_meta_rebuild(
+        state,
+        judged.head.clone(),
+        source,
+        &preconditions,
+        Some(&judged),
+        pass,
+        report,
+    );
 
     report.rebuilt.len() > before
 }
@@ -3417,13 +4222,29 @@ mod tests {
             let set = set_damaged_ref("main", &head, &mut notes);
             TRUSTED_REFUSED.with(|refused| refused.set(false));
 
-            assert_eq!(set.err().as_deref(), Some("the trust check was refused for the test"), "served {}", served);
+            assert_eq!(
+                set.err().as_deref(),
+                Some("the trust check was refused for the test"),
+                "served {}",
+                served
+            );
             let note = match served {
-                true => format!("This warehouse is served, and the ref of pallet \"main\" names {}, which is not in the store, so {} could not be checked against it: its clones may rely on that parcel, and setting the ref replaces those bytes, which are not kept.", gone, head),
-                false => format!("The ref of pallet \"main\" names {}, which is not in the store; setting the ref replaces those bytes, which are not kept.", gone),
+                true => format!(
+                    "This warehouse is served, and the ref of pallet \"main\" names {}, which is not in the store, so {} could not be checked against it: its clones may rely on that parcel, and setting the ref replaces those bytes, which are not kept.",
+                    gone, head
+                ),
+                false => format!(
+                    "The ref of pallet \"main\" names {}, which is not in the store; setting the ref replaces those bytes, which are not kept.",
+                    gone
+                ),
             };
             assert!(notes.contains(&note), "served {}: {:?}", served, notes);
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes, "served {}: the ref is left alone", served);
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                bytes,
+                "served {}: the ref is left alone",
+                served
+            );
         }
     }
 
@@ -3441,7 +4262,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_user_rebuild_says_what_its_write_did() {
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::reset_activation_for_test();
         let (_root, _scope) = scratch("ref-heal-user-write");
         let head = stub_parcel("head");
@@ -3457,10 +4280,21 @@ mod tests {
         READ_BACK_UNREAD.with(|unread| unread.set(0));
         TRUSTED_REFUSED.with(|refused| refused.set(false));
         let before = before.unwrap();
-        assert!(before.refused.is_empty() && before.rebuilt.is_empty(), "the first pass leaves it: {:?}", before.refused);
+        assert!(
+            before.refused.is_empty() && before.rebuilt.is_empty(),
+            "the first pass leaves it: {:?}",
+            before.refused
+        );
         let after = after.unwrap();
-        let main = after.refused.iter().find(|refused| refused.pallet == "main").expect("main is refused");
-        assert_eq!(main.reason, format!("the rebuild at {} was not written: the trust check was refused for the test", head));
+        let main =
+            after.refused.iter().find(|refused| refused.pallet == "main").expect("main is refused");
+        assert_eq!(
+            main.reason,
+            format!(
+                "the rebuild at {} was not written: the trust check was refused for the test",
+                head
+            )
+        );
         assert_eq!(std::fs::read(&path).unwrap(), &head.as_bytes()[..20], "the ref is left alone");
 
         let folder = path.parent().unwrap().to_path_buf();
@@ -3469,9 +4303,24 @@ mod tests {
             repair(Pass::AfterTaint).unwrap()
         };
         assert!(rebuilt.refused.is_empty(), "{:?}", rebuilt.refused);
-        assert_eq!(rebuilt.rebuilt.iter().map(|rebuilt| (rebuilt.pallet.as_str(), rebuilt.head.as_str())).collect::<Vec<_>>(), vec![("main", head.as_str())]);
-        let said = format!("The ref of pallet \"main\" was rebuilt at {}, though its write reported: ", head);
-        assert!(rebuilt.notes.iter().any(|note| note.starts_with(&said) && note.contains("injected directory-sync failure for")), "{:?}", rebuilt.notes);
+        assert_eq!(
+            rebuilt
+                .rebuilt
+                .iter()
+                .map(|rebuilt| (rebuilt.pallet.as_str(), rebuilt.head.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("main", head.as_str())]
+        );
+        let said = format!(
+            "The ref of pallet \"main\" was rebuilt at {}, though its write reported: ",
+            head
+        );
+        assert!(
+            rebuilt.notes.iter().any(|note| note.starts_with(&said)
+                && note.contains("injected directory-sync failure for")),
+            "{:?}",
+            rebuilt.notes
+        );
         assert_eq!(pallet_utils::get_pallet_head("main").unwrap().as_deref(), Some(head.as_str()));
 
         // Landed, its folder not synced and no taint recording that: the pass that wrote it, the
@@ -3482,12 +4331,33 @@ mod tests {
             let _fault = crate::util::file_utils::SyncDirFaultGuard::failing_exactly_once(&folder);
             let _taint = crate::util::file_utils::TaintRecordFaultGuard::failing();
             let mended = repair(Pass::BeforeTaint).unwrap();
-            (mended, crate::util::file_utils::sync_dir_attempts().into_iter().filter(|synced| *synced == folder).count())
+            (
+                mended,
+                crate::util::file_utils::sync_dir_attempts()
+                    .into_iter()
+                    .filter(|synced| *synced == folder)
+                    .count(),
+            )
         };
         assert_eq!(syncs, 2, "the write's sync, then heal's own");
         assert!(mended.undurable.is_empty(), "{:?}", mended.undurable);
-        assert_eq!(mended.rebuilt.iter().map(|rebuilt| (rebuilt.pallet.as_str(), rebuilt.head.as_str())).collect::<Vec<_>>(), vec![("main", head.as_str())]);
-        assert!(mended.notes.iter().any(|note| note.starts_with(&said) && note.contains("injected taint-record failure")), "{:?}", mended.notes);
+        assert_eq!(
+            mended
+                .rebuilt
+                .iter()
+                .map(|rebuilt| (rebuilt.pallet.as_str(), rebuilt.head.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("main", head.as_str())]
+        );
+        assert!(
+            mended
+                .notes
+                .iter()
+                .any(|note| note.starts_with(&said)
+                    && note.contains("injected taint-record failure")),
+            "{:?}",
+            mended.notes
+        );
 
         // Neither that sync nor a taint recording it holds: the first pass says so, since the
         // second reads the ref as undamaged and says nothing. Mutation: drop the sentence, as the
@@ -3499,14 +4369,22 @@ mod tests {
             (repair(Pass::BeforeTaint).unwrap(), repair(Pass::AfterTaint).unwrap())
         };
         assert!(before.rebuilt.is_empty() && before.refused.is_empty(), "{:?}", before);
-        assert_eq!(before.undurable, vec![format!(
-            "The ref of pallet \"main\" was rebuilt at {}, but its ref is not durable: injected directory-sync failure for \"{}\" \
+        assert_eq!(
+            before.undurable,
+            vec![format!(
+                "The ref of pallet \"main\" was rebuilt at {}, but its ref is not durable: injected directory-sync failure for \"{}\" \
             (additionally, while recording a durability taint for the affected object(s): injected taint-record failure). Heal synced \
             its folder again, and neither that sync nor a taint recording it held, so a crash can still lose the rebuild. Every \
             heal syncs the folder of every ref first, so once what stopped the sync is fixed, running \"forklift heal\" again syncs it again.",
-            head, folder.to_string_lossy()
-        )]);
-        assert!(after.rebuilt.is_empty() && after.refused.is_empty() && after.undurable.is_empty(), "{:?}", after);
+                head,
+                folder.to_string_lossy()
+            )]
+        );
+        assert!(
+            after.rebuilt.is_empty() && after.refused.is_empty() && after.undurable.is_empty(),
+            "{:?}",
+            after
+        );
         assert_eq!(pallet_utils::get_pallet_head("main").unwrap().as_deref(), Some(head.as_str()));
 
         // Over damaged tombstones a pass writes nothing and stops, which ends the run in either
@@ -3517,23 +4395,48 @@ mod tests {
         // taint recovery, red; list nothing unjudged → alpha and zeta unnamed, red.
         std::fs::write(&path, &head.as_bytes()[..20]).unwrap();
         for other in ["alpha", "zeta"] {
-            std::fs::write(pallet_utils::get_pallet_ref_path(PalletNamespace::User, other), b"not a head\n").unwrap();
+            std::fs::write(
+                pallet_utils::get_pallet_ref_path(PalletNamespace::User, other),
+                b"not a head\n",
+            )
+            .unwrap();
         }
         let served = crate::util::tombstone_utils::served_path();
         let mark = std::fs::read(&served).ok();
         std::fs::write(&served, b"not a served mark").unwrap();
-        let reason = format!("the rebuild at {} was not attempted: the tombstones are damaged, which stop the run", head);
+        let reason = format!(
+            "the rebuild at {} was not attempted: the tombstones are damaged, which stop the run",
+            head
+        );
         let nothing = "nothing in this warehouse names its head";
         for (pass, refused, unjudged) in [
             (Pass::BeforeTaint, vec![("main", reason.as_str())], vec!["alpha", "zeta"]),
-            (Pass::AfterTaint, vec![("alpha", nothing), ("main", reason.as_str()), ("zeta", nothing)], vec![]),
+            (
+                Pass::AfterTaint,
+                vec![("alpha", nothing), ("main", reason.as_str()), ("zeta", nothing)],
+                vec![],
+            ),
         ] {
             let stopped = repair(pass).unwrap();
-            assert!(stopped.stopped.as_deref().is_some_and(crate::util::tombstone_utils::is_damage), "{:?}: {:?}", pass, stopped.stopped);
-            let said: Vec<_> = stopped.refused.iter().map(|refused| (refused.pallet.as_str(), refused.reason.as_str())).collect();
+            assert!(
+                stopped.stopped.as_deref().is_some_and(crate::util::tombstone_utils::is_damage),
+                "{:?}: {:?}",
+                pass,
+                stopped.stopped
+            );
+            let said: Vec<_> = stopped
+                .refused
+                .iter()
+                .map(|refused| (refused.pallet.as_str(), refused.reason.as_str()))
+                .collect();
             assert_eq!(said, refused, "{:?}", pass);
             assert_eq!(stopped.unjudged, unjudged, "{:?}", pass);
-            assert_eq!(std::fs::read(&path).unwrap(), &head.as_bytes()[..20], "{:?}: the ref is left alone", pass);
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                &head.as_bytes()[..20],
+                "{:?}: the ref is left alone",
+                pass
+            );
         }
 
         // Only a ref the pass would write stops it: with none, it refuses as it would over sound
@@ -3542,7 +4445,10 @@ mod tests {
         std::fs::write(&path, format!("{}\n", head)).unwrap();
         let unstopped = repair(Pass::AfterTaint).unwrap();
         assert_eq!(unstopped.stopped, None);
-        assert_eq!(unstopped.refused.iter().map(|refused| refused.pallet.as_str()).collect::<Vec<_>>(), vec!["alpha", "zeta"]);
+        assert_eq!(
+            unstopped.refused.iter().map(|refused| refused.pallet.as_str()).collect::<Vec<_>>(),
+            vec!["alpha", "zeta"]
+        );
         assert!(unstopped.unjudged.is_empty(), "{:?}", unstopped.unjudged);
 
         // Tombstones damaged after the pass read them refuse the write, which is then a failed
@@ -3558,9 +4464,22 @@ mod tests {
             USER_WRITE_REFUSED.with(|refused| *refused.borrow_mut() = Some(damage.clone()));
             let raced = repair(pass).unwrap();
             assert_eq!(raced.stopped, None, "{:?}", pass);
-            let main: Vec<_> = raced.refused.iter().filter(|refused| refused.pallet == "main").map(|refused| refused.reason.as_str()).collect();
+            let main: Vec<_> = raced
+                .refused
+                .iter()
+                .filter(|refused| refused.pallet == "main")
+                .map(|refused| refused.reason.as_str())
+                .collect();
             let written = format!("the rebuild at {} was not written: {}", head, damage);
-            assert_eq!(main, match pass { Pass::BeforeTaint => vec![], Pass::AfterTaint => vec![written.as_str()] }, "{:?}", pass);
+            assert_eq!(
+                main,
+                match pass {
+                    Pass::BeforeTaint => vec![],
+                    Pass::AfterTaint => vec![written.as_str()],
+                },
+                "{:?}",
+                pass
+            );
         }
     }
 
@@ -3572,13 +4491,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_user_rebuild_syncs_its_copy_folder_again() {
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::reset_activation_for_test();
         let (_root, _scope) = scratch("ref-heal-user-copy-sync");
         let head = stub_parcel("head");
         let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "main");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let copy_path = pallet_utils::copy_durable_path(PalletNamespace::User, "main").as_path().to_path_buf();
+        let copy_path =
+            pallet_utils::copy_durable_path(PalletNamespace::User, "main").as_path().to_path_buf();
         let copies = copy_path.parent().unwrap().to_path_buf();
         assert_ne!(copies, path.parent().unwrap(), "the copy's folder is not the ref's");
 
@@ -3588,12 +4510,29 @@ mod tests {
             let _fault = crate::util::file_utils::SyncDirFaultGuard::failing_exactly_once(&copies);
             let _taint = crate::util::file_utils::TaintRecordFaultGuard::failing();
             let mended = repair(Pass::BeforeTaint).unwrap();
-            (mended, crate::util::file_utils::sync_dir_attempts().into_iter().filter(|synced| *synced == copies).count())
+            (
+                mended,
+                crate::util::file_utils::sync_dir_attempts()
+                    .into_iter()
+                    .filter(|synced| *synced == copies)
+                    .count(),
+            )
         };
-        assert_eq!(std::fs::read(&copy_path).unwrap(), format!("{}\n", head).into_bytes(), "the copy was written");
+        assert_eq!(
+            std::fs::read(&copy_path).unwrap(),
+            format!("{}\n", head).into_bytes(),
+            "the copy was written"
+        );
         assert_eq!(syncs, 2, "the write's sync, then heal's own");
         assert!(mended.undurable.is_empty(), "{:?}", mended.undurable);
-        assert_eq!(mended.rebuilt.iter().map(|rebuilt| (rebuilt.pallet.as_str(), rebuilt.head.as_str())).collect::<Vec<_>>(), vec![("main", head.as_str())]);
+        assert_eq!(
+            mended
+                .rebuilt
+                .iter()
+                .map(|rebuilt| (rebuilt.pallet.as_str(), rebuilt.head.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("main", head.as_str())]
+        );
 
         // The re-sync fails too: the copy is named as what is not durable.
         crate::util::file_utils::remove_file(&copy_path).unwrap();
@@ -3603,9 +4542,17 @@ mod tests {
             let _taint = crate::util::file_utils::TaintRecordFaultGuard::failing();
             repair(Pass::BeforeTaint).unwrap()
         };
-        let said = format!("The ref of pallet \"main\" was rebuilt at {}, but its copy is not durable: injected directory-sync failure for \"{}\"", head, copies.to_string_lossy());
+        let said = format!(
+            "The ref of pallet \"main\" was rebuilt at {}, but its copy is not durable: injected directory-sync failure for \"{}\"",
+            head,
+            copies.to_string_lossy()
+        );
         assert!(before.rebuilt.is_empty(), "{:?}", before.rebuilt);
-        assert!(before.undurable.len() == 1 && before.undurable[0].starts_with(&said), "{:?}", before.undurable);
+        assert!(
+            before.undurable.len() == 1 && before.undurable[0].starts_with(&said),
+            "{:?}",
+            before.undurable
+        );
     }
 
     // A rebuild's write compares the copy, in its hold, with what heal read when it judged the
@@ -3617,7 +4564,9 @@ mod tests {
     // rebuilt, red.
     #[test]
     fn a_user_rebuild_refuses_a_copy_changed_since_it_was_judged() {
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::reset_activation_for_test();
         let (_root, _scope) = scratch("ref-heal-user-copy-moved");
         let head = stub_parcel("head");
@@ -3626,7 +4575,8 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         // Damaged, its bytes still naming the head, and no copy when heal judges it.
         std::fs::write(&path, &head.as_bytes()[..20]).unwrap();
-        let copy = pallet_utils::copy_durable_path(PalletNamespace::User, "main").as_path().to_path_buf();
+        let copy =
+            pallet_utils::copy_durable_path(PalletNamespace::User, "main").as_path().to_path_buf();
         let meta_copy = pallet_utils::get_meta_copy_path("main");
         let planted = format!("{}\n", other);
 
@@ -3638,14 +4588,37 @@ mod tests {
             });
             let raced = repair(pass).unwrap();
             assert!(raced.rebuilt.is_empty(), "{:?}: {:?}", pass, raced.rebuilt);
-            let main: Vec<_> = raced.refused.iter().filter(|refused| refused.pallet == "main").map(|refused| refused.reason.clone()).collect();
+            let main: Vec<_> = raced
+                .refused
+                .iter()
+                .filter(|refused| refused.pallet == "main")
+                .map(|refused| refused.reason.clone())
+                .collect();
             let moved = format!(
                 "the rebuild at {} was not written: Another bay or process moved pallet \"main\" while this command ran (it expected no head, found no head); this command did not move it.",
                 head
             );
-            assert_eq!(main, match pass { Pass::BeforeTaint => vec![], Pass::AfterTaint => vec![moved] }, "{:?}", pass);
-            assert_eq!(std::fs::read(&path).unwrap(), &head.as_bytes()[..20], "{:?}: the ref is left alone", pass);
-            assert_eq!(std::fs::read_to_string(&copy).unwrap(), planted, "{:?}: the copy is left as it was changed", pass);
+            assert_eq!(
+                main,
+                match pass {
+                    Pass::BeforeTaint => vec![],
+                    Pass::AfterTaint => vec![moved],
+                },
+                "{:?}",
+                pass
+            );
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                &head.as_bytes()[..20],
+                "{:?}: the ref is left alone",
+                pass
+            );
+            assert_eq!(
+                std::fs::read_to_string(&copy).unwrap(),
+                planted,
+                "{:?}: the copy is left as it was changed",
+                pass
+            );
             assert!(!meta_copy.exists(), "{:?}: the meta copy's path stays absent", pass);
             crate::util::file_utils::remove_file(&copy).unwrap();
         }
@@ -3666,14 +4639,17 @@ mod tests {
             eprintln!("skipped: an unreadable copy file does not refuse root");
             return;
         }
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::reset_activation_for_test();
         let (_root, _scope) = scratch("ref-heal-user-copy-unreadable");
         let head = stub_parcel("head");
         let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "main");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &head.as_bytes()[..20]).unwrap();
-        let copy = pallet_utils::copy_durable_path(PalletNamespace::User, "main").as_path().to_path_buf();
+        let copy =
+            pallet_utils::copy_durable_path(PalletNamespace::User, "main").as_path().to_path_buf();
         std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
         let planted = format!("{}\n", head);
         std::fs::write(&copy, &planted).unwrap();
@@ -3688,17 +4664,43 @@ mod tests {
             std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
             let raced = raced.unwrap();
             assert!(raced.rebuilt.is_empty(), "{:?}: {:?}", pass, raced.rebuilt);
-            let main: Vec<_> = raced.refused.iter().filter(|refused| refused.pallet == "main").map(|refused| refused.reason.as_str()).collect();
+            let main: Vec<_> = raced
+                .refused
+                .iter()
+                .filter(|refused| refused.pallet == "main")
+                .map(|refused| refused.reason.as_str())
+                .collect();
             match pass {
                 Pass::BeforeTaint => assert!(main.is_empty(), "{:?}", main),
                 Pass::AfterTaint => assert!(
-                    main.len() == 1 && main[0].starts_with(&format!("the rebuild at {} was not written: Error while reading \"{}\": ", head, copy.to_string_lossy())),
-                    "{:?}", main
+                    main.len() == 1
+                        && main[0].starts_with(&format!(
+                            "the rebuild at {} was not written: Error while reading \"{}\": ",
+                            head,
+                            copy.to_string_lossy()
+                        )),
+                    "{:?}",
+                    main
                 ),
             }
-            assert_eq!(std::fs::read(&path).unwrap(), &head.as_bytes()[..20], "{:?}: the ref is left alone", pass);
-            assert_eq!(std::fs::read_to_string(&copy).unwrap(), planted, "{:?}: the copy keeps its bytes", pass);
-            assert_eq!(std::fs::metadata(&copy).unwrap().ino(), inode, "{:?}: the copy is not replaced", pass);
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                &head.as_bytes()[..20],
+                "{:?}: the ref is left alone",
+                pass
+            );
+            assert_eq!(
+                std::fs::read_to_string(&copy).unwrap(),
+                planted,
+                "{:?}: the copy keeps its bytes",
+                pass
+            );
+            assert_eq!(
+                std::fs::metadata(&copy).unwrap().ino(),
+                inode,
+                "{:?}: the copy is not replaced",
+                pass
+            );
         }
     }
 
@@ -3715,7 +4717,9 @@ mod tests {
             eprintln!("skipped: an unreadable copy file does not refuse root");
             return;
         }
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::reset_activation_for_test();
         let (_root, _scope) = scratch("ref-heal-remove-copy-unread");
         let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "side");
@@ -3729,7 +4733,11 @@ mod tests {
         let removal = remove_damaged_ref("side", &mut removal_notes);
         let check = check_remove_damaged_ref("side", &mut check_notes);
         std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(!removal_notes.iter().any(|note| note.contains("could not be told")), "the bay position reads: {:?}", removal_notes);
+        assert!(
+            !removal_notes.iter().any(|note| note.contains("could not be told")),
+            "the bay position reads: {:?}",
+            removal_notes
+        );
 
         let refused = format!(
             "The copy of pallet \"side\"'s ref could not be read, so its ref is not removed: Error while reading \"{}\": \
@@ -3749,12 +4757,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_removal_refused_over_a_blocked_copy_path_names_the_blocking_file() {
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::reset_activation_for_test();
         let (root, _scope) = scratch("ref-heal-remove-copy-blocked");
         let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "g/h");
         put(&path, b"garbage\n");
-        let copies = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
+        let copies =
+            crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
         put(&copies.join("g"), b"stray\n");
         pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
 
@@ -3767,10 +4778,24 @@ mod tests {
             was changed.",
             absolute(&copies.join("g"))
         );
-        assert!(refusal.starts_with("The copy of pallet \"g/h\"'s ref could not be read, so its ref is not removed: "), "{}", refusal);
-        assert!(refusal.ends_with(&step), "the step names the blocking file and the removal: {}", refusal);
+        assert!(
+            refusal.starts_with(
+                "The copy of pallet \"g/h\"'s ref could not be read, so its ref is not removed: "
+            ),
+            "{}",
+            refusal
+        );
+        assert!(
+            refusal.ends_with(&step),
+            "the step names the blocking file and the removal: {}",
+            refusal
+        );
         assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "the ref is left");
-        assert_eq!(std::fs::read(copies.join("g")).unwrap(), b"stray\n", "the blocking file is left");
+        assert_eq!(
+            std::fs::read(copies.join("g")).unwrap(),
+            b"stray\n",
+            "the blocking file is left"
+        );
 
         // A copy behind a link at a folder of its path is not read through it, though what the
         // link points to holds bytes naming no head, which a read through it would admit: the
@@ -3782,7 +4807,8 @@ mod tests {
         std::os::unix::fs::symlink(&outside, copies.join("m")).unwrap();
         let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "m/n");
         put(&path, b"garbage\n");
-        let refusal = remove_damaged_ref("m/n", &mut notes).expect_err("a copy behind a link is not read");
+        let refusal =
+            remove_damaged_ref("m/n", &mut notes).expect_err("a copy behind a link is not read");
         let step = format!(
             ", a folder on the way to it, and no ref or copy is read through a link. A link stands at \"{}\", where a \
             folder of the copy's path must be. Put a folder where the link stands, moving the link aside (with what it \
@@ -3790,10 +4816,20 @@ mod tests {
             m/n\" again. Nothing was changed.",
             absolute(&copies.join("m"))
         );
-        assert!(refusal.starts_with("The copy of pallet \"m/n\"'s ref could not be read, so its ref is not removed: "), "{}", refusal);
+        assert!(
+            refusal.starts_with(
+                "The copy of pallet \"m/n\"'s ref could not be read, so its ref is not removed: "
+            ),
+            "{}",
+            refusal
+        );
         assert!(refusal.ends_with(&step), "the step names the link and the removal: {}", refusal);
         assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "the ref is left");
-        assert_eq!(std::fs::read(outside.join("n")).unwrap(), b"no head\n", "the link's target is left");
+        assert_eq!(
+            std::fs::read(outside.join("n")).unwrap(),
+            b"no head\n",
+            "the link's target is left"
+        );
         assert!(!DurablePath::keepsake("m/n").as_path().exists(), "no keepsake is written");
     }
 
@@ -3804,7 +4840,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_removal_refused_under_a_linked_copy_folder_keeps_what_it_points_to() {
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::reset_activation_for_test();
         let (root, _scope) = scratch("ref-heal-remove-copy-folder-linked");
         let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "p");
@@ -3812,21 +4850,37 @@ mod tests {
         let outside = root.join("outside-copies");
         let held = format!("{}\n", stub_parcel("held")).into_bytes();
         put(&outside.join("p"), &held);
-        let copies = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
+        let copies =
+            crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
         std::os::unix::fs::symlink(&outside, &copies).unwrap();
         pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
 
-        let refusal = remove_damaged_ref("p", &mut Vec::new()).expect_err("a copy behind a linked copy folder is not read");
+        let refusal = remove_damaged_ref("p", &mut Vec::new())
+            .expect_err("a copy behind a linked copy folder is not read");
         let step = format!(
             "A link stands at \"{}\", where a folder of the copy's path must be. Put a folder where the link stands, \
             moving the link aside (with what it points to copied into the folder, if it belongs to this warehouse), \
             then run \"forklift heal --remove-ref p\" again. Nothing was changed.",
             absolute(&copies)
         );
-        assert!(refusal.starts_with("The copy of pallet \"p\"'s ref could not be read, so its ref is not removed: "), "{}", refusal);
-        assert!(refusal.ends_with(&step), "the step puts a folder in the link's place: {}", refusal);
+        assert!(
+            refusal.starts_with(
+                "The copy of pallet \"p\"'s ref could not be read, so its ref is not removed: "
+            ),
+            "{}",
+            refusal
+        );
+        assert!(
+            refusal.ends_with(&step),
+            "the step puts a folder in the link's place: {}",
+            refusal
+        );
         assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "the ref is left");
-        assert_eq!(std::fs::read(outside.join("p")).unwrap(), held, "what the link points to is left");
+        assert_eq!(
+            std::fs::read(outside.join("p")).unwrap(),
+            held,
+            "what the link points to is left"
+        );
         assert!(!DurablePath::keepsake("p").as_path().exists(), "no keepsake is written");
     }
 
@@ -3846,12 +4900,18 @@ mod tests {
         let mut notes = Vec::new();
         let states = meta_states(&mut notes).unwrap();
 
-        assert!(states.iter().all(|state| state.name != "tags"), "a copy that cannot be judged is not judged");
+        assert!(
+            states.iter().all(|state| state.name != "tags"),
+            "a copy that cannot be judged is not judged"
+        );
         let prefix = "The copy of pallet \"@tags\"'s ref could not be read, so heal did not judge that ref: ";
         let note = notes.iter().find(|note| note.starts_with(prefix));
         assert!(
-            note.is_some_and(|note| note.contains(&format!("a link stands at \"{}\"", absolute(&copies)))),
-            "the pallet is noted, naming the link: {:?}", notes
+            note.is_some_and(
+                |note| note.contains(&format!("a link stands at \"{}\"", absolute(&copies)))
+            ),
+            "the pallet is noted, naming the link: {:?}",
+            notes
         );
     }
 
@@ -3862,7 +4922,9 @@ mod tests {
     // the write → Ok, red.
     #[test]
     fn a_removal_write_refuses_a_copy_changed_since_it_was_judged() {
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut cases = vec!["held"];
         #[cfg(unix)]
         if unsafe { libc::geteuid() } != 0 {
@@ -3877,8 +4939,15 @@ mod tests {
             pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
 
             let mut notes = Vec::new();
-            let (_, judged) = admit_remove("side", &mut notes).unwrap_or_else(|error| panic!("{}: with no copy, the removal is admitted: {}", case, error));
-            assert_eq!(judged, pallet_utils::MetaCopyState::Absent, "{}: admission judged the copy absent", case);
+            let (_, judged) = admit_remove("side", &mut notes).unwrap_or_else(|error| {
+                panic!("{}: with no copy, the removal is admitted: {}", case, error)
+            });
+            assert_eq!(
+                judged,
+                pallet_utils::MetaCopyState::Absent,
+                "{}: admission judged the copy absent",
+                case
+            );
 
             // The copy now names a head the store holds, which admission would have refused on.
             put(&copy, format!("{}\n", stub_parcel("head")).as_bytes());
@@ -3887,21 +4956,37 @@ mod tests {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o000)).unwrap();
             }
-            let removed = pallet_utils::remove_damaged_ref("side", b"garbage\n", &judged, &DurablePath::keepsake("side"));
+            let removed = pallet_utils::remove_damaged_ref(
+                "side",
+                b"garbage\n",
+                &judged,
+                &DurablePath::keepsake("side"),
+            );
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
             }
             match case {
-                "held" => assert!(matches!(removed, Err(pallet_utils::RefUpdateError::Moved(_))), "{}: the write is refused as moved: {:?}", case, removed),
+                "held" => assert!(
+                    matches!(removed, Err(pallet_utils::RefUpdateError::Moved(_))),
+                    "{}: the write is refused as moved: {:?}",
+                    case,
+                    removed
+                ),
                 _ => assert!(
                     matches!(&removed, Err(pallet_utils::RefUpdateError::Failed(error)) if error.contains("Permission denied")),
-                    "{}: the write fails on the copy's read: {:?}", case, removed
+                    "{}: the write fails on the copy's read: {:?}",
+                    case,
+                    removed
                 ),
             }
             assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "{}: the ref is left", case);
-            assert!(!DurablePath::keepsake("side").as_path().exists(), "{}: no keepsake is written", case);
+            assert!(
+                !DurablePath::keepsake("side").as_path().exists(),
+                "{}: no keepsake is written",
+                case
+            );
         }
     }
 
@@ -3911,7 +4996,9 @@ mod tests {
     // Mutation: hand the write an absent copy → Moved, red.
     #[test]
     fn a_removal_passes_the_judged_copy_to_its_write() {
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::reset_activation_for_test();
         let (_root, _scope) = scratch("ref-heal-remove-copy-judged");
         let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "side");
@@ -3921,10 +5008,15 @@ mod tests {
         pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
 
         let mut notes = Vec::new();
-        let removed = remove_damaged_ref("side", &mut notes).unwrap_or_else(|error| panic!("the removal goes through: {}", error));
+        let removed = remove_damaged_ref("side", &mut notes)
+            .unwrap_or_else(|error| panic!("the removal goes through: {}", error));
         assert_eq!(removed.kept, DurablePath::keepsake("side").as_path().to_string_lossy());
         assert!(!path.exists(), "the ref is removed");
-        assert_eq!(std::fs::read(DurablePath::keepsake("side").as_path()).unwrap(), b"garbage\n", "its bytes are kept");
+        assert_eq!(
+            std::fs::read(DurablePath::keepsake("side").as_path()).unwrap(),
+            b"garbage\n",
+            "its bytes are kept"
+        );
         assert_eq!(std::fs::read(&copy).unwrap(), b"garbage\n", "the copy is left in place");
     }
 
@@ -3938,17 +5030,30 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn no_keepsake_is_written_through_a_link_at_the_removed_refs_folder() {
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let folder_step = "Put a folder where the link stands, moving the link aside (with what it points to copied into \
             the folder, if it belongs to this warehouse), then run the command again.";
-        for (row, step) in [("a link to a folder", folder_step), ("a link to nothing", "Move the link aside, then run the command again.")] {
+        for (row, step) in [
+            ("a link to a folder", folder_step),
+            ("a link to nothing", "Move the link aside, then run the command again."),
+        ] {
             taint_utils::reset_activation_for_test();
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir().canonicalize().unwrap()
-                .join(format!("forklift-ref-heal-keep-link-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+                "forklift-ref-heal-keep-link-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = crate::globals::StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
 
             let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "side");
             put(&path, b"garbage\n");
@@ -3964,25 +5069,53 @@ mod tests {
             let refused = format!(
                 "Refusing to keep the ref of pallet \"side\" in \"{}\": a link stands where a folder the kept file needs \
                 must be (\"{}\"), and no ref's bytes are kept through a link. Nothing was written. {}",
-                kept.as_path().to_string_lossy(), absolute(&link), step
+                kept.as_path().to_string_lossy(),
+                absolute(&link),
+                step
             );
             let check = check_remove_damaged_ref("side", &mut Vec::new());
             let removal = remove_damaged_ref("side", &mut Vec::new()).map(|_| ());
-            let write = pallet_utils::remove_damaged_ref("side", b"garbage\n", &pallet_utils::MetaCopyState::Absent, &kept);
+            let write = pallet_utils::remove_damaged_ref(
+                "side",
+                b"garbage\n",
+                &pallet_utils::MetaCopyState::Absent,
+                &kept,
+            );
 
             assert!(
                 matches!(&write, Err(pallet_utils::RefUpdateError::Failed(error)) if *error == refused),
-                "{}: the write refuses, naming the link: {:?}", row, write
+                "{}: the write refuses, naming the link: {:?}",
+                row,
+                write
             );
-            assert_eq!(removal, Err(refused.clone()), "{}: the removal refuses with the write's text", row);
+            assert_eq!(
+                removal,
+                Err(refused.clone()),
+                "{}: the removal refuses with the write's text",
+                row
+            );
             assert_eq!(check, Err(refused), "{}: the dry run refuses alike", row);
-            assert_eq!(std::fs::read(&path).unwrap(), b"garbage\n", "{}: the ref keeps its bytes", row);
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                b"garbage\n",
+                "{}: the ref keeps its bytes",
+                row
+            );
             if row == "a link to a folder" {
-                assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{}: nothing is kept behind the link", row);
+                assert_eq!(
+                    std::fs::read_dir(&outside).unwrap().count(),
+                    0,
+                    "{}: nothing is kept behind the link",
+                    row
+                );
             } else {
                 // The folder's create refuses a link to nothing as well, so this row is red under
                 // a dropped judgment only at its refusal text, above.
-                assert!(std::fs::symlink_metadata(&outside).is_err(), "{}: nothing is made behind the link", row);
+                assert!(
+                    std::fs::symlink_metadata(&outside).is_err(),
+                    "{}: nothing is made behind the link",
+                    row
+                );
             }
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -3995,15 +5128,37 @@ mod tests {
     fn a_meta_ref_waiting_on_a_lost_office_names_the_office_parcel() {
         let (_root, _scope) = scratch("ref-heal-lost-cascade");
         let parcel = "ab".repeat(HASH_LENGTH / 2);
-        let state = |name: &str| MetaState { name: name.to_string(), reference: Some(b"torn".to_vec()), copy: pallet_utils::MetaCopyState::Absent, stale: false };
+        let state = |name: &str| MetaState {
+            name: name.to_string(),
+            reference: Some(b"torn".to_vec()),
+            copy: pallet_utils::MetaCopyState::Absent,
+            stale: false,
+        };
         let mut report = Repair::default();
-        refuse_in(&mut report, &state("office"), Pass::AfterTaint, "its own bytes name a parcel".to_string(), Vec::new(), Owner::Lost(parcel.clone()));
-        refuse_in(&mut report, &state("tags"), Pass::AfterTaint, "the office is damaged too".to_string(), Vec::new(), Owner::Cascade("@office".to_string()));
+        refuse_in(
+            &mut report,
+            &state("office"),
+            Pass::AfterTaint,
+            "its own bytes name a parcel".to_string(),
+            Vec::new(),
+            Owner::Lost(parcel.clone()),
+        );
+        refuse_in(
+            &mut report,
+            &state("tags"),
+            Pass::AfterTaint,
+            "the office is damaged too".to_string(),
+            Vec::new(),
+            Owner::Cascade("@office".to_string()),
+        );
         let tags = report.refused.iter().find(|refused| refused.pallet == "@tags").unwrap();
-        assert_eq!(meta_step(tags, &report.refused), format!(
-            "Restore parcel {} from a backup of the warehouse, or clone it afresh from a remote that holds it; or restore the ref of @office and its copy from a backup. Then run \"forklift heal\" again.",
-            parcel
-        ));
+        assert_eq!(
+            meta_step(tags, &report.refused),
+            format!(
+                "Restore parcel {} from a backup of the warehouse, or clone it afresh from a remote that holds it; or restore the ref of @office and its copy from a backup. Then run \"forklift heal\" again.",
+                parcel
+            )
+        );
     }
 
     // An unread refusal's way out is the step its read named, when that is not heal itself: it
@@ -4014,21 +5169,68 @@ mod tests {
     fn an_unread_refusal_names_the_step_its_read_named_other_than_heal() {
         let (_root, _scope) = scratch("ref-heal-unread-step");
         let framed = |step: &str| -> String {
-            crate::error::CoreError::refusal(crate::error::RefusalCode::TrustDamaged, "the store could not give it", step).into()
+            crate::error::CoreError::refusal(
+                crate::error::RefusalCode::TrustDamaged,
+                "the store could not give it",
+                step,
+            )
+            .into()
         };
-        let state = MetaState { name: "tags".to_string(), reference: None, copy: pallet_utils::MetaCopyState::Bytes(b"x\n".to_vec()), stale: false };
+        let state = MetaState {
+            name: "tags".to_string(),
+            reference: None,
+            copy: pallet_utils::MetaCopyState::Bytes(b"x\n".to_vec()),
+            stale: false,
+        };
         let rows = [
-            ("a concrete step", format!("parcel p does not pass verification: {}", framed("Restore the parcel from a backup")), Some("Restore the parcel from a backup")),
-            ("heal first, then a concrete one", format!("{} and {}", framed("forklift heal"), framed("Restore the parcel from a backup")), Some("Restore the parcel from a backup")),
-            ("only heal", format!("parcel p does not pass verification: {}", framed("forklift heal")), None),
+            (
+                "a concrete step",
+                format!(
+                    "parcel p does not pass verification: {}",
+                    framed("Restore the parcel from a backup")
+                ),
+                Some("Restore the parcel from a backup"),
+            ),
+            (
+                "heal first, then a concrete one",
+                format!(
+                    "{} and {}",
+                    framed("forklift heal"),
+                    framed("Restore the parcel from a backup")
+                ),
+                Some("Restore the parcel from a backup"),
+            ),
+            (
+                "only heal",
+                format!("parcel p does not pass verification: {}", framed("forklift heal")),
+                None,
+            ),
             ("no frame", "the office could not be read".to_string(), None),
         ];
         for (row, reason, step) in rows {
             let mut report = Repair::default();
-            refuse_in(&mut report, &state, Pass::AfterTaint, reason, Vec::new(), Owner::Unread(None));
+            refuse_in(
+                &mut report,
+                &state,
+                Pass::AfterTaint,
+                reason,
+                Vec::new(),
+                Owner::Unread(None),
+            );
             let refused = &report.refused[0];
-            assert_eq!(refused.meta.as_ref().unwrap().owner, Owner::Unread(step.map(str::to_string)), "{}", row);
-            assert!(!refused.reason.contains("Restore the parcel from a backup") && !refused.reason.contains("forklift heal"), "{}: {}", row, refused.reason);
+            assert_eq!(
+                refused.meta.as_ref().unwrap().owner,
+                Owner::Unread(step.map(str::to_string)),
+                "{}",
+                row
+            );
+            assert!(
+                !refused.reason.contains("Restore the parcel from a backup")
+                    && !refused.reason.contains("forklift heal"),
+                "{}: {}",
+                row,
+                refused.reason
+            );
 
             let expected = step.map_or_else(|| unread_step("@tags"), str::to_string);
             assert_eq!(meta_step(refused, &report.refused), expected, "{}", row);
@@ -4042,8 +5244,14 @@ mod tests {
     fn a_head_the_taint_covers_is_never_decided_absent() {
         let (_root, _scope) = scratch("ref-heal-absent-tainted");
         let absent = blake3::hash(b"never stored here").to_hex().to_string();
-        let clean = Tainted { hashes: BTreeSet::new(), torn: false, unread: false, standing: false };
-        let covering = Tainted { hashes: BTreeSet::from([absent.clone()]), torn: false, unread: false, standing: true };
+        let clean =
+            Tainted { hashes: BTreeSet::new(), torn: false, unread: false, standing: false };
+        let covering = Tainted {
+            hashes: BTreeSet::from([absent.clone()]),
+            torn: false,
+            unread: false,
+            standing: true,
+        };
 
         assert!(head_decided_absent(&absent, &clean), "the store decided it is absent");
         assert!(!head_decided_absent(&absent, &covering), "the taint may yet restore it");
@@ -4052,7 +5260,9 @@ mod tests {
         // which may yet restore any head, they salvage to nothing, as before.
         let torn = Tainted { hashes: BTreeSet::new(), torn: true, unread: false, standing: true };
         let bytes = format!("{}torn", absent).into_bytes();
-        assert!(matches!(salvage(&bytes, &clean), Ok(Salvage::Absent(ref gone)) if *gone == absent));
+        assert!(
+            matches!(salvage(&bytes, &clean), Ok(Salvage::Absent(ref gone)) if *gone == absent)
+        );
         assert!(matches!(salvage(&bytes, &torn), Ok(Salvage::Nothing)));
     }
 
@@ -4070,7 +5280,9 @@ mod tests {
             }
         }
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (_root, _scope) = scratch("ref-heal-taint-covers-loose-only");
         let _deactivate = Deactivate;
         taint_utils::activate();
@@ -4079,8 +5291,13 @@ mod tests {
         let plant = |path: String| {
             let taint = forklift_root().join("taint");
             std::fs::create_dir_all(&taint).unwrap();
-            std::fs::write(taint.join("taint-77777-0"), taint_utils::taint_file_bytes([&path])).unwrap();
-            assert_eq!(taint_utils::read_taints(&forklift_root()).unwrap().recorded, BTreeSet::from([PathBuf::from(&path)]), "sanity: the record names it");
+            std::fs::write(taint.join("taint-77777-0"), taint_utils::taint_file_bytes([&path]))
+                .unwrap();
+            assert_eq!(
+                taint_utils::read_taints(&forklift_root()).unwrap().recorded,
+                BTreeSet::from([PathBuf::from(&path)]),
+                "sanity: the record names it"
+            );
         };
 
         plant(format!("pallets/{}/{}", fan, rest));
@@ -4089,7 +5306,10 @@ mod tests {
         assert!(!tainted.covers(&head), "a pallet ref is not an object: {:?}", tainted.hashes);
 
         plant(format!("objects/{}/{}", fan, rest));
-        assert!(Tainted::read(&mut Vec::new()).covers(&head), "the loose object covers its own hash");
+        assert!(
+            Tainted::read(&mut Vec::new()).covers(&head),
+            "the loose object covers its own hash"
+        );
     }
 
     // Beside a copy whose head was not judged held when the state was read, a ref naming a gone
@@ -4103,7 +5323,8 @@ mod tests {
         let gone = blake3::hash(b"never stored here").to_hex().to_string();
         let copy_gone = blake3::hash(b"nor this").to_hex().to_string();
         let held = stub_parcel("held");
-        let clean = Tainted { hashes: BTreeSet::new(), torn: false, unread: false, standing: false };
+        let clean =
+            Tainted { hashes: BTreeSet::new(), torn: false, unread: false, standing: false };
         let state = |copy: &str| MetaState {
             name: "tags".to_string(),
             reference: Some(format!("{}torn", gone).into_bytes()),
@@ -4111,10 +5332,17 @@ mod tests {
             stale: false,
         };
 
-        let covering = Tainted { hashes: BTreeSet::from([held.clone()]), torn: false, unread: false, standing: true };
+        let covering = Tainted {
+            hashes: BTreeSet::from([held.clone()]),
+            torn: false,
+            unread: false,
+            standing: true,
+        };
         assert!(matches!(choose_meta(&state(&held), &covering), Err((_, _, Owner::Again))));
         assert!(matches!(choose_meta(&state(&held), &clean), Err((_, _, Owner::Again))));
-        assert!(matches!(choose_meta(&state(&copy_gone), &clean), Ok((ref head, FROM_COPY)) if *head == copy_gone));
+        assert!(
+            matches!(choose_meta(&state(&copy_gone), &clean), Ok((ref head, FROM_COPY)) if *head == copy_gone)
+        );
     }
 
     // A meta ref whose head the store cannot tell of, beside a copy naming a held head, is no
@@ -4135,11 +5363,18 @@ mod tests {
         std::fs::write(&copy_path, format!("{}\n", held)).unwrap();
 
         // With the store answering, the same files are a stale ref: the fixture reaches the verdict.
-        let tags = |notes: &mut Vec<String>| meta_states(notes).unwrap().into_iter().find(|state| state.name == "tags").unwrap();
-        assert_eq!(tags(&mut Vec::new()).damage(), Some(RefDamage::AbsentHead(format!("{}\n", absent).into_bytes())));
+        let tags = |notes: &mut Vec<String>| {
+            meta_states(notes).unwrap().into_iter().find(|state| state.name == "tags").unwrap()
+        };
+        assert_eq!(
+            tags(&mut Vec::new()).damage(),
+            Some(RefDamage::AbsentHead(format!("{}\n", absent).into_bytes()))
+        );
 
-        let _failing = crate::util::pack_utils::fail_unindexed_holders("the pack registry could not be read");
-        let clean = Tainted { hashes: BTreeSet::new(), torn: false, unread: false, standing: false };
+        let _failing =
+            crate::util::pack_utils::fail_unindexed_holders("the pack registry could not be read");
+        let clean =
+            Tainted { hashes: BTreeSet::new(), torn: false, unread: false, standing: false };
         assert!(head_held(&held, &clean), "the copy's head still reads whole");
         let state = tags(&mut Vec::new());
         assert_eq!(state.damage(), None);
@@ -4171,7 +5406,9 @@ mod tests {
     fn a_copy_write_that_landed_despite_its_error_is_reported_and_synced_again() {
         // Unactivated, a taint that records writes nothing: activated by another test, the cell
         // whose second sync is recorded leaves a taint standing, and every later mend waits for it.
-        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         crate::util::taint_utils::reset_activation_for_test();
         let (_root, _scope) = scratch("ref-heal-copy-write");
         let head = stub_parcel("head");
@@ -4184,14 +5421,22 @@ mod tests {
         }
         std::fs::write(&ref_path, format!("{}\n", head)).unwrap();
         let written = format!("{}\n", head).into_bytes();
-        let tags = || meta_states(&mut Vec::new()).unwrap().into_iter().find(|state| state.name == "tags").unwrap();
-        let sync_failure = format!("injected directory-sync failure for \"{}\"", folder.to_string_lossy());
+        let tags = || {
+            meta_states(&mut Vec::new())
+                .unwrap()
+                .into_iter()
+                .find(|state| state.name == "tags")
+                .unwrap()
+        };
+        let sync_failure =
+            format!("injected directory-sync failure for \"{}\"", folder.to_string_lossy());
         let unrecorded = format!(
             "{} (additionally, while recording a durability taint for the affected object(s): injected taint-record failure)",
             sync_failure
         );
         let holds = format!(
-            "The copy of pallet \"@tags\"'s ref holds the ref's head {}, though its write reported: {}", head, unrecorded
+            "The copy of pallet \"@tags\"'s ref holds the ref's head {}, though its write reported: {}",
+            head, unrecorded
         );
         let maybe = format!(
             "The copy of pallet \"@tags\"'s ref may have been set to the ref's head {}: its write reported {}, and the copy \
@@ -4199,7 +5444,8 @@ mod tests {
             head, unrecorded
         );
         let synced = format!(
-            "Heal synced the folder of the copy of pallet \"@tags\"'s ref again, which reported: {}", sync_failure
+            "Heal synced the folder of the copy of pallet \"@tags\"'s ref again, which reported: {}",
+            sync_failure
         );
         let undurable_tail = format!(
             "its copy is not durable: {}. Heal synced its folder again, and neither that sync nor a taint recording it \
@@ -4211,7 +5457,11 @@ mod tests {
         // How the folder syncs fail: the write's alone, heal's again too with no taint recording
         // either, or heal's again too with a taint recording it.
         #[derive(Clone, Copy, Debug)]
-        enum Syncs { WriteOnly, BothUnrecorded, BothSecondRecorded }
+        enum Syncs {
+            WriteOnly,
+            BothUnrecorded,
+            BothSecondRecorded,
+        }
         for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
             for unread in [false, true] {
                 for syncs in [Syncs::WriteOnly, Syncs::BothUnrecorded, Syncs::BothSecondRecorded] {
@@ -4222,36 +5472,78 @@ mod tests {
                     let mut report = Repair::default();
                     let attempts = {
                         let _fault = match syncs {
-                            Syncs::WriteOnly => crate::util::file_utils::SyncDirFaultGuard::failing_exactly_once(&folder),
-                            _ => crate::util::file_utils::SyncDirFaultGuard::failing_exactly(&folder),
+                            Syncs::WriteOnly => {
+                                crate::util::file_utils::SyncDirFaultGuard::failing_exactly_once(
+                                    &folder,
+                                )
+                            }
+                            _ => {
+                                crate::util::file_utils::SyncDirFaultGuard::failing_exactly(&folder)
+                            }
                         };
                         let _taint = match syncs {
-                            Syncs::BothSecondRecorded => crate::util::file_utils::TaintRecordFaultGuard::failing_once(),
+                            Syncs::BothSecondRecorded => {
+                                crate::util::file_utils::TaintRecordFaultGuard::failing_once()
+                            }
                             _ => crate::util::file_utils::TaintRecordFaultGuard::failing(),
                         };
                         COPY_READ_BACK_UNREAD.with(|cell| cell.set(unread));
                         mend_copy(&state.judged(), &head, pass, &mut report);
                         COPY_READ_BACK_UNREAD.with(|cell| cell.set(false));
-                        crate::util::file_utils::sync_dir_attempts().into_iter().filter(|synced| *synced == folder).count()
+                        crate::util::file_utils::sync_dir_attempts()
+                            .into_iter()
+                            .filter(|synced| *synced == folder)
+                            .count()
                     };
-                    assert_eq!(std::fs::read(&copy_path).unwrap(), written, "{}: the write landed", cell);
+                    assert_eq!(
+                        std::fs::read(&copy_path).unwrap(),
+                        written,
+                        "{}: the write landed",
+                        cell
+                    );
                     assert_eq!(attempts, 2, "{}: the write's sync, then heal's own", cell);
                     let said = if unread { &maybe } else { &holds };
                     match syncs {
                         Syncs::WriteOnly => {
-                            assert!(report.undurable.is_empty(), "{}: {:?}", cell, report.undurable);
+                            assert!(
+                                report.undurable.is_empty(),
+                                "{}: {:?}",
+                                cell,
+                                report.undurable
+                            );
                             assert_eq!(report.notes, vec![said.clone()], "{}", cell);
                         }
                         Syncs::BothSecondRecorded => {
-                            assert!(report.undurable.is_empty(), "{}: {:?}", cell, report.undurable);
-                            assert_eq!(report.notes, vec![said.clone(), synced.clone()], "{}", cell);
+                            assert!(
+                                report.undurable.is_empty(),
+                                "{}: {:?}",
+                                cell,
+                                report.undurable
+                            );
+                            assert_eq!(
+                                report.notes,
+                                vec![said.clone(), synced.clone()],
+                                "{}",
+                                cell
+                            );
                         }
                         Syncs::BothUnrecorded => {
                             let opening = match unread {
-                                false => format!("The copy of pallet \"@tags\"'s ref was set to the ref's head {}, but ", head),
-                                true => format!("The copy of pallet \"@tags\"'s ref may have been set to the ref's head {}, and if it was, ", head),
+                                false => format!(
+                                    "The copy of pallet \"@tags\"'s ref was set to the ref's head {}, but ",
+                                    head
+                                ),
+                                true => format!(
+                                    "The copy of pallet \"@tags\"'s ref may have been set to the ref's head {}, and if it was, ",
+                                    head
+                                ),
                             };
-                            assert_eq!(report.undurable, vec![format!("{}{}", opening, undurable_tail)], "{}", cell);
+                            assert_eq!(
+                                report.undurable,
+                                vec![format!("{}{}", opening, undurable_tail)],
+                                "{}",
+                                cell
+                            );
                             assert!(report.notes.is_empty(), "{}: {:?}", cell, report.notes);
                         }
                     }
@@ -4280,7 +5572,10 @@ mod tests {
             );
             let said = match pass {
                 Pass::BeforeTaint => vec![],
-                Pass::AfterTaint => vec![format!("The copy of pallet \"@tags\"'s ref was not set to the ref's head {}: {}", head, refused)],
+                Pass::AfterTaint => vec![format!(
+                    "The copy of pallet \"@tags\"'s ref was not set to the ref's head {}: {}",
+                    head, refused
+                )],
             };
             assert_eq!(report.notes, said, "{:?}", pass);
             assert!(report.undurable.is_empty(), "{:?}: {:?}", pass, report.undurable);
@@ -4308,9 +5603,21 @@ mod tests {
         }
 
         #[derive(Clone, Copy, Debug)]
-        enum Taint { Recorded, Torn, #[cfg(unix)] Unread }
-        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        for taint in [Taint::Recorded, Taint::Torn, #[cfg(unix)] Taint::Unread] {
+        enum Taint {
+            Recorded,
+            Torn,
+            #[cfg(unix)]
+            Unread,
+        }
+        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for taint in [
+            Taint::Recorded,
+            Taint::Torn,
+            #[cfg(unix)]
+            Taint::Unread,
+        ] {
             crate::util::taint_utils::reset_activation_for_test();
             let (_root, _scope) = scratch(&format!("ref-heal-re-sync-taint-{:?}", taint));
             // Stored before activation, so no taint can refuse it.
@@ -4321,13 +5628,18 @@ mod tests {
             std::fs::create_dir_all(&taint_dir).unwrap();
             let standing = taint_dir.join("taint-99999-0");
             match taint {
-                Taint::Recorded => std::fs::write(&standing, crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap(),
+                Taint::Recorded => std::fs::write(
+                    &standing,
+                    crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"]),
+                )
+                .unwrap(),
                 Taint::Torn => std::fs::write(&standing, b"\xff").unwrap(),
                 #[cfg(unix)]
                 Taint::Unread => {
                     use std::os::unix::fs::PermissionsExt;
                     std::fs::write(&standing, b"").unwrap();
-                    std::fs::set_permissions(&standing, std::fs::Permissions::from_mode(0o000)).unwrap();
+                    std::fs::set_permissions(&standing, std::fs::Permissions::from_mode(0o000))
+                        .unwrap();
                 }
             }
             let path = DurablePath::pallet_ref("main");
@@ -4337,9 +5649,18 @@ mod tests {
             let taints = || std::fs::read_dir(&taint_dir).unwrap().count();
 
             // The fixture's taint stands: a sync the re-check guards is refused.
-            assert!(file_utils::sync_dir_or_taint(&folder, &[&path]).is_err(), "{:?}: the re-check refuses", taint);
+            assert!(
+                file_utils::sync_dir_or_taint(&folder, &[&path]).is_err(),
+                "{:?}: the re-check refuses",
+                taint
+            );
 
-            assert_eq!(sync_files_again(&[("ref", path.clone())]), Ok(None), "{:?}: a sync that held", taint);
+            assert_eq!(
+                sync_files_again(&[("ref", path.clone())]),
+                Ok(None),
+                "{:?}: a sync that held",
+                taint
+            );
             assert_eq!(taints(), 1, "{:?}: a sync that held records nothing", taint);
 
             // A folder sync is a no-op off unix, so only there can one fail.
@@ -4351,12 +5672,17 @@ mod tests {
                 };
                 assert_eq!(
                     again,
-                    Ok(Some(format!("injected directory-sync failure for \"{}\"", folder.to_string_lossy()))),
-                    "{:?}: a sync that failed, and a taint records it", taint
+                    Ok(Some(format!(
+                        "injected directory-sync failure for \"{}\"",
+                        folder.to_string_lossy()
+                    ))),
+                    "{:?}: a sync that failed, and a taint records it",
+                    taint
                 );
                 assert_eq!(taints(), 2, "{:?}: the failed sync is recorded", taint);
                 use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&standing, std::fs::Permissions::from_mode(0o644)).unwrap();
+                std::fs::set_permissions(&standing, std::fs::Permissions::from_mode(0o644))
+                    .unwrap();
             }
         }
     }
@@ -4395,20 +5721,49 @@ mod tests {
 
         for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
             for (copy, said) in [
-                (None, format!("The copy of pallet \"main\"'s ref was lost or damaged; it was set to the ref's head {}.", head)),
-                (Some(format!("{}\n", other)), format!(
-                    "The copy of pallet \"main\"'s ref named {}, not the ref's head {}, as an interrupted write or a hand edit leaves it; it was set to the ref's head.",
-                    other, head
-                )),
-                (Some(head.clone()), format!("The copy of pallet \"main\"'s ref named the ref's head {}, in other bytes; it was set to the ref's bytes.", head)),
+                (
+                    None,
+                    format!(
+                        "The copy of pallet \"main\"'s ref was lost or damaged; it was set to the ref's head {}.",
+                        head
+                    ),
+                ),
+                (
+                    Some(format!("{}\n", other)),
+                    format!(
+                        "The copy of pallet \"main\"'s ref named {}, not the ref's head {}, as an interrupted write or a hand edit leaves it; it was set to the ref's head.",
+                        other, head
+                    ),
+                ),
+                (
+                    Some(head.clone()),
+                    format!(
+                        "The copy of pallet \"main\"'s ref named the ref's head {}, in other bytes; it was set to the ref's bytes.",
+                        head
+                    ),
+                ),
             ] {
                 match &copy {
                     Some(bytes) => std::fs::write(&copy_path, bytes).unwrap(),
-                    None => { let _ = file_utils::remove_file(&copy_path); }
+                    None => {
+                        let _ = file_utils::remove_file(&copy_path);
+                    }
                 }
                 let report = repair(pass).unwrap();
-                assert!(report.rebuilt.is_empty() && report.refused.is_empty(), "{:?} {:?}: {:?}", pass, copy, report);
-                assert_eq!(std::fs::read(&copy_path).unwrap(), reference, "{:?} {:?}: the copy holds the ref's bytes", pass, copy);
+                assert!(
+                    report.rebuilt.is_empty() && report.refused.is_empty(),
+                    "{:?} {:?}: {:?}",
+                    pass,
+                    copy,
+                    report
+                );
+                assert_eq!(
+                    std::fs::read(&copy_path).unwrap(),
+                    reference,
+                    "{:?} {:?}: the copy holds the ref's bytes",
+                    pass,
+                    copy
+                );
                 assert!(report.notes.contains(&said), "{:?} {:?}: {:?}", pass, copy, report.notes);
             }
         }
@@ -4424,8 +5779,19 @@ mod tests {
         for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
             std::fs::write(&copy_path, format!("{}\n", other)).unwrap();
             let report = repair(pass).unwrap();
-            assert_eq!(std::fs::read(&copy_path).unwrap(), format!("{}\n", other).into_bytes(), "{:?}: the copy is left", pass);
-            assert_eq!(report.notes.contains(&said), pass == Pass::AfterTaint, "{:?}: {:?}", pass, report.notes);
+            assert_eq!(
+                std::fs::read(&copy_path).unwrap(),
+                format!("{}\n", other).into_bytes(),
+                "{:?}: the copy is left",
+                pass
+            );
+            assert_eq!(
+                report.notes.contains(&said),
+                pass == Pass::AfterTaint,
+                "{:?}: {:?}",
+                pass,
+                report.notes
+            );
         }
     }
 
@@ -4442,7 +5808,9 @@ mod tests {
             }
         }
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         taint_utils::reset_activation_for_test();
         let (_root, _scope) = scratch("ref-heal-user-copy-waits");
         let (head, stale) = (stub_parcel("head"), stub_parcel("stale"));
@@ -4457,14 +5825,25 @@ mod tests {
             let folder = crate::globals::forklift_root().join("taint");
             std::fs::create_dir_all(&folder).unwrap();
             let standing = folder.join("taint-99999-0");
-            std::fs::write(&standing, taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
+            std::fs::write(&standing, taint_utils::taint_file_bytes(["objects/zz/preexisting"]))
+                .unwrap();
             taint_utils::activate();
             // The write itself refuses under a standing taint too; the mend's own check is what
             // keeps it silent, since the recovery reports a taint still standing after it.
             for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
                 let report = repair(pass).unwrap();
-                assert_eq!(std::fs::read(&copy_path).unwrap(), stale_bytes, "{:?}: nothing is written under a taint", pass);
-                assert!(!report.notes.iter().any(|note| note.contains("pallet \"side\"")), "{:?}: {:?}", pass, report.notes);
+                assert_eq!(
+                    std::fs::read(&copy_path).unwrap(),
+                    stale_bytes,
+                    "{:?}: nothing is written under a taint",
+                    pass
+                );
+                assert!(
+                    !report.notes.iter().any(|note| note.contains("pallet \"side\"")),
+                    "{:?}: {:?}",
+                    pass,
+                    report.notes
+                );
             }
             file_utils::remove_file(&standing).unwrap();
         }
@@ -4477,7 +5856,12 @@ mod tests {
         for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
             let report = repair(pass).unwrap();
             assert!(report.stopped.is_some(), "{:?}: {:?}", pass, report);
-            assert_eq!(std::fs::read(&copy_path).unwrap(), stale_bytes, "{:?}: a stopped pass writes no copy", pass);
+            assert_eq!(
+                std::fs::read(&copy_path).unwrap(),
+                stale_bytes,
+                "{:?}: a stopped pass writes no copy",
+                pass
+            );
         }
 
         // Neither holds: the copy is set.
@@ -4507,7 +5891,8 @@ mod tests {
         for pallet in ["a/b", "c", "d", "g/h", "k/l"] {
             put(&pallet_utils::get_pallet_ref_path(PalletNamespace::User, pallet), &reference);
         }
-        let copies = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
+        let copies =
+            crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
         let outside = root.join("outside");
         put(&outside.join("b"), format!("{}\n", other).as_bytes());
         std::fs::create_dir_all(&copies).unwrap();
@@ -4539,27 +5924,68 @@ mod tests {
             absolute(&copies.join("a"))
         );
 
-        let refused = |pallet: &str, what: &str, at: &Path| format!(
-            "The copy of pallet \"{}\"'s ref was not set to the ref's head {}: Refusing to write the copy of pallet \"{}\"'s ref: \
+        let refused = |pallet: &str, what: &str, at: &Path| {
+            format!(
+                "The copy of pallet \"{}\"'s ref was not set to the ref's head {}: Refusing to write the copy of pallet \"{}\"'s ref: \
             {} (\"{}\"). Nothing was written. Move it out of the pallets-copy folder, and run the command again.",
-            pallet, head, pallet, what, absolute(at)
+                pallet,
+                head,
+                pallet,
+                what,
+                absolute(at)
+            )
+        };
+        let folder = refused(
+            "c",
+            "a folder that holds more than empty folders stands where the copy must go",
+            &copies.join("c"),
         );
-        let folder = refused("c", "a folder that holds more than empty folders stands where the copy must go", &copies.join("c"));
 
         for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
             let report = repair(pass).unwrap();
-            assert_eq!(std::fs::read(outside.join("b")).unwrap(), format!("{}\n", other).into_bytes(), "{:?}: the link's target is left", pass);
-            assert!(std::fs::symlink_metadata(copies.join("a")).unwrap().file_type().is_symlink(), "{:?}", pass);
+            assert_eq!(
+                std::fs::read(outside.join("b")).unwrap(),
+                format!("{}\n", other).into_bytes(),
+                "{:?}: the link's target is left",
+                pass
+            );
+            assert!(
+                std::fs::symlink_metadata(copies.join("a")).unwrap().file_type().is_symlink(),
+                "{:?}",
+                pass
+            );
             assert_eq!(std::fs::read(copies.join("c").join("x")).unwrap(), b"keep\n", "{:?}", pass);
-            assert_eq!(report.notes.contains(&folder), pass == Pass::AfterTaint, "{:?}: {}\n{:?}", pass, folder, report.notes);
+            assert_eq!(
+                report.notes.contains(&folder),
+                pass == Pass::AfterTaint,
+                "{:?}: {}\n{:?}",
+                pass,
+                folder,
+                report.notes
+            );
             assert!(!report.notes.iter().any(|note| note.contains("Refusing to write the copy of pallet \"a/b\"'s ref")),
                     "{:?}: no copy write meets the link: {:?}", pass, report.notes);
-            assert_eq!(std::fs::read(user_copy_path("d")).unwrap(), reference, "{:?}: the empty folders gave way to the copy", pass);
+            assert_eq!(
+                std::fs::read(user_copy_path("d")).unwrap(),
+                reference,
+                "{:?}: the empty folders gave way to the copy",
+                pass
+            );
             assert_eq!(std::fs::read(copies.join("g")).unwrap(), b"stray\n", "{:?}", pass);
             for (pallet, said) in [("a/b", &linked_folder), ("g/h", &blocked), ("k/l", &linked)] {
                 let start = format!("The copy of pallet \"{}\"'s ref could not be read", pallet);
-                let unread = report.notes.iter().any(|note| note.starts_with(&start) && note.ends_with(said.as_str()));
-                assert_eq!(unread, pass == Pass::AfterTaint, "{:?}: {}\n{:?}", pass, said, report.notes);
+                let unread = report
+                    .notes
+                    .iter()
+                    .any(|note| note.starts_with(&start) && note.ends_with(said.as_str()));
+                assert_eq!(
+                    unread,
+                    pass == Pass::AfterTaint,
+                    "{:?}: {}\n{:?}",
+                    pass,
+                    said,
+                    report.notes
+                );
             }
         }
     }
@@ -4586,17 +6012,43 @@ mod tests {
             std::fs::create_dir_all(pallets.join("empty").join("sub")).unwrap();
 
             let report = repair(pass).unwrap();
-            assert_eq!(report.rebuilt, vec![Rebuilt { pallet: "lost".to_string(), head: head.clone(), source: "the ref's copy".to_string() }],
-                "{:?}: {:?} {:?}", pass, report.refused, report.notes);
+            assert_eq!(
+                report.rebuilt,
+                vec![Rebuilt {
+                    pallet: "lost".to_string(),
+                    head: head.clone(),
+                    source: "the ref's copy".to_string()
+                }],
+                "{:?}: {:?} {:?}",
+                pass,
+                report.refused,
+                report.notes
+            );
             assert!(report.refused.is_empty(), "{:?}: {:?}", pass, report.refused);
             assert_eq!(std::fs::read(pallets.join("lost")).unwrap(), bytes, "{:?}", pass);
             for orphan in ["lost", "nest", "empty"] {
-                assert_eq!(std::fs::read(user_copy_path(orphan)).unwrap(), bytes, "{:?}: {}'s copy is left", pass, orphan);
+                assert_eq!(
+                    std::fs::read(user_copy_path(orphan)).unwrap(),
+                    bytes,
+                    "{:?}: {}'s copy is left",
+                    pass,
+                    orphan
+                );
             }
             for orphan in ["nest", "empty"] {
-                assert!(pallets.join(orphan).is_dir(), "{:?}: no ref was written for {}", pass, orphan);
+                assert!(
+                    pallets.join(orphan).is_dir(),
+                    "{:?}: no ref was written for {}",
+                    pass,
+                    orphan
+                );
                 let opening = format!("Pallet \"{}\" has no ref", orphan);
-                assert!(!report.notes.iter().any(|note| note.starts_with(&opening)), "{:?}: {:?}", pass, report.notes);
+                assert!(
+                    !report.notes.iter().any(|note| note.starts_with(&opening)),
+                    "{:?}: {:?}",
+                    pass,
+                    report.notes
+                );
             }
         }
     }
@@ -4607,16 +6059,28 @@ mod tests {
     fn bytes_matching_more_than_one_parcel_are_unknown_not_nothing() {
         let (_root, _scope) = scratch("ref-heal-judge");
         let (one, two) = (stub_parcel("1"), stub_parcel("2"));
-        let clean = Tainted { hashes: BTreeSet::new(), torn: false, unread: false, standing: false };
+        let clean =
+            Tainted { hashes: BTreeSet::new(), torn: false, unread: false, standing: false };
 
         assert_eq!(judge(vec![one.clone()], &clean), Salvage::Found(one.clone()));
         // A whole object of another kind drops out, told from its one parse.
         let blob = crate::util::gc_utils::tests::store_blob("not a parcel");
         assert_eq!(judge(vec![one.clone(), blob], &clean), Salvage::Found(one.clone()));
-        assert_eq!(judge(vec![one.clone(), two.clone()], &clean), Salvage::Ambiguous(vec![one.clone(), two.clone()], false));
+        assert_eq!(
+            judge(vec![one.clone(), two.clone()], &clean),
+            Salvage::Ambiguous(vec![one.clone(), two.clone()], false)
+        );
 
-        let tainted = Tainted { hashes: BTreeSet::from(["f".repeat(HASH_LENGTH)]), torn: false, unread: false, standing: true };
-        assert_eq!(judge(vec![one.clone(), two.clone(), "f".repeat(HASH_LENGTH)], &tainted), Salvage::Ambiguous(vec![one, two], true));
+        let tainted = Tainted {
+            hashes: BTreeSet::from(["f".repeat(HASH_LENGTH)]),
+            torn: false,
+            unread: false,
+            standing: true,
+        };
+        assert_eq!(
+            judge(vec![one.clone(), two.clone(), "f".repeat(HASH_LENGTH)], &tainted),
+            Salvage::Ambiguous(vec![one, two], true)
+        );
     }
 
     // Mutation: count every salvage but Nothing → bytes naming only an unreadable object give
@@ -4644,10 +6108,11 @@ mod tests {
     // count a match whose read said nothing of it as unknown → judge says Unknown, red.
     #[test]
     fn a_pack_the_store_cannot_list_leaves_what_a_refs_bytes_name_untold() {
-        use crate::util::pack_utils::{pack_folder, TransportPackBuilder};
+        use crate::util::pack_utils::{TransportPackBuilder, pack_folder};
 
         let (_root, _scope) = scratch("ref-heal-salvage-unlisted");
-        let clean = Tainted { hashes: BTreeSet::new(), torn: false, unread: false, standing: false };
+        let clean =
+            Tainted { hashes: BTreeSet::new(), torn: false, unread: false, standing: false };
         let one = stub_parcel("1");
         assert_eq!(salvage(&one.as_bytes()[..12], &clean), Ok(Salvage::Found(one.clone())));
 
@@ -4661,15 +6126,26 @@ mod tests {
         };
         let untold = |bytes: &[u8]| match salvage(bytes, &clean) {
             Ok(Salvage::Untold(why)) => why,
-            other => panic!("expected untold for {:?}: {:?}", String::from_utf8_lossy(bytes), other),
+            other => {
+                panic!("expected untold for {:?}: {:?}", String::from_utf8_lossy(bytes), other)
+            }
         };
 
         // A quarantined index names the match: the gate says so, and so does the read alone.
         let (held, index, data) = packed(b"held by a pack whose data file is gone");
         crate::util::file_utils::remove_file(&data).unwrap();
         let why = untold(&held.as_bytes()[..12]);
-        assert!(why.contains("cannot be looked up in full") && why.contains(index.file_name().unwrap().to_str().unwrap()), "{}", why);
-        assert!(matches!(judge(vec![held.clone()], &clean), Salvage::Untold(_)), "{:?}", judge(vec![held.clone()], &clean));
+        assert!(
+            why.contains("cannot be looked up in full")
+                && why.contains(index.file_name().unwrap().to_str().unwrap()),
+            "{}",
+            why
+        );
+        assert!(
+            matches!(judge(vec![held.clone()], &clean), Salvage::Untold(_)),
+            "{:?}",
+            judge(vec![held.clone()], &clean)
+        );
         // It names no other prefix: the loose parcel is still found.
         assert_eq!(salvage(&one.as_bytes()[..12], &clean), Ok(Salvage::Found(one.clone())));
         crate::util::file_utils::remove_file(&index).unwrap();
@@ -4706,9 +6182,20 @@ mod tests {
         use crate::util::meta_tree::{stack_meta_parcel, store_meta_tree};
         use crate::util::tag_utils::TAGS_PALLET_NAME;
 
-        let operator = |identifier: &str| crate::model::operator::Operator { identifier: identifier.to_string() };
-        let parcel = |tree: String, parents: Vec<String>, by: &str, what: &str| stack_meta_parcel(tree, parents, &operator(by), what, None).unwrap();
-        let tags = |what: &str| parcel(store_meta_tree(b"forklift-meta 1 tags", None).unwrap(), Vec::new(), "test", what);
+        let operator = |identifier: &str| crate::model::operator::Operator {
+            identifier: identifier.to_string(),
+        };
+        let parcel = |tree: String, parents: Vec<String>, by: &str, what: &str| {
+            stack_meta_parcel(tree, parents, &operator(by), what, None).unwrap()
+        };
+        let tags = |what: &str| {
+            parcel(
+                store_meta_tree(b"forklift-meta 1 tags", None).unwrap(),
+                Vec::new(),
+                "test",
+                what,
+            )
+        };
         let object = |hash: &str| {
             let (folder, file) = crate::util::file_utils::get_path_for_object(hash).unwrap();
             std::path::PathBuf::from(folder).join(file)
@@ -4720,76 +6207,125 @@ mod tests {
         type Row = (Vec<u8>, Option<String>, Option<Owner>);
         let rows: Vec<(&str, Box<dyn Fn() -> Row>)> = vec![
             ("nothing names a head", Box::new(|| (lost.clone(), None, Some(Owner::Unrebuildable)))),
-            ("the copy and the ref's bytes diverge", Box::new(|| {
-                let (one, two) = (tags("one"), tags("two"));
-                (two.as_bytes()[..12].to_vec(), Some(one), Some(Owner::Unrebuildable))
-            })),
-            ("the copy's history back to the ref's bytes is damaged", Box::new(|| {
-                let (parent, salvaged) = (tags("parent"), tags("salvaged"));
-                let child = parcel(store_meta_tree(b"forklift-meta 1 tags", None).unwrap(), vec![parent.clone()], "test", "child");
-                crate::util::file_utils::remove_file(&object(&parent)).unwrap();
-                std::fs::write(object(&parent), b"no object").unwrap();
-                (salvaged.as_bytes()[..12].to_vec(), Some(child), Some(Owner::Unrebuildable))
-            })),
+            (
+                "the copy and the ref's bytes diverge",
+                Box::new(|| {
+                    let (one, two) = (tags("one"), tags("two"));
+                    (two.as_bytes()[..12].to_vec(), Some(one), Some(Owner::Unrebuildable))
+                }),
+            ),
+            (
+                "the copy's history back to the ref's bytes is damaged",
+                Box::new(|| {
+                    let (parent, salvaged) = (tags("parent"), tags("salvaged"));
+                    let child = parcel(
+                        store_meta_tree(b"forklift-meta 1 tags", None).unwrap(),
+                        vec![parent.clone()],
+                        "test",
+                        "child",
+                    );
+                    crate::util::file_utils::remove_file(&object(&parent)).unwrap();
+                    std::fs::write(object(&parent), b"no object").unwrap();
+                    (salvaged.as_bytes()[..12].to_vec(), Some(child), Some(Owner::Unrebuildable))
+                }),
+            ),
             #[cfg(unix)]
-            ("the copy's history back to the ref's bytes cannot be read", Box::new(|| {
-                use std::os::unix::fs::PermissionsExt;
-                let (parent, salvaged) = (tags("parent"), tags("salvaged"));
-                let child = parcel(store_meta_tree(b"forklift-meta 1 tags", None).unwrap(), vec![parent.clone()], "test", "child");
-                std::fs::set_permissions(object(&parent), std::fs::Permissions::from_mode(0o000)).unwrap();
-                (salvaged.as_bytes()[..12].to_vec(), Some(child), None)
-            })),
-            ("the ref's bytes name an object that is none", Box::new(|| {
-                let unreadable = format!("ab{}", "c".repeat(HASH_LENGTH - 2));
-                let path = object(&unreadable);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, b"not an object").unwrap();
-                (unreadable.as_bytes()[..12].to_vec(), None, Some(Owner::Unrebuildable))
-            })),
-            ("a tree of its history is absent", Box::new(|| {
-                let tree = store_meta_tree(b"forklift-meta 1 tags", None).unwrap();
-                let head = parcel(tree.clone(), Vec::new(), "test", "absent");
-                crate::util::file_utils::remove_file(&object(&tree)).unwrap();
-                (lost.clone(), Some(head), Some(Owner::Unrebuildable))
-            })),
-            ("a parcel of its history has two parents", Box::new(|| {
-                let tree = store_meta_tree(b"forklift-meta 1 tags", None).unwrap();
-                let head = parcel(tree, vec![tags("one"), tags("two")], "test", "merge");
-                (lost.clone(), Some(head), Some(Owner::Unrebuildable))
-            })),
-            ("a damaged signature, no office", Box::new(|| {
-                let head = tags("signed");
-                let mut bytes = crate::util::byte_utils::number_to_vlq_bytes(1);
-                bytes.push(0xff);
-                crate::util::file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::loose_signature(&head).unwrap(), &bytes).unwrap();
-                (lost.clone(), Some(head), None)
-            })),
+            (
+                "the copy's history back to the ref's bytes cannot be read",
+                Box::new(|| {
+                    use std::os::unix::fs::PermissionsExt;
+                    let (parent, salvaged) = (tags("parent"), tags("salvaged"));
+                    let child = parcel(
+                        store_meta_tree(b"forklift-meta 1 tags", None).unwrap(),
+                        vec![parent.clone()],
+                        "test",
+                        "child",
+                    );
+                    std::fs::set_permissions(
+                        object(&parent),
+                        std::fs::Permissions::from_mode(0o000),
+                    )
+                    .unwrap();
+                    (salvaged.as_bytes()[..12].to_vec(), Some(child), None)
+                }),
+            ),
+            (
+                "the ref's bytes name an object that is none",
+                Box::new(|| {
+                    let unreadable = format!("ab{}", "c".repeat(HASH_LENGTH - 2));
+                    let path = object(&unreadable);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(&path, b"not an object").unwrap();
+                    (unreadable.as_bytes()[..12].to_vec(), None, Some(Owner::Unrebuildable))
+                }),
+            ),
+            (
+                "a tree of its history is absent",
+                Box::new(|| {
+                    let tree = store_meta_tree(b"forklift-meta 1 tags", None).unwrap();
+                    let head = parcel(tree.clone(), Vec::new(), "test", "absent");
+                    crate::util::file_utils::remove_file(&object(&tree)).unwrap();
+                    (lost.clone(), Some(head), Some(Owner::Unrebuildable))
+                }),
+            ),
+            (
+                "a parcel of its history has two parents",
+                Box::new(|| {
+                    let tree = store_meta_tree(b"forklift-meta 1 tags", None).unwrap();
+                    let head = parcel(tree, vec![tags("one"), tags("two")], "test", "merge");
+                    (lost.clone(), Some(head), Some(Owner::Unrebuildable))
+                }),
+            ),
+            (
+                "a damaged signature, no office",
+                Box::new(|| {
+                    let head = tags("signed");
+                    let mut bytes = crate::util::byte_utils::number_to_vlq_bytes(1);
+                    bytes.push(0xff);
+                    crate::util::file_utils::write_file_atomically(
+                        &crate::util::taint_utils::DurablePath::loose_signature(&head).unwrap(),
+                        &bytes,
+                    )
+                    .unwrap();
+                    (lost.clone(), Some(head), None)
+                }),
+            ),
             #[cfg(unix)]
-            ("an unreadable parcel", Box::new(|| {
-                use std::os::unix::fs::PermissionsExt;
-                let head = tags("unreadable");
-                std::fs::set_permissions(object(&head), std::fs::Permissions::from_mode(0o000)).unwrap();
-                (lost.clone(), Some(head), None)
-            })),
+            (
+                "an unreadable parcel",
+                Box::new(|| {
+                    use std::os::unix::fs::PermissionsExt;
+                    let head = tags("unreadable");
+                    std::fs::set_permissions(object(&head), std::fs::Permissions::from_mode(0o000))
+                        .unwrap();
+                    (lost.clone(), Some(head), None)
+                }),
+            ),
             // A folder that lists but cannot be searched: its lowercase entries are matched by
             // name, a mixed-case one only by reading it, which fails.
             #[cfg(unix)]
-            ("the one match of the ref's bytes cannot be read", Box::new(|| {
-                use std::os::unix::fs::PermissionsExt;
-                let unreadable = format!("ab{}", "c".repeat(HASH_LENGTH - 2));
-                let path = object(&unreadable);
-                let folder = path.parent().unwrap();
-                std::fs::create_dir_all(folder).unwrap();
-                std::fs::write(folder.join(unreadable[2..].to_ascii_uppercase()), b"an object").unwrap();
-                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o444)).unwrap();
-                (unreadable.as_bytes()[..12].to_vec(), None, None)
-            })),
+            (
+                "the one match of the ref's bytes cannot be read",
+                Box::new(|| {
+                    use std::os::unix::fs::PermissionsExt;
+                    let unreadable = format!("ab{}", "c".repeat(HASH_LENGTH - 2));
+                    let path = object(&unreadable);
+                    let folder = path.parent().unwrap();
+                    std::fs::create_dir_all(folder).unwrap();
+                    std::fs::write(folder.join(unreadable[2..].to_ascii_uppercase()), b"an object")
+                        .unwrap();
+                    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o444))
+                        .unwrap();
+                    (unreadable.as_bytes()[..12].to_vec(), None, None)
+                }),
+            ),
         ];
 
         for (row, state) in rows {
             let (_root, _scope) = scratch("ref-heal-verdicts");
             let (reference, copy, expected) = state();
-            let ref_path = pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, TAGS_PALLET_NAME);
+            let ref_path =
+                pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, TAGS_PALLET_NAME);
             let copy_path = pallet_utils::get_meta_copy_path(TAGS_PALLET_NAME);
             for path in [&ref_path, &copy_path] {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -4800,22 +6336,38 @@ mod tests {
             }
 
             let refused = repair_meta(Pass::AfterTaint).unwrap().repair.refused;
-            let judged = refused.iter().find(|refused| refused.pallet == "@tags").unwrap_or_else(|| panic!("{}: @tags is refused", row));
+            let judged = refused
+                .iter()
+                .find(|refused| refused.pallet == "@tags")
+                .unwrap_or_else(|| panic!("{}: @tags is refused", row));
             let owner = judged.meta.as_ref().unwrap().owner.clone();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 if let Some(copy) = &copy {
-                    let _ = std::fs::set_permissions(object(copy), std::fs::Permissions::from_mode(0o644));
+                    let _ = std::fs::set_permissions(
+                        object(copy),
+                        std::fs::Permissions::from_mode(0o644),
+                    );
                 }
-                let _ = std::fs::set_permissions(std::path::Path::new(&crate::util::file_utils::get_path_objects_root()).join("ab"), std::fs::Permissions::from_mode(0o755));
+                let _ = std::fs::set_permissions(
+                    std::path::Path::new(&crate::util::file_utils::get_path_objects_root())
+                        .join("ab"),
+                    std::fs::Permissions::from_mode(0o755),
+                );
             }
             match &expected {
                 Some(expected) => assert_eq!(&owner, expected, "{}: {}", row, judged.reason),
                 None => assert_ne!(owner, Owner::Unrebuildable, "{}: {}", row, judged.reason),
             }
             let restore = "Restore the ref of @tags and its copy from a backup, then run \"forklift heal\" again.";
-            assert_eq!(meta_step(judged, &refused) == restore, expected.is_some(), "{}: {}", row, meta_step(judged, &refused));
+            assert_eq!(
+                meta_step(judged, &refused) == restore,
+                expected.is_some(),
+                "{}: {}",
+                row,
+                meta_step(judged, &refused)
+            );
             assert_eq!(std::fs::read(&ref_path).unwrap(), reference, "{}: the ref is kept", row);
         }
     }
@@ -4833,7 +6385,14 @@ mod tests {
         let (_root, _scope) = scratch("ref-heal-which-descends");
         let operator = crate::model::operator::Operator { identifier: "test".to_string() };
         let parcel = |parents: Vec<String>, what: &str| {
-            stack_meta_parcel(store_meta_tree(b"forklift-meta 1 tags", None).unwrap(), parents, &operator, what, None).unwrap()
+            stack_meta_parcel(
+                store_meta_tree(b"forklift-meta 1 tags", None).unwrap(),
+                parents,
+                &operator,
+                what,
+                None,
+            )
+            .unwrap()
         };
         let object = |hash: &str| {
             let (folder, file) = crate::util::file_utils::get_path_for_object(hash).unwrap();
@@ -4850,7 +6409,10 @@ mod tests {
         assert_eq!(which_descends(&top, &middle).map_err(|(side, _)| side), Ok(Descent::CopyAhead));
         assert_eq!(which_descends(&middle, &elsewhere).map_err(|(side, _)| side), Err(true));
         assert_eq!(which_descends(&elsewhere, &middle).map_err(|(side, _)| side), Err(false));
-        assert_eq!(which_descends(&elsewhere, &parcel(Vec::new(), "apart")).map_err(|(side, _)| side), Ok(Descent::Neither));
+        assert_eq!(
+            which_descends(&elsewhere, &parcel(Vec::new(), "apart")).map_err(|(side, _)| side),
+            Ok(Descent::Neither)
+        );
     }
 
     // A ref ahead of its copy, the copy naming the parent of what the ref's own bytes name (a write
@@ -4867,7 +6429,8 @@ mod tests {
         let operator = crate::model::operator::Operator { identifier: "test".to_string() };
         let tree = || store_meta_tree(b"forklift-meta 1 tags", None).unwrap();
         let parent = stack_meta_parcel(tree(), Vec::new(), &operator, "parent", None).unwrap();
-        let child = stack_meta_parcel(tree(), vec![parent.clone()], &operator, "child", None).unwrap();
+        let child =
+            stack_meta_parcel(tree(), vec![parent.clone()], &operator, "child", None).unwrap();
         let ref_path = pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, TAGS_PALLET_NAME);
         let copy_path = pallet_utils::get_meta_copy_path(TAGS_PALLET_NAME);
         for path in [&ref_path, &copy_path] {
@@ -4877,11 +6440,20 @@ mod tests {
         std::fs::write(&copy_path, format!("{}\n", parent)).unwrap();
 
         let repair = repair_meta(Pass::AfterTaint).unwrap().repair;
-        let refused: Vec<_> = repair.refused.iter().filter(|refused| refused.pallet == "@tags").collect();
+        let refused: Vec<_> =
+            repair.refused.iter().filter(|refused| refused.pallet == "@tags").collect();
         assert!(refused.is_empty(), "{:?}", refused);
-        let rebuilt: Vec<_> = repair.rebuilt.iter().filter(|rebuilt| rebuilt.pallet == "@tags").map(|rebuilt| (rebuilt.head.as_str(), rebuilt.source.as_str())).collect();
+        let rebuilt: Vec<_> = repair
+            .rebuilt
+            .iter()
+            .filter(|rebuilt| rebuilt.pallet == "@tags")
+            .map(|rebuilt| (rebuilt.head.as_str(), rebuilt.source.as_str()))
+            .collect();
         assert_eq!(rebuilt, vec![(child.as_str(), "what the ref's own bytes still name")]);
-        assert_eq!(pallet_utils::get_meta_pallet_head(TAGS_PALLET_NAME).unwrap().as_deref(), Some(child.as_str()));
+        assert_eq!(
+            pallet_utils::get_meta_pallet_head(TAGS_PALLET_NAME).unwrap().as_deref(),
+            Some(child.as_str())
+        );
     }
 
     // A stale meta ref's rebuild names the head the ref named before it writes, so the note is the
@@ -4900,7 +6472,18 @@ mod tests {
         use crate::util::tag_utils::TAGS_PALLET_NAME;
 
         #[derive(Debug, Clone, Copy)]
-        enum Row { Clean, #[cfg(unix)] LandedDespite, #[cfg(unix)] Undurable, Unread, #[cfg(unix)] ReadOnly, Moved, Tombstones }
+        enum Row {
+            Clean,
+            #[cfg(unix)]
+            LandedDespite,
+            #[cfg(unix)]
+            Undurable,
+            Unread,
+            #[cfg(unix)]
+            ReadOnly,
+            Moved,
+            Tombstones,
+        }
         #[allow(unused_mut)]
         let mut rows = vec![Row::Clean, Row::Unread, Row::Moved, Row::Tombstones];
         // A folder sync is a no-op off unix, so no injected sync failure can fire there; nor does
@@ -4916,17 +6499,37 @@ mod tests {
                 // A 0o555 folder does not refuse a write made as root.
                 #[cfg(unix)]
                 if matches!(row, Row::ReadOnly) && unsafe { libc::geteuid() } == 0 {
-                    eprintln!("skipped the read-only row under {:?}: a read-only folder does not refuse root", pass);
+                    eprintln!(
+                        "skipped the read-only row under {:?}: a read-only folder does not refuse root",
+                        pass
+                    );
                     continue;
                 }
                 // A root per row: a taint a row's fault leaves stands under its root for this
                 // process.
-                let (_root, _scope) = scratch(&format!("ref-heal-stale-gone-head-{:?}-{:?}", pass, row));
+                let (_root, _scope) =
+                    scratch(&format!("ref-heal-stale-gone-head-{:?}-{:?}", pass, row));
                 let operator = crate::model::operator::Operator { identifier: "test".to_string() };
-                let held = stack_meta_parcel(store_meta_tree(b"forklift-meta 1 tags", None).unwrap(), Vec::new(), &operator, "held", None).unwrap();
-                let other = stack_meta_parcel(store_meta_tree(b"forklift-meta 1 tags", None).unwrap(), Vec::new(), &operator, "other", None).unwrap();
-                let gone = format!("{}{}", &held[..63], if held.ends_with('0') { '1' } else { '0' });
-                let ref_path = pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, TAGS_PALLET_NAME);
+                let held = stack_meta_parcel(
+                    store_meta_tree(b"forklift-meta 1 tags", None).unwrap(),
+                    Vec::new(),
+                    &operator,
+                    "held",
+                    None,
+                )
+                .unwrap();
+                let other = stack_meta_parcel(
+                    store_meta_tree(b"forklift-meta 1 tags", None).unwrap(),
+                    Vec::new(),
+                    &operator,
+                    "other",
+                    None,
+                )
+                .unwrap();
+                let gone =
+                    format!("{}{}", &held[..63], if held.ends_with('0') { '1' } else { '0' });
+                let ref_path =
+                    pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, TAGS_PALLET_NAME);
                 let copy_path = pallet_utils::get_meta_copy_path(TAGS_PALLET_NAME);
                 for path in [&ref_path, &copy_path] {
                     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -4943,26 +6546,41 @@ mod tests {
                 let repair = {
                     let _sync: Option<crate::util::file_utils::SyncDirFaultGuard> = match row {
                         #[cfg(unix)]
-                        Row::LandedDespite => Some(crate::util::file_utils::SyncDirFaultGuard::failing_exactly_once(&folder)),
+                        Row::LandedDespite => {
+                            Some(crate::util::file_utils::SyncDirFaultGuard::failing_exactly_once(
+                                &folder,
+                            ))
+                        }
                         #[cfg(unix)]
-                        Row::Undurable => Some(crate::util::file_utils::SyncDirFaultGuard::failing_exactly(&folder)),
+                        Row::Undurable => Some(
+                            crate::util::file_utils::SyncDirFaultGuard::failing_exactly(&folder),
+                        ),
                         _ => None,
                     };
                     #[cfg(unix)]
-                    let _taint = matches!(row, Row::Undurable).then(crate::util::file_utils::TaintRecordFaultGuard::failing);
+                    let _taint = matches!(row, Row::Undurable)
+                        .then(crate::util::file_utils::TaintRecordFaultGuard::failing);
                     match row {
                         Row::Unread => READ_BACK_UNREAD.with(|unread| unread.set(usize::MAX)),
                         #[cfg(unix)]
                         Row::ReadOnly => {
                             use std::os::unix::fs::PermissionsExt;
-                            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+                            std::fs::set_permissions(
+                                &folder,
+                                std::fs::Permissions::from_mode(0o555),
+                            )
+                            .unwrap();
                         }
                         Row::Moved => {
                             let (moved, other) = (ref_path.clone(), other.clone());
-                            pallet_utils::tests::set_before_hold(move || std::fs::write(&moved, format!("{}\n", other)).unwrap());
+                            pallet_utils::tests::set_before_hold(move || {
+                                std::fs::write(&moved, format!("{}\n", other)).unwrap()
+                            });
                         }
                         Row::Tombstones => {
-                            let damage = crate::util::tombstone_utils::damaged("The tombstone list does not read.");
+                            let damage = crate::util::tombstone_utils::damaged(
+                                "The tombstone list does not read.",
+                            );
                             META_WRITE_REFUSED.with(|refused| *refused.borrow_mut() = Some(damage));
                         }
                         _ => {}
@@ -4972,26 +6590,43 @@ mod tests {
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;
-                        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+                        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755))
+                            .unwrap();
                     }
                     repair.unwrap().repair
                 };
 
-                let naming: Vec<_> = repair.notes.iter().filter(|note| note.contains(&gone)).cloned().collect();
+                let naming: Vec<_> =
+                    repair.notes.iter().filter(|note| note.contains(&gone)).cloned().collect();
                 if naming != vec![said.clone()] {
                     misnamed.push((pass, row, naming));
                 }
-                let rebuilt: Vec<_> = repair.rebuilt.iter().filter(|rebuilt| rebuilt.pallet == "@tags").map(|rebuilt| rebuilt.head.as_str()).collect();
+                let rebuilt: Vec<_> = repair
+                    .rebuilt
+                    .iter()
+                    .filter(|rebuilt| rebuilt.pallet == "@tags")
+                    .map(|rebuilt| rebuilt.head.as_str())
+                    .collect();
                 let refused = repair.refused.iter().find(|refused| refused.pallet == "@tags");
                 let deferred = repair.deferred.iter().find(|refused| refused.pallet == "@tags");
-                let deferrals: Vec<_> = repair.notes.iter().filter(|note| note.starts_with("The pass before the taint recovery left")).collect();
+                let deferrals: Vec<_> = repair
+                    .notes
+                    .iter()
+                    .filter(|note| note.starts_with("The pass before the taint recovery left"))
+                    .collect();
                 // The refusal of a write this pass attempted: in the pass after the taint recovery
                 // it is refused; in the pass before it, it is deferred and noted once, whose reason
                 // starts as `reason` says, and so must be the whole note when `whole` is set.
                 let not_landed = |reason: &str, whole: bool| match pass {
                     Pass::AfterTaint => {
                         let tags = refused.expect("@tags is refused");
-                        assert!(tags.reason.starts_with(reason), "{:?} {:?}: {:?}", pass, row, tags);
+                        assert!(
+                            tags.reason.starts_with(reason),
+                            "{:?} {:?}: {:?}",
+                            pass,
+                            row,
+                            tags
+                        );
                         assert!(deferrals.is_empty(), "{:?} {:?}: {:?}", pass, row, deferrals);
                         tags.meta.as_ref().unwrap().owner.clone()
                     }
@@ -4999,51 +6634,130 @@ mod tests {
                         let note = format!("{}{}", DEFERRAL, reason);
                         assert_eq!(deferrals.len(), 1, "{:?} {:?}: {:?}", pass, row, repair.notes);
                         match whole {
-                            true => assert_eq!(deferrals[0], &format!("{}.", note), "{:?} {:?}", pass, row),
-                            false => assert!(deferrals[0].starts_with(&note) && deferrals[0].ends_with('.') && !deferrals[0].ends_with(".."), "{:?} {:?}: {}", pass, row, deferrals[0]),
+                            true => assert_eq!(
+                                deferrals[0],
+                                &format!("{}.", note),
+                                "{:?} {:?}",
+                                pass,
+                                row
+                            ),
+                            false => assert!(
+                                deferrals[0].starts_with(&note)
+                                    && deferrals[0].ends_with('.')
+                                    && !deferrals[0].ends_with(".."),
+                                "{:?} {:?}: {}",
+                                pass,
+                                row,
+                                deferrals[0]
+                            ),
                         }
                         assert!(refused.is_none(), "{:?} {:?}: {:?}", pass, row, refused);
                         deferred.expect("@tags is deferred, so the pass after the taint recovery judges it again").meta.as_ref().unwrap().owner.clone()
                     }
                 };
                 match row {
-                    Row::Clean => assert_eq!(rebuilt, vec![held.as_str()], "{:?} {:?}: {:?}", pass, row, repair),
+                    Row::Clean => assert_eq!(
+                        rebuilt,
+                        vec![held.as_str()],
+                        "{:?} {:?}: {:?}",
+                        pass,
+                        row,
+                        repair
+                    ),
                     #[cfg(unix)]
                     Row::LandedDespite => {
-                        assert_eq!(rebuilt, vec![held.as_str()], "{:?} {:?}: {:?}", pass, row, repair);
-                        let landed = repair.notes.iter().position(|note| note.starts_with("The ref of pallet \"@tags\" was rebuilt at"));
+                        assert_eq!(
+                            rebuilt,
+                            vec![held.as_str()],
+                            "{:?} {:?}: {:?}",
+                            pass,
+                            row,
+                            repair
+                        );
+                        let landed = repair.notes.iter().position(|note| {
+                            note.starts_with("The ref of pallet \"@tags\" was rebuilt at")
+                        });
                         let named = repair.notes.iter().position(|note| *note == said);
-                        assert!(landed.is_some(), "{:?}: the landed-despite arm ran: {:?}", pass, repair.notes);
-                        assert!(named.is_some() && named < landed, "{:?}: the gone head is named before the write: {:?}", pass, repair.notes);
+                        assert!(
+                            landed.is_some(),
+                            "{:?}: the landed-despite arm ran: {:?}",
+                            pass,
+                            repair.notes
+                        );
+                        assert!(
+                            named.is_some() && named < landed,
+                            "{:?}: the gone head is named before the write: {:?}",
+                            pass,
+                            repair.notes
+                        );
                     }
                     #[cfg(unix)]
-                    Row::Undurable => assert_eq!(repair.undurable.len(), 1, "{:?} {:?}: {:?}", pass, row, repair),
+                    Row::Undurable => {
+                        assert_eq!(repair.undurable.len(), 1, "{:?} {:?}: {:?}", pass, row, repair)
+                    }
                     Row::Unread => {
-                        let reason = format!("the rebuild at {} was written, but its ref could not be read back: the read was refused for the test", held);
+                        let reason = format!(
+                            "the rebuild at {} was written, but its ref could not be read back: the read was refused for the test",
+                            held
+                        );
                         not_landed(&reason, true);
                     }
                     #[cfg(unix)]
                     Row::ReadOnly => {
-                        let owner = not_landed(&format!("the rebuild at {} was not written: ", held), false);
+                        let owner = not_landed(
+                            &format!("the rebuild at {} was not written: ", held),
+                            false,
+                        );
                         assert_eq!(owner, Owner::Unwritten(None), "{:?}", pass);
                     }
                     Row::Moved => {
-                        let owner = not_landed(&format!("the rebuild at {} was not written: ", held), false);
+                        let owner = not_landed(
+                            &format!("the rebuild at {} was not written: ", held),
+                            false,
+                        );
                         assert_eq!(owner, Owner::Again, "{:?}", pass);
-                        assert_eq!(pallet_utils::get_meta_pallet_head(TAGS_PALLET_NAME).unwrap().as_deref(), Some(other.as_str()), "{:?}: nothing was written over the move", pass);
+                        assert_eq!(
+                            pallet_utils::get_meta_pallet_head(TAGS_PALLET_NAME)
+                                .unwrap()
+                                .as_deref(),
+                            Some(other.as_str()),
+                            "{:?}: nothing was written over the move",
+                            pass
+                        );
                     }
                     // The write that met the stop was judged: refused (deferred) for it, its way
                     // out the tombstones' repair, and never listed as unjudged.
                     Row::Tombstones => {
-                        let reason = format!("the rebuild at {} was not written: the damaged tombstones refused it, and the pass stopped there", held);
+                        let reason = format!(
+                            "the rebuild at {} was not written: the damaged tombstones refused it, and the pass stopped there",
+                            held
+                        );
                         let owner = not_landed(&reason, true);
                         match owner {
-                            Owner::Unwritten(Some(step)) => assert!(step.starts_with("forklift-server tombstone repair --root"), "{:?}: {}", pass, step),
+                            Owner::Unwritten(Some(step)) => assert!(
+                                step.starts_with("forklift-server tombstone repair --root"),
+                                "{:?}: {}",
+                                pass,
+                                step
+                            ),
                             owner => panic!("{:?}: {:?}", pass, owner),
                         }
-                        assert!(repair.stopped.as_deref().is_some_and(crate::util::tombstone_utils::is_damage), "{:?}: {:?}", pass, repair.stopped);
+                        assert!(
+                            repair
+                                .stopped
+                                .as_deref()
+                                .is_some_and(crate::util::tombstone_utils::is_damage),
+                            "{:?}: {:?}",
+                            pass,
+                            repair.stopped
+                        );
                         assert!(repair.unjudged.is_empty(), "{:?}: {:?}", pass, repair.unjudged);
-                        assert_eq!(std::fs::read(&ref_path).unwrap(), format!("{}\n", gone).into_bytes(), "{:?}: the ref is left alone", pass);
+                        assert_eq!(
+                            std::fs::read(&ref_path).unwrap(),
+                            format!("{}\n", gone).into_bytes(),
+                            "{:?}: the ref is left alone",
+                            pass
+                        );
                     }
                 }
                 let landed = match row {
@@ -5053,11 +6767,23 @@ mod tests {
                     _ => false,
                 };
                 if landed {
-                    assert!(deferrals.is_empty() && repair.refused.is_empty() && repair.deferred.is_empty(), "{:?} {:?}: {:?}", pass, row, repair);
+                    assert!(
+                        deferrals.is_empty()
+                            && repair.refused.is_empty()
+                            && repair.deferred.is_empty(),
+                        "{:?} {:?}: {:?}",
+                        pass,
+                        row,
+                        repair
+                    );
                 }
             }
         }
-        assert!(misnamed.is_empty(), "rows whose notes do not name the gone head exactly once, as said: {:?}", misnamed);
+        assert!(
+            misnamed.is_empty(),
+            "rows whose notes do not name the gone head exactly once, as said: {:?}",
+            misnamed
+        );
     }
 
     // A head in a format this build does not know reads whole and is no verdict on the ref: a
@@ -5070,7 +6796,14 @@ mod tests {
         let (_root, _scope) = scratch("ref-heal-newer-format");
         let tree = crate::util::meta_tree::store_meta_tree(b"forklift-meta 2 tags", None).unwrap();
         let operator = crate::model::operator::Operator { identifier: "test".to_string() };
-        let newer = crate::util::meta_tree::stack_meta_parcel(tree, Vec::new(), &operator, "from a newer forklift", None).unwrap();
+        let newer = crate::util::meta_tree::stack_meta_parcel(
+            tree,
+            Vec::new(),
+            &operator,
+            "from a newer forklift",
+            None,
+        )
+        .unwrap();
         let ref_path = pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, TAGS_PALLET_NAME);
         let copy_path = pallet_utils::get_meta_copy_path(TAGS_PALLET_NAME);
         for path in [&ref_path, &copy_path] {
@@ -5080,10 +6813,14 @@ mod tests {
         std::fs::write(&copy_path, format!("{}\n", newer)).unwrap();
 
         let refused = repair_meta(Pass::AfterTaint).unwrap().repair.refused;
-        let tags = refused.iter().find(|refused| refused.pallet == "@tags").expect("@tags is refused");
+        let tags =
+            refused.iter().find(|refused| refused.pallet == "@tags").expect("@tags is refused");
         assert!(tags.reason.contains("forklift-meta 2 tags"), "{}", tags.reason);
         assert_eq!(tags.meta.as_ref().unwrap().owner, Owner::Newer, "{:?}", tags);
-        assert_eq!(meta_step(tags, &refused), "Upgrade Forklift to a version that reads it, then run \"forklift heal\" again.");
+        assert_eq!(
+            meta_step(tags, &refused),
+            "Upgrade Forklift to a version that reads it, then run \"forklift heal\" again."
+        );
         assert_eq!(std::fs::read(&ref_path).unwrap(), b"not a head\n", "the ref is kept");
     }
 
@@ -5097,11 +6834,20 @@ mod tests {
 
         for (case, by_copy) in [("the copy", true), ("the ref's own bytes", false)] {
             let (_root, _scope) = scratch("ref-heal-newer-object");
-            let tree = crate::util::meta_tree::store_meta_tree(b"forklift-meta 1 tags", None).unwrap();
+            let tree =
+                crate::util::meta_tree::store_meta_tree(b"forklift-meta 1 tags", None).unwrap();
             let operator = crate::model::operator::Operator { identifier: "test".to_string() };
-            let parcel = crate::util::meta_tree::stack_meta_parcel(tree, Vec::new(), &operator, "tags", None).unwrap();
+            let parcel = crate::util::meta_tree::stack_meta_parcel(
+                tree,
+                Vec::new(),
+                &operator,
+                "tags",
+                None,
+            )
+            .unwrap();
             let newer = crate::util::object_utils::store_copy_in_version(&parcel, 2);
-            let ref_path = pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, TAGS_PALLET_NAME);
+            let ref_path =
+                pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, TAGS_PALLET_NAME);
             let copy_path = pallet_utils::get_meta_copy_path(TAGS_PALLET_NAME);
             for path in [&ref_path, &copy_path] {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -5114,9 +6860,15 @@ mod tests {
             std::fs::write(&copy_path, &copy).unwrap();
 
             let refused = repair_meta(Pass::AfterTaint).unwrap().repair.refused;
-            let tags = refused.iter().find(|refused| refused.pallet == "@tags").expect("@tags is refused");
+            let tags =
+                refused.iter().find(|refused| refused.pallet == "@tags").expect("@tags is refused");
             assert_eq!(tags.meta.as_ref().unwrap().owner, Owner::Newer, "{}: {:?}", case, tags);
-            assert_eq!(meta_step(tags, &refused), "Upgrade Forklift to a version that reads it, then run \"forklift heal\" again.", "{}", case);
+            assert_eq!(
+                meta_step(tags, &refused),
+                "Upgrade Forklift to a version that reads it, then run \"forklift heal\" again.",
+                "{}",
+                case
+            );
             assert_eq!(std::fs::read(&ref_path).unwrap(), reference, "{}: the ref is kept", case);
         }
     }
@@ -5134,7 +6886,9 @@ mod tests {
         let (_root, _scope) = scratch("ref-heal-unwritten");
         let tree = crate::util::meta_tree::store_meta_tree(b"forklift-meta 1 tags", None).unwrap();
         let operator = crate::model::operator::Operator { identifier: "test".to_string() };
-        let parcel = crate::util::meta_tree::stack_meta_parcel(tree, Vec::new(), &operator, "tags", None).unwrap();
+        let parcel =
+            crate::util::meta_tree::stack_meta_parcel(tree, Vec::new(), &operator, "tags", None)
+                .unwrap();
         let ref_path = pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, TAGS_PALLET_NAME);
         let copy_path = pallet_utils::get_meta_copy_path(TAGS_PALLET_NAME);
         for path in [&ref_path, &copy_path] {
@@ -5151,10 +6905,18 @@ mod tests {
 
             let refused = repair_meta(Pass::AfterTaint).unwrap().repair.refused;
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let tags = refused.iter().find(|refused| refused.pallet == "@tags").expect("@tags is refused");
-            assert!(tags.reason.contains(&format!("the rebuild at {} was not written", parcel)), "{:?}", tags);
+            let tags =
+                refused.iter().find(|refused| refused.pallet == "@tags").expect("@tags is refused");
+            assert!(
+                tags.reason.contains(&format!("the rebuild at {} was not written", parcel)),
+                "{:?}",
+                tags
+            );
             assert_eq!(tags.meta.as_ref().unwrap().owner, Owner::Unwritten(None), "{:?}", tags);
-            assert_eq!(meta_step(tags, &refused), "Settle why heal could not write the ref of @tags, as its refusal says, then run \"forklift heal\" again.");
+            assert_eq!(
+                meta_step(tags, &refused),
+                "Settle why heal could not write the ref of @tags, as its refusal says, then run \"forklift heal\" again."
+            );
             assert!(copy_path.exists(), "the copy is kept");
 
             // A write that failed may have landed: with its ref unread back, it is not said to be
@@ -5165,9 +6927,23 @@ mod tests {
             let refused = repair_meta(Pass::AfterTaint).unwrap().repair.refused;
             READ_BACK_UNREAD.with(|unread| unread.set(0));
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let tags = refused.iter().find(|refused| refused.pallet == "@tags").expect("@tags is refused");
-            assert!(tags.reason.contains(&format!("the rebuild at {} may have been written: the write reported", parcel)), "{:?}", tags);
-            assert!(tags.reason.contains("and its ref could not be read back: the read was refused for the test"), "{:?}", tags);
+            let tags =
+                refused.iter().find(|refused| refused.pallet == "@tags").expect("@tags is refused");
+            assert!(
+                tags.reason.contains(&format!(
+                    "the rebuild at {} may have been written: the write reported",
+                    parcel
+                )),
+                "{:?}",
+                tags
+            );
+            assert!(
+                tags.reason.contains(
+                    "and its ref could not be read back: the read was refused for the test"
+                ),
+                "{:?}",
+                tags
+            );
             assert_eq!(tags.meta.as_ref().unwrap().owner, Owner::Unwritten(None), "{:?}", tags);
 
             // The pass before the taint recovery defers the refusal and notes it too, for a lost
@@ -5176,10 +6952,26 @@ mod tests {
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
             let before = repair_meta(Pass::BeforeTaint).unwrap().repair;
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let deferral = format!("The pass before the taint recovery left the ref of pallet \"@tags\" for the pass after it: the rebuild at {} was not written: ", parcel);
-            let deferrals: Vec<_> = before.notes.iter().filter(|note| note.starts_with("The pass before the taint recovery left")).collect();
-            assert!(deferrals.len() == 1 && deferrals[0].starts_with(&deferral), "{:?}", before.notes);
-            assert!(before.deferred.iter().any(|refused| refused.pallet == "@tags") && before.refused.is_empty(), "{:?}", before);
+            let deferral = format!(
+                "The pass before the taint recovery left the ref of pallet \"@tags\" for the pass after it: the rebuild at {} was not written: ",
+                parcel
+            );
+            let deferrals: Vec<_> = before
+                .notes
+                .iter()
+                .filter(|note| note.starts_with("The pass before the taint recovery left"))
+                .collect();
+            assert!(
+                deferrals.len() == 1 && deferrals[0].starts_with(&deferral),
+                "{:?}",
+                before.notes
+            );
+            assert!(
+                before.deferred.iter().any(|refused| refused.pallet == "@tags")
+                    && before.refused.is_empty(),
+                "{:?}",
+                before
+            );
         }
 
         // Landed with its folder not synced and no taint recording that, and so again when heal
@@ -5189,12 +6981,27 @@ mod tests {
         let (before, after) = {
             let _fault = crate::util::file_utils::SyncDirFaultGuard::failing_exactly(&folder);
             let _taint = crate::util::file_utils::TaintRecordFaultGuard::failing();
-            (repair_meta(Pass::BeforeTaint).unwrap().repair, repair_meta(Pass::AfterTaint).unwrap().repair)
+            (
+                repair_meta(Pass::BeforeTaint).unwrap().repair,
+                repair_meta(Pass::AfterTaint).unwrap().repair,
+            )
         };
         assert!(before.rebuilt.is_empty() && before.deferred.is_empty(), "{:?}", before);
-        let said = format!("The ref of pallet \"@tags\" was rebuilt at {}, but its ref is not durable: injected directory-sync failure for \"{}\"", parcel, folder.to_string_lossy());
-        assert!(before.undurable.len() == 1 && before.undurable[0].starts_with(&said), "{:?}", before.undurable);
-        assert!(after.rebuilt.is_empty() && after.refused.is_empty() && after.undurable.is_empty(), "{:?}", after);
+        let said = format!(
+            "The ref of pallet \"@tags\" was rebuilt at {}, but its ref is not durable: injected directory-sync failure for \"{}\"",
+            parcel,
+            folder.to_string_lossy()
+        );
+        assert!(
+            before.undurable.len() == 1 && before.undurable[0].starts_with(&said),
+            "{:?}",
+            before.undurable
+        );
+        assert!(
+            after.rebuilt.is_empty() && after.refused.is_empty() && after.undurable.is_empty(),
+            "{:?}",
+            after
+        );
         crate::util::file_utils::remove_file(&ref_path).unwrap();
 
         // The ref's write and sync held and only its copy's did not: the copy is said to be what
@@ -5207,14 +7014,24 @@ mod tests {
             let _taint = crate::util::file_utils::TaintRecordFaultGuard::failing();
             repair_meta(Pass::BeforeTaint).unwrap().repair
         };
-        let said = format!("The ref of pallet \"@tags\" was rebuilt at {}, but its copy is not durable: injected directory-sync failure for \"{}\"", parcel, copies.to_string_lossy());
+        let said = format!(
+            "The ref of pallet \"@tags\" was rebuilt at {}, but its copy is not durable: injected directory-sync failure for \"{}\"",
+            parcel,
+            copies.to_string_lossy()
+        );
         assert!(copy.undurable.len() == 1 && copy.undurable[0].starts_with(&said), "{:?}", copy);
-        assert_eq!(pallet_utils::get_meta_pallet_head(TAGS_PALLET_NAME).unwrap().as_deref(), Some(parcel.as_str()));
+        assert_eq!(
+            pallet_utils::get_meta_pallet_head(TAGS_PALLET_NAME).unwrap().as_deref(),
+            Some(parcel.as_str())
+        );
         crate::util::file_utils::remove_file(&ref_path).unwrap();
 
         let rebuilt = repair_meta(Pass::AfterTaint).unwrap().repair;
         assert!(rebuilt.refused.is_empty(), "{:?}", rebuilt.refused);
-        assert_eq!(pallet_utils::get_meta_pallet_head(TAGS_PALLET_NAME).unwrap().as_deref(), Some(parcel.as_str()));
+        assert_eq!(
+            pallet_utils::get_meta_pallet_head(TAGS_PALLET_NAME).unwrap().as_deref(),
+            Some(parcel.as_str())
+        );
     }
 
     // A ref write the pass before the taint recovery could not read back is read back once more,
@@ -5257,21 +7074,47 @@ mod tests {
             Redactions,
         }
         #[derive(Debug, Clone, Copy, PartialEq)]
-        enum Read { Landed, Elsewhere, Unread }
+        enum Read {
+            Landed,
+            Elsewhere,
+            Unread,
+        }
 
         /// What a pass reported, the trust stop's report among them.
         #[derive(Debug)]
-        struct Seen { rebuilt: Vec<(String, String)>, deferred: Vec<(String, String, Owner)>, refused: usize, notes: Vec<String>, undurable: Vec<String> }
-        let deferred = |deferred: Vec<Refused>| deferred.into_iter()
-            .map(|refused| (refused.pallet, refused.reason, refused.meta.expect("only a meta ref is deferred").owner))
-            .collect::<Vec<_>>();
-        let rebuilt = |rebuilt: Vec<Rebuilt>| rebuilt.into_iter().map(|rebuilt| (rebuilt.pallet, rebuilt.head)).collect::<Vec<_>>();
+        struct Seen {
+            rebuilt: Vec<(String, String)>,
+            deferred: Vec<(String, String, Owner)>,
+            refused: usize,
+            notes: Vec<String>,
+            undurable: Vec<String>,
+        }
+        let deferred = |deferred: Vec<Refused>| {
+            deferred
+                .into_iter()
+                .map(|refused| {
+                    (
+                        refused.pallet,
+                        refused.reason,
+                        refused.meta.expect("only a meta ref is deferred").owner,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let rebuilt = |rebuilt: Vec<Rebuilt>| {
+            rebuilt.into_iter().map(|rebuilt| (rebuilt.pallet, rebuilt.head)).collect::<Vec<_>>()
+        };
 
         let mut cells = Vec::new();
         for read in [Read::Landed, Read::Elsewhere, Read::Unread] {
             cells.extend([(Row::MetaOk, read), (Row::Redactions, read)]);
             #[cfg(unix)]
-            cells.extend([(Row::MetaUnrecorded, read), (Row::MetaFailed, read), (Row::UserUnrecorded, read), (Row::UserFailed, read)]);
+            cells.extend([
+                (Row::MetaUnrecorded, read),
+                (Row::MetaFailed, read),
+                (Row::UserUnrecorded, read),
+                (Row::UserFailed, read),
+            ]);
         }
         cells.extend([(Row::Office, Read::Landed), (Row::Office, Read::Unread)]);
         #[cfg(unix)]
@@ -5279,10 +7122,22 @@ mod tests {
 
         const REFUSED_READ: &str = "the read was refused for the test";
         let operator = crate::model::operator::Operator { identifier: "test".to_string() };
-        let meta_parcel = |message: &str| stack_meta_parcel(store_meta_tree(b"forklift-meta 1 tags", None).unwrap(), Vec::new(), &operator, message, None).unwrap();
+        let meta_parcel = |message: &str| {
+            stack_meta_parcel(
+                store_meta_tree(b"forklift-meta 1 tags", None).unwrap(),
+                Vec::new(),
+                &operator,
+                message,
+                None,
+            )
+            .unwrap()
+        };
         // A meta ref lost beside a copy that names `head`.
         let lose = |name: &str, head: &str| {
-            let (reference, copy) = (pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, name), pallet_utils::get_meta_copy_path(name));
+            let (reference, copy) = (
+                pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, name),
+                pallet_utils::get_meta_copy_path(name),
+            );
             for path in [&reference, &copy] {
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             }
@@ -5297,7 +7152,13 @@ mod tests {
             // A root per cell: a taint a cell's fault leaves stands under its root for this
             // process.
             let (fixture, _scratch) = match row {
-                Row::Office => (Some(crate::util::audit_utils::tests::PrivilegeFixture::new(&format!("ref-heal-settle-{:?}", read))), None),
+                Row::Office => (
+                    Some(crate::util::audit_utils::tests::PrivilegeFixture::new(&format!(
+                        "ref-heal-settle-{:?}",
+                        read
+                    ))),
+                    None,
+                ),
                 _ => (None, Some(scratch(&format!("ref-heal-settle-{:?}-{:?}", row, read)))),
             };
             let user = matches!(row, Row::UserUnrecorded | Row::UserFailed | Row::UserKept);
@@ -5307,12 +7168,20 @@ mod tests {
 
             let (namespace, name, head) = match (row, &fixture) {
                 (Row::Office, Some(fixture)) => {
-                    let head = pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap().unwrap();
+                    let head =
+                        pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap().unwrap();
                     lose(OFFICE_PALLET_NAME, &head);
-                    let resettled = crate::util::office_utils::encode_trust_anchor(&crate::util::office_utils::TrustAnchor {
-                        enabled_at: fixture.anchor.enabled_at + 1, ..fixture.anchor.clone()
-                    });
-                    crate::util::file_utils::write_file_atomically(&DurablePath::trust_copy(), resettled.as_bytes()).unwrap();
+                    let resettled = crate::util::office_utils::encode_trust_anchor(
+                        &crate::util::office_utils::TrustAnchor {
+                            enabled_at: fixture.anchor.enabled_at + 1,
+                            ..fixture.anchor.clone()
+                        },
+                    );
+                    crate::util::file_utils::write_file_atomically(
+                        &DurablePath::trust_copy(),
+                        resettled.as_bytes(),
+                    )
+                    .unwrap();
                     (PalletNamespace::Meta, OFFICE_PALLET_NAME, head)
                 }
                 (Row::Redactions, _) => {
@@ -5343,90 +7212,238 @@ mod tests {
             let seen = {
                 #[cfg(unix)]
                 let _sync = match row {
-                    Row::MetaUnrecorded | Row::UserUnrecorded => Some(crate::util::file_utils::SyncDirFaultGuard::failing_exactly_once(&folder)),
-                    Row::MetaFailed | Row::UserFailed | Row::MetaKept | Row::UserKept => Some(crate::util::file_utils::SyncDirFaultGuard::failing_exactly(&folder)),
+                    Row::MetaUnrecorded | Row::UserUnrecorded => Some(
+                        crate::util::file_utils::SyncDirFaultGuard::failing_exactly_once(&folder),
+                    ),
+                    Row::MetaFailed | Row::UserFailed | Row::MetaKept | Row::UserKept => {
+                        Some(crate::util::file_utils::SyncDirFaultGuard::failing_exactly(&folder))
+                    }
                     Row::MetaOk | Row::Office | Row::Redactions => None,
                 };
                 #[cfg(unix)]
-                let _taint = (failed && row != Row::MetaFailed && row != Row::UserFailed).then(crate::util::file_utils::TaintRecordFaultGuard::failing);
+                let _taint = (failed && row != Row::MetaFailed && row != Row::UserFailed)
+                    .then(crate::util::file_utils::TaintRecordFaultGuard::failing);
                 // The first read back answers unread; the settle's reads the ref, or is unread too.
-                READ_BACK_UNREAD.with(|unread| unread.set(if read == Read::Unread { 2 } else { 1 }));
+                READ_BACK_UNREAD
+                    .with(|unread| unread.set(if read == Read::Unread { 2 } else { 1 }));
                 READS_BACK.with(|reads| reads.borrow_mut().clear());
                 if read == Read::Elsewhere {
                     let (moved, other) = (ref_path.clone(), other.clone());
-                    BEFORE_READ_BACK.with(|before| before.set(Some(Box::new(move || std::fs::write(&moved, format!("{}\n", other)).unwrap()))));
+                    BEFORE_READ_BACK.with(|before| {
+                        before.set(Some(Box::new(move || {
+                            std::fs::write(&moved, format!("{}\n", other)).unwrap()
+                        })))
+                    });
                 }
                 let seen = match row {
                     _ if user => {
                         let repair = repair(Pass::BeforeTaint).unwrap();
-                        Seen { rebuilt: rebuilt(repair.rebuilt), deferred: deferred(repair.deferred), refused: repair.refused.len(), notes: repair.notes, undurable: repair.undurable }
+                        Seen {
+                            rebuilt: rebuilt(repair.rebuilt),
+                            deferred: deferred(repair.deferred),
+                            refused: repair.refused.len(),
+                            notes: repair.notes,
+                            undurable: repair.undurable,
+                        }
                     }
                     Row::Office => {
-                        let stopped = repair_meta(Pass::BeforeTaint).expect_err("the trust repair stops the pass");
-                        Seen { rebuilt: rebuilt(stopped.rebuilt), deferred: deferred(stopped.deferred), refused: stopped.refused.len(), notes: stopped.notes, undurable: Vec::new() }
+                        let stopped = repair_meta(Pass::BeforeTaint)
+                            .expect_err("the trust repair stops the pass");
+                        Seen {
+                            rebuilt: rebuilt(stopped.rebuilt),
+                            deferred: deferred(stopped.deferred),
+                            refused: stopped.refused.len(),
+                            notes: stopped.notes,
+                            undurable: Vec::new(),
+                        }
                     }
                     _ => {
                         let repair = repair_meta(Pass::BeforeTaint).unwrap().repair;
-                        Seen { rebuilt: rebuilt(repair.rebuilt), deferred: deferred(repair.deferred), refused: repair.refused.len(), notes: repair.notes, undurable: repair.undurable }
+                        Seen {
+                            rebuilt: rebuilt(repair.rebuilt),
+                            deferred: deferred(repair.deferred),
+                            refused: repair.refused.len(),
+                            notes: repair.notes,
+                            undurable: repair.undurable,
+                        }
                     }
                 };
                 let left = READ_BACK_UNREAD.with(|unread| unread.replace(0));
                 let unrun = BEFORE_READ_BACK.with(std::cell::Cell::take).is_some();
                 assert!(left == 0 && !unrun, "{}: both hooks were consumed: {:?}", cell, seen);
                 let reads = READS_BACK.with(|reads| reads.take());
-                assert_eq!(reads.iter().filter(|read| **read == wire).count(), 2, "{}: the write was read back exactly twice: {:?}", cell, reads);
-                assert_eq!(reads[..2], [wire.clone(), wire.clone()], "{}: the first two reads are of the ref heal wrote: {:?}", cell, reads);
+                assert_eq!(
+                    reads.iter().filter(|read| **read == wire).count(),
+                    2,
+                    "{}: the write was read back exactly twice: {:?}",
+                    cell,
+                    reads
+                );
+                assert_eq!(
+                    reads[..2],
+                    [wire.clone(), wire.clone()],
+                    "{}: the first two reads are of the ref heal wrote: {:?}",
+                    cell,
+                    reads
+                );
                 seen
             };
 
             assert_eq!(seen.refused, 0, "{}: the first pass refuses nothing: {:?}", cell, seen);
             let ours = seen.deferred.iter().find(|deferred| deferred.0 == wire);
-            let deferral = seen.notes.iter().filter(|note| note.starts_with(&format!("The pass before the taint recovery left the ref of pallet \"{}\"", wire))).collect::<Vec<_>>();
+            let deferral = seen
+                .notes
+                .iter()
+                .filter(|note| {
+                    note.starts_with(&format!(
+                        "The pass before the taint recovery left the ref of pallet \"{}\"",
+                        wire
+                    ))
+                })
+                .collect::<Vec<_>>();
             let rebuilt_here = seen.rebuilt.contains(&(wire.clone(), head.clone()));
-            let maybe_note = format!("The ref of pallet \"{}\" may have been rebuilt at {}: the write reported ", wire, head);
-            let maybe: Vec<_> = seen.notes.iter().filter(|note| note.starts_with(&maybe_note)).collect();
+            let maybe_note = format!(
+                "The ref of pallet \"{}\" may have been rebuilt at {}: the write reported ",
+                wire, head
+            );
+            let maybe: Vec<_> =
+                seen.notes.iter().filter(|note| note.starts_with(&maybe_note)).collect();
             if read != Read::Unread {
-                let first = seen.notes.iter().chain(seen.deferred.iter().map(|deferred| &deferred.1)).find(|said| said.contains(REFUSED_READ));
-                assert!(first.is_none(), "{}: the first read's answer is judged on: {:?}", cell, first);
+                let first = seen
+                    .notes
+                    .iter()
+                    .chain(seen.deferred.iter().map(|deferred| &deferred.1))
+                    .find(|said| said.contains(REFUSED_READ));
+                assert!(
+                    first.is_none(),
+                    "{}: the first read's answer is judged on: {:?}",
+                    cell,
+                    first
+                );
             }
 
             match read {
                 Read::Landed => {
-                    assert!(rebuilt_here && ours.is_none() && deferral.is_empty(), "{}: rebuilt, not deferred: {:?}", cell, seen);
-                    let despite = format!("The ref of pallet \"{}\" was rebuilt at {}, though its write reported: ", wire, head);
-                    assert_eq!(seen.notes.iter().any(|note| note.starts_with(&despite)), failed, "{}: {:?}", cell, seen.notes);
+                    assert!(
+                        rebuilt_here && ours.is_none() && deferral.is_empty(),
+                        "{}: rebuilt, not deferred: {:?}",
+                        cell,
+                        seen
+                    );
+                    let despite = format!(
+                        "The ref of pallet \"{}\" was rebuilt at {}, though its write reported: ",
+                        wire, head
+                    );
+                    assert_eq!(
+                        seen.notes.iter().any(|note| note.starts_with(&despite)),
+                        failed,
+                        "{}: {:?}",
+                        cell,
+                        seen.notes
+                    );
                     assert!(seen.undurable.is_empty(), "{}: {:?}", cell, seen.undurable);
                 }
                 Read::Elsewhere if user => {
-                    assert!(seen.rebuilt.is_empty() && seen.deferred.is_empty() && maybe.is_empty() && seen.undurable.is_empty(), "{}: nothing landed, so nothing is said: {:?}", cell, seen);
+                    assert!(
+                        seen.rebuilt.is_empty()
+                            && seen.deferred.is_empty()
+                            && maybe.is_empty()
+                            && seen.undurable.is_empty(),
+                        "{}: nothing landed, so nothing is said: {:?}",
+                        cell,
+                        seen
+                    );
                 }
                 Read::Elsewhere => {
-                    let (reason, owner) = ours.map(|ours| (ours.1.clone(), ours.2.clone())).unwrap_or_else(|| panic!("{}: deferred: {:?}", cell, seen));
+                    let (reason, owner) = ours
+                        .map(|ours| (ours.1.clone(), ours.2.clone()))
+                        .unwrap_or_else(|| panic!("{}: deferred: {:?}", cell, seen));
                     match failed {
                         false => {
-                            assert_eq!((reason.as_str(), &owner), (format!("the rebuild at {} did not read back", head).as_str(), &Owner::Again), "{}", cell);
-                            assert_eq!(deferral, vec![&format!("The pass before the taint recovery left the ref of pallet \"{}\" for the pass after it: the rebuild at {} did not read back.", wire, head)], "{}", cell);
+                            assert_eq!(
+                                (reason.as_str(), &owner),
+                                (
+                                    format!("the rebuild at {} did not read back", head).as_str(),
+                                    &Owner::Again
+                                ),
+                                "{}",
+                                cell
+                            );
+                            assert_eq!(
+                                deferral,
+                                vec![&format!(
+                                    "The pass before the taint recovery left the ref of pallet \"{}\" for the pass after it: the rebuild at {} did not read back.",
+                                    wire, head
+                                )],
+                                "{}",
+                                cell
+                            );
                         }
                         true => {
-                            assert!(reason.starts_with(&format!("the rebuild at {} was not written: ", head)), "{}: {}", cell, reason);
+                            assert!(
+                                reason.starts_with(&format!(
+                                    "the rebuild at {} was not written: ",
+                                    head
+                                )),
+                                "{}: {}",
+                                cell,
+                                reason
+                            );
                             assert_eq!(owner, Owner::Unwritten(None), "{}", cell);
                         }
                     }
                     assert!(!rebuilt_here && seen.undurable.is_empty(), "{}: {:?}", cell, seen);
                 }
                 Read::Unread if user => {
-                    assert_eq!(maybe.len(), 1, "{}: the head heal set out to write is named once: {:?}", cell, seen.notes);
-                    assert!(maybe[0].ends_with(&format!(
-                        ", and its ref could not be read back: {}.", REFUSED_READ
-                    )), "{}: {}", cell, maybe[0]);
-                    assert!(seen.rebuilt.is_empty() && seen.deferred.is_empty(), "{}: {:?}", cell, seen);
+                    assert_eq!(
+                        maybe.len(),
+                        1,
+                        "{}: the head heal set out to write is named once: {:?}",
+                        cell,
+                        seen.notes
+                    );
+                    assert!(
+                        maybe[0].ends_with(&format!(
+                            ", and its ref could not be read back: {}.",
+                            REFUSED_READ
+                        )),
+                        "{}: {}",
+                        cell,
+                        maybe[0]
+                    );
+                    assert!(
+                        seen.rebuilt.is_empty() && seen.deferred.is_empty(),
+                        "{}: {:?}",
+                        cell,
+                        seen
+                    );
                 }
                 Read::Unread => {
-                    let (reason, owner) = ours.map(|ours| (ours.1.clone(), ours.2.clone())).unwrap_or_else(|| panic!("{}: deferred: {:?}", cell, seen));
+                    let (reason, owner) = ours
+                        .map(|ours| (ours.1.clone(), ours.2.clone()))
+                        .unwrap_or_else(|| panic!("{}: deferred: {:?}", cell, seen));
                     match failed {
-                        false => assert_eq!(reason, format!("the rebuild at {} was written, but its ref could not be read back: {}", head, REFUSED_READ), "{}", cell),
-                        true => assert!(reason.starts_with(&format!("the rebuild at {} may have been written: the write reported ", head))
-                            && reason.ends_with(&format!(", and its ref could not be read back: {}", REFUSED_READ)), "{}: {}", cell, reason),
+                        false => assert_eq!(
+                            reason,
+                            format!(
+                                "the rebuild at {} was written, but its ref could not be read back: {}",
+                                head, REFUSED_READ
+                            ),
+                            "{}",
+                            cell
+                        ),
+                        true => assert!(
+                            reason.starts_with(&format!(
+                                "the rebuild at {} may have been written: the write reported ",
+                                head
+                            )) && reason.ends_with(&format!(
+                                ", and its ref could not be read back: {}",
+                                REFUSED_READ
+                            )),
+                            "{}: {}",
+                            cell,
+                            reason
+                        ),
                     }
                     assert_eq!(owner, Owner::Unwritten(None), "{}", cell);
                     assert_eq!(deferral.len(), 1, "{}: {:?}", cell, seen.notes);
@@ -5441,9 +7458,16 @@ mod tests {
                 true => {
                     let said = format!(
                         "The ref of pallet \"{}\" may have been rebuilt at {}, and if it was, its ref is not durable: injected directory-sync failure for \"{}\"",
-                        wire, head, folder.to_string_lossy()
+                        wire,
+                        head,
+                        folder.to_string_lossy()
                     );
-                    assert!(seen.undurable.len() == 1 && seen.undurable[0].starts_with(&said), "{}: {:?}", cell, seen.undurable);
+                    assert!(
+                        seen.undurable.len() == 1 && seen.undurable[0].starts_with(&said),
+                        "{}: {:?}",
+                        cell,
+                        seen.undurable
+                    );
                 }
                 false => assert!(seen.undurable.is_empty(), "{}: {:?}", cell, seen.undurable),
             }
@@ -5455,11 +7479,22 @@ mod tests {
             if row == Row::Redactions {
                 let tags = seen.deferred.iter().find(|deferred| deferred.0 == "@tags");
                 match read {
-                    Read::Landed => assert!(tags.is_none() && seen.rebuilt.iter().any(|rebuilt| rebuilt.0 == "@tags"), "{}: {:?}", cell, seen),
-                    Read::Elsewhere | Read::Unread => assert_eq!(tags.map(|tags| (tags.1.as_str(), &tags.2)), Some((
-                        "it is verified against the office and checked against the redactions, and the ref of pallet \"@redactions\" is damaged too: set that first",
-                        &Owner::Cascade("@redactions".to_string()),
-                    )), "{}: {:?}", cell, seen),
+                    Read::Landed => assert!(
+                        tags.is_none() && seen.rebuilt.iter().any(|rebuilt| rebuilt.0 == "@tags"),
+                        "{}: {:?}",
+                        cell,
+                        seen
+                    ),
+                    Read::Elsewhere | Read::Unread => assert_eq!(
+                        tags.map(|tags| (tags.1.as_str(), &tags.2)),
+                        Some((
+                            "it is verified against the office and checked against the redactions, and the ref of pallet \"@redactions\" is damaged too: set that first",
+                            &Owner::Cascade("@redactions".to_string()),
+                        )),
+                        "{}: {:?}",
+                        cell,
+                        seen
+                    ),
                 }
             }
         }
@@ -5470,32 +7505,62 @@ mod tests {
         let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "main");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, format!("{}\n", head)).unwrap();
-        let attempt = |name: &str| WriteAttempt::Ref { namespace: PalletNamespace::User, name: name.to_string(), head: head.clone(), error: None };
+        let attempt = |name: &str| WriteAttempt::Ref {
+            namespace: PalletNamespace::User,
+            name: name.to_string(),
+            head: head.clone(),
+            error: None,
+        };
         let mut report = Repair::default();
-        let answers = |settled: Vec<(WriteAttempt, ReadBack)>| settled.into_iter().map(|(WriteAttempt::Ref { name, head, .. }, read)| (name, head, match read {
-            ReadBack::Landed => "landed".to_string(),
-            ReadBack::Elsewhere => "elsewhere".to_string(),
-            ReadBack::Unread(why) => why,
-        })).collect::<Vec<_>>();
-        assert_eq!(answers(settle_attempts(vec![attempt("main"), attempt("absent")], &mut report)), vec![
-            ("main".to_string(), head.clone(), "landed".to_string()),
-            ("absent".to_string(), head.clone(), "elsewhere".to_string()),
-        ]);
+        let answers = |settled: Vec<(WriteAttempt, ReadBack)>| {
+            settled
+                .into_iter()
+                .map(|(WriteAttempt::Ref { name, head, .. }, read)| {
+                    (
+                        name,
+                        head,
+                        match read {
+                            ReadBack::Landed => "landed".to_string(),
+                            ReadBack::Elsewhere => "elsewhere".to_string(),
+                            ReadBack::Unread(why) => why,
+                        },
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            answers(settle_attempts(vec![attempt("main"), attempt("absent")], &mut report)),
+            vec![
+                ("main".to_string(), head.clone(), "landed".to_string()),
+                ("absent".to_string(), head.clone(), "elsewhere".to_string()),
+            ]
+        );
         READ_BACK_UNREAD.with(|unread| unread.set(1));
-        assert_eq!(answers(settle_attempts(vec![attempt("main")], &mut report)), vec![("main".to_string(), head.clone(), REFUSED_READ.to_string())]);
+        assert_eq!(
+            answers(settle_attempts(vec![attempt("main")], &mut report)),
+            vec![("main".to_string(), head.clone(), REFUSED_READ.to_string())]
+        );
         assert_eq!(report, Repair::default(), "an attempt that returned Ok needs no sync again");
     }
 
     /// Record an unsigned redaction of a blob of `content`, and return the `@redactions` head.
     fn redact(content: &str) -> String {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
-        use crate::util::redaction_utils::{record_redaction, Redaction, REDACTIONS_PALLET_NAME};
+        use crate::util::redaction_utils::{REDACTIONS_PALLET_NAME, Redaction, record_redaction};
 
-        let mut blob = LooseObjectBuilder::build_blob(&crate::model::blob::Blob { content: content.as_bytes().to_vec() });
+        let mut blob = LooseObjectBuilder::build_blob(&crate::model::blob::Blob {
+            content: content.as_bytes().to_vec(),
+        });
         blob.store().unwrap();
-        let redaction = Redaction { hash: blob.hash.clone(), reason: "leaked".to_string(), redacted_at: 0, chunks: None };
+        let redaction = Redaction {
+            hash: blob.hash.clone(),
+            reason: "leaked".to_string(),
+            redacted_at: 0,
+            chunks: None,
+        };
         let operator = crate::model::operator::Operator { identifier: "test".to_string() };
-        record_redaction(&redaction, &crate::util::meta_tree::MetaWriter::Unsigned, &operator).unwrap();
+        record_redaction(&redaction, &crate::util::meta_tree::MetaWriter::Unsigned, &operator)
+            .unwrap();
         pallet_utils::get_meta_pallet_head(REDACTIONS_PALLET_NAME).unwrap().unwrap()
     }
 
@@ -5509,26 +7574,43 @@ mod tests {
         let (_root, _scope) = scratch("ref-heal-redactions-pinned");
         let older = redact("one");
         let chosen = redact("two");
-        let ref_path = pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, REDACTIONS_PALLET_NAME);
+        let ref_path =
+            pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, REDACTIONS_PALLET_NAME);
         std::fs::write(&ref_path, b"not a head\n").unwrap();
 
-        let state_named = |notes: &mut Vec<String>| meta_states(notes).unwrap().into_iter()
-            .find(|state| is_redactions(state)).unwrap();
+        let state_named = |notes: &mut Vec<String>| {
+            meta_states(notes).unwrap().into_iter().find(|state| is_redactions(state)).unwrap()
+        };
         let mut notes = Vec::new();
         let judged = judged_redactions(&state_named(&mut notes), chosen.clone());
 
         // Between step 1 and step 3, the copy moves back to the older head.
-        std::fs::write(pallet_utils::get_meta_copy_path(REDACTIONS_PALLET_NAME), format!("{}\n", older)).unwrap();
+        std::fs::write(
+            pallet_utils::get_meta_copy_path(REDACTIONS_PALLET_NAME),
+            format!("{}\n", older),
+        )
+        .unwrap();
         let state = state_named(&mut notes);
-        let clean = Tainted { hashes: BTreeSet::new(), torn: false, unread: false, standing: false };
+        let clean =
+            Tainted { hashes: BTreeSet::new(), torn: false, unread: false, standing: false };
         let mut report = Repair::default();
 
-        let rebuilt = rebuild_redactions(&state, &[], Some(RedactionsJudged::Verified(judged, FROM_COPY)), &clean, Pass::AfterTaint, &mut report);
+        let rebuilt = rebuild_redactions(
+            &state,
+            &[],
+            Some(RedactionsJudged::Verified(judged, FROM_COPY)),
+            &clean,
+            Pass::AfterTaint,
+            &mut report,
+        );
         assert!(!rebuilt && report.rebuilt.is_empty(), "{:?}", report.rebuilt);
         assert_eq!(report.refused.len(), 1);
         assert_eq!(report.refused[0].reason, "it changed while heal ran");
-        assert_eq!(report.refused[0].candidates.iter().map(|c| c.head.as_str()).collect::<Vec<_>>(), vec![older.as_str()],
-            "what the copy names now, not what step 1 judged");
+        assert_eq!(
+            report.refused[0].candidates.iter().map(|c| c.head.as_str()).collect::<Vec<_>>(),
+            vec![older.as_str()],
+            "what the copy names now, not what step 1 judged"
+        );
         assert_eq!(std::fs::read(&ref_path).unwrap(), b"not a head\n", "nothing was written");
     }
 
@@ -5549,7 +7631,8 @@ mod tests {
             format!(
                 "Pallet \"{}\" has no ref, and no checkout whose position heal could read stands on it at a head, but a copy \
                 of its ref stands at \"{}\".",
-                pallet, absolute(&user_copy_path(pallet))
+                pallet,
+                absolute(&user_copy_path(pallet))
             )
         }
 
@@ -5582,18 +7665,31 @@ mod tests {
 
             for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
                 let report = repair(pass).unwrap();
-                assert_eq!(report.rebuilt.iter().map(|rebuilt| rebuilt.pallet.as_str()).collect::<Vec<_>>(), match pass {
-                    Pass::BeforeTaint => vec!["other"],
-                    Pass::AfterTaint => vec![],
-                }, "{:?}: {:?}", pass, report.notes);
+                assert_eq!(
+                    report
+                        .rebuilt
+                        .iter()
+                        .map(|rebuilt| rebuilt.pallet.as_str())
+                        .collect::<Vec<_>>(),
+                    match pass {
+                        Pass::BeforeTaint => vec!["other"],
+                        Pass::AfterTaint => vec![],
+                    },
+                    "{:?}: {:?}",
+                    pass,
+                    report.notes
+                );
                 assert!(report.refused.is_empty(), "{:?}: {:?}", pass, report.refused);
                 assert!(!ref_of("lost").exists(), "{:?}", pass);
-                let said: Vec<_> = report.notes.iter().filter(|note| note.starts_with("Pallet \"")).collect();
+                let said: Vec<_> =
+                    report.notes.iter().filter(|note| note.starts_with("Pallet \"")).collect();
                 let expected = format!(
                     "{} Heal did not rebuild the ref from it, since a ref removed from a pallet of that name is kept at \"{}\", so the \
                     copy may be what that removal left in place. The copy is left as it is: {}; if it is wanted, move every ref kept \
                     for it out of the removed-refs folder and run \"forklift heal\" again to rebuild the ref from the copy.",
-                    opening("lost"), absolute(&kept), UNWANTED
+                    opening("lost"),
+                    absolute(&kept),
+                    UNWANTED
                 );
                 match pass {
                     Pass::BeforeTaint => assert!(said.is_empty(), "{:?}", said),
@@ -5603,8 +7699,17 @@ mod tests {
 
             file_utils::remove_file(&kept).unwrap();
             let report = repair(Pass::AfterTaint).unwrap();
-            assert_eq!(report.rebuilt, vec![Rebuilt { pallet: "lost".to_string(), head: head.clone(), source: "the ref's copy".to_string() }],
-                "{:?} {:?}", report.refused, report.notes);
+            assert_eq!(
+                report.rebuilt,
+                vec![Rebuilt {
+                    pallet: "lost".to_string(),
+                    head: head.clone(),
+                    source: "the ref's copy".to_string()
+                }],
+                "{:?} {:?}",
+                report.refused,
+                report.notes
+            );
             assert_eq!(std::fs::read(ref_of("lost")).unwrap(), bytes);
         }
 
@@ -5622,21 +7727,48 @@ mod tests {
                 put(&user_copy_path(pallet), format!("{}\n", gone).as_bytes());
             }
             assert!(crate::util::tombstone_utils::mark_served(true).unwrap());
-            std::fs::write(crate::util::tombstone_utils::served_path(), b"not a served mark").unwrap();
+            std::fs::write(crate::util::tombstone_utils::served_path(), b"not a served mark")
+                .unwrap();
 
             for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
                 let report = repair(pass).unwrap();
-                assert!(report.rebuilt.is_empty() && report.refused.is_empty() && report.stopped.is_none(), "{:?}: {:?}", pass, report);
+                assert!(
+                    report.rebuilt.is_empty()
+                        && report.refused.is_empty()
+                        && report.stopped.is_none(),
+                    "{:?}: {:?}",
+                    pass,
+                    report
+                );
                 for pallet in ["one", "two"] {
                     assert!(!ref_of(pallet).exists(), "{:?}: {}", pass, pallet);
-                    assert!(!report.notes.iter().any(|note| note.starts_with(&format!("Pallet \"{}\"", pallet))), "{:?}: {:?}", pass, report.notes);
+                    assert!(
+                        !report
+                            .notes
+                            .iter()
+                            .any(|note| note.starts_with(&format!("Pallet \"{}\"", pallet))),
+                        "{:?}: {:?}",
+                        pass,
+                        report.notes
+                    );
                 }
                 let said: Vec<_> = report.notes.iter()
                     .filter(|note| note.starts_with("No copy of a pallet's ref that stands with no ref was judged, since the tombstones are damaged"))
                     .collect();
-                assert_eq!(said.len(), usize::from(pass == Pass::AfterTaint), "{:?}: {:?}", pass, report.notes);
+                assert_eq!(
+                    said.len(),
+                    usize::from(pass == Pass::AfterTaint),
+                    "{:?}: {:?}",
+                    pass,
+                    report.notes
+                );
                 if let Some(note) = said.first() {
-                    assert!(note.contains("Run \"forklift-server tombstone repair --root ") && note.ends_with(", then run \"forklift heal\" again."), "{}", note);
+                    assert!(
+                        note.contains("Run \"forklift-server tombstone repair --root ")
+                            && note.ends_with(", then run \"forklift heal\" again."),
+                        "{}",
+                        note
+                    );
                 }
             }
         }
@@ -5656,8 +7788,14 @@ mod tests {
 
             for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
                 let report = repair(pass).unwrap();
-                assert!(report.rebuilt.is_empty() && report.refused.is_empty(), "{:?}: {:?}", pass, report);
-                let said: Vec<&String> = report.notes.iter().filter(|note| note.starts_with("Pallet \"")).collect();
+                assert!(
+                    report.rebuilt.is_empty() && report.refused.is_empty(),
+                    "{:?}: {:?}",
+                    pass,
+                    report
+                );
+                let said: Vec<&String> =
+                    report.notes.iter().filter(|note| note.starts_with("Pallet \"")).collect();
                 if pass == Pass::BeforeTaint {
                     assert!(said.is_empty(), "{:?}", said);
                     continue;
@@ -5670,7 +7808,12 @@ mod tests {
                     opening("gone"), gone, UNWANTED
                 )), "{:?}", said);
                 let buried = said.iter().find(|note| note.starts_with(&opening("buried"))).unwrap();
-                assert!(buried.contains("tombstone") && buried.ends_with(&format!("The copy is left as it is: {}.", UNWANTED)), "{}", buried);
+                assert!(
+                    buried.contains("tombstone")
+                        && buried.ends_with(&format!("The copy is left as it is: {}.", UNWANTED)),
+                    "{}",
+                    buried
+                );
                 for pallet in ["gone", "buried"] {
                     assert!(!ref_of(pallet).exists(), "{}", pallet);
                 }
@@ -5695,7 +7838,9 @@ mod tests {
         // as one that may have landed → the tombstone cells, red.
         #[test]
         fn a_failed_write_is_answered_as_its_judging_pass_error_and_reads_say() {
-            let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
 
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
             enum Reported {
@@ -5707,9 +7852,19 @@ mod tests {
             }
             // What the ref reads back as first, then at a settle where there is one.
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-            enum Back { Landed, Elsewhere, Unread, UnreadLanded, UnreadElsewhere }
+            enum Back {
+                Landed,
+                Elsewhere,
+                Unread,
+                UnreadLanded,
+                UnreadElsewhere,
+            }
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-            enum Last { Landed, Elsewhere, Unread }
+            enum Last {
+                Landed,
+                Elsewhere,
+                Unread,
+            }
 
             #[cfg_attr(not(unix), allow(unused_mut))]
             let mut errors = vec![Reported::Plain, Reported::Tombstones];
@@ -5719,11 +7874,20 @@ mod tests {
             for judging in [Judging::Orphan, Judging::DamagedRef] {
                 for pass in [Pass::BeforeTaint, Pass::AfterTaint] {
                     for &error in &errors {
-                        for back in [Back::Landed, Back::Elsewhere, Back::Unread, Back::UnreadLanded, Back::UnreadElsewhere] {
+                        for back in [
+                            Back::Landed,
+                            Back::Elsewhere,
+                            Back::Unread,
+                            Back::UnreadLanded,
+                            Back::UnreadElsewhere,
+                        ] {
                             let cell = format!("{:?} {:?} {:?} {:?}", judging, pass, error, back);
                             crate::util::taint_utils::reset_activation_for_test();
                             // A root per cell: a taint a cell's fault leaves stands under its root.
-                            let (_root, _scope) = scratch(&format!("ref-heal-failed-write-{:?}-{:?}-{:?}-{:?}", judging, pass, error, back));
+                            let (_root, _scope) = scratch(&format!(
+                                "ref-heal-failed-write-{:?}-{:?}-{:?}-{:?}",
+                                judging, pass, error, back
+                            ));
                             let head = stub_parcel("head");
                             let pallet = match judging {
                                 Judging::Orphan => "lost",
@@ -5739,13 +7903,17 @@ mod tests {
                                 put(&path, &head.as_bytes()[..20]);
                             }
                             let said = match error {
-                                Reported::Plain => "The write was refused for the test.".to_string(),
+                                Reported::Plain => {
+                                    "The write was refused for the test.".to_string()
+                                }
                                 Reported::Unrecorded => format!(
                                     "injected directory-sync failure for \"{}\" (additionally, while recording a durability taint for the \
                                     affected object(s): injected taint-record failure)",
                                     copies.to_string_lossy()
                                 ),
-                                Reported::Tombstones => crate::util::tombstone_utils::damaged("Damaged for the test."),
+                                Reported::Tombstones => {
+                                    crate::util::tombstone_utils::damaged("Damaged for the test.")
+                                }
                             };
                             // How many reads answer unread, and what stands at the ref path for the
                             // first read that reads it.
@@ -5758,31 +7926,52 @@ mod tests {
                             };
 
                             // The oracle, from the contract alone.
-                            let first_unread = matches!(back, Back::Unread | Back::UnreadLanded | Back::UnreadElsewhere);
+                            let first_unread = matches!(
+                                back,
+                                Back::Unread | Back::UnreadLanded | Back::UnreadElsewhere
+                            );
                             let may_land = error != Reported::Tombstones;
-                            let settled = may_land && first_unread && (pass == Pass::BeforeTaint || judging == Judging::Orphan);
+                            let settled = may_land
+                                && first_unread
+                                && (pass == Pass::BeforeTaint || judging == Judging::Orphan);
                             let last = match (back, settled) {
                                 (Back::Landed, _) | (Back::UnreadLanded, true) => Last::Landed,
-                                (Back::Elsewhere, _) | (Back::UnreadElsewhere, true) => Last::Elsewhere,
-                                (Back::Unread, _) | (Back::UnreadLanded, false) | (Back::UnreadElsewhere, false) => Last::Unread,
+                                (Back::Elsewhere, _) | (Back::UnreadElsewhere, true) => {
+                                    Last::Elsewhere
+                                }
+                                (Back::Unread, _)
+                                | (Back::UnreadLanded, false)
+                                | (Back::UnreadElsewhere, false) => Last::Unread,
                             };
 
                             let (report, reads, unwritten) = {
                                 #[cfg(unix)]
-                                let _sync = (error == Reported::Unrecorded).then(|| crate::util::file_utils::SyncDirFaultGuard::failing_exactly(&copies));
+                                let _sync = (error == Reported::Unrecorded).then(|| {
+                                    crate::util::file_utils::SyncDirFaultGuard::failing_exactly(
+                                        &copies,
+                                    )
+                                });
                                 #[cfg(unix)]
-                                let _taint = (error == Reported::Unrecorded).then(crate::util::file_utils::TaintRecordFaultGuard::failing);
-                                USER_WRITE_REFUSED.with(|refused| *refused.borrow_mut() = Some(said.clone()));
+                                let _taint = (error == Reported::Unrecorded)
+                                    .then(crate::util::file_utils::TaintRecordFaultGuard::failing);
+                                USER_WRITE_REFUSED
+                                    .with(|refused| *refused.borrow_mut() = Some(said.clone()));
                                 READ_BACK_UNREAD.with(|count| count.set(unread));
                                 READS_BACK.with(|reads| reads.borrow_mut().clear());
                                 if !then.is_empty() {
                                     let moved = path.clone();
-                                    BEFORE_READ_BACK.with(|before| before.set(Some(Box::new(move || put(&moved, then.as_bytes())))));
+                                    BEFORE_READ_BACK.with(|before| {
+                                        before.set(Some(Box::new(move || {
+                                            put(&moved, then.as_bytes())
+                                        })))
+                                    });
                                 }
                                 let report = repair(pass);
                                 READ_BACK_UNREAD.with(|count| count.set(0));
                                 BEFORE_READ_BACK.with(std::cell::Cell::take);
-                                let unwritten = USER_WRITE_REFUSED.with(|refused| refused.borrow_mut().take()).is_some();
+                                let unwritten = USER_WRITE_REFUSED
+                                    .with(|refused| refused.borrow_mut().take())
+                                    .is_some();
                                 (report, READS_BACK.with(|reads| reads.take()), unwritten)
                             };
                             let report = match report {
@@ -5794,66 +7983,153 @@ mod tests {
                             };
 
                             // Each cell's failures are collected, so one run names every cell that fails.
-                            let mut check = |holds: bool, what: &str| if !holds {
-                                failures.push(format!("{}: {}: {:?}", cell, what, report));
+                            let mut check = |holds: bool, what: &str| {
+                                if !holds {
+                                    failures.push(format!("{}: {}: {:?}", cell, what, report));
+                                }
                             };
                             check(!unwritten, "the write was attempted");
-                            check(reads.iter().filter(|read| *read == pallet).count() == 1 + usize::from(settled),
-                                &format!("the ref is read back once, and once more where settled: {:?}", reads));
+                            check(
+                                reads.iter().filter(|read| *read == pallet).count()
+                                    == 1 + usize::from(settled),
+                                &format!(
+                                    "the ref is read back once, and once more where settled: {:?}",
+                                    reads
+                                ),
+                            );
 
-                            let rebuilt: Vec<_> = report.rebuilt.iter().map(|rebuilt| (rebuilt.pallet.as_str(), rebuilt.head.as_str())).collect();
-                            let refused: Vec<_> = report.refused.iter().map(|refused| (refused.pallet.as_str(), refused.reason.as_str())).collect();
-                            let orphan_notes: Vec<_> = report.notes.iter().filter(|note| note.starts_with(&opening(pallet))).collect();
-                            let count = |prefix: &str| report.notes.iter().filter(|note| note.starts_with(prefix)).count();
-                            let despite = format!("The ref of pallet \"{}\" was rebuilt at {}, though its write reported: {}", pallet, head, said);
-                            let maybe_prefix = format!("The ref of pallet \"{}\" may have been rebuilt at {}: ", pallet, head);
+                            let rebuilt: Vec<_> = report
+                                .rebuilt
+                                .iter()
+                                .map(|rebuilt| (rebuilt.pallet.as_str(), rebuilt.head.as_str()))
+                                .collect();
+                            let refused: Vec<_> = report
+                                .refused
+                                .iter()
+                                .map(|refused| (refused.pallet.as_str(), refused.reason.as_str()))
+                                .collect();
+                            let orphan_notes: Vec<_> = report
+                                .notes
+                                .iter()
+                                .filter(|note| note.starts_with(&opening(pallet)))
+                                .collect();
+                            let count = |prefix: &str| {
+                                report.notes.iter().filter(|note| note.starts_with(prefix)).count()
+                            };
+                            let despite = format!(
+                                "The ref of pallet \"{}\" was rebuilt at {}, though its write reported: {}",
+                                pallet, head, said
+                            );
+                            let maybe_prefix = format!(
+                                "The ref of pallet \"{}\" may have been rebuilt at {}: ",
+                                pallet, head
+                            );
                             let maybe = format!(
                                 "{}the write reported {}, and its ref could not be read back: the read was refused for the test.",
                                 maybe_prefix, said
                             );
                             let unrecorded = error == Reported::Unrecorded;
-                            let undurable = |opening: String| report.undurable.len() == 1 && report.undurable[0].starts_with(&opening);
+                            let undurable = |opening: String| {
+                                report.undurable.len() == 1
+                                    && report.undurable[0].starts_with(&opening)
+                            };
 
                             match last {
                                 Last::Landed => {
-                                    check(refused.is_empty() && orphan_notes.is_empty() && count(&maybe_prefix) == 0, "nothing is refused or noted as unrebuilt");
+                                    check(
+                                        refused.is_empty()
+                                            && orphan_notes.is_empty()
+                                            && count(&maybe_prefix) == 0,
+                                        "nothing is refused or noted as unrebuilt",
+                                    );
                                     match unrecorded {
                                         true => {
-                                            check(rebuilt.is_empty() && count(&despite) == 0, "nothing is reported rebuilt");
-                                            check(undurable(format!(
-                                                "The ref of pallet \"{}\" was rebuilt at {}, but its copy is not durable: injected directory-sync failure for \"{}\"",
-                                                pallet, head, copies.to_string_lossy()
-                                            )), "the rebuild is not durable");
+                                            check(
+                                                rebuilt.is_empty() && count(&despite) == 0,
+                                                "nothing is reported rebuilt",
+                                            );
+                                            check(
+                                                undurable(format!(
+                                                    "The ref of pallet \"{}\" was rebuilt at {}, but its copy is not durable: injected directory-sync failure for \"{}\"",
+                                                    pallet,
+                                                    head,
+                                                    copies.to_string_lossy()
+                                                )),
+                                                "the rebuild is not durable",
+                                            );
                                         }
                                         false => {
-                                            check(rebuilt == [(pallet, head.as_str())], "rebuilt at the head");
-                                            check(count(&despite) == 1, "what the write reported is said beside it");
-                                            check(report.undurable.is_empty(), "nothing is undurable");
+                                            check(
+                                                rebuilt == [(pallet, head.as_str())],
+                                                "rebuilt at the head",
+                                            );
+                                            check(
+                                                count(&despite) == 1,
+                                                "what the write reported is said beside it",
+                                            );
+                                            check(
+                                                report.undurable.is_empty(),
+                                                "nothing is undurable",
+                                            );
                                         }
                                     }
                                 }
                                 Last::Unread if settled => {
-                                    check(rebuilt.is_empty() && refused.is_empty() && orphan_notes.is_empty(), "nothing is rebuilt, refused or noted as unrebuilt");
-                                    check(report.notes.iter().filter(|note| **note == maybe).count() == 1 && count(&maybe_prefix) == 1,
-                                        "one \"may have been rebuilt\" note naming the head");
+                                    check(
+                                        rebuilt.is_empty()
+                                            && refused.is_empty()
+                                            && orphan_notes.is_empty(),
+                                        "nothing is rebuilt, refused or noted as unrebuilt",
+                                    );
+                                    check(
+                                        report.notes.iter().filter(|note| **note == maybe).count()
+                                            == 1
+                                            && count(&maybe_prefix) == 1,
+                                        "one \"may have been rebuilt\" note naming the head",
+                                    );
                                     match unrecorded {
-                                        true => check(undurable(format!(
-                                            "The ref of pallet \"{}\" may have been rebuilt at {}, and if it was, its copy is not durable: ", pallet, head
-                                        )), "not durable if it landed"),
-                                        false => check(report.undurable.is_empty(), "nothing is undurable"),
+                                        true => check(
+                                            undurable(format!(
+                                                "The ref of pallet \"{}\" may have been rebuilt at {}, and if it was, its copy is not durable: ",
+                                                pallet, head
+                                            )),
+                                            "not durable if it landed",
+                                        ),
+                                        false => check(
+                                            report.undurable.is_empty(),
+                                            "nothing is undurable",
+                                        ),
                                     }
                                 }
                                 Last::Unread | Last::Elsewhere => {
-                                    check(rebuilt.is_empty() && report.undurable.is_empty() && count(&maybe_prefix) == 0, "nothing is rebuilt, undurable or maybe rebuilt");
+                                    check(
+                                        rebuilt.is_empty()
+                                            && report.undurable.is_empty()
+                                            && count(&maybe_prefix) == 0,
+                                        "nothing is rebuilt, undurable or maybe rebuilt",
+                                    );
                                     let unwritten = match may_land && last == Last::Unread {
-                                        true => format!("the rebuild at {} may have been written: the write reported ", head),
-                                        false => format!("the rebuild at {} was not written: ", head),
+                                        true => format!(
+                                            "the rebuild at {} may have been written: the write reported ",
+                                            head
+                                        ),
+                                        false => {
+                                            format!("the rebuild at {} was not written: ", head)
+                                        }
                                     };
                                     match (pass, judging) {
-                                        (Pass::BeforeTaint, _) => check(refused.is_empty() && orphan_notes.is_empty(), "left for the pass after the taint recovery"),
+                                        (Pass::BeforeTaint, _) => check(
+                                            refused.is_empty() && orphan_notes.is_empty(),
+                                            "left for the pass after the taint recovery",
+                                        ),
                                         (Pass::AfterTaint, Judging::DamagedRef) => {
                                             check(orphan_notes.is_empty(), "no orphan note");
-                                            check(refused.len() == 1 && refused[0].0 == pallet && refused[0].1.starts_with(&unwritten), "refused as unwritten");
+                                            check(
+                                                refused.len() == 1
+                                                    && refused[0].0 == pallet
+                                                    && refused[0].1.starts_with(&unwritten),
+                                                "refused as unwritten",
+                                            );
                                         }
                                         (Pass::AfterTaint, Judging::Orphan) => {
                                             check(refused.is_empty(), "an orphan is never refused");
@@ -5884,19 +8160,36 @@ mod tests {
 
             let moved = ref_of("lost");
             let made = format!("{}\n", other);
-            USER_WRITE_REFUSED.with(|refused| *refused.borrow_mut() = Some("The write was refused for the test.".to_string()));
-            BEFORE_READ_BACK.with(|before| before.set(Some(Box::new(move || put(&moved, made.as_bytes())))));
+            USER_WRITE_REFUSED.with(|refused| {
+                *refused.borrow_mut() = Some("The write was refused for the test.".to_string())
+            });
+            BEFORE_READ_BACK
+                .with(|before| before.set(Some(Box::new(move || put(&moved, made.as_bytes())))));
             let report = repair(Pass::AfterTaint).unwrap();
             let unrun = BEFORE_READ_BACK.with(std::cell::Cell::take).is_some();
             assert!(!unrun, "the write was attempted and read back: {:?}", report);
 
-            assert!(report.refused.is_empty() && report.undurable.is_empty() && report.rebuilt.is_empty(), "{:?}", report);
-            let said: Vec<_> = report.notes.iter().filter(|note| note.starts_with(&opening("lost"))).collect();
-            assert_eq!(said, vec![&format!(
-                "{} Heal did not rebuild the ref from it: the rebuild at {} was not written: The write was refused for the test. \
+            assert!(
+                report.refused.is_empty()
+                    && report.undurable.is_empty()
+                    && report.rebuilt.is_empty(),
+                "{:?}",
+                report
+            );
+            let said: Vec<_> =
+                report.notes.iter().filter(|note| note.starts_with(&opening("lost"))).collect();
+            assert_eq!(
+                said,
+                vec![&format!(
+                    "{} Heal did not rebuild the ref from it: the rebuild at {} was not written: The write was refused for the test. \
                 The copy is left as it is: {}.",
-                opening("lost"), head, UNWANTED
-            )], "{:?}", report.notes);
+                    opening("lost"),
+                    head,
+                    UNWANTED
+                )],
+                "{:?}",
+                report.notes
+            );
         }
 
         // A copy nested under a pallet that has a ref is left as it is on every platform: where
@@ -5914,10 +8207,18 @@ mod tests {
             let report = repair(Pass::AfterTaint).unwrap();
             assert!(report.rebuilt.is_empty() && report.refused.is_empty(), "{:?}", report);
             let path = absolute(&user_copy_path("a/b"));
-            let said: Vec<_> = report.notes.iter().filter(|note| note.contains(&format!("\"{}\"", path))).collect();
+            let said: Vec<_> = report
+                .notes
+                .iter()
+                .filter(|note| note.contains(&format!("\"{}\"", path)))
+                .collect();
             assert_eq!(said.len(), 1, "{:?}", report.notes);
             match cfg!(windows) {
-                true => assert!(said[0].ends_with(&format!("The copy is left as it is: {}.", UNWANTED)), "{}", said[0]),
+                true => assert!(
+                    said[0].ends_with(&format!("The copy is left as it is: {}.", UNWANTED)),
+                    "{}",
+                    said[0]
+                ),
                 false => assert!(said[0].ends_with(". The copy is left as it is."), "{}", said[0]),
             }
             assert_eq!(std::fs::read(user_copy_path("a/b")).unwrap(), copy);
@@ -5936,15 +8237,31 @@ mod tests {
             let superuser = unsafe { libc::geteuid() } == 0;
 
             #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-            enum Cell { Link, DanglingLink, FileAtTheRefsFolder, UnderAFile, StandsUnreadable, UnsearchableOnTheWay }
-            let target = std::fs::canonicalize(std::env::temp_dir()).unwrap()
+            enum Cell {
+                Link,
+                DanglingLink,
+                FileAtTheRefsFolder,
+                UnderAFile,
+                StandsUnreadable,
+                UnsearchableOnTheWay,
+            }
+            let target = std::fs::canonicalize(std::env::temp_dir())
+                .unwrap()
                 .join(format!("forklift-ref-heal-orphan-ref-link-{}", std::process::id()));
 
             let mut failures = Vec::new();
-            let cells = [Cell::Link, Cell::DanglingLink, Cell::FileAtTheRefsFolder, Cell::UnderAFile, Cell::StandsUnreadable, Cell::UnsearchableOnTheWay];
+            let cells = [
+                Cell::Link,
+                Cell::DanglingLink,
+                Cell::FileAtTheRefsFolder,
+                Cell::UnderAFile,
+                Cell::StandsUnreadable,
+                Cell::UnsearchableOnTheWay,
+            ];
             for cell in cells {
                 // A folder or file of mode 000 is read anyway by the superuser.
-                if superuser && matches!(cell, Cell::StandsUnreadable | Cell::UnsearchableOnTheWay) {
+                if superuser && matches!(cell, Cell::StandsUnreadable | Cell::UnsearchableOnTheWay)
+                {
                     continue;
                 }
                 let (_root, _scope) = scratch(&format!("ref-heal-orphan-ref-unread-{:?}", cell));
@@ -5954,12 +8271,20 @@ mod tests {
                         std::fs::create_dir_all(&target).unwrap();
                         std::fs::create_dir_all(ref_of("a").parent().unwrap()).unwrap();
                         std::os::unix::fs::symlink(&target, ref_of("a")).unwrap();
-                        ("a/b", None, format!("a link stands at \"{}\"", ref_of("a").to_string_lossy()))
+                        (
+                            "a/b",
+                            None,
+                            format!("a link stands at \"{}\"", ref_of("a").to_string_lossy()),
+                        )
                     }
                     Cell::DanglingLink => {
                         std::fs::create_dir_all(ref_of("a").parent().unwrap()).unwrap();
                         std::os::unix::fs::symlink(target.join("gone"), ref_of("a")).unwrap();
-                        ("a/b", None, format!("a link stands at \"{}\"", ref_of("a").to_string_lossy()))
+                        (
+                            "a/b",
+                            None,
+                            format!("a link stands at \"{}\"", ref_of("a").to_string_lossy()),
+                        )
                     }
                     Cell::FileAtTheRefsFolder => {
                         put(ref_of("r").parent().unwrap(), &head);
@@ -5980,7 +8305,8 @@ mod tests {
                 };
                 put(&user_copy_path(pallet), &head);
                 if let Some(locked) = &locked {
-                    std::fs::set_permissions(locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+                    std::fs::set_permissions(locked, std::fs::Permissions::from_mode(0o000))
+                        .unwrap();
                 }
 
                 let mut reports = Vec::new();
@@ -5991,7 +8317,8 @@ mod tests {
                 }
                 if let Some(locked) = &locked {
                     let mode = if locked.is_dir() { 0o755 } else { 0o644 };
-                    std::fs::set_permissions(locked, std::fs::Permissions::from_mode(mode)).unwrap();
+                    std::fs::set_permissions(locked, std::fs::Permissions::from_mode(mode))
+                        .unwrap();
                 }
                 if cell == Cell::Link {
                     let _ = file_utils::remove_dir_all(&target);
@@ -6003,11 +8330,22 @@ mod tests {
                     pallet, copy
                 );
                 for (pass, report) in reports {
-                    let mut check = |holds: bool, what: &str| if !holds {
-                        failures.push(format!("{:?} {:?}: {}: {:?}", cell, pass, what, report));
+                    let mut check = |holds: bool, what: &str| {
+                        if !holds {
+                            failures.push(format!("{:?} {:?}: {}: {:?}", cell, pass, what, report));
+                        }
                     };
-                    check(report.rebuilt.is_empty() && report.refused.is_empty() && report.undurable.is_empty(), "nothing is rebuilt, refused or undurable");
-                    let said: Vec<_> = report.notes.iter().filter(|note| note.contains(&format!("\"{}\"", copy))).collect();
+                    check(
+                        report.rebuilt.is_empty()
+                            && report.refused.is_empty()
+                            && report.undurable.is_empty(),
+                        "nothing is rebuilt, refused or undurable",
+                    );
+                    let said: Vec<_> = report
+                        .notes
+                        .iter()
+                        .filter(|note| note.contains(&format!("\"{}\"", copy)))
+                        .collect();
                     if pass == Pass::BeforeTaint {
                         check(said.is_empty(), "the pass before the taint recovery says nothing");
                         continue;
@@ -6019,13 +8357,29 @@ mod tests {
                             continue;
                         }
                     };
-                    check(note.starts_with(&opening), "the note opens with the copy and the read's error");
+                    check(
+                        note.starts_with(&opening),
+                        "the note opens with the copy and the read's error",
+                    );
                     check(note.contains(&why), "the read's error says what stands in the way");
-                    check(note.ends_with(". The copy is left as it is."), "the note ends with the copy left as it is");
+                    check(
+                        note.ends_with(". The copy is left as it is."),
+                        "the note ends with the copy left as it is",
+                    );
                     // The error alone is said: a step would be true for only some of these cells.
-                    check(!note.contains(UNWANTED) && !note.contains("forklift heal") && !note.contains("move "), "no step is named");
+                    check(
+                        !note.contains(UNWANTED)
+                            && !note.contains("forklift heal")
+                            && !note.contains("move "),
+                        "no step is named",
+                    );
                 }
-                assert_eq!(std::fs::read(user_copy_path(pallet)).unwrap(), head, "{:?}: the copy is left as it is", cell);
+                assert_eq!(
+                    std::fs::read(user_copy_path(pallet)).unwrap(),
+                    head,
+                    "{:?}: the copy is left as it is",
+                    cell
+                );
             }
             assert!(failures.is_empty(), "{:#?}", failures);
         }
@@ -6062,38 +8416,63 @@ mod tests {
             let (names, findings) = pallet_utils::list_user_copies();
             assert_eq!(names, vec!["m/n", "ok"], "{:?}", findings);
             let bad = absolute(&user_copy_path("bad%name"));
-            assert!(matches!(
-                findings.as_slice(),
-                [pallet_utils::CopyFinding::InvalidName { path, .. }] if path.to_string_lossy() == bad
-            ), "{:?}", findings);
+            assert!(
+                matches!(
+                    findings.as_slice(),
+                    [pallet_utils::CopyFinding::InvalidName { path, .. }] if path.to_string_lossy() == bad
+                ),
+                "{:?}",
+                findings
+            );
 
             // Heal words the finding as it always has.
             let report = repair(Pass::AfterTaint).unwrap();
-            let rebuilt: Vec<_> = report.rebuilt.iter().map(|rebuilt| rebuilt.pallet.as_str()).collect();
+            let rebuilt: Vec<_> =
+                report.rebuilt.iter().map(|rebuilt| rebuilt.pallet.as_str()).collect();
             assert_eq!(rebuilt, vec!["m/n", "ok"], "{:?} {:?}", report.refused, report.notes);
-            let opening = format!("\"{}\", in the folder that holds the copies of the pallets' refs, does not name a valid pallet: ", bad);
-            let said: Vec<_> = report.notes.iter().filter(|note| note.starts_with(&opening)).collect();
-            assert!(said.len() == 1 && said[0].ends_with(", so heal did not judge it as a copy."), "{:?}", report.notes);
+            let opening = format!(
+                "\"{}\", in the folder that holds the copies of the pallets' refs, does not name a valid pallet: ",
+                bad
+            );
+            let said: Vec<_> =
+                report.notes.iter().filter(|note| note.starts_with(&opening)).collect();
+            assert!(
+                said.len() == 1 && said[0].ends_with(", so heal did not judge it as a copy."),
+                "{:?}",
+                report.notes
+            );
         }
 
         #[cfg(unix)]
         #[test]
         fn the_copy_walk_follows_no_link_at_the_copy_folder() {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir().canonicalize().unwrap()
-                .join(format!("forklift-ref-heal-orphan-link-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+                "forklift-ref-heal-orphan-link-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = crate::globals::StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
 
             let outside = root.join("outside");
             put(&outside.join("inside"), format!("{}\n", stub_parcel("head")).as_bytes());
-            let link = crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
+            let link =
+                crate::globals::forklift_root().join(pallet_utils::FOLDER_NAME_PALLETS_COPY_ROOT);
             std::os::unix::fs::symlink(&outside, &link).unwrap();
 
             let (names, findings) = pallet_utils::list_user_copies();
             assert!(names.is_empty(), "{:?}", names);
-            assert_eq!(findings, vec![pallet_utils::CopyFinding::Link { path: link.clone(), at_folder: true }]);
+            assert_eq!(
+                findings,
+                vec![pallet_utils::CopyFinding::Link { path: link.clone(), at_folder: true }]
+            );
             // Heal words the finding as it always has.
             let report = repair(Pass::AfterTaint).unwrap();
             assert!(report.rebuilt.is_empty() && !ref_of("inside").exists(), "{:?}", report);
@@ -6113,7 +8492,10 @@ mod tests {
             std::os::unix::fs::symlink(&outside, &team).unwrap();
             let (names, findings) = pallet_utils::list_user_copies();
             assert!(names.is_empty(), "{:?}", names);
-            assert_eq!(findings, vec![pallet_utils::CopyFinding::Link { path: team.clone(), at_folder: false }]);
+            assert_eq!(
+                findings,
+                vec![pallet_utils::CopyFinding::Link { path: team.clone(), at_folder: false }]
+            );
             let report = repair(Pass::AfterTaint).unwrap();
             let said = format!(
                 "A link stands at \"{}\", in the folder that holds the copies of the pallets' refs, so heal did not judge it as a \

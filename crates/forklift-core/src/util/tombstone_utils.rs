@@ -31,13 +31,13 @@
 //! entry per tombstone and one bare `<head>` entry per kept head. Every write of either is made
 //! under the [`RefLock`], which orders it against every ref write.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 use crate::error::{CoreError, RefusalCode};
 use crate::globals;
 use crate::util::lock_utils::{RefLock, ServeLock};
-use crate::util::{file_utils, object_utils, pallet_utils, record_utils, withholding};
 use crate::util::taint_utils::DurablePath;
+use crate::util::{file_utils, object_utils, pallet_utils, record_utils, withholding};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 /// The mark's file name in the shared forklift root, and its [`record_utils`] kind and version.
 /// Both files are digested ([`record_utils::to_bytes`]), so damage that still parses,
@@ -80,7 +80,13 @@ impl Tombstones {
 
     /// Every head the list keeps, named or not, each once.
     pub fn heads(&self) -> Vec<String> {
-        self.named.values().chain(self.kept.iter()).cloned().collect::<BTreeSet<_>>().into_iter().collect()
+        self.named
+            .values()
+            .chain(self.kept.iter())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
     }
 }
 
@@ -101,10 +107,14 @@ pub enum ServedState {
 /// The command that repairs the tombstones of the warehouse at the current storage root.
 pub(crate) fn repair_command() -> String {
     // The storage root may be relative to where the command runs, and the remedy is run elsewhere.
-    let root = std::path::absolute(globals::forklift_root()).unwrap_or_else(|_| globals::forklift_root());
+    let root =
+        std::path::absolute(globals::forklift_root()).unwrap_or_else(|_| globals::forklift_root());
     let warehouse = root.parent().unwrap_or(&root);
 
-    format!("forklift-server tombstone repair --root {}", crate::util::franchise_utils::quote(&warehouse.to_string_lossy()))
+    format!(
+        "forklift-server tombstone repair --root {}",
+        crate::util::franchise_utils::quote(&warehouse.to_string_lossy())
+    )
 }
 
 /// The refusal for damaged tombstones, `detail` saying what is wrong.
@@ -122,7 +132,8 @@ pub(crate) fn damaged(detail: &str) -> String {
 
 /// Whether `error` is the refusal of damaged tombstones ([`damaged`]).
 pub fn is_damage(error: &str) -> bool {
-    crate::error::deframe(error).is_some_and(|(code, _, _)| code == RefusalCode::TombstonesDamaged.as_str())
+    crate::error::deframe(error)
+        .is_some_and(|(code, _, _)| code == RefusalCode::TombstonesDamaged.as_str())
 }
 
 /// Read a record file's entries; `None` when the file is absent.
@@ -149,7 +160,10 @@ pub(crate) enum Entry<'a> {
 /// Parse one entry of the tombstone list, `None` when it is neither form.
 pub(crate) fn parse_entry(line: &str) -> Option<Entry<'_>> {
     match line.split_once(' ') {
-        Some((head, pallet)) if object_utils::is_object_hash(head) && pallet_utils::validate_pallet_name(pallet).is_ok() => {
+        Some((head, pallet))
+            if object_utils::is_object_hash(head)
+                && pallet_utils::validate_pallet_name(pallet).is_ok() =>
+        {
             Some(Entry::Named(head, pallet))
         }
         None if object_utils::is_object_hash(line) => Some(Entry::Kept(line)),
@@ -171,17 +185,32 @@ fn read_list() -> Result<Option<Tombstones>, String> {
     for line in lines {
         match parse_entry(&line) {
             // Two tombstones of one name would leave one head unrooted, so neither is chosen.
-            Some(Entry::Named(head, pallet)) => if tombstones.named.insert(pallet.to_string(), head.to_string()).is_some() {
-                return Err(format!("The file \"{}\" holds two tombstones of pallet \"{}\".", path.to_string_lossy(), pallet));
-            },
-            Some(Entry::Kept(head)) => if !tombstones.kept.insert(head.to_string()) {
-                return Err(format!("The file \"{}\" keeps head {} twice.", path.to_string_lossy(), head));
-            },
-            None => return Err(format!(
-                "The file \"{}\" holds an entry that is neither a parcel hash and a pallet name nor a \
+            Some(Entry::Named(head, pallet)) => {
+                if tombstones.named.insert(pallet.to_string(), head.to_string()).is_some() {
+                    return Err(format!(
+                        "The file \"{}\" holds two tombstones of pallet \"{}\".",
+                        path.to_string_lossy(),
+                        pallet
+                    ));
+                }
+            }
+            Some(Entry::Kept(head)) => {
+                if !tombstones.kept.insert(head.to_string()) {
+                    return Err(format!(
+                        "The file \"{}\" keeps head {} twice.",
+                        path.to_string_lossy(),
+                        head
+                    ));
+                }
+            }
+            None => {
+                return Err(format!(
+                    "The file \"{}\" holds an entry that is neither a parcel hash and a pallet name nor a \
                 parcel hash alone: \"{}\".",
-                path.to_string_lossy(), line.escape_debug()
-            )),
+                    path.to_string_lossy(),
+                    line.escape_debug()
+                ));
+            }
         }
     }
 
@@ -196,7 +225,8 @@ fn read_list() -> Result<Option<Tombstones>, String> {
 ///                                     not read, the list does not read, a served root has no list,
 ///                                     or a list that holds anything has no mark beside it.
 fn load() -> Result<(ServedState, Tombstones), String> {
-    let mark = read_record(&served_path(), SERVED_RECORD, SERVED_VERSION).map_err(|e| damaged(&e))?;
+    let mark =
+        read_record(&served_path(), SERVED_RECORD, SERVED_VERSION).map_err(|e| damaged(&e))?;
     let list = read_list().map_err(|e| damaged(&e))?;
 
     match (mark, list) {
@@ -206,10 +236,13 @@ fn load() -> Result<(ServedState, Tombstones), String> {
             tombstones_path().to_string_lossy()
         ))),
         (None, None) => Ok((ServedState::Never, Tombstones::default())),
-        (None, Some(tombstones)) if tombstones.is_empty() => Ok((ServedState::Unfinished, tombstones)),
+        (None, Some(tombstones)) if tombstones.is_empty() => {
+            Ok((ServedState::Unfinished, tombstones))
+        }
         (None, Some(_)) => Err(damaged(&format!(
             "The tombstone list \"{}\" holds tombstones, but the served mark \"{}\" beside it is missing.",
-            tombstones_path().to_string_lossy(), served_path().to_string_lossy()
+            tombstones_path().to_string_lossy(),
+            served_path().to_string_lossy()
         ))),
     }
 }
@@ -300,7 +333,10 @@ pub fn mark_served(wait: bool) -> Result<bool, String> {
 
 /// Write the served mark, durably. Only under the ref lock.
 pub(crate) fn write_mark(_lock: &RefLock) -> Result<(), String> {
-    file_utils::write_file_atomically(&DurablePath::served(), &record_utils::to_bytes(SERVED_RECORD, SERVED_VERSION, Vec::<String>::new()))
+    file_utils::write_file_atomically(
+        &DurablePath::served(),
+        &record_utils::to_bytes(SERVED_RECORD, SERVED_VERSION, Vec::<String>::new()),
+    )
 }
 
 /// The tombstones of the warehouse at the current storage root. Empty in a root never served, or
@@ -332,7 +368,10 @@ pub(crate) fn write_tombstones(_lock: &RefLock, tombstones: &Tombstones) -> Resu
 /// the ref lock.
 pub(crate) fn put_back_tombstones(_lock: &RefLock, before: &Tombstones, error: String) -> String {
     file_utils::put_back_as_read(error, "tombstone list", before, read_tombstones, |tombstones| {
-        file_utils::write_file_compensating(&DurablePath::tombstones(), &tombstone_bytes(tombstones))
+        file_utils::write_file_compensating(
+            &DurablePath::tombstones(),
+            &tombstone_bytes(tombstones),
+        )
     })
 }
 
@@ -348,7 +387,8 @@ fn tombstone_bytes(tombstones: &Tombstones) -> Vec<u8> {
 /// The serve lock is the one gc takes, so the rewrite refuses while a server serves the root; the
 /// ref lock keeps a removal in a bay meanwhile from losing its own tombstone.
 fn rewrite_locks(what: &str) -> Result<(ServeLock, RefLock), String> {
-    let serve_lock = ServeLock::acquire().map_err(|e| crate::util::lock_utils::refusing_to(what, e))?;
+    let serve_lock =
+        ServeLock::acquire().map_err(|e| crate::util::lock_utils::refusing_to(what, e))?;
 
     Ok((serve_lock, RefLock::acquire()?))
 }
@@ -390,7 +430,10 @@ pub fn drop_kept_head(head: &str) -> Result<(), String> {
     let mut tombstones = read_tombstones()?;
 
     if !tombstones.kept.remove(head) {
-        return Err(format!("The tombstone list of this warehouse keeps no head {} without a name.", head));
+        return Err(format!(
+            "The tombstone list of this warehouse keeps no head {} without a name.",
+            head
+        ));
     }
 
     write_tombstones(&lock, &tombstones)
@@ -486,7 +529,11 @@ pub(crate) mod tests {
 
     impl Scratch {
         pub(crate) fn new(name: &str) -> Scratch {
-            let root = std::env::temp_dir().join(format!("forklift-tombstone-test-{}-{}", name, std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "forklift-tombstone-test-{}-{}",
+                name,
+                std::process::id()
+            ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
@@ -516,11 +563,16 @@ pub(crate) mod tests {
     }
 
     fn write_list(lines: &[&str]) {
-        std::fs::write(tombstones_path(), record_utils::to_bytes(TOMBSTONES_RECORD, TOMBSTONES_VERSION, lines.iter().copied())).unwrap();
+        std::fs::write(
+            tombstones_path(),
+            record_utils::to_bytes(TOMBSTONES_RECORD, TOMBSTONES_VERSION, lines.iter().copied()),
+        )
+        .unwrap();
     }
 
     fn assert_damaged(error: &str, needle: &str) {
-        let (code, human, next_step) = crate::error::deframe(error).unwrap_or_else(|| panic!("not a coded refusal: {}", error));
+        let (code, human, next_step) = crate::error::deframe(error)
+            .unwrap_or_else(|| panic!("not a coded refusal: {}", error));
         assert_eq!(code, "tombstones_damaged", "{}", error);
         assert!(human.contains(needle), "{}", human);
         assert!(next_step.starts_with("forklift-server tombstone repair --root "), "{}", next_step);
@@ -545,14 +597,21 @@ pub(crate) mod tests {
 
         assert!(!tombstones_path().exists());
         assert!(mark_served(false).unwrap());
-        assert_eq!(read_record(&tombstones_path(), TOMBSTONES_RECORD, TOMBSTONES_VERSION).unwrap(), Some(Vec::new()), "the mark brings an empty list");
+        assert_eq!(
+            read_record(&tombstones_path(), TOMBSTONES_RECORD, TOMBSTONES_VERSION).unwrap(),
+            Some(Vec::new()),
+            "the mark brings an empty list"
+        );
 
         // A list already there, beside a lost mark, is never overwritten: it is damage.
         let head = "a".repeat(64);
         crate::util::file_utils::remove_file(served_path()).unwrap();
         write_list(&[&format!("{} gone", head)]);
         assert_damaged(&mark_served(false).unwrap_err(), "the served mark");
-        assert_eq!(read_record(&tombstones_path(), TOMBSTONES_RECORD, TOMBSTONES_VERSION).unwrap(), Some(vec![format!("{} gone", head)]));
+        assert_eq!(
+            read_record(&tombstones_path(), TOMBSTONES_RECORD, TOMBSTONES_VERSION).unwrap(),
+            Some(vec![format!("{} gone", head)])
+        );
     }
 
     #[test]
@@ -581,18 +640,34 @@ pub(crate) mod tests {
 
         std::fs::write(globals::forklift_root().join("withheld"), b"garbage").unwrap();
         assert!(withholding::is_damage(&mark_served(true).unwrap_err()));
-        assert_eq!(served_state().unwrap(), ServedState::Never, "a record that does not read is refused before the list");
+        assert_eq!(
+            served_state().unwrap(),
+            ServedState::Never,
+            "a record that does not read is refused before the list"
+        );
         file_utils::remove_file(globals::forklift_root().join("withheld")).unwrap();
 
-        assert!(withholding::read_withheld().unwrap().is_empty(), "a root never served reads none as nothing withheld");
+        assert!(
+            withholding::read_withheld().unwrap().is_empty(),
+            "a root never served reads none as nothing withheld"
+        );
         assert!(mark_served(true).unwrap());
-        assert!(globals::forklift_root().join("withheld").is_file(), "the first serve writes the record");
+        assert!(
+            globals::forklift_root().join("withheld").is_file(),
+            "the first serve writes the record"
+        );
         assert!(withholding::read_withheld().unwrap().is_empty());
 
         file_utils::remove_file(globals::forklift_root().join("withheld")).unwrap();
-        assert!(withholding::is_damage(&withholding::read_withheld().unwrap_err()), "lost from a served root");
+        assert!(
+            withholding::is_damage(&withholding::read_withheld().unwrap_err()),
+            "lost from a served root"
+        );
         assert!(mark_served(true).unwrap(), "a marked root is answered without reading the record");
-        assert!(!globals::forklift_root().join("withheld").exists(), "never written anew over a loss");
+        assert!(
+            !globals::forklift_root().join("withheld").exists(),
+            "never written anew over a loss"
+        );
 
         // A torn first serve that lost its record is not completed over the loss.
         file_utils::remove_file(served_path()).unwrap();
@@ -608,7 +683,11 @@ pub(crate) mod tests {
         served_with(&named(&[("gone", &"a".repeat(64))]));
         crate::util::file_utils::remove_file(served_path()).unwrap();
 
-        for error in [is_served().unwrap_err(), served_for_removal().unwrap_err(), read_tombstones().unwrap_err()] {
+        for error in [
+            is_served().unwrap_err(),
+            served_for_removal().unwrap_err(),
+            read_tombstones().unwrap_err(),
+        ] {
             assert_damaged(&error, "the served mark");
         }
     }
@@ -617,18 +696,38 @@ pub(crate) mod tests {
     /// repair → red.
     #[test]
     fn a_tolerant_root_walk_over_damaged_tombstones_notes_the_repair() {
-        use crate::util::{bay_utils::BayReadPolicy, office_utils::TrustPinReadPolicy, recovery_utils};
+        use crate::util::{
+            bay_utils::BayReadPolicy, office_utils::TrustPinReadPolicy, recovery_utils,
+        };
         let _scratch = Scratch::new("tolerant-walk");
         served_with(&Tombstones::default());
         std::fs::write(tombstones_path(), b"\xff\xfe not a list").unwrap();
 
-        let refused = recovery_utils::gc_root_sources(&[], BayReadPolicy::FailClosed, TrustPinReadPolicy::FailClosed, recovery_utils::NotedIn::Other).err().unwrap_or_default();
+        let refused = recovery_utils::gc_root_sources(
+            &[],
+            BayReadPolicy::FailClosed,
+            TrustPinReadPolicy::FailClosed,
+            recovery_utils::NotedIn::Other,
+        )
+        .err()
+        .unwrap_or_default();
         assert!(is_damage(&refused), "gc and prune refuse: {}", refused);
 
-        let tolerated = recovery_utils::gc_root_sources(&[], BayReadPolicy::Tolerate, TrustPinReadPolicy::Tolerate, recovery_utils::NotedIn::Heal).unwrap();
+        let tolerated = recovery_utils::gc_root_sources(
+            &[],
+            BayReadPolicy::Tolerate,
+            TrustPinReadPolicy::Tolerate,
+            recovery_utils::NotedIn::Heal,
+        )
+        .unwrap();
         assert!(
-            tolerated.degraded.iter().any(|note| note.contains("forklift-server tombstone repair --root") && note.contains("nothing was freed")),
-            "{:?}", tolerated.degraded
+            tolerated
+                .degraded
+                .iter()
+                .any(|note| note.contains("forklift-server tombstone repair --root")
+                    && note.contains("nothing was freed")),
+            "{:?}",
+            tolerated.degraded
         );
     }
 
@@ -648,7 +747,10 @@ pub(crate) mod tests {
         let _scratch = Scratch::new("busy");
 
         let lock = RefLock::acquire().unwrap();
-        assert!(!mark_served(false).unwrap(), "a bay holds the ref lock, so the mark must not wait");
+        assert!(
+            !mark_served(false).unwrap(),
+            "a bay holds the ref lock, so the mark must not wait"
+        );
         assert!(!is_served().unwrap(), "nothing is written while the lock is held");
         assert!(!tombstones_path().exists(), "nor the list");
 
@@ -688,12 +790,20 @@ pub(crate) mod tests {
 
         served_with(&named(&[("gone", &head)]));
         let refused = refuse_a_tombstoned_name("gone").unwrap_err();
-        assert!(refused.contains(&head) && refused.contains("forklift pallet restore gone"), "{}", refused);
+        assert!(
+            refused.contains(&head) && refused.contains("forklift pallet restore gone"),
+            "{}",
+            refused
+        );
         refuse_a_tombstoned_name("other").unwrap();
 
         // A kept head reserves no name.
         let lock = RefLock::acquire().unwrap();
-        write_tombstones(&lock, &Tombstones { named: BTreeMap::new(), kept: BTreeSet::from([head]) }).unwrap();
+        write_tombstones(
+            &lock,
+            &Tombstones { named: BTreeMap::new(), kept: BTreeSet::from([head]) },
+        )
+        .unwrap();
         drop(lock);
         refuse_a_tombstoned_name("gone").unwrap();
     }
@@ -721,7 +831,11 @@ pub(crate) mod tests {
         served_with(&written);
 
         assert_eq!(read_tombstones().unwrap(), written);
-        assert_eq!(tombstone_heads().unwrap(), vec![head.clone(), kept.clone()], "kept heads are kept too");
+        assert_eq!(
+            tombstone_heads().unwrap(),
+            vec![head.clone(), kept.clone()],
+            "kept heads are kept too"
+        );
 
         write_list(&["nothash main"]);
         assert_damaged(&read_tombstones().unwrap_err(), "neither a parcel hash and a pallet name");
@@ -742,7 +856,11 @@ pub(crate) mod tests {
 
         // A list of the version before kept heads is not read as this one, nor one of the version
         // before the digest.
-        std::fs::write(tombstones_path(), record_utils::to_bytes(TOMBSTONES_RECORD, 1, [first.as_str()])).unwrap();
+        std::fs::write(
+            tombstones_path(),
+            record_utils::to_bytes(TOMBSTONES_RECORD, 1, [first.as_str()]),
+        )
+        .unwrap();
         assert_damaged(&read_tombstones().unwrap_err(), FILE_NAME_TOMBSTONES);
         let undigested = record_utils::to_bytes(TOMBSTONES_RECORD, 2, [first.as_str()]);
         std::fs::write(tombstones_path(), record_utils::without_digest_line(&undigested)).unwrap();
@@ -778,10 +896,17 @@ pub(crate) mod tests {
         let _scratch = Scratch::new("drop-kept");
         let (a, b) = ("a".repeat(64), "b".repeat(64));
 
-        served_with(&Tombstones { named: BTreeMap::from([("x".to_string(), a.clone())]), kept: BTreeSet::from([b.clone()]) });
+        served_with(&Tombstones {
+            named: BTreeMap::from([("x".to_string(), a.clone())]),
+            kept: BTreeSet::from([b.clone()]),
+        });
 
         let error = drop_kept_head(&a).unwrap_err();
-        assert!(error.contains("keeps no head"), "a tombstone's head is not a kept head: {}", error);
+        assert!(
+            error.contains("keeps no head"),
+            "a tombstone's head is not a kept head: {}",
+            error
+        );
 
         drop_kept_head(&b).unwrap();
         assert_eq!(read_tombstones().unwrap(), named(&[("x", &a)]), "only the kept head went");
@@ -791,15 +916,28 @@ pub(crate) mod tests {
     #[test]
     fn a_drop_refuses_while_the_root_is_served() {
         let _scratch = Scratch::new("drop-served");
-        served_with(&Tombstones { named: BTreeMap::from([("x".to_string(), "a".repeat(64))]), kept: BTreeSet::from(["b".repeat(64)]) });
+        served_with(&Tombstones {
+            named: BTreeMap::from([("x".to_string(), "a".repeat(64))]),
+            kept: BTreeSet::from(["b".repeat(64)]),
+        });
 
         let _server = ServeLock::acquire().unwrap();
         let error = drop_tombstone("x").unwrap_err();
         let (code, message, _) = crate::error::deframe(&error).expect("a coded refusal");
-        assert_eq!((code, message.starts_with("Refusing to drop a tombstone")), ("serve_locked", true), "{}", error);
+        assert_eq!(
+            (code, message.starts_with("Refusing to drop a tombstone")),
+            ("serve_locked", true),
+            "{}",
+            error
+        );
         let error = drop_kept_head(&"b".repeat(64)).unwrap_err();
         let (code, message, _) = crate::error::deframe(&error).expect("a coded refusal");
-        assert_eq!((code, message.starts_with("Refusing to drop a kept head")), ("serve_locked", true), "{}", error);
+        assert_eq!(
+            (code, message.starts_with("Refusing to drop a kept head")),
+            ("serve_locked", true),
+            "{}",
+            error
+        );
         assert_eq!(read_tombstones().unwrap().heads().len(), 2, "nothing was dropped");
     }
 }

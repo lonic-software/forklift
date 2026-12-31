@@ -1,8 +1,8 @@
-use serde::Serialize;
-use forklift_core::enums::config_scope::ConfigScope;
-use forklift_core::util::{config_utils, warehouse_utils};
 use crate::cli::ConfigAction;
 use crate::output::{self, CommandOutput};
+use forklift_core::enums::config_scope::ConfigScope;
+use forklift_core::util::{config_utils, warehouse_utils};
+use serde::Serialize;
 
 /// Handle the config family.
 /// * `config [list]`            - List the known configuration keys and their values.
@@ -23,8 +23,12 @@ use crate::output::{self, CommandOutput};
 pub fn handle_command(action: Option<ConfigAction>) -> Result<(), String> {
     let global = match &action {
         None => false,
-        Some(ConfigAction::List { global } | ConfigAction::Get { global, .. }
-             | ConfigAction::Set { global, .. } | ConfigAction::Unset { global, .. }) => *global,
+        Some(
+            ConfigAction::List { global }
+            | ConfigAction::Get { global, .. }
+            | ConfigAction::Set { global, .. }
+            | ConfigAction::Unset { global, .. },
+        ) => *global,
     };
     let scope = if global { ConfigScope::Global } else { ConfigScope::Warehouse };
 
@@ -184,7 +188,6 @@ impl CommandOutput for ConfigList {
         }
     }
 }
-
 
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]

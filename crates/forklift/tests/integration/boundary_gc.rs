@@ -55,8 +55,8 @@
 use std::path::PathBuf;
 use std::process::Output;
 
-use forklift_core::globals::StorageRootScope;
 use forklift_core::enums::parcel_action_type::ParcelActionType;
+use forklift_core::globals::StorageRootScope;
 use forklift_core::util::{audit_utils, file_utils, gc_utils, object_utils, office_utils};
 
 use crate::common;
@@ -79,8 +79,11 @@ impl Warehouse {
     /// are unsigned and become "legacy" once an anchor is written. The anchor-boundary leg needs
     /// pre-trust history; every other leg wants `new`.
     fn new_unenrolled(name: &str) -> Warehouse {
-        let base =
-            std::env::temp_dir().join(format!("forklift-boundary-gc-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-boundary-gc-{}-{}",
+            name,
+            std::process::id()
+        ));
         let root = base.join("warehouse");
         let home = base.join("home");
         let _ = file_utils::remove_dir_all(&base);
@@ -164,7 +167,9 @@ impl Warehouse {
         let mut found = std::collections::BTreeSet::new();
         let objects = self.root.join(".forklift").join("objects");
 
-        let Ok(fan_out) = std::fs::read_dir(&objects) else { return found; };
+        let Ok(fan_out) = std::fs::read_dir(&objects) else {
+            return found;
+        };
 
         for prefix in fan_out.flatten() {
             let head = prefix.file_name().to_string_lossy().to_string();
@@ -173,7 +178,9 @@ impl Warehouse {
                 continue;
             }
 
-            let Ok(entries) = std::fs::read_dir(prefix.path()) else { continue; };
+            let Ok(entries) = std::fs::read_dir(prefix.path()) else {
+                continue;
+            };
 
             for object in entries.flatten() {
                 found.insert(format!("{}{}", head, object.file_name().to_string_lossy()));
@@ -204,7 +211,11 @@ impl Warehouse {
     /// enrolling), so this stands in for whatever real corruption or forgery the code's actual
     /// tampering case exists to catch.
     fn delete_signature(&self, hash: &str) {
-        let path = self.root.join(".forklift").join("objects").join(&hash[..2])
+        let path = self
+            .root
+            .join(".forklift")
+            .join("objects")
+            .join(&hash[..2])
             .join(format!("{}.sig", &hash[2..]));
         file_utils::remove_file(&path).unwrap_or_else(|e| {
             panic!("failed to delete signature for {} at {}: {}", hash, path.display(), e)
@@ -227,8 +238,9 @@ impl Warehouse {
 /// and the inverted post-fix assertion would pass against an early-bailing `collect_live_set`.
 ///
 /// Returns the retired key, the pinned `side` head, and the canary hash.
-fn warehouse_with_a_pinned_side_head(name: &str)
-    -> (Warehouse, office_utils::KeyRecord, String, String) {
+fn warehouse_with_a_pinned_side_head(
+    name: &str,
+) -> (Warehouse, office_utils::KeyRecord, String, String) {
     let warehouse = Warehouse::new(name);
 
     warehouse.stack("app.txt", "v1\n", "first");
@@ -298,9 +310,11 @@ fn assert_the_sweep_ran(warehouse: &Warehouse, canary: &str, deleted: usize) {
 }
 
 /// Read the pin's fate after a collection.
-fn present_and_resolvable(warehouse: &Warehouse,
-                          key: &office_utils::KeyRecord,
-                          head: &str) -> (bool, bool) {
+fn present_and_resolvable(
+    warehouse: &Warehouse,
+    key: &office_utils::KeyRecord,
+    head: &str,
+) -> (bool, bool) {
     warehouse.scoped(|| {
         let present = file_utils::does_object_exist(head).unwrap();
 
@@ -387,9 +401,8 @@ fn an_undone_boundary_head_survives_the_sweep_and_audit_passes() {
 
     warehouse.run_ok(&["office", "enroll"]);
 
-    let boundary = warehouse.scoped(|| {
-        office_utils::read_trust_anchor().unwrap().expect("an anchor").boundary
-    });
+    let boundary = warehouse
+        .scoped(|| office_utils::read_trust_anchor().unwrap().expect("an anchor").boundary);
     assert_eq!(boundary, vec![b.clone()], "the boundary must be exactly [b]");
 
     // Pack. NOT vestigial: `compact --all` below only ever reclaims already-PACKED garbage, never
@@ -428,7 +441,10 @@ fn an_undone_boundary_head_survives_the_sweep_and_audit_passes() {
 
     println!(
         "FIXED: b present = {}; legacy present = {}; audit exit = {:?}\n{}",
-        b_present, legacy_present, audit.status.code(), out.trim()
+        b_present,
+        legacy_present,
+        audit.status.code(),
+        out.trim()
     );
 
     assert!(b_present, "the boundary head must survive `compact --all` now that it is rooted");
@@ -478,9 +494,8 @@ fn a_boundary_head_and_the_legacy_parcel_it_attested_both_survive_gc() {
     // Enroll NOW. Only `main` exists, so the anchor's boundary is exactly [b].
     warehouse.run_ok(&["office", "enroll"]);
 
-    let boundary = warehouse.scoped(|| {
-        office_utils::read_trust_anchor().unwrap().expect("an anchor").boundary
-    });
+    let boundary = warehouse
+        .scoped(|| office_utils::read_trust_anchor().unwrap().expect("an anchor").boundary);
 
     assert_eq!(
         boundary,
@@ -513,7 +528,11 @@ fn a_boundary_head_and_the_legacy_parcel_it_attested_both_survive_gc() {
 
     println!(
         "FIXED: gc deleted {}; b present = {}; legacy present = {}; audit exit = {:?}\n{}",
-        stats.deleted, b_present, legacy_present, audit.status.code(), out.trim()
+        stats.deleted,
+        b_present,
+        legacy_present,
+        audit.status.code(),
+        out.trim()
     );
 
     assert!(b_present, "the boundary head must survive gc even with no ref reaching it");
@@ -566,9 +585,8 @@ fn an_absent_interior_ancestor_behind_a_present_boundary_head_is_named_not_accus
     // Enroll now. Only `main` exists, so the anchor's boundary is exactly [b].
     warehouse.run_ok(&["office", "enroll"]);
 
-    let boundary = warehouse.scoped(|| {
-        office_utils::read_trust_anchor().unwrap().expect("an anchor").boundary
-    });
+    let boundary = warehouse
+        .scoped(|| office_utils::read_trust_anchor().unwrap().expect("an anchor").boundary);
     assert_eq!(boundary, vec![b.clone()], "the fixture requires the boundary to be exactly [b]");
 
     // A second pallet at `legacy` — two hops behind `b`, via `mid` — so the pallet this leg
@@ -608,12 +626,14 @@ fn an_absent_interior_ancestor_behind_a_present_boundary_head_is_named_not_accus
     assert!(
         out.contains(&mid),
         "the refusal must name the missing interior parcel {}: {}",
-        mid, out
+        mid,
+        out
     );
     assert!(
         out.contains(&legacy),
         "the refusal must name the parcel actually under audit {}: {}",
-        legacy, out
+        legacy,
+        out
     );
 }
 
@@ -651,7 +671,8 @@ fn an_absent_interior_ancestor_behind_a_present_boundary_head_is_named_not_accus
 /// so restoring the object directly is the faithful analogue). The identical audit then
 /// succeeds and reports `s0` as legacy.
 #[test]
-fn a_genuinely_pre_trust_side_pallet_parcel_behind_an_absent_boundary_head_refuses_instead_of_accusing() {
+fn a_genuinely_pre_trust_side_pallet_parcel_behind_an_absent_boundary_head_refuses_instead_of_accusing()
+ {
     let warehouse = Warehouse::new_unenrolled("probe-s0");
 
     // Pre-trust, unsigned history: legacy <- b, on `main`.
@@ -668,11 +689,11 @@ fn a_genuinely_pre_trust_side_pallet_parcel_behind_an_absent_boundary_head_refus
     // head, not s0.
     warehouse.run_ok(&["office", "enroll"]);
 
-    let boundary = warehouse.scoped(|| {
-        office_utils::read_trust_anchor().unwrap().expect("an anchor").boundary
-    });
+    let boundary = warehouse
+        .scoped(|| office_utils::read_trust_anchor().unwrap().expect("an anchor").boundary);
     assert_eq!(
-        boundary, vec![b.clone(), s.clone()],
+        boundary,
+        vec![b.clone(), s.clone()],
         "the fixture requires the boundary to be exactly [b, s]"
     );
 
@@ -707,15 +728,12 @@ fn a_genuinely_pre_trust_side_pallet_parcel_behind_an_absent_boundary_head_refus
         never proved tampering. output: {}",
         out
     );
-    assert!(
-        out.contains(&s),
-        "the refusal must name the missing boundary parcel {}: {}",
-        s, out
-    );
+    assert!(out.contains(&s), "the refusal must name the missing boundary parcel {}: {}", s, out);
     assert!(
         out.contains(&s0),
         "the refusal must name the parcel actually under audit {}: {}",
-        s0, out
+        s0,
+        out
     );
 
     // Resolution: supply the missing head (the local analogue of lifting/fetching it) and
@@ -765,9 +783,8 @@ fn the_accusation_still_fires_with_no_gap_at_all() {
     // Enroll now. Only `main` exists, so the anchor's boundary is exactly [b].
     warehouse.run_ok(&["office", "enroll"]);
 
-    let boundary = warehouse.scoped(|| {
-        office_utils::read_trust_anchor().unwrap().expect("an anchor").boundary
-    });
+    let boundary = warehouse
+        .scoped(|| office_utils::read_trust_anchor().unwrap().expect("an anchor").boundary);
     assert_eq!(boundary, vec![b.clone()], "the fixture requires the boundary to be exactly [b]");
 
     // The genuine violation: signed at `stack` time (trust is established), then its signature
@@ -798,7 +815,8 @@ fn the_accusation_still_fires_with_no_gap_at_all() {
     assert!(
         out.contains(&outside),
         "the accusation must name the actual violation {}: {}",
-        outside, out
+        outside,
+        out
     );
 }
 
@@ -868,7 +886,10 @@ fn a_cherry_pick_in_progress_roots_its_source_and_the_completing_stack_succeeds(
         "the completing stack failed over a rooted source; stderr: {}",
         String::from_utf8_lossy(&completing.stderr)
     );
-    assert!(!pick_state_file(&warehouse).exists(), "the completing stack must clear the pick state");
+    assert!(
+        !pick_state_file(&warehouse).exists(),
+        "the completing stack must clear the pick state"
+    );
 }
 
 /// FORK-82's residue: rooting covers a pick while it is in progress, but `undo` of the stack that
@@ -884,7 +905,10 @@ fn undoing_a_completed_pick_whose_source_was_collected_is_refused_and_changes_no
     std::fs::write(warehouse.root.join("app.txt"), "resolved\n").unwrap();
     warehouse.run_ok(&["load", "."]);
     warehouse.run_ok(&["stack", "-m", "completed pick"]);
-    assert!(!pick_state_file(&warehouse).exists(), "the completing stack must clear the pick state");
+    assert!(
+        !pick_state_file(&warehouse).exists(),
+        "the completing stack must clear the pick state"
+    );
 
     let stats = warehouse.scoped(|| gc_utils::collect_garbage(0).expect("gc runs"));
     assert_the_sweep_ran(&warehouse, &canary, stats.deleted);
@@ -897,7 +921,11 @@ fn undoing_a_completed_pick_whose_source_was_collected_is_refused_and_changes_no
     let undo = warehouse.run(&["undo"]);
     let err = String::from_utf8_lossy(&undo.stderr).to_string();
 
-    assert!(!pick_state_file(&warehouse).exists(), "the refused undo put the pick back; stderr: {}", err);
+    assert!(
+        !pick_state_file(&warehouse).exists(),
+        "the refused undo put the pick back; stderr: {}",
+        err
+    );
     assert_eq!(warehouse.head("main"), head, "the refused undo moved the pallet; stderr: {}", err);
     assert!(!undo.status.success(), "undo put back a pick whose source is gone");
     assert!(
@@ -910,7 +938,8 @@ fn undoing_a_completed_pick_whose_source_was_collected_is_refused_and_changes_no
     // The refusal consumed no journal entry: a second undo meets the same entry, not an older one.
     let again = warehouse.run(&["undo"]);
     assert!(
-        !again.status.success() && String::from_utf8_lossy(&again.stderr).contains(&format!("pick of {}", source)),
+        !again.status.success()
+            && String::from_utf8_lossy(&again.stderr).contains(&format!("pick of {}", source)),
         "a second undo must meet the same refused entry; stderr: {}",
         String::from_utf8_lossy(&again.stderr)
     );
@@ -957,11 +986,15 @@ fn a_pick_whose_source_was_lost_refuses_naming_the_pick_and_the_abort_works() {
     // source gone its authors cannot be preserved, so the claim's whole content is one Author,
     // the stacker.
     let parcel = warehouse.scoped(|| object_utils::load_parcel(&warehouse.head("main")).unwrap());
-    let authors: Vec<&str> = parcel.actions.iter()
+    let authors: Vec<&str> = parcel
+        .actions
+        .iter()
         .filter(|action| matches!(action.action, ParcelActionType::Author))
         .map(|action| action.operator.identifier.as_str())
         .collect();
-    let stackers: Vec<&str> = parcel.actions.iter()
+    let stackers: Vec<&str> = parcel
+        .actions
+        .iter()
         .filter(|action| matches!(action.action, ParcelActionType::Stack))
         .map(|action| action.operator.identifier.as_str())
         .collect();
@@ -1024,26 +1057,31 @@ fn a_torn_taint_over_an_absent_tag_subject_heals_and_names_the_tag() {
 
     let taint_dir = warehouse.root.join(".forklift").join("taint");
     std::fs::create_dir_all(&taint_dir).unwrap();
-    std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 2\nobjects/ab/cdef\n").unwrap();
+    std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 2\nobjects/ab/cdef\n")
+        .unwrap();
 
     let healed = warehouse.run(&["heal"]);
     let heal_out = String::from_utf8_lossy(&healed.stdout).to_string();
     let heal_err = String::from_utf8_lossy(&healed.stderr).to_string();
     println!(
         "TORN: `heal` exit = {:?}\n  stdout: {}\n  stderr: {}",
-        healed.status.code(), heal_out.trim(), heal_err.trim()
+        healed.status.code(),
+        heal_out.trim(),
+        heal_err.trim()
     );
 
     assert!(
         healed.status.success(),
         "a torn taint whose only absent root is a tag subject must heal; got {:?}, stderr: {}",
-        healed.status.code(), heal_err
+        healed.status.code(),
+        heal_err
     );
     let note = heal_out.lines().find(|line| line.starts_with("Note: tag \"v1.0\""));
     assert!(
         note.is_some_and(|line| line.contains(&tagged)),
         "heal must name the tag and its absent subject {} in a note. stdout: {}",
-        tagged, heal_out
+        tagged,
+        heal_out
     );
 
     let ordinary = warehouse.run(&["stocktake"]);
@@ -1076,7 +1114,8 @@ fn a_torn_taint_over_an_absent_tag_subject_heals_and_names_the_tag() {
         .collect();
     println!("TORN: `tag` subcommands = {:?}", subcommands);
     assert_eq!(
-        subcommands, vec!["create", "show", "list"],
+        subcommands,
+        vec!["create", "show", "list"],
         "`tag`'s subcommand list changed. Update the expected set, and if a retire verb landed, \
          say in FORK-83's ledger row that a tag can now be retired."
     );
@@ -1106,7 +1145,11 @@ fn a_recorded_taint_over_a_collected_tag_subject_clears() {
 
     let taint_dir = warehouse.root.join(".forklift").join("taint");
     std::fs::create_dir_all(&taint_dir).unwrap();
-    let record = forklift_core::util::taint_utils::taint_file_bytes([format!("objects/{}/{}", &tagged[..2], &tagged[2..])]);
+    let record = forklift_core::util::taint_utils::taint_file_bytes([format!(
+        "objects/{}/{}",
+        &tagged[..2],
+        &tagged[2..]
+    )]);
     std::fs::write(taint_dir.join("taint-99999-0"), record).unwrap();
 
     let healed = warehouse.run(&["heal"]);
@@ -1124,7 +1167,8 @@ fn a_recorded_taint_over_a_collected_tag_subject_clears() {
     let heal_out = String::from_utf8_lossy(&healed.stdout).to_string();
     assert!(
         heal_out.lines().any(|line| line.starts_with("Note: tag \"v1.0\"")),
-        "the targeted path must name the absent tag subject too; stdout: {}", heal_out
+        "the targeted path must name the absent tag subject too; stdout: {}",
+        heal_out
     );
     warehouse.run_ok(&["stocktake"]);
 }
@@ -1152,9 +1196,11 @@ fn a_torn_taint_heals_over_a_malformed_tag_record_and_notes_it() {
     warehouse.run_ok(&["tag", "create", "v1.0", &head, "-m", "release"]);
 
     warehouse.scoped(|| {
-        let mut blob = LooseObjectBuilder::build_blob(&Blob { content: b"name = \"bad\"\n".to_vec() });
+        let mut blob =
+            LooseObjectBuilder::build_blob(&Blob { content: b"name = \"bad\"\n".to_vec() });
         blob.store().unwrap();
-        let mut node = TreeItem::new("bad.toml".to_string(), blob.hash.clone(), DirEntryType::Normal);
+        let mut node =
+            TreeItem::new("bad.toml".to_string(), blob.hash.clone(), DirEntryType::Normal);
         for name in ["tags", "tracked", ".forklift", ""] {
             let mut tree = TreeItem::new(name.to_string(), String::new(), DirEntryType::Tree);
             tree.add_child(node);
@@ -1163,9 +1209,13 @@ fn a_torn_taint_heals_over_a_malformed_tag_record_and_notes_it() {
             tree.hash = object.hash.clone();
             node = tree;
         }
-        let parent = pallet_utils::get_meta_pallet_head(tag_utils::TAGS_PALLET_NAME).unwrap().unwrap();
+        let parent =
+            pallet_utils::get_meta_pallet_head(tag_utils::TAGS_PALLET_NAME).unwrap().unwrap();
         let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: node.hash.clone(), parents: vec![parent], actions: Vec::new(), description: None,
+            tree_hash: node.hash.clone(),
+            parents: vec![parent],
+            actions: Vec::new(),
+            description: None,
         });
         parcel.store().unwrap();
         pallet_utils::update_meta_pallet_head(
@@ -1173,33 +1223,43 @@ fn a_torn_taint_heals_over_a_malformed_tag_record_and_notes_it() {
             pallet_utils::get_meta_pallet_head(tag_utils::TAGS_PALLET_NAME).unwrap().as_deref(),
             &parcel.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
         assert!(tag_utils::read_tags().is_err(), "the fixture needs an unreadable tag history");
     });
 
     let taint_dir = warehouse.root.join(".forklift").join("taint");
     std::fs::create_dir_all(&taint_dir).unwrap();
-    std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 2\nobjects/ab/cdef\n").unwrap();
+    std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 2\nobjects/ab/cdef\n")
+        .unwrap();
 
     let healed = warehouse.run(&["heal"]);
     let heal_out = String::from_utf8_lossy(&healed.stdout).to_string();
     let heal_err = String::from_utf8_lossy(&healed.stderr).to_string();
     println!(
         "TAG-MALFORMED: `heal` exit = {:?}\n  stdout: {}\n  stderr: {}",
-        healed.status.code(), heal_out.trim(), heal_err.trim()
+        healed.status.code(),
+        heal_out.trim(),
+        heal_err.trim()
     );
     assert!(
         healed.status.success(),
         "an unreadable tag history must not abort heal; got {:?}, stderr: {}",
-        healed.status.code(), heal_err
+        healed.status.code(),
+        heal_err
     );
     assert!(
         heal_out.lines().any(|line| line.starts_with("Note: the tags could not be read")),
-        "heal must say the tags went unchecked; stdout: {}", heal_out
+        "heal must say the tags went unchecked; stdout: {}",
+        heal_out
     );
 
     // The targeted path too: a complete record naming an object nothing references.
-    let record = forklift_core::util::taint_utils::taint_file_bytes([format!("objects/{}/{}", "a".repeat(2), "a".repeat(62))]);
+    let record = forklift_core::util::taint_utils::taint_file_bytes([format!(
+        "objects/{}/{}",
+        "a".repeat(2),
+        "a".repeat(62)
+    )]);
     std::fs::write(taint_dir.join("taint-99999-1"), record).unwrap();
     let healed = warehouse.run(&["heal"]);
     let heal_out = String::from_utf8_lossy(&healed.stdout).to_string();
@@ -1210,7 +1270,8 @@ fn a_torn_taint_heals_over_a_malformed_tag_record_and_notes_it() {
     );
     assert!(
         heal_out.lines().any(|line| line.starts_with("Note: the tags could not be read")),
-        "the targeted path must say the tags went unchecked too; stdout: {}", heal_out
+        "the targeted path must say the tags went unchecked too; stdout: {}",
+        heal_out
     );
 }
 
@@ -1235,7 +1296,8 @@ fn a_lost_tagged_parcel_that_is_also_an_ancestor_still_refuses() {
 
     let taint_dir = warehouse.root.join(".forklift").join("taint");
     std::fs::create_dir_all(&taint_dir).unwrap();
-    std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 2\nobjects/ab/cdef\n").unwrap();
+    std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 2\nobjects/ab/cdef\n")
+        .unwrap();
 
     let healed = warehouse.run(&["heal"]);
     let heal_err = String::from_utf8_lossy(&healed.stderr).to_string();
@@ -1247,15 +1309,18 @@ fn a_lost_tagged_parcel_that_is_also_an_ancestor_still_refuses() {
     );
 
     assert_eq!(
-        healed.status.code(), Some(21),
+        healed.status.code(),
+        Some(21),
         "a lost parcel that `main`'s history still reaches must refuse, tag or no tag; got {:?}, \
          stderr: {}",
-        healed.status.code(), heal_err
+        healed.status.code(),
+        heal_err
     );
     assert!(
         heal_err.contains(&tagged),
         "the refusal must name the lost parcel {}. stderr: {}",
-        tagged, heal_err
+        tagged,
+        heal_err
     );
 }
 
@@ -1276,7 +1341,8 @@ fn a_torn_taint_alone_on_an_untouched_warehouse_is_the_control() {
 
     let taint_dir = warehouse.root.join(".forklift").join("taint");
     std::fs::create_dir_all(&taint_dir).unwrap();
-    std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 2\nobjects/ab/cdef\n").unwrap();
+    std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 2\nobjects/ab/cdef\n")
+        .unwrap();
 
     let healed = warehouse.run(&["heal"]);
     println!(
@@ -1298,7 +1364,8 @@ fn a_torn_taint_alone_on_an_untouched_warehouse_is_the_control() {
         healed.status.success(),
         "a torn taint alone must heal cleanly — if this refuses, every refusal in the FORK-83 legs \
          is explained by torn-ness, not by what is absent. stdout: {} / stderr: {}",
-        String::from_utf8_lossy(&healed.stdout), String::from_utf8_lossy(&healed.stderr)
+        String::from_utf8_lossy(&healed.stdout),
+        String::from_utf8_lossy(&healed.stderr)
     );
     assert!(
         ordinary.status.success(),
@@ -1329,14 +1396,14 @@ fn staged_content_survives_collection_and_a_torn_taint_heals_over_it() {
     std::fs::write(warehouse.root.join("wip.txt"), "work in progress\n").unwrap();
     warehouse.run_ok(&["load", "."]);
 
-    let staged: Vec<String> =
-        warehouse.loose_objects().difference(&before).cloned().collect();
+    let staged: Vec<String> = warehouse.loose_objects().difference(&before).cloned().collect();
     println!("STAGED: `load` created {:?}", staged);
     let wip_blob = match staged.as_slice() {
         [only] => only.clone(),
         other => panic!(
             "expected `load` to create exactly one object (the staged blob) so this leg can name \
-             it; got {:?}", other
+             it; got {:?}",
+            other
         ),
     };
 
@@ -1346,22 +1413,28 @@ fn staged_content_survives_collection_and_a_torn_taint_heals_over_it() {
         warehouse.scoped(|| file_utils::does_object_exist(&wip_blob).unwrap()),
         "gc must keep the staged-but-unstacked blob {}: a bay's staged inventory is a gc root \
          (gc deleted {} object(s))",
-        wip_blob, stats.deleted
+        wip_blob,
+        stats.deleted
     );
 
     // The torn taint: crash debris, per `parse_taint_content`.
     let taint_dir = warehouse.root.join(".forklift").join("taint");
     std::fs::create_dir_all(&taint_dir).unwrap();
-    std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 2\nobjects/ab/cdef\n").unwrap();
+    std::fs::write(taint_dir.join("taint-99999-0"), b"/forklift-taint 2\nobjects/ab/cdef\n")
+        .unwrap();
 
     let healed = warehouse.run(&["heal"]);
-    println!("STAGED: heal exit = {:?}\n  stderr: {}",
-        healed.status.code(), String::from_utf8_lossy(&healed.stderr).trim());
+    println!(
+        "STAGED: heal exit = {:?}\n  stderr: {}",
+        healed.status.code(),
+        String::from_utf8_lossy(&healed.stderr).trim()
+    );
     assert!(
         healed.status.success(),
         "with the staged blob kept, a torn taint must heal exactly like the untouched control. \
          stdout: {} / stderr: {}",
-        String::from_utf8_lossy(&healed.stdout), String::from_utf8_lossy(&healed.stderr)
+        String::from_utf8_lossy(&healed.stdout),
+        String::from_utf8_lossy(&healed.stderr)
     );
 
     let stocktake = warehouse.run_ok(&["stocktake"]);
@@ -1445,7 +1518,11 @@ fn a_bays_base_survives_collection_after_the_pallet_moved_back() {
     assert_eq!(warehouse.head("main"), x);
 
     warehouse.scoped(|| gc_utils::collect_garbage(0).expect("gc runs"));
-    assert!(warehouse.scoped(|| file_utils::does_object_exist(&n).unwrap()), "gc must keep bay b's base {}", n);
+    assert!(
+        warehouse.scoped(|| file_utils::does_object_exist(&n).unwrap()),
+        "gc must keep bay b's base {}",
+        n
+    );
 
     let back = run_in_bay(&["shift", "main"]);
     assert!(back.status.success(), "{}", String::from_utf8_lossy(&back.stderr));
@@ -1460,8 +1537,12 @@ fn load_and_name_staged(warehouse: &Warehouse, file: &str, content: &[u8]) -> Ve
     let before = warehouse.loose_objects();
     let path = warehouse.root.join(file);
     std::fs::write(&path, content).unwrap();
-    std::fs::OpenOptions::new().write(true).open(&path).unwrap()
-        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .unwrap();
     warehouse.run_ok(&["load", "."]);
     warehouse.loose_objects().difference(&before).cloned().collect()
 }
@@ -1470,12 +1551,14 @@ fn load_and_name_staged(warehouse: &Warehouse, file: &str, content: &[u8]) -> Ve
 /// and several distinct chunks.
 fn chunkable_content() -> Vec<u8> {
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
-    (0..9 * 1024 * 1024).map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state as u8
-    }).collect()
+    (0..9 * 1024 * 1024)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect()
 }
 
 /// FORK-157 — a staged object lost by a route gc no longer takes (crash debris, a manual
@@ -1510,16 +1593,27 @@ fn stack_and_park_refuse_a_staged_object_the_store_lost() {
         let staged = load_and_name_staged(&warehouse, file, &content);
 
         let missing = match arm {
-            "recipe" => staged.iter()
-                .find(|hash| warehouse.scoped(|| forklift_core::util::object_utils::load_recipe(hash).is_ok()))
+            "recipe" => staged
+                .iter()
+                .find(|hash| {
+                    warehouse
+                        .scoped(|| forklift_core::util::object_utils::load_recipe(hash).is_ok())
+                })
                 .cloned(),
-            "chunk" => staged.iter()
-                .find(|hash| warehouse.scoped(|| forklift_core::util::object_utils::load_recipe(hash).is_err()))
+            "chunk" => staged
+                .iter()
+                .find(|hash| {
+                    warehouse
+                        .scoped(|| forklift_core::util::object_utils::load_recipe(hash).is_err())
+                })
                 .cloned(),
             _ => staged.first().cloned(),
         };
         let Some(missing) = missing else {
-            failures.push(format!("{}: fixture did not stage the object to lose; load created {:?}", arm, staged));
+            failures.push(format!(
+                "{}: fixture did not stage the object to lose; load created {:?}",
+                arm, staged
+            ));
             continue;
         };
         if file != "big.bin" && staged.len() != 1 || file == "big.bin" && staged.len() < 3 {
@@ -1532,10 +1626,16 @@ fn stack_and_park_refuse_a_staged_object_the_store_lost() {
 
         let refused = warehouse.run(verb);
         let stderr = String::from_utf8_lossy(&refused.stderr).to_string();
-        if refused.status.code() != Some(25) || !stderr.contains(file) || !stderr.contains(&missing) {
+        if refused.status.code() != Some(25) || !stderr.contains(file) || !stderr.contains(&missing)
+        {
             failures.push(format!(
                 "{}: `{}` must refuse with exit 25 naming {} and {}; got {:?}: {}",
-                arm, verb.join(" "), file, missing, refused.status.code(), stderr
+                arm,
+                verb.join(" "),
+                file,
+                missing,
+                refused.status.code(),
+                stderr
             ));
         }
         if warehouse.head("main") != first {
@@ -1543,21 +1643,31 @@ fn stack_and_park_refuse_a_staged_object_the_store_lost() {
             continue;
         }
         if std::fs::read(warehouse.root.join(file)).ok().as_deref() != Some(&content[..]) {
-            failures.push(format!("{}: the refused `{}` disturbed the working copy", arm, verb.join(" ")));
+            failures.push(format!(
+                "{}: the refused `{}` disturbed the working copy",
+                arm,
+                verb.join(" ")
+            ));
             continue;
         }
 
         // Loading again alone stores nothing: the stat data still proves the file unchanged.
         warehouse.run_ok(&["load", "."]);
         if warehouse.run(verb).status.code() != Some(25) {
-            failures.push(format!("{}: a plain reload cleared the loss, so the stat cache never hit", arm));
+            failures.push(format!(
+                "{}: a plain reload cleared the loss, so the stat cache never hit",
+                arm
+            ));
         }
 
         // The remedy the refusal names, as printed.
         let remedy = if file.starts_with('-') { format!("./{}", file) } else { file.to_string() };
         let printed = format!("\"forklift unload {}\", then \"forklift load {}\"", remedy, remedy);
         if !stderr.contains(&printed) {
-            failures.push(format!("{}: the refusal must name the remedy {}; got: {}", arm, printed, stderr));
+            failures.push(format!(
+                "{}: the refusal must name the remedy {}; got: {}",
+                arm, printed, stderr
+            ));
         }
         let unstaged = warehouse.run(&["unload", &remedy]);
         let reloaded = warehouse.run(&["load", &remedy]);
@@ -1565,8 +1675,11 @@ fn stack_and_park_refuse_a_staged_object_the_store_lost() {
         if !unstaged.status.success() || !reloaded.status.success() || !again.status.success() {
             failures.push(format!(
                 "{}: `unload` then `load` must let `{}` through; unload: {} / load: {} / {}",
-                arm, verb.join(" "), String::from_utf8_lossy(&unstaged.stderr),
-                String::from_utf8_lossy(&reloaded.stderr), String::from_utf8_lossy(&again.stderr)
+                arm,
+                verb.join(" "),
+                String::from_utf8_lossy(&unstaged.stderr),
+                String::from_utf8_lossy(&reloaded.stderr),
+                String::from_utf8_lossy(&again.stderr)
             ));
             continue;
         }
@@ -1578,7 +1691,11 @@ fn stack_and_park_refuse_a_staged_object_the_store_lost() {
             warehouse.run_ok(&["restore", "--confirm", "--", file]);
         }
         if std::fs::read(warehouse.root.join(file)).ok().as_deref() != Some(&content[..]) {
-            failures.push(format!("{}: the file did not come back after `{}`", arm, verb.join(" ")));
+            failures.push(format!(
+                "{}: the file did not come back after `{}`",
+                arm,
+                verb.join(" ")
+            ));
         }
     }
 
@@ -1596,8 +1713,12 @@ fn stack_ignores_a_lost_object_the_head_already_names() {
     let before = warehouse.loose_objects();
     warehouse.stack("app.txt", "v1\n", "first");
     let app_blob = warehouse.scoped(|| {
-        let mut created: Vec<String> = warehouse.loose_objects().difference(&before).cloned().collect();
-        created.retain(|hash| forklift_core::util::object_utils::load_blob(hash).is_ok_and(|blob| blob.content == b"v1\n"));
+        let mut created: Vec<String> =
+            warehouse.loose_objects().difference(&before).cloned().collect();
+        created.retain(|hash| {
+            forklift_core::util::object_utils::load_blob(hash)
+                .is_ok_and(|blob| blob.content == b"v1\n")
+        });
         created
     });
     assert_eq!(app_blob.len(), 1, "the head's blob for app.txt: {:?}", app_blob);
@@ -1606,13 +1727,20 @@ fn stack_ignores_a_lost_object_the_head_already_names() {
     warehouse.delete_object(&app_blob[0]);
 
     let stacked = warehouse.run(&["stack", "-m", "second"]);
-    assert!(stacked.status.success(), "a lost head-only object blocked the stack: {}", String::from_utf8_lossy(&stacked.stderr));
+    assert!(
+        stacked.status.success(),
+        "a lost head-only object blocked the stack: {}",
+        String::from_utf8_lossy(&stacked.stderr)
+    );
 
     // Control: the same loss on staged work refuses.
     let mut more = load_and_name_staged(&warehouse, "more.txt", b"more\n");
-    more.retain(|hash| warehouse.scoped(|| {
-        forklift_core::util::object_utils::load_blob(hash).is_ok_and(|blob| blob.content == b"more\n")
-    }));
+    more.retain(|hash| {
+        warehouse.scoped(|| {
+            forklift_core::util::object_utils::load_blob(hash)
+                .is_ok_and(|blob| blob.content == b"more\n")
+        })
+    });
     assert_eq!(more.len(), 1, "staged {:?} then {:?}", staged, more);
     warehouse.delete_object(&more[0]);
     assert_eq!(warehouse.run(&["stack", "-m", "third"]).status.code(), Some(25));
@@ -1635,12 +1763,19 @@ fn stack_names_an_unreadable_head_tree_or_recipe_as_itself() {
         let warehouse = Warehouse::new(&format!("unreadable-{}", arm));
         let before = warehouse.loose_objects();
         warehouse.stack("lib/x.txt", "x\n", "first");
-        let first_objects: Vec<String> = warehouse.loose_objects().difference(&before).cloned().collect();
+        let first_objects: Vec<String> =
+            warehouse.loose_objects().difference(&before).cloned().collect();
 
         let (damaged, named) = if arm == "head-tree" {
-            let lib_tree = warehouse.scoped(|| first_objects.iter().find(|hash| {
-                forklift_core::util::object_utils::load_tree(hash).is_ok_and(|tree| tree.get_file("x.txt").is_some())
-            }).cloned());
+            let lib_tree = warehouse.scoped(|| {
+                first_objects
+                    .iter()
+                    .find(|hash| {
+                        forklift_core::util::object_utils::load_tree(hash)
+                            .is_ok_and(|tree| tree.get_file("x.txt").is_some())
+                    })
+                    .cloned()
+            });
             let Some(lib_tree) = lib_tree else {
                 failures.push(format!("{}: no tree holding x.txt among {:?}", arm, first_objects));
                 continue;
@@ -1649,8 +1784,12 @@ fn stack_names_an_unreadable_head_tree_or_recipe_as_itself() {
             (lib_tree, "for \"lib\"")
         } else {
             let staged = load_and_name_staged(&warehouse, "big.bin", &chunkable_content());
-            let recipe = staged.iter()
-                .find(|hash| warehouse.scoped(|| forklift_core::util::object_utils::load_recipe(hash).is_ok()))
+            let recipe = staged
+                .iter()
+                .find(|hash| {
+                    warehouse
+                        .scoped(|| forklift_core::util::object_utils::load_recipe(hash).is_ok())
+                })
                 .cloned();
             let Some(recipe) = recipe else {
                 failures.push(format!("{}: no recipe among {:?}", arm, staged));
@@ -1659,13 +1798,22 @@ fn stack_names_an_unreadable_head_tree_or_recipe_as_itself() {
             (recipe, "\"big.bin\" is staged, but its recipe")
         };
 
-        let path = warehouse.root.join(".forklift").join("objects").join(&damaged[..2]).join(&damaged[2..]);
+        let path = warehouse
+            .root
+            .join(".forklift")
+            .join("objects")
+            .join(&damaged[..2])
+            .join(&damaged[2..]);
         file_utils::remove_file(&path).unwrap();
         std::fs::write(&path, b"not an object").unwrap();
 
         let stacked = warehouse.run(&["stack", "-m", "second"]);
         let stderr = String::from_utf8_lossy(&stacked.stderr).to_string();
-        if stacked.status.success() || stacked.status.code() == Some(25) || !stderr.contains(&damaged) || !stderr.contains(named) {
+        if stacked.status.success()
+            || stacked.status.code() == Some(25)
+            || !stderr.contains(&damaged)
+            || !stderr.contains(named)
+        {
             failures.push(format!(
                 "{}: the stack must fail naming {} and {}, not as lost staged content; got {:?}: {}",
                 arm, named, damaged, stacked.status.code(), stderr

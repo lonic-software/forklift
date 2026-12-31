@@ -1,8 +1,8 @@
-use serde::Serialize;
-use forklift_core::util::{audit_utils, office_utils, pallet_utils, scope_utils, sealed_utils};
+use crate::output::{self, CommandOutput};
 use forklift_core::util::audit_utils::SealedTolerance;
 use forklift_core::util::pallet_utils::{PalletNamespace, PalletRef};
-use crate::output::{self, CommandOutput};
+use forklift_core::util::{audit_utils, office_utils, pallet_utils, scope_utils, sealed_utils};
+use serde::Serialize;
 
 /// Handle the audit command: verify the warehouse's signed history offline.
 ///
@@ -28,10 +28,9 @@ use crate::output::{self, CommandOutput};
 /// * `Err(String)` - If trust is not established, or any verification failed.
 pub fn handle_command(pallet: Option<String>, full: bool) -> Result<(), String> {
     let Some(anchor) = office_utils::read_trust_anchor()? else {
-        return Err(
-            "Trust is not established for this warehouse; there are no signatures to \
-            audit. Establish it with \"forklift office enroll\".".to_string()
-        );
+        return Err("Trust is not established for this warehouse; there are no signatures to \
+            audit. Establish it with \"forklift office enroll\"."
+            .to_string());
     };
 
     // A bare name is a working (user) pallet; `@office` reaches the office meta pallet.
@@ -40,11 +39,13 @@ pub fn handle_command(pallet: Option<String>, full: bool) -> Result<(), String> 
         None => PalletRef::user(pallet_utils::read_position()?.pallet),
     };
 
-    let Some(office_head) = pallet_utils::get_meta_pallet_head(office_utils::OFFICE_PALLET_NAME)? else {
+    let Some(office_head) = pallet_utils::get_meta_pallet_head(office_utils::OFFICE_PALLET_NAME)?
+    else {
         return Err(office_utils::office_unborn_refusal("Nothing was changed."));
     };
 
-    let office_state = audit_utils::verify_office_chain(&anchor, &office_head).map_err(|refused| audit_utils::office_chain_refusal(refused, "Nothing was changed."))?;
+    let office_state = audit_utils::verify_office_chain(&anchor, &office_head)
+        .map_err(|refused| audit_utils::office_chain_refusal(refused, "Nothing was changed."))?;
 
     let mut report = AuditReport {
         genesis: anchor.genesis.clone(),
@@ -62,11 +63,14 @@ pub fn handle_command(pallet: Option<String>, full: bool) -> Result<(), String> 
         && pallet_ref.name == office_utils::OFFICE_PALLET_NAME;
 
     if !is_office {
-        let Some(head) = pallet_utils::get_pallet_head_in(pallet_ref.namespace, &pallet_ref.name)? else {
+        let Some(head) = pallet_utils::get_pallet_head_in(pallet_ref.namespace, &pallet_ref.name)?
+        else {
             return Err(pallet_utils::pallet_not_found_refusal(&pallet_ref).into());
         };
 
-        let (verified, legacy) = audit_utils::verify_pallet_history(&head, &anchor, &office_state, &[]).map_err(String::from)?;
+        let (verified, legacy) =
+            audit_utils::verify_pallet_history(&head, &anchor, &office_state, &[])
+                .map_err(String::from)?;
 
         report.pallet_verified = true;
         report.verified_parcels = verified;
@@ -92,7 +96,13 @@ pub fn handle_command(pallet: Option<String>, full: bool) -> Result<(), String> 
             // is held too, and each is tallied apart from what the record holds.
             let tolerated = sealed_utils::read_tolerated()?;
             let sealed = SealedTolerance::new(&tolerated);
-            audit_utils::verify_parcel_closure_scoped(&head, None, &fetch_scope, full, Some(&sealed))?;
+            audit_utils::verify_parcel_closure_scoped(
+                &head,
+                None,
+                &fetch_scope,
+                full,
+                Some(&sealed),
+            )?;
             report.scope = Some(AuditScope::new(
                 is_sparse.then(|| fetch_scope.prefixes().to_vec()),
                 is_cache,
@@ -230,8 +240,16 @@ impl AuditScope {
     /// * `withheld`    - How many absent objects the host's withholding held.
     /// * `unavailable` - How many absent objects the unavailable record held.
     /// * `present`     - How many objects the sealed record names that the store holds.
-    fn new(fetch_scope: Option<Vec<String>>, cache: bool, full: bool, held: usize, redacted: usize, withheld: usize,
-           unavailable: usize, present: usize) -> AuditScope {
+    fn new(
+        fetch_scope: Option<Vec<String>>,
+        cache: bool,
+        full: bool,
+        held: usize,
+        redacted: usize,
+        withheld: usize,
+        unavailable: usize,
+        present: usize,
+    ) -> AuditScope {
         let sparse = fetch_scope.is_some();
 
         AuditScope {
@@ -369,11 +387,8 @@ impl CommandOutput for AuditReport {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<AuditReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<AuditReport>()]
 }

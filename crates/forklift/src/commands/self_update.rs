@@ -1,8 +1,8 @@
-use std::process::Command;
-use serde::Serialize;
-use forklift_core::util::body_utils::{self, BodyReadError, JsonReadError};
 use crate::commands::alias;
 use crate::output::{self, CommandOutput};
+use forklift_core::util::body_utils::{self, BodyReadError, JsonReadError};
+use serde::Serialize;
+use std::process::Command;
 
 /// The version this binary was built as.
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -40,7 +40,8 @@ pub async fn handle_command(check: bool) -> Result<(), String> {
     let latest = fetch_latest().await?;
     let method = InstallMethod::detect();
 
-    let update_available = latest.as_deref().map(|latest| is_newer(latest, CURRENT)).unwrap_or(false);
+    let update_available =
+        latest.as_deref().map(|latest| is_newer(latest, CURRENT)).unwrap_or(false);
 
     let report = SelfUpdate {
         current: CURRENT.to_string(),
@@ -100,7 +101,10 @@ async fn fetch_latest() -> Result<Option<String>, String> {
         .build()
         .map_err(|e| format!("Could not build an HTTP client: {}", e))?;
 
-    let response = client.get(&url).send().await
+    let response = client
+        .get(&url)
+        .send()
+        .await
         .map_err(|e| format!("Could not reach GitHub to check for updates: {}", e))?;
 
     // A repository with no releases yet answers 404 — that is "nothing to update to", not
@@ -109,12 +113,14 @@ async fn fetch_latest() -> Result<Option<String>, String> {
         return Ok(None);
     }
 
-    let body: serde_json::Value = body_utils::read_json_capped(response, RELEASE_ANSWER_CAP).await
-        .map_err(|e| match e {
+    let body: serde_json::Value =
+        body_utils::read_json_capped(response, RELEASE_ANSWER_CAP).await.map_err(|e| match e {
             JsonReadError::Body(BodyReadError::OverCap { cap }) => {
                 body_utils::over_cap_message("GitHub's release information", cap)
             }
-            JsonReadError::Body(BodyReadError::Transport(e)) => format!("Could not read GitHub's response: {}", e),
+            JsonReadError::Body(BodyReadError::Transport(e)) => {
+                format!("Could not read GitHub's response: {}", e)
+            }
             JsonReadError::Parse(e) => format!("Could not read GitHub's response: {}", e),
         })?;
 
@@ -146,8 +152,8 @@ fn is_newer(candidate: &str, current: &str) -> bool {
 /// Parse `x.y.z` into a comparable tuple (extra components and a pre-release suffix are
 /// ignored; anything unparseable becomes 0).
 fn parts(version: &str) -> (u64, u64, u64) {
-    let mut it = version.split(['.', '-', '+'])
-        .map(|component| component.parse::<u64>().unwrap_or(0));
+    let mut it =
+        version.split(['.', '-', '+']).map(|component| component.parse::<u64>().unwrap_or(0));
 
     (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
 }
@@ -170,9 +176,7 @@ fn perform_update(version: &str) -> Result<(), String> {
             .env("FORKLIFT_VERSION", &tag)
             .status()
     } else {
-        Command::new("sh").arg("-c").arg(INSTALL_SH)
-            .env("FORKLIFT_VERSION", &tag)
-            .status()
+        Command::new("sh").arg("-c").arg(INSTALL_SH).env("FORKLIFT_VERSION", &tag).status()
     };
 
     match status {
@@ -217,10 +221,17 @@ impl InstallMethod {
     /// The command that updates a binary installed this way.
     fn update_command(&self) -> &'static str {
         match self {
-            InstallMethod::Cargo =>
-                "cargo install --git https://github.com/lonic-software/forklift forklift --force",
+            InstallMethod::Cargo => {
+                "cargo install --git https://github.com/lonic-software/forklift forklift --force"
+            }
             InstallMethod::Homebrew => "brew upgrade forklift",
-            InstallMethod::Script => if cfg!(windows) { INSTALL_PS1 } else { INSTALL_SH },
+            InstallMethod::Script => {
+                if cfg!(windows) {
+                    INSTALL_PS1
+                } else {
+                    INSTALL_SH
+                }
+            }
         }
     }
 }
@@ -267,7 +278,9 @@ impl CommandOutput for SelfUpdate {
             // The install script above printed the path and version it actually installed —
             // don't restate (or fabricate) it. Point the user at the ground truth.
             println!("Ran the installer for forklift {}.", latest);
-            println!("Run \"forklift version\" to confirm — if a different copy is first on your PATH, that one is unchanged.");
+            println!(
+                "Run \"forklift version\" to confirm — if a different copy is first on your PATH, that one is unchanged."
+            );
             return;
         }
 
@@ -315,11 +328,8 @@ mod tests {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<SelfUpdate>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<SelfUpdate>()]
 }

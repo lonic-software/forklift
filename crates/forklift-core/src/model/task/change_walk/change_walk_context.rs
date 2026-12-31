@@ -1,11 +1,11 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-use tokio::sync::Mutex;
 use crate::model::inventory::Inventory;
 use crate::model::task::base_task_context::BaseTaskContext;
 use crate::traits::task_context::TaskContext;
 use crate::util::pack_utils::{PackPreload, PackSetLocation};
 use crate::util::stocktake_utils::Change;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 /// The context for the parallel change-collection walks (the staged and unstaged halves
 /// of a stocktake): one task per directory, all appending to the shared change list.
@@ -71,7 +71,10 @@ impl ChangeWalkContext {
     ///
     /// The pack set's location is resolved here, on the calling thread, because the walk's tasks
     /// run on executor threads that do not carry its storage-root scope.
-    pub fn with_pack_preload(mut self, renders: impl Fn(&Change) -> bool + Send + Sync + 'static) -> Self {
+    pub fn with_pack_preload(
+        mut self,
+        renders: impl Fn(&Change) -> bool + Send + Sync + 'static,
+    ) -> Self {
         self.pack_preload = Some(PackPreloadPlan {
             renders: Box::new(renders),
             location: PackSetLocation::current(),
@@ -84,7 +87,9 @@ impl ChangeWalkContext {
     /// Start the pack-set read once per walk if any of `found` is a change the caller renders from
     /// the store. A no-op without [`with_pack_preload`](Self::with_pack_preload).
     pub fn preload_packs_for(&self, found: &[Change]) {
-        let Some(plan) = &self.pack_preload else { return; };
+        let Some(plan) = &self.pack_preload else {
+            return;
+        };
 
         if !found.iter().any(|change| (plan.renders)(change)) {
             return;
@@ -99,8 +104,9 @@ impl ChangeWalkContext {
 
     /// Wait for the read [`preload_packs_for`](Self::preload_packs_for) started, if any.
     pub async fn wait_for_packs(&self) {
-        let started = self.pack_preload.as_ref()
-            .and_then(|plan| plan.started.lock().expect("the pack preload lock is poisoned").take());
+        let started = self.pack_preload.as_ref().and_then(|plan| {
+            plan.started.lock().expect("the pack preload lock is poisoned").take()
+        });
 
         if let Some(preload) = started {
             preload.landed().await;

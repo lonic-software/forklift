@@ -1,8 +1,8 @@
-use chrono::{DateTime, Utc};
-use chrono::serde::ts_seconds;
-use serde::Serialize;
 use crate::enums::parcel_action_type::ParcelActionType;
 use crate::model::operator::Operator;
+use chrono::serde::ts_seconds;
+use chrono::{DateTime, Utc};
+use serde::Serialize;
 
 /// An interaction between an operator and a parcel.
 #[derive(Serialize)]

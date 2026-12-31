@@ -23,7 +23,11 @@ pub struct Results {
 impl Results {
     pub fn new(report: Report, out: PathBuf) -> Results {
         let mut rows: Vec<Row> = report.rows.iter().chain(&report.forklift_only).cloned().collect();
-        rows.sort_by(|a, b| grades::rank(a.grade).cmp(&grades::rank(b.grade)).then_with(|| a.scenario.cmp(&b.scenario)));
+        rows.sort_by(|a, b| {
+            grades::rank(a.grade)
+                .cmp(&grades::rank(b.grade))
+                .then_with(|| a.scenario.cmp(&b.scenario))
+        });
         let mut bindings: Vec<String> = rows.iter().map(|row| row.binding.clone()).collect();
         bindings.sort();
         bindings.dedup();
@@ -34,23 +38,31 @@ impl Results {
     /// that the library does not read, saying why.
     pub fn open(out: &Path) -> Result<Results, String> {
         let path = out.join("report.json");
-        let text = std::fs::read_to_string(&path).map_err(|error| format!("cannot read {}: {}", path.display(), error))?;
-        let report = Report::from_json(&text).map_err(|error| format!("{}: {}", path.display(), error))?;
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("cannot read {}: {}", path.display(), error))?;
+        let report =
+            Report::from_json(&text).map_err(|error| format!("{}: {}", path.display(), error))?;
         Ok(Results::new(report, out.to_path_buf()))
     }
 
     /// How many rows of the whole run have each grade, worst first, every grade listed.
     pub fn tally(&self) -> Vec<(Grade, usize)> {
-        grades::WORST_FIRST.into_iter().map(|grade| (grade, self.rows.iter().filter(|row| row.grade == grade).count())).collect()
+        grades::WORST_FIRST
+            .into_iter()
+            .map(|grade| (grade, self.rows.iter().filter(|row| row.grade == grade).count()))
+            .collect()
     }
 
     /// The indices into `rows` the table shows: only failing grades when `failures`, and only
     /// `binding`'s rows when one is given.
     pub fn shown(&self, failures: bool, binding: Option<&str>) -> Vec<usize> {
-        self.rows.iter().enumerate()
+        self.rows
+            .iter()
+            .enumerate()
             .filter(|(_, row)| !failures || row.grade.is_failure())
             .filter(|(_, row)| binding.is_none_or(|binding| row.binding == binding))
-            .map(|(index, _)| index).collect()
+            .map(|(index, _)| index)
+            .collect()
     }
 }
 
@@ -84,7 +96,8 @@ mod tests {
 
     /// The report written by a real run of the signed scenario, and the folder it sits in.
     pub(crate) fn fixture() -> Results {
-        Results::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signed")).expect("the fixture report reads")
+        Results::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signed"))
+            .expect("the fixture report reads")
     }
 
     /// Rows sort worst first whatever order the report lists them in, forklift-only rows
@@ -107,7 +120,12 @@ mod tests {
         assert_eq!(results.rows.len(), 13, "the forklift-only row is shown too");
         for pair in results.rows.windows(2) {
             if pair[0].grade == pair[1].grade {
-                assert!(pair[0].scenario <= pair[1].scenario, "{} before {}", pair[0].scenario, pair[1].scenario);
+                assert!(
+                    pair[0].scenario <= pair[1].scenario,
+                    "{} before {}",
+                    pair[0].scenario,
+                    pair[1].scenario
+                );
             }
         }
     }
@@ -122,14 +140,21 @@ mod tests {
         server.binding = "forklift-server".to_string();
         server.grade = Grade::Healed;
         results.rows.push(server);
-        results = Results::new(Report { rows: results.rows.clone(), forklift_only: vec![], ..results.report.clone() }, results.out.clone());
+        results = Results::new(
+            Report { rows: results.rows.clone(), forklift_only: vec![], ..results.report.clone() },
+            results.out.clone(),
+        );
         let all = results.shown(false, None);
         assert_eq!(all.len(), results.rows.len());
         let failures = results.shown(true, None);
         assert!(!failures.is_empty() && failures.len() < all.len());
         assert!(failures.iter().all(|index| results.rows[*index].grade.is_failure()));
         assert_eq!(results.bindings, ["forklift", "forklift-server"]);
-        let server = results.rows.iter().position(|row| row.binding == "forklift-server").expect("the server row");
+        let server = results
+            .rows
+            .iter()
+            .position(|row| row.binding == "forklift-server")
+            .expect("the server row");
         assert_eq!(results.shown(false, Some("forklift-server")), [server]);
         assert_eq!(results.shown(false, Some("forklift")).len(), all.len() - 1);
     }
@@ -148,11 +173,15 @@ mod tests {
     fn a_report_that_cannot_be_read_is_refused() {
         let missing = Results::open(Path::new("/nonexistent/proof-load-run")).unwrap_err();
         assert!(missing.starts_with("cannot read /nonexistent/proof-load-run"), "{missing}");
-        let folder = std::env::temp_dir().join(format!("proof-load-desktop-format-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("proof-load-desktop-format-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a scratch folder");
         std::fs::write(folder.join("report.json"), "{\"format\": 99}").expect("written");
         let other = Results::open(&folder).unwrap_err();
-        let reads = format!("report format 99 is not one this build reads (it reads {})", proof_load::report::REPORT_FORMAT);
+        let reads = format!(
+            "report format 99 is not one this build reads (it reads {})",
+            proof_load::report::REPORT_FORMAT
+        );
         assert!(other.ends_with(&reads), "{other}");
     }
 
@@ -164,7 +193,8 @@ mod tests {
         assert_eq!(to_expected(&row), ("never".to_string(), ""));
         assert_eq!(outside_knowledge(&row), "none: the tool's own commands were enough");
         row.recoverability.commands_to_expected = Some(1);
-        row.recoverability.outside_knowledge = vec!["free disk space".into(), "remove .git/index.lock".into()];
+        row.recoverability.outside_knowledge =
+            vec!["free disk space".into(), "remove .git/index.lock".into()];
         assert_eq!(to_expected(&row), ("1".to_string(), "command"));
         assert_eq!(outside_knowledge(&row), "free disk space, remove .git/index.lock");
         row.recoverability.rescued_by = None;

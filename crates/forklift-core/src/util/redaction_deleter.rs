@@ -24,20 +24,21 @@
 //! between the two leaves them owed, not orphaned. Until they are gone, a server serves them as
 //! absent ([`withheld_chunks`]), a withheld recipe's as an applied redaction's.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
 use crate::enums::dir_entry_type::DirEntryType;
-use crate::globals::{forklift_root, FOLDER_NAME_INVENTORY_ROOT};
 use crate::enums::object::parsed_object::ParsedObject;
 use crate::enums::object_type::ObjectType;
+use crate::globals::{FOLDER_NAME_INVENTORY_ROOT, forklift_root};
 use crate::parser::object::loose_object_parser;
+use crate::util::applied_redactions::AppliedSet;
 use crate::util::lock_utils::{RefLock, ServeLock, StoreAccessExclusive, StoreLock};
 use crate::util::progress_utils::Progress;
 use crate::util::{
-    applied_redactions, bay_utils, cache_miss, file_utils, gc_utils, object_utils, office_utils, pack_utils,
-    pallet_utils, park_utils, prune_utils, record_utils, recovery_utils, redaction_utils, withholding,
+    applied_redactions, bay_utils, cache_miss, file_utils, gc_utils, object_utils, office_utils,
+    pack_utils, pallet_utils, park_utils, prune_utils, record_utils, recovery_utils,
+    redaction_utils, withholding,
 };
-use crate::util::applied_redactions::AppliedSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 
 /// The chunk journal's file name in the shared forklift root, and its [`record_utils`] kind and
 /// version.
@@ -105,14 +106,19 @@ pub fn read_chunks_owed() -> Result<ChunksOwed, String> {
 
     for entry in entries {
         match entry.split_once(' ') {
-            Some((recipe, chunk)) if object_utils::is_object_hash(recipe) && object_utils::is_object_hash(chunk) => {
+            Some((recipe, chunk))
+                if object_utils::is_object_hash(recipe) && object_utils::is_object_hash(chunk) =>
+            {
                 owed.pairs.insert((recipe.to_string(), chunk.to_string()));
             }
-            _ => return Err(format!(
-                "The journal of chunks a redaction's deletion owes \"{}\" holds an entry that is not \
+            _ => {
+                return Err(format!(
+                    "The journal of chunks a redaction's deletion owes \"{}\" holds an entry that is not \
                 a recipe's hash and a chunk's: \"{}\". This version of Forklift never writes over it.",
-                path.to_string_lossy(), entry.escape_debug()
-            )),
+                    path.to_string_lossy(),
+                    entry.escape_debug()
+                ));
+            }
         }
     }
 
@@ -192,8 +198,12 @@ impl CopyHolder {
             CopyHolder::AdoptedHistory => "an office history from before a trust reset".to_string(),
             CopyHolder::Base(checkout) => format!("the base of {}", checkout.describe()),
             CopyHolder::Parked(name) => format!("the parked work \"{}\"", name),
-            CopyHolder::Consolidation(checkout) => format!("the consolidation in progress in {}", checkout.describe()),
-            CopyHolder::Pick(checkout) => format!("the cherry-pick in progress in {}", checkout.describe()),
+            CopyHolder::Consolidation(checkout) => {
+                format!("the consolidation in progress in {}", checkout.describe())
+            }
+            CopyHolder::Pick(checkout) => {
+                format!("the cherry-pick in progress in {}", checkout.describe())
+            }
             CopyHolder::Staged(checkout) => format!("the work staged in {}", checkout.describe()),
         }
     }
@@ -226,8 +236,10 @@ pub enum Removal {
 /// * `Err(String)` - If a pallet ref, the trust anchor, a bay's state or a staged shard could not
 ///                   be read, or a present parcel or tree could not be loaded: the census is then
 ///                   unknown, and nothing may be deleted on it.
-pub fn deletion_census(targets: &HashSet<String>,
-                       removal: Removal) -> Result<BTreeMap<String, Vec<CopyHolder>>, String> {
+pub fn deletion_census(
+    targets: &HashSet<String>,
+    removal: Removal,
+) -> Result<BTreeMap<String, Vec<CopyHolder>>, String> {
     let mut census = Census { targets, under: HashMap::new(), held: BTreeMap::new() };
 
     if targets.is_empty() {
@@ -239,14 +251,20 @@ pub fn deletion_census(targets: &HashSet<String>,
     for (pallet_ref, head) in pallet_utils::all_pallet_refs()? {
         match pallet_ref.namespace {
             pallet_utils::PalletNamespace::User if removal == Removal::Withheld => {}
-            pallet_utils::PalletNamespace::User => census.parcel_tree(&head, CopyHolder::Pallet(pallet_ref.name))?,
-            pallet_utils::PalletNamespace::Meta => meta_heads.push((head, CopyHolder::MetaHistory(pallet_ref.name))),
+            pallet_utils::PalletNamespace::User => {
+                census.parcel_tree(&head, CopyHolder::Pallet(pallet_ref.name))?
+            }
+            pallet_utils::PalletNamespace::Meta => {
+                meta_heads.push((head, CopyHolder::MetaHistory(pallet_ref.name)))
+            }
         }
     }
 
     // The trust anchor's `adopts` and `replaced` pins are meta history no meta pallet head need still
     // reach.
-    for (pin, policy) in office_utils::collect_trust_pin_roots(office_utils::TrustPinReadPolicy::FailClosed)?.roots {
+    for (pin, policy) in
+        office_utils::collect_trust_pin_roots(office_utils::TrustPinReadPolicy::FailClosed)?.roots
+    {
         if policy == office_utils::PinAbsencePolicy::Loss {
             meta_heads.push((pin, CopyHolder::AdoptedHistory));
         }
@@ -262,8 +280,11 @@ pub fn deletion_census(targets: &HashSet<String>,
         census.parcel_tree(&parked.parcel, CopyHolder::Parked(parked.name))?;
     }
 
-    let checkouts = std::iter::once((Checkout::Main, forklift_root()))
-        .chain(bay_utils::list_bays()?.into_iter().map(|name| (Checkout::Bay(name.clone()), bay_utils::bay_state_dir(&name))));
+    let checkouts = std::iter::once((Checkout::Main, forklift_root())).chain(
+        bay_utils::list_bays()?
+            .into_iter()
+            .map(|name| (Checkout::Bay(name.clone()), bay_utils::bay_state_dir(&name))),
+    );
 
     for (checkout, dir) in checkouts {
         let state = bay_utils::read_bay_state_roots_in(&dir)?;
@@ -339,7 +360,8 @@ fn maybe_present(hashes: &HashSet<String>) -> HashSet<String> {
 /// * `Err(String)` - If the applied or withheld record could not be read, or the census taken.
 fn removal_census() -> Result<(HashSet<String>, BTreeMap<String, Vec<CopyHolder>>), String> {
     let applied: HashSet<String> = applied_redactions::read_applied()?.hashes().cloned().collect();
-    let withheld: HashSet<String> = withholding::read_withheld()?.entries()
+    let withheld: HashSet<String> = withholding::read_withheld()?
+        .entries()
         .map(|(hash, _)| hash.clone())
         .filter(|hash| !applied.contains(hash))
         .collect();
@@ -418,7 +440,11 @@ pub fn recipes_owing_chunks() -> Result<HashSet<String>, String> {
     let owed = read_chunks_owed()?;
     let present = present_owed_chunks(&owed)?;
 
-    Ok(owed.pairs().filter(|(_, chunk)| present.contains(chunk)).map(|(recipe, _)| recipe.clone()).collect())
+    Ok(owed
+        .pairs()
+        .filter(|(_, chunk)| present.contains(chunk))
+        .map(|(recipe, _)| recipe.clone())
+        .collect())
 }
 
 /// The chunks a server serves as absent while a deletion is owed: those of a removed recipe (an
@@ -450,8 +476,10 @@ pub fn withheld_chunks(removed: &AppliedSet) -> Result<(HashSet<String>, HashSet
 /// # Returns
 /// * `Ok(HashSet<String>)` - The withheld chunks.
 /// * `Err(String)`         - If the live set could not be read.
-pub fn withheld_among_candidates(candidates: &HashSet<String>,
-                                 removed: &AppliedSet) -> Result<HashSet<String>, String> {
+pub fn withheld_among_candidates(
+    candidates: &HashSet<String>,
+    removed: &AppliedSet,
+) -> Result<HashSet<String>, String> {
     if candidates.is_empty() {
         return Ok(HashSet::new());
     }
@@ -532,15 +560,18 @@ pub struct Deletion {
 ///                    be written, a repack or a delete failed, or the first pass's repack left a
 ///                    copy inside a pack it found damaged (the chunks are then all kept). Running
 ///                    it again finishes, as for a run cut short.
-pub fn delete_applied(store_lock: &StoreLock,
-                      serve_lock: &ServeLock,
-                      store_access: &StoreAccessExclusive,
-                      progress: &Progress) -> Result<Deletion, String> {
+pub fn delete_applied(
+    store_lock: &StoreLock,
+    serve_lock: &ServeLock,
+    store_access: &StoreAccessExclusive,
+    progress: &Progress,
+) -> Result<Deletion, String> {
     let _unfetched = cache_miss::Unfetched::enter();
 
     let owed = read_chunks_owed()?;
     let (present, held) = removal_census()?;
-    let targets: HashSet<String> = present.into_iter().filter(|hash| !held.contains_key(hash)).collect();
+    let targets: HashSet<String> =
+        present.into_iter().filter(|hash| !held.contains_key(hash)).collect();
 
     if targets.is_empty() && owed.is_empty() {
         return Ok(Deletion { held, ..Deletion::default() });
@@ -565,13 +596,19 @@ pub fn delete_applied(store_lock: &StoreLock,
         let bytes = file_utils::retrieve_object_by_hash_shared(hash)?;
         if let ParsedObject::Recipe(recipe) = loose_object_parser::parse(&bytes)? {
             if withheld.digest(hash) == Some(&withholding::ChunkDigest::Unknown) {
-                if let withholding::ChunkDigest::Known(digest) = withholding::verified_digest(hash, &bytes) {
+                if let withholding::ChunkDigest::Known(digest) =
+                    withholding::verified_digest(hash, &bytes)
+                {
                     digests.push((hash.clone(), digest));
                 }
             }
             journal.pairs.extend(
-                recipe.chunks.into_iter().map(|chunk| chunk.hash).filter(|chunk| !live.contains(chunk))
-                    .map(|chunk| (hash.clone(), chunk))
+                recipe
+                    .chunks
+                    .into_iter()
+                    .map(|chunk| chunk.hash)
+                    .filter(|chunk| !live.contains(chunk))
+                    .map(|chunk| (hash.clone(), chunk)),
             );
         }
     }
@@ -595,7 +632,8 @@ pub fn delete_applied(store_lock: &StoreLock,
         return Err("stopped between the passes".to_string());
     }
 
-    let second = drop_copies(&chunks, &HashSet::new(), store_lock, serve_lock, store_access, progress)?;
+    let second =
+        drop_copies(&chunks, &HashSet::new(), store_lock, serve_lock, store_access, progress)?;
 
     write_chunks_owed(&ChunksOwed::default())?;
 
@@ -619,12 +657,14 @@ struct Dropped {
 
 /// Drop every copy of `set`, packed and loose, keeping `kept` through the repack as if it were
 /// live.
-fn drop_copies(set: &HashSet<String>,
-               kept: &HashSet<String>,
-               store_lock: &StoreLock,
-               serve_lock: &ServeLock,
-               store_access: &StoreAccessExclusive,
-               progress: &Progress) -> Result<Dropped, String> {
+fn drop_copies(
+    set: &HashSet<String>,
+    kept: &HashSet<String>,
+    store_lock: &StoreLock,
+    serve_lock: &ServeLock,
+    store_access: &StoreAccessExclusive,
+    progress: &Progress,
+) -> Result<Dropped, String> {
     let mut dropped = Dropped::default();
 
     if set.is_empty() {
@@ -645,13 +685,22 @@ fn drop_copies(set: &HashSet<String>,
 
     // A packed delta can stand on a loose-only copy; the repack re-encodes it before that copy is
     // freed. A damaged pack refuses the pass, which could not tell what stands on what it deletes.
-    let loose_only: HashSet<String> = loose.iter().filter(|hash| !packed.contains(*hash)).cloned().collect();
-    let delta_on_loose = pack_utils::any_packed_delta_against(&loose_only)
-        .map_err(|error| error.refusal("Deleting a redacted object", "the objects it names were kept"))?;
+    let loose_only: HashSet<String> =
+        loose.iter().filter(|hash| !packed.contains(*hash)).cloned().collect();
+    let delta_on_loose = pack_utils::any_packed_delta_against(&loose_only).map_err(|error| {
+        error.refusal("Deleting a redacted object", "the objects it names were kept")
+    })?;
 
     if !packed.is_empty() || delta_on_loose {
-        dropped.bytes_freed += pack_utils::repack_redacting(set, kept, store_lock, serve_lock, store_access, progress)?
-            .pack_bytes_freed;
+        dropped.bytes_freed += pack_utils::repack_redacting(
+            set,
+            kept,
+            store_lock,
+            serve_lock,
+            store_access,
+            progress,
+        )?
+        .pack_bytes_freed;
 
         // A pack found damaged only during the repack is left as found, holding its copy. Stop
         // here, before a later pass deletes the chunks of a recipe it still holds.
@@ -672,7 +721,9 @@ fn drop_copies(set: &HashSet<String>,
     }
 
     dropped.bytes_freed += prune_utils::free_objects(&loose, store_access)?.bytes;
-    dropped.deleted = packed.iter().chain(loose.iter())
+    dropped.deleted = packed
+        .iter()
+        .chain(loose.iter())
         .cloned()
         .collect::<HashSet<String>>()
         .into_iter()
@@ -753,7 +804,9 @@ mod tests {
     use crate::globals::StorageRootScope;
     use crate::model::blob::Blob;
     use crate::model::parcel::Parcel;
-    use crate::util::gc_utils::tests::{plant_staged_shard, store_blob, store_chunk, store_recipe, store_tree};
+    use crate::util::gc_utils::tests::{
+        plant_staged_shard, store_blob, store_chunk, store_recipe, store_tree,
+    };
     use crate::util::pack_utils;
     use crate::util::progress_utils::Progress;
     use std::path::PathBuf;
@@ -770,12 +823,17 @@ mod tests {
             let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
             let root = std::env::temp_dir().join(format!(
-                "forklift-redaction-deleter-test-{}-{}-{}", name, std::process::id(), id
+                "forklift-redaction-deleter-test-{}-{}-{}",
+                name,
+                std::process::id(),
+                id
             ));
             let _ = crate::util::file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             pallet_utils::create_position_if_not_exists().unwrap();
 
             Scratch { _scope: scope, root }
@@ -789,7 +847,12 @@ mod tests {
     }
 
     fn store_parcel(tree_hash: &str, parents: Vec<String>) -> String {
-        let parcel = Parcel { tree_hash: tree_hash.to_string(), parents, actions: Vec::new(), description: Some("p".to_string()) };
+        let parcel = Parcel {
+            tree_hash: tree_hash.to_string(),
+            parents,
+            actions: Vec::new(),
+            description: Some("p".to_string()),
+        };
         let mut object = LooseObjectBuilder::build_parcel(&parcel);
         object.store().unwrap();
         object.hash
@@ -797,12 +860,20 @@ mod tests {
 
     fn set_main(parcel: &str) {
         pallet_utils::update_pallet_head(
-            "main", pallet_utils::get_pallet_head("main").unwrap().as_deref(), parcel, &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+            "main",
+            pallet_utils::get_pallet_head("main").unwrap().as_deref(),
+            parcel,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
     }
 
     fn set_base(parcel: &str) {
-        pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(parcel.to_string()))).unwrap();
+        pallet_utils::write_position(&pallet_utils::BayPosition::new(
+            "main",
+            Some(parcel.to_string()),
+        ))
+        .unwrap();
     }
 
     fn read_fresh(hash: &str) -> Result<Vec<u8>, String> {
@@ -826,7 +897,8 @@ mod tests {
     fn delete() -> Result<Deletion, String> {
         let store_lock = StoreLock::acquire().expect("no other holder in a test root");
         let serve_lock = ServeLock::acquire().expect("no other holder in a test root");
-        let store_access = crate::util::lock_utils::StoreAccessLock::try_exclusive().expect("no other holder in a test root");
+        let store_access = crate::util::lock_utils::StoreAccessLock::try_exclusive()
+            .expect("no other holder in a test root");
 
         delete_applied(&store_lock, &serve_lock, &store_access, &Progress::NONE)
     }
@@ -834,7 +906,9 @@ mod tests {
     /// Store a chunk into a pack, as a received pack can hold one (a compaction leaves a loose
     /// chunk loose), and return its hash.
     fn pack_chunk(content: &[u8]) -> String {
-        let object = LooseObjectBuilder::build_chunk(&crate::model::chunk::Chunk { content: content.to_vec() });
+        let object = LooseObjectBuilder::build_chunk(&crate::model::chunk::Chunk {
+            content: content.to_vec(),
+        });
         let mut ingest = pack_utils::StoreIngest::new().unwrap();
         ingest.store_with_base(&object, None).unwrap();
         ingest.finish().unwrap();
@@ -854,12 +928,19 @@ mod tests {
 
     /// [`packed_chunked_leak`]'s fixture, with nothing applied.
     fn packed_chunked_file() -> (String, String, String, String) {
-        let (own_chunk, shared_chunk, other_chunk) = (pack_chunk(b"own"), store_chunk(b"shared"), store_chunk(b"other"));
+        let (own_chunk, shared_chunk, other_chunk) =
+            (pack_chunk(b"own"), store_chunk(b"shared"), store_chunk(b"other"));
         let recipe = store_recipe(&[(own_chunk.clone(), 3), (shared_chunk.clone(), 6)]);
         let live_recipe = store_recipe(&[(shared_chunk.clone(), 6), (other_chunk, 5)]);
 
-        let old = store_parcel(&store_tree(&[("big.bin", &recipe, DirEntryType::NormalChunked)]), Vec::new());
-        set_main(&store_parcel(&store_tree(&[("other.bin", &live_recipe, DirEntryType::NormalChunked)]), vec![old]));
+        let old = store_parcel(
+            &store_tree(&[("big.bin", &recipe, DirEntryType::NormalChunked)]),
+            Vec::new(),
+        );
+        set_main(&store_parcel(
+            &store_tree(&[("other.bin", &live_recipe, DirEntryType::NormalChunked)]),
+            vec![old],
+        ));
         pack_utils::compact(true, false, false, &Progress::NONE).unwrap();
         assert!(pack_utils::is_in_packs(&recipe).unwrap(), "the fixture packs the recipe");
         assert!(pack_utils::is_in_packs(&own_chunk).unwrap(), "the fixture packs the chunk");
@@ -882,7 +963,10 @@ mod tests {
         crate::util::file_utils::remove_file(&path).unwrap();
         withholding::withhold(&recipe, "DMCA notice").unwrap();
         std::fs::write(&path, bytes).unwrap();
-        assert_eq!(withholding::read_withheld().unwrap().digest(&recipe), Some(&withholding::ChunkDigest::Unknown));
+        assert_eq!(
+            withholding::read_withheld().unwrap().digest(&recipe),
+            Some(&withholding::ChunkDigest::Unknown)
+        );
 
         let deletion = delete().unwrap();
         assert!(deletion.objects.contains(&recipe), "{:?}", deletion.objects);
@@ -924,7 +1008,10 @@ mod tests {
         assert_eq!(deletion.objects, expected);
         assert_eq!(deletion.chunks, 0);
         assert!(deletion.bytes_freed > 0, "{:?}", deletion);
-        assert_eq!(deletion.held, [(held.clone(), vec![CopyHolder::Base(Checkout::Main)])].into_iter().collect());
+        assert_eq!(
+            deletion.held,
+            [(held.clone(), vec![CopyHolder::Base(Checkout::Main)])].into_iter().collect()
+        );
         for hash in [&packed, &loose] {
             assert!(!present(hash), "deleted: {}", hash);
         }
@@ -992,7 +1079,10 @@ mod tests {
         assert_eq!(deletion.chunks, 1);
         assert!(!present(&recipe) && !present(&own_chunk));
         assert!(present(&shared_chunk) && present(&live_recipe));
-        assert_eq!(read_fresh(&shared_chunk).unwrap(), file_utils::retrieve_object_by_hash_uncached(&shared_chunk).unwrap());
+        assert_eq!(
+            read_fresh(&shared_chunk).unwrap(),
+            file_utils::retrieve_object_by_hash_uncached(&shared_chunk).unwrap()
+        );
     }
 
     /// Cut short between its passes, the deleter leaves no present recipe missing a chunk: the
@@ -1048,7 +1138,10 @@ mod tests {
         STOP_BETWEEN_PASSES.with(|stop| stop.set(false));
 
         let other = store_recipe(&[(own_chunk.clone(), 3)]);
-        set_main(&store_parcel(&store_tree(&[("again.bin", &other, DirEntryType::NormalChunked)]), Vec::new()));
+        set_main(&store_parcel(
+            &store_tree(&[("again.bin", &other, DirEntryType::NormalChunked)]),
+            Vec::new(),
+        ));
 
         let again = delete().unwrap();
 
@@ -1085,7 +1178,10 @@ mod tests {
     fn a_held_recipes_own_chunks_are_withheld_and_shared_ones_are_not() {
         let _scratch = Scratch::new("withheld");
         let (recipe, own_chunk, shared_chunk, _) = packed_chunked_leak();
-        set_base(&store_parcel(&store_tree(&[("big.bin", &recipe, DirEntryType::NormalChunked)]), Vec::new()));
+        set_base(&store_parcel(
+            &store_tree(&[("big.bin", &recipe, DirEntryType::NormalChunked)]),
+            Vec::new(),
+        ));
         let applied = applied_redactions::read_applied().unwrap();
 
         let (candidates, withheld) = withheld_chunks(&applied).unwrap();
@@ -1157,21 +1253,36 @@ mod tests {
     #[test]
     fn the_census_names_each_root_that_holds_a_copy_and_nothing_else() {
         let _scratch = Scratch::new("census");
-        let (old, base, head, meta, staged) =
-            (store_blob("old\n"), store_blob("base\n"), store_blob("head\n"), store_blob("meta\n"), store_blob("staged\n"));
+        let (old, base, head, meta, staged) = (
+            store_blob("old\n"),
+            store_blob("base\n"),
+            store_blob("head\n"),
+            store_blob("meta\n"),
+            store_blob("staged\n"),
+        );
 
         let p0 = store_parcel(&store_tree(&[("old.txt", &old, FILE)]), Vec::new());
         let p1 = store_parcel(&store_tree(&[("base.txt", &base, FILE)]), vec![p0]);
-        let p2 = store_parcel(&store_tree(&[("dir", &store_tree(&[("head.txt", &head, FILE)]), DirEntryType::Tree)]), vec![p1.clone()]);
+        let p2 = store_parcel(
+            &store_tree(&[("dir", &store_tree(&[("head.txt", &head, FILE)]), DirEntryType::Tree)]),
+            vec![p1.clone()],
+        );
         set_main(&p2);
         set_base(&p1);
 
         let m0 = store_parcel(&store_tree(&[("record", &meta, FILE)]), Vec::new());
         let m1 = store_parcel(&store_tree(&[("record", &store_blob("now\n"), FILE)]), vec![m0]);
-        pallet_utils::update_meta_pallet_head(crate::util::kv_utils::KV_PALLET_NAME, None, &m1, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_meta_pallet_head(
+            crate::util::kv_utils::KV_PALLET_NAME,
+            None,
+            &m1,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         plant_staged_shard("b", &[("wip.txt", &staged, FILE)]);
 
-        let targets: HashSet<String> = [&old, &base, &head, &meta, &staged].into_iter().cloned().collect();
+        let targets: HashSet<String> =
+            [&old, &base, &head, &meta, &staged].into_iter().cloned().collect();
         let census = deletion_census(&targets, Removal::Applied).unwrap();
 
         let expected: BTreeMap<String, Vec<CopyHolder>> = [
@@ -1179,7 +1290,9 @@ mod tests {
             (head, vec![CopyHolder::Pallet("main".to_string())]),
             (meta, vec![CopyHolder::MetaHistory("kv".to_string())]),
             (staged, vec![CopyHolder::Staged(Checkout::Bay("b".to_string()))]),
-        ].into_iter().collect();
+        ]
+        .into_iter()
+        .collect();
         assert_eq!(census, expected, "old history names nothing: {}", old);
     }
 
@@ -1188,14 +1301,21 @@ mod tests {
     fn the_census_lists_every_holder_once() {
         let _scratch = Scratch::new("census-holders");
         let shared = store_blob("shared\n");
-        let tree = store_tree(&[("a.txt", &shared, FILE), ("dir", &store_tree(&[("b.txt", &shared, FILE)]), DirEntryType::Tree)]);
+        let tree = store_tree(&[
+            ("a.txt", &shared, FILE),
+            ("dir", &store_tree(&[("b.txt", &shared, FILE)]), DirEntryType::Tree),
+        ]);
         let parcel = store_parcel(&tree, Vec::new());
         set_main(&parcel);
         set_base(&parcel);
 
-        let census = deletion_census(&[shared.clone()].into_iter().collect(), Removal::Applied).unwrap();
+        let census =
+            deletion_census(&[shared.clone()].into_iter().collect(), Removal::Applied).unwrap();
 
-        assert_eq!(census[&shared], vec![CopyHolder::Pallet("main".to_string()), CopyHolder::Base(Checkout::Main)]);
+        assert_eq!(
+            census[&shared],
+            vec![CopyHolder::Pallet("main".to_string()), CopyHolder::Base(Checkout::Main)]
+        );
     }
 
     /// A collection deletes an applied redaction's object only old history names, and a recipe's
@@ -1207,15 +1327,21 @@ mod tests {
     fn gc_deletes_an_unheld_applied_object_and_keeps_a_held_one() {
         let _scratch = Scratch::new("gc");
         let (secret, held) = (store_blob("secret\n"), store_blob("held\n"));
-        let (own_chunk, shared_chunk, other_chunk) = (store_chunk(b"own"), store_chunk(b"shared"), store_chunk(b"other"));
+        let (own_chunk, shared_chunk, other_chunk) =
+            (store_chunk(b"own"), store_chunk(b"shared"), store_chunk(b"other"));
         let recipe = store_recipe(&[(own_chunk.clone(), 3), (shared_chunk.clone(), 6)]);
         let other_recipe = store_recipe(&[(shared_chunk.clone(), 6), (other_chunk.clone(), 5)]);
 
         let old_tree = store_tree(&[
-            ("secret.txt", &secret, FILE), ("big.bin", &recipe, DirEntryType::NormalChunked), ("held.txt", &held, FILE),
+            ("secret.txt", &secret, FILE),
+            ("big.bin", &recipe, DirEntryType::NormalChunked),
+            ("held.txt", &held, FILE),
         ]);
         let old = store_parcel(&old_tree, Vec::new());
-        let head = store_parcel(&store_tree(&[("other.bin", &other_recipe, DirEntryType::NormalChunked)]), vec![old.clone()]);
+        let head = store_parcel(
+            &store_tree(&[("other.bin", &other_recipe, DirEntryType::NormalChunked)]),
+            vec![old.clone()],
+        );
         set_main(&head);
         let base = store_parcel(&store_tree(&[("held.txt", &held, FILE)]), Vec::new());
         set_base(&base);
@@ -1240,13 +1366,28 @@ mod tests {
     #[test]
     fn a_full_repack_drops_a_packed_unheld_applied_object() {
         let _scratch = Scratch::new("repack");
-        let lines: String = (0..200).map(|line| format!("{}\n", blake3::hash(format!("line {}", line).as_bytes()).to_hex())).collect();
-        let blob = |tail: &str| LooseObjectBuilder::build_blob(&Blob { content: format!("{}{}\n", lines, tail).into_bytes() });
+        let lines: String = (0..200)
+            .map(|line| format!("{}\n", blake3::hash(format!("line {}", line).as_bytes()).to_hex()))
+            .collect();
+        let blob = |tail: &str| {
+            LooseObjectBuilder::build_blob(&Blob {
+                content: format!("{}{}\n", lines, tail).into_bytes(),
+            })
+        };
         let (mut secret, kept) = (blob("secret"), blob("kept"));
         secret.store().unwrap();
 
         let mut ingest = pack_utils::StoreIngest::new().unwrap();
-        let stored = ingest.store_with_base(&kept, Some(pack_utils::IngestBase { hash: &secret.hash, bytes: &secret.content, depth: 0 })).unwrap();
+        let stored = ingest
+            .store_with_base(
+                &kept,
+                Some(pack_utils::IngestBase {
+                    hash: &secret.hash,
+                    bytes: &secret.content,
+                    depth: 0,
+                }),
+            )
+            .unwrap();
         assert!(matches!(stored, pack_utils::IngestStored::Delta { .. }), "the fixture's shape");
         ingest.finish().unwrap();
 
@@ -1277,7 +1418,9 @@ mod tests {
         applied_redactions::apply_for_test(&[&secret]);
 
         pack_utils::compact(false, false, false, &Progress::NONE).unwrap();
-        assert!(!pack_utils::is_in_packs(&secret).unwrap() && pack_utils::is_in_packs(&kept).unwrap());
+        assert!(
+            !pack_utils::is_in_packs(&secret).unwrap() && pack_utils::is_in_packs(&kept).unwrap()
+        );
 
         gc_utils::collect_garbage(0).unwrap();
         assert!(!present(&secret), "the collection deletes the loose copy");
@@ -1302,7 +1445,10 @@ mod tests {
         std::fs::write(bay.join(pallet_utils::FILE_NAME_POSITION), b"not a position").unwrap();
 
         let gone: HashSet<String> = [secret].into_iter().collect();
-        assert_eq!(unheld(&gone).expect("no census once the applied object is gone"), HashSet::new());
+        assert_eq!(
+            unheld(&gone).expect("no census once the applied object is gone"),
+            HashSet::new()
+        );
 
         let remaining: HashSet<String> = [store_blob("secret again\n")].into_iter().collect();
         assert!(unheld(&remaining).is_err(), "a census over a present object reads every bay");
@@ -1316,7 +1462,9 @@ mod tests {
     #[test]
     fn a_repack_never_bases_a_delta_on_an_applied_object() {
         let _scratch = Scratch::new("never-base");
-        let lines: String = (0..200).map(|line| format!("{}\n", blake3::hash(format!("line {}", line).as_bytes()).to_hex())).collect();
+        let lines: String = (0..200)
+            .map(|line| format!("{}\n", blake3::hash(format!("line {}", line).as_bytes()).to_hex()))
+            .collect();
         let secret = store_blob(&format!("{}secret\n", lines));
         let kept = store_blob(&format!("{}kept\n", lines));
 
@@ -1330,8 +1478,12 @@ mod tests {
 
         assert!(present(&secret), "the base names the secret, so it stays");
         assert!(
-            matches!(pack_utils::any_packed_delta_against(&[secret].into_iter().collect()), Ok(false)),
-            "no packed delta stands on the secret: {}", kept
+            matches!(
+                pack_utils::any_packed_delta_against(&[secret].into_iter().collect()),
+                Ok(false)
+            ),
+            "no packed delta stands on the secret: {}",
+            kept
         );
     }
 
@@ -1346,14 +1498,27 @@ mod tests {
     #[test]
     fn a_withheld_copy_is_deleted_though_history_names_it() {
         let _scratch = Scratch::new("withheld");
-        let (named, staged, meta, both) =
-            (store_blob("film\n"), store_blob("staged film\n"), store_blob("meta film\n"), store_blob("both\n"));
-        let head = store_parcel(&store_tree(&[("film.mkv", &named, FILE), ("both.txt", &both, FILE)]), Vec::new());
+        let (named, staged, meta, both) = (
+            store_blob("film\n"),
+            store_blob("staged film\n"),
+            store_blob("meta film\n"),
+            store_blob("both\n"),
+        );
+        let head = store_parcel(
+            &store_tree(&[("film.mkv", &named, FILE), ("both.txt", &both, FILE)]),
+            Vec::new(),
+        );
         set_main(&head);
         set_base(&head);
         plant_staged_shard("b", &[("wip.mkv", &staged, FILE)]);
         let cell = store_parcel(&store_tree(&[("record", &meta, FILE)]), Vec::new());
-        pallet_utils::update_meta_pallet_head(crate::util::kv_utils::KV_PALLET_NAME, None, &cell, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_meta_pallet_head(
+            crate::util::kv_utils::KV_PALLET_NAME,
+            None,
+            &cell,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         for hash in [&named, &staged, &meta, &both] {
             withholding::withhold(hash, "DMCA notice 9").unwrap();
         }
@@ -1365,11 +1530,19 @@ mod tests {
         let deletion = delete().unwrap();
 
         assert_eq!(deletion.objects, vec![named.clone()]);
-        assert_eq!(deletion.held, [
-            (staged.clone(), vec![CopyHolder::Staged(Checkout::Bay("b".to_string()))]),
-            (meta.clone(), vec![CopyHolder::MetaHistory("kv".to_string())]),
-            (both.clone(), vec![CopyHolder::Pallet("main".to_string()), CopyHolder::Base(Checkout::Main)]),
-        ].into_iter().collect());
+        assert_eq!(
+            deletion.held,
+            [
+                (staged.clone(), vec![CopyHolder::Staged(Checkout::Bay("b".to_string()))]),
+                (meta.clone(), vec![CopyHolder::MetaHistory("kv".to_string())]),
+                (
+                    both.clone(),
+                    vec![CopyHolder::Pallet("main".to_string()), CopyHolder::Base(Checkout::Main)]
+                ),
+            ]
+            .into_iter()
+            .collect()
+        );
         assert!(!present(&named), "the withheld copy is deleted");
         for hash in [&staged, &meta, &both, &head, &cell] {
             assert!(present(hash), "kept: {}", hash);
@@ -1388,10 +1561,13 @@ mod tests {
     fn a_withheld_recipes_own_chunks_are_served_as_absent_then_deleted() {
         let _scratch = Scratch::new("withheld-recipe");
         let (recipe, own_chunk, shared_chunk, live_recipe) = packed_chunked_file();
-        set_main(&store_parcel(&store_tree(&[
-            ("big.bin", &recipe, DirEntryType::NormalChunked),
-            ("other.bin", &live_recipe, DirEntryType::NormalChunked),
-        ]), Vec::new()));
+        set_main(&store_parcel(
+            &store_tree(&[
+                ("big.bin", &recipe, DirEntryType::NormalChunked),
+                ("other.bin", &live_recipe, DirEntryType::NormalChunked),
+            ]),
+            Vec::new(),
+        ));
         plant_staged_shard("b", &[("big.bin", &recipe, DirEntryType::NormalChunked)]);
         withholding::withhold(&recipe, "DMCA notice 10").unwrap();
         assert!(applied_redactions::read_applied().unwrap().is_empty());
@@ -1401,7 +1577,11 @@ mod tests {
         assert_eq!(candidates, HashSet::from([own_chunk.clone(), shared_chunk.clone()]));
         assert_eq!(withheld, HashSet::from([own_chunk.clone()]));
         let kept = delete().unwrap();
-        assert!(kept.objects.is_empty() && present(&recipe), "the staged work holds it: {:?}", kept.objects);
+        assert!(
+            kept.objects.is_empty() && present(&recipe),
+            "the staged work holds it: {:?}",
+            kept.objects
+        );
 
         plant_staged_shard("b", &[]);
         let deletion = delete().unwrap();

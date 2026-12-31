@@ -265,20 +265,46 @@ async fn async_main() {
 
     let result = match cli.command {
         Command::Serve {
-            root, warehouses, addr, token_sha256, tokens, max_body_mb, rebuild_after_lifts, max_heavy_requests,
-            light_requests_per_minute, heavy_requests_per_minute, open, config,
-        } => serve(
-            root, warehouses, addr, token_sha256, tokens, max_body_mb, rebuild_after_lifts, max_heavy_requests,
-            RequestLimitFlags { light_requests_per_minute, heavy_requests_per_minute }, open, config,
-        ).await,
+            root,
+            warehouses,
+            addr,
+            token_sha256,
+            tokens,
+            max_body_mb,
+            rebuild_after_lifts,
+            max_heavy_requests,
+            light_requests_per_minute,
+            heavy_requests_per_minute,
+            open,
+            config,
+        } => {
+            serve(
+                root,
+                warehouses,
+                addr,
+                token_sha256,
+                tokens,
+                max_body_mb,
+                rebuild_after_lifts,
+                max_heavy_requests,
+                RequestLimitFlags { light_requests_per_minute, heavy_requests_per_minute },
+                open,
+                config,
+            )
+            .await
+        }
         Command::Prepare { root } => prepare(&root),
         Command::Upgrade { root } => upgrade(&root),
         Command::Bundle { root } => bundle(&root),
         Command::Gc { root, grace_hours } => gc(&root, grace_hours),
         Command::Tombstone { action: TombstoneAction::List { root } } => list_tombstones(&root),
-        Command::Tombstone { action: TombstoneAction::Drop { root, name, head } } => drop_tombstone(&root, name.as_deref(), head.as_deref()),
+        Command::Tombstone { action: TombstoneAction::Drop { root, name, head } } => {
+            drop_tombstone(&root, name.as_deref(), head.as_deref())
+        }
         Command::Tombstone { action: TombstoneAction::Repair { root } } => repair_tombstones(&root),
-        Command::Withhold { action: WithholdAction::Add { root, hash, statement } } => withhold(&root, &hash, &statement),
+        Command::Withhold { action: WithholdAction::Add { root, hash, statement } } => {
+            withhold(&root, &hash, &statement)
+        }
         Command::Withhold { action: WithholdAction::List { root } } => list_withheld(&root),
         Command::Withhold { action: WithholdAction::Repair { root } } => repair_withheld(&root),
     };
@@ -292,20 +318,31 @@ async fn async_main() {
 
 /// Merge the flags with the config file (flags win) and serve.
 #[allow(clippy::too_many_arguments)]
-async fn serve(root: Option<String>,
-               warehouses: Option<String>,
-               addr: Option<String>,
-               token_sha256: Option<String>,
-               tokens: Option<String>,
-               max_body_mb: Option<u64>,
-               rebuild_after_lifts: Option<u32>,
-               max_heavy_requests: Option<u32>,
-               limits: RequestLimitFlags,
-               open: bool,
-               config: Option<String>) -> Result<(), String> {
+async fn serve(
+    root: Option<String>,
+    warehouses: Option<String>,
+    addr: Option<String>,
+    token_sha256: Option<String>,
+    tokens: Option<String>,
+    max_body_mb: Option<u64>,
+    rebuild_after_lifts: Option<u32>,
+    max_heavy_requests: Option<u32>,
+    limits: RequestLimitFlags,
+    open: bool,
+    config: Option<String>,
+) -> Result<(), String> {
     let options = serve_options(
-        root, warehouses, addr, token_sha256, tokens, max_body_mb, rebuild_after_lifts, max_heavy_requests, limits,
-        open, config,
+        root,
+        warehouses,
+        addr,
+        token_sha256,
+        tokens,
+        max_body_mb,
+        rebuild_after_lifts,
+        max_heavy_requests,
+        limits,
+        open,
+        config,
     )?;
 
     server::serve(options).await
@@ -321,17 +358,19 @@ struct RequestLimitFlags {
 
 /// The flags merged with the config file `config` names, if any: a flag that is given wins.
 #[allow(clippy::too_many_arguments)]
-fn serve_options(root: Option<String>,
-               warehouses: Option<String>,
-               addr: Option<String>,
-               token_sha256: Option<String>,
-               tokens: Option<String>,
-               max_body_mb: Option<u64>,
-               rebuild_after_lifts: Option<u32>,
-               max_heavy_requests: Option<u32>,
-               limits: RequestLimitFlags,
-               open: bool,
-               config: Option<String>) -> Result<server::ServeOptions, String> {
+fn serve_options(
+    root: Option<String>,
+    warehouses: Option<String>,
+    addr: Option<String>,
+    token_sha256: Option<String>,
+    tokens: Option<String>,
+    max_body_mb: Option<u64>,
+    rebuild_after_lifts: Option<u32>,
+    max_heavy_requests: Option<u32>,
+    limits: RequestLimitFlags,
+    open: bool,
+    config: Option<String>,
+) -> Result<server::ServeOptions, String> {
     let file = match config {
         Some(path) => parse_config(&path)?,
         None => ConfigFile::default(),
@@ -366,8 +405,12 @@ fn serve_options(root: Option<String>,
         authentication_cache_secs: file.authentication_cache_secs,
         admission_cache_secs: file.admission_cache_secs,
         max_heavy_requests: max_heavy_requests.or(file.max_heavy_requests),
-        light_requests_per_minute: limits.light_requests_per_minute.or(file.light_requests_per_minute),
-        heavy_requests_per_minute: limits.heavy_requests_per_minute.or(file.heavy_requests_per_minute),
+        light_requests_per_minute: limits
+            .light_requests_per_minute
+            .or(file.light_requests_per_minute),
+        heavy_requests_per_minute: limits
+            .heavy_requests_per_minute
+            .or(file.heavy_requests_per_minute),
         // The flag is the affirmative case: passing `--open` always opts out, regardless of
         // the config file. There is no flag-side way to *cancel* `open = true` in the file
         // (matching every other flag/file pair here, where "flags override" only ever means
@@ -463,27 +506,39 @@ impl std::fmt::Debug for ConfigFile {
 /// configured": every caller downstream of this reader treats an absent value as license to
 /// serve `Principal::Open`, so a present-but-wrong-typed value must never be reported the same
 /// way an absent one is.
-fn optional_string(item: Option<&toml_edit::Item>, path: &str, key: &str) -> Result<Option<String>, String> {
-    let Some(item) = item else { return Ok(None); };
+fn optional_string(
+    item: Option<&toml_edit::Item>,
+    path: &str,
+    key: &str,
+) -> Result<Option<String>, String> {
+    let Some(item) = item else {
+        return Ok(None);
+    };
 
-    item.as_str()
-        .map(|s| Some(s.to_string()))
-        .ok_or_else(|| format!(
+    item.as_str().map(|s| Some(s.to_string())).ok_or_else(|| {
+        format!(
             "The config file \"{}\" has a \"{}\" entry that is present but is not a string.",
             path, key
-        ))
+        )
+    })
 }
 
 /// [`optional_string`]'s integer counterpart, same absent-vs-malformed split.
-fn optional_integer(item: Option<&toml_edit::Item>, path: &str, key: &str) -> Result<Option<i64>, String> {
-    let Some(item) = item else { return Ok(None); };
+fn optional_integer(
+    item: Option<&toml_edit::Item>,
+    path: &str,
+    key: &str,
+) -> Result<Option<i64>, String> {
+    let Some(item) = item else {
+        return Ok(None);
+    };
 
-    item.as_integer()
-        .map(Some)
-        .ok_or_else(|| format!(
+    item.as_integer().map(Some).ok_or_else(|| {
+        format!(
             "The config file \"{}\" has a \"{}\" entry that is present but is not an integer.",
             path, key
-        ))
+        )
+    })
 }
 
 /// [`optional_integer`]'s non-negative counterpart, for every integer field that is cast to an
@@ -505,7 +560,11 @@ fn optional_integer(item: Option<&toml_edit::Item>, path: &str, key: &str) -> Re
 /// [`optional_u32`] each layer their own magnitude check on top of this one for exactly those two
 /// fields; `max_body_mb`'s `as u64` needs no equivalent ceiling here — see its own call site in
 /// [`parse_config`] for why.
-fn optional_non_negative_integer(item: Option<&toml_edit::Item>, path: &str, key: &str) -> Result<Option<i64>, String> {
+fn optional_non_negative_integer(
+    item: Option<&toml_edit::Item>,
+    path: &str,
+    key: &str,
+) -> Result<Option<i64>, String> {
     match optional_integer(item, path, key)? {
         Some(v) if v < 0 => Err(format!(
             "The config file \"{}\" has a \"{}\" entry that is negative; it must be zero or \
@@ -526,14 +585,18 @@ fn optional_non_negative_integer(item: Option<&toml_edit::Item>, path: &str, key
 /// exists rather than every caller going straight through `server`'s check — see that
 /// constant's own doc for the rationale behind the number.
 fn bounded_authentication_cache_secs(
-    item: Option<&toml_edit::Item>, path: &str, key: &str
+    item: Option<&toml_edit::Item>,
+    path: &str,
+    key: &str,
 ) -> Result<Option<u64>, String> {
     match optional_non_negative_integer(item, path, key)? {
         Some(v) if v > server::MAX_HOOK_CACHE_SECS as i64 => Err(format!(
             "The config file \"{}\" has a \"{}\" entry over the {}-second (24h) ceiling: a \
             revoked credential must not be able to outlive its revocation by more than about a \
             day.",
-            path, key, server::MAX_HOOK_CACHE_SECS
+            path,
+            key,
+            server::MAX_HOOK_CACHE_SECS
         )),
         other => Ok(other.map(|v| v as u64)),
     }
@@ -542,13 +605,17 @@ fn bounded_authentication_cache_secs(
 /// [`bounded_authentication_cache_secs`]'s sibling for `admission_cache_secs`, under the same
 /// ceiling: it bounds how long a suspended caller keeps being admitted new reads.
 fn bounded_admission_cache_secs(
-    item: Option<&toml_edit::Item>, path: &str, key: &str
+    item: Option<&toml_edit::Item>,
+    path: &str,
+    key: &str,
 ) -> Result<Option<u64>, String> {
     match optional_non_negative_integer(item, path, key)? {
         Some(v) if v > server::MAX_HOOK_CACHE_SECS as i64 => Err(format!(
             "The config file \"{}\" has a \"{}\" entry over the {}-second (24h) ceiling: a \
             suspended caller must not keep being admitted for more than about a day.",
-            path, key, server::MAX_HOOK_CACHE_SECS
+            path,
+            key,
+            server::MAX_HOOK_CACHE_SECS
         )),
         other => Ok(other.map(|v| v as u64)),
     }
@@ -563,7 +630,11 @@ fn bounded_admission_cache_secs(
 /// here), this cast genuinely can lose information, and silently: `rebuild_after_lifts =
 /// 4294967297` would rebuild the bundle after every single lift instead of never (as configured),
 /// with no warning that anything happened. CLAUDE.md: "silent breakage is still a bug."
-fn optional_u32(item: Option<&toml_edit::Item>, path: &str, key: &str) -> Result<Option<u32>, String> {
+fn optional_u32(
+    item: Option<&toml_edit::Item>,
+    path: &str,
+    key: &str,
+) -> Result<Option<u32>, String> {
     match optional_non_negative_integer(item, path, key)? {
         Some(v) => u32::try_from(v).map(Some).map_err(|_| format!(
             "The config file \"{}\" has a \"{}\" entry over u32::MAX ({}), which would silently \
@@ -578,32 +649,46 @@ fn optional_u32(item: Option<&toml_edit::Item>, path: &str, key: &str) -> Result
 /// would refuse every costly request, and a negative value is no count. `server::heavy_capacity`
 /// refuses zero again where the flag and this file converge, because `server::ServeOptions` is
 /// `pub`.
-fn positive_u32(item: Option<&toml_edit::Item>, path: &str, key: &str) -> Result<Option<u32>, String> {
+fn positive_u32(
+    item: Option<&toml_edit::Item>,
+    path: &str,
+    key: &str,
+) -> Result<Option<u32>, String> {
     match optional_integer(item, path, key)? {
         Some(v) if v < 1 => Err(format!(
             "The config file \"{}\" has a \"{}\" entry below one; it must be positive (zero \
             would refuse every costly request), or left unset.",
             path, key
         )),
-        Some(v) => u32::try_from(v).map(Some).map_err(|_| format!(
-            "The config file \"{}\" has a \"{}\" entry over u32::MAX ({}).",
-            path, key, u32::MAX
-        )),
+        Some(v) => u32::try_from(v).map(Some).map_err(|_| {
+            format!(
+                "The config file \"{}\" has a \"{}\" entry over u32::MAX ({}).",
+                path,
+                key,
+                u32::MAX
+            )
+        }),
         None => Ok(None),
     }
 }
 
 /// [`optional_string`]'s boolean counterpart, for `open`.
-fn optional_bool(item: Option<&toml_edit::Item>, path: &str, key: &str) -> Result<Option<bool>, String> {
-    let Some(item) = item else { return Ok(None); };
+fn optional_bool(
+    item: Option<&toml_edit::Item>,
+    path: &str,
+    key: &str,
+) -> Result<Option<bool>, String> {
+    let Some(item) = item else {
+        return Ok(None);
+    };
 
-    item.as_bool()
-        .map(Some)
-        .ok_or_else(|| format!(
+    item.as_bool().map(Some).ok_or_else(|| {
+        format!(
             "The config file \"{}\" has a \"{}\" entry that is present but is not a boolean \
             (true or false).",
             path, key
-        ))
+        )
+    })
 }
 
 /// The top-level keys `parse_config` understands (including `hooks`, whose own nested keys are
@@ -612,8 +697,18 @@ fn optional_bool(item: Option<&toml_edit::Item>, path: &str, key: &str) -> Resul
 /// per-field readers cannot catch on their own, since the misspelled key is simply never looked
 /// up) is a startup error rather than a silently no-op setting.
 const CONFIG_TOP_LEVEL_KEYS: [&str; 12] = [
-    "root", "warehouses", "addr", "token_sha256", "tokens", "max_body_mb", "rebuild_after_lifts",
-    "max_heavy_requests", "light_requests_per_minute", "heavy_requests_per_minute", "open", "hooks",
+    "root",
+    "warehouses",
+    "addr",
+    "token_sha256",
+    "tokens",
+    "max_body_mb",
+    "rebuild_after_lifts",
+    "max_heavy_requests",
+    "light_requests_per_minute",
+    "heavy_requests_per_minute",
+    "open",
+    "hooks",
 ];
 
 /// The keys `parse_config` understands inside `[hooks]` — four independent `{name}_url` /
@@ -623,11 +718,16 @@ const CONFIG_TOP_LEVEL_KEYS: [&str; 12] = [
 /// auth configured, a hook that silently failed to parse used to leave `check_auth` reading
 /// "nothing is configured" and serving every request as `Principal::Open`).
 const HOOKS_KEYS: [&str; 10] = [
-    "authentication_url", "authentication_secret",
-    "admission_url", "admission_secret",
-    "events_url", "events_secret",
-    "resolution_url", "resolution_secret",
-    "authentication_cache_secs", "admission_cache_secs",
+    "authentication_url",
+    "authentication_secret",
+    "admission_url",
+    "admission_secret",
+    "events_url",
+    "events_secret",
+    "resolution_url",
+    "resolution_secret",
+    "authentication_cache_secs",
+    "admission_cache_secs",
 ];
 
 /// Refuse a key that is not in `known` — the mechanism behind [`CONFIG_TOP_LEVEL_KEYS`] and
@@ -640,19 +740,26 @@ const HOOKS_KEYS: [&str; 10] = [
 /// (`hooks = { authentication_url = "…", authentication_secret = "…" }`), not only the
 /// `[hooks]` form — `Table` and `InlineTable` are two distinct types in this crate, and only
 /// `TableLike` is implemented by both.
-fn reject_unknown_keys(table: &dyn toml_edit::TableLike,
-                       known: &[&str],
-                       content: &str,
-                       path: &str,
-                       location: &str) -> Result<(), String> {
+fn reject_unknown_keys(
+    table: &dyn toml_edit::TableLike,
+    known: &[&str],
+    content: &str,
+    path: &str,
+    location: &str,
+) -> Result<(), String> {
     for (key, _) in table.iter() {
         if !known.contains(&key) {
-            let line = table.key(key).and_then(|key| key.span())
+            let line = table
+                .key(key)
+                .and_then(|key| key.span())
                 .map(|span| format!(" (line {})", server::line_of(content, span.start)))
                 .unwrap_or_default();
             return Err(format!(
                 "The config file \"{}\" has an unrecognized key in {}{}. Recognized keys: {}.",
-                path, location, line, known.join(", ")
+                path,
+                location,
+                line,
+                known.join(", ")
             ));
         }
     }
@@ -684,8 +791,13 @@ fn parse_config(path: &str) -> Result<ConfigFile, String> {
 
     // Parsed as a `Document`, not a `DocumentMut`, which keeps each key's place in the file for
     // the unrecognized-key refusal.
-    let doc = toml_edit::Document::parse(content.as_str())
-        .map_err(|e| format!("The config file \"{}\" is not valid TOML{}.", path, server::toml_error_line(&content, &e)))?;
+    let doc = toml_edit::Document::parse(content.as_str()).map_err(|e| {
+        format!(
+            "The config file \"{}\" is not valid TOML{}.",
+            path,
+            server::toml_error_line(&content, &e)
+        )
+    })?;
 
     // A plaintext token is refused by name, so the message can say what replaced it. Its value
     // is never echoed.
@@ -698,14 +810,22 @@ fn parse_config(path: &str) -> Result<ConfigFile, String> {
         ));
     }
 
-    reject_unknown_keys(doc.as_table(), &CONFIG_TOP_LEVEL_KEYS, &content, path, "the top-level config")?;
+    reject_unknown_keys(
+        doc.as_table(),
+        &CONFIG_TOP_LEVEL_KEYS,
+        &content,
+        path,
+        "the top-level config",
+    )?;
 
     let hooks = match doc.get("hooks") {
         None => None,
-        Some(item) => Some(item.as_table_like().ok_or_else(|| format!(
-            "The config file \"{}\" has a \"hooks\" entry that is present but is not a table.",
-            path
-        ))?),
+        Some(item) => Some(item.as_table_like().ok_or_else(|| {
+            format!(
+                "The config file \"{}\" has a \"hooks\" entry that is present but is not a table.",
+                path
+            )
+        })?),
     };
 
     if let Some(hooks) = hooks {
@@ -751,14 +871,18 @@ fn parse_config(path: &str) -> Result<ConfigFile, String> {
     let authentication_cache_secs = match hooks {
         None => None,
         Some(table) => bounded_authentication_cache_secs(
-            table.get("authentication_cache_secs"), path, "hooks.authentication_cache_secs"
+            table.get("authentication_cache_secs"),
+            path,
+            "hooks.authentication_cache_secs",
         )?,
     };
 
     let admission_cache_secs = match hooks {
         None => None,
         Some(table) => bounded_admission_cache_secs(
-            table.get("admission_cache_secs"), path, "hooks.admission_cache_secs"
+            table.get("admission_cache_secs"),
+            path,
+            "hooks.admission_cache_secs",
         )?,
     };
 
@@ -769,7 +893,9 @@ fn parse_config(path: &str) -> Result<ConfigFile, String> {
         token_sha256: optional_string(doc.get("token_sha256"), path, "token_sha256")?
             .map(|hex| TokenDigest::parse_hex(&hex))
             .transpose()
-            .map_err(|e| format!("The config file \"{}\" has an invalid \"token_sha256\": {}.", path, e))?,
+            .map_err(|e| {
+                format!("The config file \"{}\" has an invalid \"token_sha256\": {}.", path, e)
+            })?,
         tokens: optional_string(doc.get("tokens"), path, "tokens")?,
         // No ceiling wrapper needed here (unlike `rebuild_after_lifts` just below): the cast is
         // `as u64`, and `optional_non_negative_integer` has already rejected every negative
@@ -784,16 +910,26 @@ fn parse_config(path: &str) -> Result<ConfigFile, String> {
         max_body_mb: optional_non_negative_integer(doc.get("max_body_mb"), path, "max_body_mb")?
             .map(|v| v as u64),
         rebuild_after_lifts: optional_u32(
-            doc.get("rebuild_after_lifts"), path, "rebuild_after_lifts"
+            doc.get("rebuild_after_lifts"),
+            path,
+            "rebuild_after_lifts",
         )?,
-        max_heavy_requests: positive_u32(doc.get("max_heavy_requests"), path, "max_heavy_requests")?,
+        max_heavy_requests: positive_u32(
+            doc.get("max_heavy_requests"),
+            path,
+            "max_heavy_requests",
+        )?,
         // The lowest limit is refused in `server::RequestLimits::new`, where this file and the
         // flags converge.
         light_requests_per_minute: optional_u32(
-            doc.get("light_requests_per_minute"), path, "light_requests_per_minute"
+            doc.get("light_requests_per_minute"),
+            path,
+            "light_requests_per_minute",
         )?,
         heavy_requests_per_minute: optional_u32(
-            doc.get("heavy_requests_per_minute"), path, "heavy_requests_per_minute"
+            doc.get("heavy_requests_per_minute"),
+            path,
+            "heavy_requests_per_minute",
         )?,
         open: optional_bool(doc.get("open"), path, "open")?,
         authentication_hook: hook_of("authentication")?,
@@ -808,14 +944,20 @@ fn parse_config(path: &str) -> Result<ConfigFile, String> {
 /// Prepare a bare warehouse: the same layout `forklift prepare` creates — the server
 /// simply never uses the working-directory parts (the inventory).
 fn prepare(root: &str) -> Result<(), String> {
-    std::fs::create_dir_all(root).map_err(|e| format!("Error while creating \"{}\": {}", root, e))?;
+    std::fs::create_dir_all(root)
+        .map_err(|e| format!("Error while creating \"{}\": {}", root, e))?;
     let resolved = server::canonical_root(root)?;
     // An unfinished clone, a bay's folder, or one with something in it but no warehouse marker,
     // is not prepare's to take.
-    forklift_core::util::warehouse_utils::check_preparable(&resolved, forklift_core::util::warehouse_utils::Head::Server)?;
+    forklift_core::util::warehouse_utils::check_preparable(
+        &resolved,
+        forklift_core::util::warehouse_utils::Head::Server,
+    )?;
     let _scope = forklift_core::globals::StorageRootScope::enter(&resolved);
 
-    let created = forklift_core::util::warehouse_utils::prepare_warehouse(forklift_core::util::warehouse_utils::PrepareMode::Full)?;
+    let created = forklift_core::util::warehouse_utils::prepare_warehouse(
+        forklift_core::util::warehouse_utils::PrepareMode::Full,
+    )?;
 
     if created.is_empty() {
         println!("Nothing to do.");
@@ -833,7 +975,11 @@ fn upgrade(root: &str) -> Result<(), String> {
     use forklift_core::util::{upgrade_utils, warehouse_utils};
 
     let resolved = server::canonical_root(root)?;
-    let report = upgrade_utils::upgrade_warehouse(&resolved, warehouse_utils::Head::Server, &upgrade_utils::CHAIN)?;
+    let report = upgrade_utils::upgrade_warehouse(
+        &resolved,
+        warehouse_utils::Head::Server,
+        &upgrade_utils::CHAIN,
+    )?;
 
     for line in report.summary() {
         println!("{}", line);
@@ -920,7 +1066,10 @@ fn drop_tombstone(root: &str, name: Option<&str>, head: Option<&str>) -> Result<
     match (name, head) {
         (_, Some(head)) => {
             tombstone_utils::drop_kept_head(head)?;
-            println!("Dropped kept head {}. The next gc collects its history unless something else reaches it.", head);
+            println!(
+                "Dropped kept head {}. The next gc collects its history unless something else reaches it.",
+                head
+            );
         }
         (Some(name), None) => {
             let head = tombstone_utils::drop_tombstone(name)?;
@@ -930,7 +1079,9 @@ fn drop_tombstone(root: &str, name: Option<&str>, head: Option<&str>) -> Result<
                 name, head
             );
         }
-        (None, None) => return Err("Name the deleted pallet, or a kept head with --head.".to_string()),
+        (None, None) => {
+            return Err("Name the deleted pallet, or a kept head with --head.".to_string());
+        }
     }
 
     Ok(())
@@ -960,7 +1111,8 @@ fn withhold(root: &str, hash: &str, statement: &str) -> Result<(), String> {
     match withholding::withhold(hash, statement)? {
         Withheld::Added => println!(
             "Withheld {}: it is no longer served or taken, and a read or upload of it is given \
-            the statement.", hash
+            the statement.",
+            hash
         ),
         Withheld::Restated => println!("{} was withheld already; its statement is replaced.", hash),
         Withheld::Unchanged => println!("{} is withheld already, with this statement.", hash),
@@ -990,7 +1142,8 @@ fn list_withheld(root: &str) -> Result<(), String> {
 
     let withheld = forklift_core::util::withholding::read_withheld()?;
     let applied = forklift_core::util::applied_redactions::read_applied()?;
-    let outstanding = forklift_core::util::withholding::outstanding_unaccounted(&withheld, &applied)?;
+    let outstanding =
+        forklift_core::util::withholding::outstanding_unaccounted(&withheld, &applied)?;
 
     if withheld.is_empty() && outstanding.is_empty() && withheld.undescended().next().is_none() {
         println!("This warehouse withholds nothing.");
@@ -1021,7 +1174,10 @@ mod tests {
         let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         let path = std::env::temp_dir().join(format!(
-            "forklift-server-main-test-{}-{}-{}.toml", name, std::process::id(), id
+            "forklift-server-main-test-{}-{}-{}.toml",
+            name,
+            std::process::id(),
+            id
         ));
         std::fs::write(&path, contents).unwrap();
         path
@@ -1058,7 +1214,9 @@ mod tests {
 
     #[test]
     fn a_fully_populated_config_round_trips() {
-        let path = scratch_config("full", r#"
+        let path = scratch_config(
+            "full",
+            r#"
             root = "/srv/forklift/wh"
             addr = "127.0.0.1:9418"
             token_sha256 = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b"
@@ -1080,7 +1238,8 @@ mod tests {
             resolution_url = "https://provider.example/hooks/resolve"
             resolution_secret = "s4"
             authentication_cache_secs = 60
-        "#);
+        "#,
+        );
 
         let file = parse_config(path.to_str().unwrap()).unwrap();
 
@@ -1092,8 +1251,10 @@ mod tests {
         assert_eq!(file.light_requests_per_minute, Some(6000));
         assert_eq!(file.heavy_requests_per_minute, Some(120));
         assert_eq!(file.open, Some(true));
-        assert_eq!(file.authentication_hook.as_ref().map(|h| h.url.as_str()),
-                   Some("https://provider.example/hooks/auth"));
+        assert_eq!(
+            file.authentication_hook.as_ref().map(|h| h.url.as_str()),
+            Some("https://provider.example/hooks/auth")
+        );
         assert_eq!(file.authentication_cache_secs, Some(60));
 
         let _ = forklift_core::util::file_utils::remove_file(&path);
@@ -1106,9 +1267,12 @@ mod tests {
     /// `a_fully_populated_config_round_trips`, as an inline table, to confirm parity.
     #[test]
     fn an_inline_table_hooks_is_accepted_and_configures_the_hook() {
-        let path = scratch_config("hooks-inline", r#"
+        let path = scratch_config(
+            "hooks-inline",
+            r#"
             hooks = { authentication_url = "https://provider.example/hooks/auth", authentication_secret = "s1", authentication_cache_secs = 60 }
-        "#);
+        "#,
+        );
 
         let file = parse_config(path.to_str().unwrap()).unwrap();
 
@@ -1116,10 +1280,7 @@ mod tests {
             file.authentication_hook.as_ref().map(|h| h.url.as_str()),
             Some("https://provider.example/hooks/auth")
         );
-        assert_eq!(
-            file.authentication_hook.as_ref().map(|h| h.secret.as_str()),
-            Some("s1")
-        );
+        assert_eq!(file.authentication_hook.as_ref().map(|h| h.secret.as_str()), Some("s1"));
         assert_eq!(file.authentication_cache_secs, Some(60));
 
         let _ = forklift_core::util::file_utils::remove_file(&path);
@@ -1133,7 +1294,7 @@ mod tests {
     fn an_inline_table_hooks_still_rejects_an_unrecognized_key() {
         let path = scratch_config(
             "hooks-inline-misspelled",
-            "hooks = { autentication_url = \"https://x\", autentication_secret = \"s\" }\n"
+            "hooks = { autentication_url = \"https://x\", autentication_secret = \"s\" }\n",
         );
         let error = parse_config(path.to_str().unwrap()).unwrap_err();
 
@@ -1171,7 +1332,10 @@ mod tests {
             ("4294967296", "has a \"max_heavy_requests\" entry over u32::MAX"),
             ("\"4\"", "has a \"max_heavy_requests\" entry that is present but is not an integer"),
         ] {
-            let path = scratch_config("max-heavy-requests-refused", &format!("max_heavy_requests = {value}\n"));
+            let path = scratch_config(
+                "max-heavy-requests-refused",
+                &format!("max_heavy_requests = {value}\n"),
+            );
             let error = parse_config(path.to_str().unwrap()).unwrap_err();
 
             assert!(error.contains(expected), "{value}: {error}");
@@ -1192,10 +1356,23 @@ mod tests {
     #[test]
     fn the_max_heavy_requests_flag_overrides_the_file() {
         let path = scratch_config("max-heavy-requests-flag", "max_heavy_requests = 3\n");
-        let options_with = |flag: Option<u32>| serve_options(
-            None, None, None, None, None, None, None, flag, RequestLimitFlags::default(), false,
-            Some(path.to_str().unwrap().to_string()),
-        ).unwrap().max_heavy_requests;
+        let options_with = |flag: Option<u32>| {
+            serve_options(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                flag,
+                RequestLimitFlags::default(),
+                false,
+                Some(path.to_str().unwrap().to_string()),
+            )
+            .unwrap()
+            .max_heavy_requests
+        };
 
         assert_eq!(options_with(Some(5)), Some(5));
         assert_eq!(options_with(None), Some(3));
@@ -1212,14 +1389,27 @@ mod tests {
     #[test]
     fn the_request_limit_flags_override_the_file() {
         let path = scratch_config(
-            "request-limit-flags", "light_requests_per_minute = 100\nheavy_requests_per_minute = 10\n"
+            "request-limit-flags",
+            "light_requests_per_minute = 100\nheavy_requests_per_minute = 10\n",
         );
         let options_with = |light: Option<u32>, heavy: Option<u32>| {
             let options = serve_options(
-                None, None, None, None, None, None, None, None,
-                RequestLimitFlags { light_requests_per_minute: light, heavy_requests_per_minute: heavy }, false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                RequestLimitFlags {
+                    light_requests_per_minute: light,
+                    heavy_requests_per_minute: heavy,
+                },
+                false,
                 Some(path.to_str().unwrap().to_string()),
-            ).unwrap();
+            )
+            .unwrap();
 
             (options.light_requests_per_minute, options.heavy_requests_per_minute)
         };
@@ -1230,9 +1420,23 @@ mod tests {
 
         let _ = forklift_core::util::file_utils::remove_file(&path);
         let unset = serve_options(
-            None, None, None, None, None, None, None, None, RequestLimitFlags::default(), false, None,
-        ).unwrap();
-        assert_eq!((unset.light_requests_per_minute, unset.heavy_requests_per_minute), (None, None));
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            RequestLimitFlags::default(),
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (unset.light_requests_per_minute, unset.heavy_requests_per_minute),
+            (None, None)
+        );
     }
 
     #[test]
@@ -1302,7 +1506,7 @@ mod tests {
         let path = scratch_config(
             "cache-secs-stringy",
             "[hooks]\nauthentication_url = \"https://x\"\nauthentication_secret = \"s\"\n\
-            authentication_cache_secs = \"60\"\n"
+            authentication_cache_secs = \"60\"\n",
         );
         let error = parse_config(path.to_str().unwrap()).unwrap_err();
 
@@ -1324,7 +1528,7 @@ mod tests {
         let path = scratch_config(
             "cache-secs-negative",
             "[hooks]\nauthentication_url = \"https://x\"\nauthentication_secret = \"s\"\n\
-            authentication_cache_secs = -1\n"
+            authentication_cache_secs = -1\n",
         );
         let error = parse_config(path.to_str().unwrap()).unwrap_err();
 
@@ -1348,7 +1552,7 @@ mod tests {
                 "[hooks]\nauthentication_url = \"https://x\"\nauthentication_secret = \"s\"\n\
                 authentication_cache_secs = {}\n",
                 server::MAX_HOOK_CACHE_SECS + 1
-            )
+            ),
         );
         let error = parse_config(path.to_str().unwrap()).unwrap_err();
 
@@ -1368,7 +1572,7 @@ mod tests {
                 "[hooks]\nauthentication_url = \"https://x\"\nauthentication_secret = \"s\"\n\
                 authentication_cache_secs = {}\n",
                 server::MAX_HOOK_CACHE_SECS
-            )
+            ),
         );
         let file = parse_config(path.to_str().unwrap()).unwrap();
 
@@ -1382,10 +1586,14 @@ mod tests {
     /// off) and the ceiling itself are accepted.
     #[test]
     fn admission_cache_secs_is_bounded_like_authentication_cache_secs() {
-        for (value, refusal) in [("\"60\"", "not an integer"), ("-1", "negative"), ("86401", "ceiling")] {
+        for (value, refusal) in
+            [("\"60\"", "not an integer"), ("-1", "negative"), ("86401", "ceiling")]
+        {
             let path = scratch_config(
                 "admission-cache-secs-refused",
-                &format!("[hooks]\nadmission_url = \"https://x\"\nadmission_secret = \"s\"\nadmission_cache_secs = {value}\n")
+                &format!(
+                    "[hooks]\nadmission_url = \"https://x\"\nadmission_secret = \"s\"\nadmission_cache_secs = {value}\n"
+                ),
             );
             let error = parse_config(path.to_str().unwrap()).unwrap_err();
 
@@ -1397,7 +1605,9 @@ mod tests {
         for (value, read) in [("0", 0), ("86400", 86_400)] {
             let path = scratch_config(
                 "admission-cache-secs-accepted",
-                &format!("[hooks]\nadmission_url = \"https://x\"\nadmission_secret = \"s\"\nadmission_cache_secs = {value}\n")
+                &format!(
+                    "[hooks]\nadmission_url = \"https://x\"\nadmission_secret = \"s\"\nadmission_cache_secs = {value}\n"
+                ),
             );
             let file = parse_config(path.to_str().unwrap()).unwrap();
 
@@ -1447,7 +1657,7 @@ mod tests {
     fn a_rebuild_after_lifts_over_u32_max_is_an_error() {
         let path = scratch_config(
             "rebuild-after-lifts-over-u32-max",
-            &format!("rebuild_after_lifts = {}\n", u32::MAX as i64 + 2)
+            &format!("rebuild_after_lifts = {}\n", u32::MAX as i64 + 2),
         );
         let error = parse_config(path.to_str().unwrap()).unwrap_err();
 
@@ -1463,7 +1673,7 @@ mod tests {
     fn a_rebuild_after_lifts_of_exactly_u32_max_is_accepted() {
         let path = scratch_config(
             "rebuild-after-lifts-at-u32-max",
-            &format!("rebuild_after_lifts = {}\n", u32::MAX)
+            &format!("rebuild_after_lifts = {}\n", u32::MAX),
         );
         let file = parse_config(path.to_str().unwrap()).unwrap();
 
@@ -1493,10 +1703,15 @@ mod tests {
     /// startup error, never a silently-never-applied setting.
     #[test]
     fn a_misspelled_top_level_key_is_an_error() {
-        let path = scratch_config("misspelled-top-level", "addr = \"127.0.0.1:1\"\ntokenn = \"secret\"\n");
+        let path =
+            scratch_config("misspelled-top-level", "addr = \"127.0.0.1:1\"\ntokenn = \"secret\"\n");
         let error = parse_config(path.to_str().unwrap()).unwrap_err();
 
-        assert!(error.contains("an unrecognized key in the top-level config (line 2)"), "{}", error);
+        assert!(
+            error.contains("an unrecognized key in the top-level config (line 2)"),
+            "{}",
+            error
+        );
 
         let _ = forklift_core::util::file_utils::remove_file(&path);
     }
@@ -1507,7 +1722,7 @@ mod tests {
     fn a_misspelled_hooks_key_is_an_error() {
         let path = scratch_config(
             "misspelled-hooks",
-            "[hooks]\nautentication_url = \"https://x\"\nautentication_secret = \"s\"\n"
+            "[hooks]\nautentication_url = \"https://x\"\nautentication_secret = \"s\"\n",
         );
         let error = parse_config(path.to_str().unwrap()).unwrap_err();
 
@@ -1536,7 +1751,9 @@ mod tests {
 
     /// A token's digest, spelled as a deployer computes it: independently of [`TokenDigest`].
     fn hex_digest(token: &str) -> String {
-        forklift_core::util::sign_utils::to_hex(&<sha2::Sha256 as sha2::Digest>::digest(token.as_bytes()))
+        forklift_core::util::sign_utils::to_hex(&<sha2::Sha256 as sha2::Digest>::digest(
+            token.as_bytes(),
+        ))
     }
 
     /// The static token's digest, from the flag or the config file: the flag wins, a malformed
@@ -1547,9 +1764,20 @@ mod tests {
         let flag = hex_digest("flag-secret");
         let file = hex_digest("file-secret");
         let options = |flag: Option<&str>, file: Option<&str>| {
-            let config = file.map(|hex| scratch_config("token-digest", &format!("token_sha256 = \"{}\"\n", hex)));
+            let config = file.map(|hex| {
+                scratch_config("token-digest", &format!("token_sha256 = \"{}\"\n", hex))
+            });
             let options = serve_options(
-                None, None, None, flag.map(str::to_string), None, None, None, None, RequestLimitFlags::default(), false,
+                None,
+                None,
+                None,
+                flag.map(str::to_string),
+                None,
+                None,
+                None,
+                None,
+                RequestLimitFlags::default(),
+                false,
                 config.as_ref().map(|path| path.to_str().unwrap().to_string()),
             );
             if let Some(path) = config {
@@ -1559,7 +1787,11 @@ mod tests {
         };
         let digest = |token: &str| Some(TokenDigest::of_token(token).unwrap());
 
-        assert_eq!(options(Some(&flag), Some(&file)).unwrap(), digest("flag-secret"), "the flag wins");
+        assert_eq!(
+            options(Some(&flag), Some(&file)).unwrap(),
+            digest("flag-secret"),
+            "the flag wins"
+        );
         assert_eq!(options(None, Some(&file)).unwrap(), digest("file-secret"));
         assert_eq!(options(Some(&flag), None).unwrap(), digest("flag-secret"));
         assert_eq!(options(None, None).unwrap(), None);
@@ -1573,7 +1805,11 @@ mod tests {
         ] {
             let error = options(flag_value, file_value).unwrap_err();
             assert!(error.contains(names), "{:?}/{:?}: {}", flag_value, file_value, error);
-            assert!(!error.contains("plain-secret"), "the refusal must not echo the value: {}", error);
+            assert!(
+                !error.contains("plain-secret"),
+                "the refusal must not echo the value: {}",
+                error
+            );
         }
     }
 
@@ -1586,8 +1822,14 @@ mod tests {
         for (contents, expected) in [
             (format!("[hooks]\nadmission_secret = {MARK}\n"), "is not valid TOML (line 2)."),
             (format!("[hooks]\nadmission_secret = \"{MARK}\n"), "is not valid TOML (line 2)."),
-            (format!("token_sha256 = \"{MARK}\"\ntoken_sha256 = \"{MARK}\"\n"), "is not valid TOML (line 2)."),
-            (format!("[hooks]\nadmission_secret = [\"{MARK}\"]\n"), "has a \"hooks.admission_secret\" entry that is present but is not a string"),
+            (
+                format!("token_sha256 = \"{MARK}\"\ntoken_sha256 = \"{MARK}\"\n"),
+                "is not valid TOML (line 2).",
+            ),
+            (
+                format!("[hooks]\nadmission_secret = [\"{MARK}\"]\n"),
+                "has a \"hooks.admission_secret\" entry that is present but is not a string",
+            ),
             (format!("token_sha256 = \"{MARK}\"\n"), "has an invalid \"token_sha256\""),
         ] {
             let path = scratch_config("canary", &contents);
@@ -1596,7 +1838,12 @@ mod tests {
             let _ = forklift_core::util::file_utils::remove_file(&path);
 
             assert!(error.contains(expected), "{:?}: {}", contents, error);
-            assert!(!error.contains(MARK), "{:?}: the refusal quotes the file: {}", contents, error);
+            assert!(
+                !error.contains(MARK),
+                "{:?}: the refusal quotes the file: {}",
+                contents,
+                error
+            );
         }
     }
 
@@ -1614,13 +1861,15 @@ mod tests {
     async fn no_config_refusal_quotes_the_file() {
         const MARK: &str = "CANARY-7f3a";
         const NUMBER: &str = "4294967296123";
-        let shapes = |key: &str| [
-            format!("{key} = \"{MARK}\""),
-            format!("{key} = [\"{MARK}\"]"),
-            format!("{key} = {{ \"{MARK}\" = \"a\" }}"),
-            format!("{key} = {NUMBER}"),
-            format!("{key} = -{NUMBER}"),
-        ];
+        let shapes = |key: &str| {
+            [
+                format!("{key} = \"{MARK}\""),
+                format!("{key} = [\"{MARK}\"]"),
+                format!("{key} = {{ \"{MARK}\" = \"a\" }}"),
+                format!("{key} = {NUMBER}"),
+                format!("{key} = -{NUMBER}"),
+            ]
+        };
 
         const ROOT: &str = "@ROOT@";
         // Everything a start needs but the row's own key: `warehouses` and `root` exclude each
@@ -1641,10 +1890,14 @@ mod tests {
 
         let mut cases: Vec<(String, &str)> = Vec::new();
         for key in CONFIG_TOP_LEVEL_KEYS {
-            cases.extend(shapes(key).into_iter().map(|line| (format!("{}{line}\n", base(key)), key)));
+            cases.extend(
+                shapes(key).into_iter().map(|line| (format!("{}{line}\n", base(key)), key)),
+            );
         }
         for key in HOOKS_KEYS {
-            cases.extend(shapes(key).into_iter().map(|line| (format!("{}[hooks]\n{line}\n", base("")), key)));
+            cases.extend(
+                shapes(key).into_iter().map(|line| (format!("{}[hooks]\n{line}\n", base("")), key)),
+            );
         }
 
         let unknown = "an unrecognized key in the top-level config (line 2).";
@@ -1655,17 +1908,26 @@ mod tests {
             (format!("open = true\n{MARK}.x = 1\n"), unknown),
             (format!("open = true\n[{MARK}]\nx = 1\n"), unknown),
             (format!("open = true\n[[{MARK}]]\nx = 1\n"), unknown),
-            (format!("[hooks]\n{MARK} = 1\n"), "an unrecognized key in the [hooks] table (line 2)."),
-            (format!("[hooks]\n\"{MARK}\" = \"a\"\n"), "an unrecognized key in the [hooks] table (line 2)."),
+            (
+                format!("[hooks]\n{MARK} = 1\n"),
+                "an unrecognized key in the [hooks] table (line 2).",
+            ),
+            (
+                format!("[hooks]\n\"{MARK}\" = \"a\"\n"),
+                "an unrecognized key in the [hooks] table (line 2).",
+            ),
             (format!("hooks = {{ {MARK} = 1 }}\n"), unknown_hooks),
             (format!("hooks.{MARK} = 1\n"), unknown_hooks),
         ];
 
         let generated = cases.len();
         let mut refused = 0;
-        let mut refused_at_startup: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        let mut refused_at_startup: std::collections::BTreeSet<&str> =
+            std::collections::BTreeSet::new();
         let mut started: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-        let rows = cases.into_iter().map(|(c, key)| (c, None, Some(key)))
+        let rows = cases
+            .into_iter()
+            .map(|(c, key)| (c, None, Some(key)))
             .chain(keyed.into_iter().map(|(c, e)| (c, Some(e), None)));
         let roots = scratch_root("generated-canary-roots");
         for (row, (contents, expected, key)) in rows.enumerate() {
@@ -1679,10 +1941,25 @@ mod tests {
                 Ok(_) => {
                     prepare(root.to_str().unwrap()).unwrap();
                     let options = serve_options(
-                        None, None, None, None, None, None, None, None, RequestLimitFlags::default(), false,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        RequestLimitFlags::default(),
+                        false,
                         Some(config.clone()),
-                    ).unwrap();
-                    match tokio::time::timeout(std::time::Duration::from_secs(5), server::serve(options)).await {
+                    )
+                    .unwrap();
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        server::serve(options),
+                    )
+                    .await
+                    {
                         Ok(Err(error)) => {
                             refused_at_startup.extend(key);
                             Err(error)
@@ -1703,8 +1980,12 @@ mod tests {
             match (result, expected) {
                 (Err(error), expected) => {
                     refused += 1;
-                    assert!(!error.contains(MARK) && !error.contains(NUMBER),
-                            "{:?}: the refusal quotes the file: {}", contents, error);
+                    assert!(
+                        !error.contains(MARK) && !error.contains(NUMBER),
+                        "{:?}: the refusal quotes the file: {}",
+                        contents,
+                        error
+                    );
                     if let Some(expected) = expected {
                         assert!(error.contains(expected), "{:?}: {}", contents, error);
                     }
@@ -1719,8 +2000,18 @@ mod tests {
         // a value names reaches startup and is refused there.
         assert!(refused > generated / 2, "only {} of {} refused", refused, generated);
         for key in ["root", "warehouses", "addr", "tokens"] {
-            assert!(refused_at_startup.contains(key), "{} was never refused at startup: {:?}", key, refused_at_startup);
-            assert!(!started.contains(key), "a {} row started rather than being refused: {:?}", key, started);
+            assert!(
+                refused_at_startup.contains(key),
+                "{} was never refused at startup: {:?}",
+                key,
+                refused_at_startup
+            );
+            assert!(
+                !started.contains(key),
+                "a {} row started rather than being refused: {:?}",
+                key,
+                started
+            );
         }
     }
 
@@ -1741,42 +2032,110 @@ mod tests {
         type Flags = (Option<String>, Option<String>, Option<String>, Option<String>);
         let none: Flags = (None, None, None, None);
         let rows: Vec<(&str, String, Flags, String)> = vec![
-            ("root", format!("root = '{missing}'\n"), none.clone(),
-             "Error while resolving the folder named by \"root\" in the config file: ".to_string()),
-            ("root", String::new(), (Some(missing.clone()), None, None, None),
-             format!("Error while resolving \"{missing}\": ")),
-            ("warehouses", format!("warehouses = '{missing}'\n"), none.clone(),
-             "Error while resolving the folder named by \"warehouses\" in the config file: ".to_string()),
-            ("warehouses", String::new(), (None, Some(missing.clone()), None, None),
-             format!("Error while resolving \"{missing}\": ")),
-            ("addr", format!("{root_line}addr = \"{bad_addr}\"\n"), none.clone(),
-             "Error while binding the address named by \"addr\" in the config file: ".to_string()),
-            ("addr", root_line.clone(), (None, None, Some(bad_addr.clone()), None),
-             format!("Error while binding \"{bad_addr}\": ")),
-            ("tokens", format!("{root_line}tokens = '{missing}'\n"), none.clone(),
-             "Error while reading the token file named by \"tokens\" in the config file: ".to_string()),
-            ("tokens", root_line.clone(), (None, None, None, Some(missing.clone())),
-             format!("Error while reading the token file \"{missing}\": ")),
+            (
+                "root",
+                format!("root = '{missing}'\n"),
+                none.clone(),
+                "Error while resolving the folder named by \"root\" in the config file: "
+                    .to_string(),
+            ),
+            (
+                "root",
+                String::new(),
+                (Some(missing.clone()), None, None, None),
+                format!("Error while resolving \"{missing}\": "),
+            ),
+            (
+                "warehouses",
+                format!("warehouses = '{missing}'\n"),
+                none.clone(),
+                "Error while resolving the folder named by \"warehouses\" in the config file: "
+                    .to_string(),
+            ),
+            (
+                "warehouses",
+                String::new(),
+                (None, Some(missing.clone()), None, None),
+                format!("Error while resolving \"{missing}\": "),
+            ),
+            (
+                "addr",
+                format!("{root_line}addr = \"{bad_addr}\"\n"),
+                none.clone(),
+                "Error while binding the address named by \"addr\" in the config file: "
+                    .to_string(),
+            ),
+            (
+                "addr",
+                root_line.clone(),
+                (None, None, Some(bad_addr.clone()), None),
+                format!("Error while binding \"{bad_addr}\": "),
+            ),
+            (
+                "tokens",
+                format!("{root_line}tokens = '{missing}'\n"),
+                none.clone(),
+                "Error while reading the token file named by \"tokens\" in the config file: "
+                    .to_string(),
+            ),
+            (
+                "tokens",
+                root_line.clone(),
+                (None, None, None, Some(missing.clone())),
+                format!("Error while reading the token file \"{missing}\": "),
+            ),
         ];
 
-        for (row, (key, contents, (root_flag, warehouses_flag, addr_flag, tokens_flag), expected)) in rows.into_iter().enumerate() {
+        for (
+            row,
+            (key, contents, (root_flag, warehouses_flag, addr_flag, tokens_flag), expected),
+        ) in rows.into_iter().enumerate()
+        {
             let from_config = contents.contains(&missing) || contents.contains(&bad_addr);
             let root = roots.join(row.to_string());
             prepare(root.to_str().unwrap()).unwrap();
             let contents = contents.replace("@ROOT@", root.to_str().unwrap());
             let path = scratch_config("place-origin", &format!("open = true\n{contents}"));
             let options = serve_options(
-                root_flag, warehouses_flag, addr_flag, None, tokens_flag, None, None, None, RequestLimitFlags::default(),
-                false, Some(path.to_str().unwrap().to_string()),
-            ).unwrap();
-            let error = tokio::time::timeout(std::time::Duration::from_secs(30), server::serve(options)).await
-                .unwrap_or_else(|_| panic!("{} (from the config file: {}): started rather than being refused", key, from_config))
-                .unwrap_err();
+                root_flag,
+                warehouses_flag,
+                addr_flag,
+                None,
+                tokens_flag,
+                None,
+                None,
+                None,
+                RequestLimitFlags::default(),
+                false,
+                Some(path.to_str().unwrap().to_string()),
+            )
+            .unwrap();
+            let error =
+                tokio::time::timeout(std::time::Duration::from_secs(30), server::serve(options))
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!(
+                            "{} (from the config file: {}): started rather than being refused",
+                            key, from_config
+                        )
+                    })
+                    .unwrap_err();
             let _ = forklift_core::util::file_utils::remove_file(&path);
 
-            assert!(error.starts_with(&expected), "{} (from the config file: {}): {}", key, from_config, error);
+            assert!(
+                error.starts_with(&expected),
+                "{} (from the config file: {}): {}",
+                key,
+                from_config,
+                error
+            );
             if from_config {
-                assert!(!error.contains("7f3a"), "{}: the refusal quotes the config file: {}", key, error);
+                assert!(
+                    !error.contains("7f3a"),
+                    "{}: the refusal quotes the config file: {}",
+                    key,
+                    error
+                );
             }
         }
         let _ = forklift_core::util::file_utils::remove_dir_all(&roots);
@@ -1794,13 +2153,21 @@ mod tests {
             ("s3cr3t-7f3a", "relative URL without a base"),
             ("svc-user:hunter2-7f3a", "not http or https"),
         ] {
-            let path = scratch_config("hook-swap", &format!(
-                "[hooks]\nauthentication_url = \"{}\"\nauthentication_secret = \"https://hooks.example/auth\"\n", url));
+            let path = scratch_config(
+                "hook-swap",
+                &format!(
+                    "[hooks]\nauthentication_url = \"{}\"\nauthentication_secret = \"https://hooks.example/auth\"\n",
+                    url
+                ),
+            );
             let error = parse_config(path.to_str().unwrap()).unwrap_err();
             let _ = forklift_core::util::file_utils::remove_file(&path);
 
-            let expected = format!("has a \"hooks.authentication_url\" entry that is not an http or https URL \
-                with a host ({}): hook requests are sent to it directly.", reason);
+            let expected = format!(
+                "has a \"hooks.authentication_url\" entry that is not an http or https URL \
+                with a host ({}): hook requests are sent to it directly.",
+                reason
+            );
             assert!(error.contains(&expected), "{}: {}", url, error);
             assert!(!error.contains("7f3a") && !error.contains("svc-user"), "{}: {}", url, error);
         }
@@ -1853,7 +2220,8 @@ mod tests {
 
         let command = <Cli as clap::CommandFactory>::command();
         let serve_command = command.find_subcommand("serve").expect("a \"serve\" subcommand");
-        let arg = serve_command.get_arguments()
+        let arg = serve_command
+            .get_arguments()
             .find(|a| a.get_id().as_str() == "max_body_mb")
             .expect("a \"max_body_mb\" argument");
         let help = arg.get_help().map(|s| s.to_string()).unwrap_or_default();
@@ -1862,7 +2230,8 @@ mod tests {
         assert!(!help.to_lowercase().contains("unlimited"), "{}", help);
 
         let server_md = include_str!("../../../docs/SERVER.md");
-        let line = server_md.lines()
+        let line = server_md
+            .lines()
             .find(|line| line.trim_start().starts_with("max_body_mb"))
             .expect("docs/SERVER.md documents max_body_mb");
 
@@ -1872,7 +2241,11 @@ mod tests {
 
     /// A scratch root for one test, empty.
     fn scratch_root(name: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("forklift-server-main-test-{}-{}", name, std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-server-main-test-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         root
@@ -1918,12 +2291,22 @@ mod tests {
         assert_eq!(refusal(refused).0, forklift_core::error::RefusalCode::CloneIncomplete);
 
         // Without the clone, the folder holds no marker: still no warehouse.
-        forklift_core::util::file_utils::remove_file(forklift_core::util::franchise_utils::record_path(&forklift)).unwrap();
+        forklift_core::util::file_utils::remove_file(
+            forklift_core::util::franchise_utils::record_path(&forklift),
+        )
+        .unwrap();
         let refused = server::open_root(root.to_str().unwrap()).unwrap_err();
         assert_eq!(refusal(refused).0, forklift_core::error::RefusalCode::NotAWarehouse);
 
-        std::fs::write(forklift.join(forklift_core::util::warehouse_utils::FILE_NAME_WAREHOUSE_MARKER), forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\nfull\n")).unwrap();
-        assert_eq!(server::open_root(root.to_str().unwrap()).unwrap().root, std::fs::canonicalize(&root).unwrap());
+        std::fs::write(
+            forklift.join(forklift_core::util::warehouse_utils::FILE_NAME_WAREHOUSE_MARKER),
+            forklift_core::util::warehouse_utils::framed_marker_bytes("format 1\nfull\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            server::open_root(root.to_str().unwrap()).unwrap().root,
+            std::fs::canonicalize(&root).unwrap()
+        );
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     }
@@ -1939,15 +2322,52 @@ mod tests {
         let forklift_name = forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT;
         let cases: [(&str, fn(&std::path::Path), bool); 5] = [
             ("none", |_| (), true),
-            ("empty", |root| std::fs::create_dir_all(root.join(forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap(), true),
-            ("unmarked", |root| std::fs::create_dir_all(root.join(forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT).join("objects")).unwrap(), true),
-            ("bay", |root| {
-                let forklift = root.join(forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT);
-                std::fs::create_dir_all(&forklift).unwrap();
-                std::fs::write(forklift.join(forklift_core::util::bay_utils::FILE_NAME_BAY_REDIRECT), b"x").unwrap();
-            }, false),
+            (
+                "empty",
+                |root| {
+                    std::fs::create_dir_all(
+                        root.join(forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT),
+                    )
+                    .unwrap()
+                },
+                true,
+            ),
+            (
+                "unmarked",
+                |root| {
+                    std::fs::create_dir_all(
+                        root.join(forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT)
+                            .join("objects"),
+                    )
+                    .unwrap()
+                },
+                true,
+            ),
+            (
+                "bay",
+                |root| {
+                    let forklift = root.join(forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT);
+                    std::fs::create_dir_all(&forklift).unwrap();
+                    std::fs::write(
+                        forklift.join(forklift_core::util::bay_utils::FILE_NAME_BAY_REDIRECT),
+                        b"x",
+                    )
+                    .unwrap();
+                },
+                false,
+            ),
             // A file in the folder's place: the older bay format, or anything else.
-            ("file", |root| std::fs::write(root.join(forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT), b"x").unwrap(), true),
+            (
+                "file",
+                |root| {
+                    std::fs::write(
+                        root.join(forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT),
+                        b"x",
+                    )
+                    .unwrap()
+                },
+                true,
+            ),
         ];
 
         for (name, make, prepare_is_the_remedy) in cases {
@@ -1961,13 +2381,32 @@ mod tests {
                 ("gc", gc(root.to_str().unwrap(), 0).unwrap_err()),
             ] {
                 let (code, next_step) = refusal(error);
-                assert_eq!(code, forklift_core::error::RefusalCode::NotAWarehouse, "{} {}", command, name);
                 assert_eq!(
-                    next_step.contains(&format!("\"forklift-server prepare\" with --root \"{}\"", shown.to_string_lossy())),
-                    prepare_is_the_remedy,
-                    "{} {}: {}", command, name, next_step
+                    code,
+                    forklift_core::error::RefusalCode::NotAWarehouse,
+                    "{} {}",
+                    command,
+                    name
                 );
-                assert!(!next_step.contains("\"forklift prepare\"") && !next_step.contains("git import"), "{} {}: {}", command, name, next_step);
+                assert_eq!(
+                    next_step.contains(&format!(
+                        "\"forklift-server prepare\" with --root \"{}\"",
+                        shown.to_string_lossy()
+                    )),
+                    prepare_is_the_remedy,
+                    "{} {}: {}",
+                    command,
+                    name,
+                    next_step
+                );
+                assert!(
+                    !next_step.contains("\"forklift prepare\"")
+                        && !next_step.contains("git import"),
+                    "{} {}: {}",
+                    command,
+                    name,
+                    next_step
+                );
             }
             assert_eq!(listing(&root), before, "{}: nothing written", name);
             assert!(name == "none" || root.join(forklift_name).exists());
@@ -1986,7 +2425,8 @@ mod tests {
     #[test]
     fn the_server_next_steps_work_when_followed() {
         let forklift_name = forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT;
-        let next_step_of = |root: &std::path::Path| refusal(bundle(root.to_str().unwrap()).unwrap_err()).1;
+        let next_step_of =
+            |root: &std::path::Path| refusal(bundle(root.to_str().unwrap()).unwrap_err()).1;
 
         let empty = scratch_root("follow-empty");
         std::fs::create_dir_all(empty.join(forklift_name)).unwrap();
@@ -2000,25 +2440,48 @@ mod tests {
         std::fs::create_dir_all(sub.join(forklift_name)).unwrap();
         let next_step = next_step_of(&sub);
         let shown = std::fs::canonicalize(&warehouse).unwrap();
-        assert!(next_step.starts_with(&format!("Pass --root \"{}\" to use the warehouse there", shown.to_string_lossy())), "{}", next_step);
+        assert!(
+            next_step.starts_with(&format!(
+                "Pass --root \"{}\" to use the warehouse there",
+                shown.to_string_lossy()
+            )),
+            "{}",
+            next_step
+        );
         bundle(shown.to_str().unwrap()).unwrap();
 
         let old = scratch_root("follow-unmarked");
         std::fs::create_dir_all(old.join(forklift_name).join("objects")).unwrap();
         let next_step = next_step_of(&old);
         assert!(next_step.starts_with("Move ") && !next_step.contains("redirect"), "{}", next_step);
-        forklift_core::util::file_utils::rename(old.join(forklift_name), old.join("aside")).unwrap();
+        forklift_core::util::file_utils::rename(old.join(forklift_name), old.join("aside"))
+            .unwrap();
         prepare(old.to_str().unwrap()).unwrap();
         bundle(old.to_str().unwrap()).unwrap();
 
         // A `.forklift` file: bundle and prepare give the same step, neither names a bay, and it works.
         let file = scratch_root("follow-file");
         std::fs::write(file.join(forklift_name), "anything").unwrap();
-        for (command, next_step) in [("bundle", next_step_of(&file)), ("prepare", refusal(prepare(file.to_str().unwrap()).unwrap_err()).1)] {
-            assert!(next_step.starts_with("Move it aside and run \"forklift-server prepare\" with --root"), "{}: {}", command, next_step);
-            assert!(!next_step.contains("bay") && !next_step.contains("belongs"), "{}: {}", command, next_step);
+        for (command, next_step) in [
+            ("bundle", next_step_of(&file)),
+            ("prepare", refusal(prepare(file.to_str().unwrap()).unwrap_err()).1),
+        ] {
+            assert!(
+                next_step
+                    .starts_with("Move it aside and run \"forklift-server prepare\" with --root"),
+                "{}: {}",
+                command,
+                next_step
+            );
+            assert!(
+                !next_step.contains("bay") && !next_step.contains("belongs"),
+                "{}: {}",
+                command,
+                next_step
+            );
         }
-        forklift_core::util::file_utils::rename(file.join(forklift_name), file.join("aside")).unwrap();
+        forklift_core::util::file_utils::rename(file.join(forklift_name), file.join("aside"))
+            .unwrap();
         prepare(file.to_str().unwrap()).unwrap();
         bundle(file.to_str().unwrap()).unwrap();
 

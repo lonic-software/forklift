@@ -8,7 +8,13 @@ use proof_load::oracle::Grade;
 use crate::theme::Palette;
 
 /// Worst first, as the results table sorts: silent, data lost, no remedy, remedy works, healed.
-pub const WORST_FIRST: [Grade; 5] = [Grade::Silent, Grade::DataLost, Grade::RefusedNoRemedy, Grade::RefusedWorkingRemedy, Grade::Healed];
+pub const WORST_FIRST: [Grade; 5] = [
+    Grade::Silent,
+    Grade::DataLost,
+    Grade::RefusedNoRemedy,
+    Grade::RefusedWorkingRemedy,
+    Grade::Healed,
+];
 
 /// A grade's place in `WORST_FIRST`, 0 for the worst: the library's severity, reversed.
 pub fn rank(grade: Grade) -> usize {

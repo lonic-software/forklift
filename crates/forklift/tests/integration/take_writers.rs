@@ -58,8 +58,16 @@ const WRITERS: &[(&str, &str, Class)] = &[
     ("crates/forklift-core/src/util/operation_utils.rs", "recover_operation", Class::Verifies),
     ("crates/forklift-core/src/util/pallet_utils.rs", "update_pallet_head", Class::Primitive),
     ("crates/forklift-core/src/util/pallet_utils.rs", "update_meta_pallet_head", Class::Meta),
-    ("crates/forklift-core/src/util/pallet_utils.rs", "update_pallet_head_checked", Class::Primitive),
-    ("crates/forklift-core/src/util/pallet_utils.rs", "update_pallet_head_locked", Class::Primitive),
+    (
+        "crates/forklift-core/src/util/pallet_utils.rs",
+        "update_pallet_head_checked",
+        Class::Primitive,
+    ),
+    (
+        "crates/forklift-core/src/util/pallet_utils.rs",
+        "update_pallet_head_locked",
+        Class::Primitive,
+    ),
     // A rebuilt or chosen head of a damaged ref is verified as the anchor and office stand now, as
     // undo's is.
     ("crates/forklift-core/src/util/ref_heal.rs", "repair_detected", Class::Verifies),
@@ -98,7 +106,8 @@ fn found_writers() -> Vec<(String, String)> {
 /// `update_pallet_head` to any production function (or remove one), and this fails naming it.
 #[test]
 fn every_pallet_ref_writer_is_classified() {
-    let expected: Vec<(&str, &str)> = WRITERS.iter().map(|(file, function, _)| (*file, *function)).collect();
+    let expected: Vec<(&str, &str)> =
+        WRITERS.iter().map(|(file, function, _)| (*file, *function)).collect();
     let (unlisted, gone) = differences(&found_writers(), &expected);
 
     assert!(
@@ -107,6 +116,7 @@ fn every_pallet_ref_writer_is_classified() {
         history of every local user-pallet head, which is sound only while each writer signs, \
         copies a local head, verifies, or refuses while an anchor is held.\nFound but not listed: \
         {:#?}\nListed but not found: {:#?}",
-        unlisted, gone
+        unlisted,
+        gone
     );
 }

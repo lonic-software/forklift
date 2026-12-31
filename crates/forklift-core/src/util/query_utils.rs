@@ -32,10 +32,6 @@
 //! Core never prints: the engine hands each match to a caller-supplied sink and returns typed
 //! outcome data; the head renders.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{BinaryHeap, HashMap, HashSet};
-use chrono::{DateTime, Utc};
-use serde_json::Value;
 use crate::enums::parcel_action_type::ParcelActionType;
 use crate::error::{CoreError, RefusalCode};
 use crate::model::parcel::Parcel;
@@ -47,6 +43,10 @@ use crate::util::{
     fanout_utils, json_utils, manifest_utils, merge_utils, object_utils, pallet_utils, tag_utils,
     tree_utils,
 };
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use std::cell::{Cell, RefCell};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// The stable code for a rejected predicate, re-exported for the head's error table.
 pub const CODE_QUERY_PREDICATE_INVALID: &str = RefusalCode::QueryPredicateInvalid.as_str();
@@ -364,7 +364,11 @@ impl QueryContext {
                 };
 
                 for attributed in read.tags {
-                    index.by_subject.entry(attributed.tag.subject).or_default().push(attributed.tag.name);
+                    index
+                        .by_subject
+                        .entry(attributed.tag.subject)
+                        .or_default()
+                        .push(attributed.tag.name);
                 }
                 Ok::<_, String>(index)
             })
@@ -388,14 +392,21 @@ impl QueryContext {
     }
 
     fn tags_of(&self, hash: &str) -> &[String] {
-        self.tags.as_ref().and_then(|index| index.by_subject.get(hash)).map(Vec::as_slice).unwrap_or(&[])
+        self.tags
+            .as_ref()
+            .and_then(|index| index.by_subject.get(hash))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     /// Record a parcel's tree hash into the memo — called wherever `run_query` already loads
     /// a parcel body (the seed loop, the parent-enqueue loop), so `touches` almost never has
     /// to load one itself.
     fn remember_tree_hash(&self, hash: &str, tree_hash: &str) {
-        self.tree_hashes.borrow_mut().entry(hash.to_string()).or_insert_with(|| tree_hash.to_string());
+        self.tree_hashes
+            .borrow_mut()
+            .entry(hash.to_string())
+            .or_insert_with(|| tree_hash.to_string());
     }
 
     /// The tree hash of a parcel, from the memo if present, else loaded (and memoized) on the
@@ -446,14 +457,22 @@ impl QueryContext {
     /// Must run on the main walk thread, after a batch's identities are resolved — never
     /// inside `fanout_utils::fanout_map`'s worker threads, which is exactly why this is a
     /// separate pass rather than something `resolve_verified` does inline.
-    fn fill_boundary(&self, hash: &str, resolution: &mut IdentityResolution, office: &OfficeState) -> Result<(), String> {
+    fn fill_boundary(
+        &self,
+        hash: &str,
+        resolution: &mut IdentityResolution,
+        office: &OfficeState,
+    ) -> Result<(), String> {
         if resolution.trust != MatchTrust::SignedRevoked {
             return Ok(());
         }
 
-        let key_id = resolution.signer_key.as_deref()
+        let key_id = resolution
+            .signer_key
+            .as_deref()
             .expect("a signed-revoked resolution always carries its signer key");
-        let key = office.find_key(key_id)
+        let key = office
+            .find_key(key_id)
             .expect("resolve_verified already found this key to classify the signature");
 
         // `vouched` is what forces the walk (memoized in `boundary_memo`) for this engine now —
@@ -611,7 +630,10 @@ impl Leaf {
     /// Whether this leaf needs a signature to answer at all (signer facts have no recorded
     /// fallback: under recorded trust they are refused up front).
     fn is_signer(&self) -> bool {
-        matches!(self, Leaf::SignerKey { .. } | Leaf::SignerOperator { .. } | Leaf::SignerBoundary { .. })
+        matches!(
+            self,
+            Leaf::SignerKey { .. } | Leaf::SignerOperator { .. } | Leaf::SignerBoundary { .. }
+        )
     }
 
     /// Whether this leaf reads `signer.boundary` specifically — the predicate needs the
@@ -718,14 +740,12 @@ fn parse_node(value: &Value, depth: usize, leaves: &mut usize) -> Result<Predica
         )));
     }
 
-    let object = value.as_object().ok_or_else(|| {
-        invalid("Every predicate node must be a JSON object.".to_string())
-    })?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid("Every predicate node must be a JSON object.".to_string()))?;
 
-    let combinators: Vec<&str> = ["all", "any", "not"]
-        .into_iter()
-        .filter(|key| object.contains_key(*key))
-        .collect();
+    let combinators: Vec<&str> =
+        ["all", "any", "not"].into_iter().filter(|key| object.contains_key(*key)).collect();
 
     match combinators.as_slice() {
         [] => {
@@ -741,10 +761,7 @@ fn parse_node(value: &Value, depth: usize, leaves: &mut usize) -> Result<Predica
 
         [combinator] => {
             if object.len() != 1 {
-                return Err(invalid(format!(
-                    "A \"{}\" node must have no other keys.",
-                    combinator
-                )));
+                return Err(invalid(format!("A \"{}\" node must have no other keys.", combinator)));
             }
 
             let inner = &object[*combinator];
@@ -767,7 +784,8 @@ fn parse_node(value: &Value, depth: usize, leaves: &mut usize) -> Result<Predica
         }
 
         _ => Err(invalid(
-            "A predicate node combines with exactly one of \"all\", \"any\" or \"not\".".to_string(),
+            "A predicate node combines with exactly one of \"all\", \"any\" or \"not\"."
+                .to_string(),
         )),
     }
 }
@@ -787,9 +805,9 @@ fn membership_values<'a>(
         "eq" => Ok((false, vec![value])),
         "ne" => Ok((true, vec![value])),
         "in" => {
-            let items = value.as_array().ok_or_else(|| {
-                invalid(format!("\"in\" on \"{}\" takes an array value.", field))
-            })?;
+            let items = value
+                .as_array()
+                .ok_or_else(|| invalid(format!("\"in\" on \"{}\" takes an array value.", field)))?;
             if items.len() > MAX_IN_VALUES {
                 return Err(invalid(format!(
                     "The \"in\" array on \"{}\" has {} values; the maximum is {}.",
@@ -830,7 +848,10 @@ fn hash_prefixes(values: Vec<String>, field: &str) -> Result<Vec<String>, String
 
 /// A `matches` pattern within the glob bound and not empty: an empty pattern is a substring of
 /// every text, so it would match everything; `*` says that on purpose.
-fn glob_pattern<'a>(object: &'a serde_json::Map<String, Value>, field: &str) -> Result<&'a str, String> {
+fn glob_pattern<'a>(
+    object: &'a serde_json::Map<String, Value>,
+    field: &str,
+) -> Result<&'a str, String> {
     let glob = object
         .get("value")
         .and_then(Value::as_str)
@@ -856,21 +877,22 @@ fn string_values(values: Vec<&Value>, field: &str) -> Result<Vec<String>, String
     values
         .into_iter()
         .map(|value| {
-            value.as_str().map(str::to_string).ok_or_else(|| {
-                invalid(format!("\"{}\" compares strings; got {}.", field, value))
-            })
+            value
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| invalid(format!("\"{}\" compares strings; got {}.", field, value)))
         })
         .collect()
 }
 
 /// Parse one RFC 3339 timestamp value.
 fn timestamp(value: &Value, field: &str) -> Result<i64, String> {
-    let text = value.as_str().ok_or_else(|| {
-        invalid(format!("\"{}\" takes an RFC 3339 timestamp string.", field))
-    })?;
-    DateTime::parse_from_rfc3339(text)
-        .map(|parsed| parsed.with_timezone(&Utc).timestamp())
-        .map_err(|_| invalid(format!("\"{}\" is not an RFC 3339 timestamp on \"{}\".", text, field)))
+    let text = value
+        .as_str()
+        .ok_or_else(|| invalid(format!("\"{}\" takes an RFC 3339 timestamp string.", field)))?;
+    DateTime::parse_from_rfc3339(text).map(|parsed| parsed.with_timezone(&Utc).timestamp()).map_err(
+        |_| invalid(format!("\"{}\" is not an RFC 3339 timestamp on \"{}\".", text, field)),
+    )
 }
 
 fn parse_leaf(object: &serde_json::Map<String, Value>) -> Result<Leaf, String> {
@@ -894,12 +916,15 @@ fn parse_leaf(object: &serde_json::Map<String, Value>) -> Result<Leaf, String> {
             .get("value")
             .ok_or_else(|| invalid(format!("The \"{}\" leaf is missing its \"value\".", field)))?;
         match op {
-            "before" => Ok(Leaf::Date { kind, after: None, before: Some(timestamp(value, field)?) }),
+            "before" => {
+                Ok(Leaf::Date { kind, after: None, before: Some(timestamp(value, field)?) })
+            }
             "after" => Ok(Leaf::Date { kind, after: Some(timestamp(value, field)?), before: None }),
             "between" => {
-                let bounds = value.as_array().filter(|bounds| bounds.len() == 2).ok_or_else(|| {
-                    invalid(format!("\"between\" on \"{}\" takes a two-element array.", field))
-                })?;
+                let bounds =
+                    value.as_array().filter(|bounds| bounds.len() == 2).ok_or_else(|| {
+                        invalid(format!("\"between\" on \"{}\" takes a two-element array.", field))
+                    })?;
                 // `between` is inclusive on both ends; before/after are exclusive, so widen
                 // the bounds by one second each way.
                 Ok(Leaf::Date {
@@ -918,7 +943,8 @@ fn parse_leaf(object: &serde_json::Map<String, Value>) -> Result<Leaf, String> {
 
     match field {
         "author.operator" | "stacker.operator" => {
-            let kind = if field.starts_with("author") { ActionKind::Author } else { ActionKind::Stacker };
+            let kind =
+                if field.starts_with("author") { ActionKind::Author } else { ActionKind::Stacker };
             let (negate, values) = membership_values(object, op, field)?;
             Ok(Leaf::RecordedOperator { kind, negate, values: string_values(values, field)? })
         }
@@ -965,7 +991,9 @@ fn parse_leaf(object: &serde_json::Map<String, Value>) -> Result<Leaf, String> {
         "signer.key" => {
             let (negate, values) = membership_values(object, op, field)?;
             if negate {
-                return Err(invalid("The \"signer.key\" field supports \"eq\" and \"in\" only.".to_string()));
+                return Err(invalid(
+                    "The \"signer.key\" field supports \"eq\" and \"in\" only.".to_string(),
+                ));
             }
             Ok(Leaf::SignerKey { prefixes: hash_prefixes(string_values(values, field)?, field)? })
         }
@@ -978,7 +1006,9 @@ fn parse_leaf(object: &serde_json::Map<String, Value>) -> Result<Leaf, String> {
         "signer.boundary" => {
             let (negate, values) = membership_values(object, op, field)?;
             if negate {
-                return Err(invalid("The \"signer.boundary\" field supports \"eq\" and \"in\" only.".to_string()));
+                return Err(invalid(
+                    "The \"signer.boundary\" field supports \"eq\" and \"in\" only.".to_string(),
+                ));
             }
             let values = string_values(values, field)?
                 .into_iter()
@@ -1017,21 +1047,26 @@ fn parse_leaf(object: &serde_json::Map<String, Value>) -> Result<Leaf, String> {
 
         "parents.count" => {
             if op != "eq" {
-                return Err(invalid("The \"parents.count\" field supports \"eq\" only.".to_string()));
+                return Err(invalid(
+                    "The \"parents.count\" field supports \"eq\" only.".to_string(),
+                ));
             }
-            let value = object
-                .get("value")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| invalid("\"parents.count\" compares a non-negative integer.".to_string()))?;
+            let value = object.get("value").and_then(Value::as_u64).ok_or_else(|| {
+                invalid("\"parents.count\" compares a non-negative integer.".to_string())
+            })?;
             Ok(Leaf::ParentsCount { value: value as usize })
         }
 
         "parcel" => {
             let (negate, values) = membership_values(object, op, field)?;
             if negate {
-                return Err(invalid("The \"parcel\" field supports \"eq\" and \"in\" only.".to_string()));
+                return Err(invalid(
+                    "The \"parcel\" field supports \"eq\" and \"in\" only.".to_string(),
+                ));
             }
-            Ok(Leaf::ParcelPrefix { prefixes: hash_prefixes(string_values(values, field)?, field)? })
+            Ok(Leaf::ParcelPrefix {
+                prefixes: hash_prefixes(string_values(values, field)?, field)?,
+            })
         }
 
         "provenance.model" | "provenance.tool" | "provenance.session" => {
@@ -1059,19 +1094,22 @@ fn parse_leaf(object: &serde_json::Map<String, Value>) -> Result<Leaf, String> {
         "tag" => {
             let (negate, values) = membership_values(object, op, field)?;
             if negate {
-                return Err(invalid("The \"tag\" field supports \"eq\" and \"in\" only.".to_string()));
+                return Err(invalid(
+                    "The \"tag\" field supports \"eq\" and \"in\" only.".to_string(),
+                ));
             }
             Ok(Leaf::Tag { values: string_values(values, field)? })
         }
 
         "path" => {
             if op != "touches" {
-                return Err(invalid("The \"path\" field supports the \"touches\" operator only.".to_string()));
+                return Err(invalid(
+                    "The \"path\" field supports the \"touches\" operator only.".to_string(),
+                ));
             }
-            let raw = object
-                .get("value")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid("\"path\" touches a warehouse-relative path string.".to_string()))?;
+            let raw = object.get("value").and_then(Value::as_str).ok_or_else(|| {
+                invalid("\"path\" touches a warehouse-relative path string.".to_string())
+            })?;
             // An empty string would resolve to the current directory, which at the root is the
             // whole warehouse; that reading is spelled ".", never "".
             if raw.is_empty() {
@@ -1082,8 +1120,9 @@ fn parse_leaf(object: &serde_json::Map<String, Value>) -> Result<Leaf, String> {
             // The same normalization every other path-taking command uses, so `--touches foo`
             // and `--touches ./foo/` (and the equivalent `--where` leaf) agree on one key —
             // both the CLI flag and a raw `--where` payload route through this same parser.
-            let normalized = WarehousePath::from_user_input(raw)
-                .map_err(|error| invalid(format!("\"path\" is not a valid warehouse path: {}", error)))?;
+            let normalized = WarehousePath::from_user_input(raw).map_err(|error| {
+                invalid(format!("\"path\" is not a valid warehouse path: {}", error))
+            })?;
             Ok(Leaf::Touches { path: normalized.as_key().to_string() })
         }
 
@@ -1278,9 +1317,15 @@ fn evaluate_leaf(
             // No forge-proof identity exists: an identity test neither matches nor
             // negation-matches — three-valued honesty, not silent exclusion or inclusion.
             IdentityFacts::Unknowable => return Ok(Truth::Unknown),
-            IdentityFacts::Resolved { operator, class, supervisor, role, signer_key, trust, boundary } => {
-                (*operator, *class, *supervisor, *role, *signer_key, *trust, *boundary)
-            }
+            IdentityFacts::Resolved {
+                operator,
+                class,
+                supervisor,
+                role,
+                signer_key,
+                trust,
+                boundary,
+            } => (*operator, *class, *supervisor, *role, *signer_key, *trust, *boundary),
         };
 
         return Ok(match leaf {
@@ -1339,9 +1384,8 @@ fn evaluate_leaf(
 
     Ok(match leaf {
         Leaf::RecordedOperator { kind, negate, values } => {
-            let any = actions_of(parcel, *kind).any(|(operator, _)| {
-                values.iter().any(|value| value == operator)
-            });
+            let any = actions_of(parcel, *kind)
+                .any(|(operator, _)| values.iter().any(|value| value == operator));
             Truth::of(any != *negate)
         }
 
@@ -1358,7 +1402,10 @@ fn evaluate_leaf(
                 .as_deref()
                 .is_some_and(|description| glob_match(glob, description));
             let in_actions = parcel.actions.iter().any(|action| {
-                action.description.as_deref().is_some_and(|description| glob_match(glob, description))
+                action
+                    .description
+                    .as_deref()
+                    .is_some_and(|description| glob_match(glob, description))
             });
             Truth::of(in_parcel || in_actions)
         }
@@ -1386,12 +1433,15 @@ fn evaluate_leaf(
                     // the same shape as `SignerOperator`/`RecordedOperator`.
                     let (any, negate) = match test {
                         ProvenanceTest::Membership { negate, values } => (
-                            records.iter()
-                                .any(|record| values.iter().any(|v| v == provenance_field_value(*field, record))),
+                            records.iter().any(|record| {
+                                values.iter().any(|v| v == provenance_field_value(*field, record))
+                            }),
                             *negate,
                         ),
                         ProvenanceTest::Matches { glob } => (
-                            records.iter().any(|record| glob_match(glob, provenance_field_value(*field, record))),
+                            records.iter().any(|record| {
+                                glob_match(glob, provenance_field_value(*field, record))
+                            }),
                             false,
                         ),
                     };
@@ -1425,7 +1475,9 @@ fn evaluate_leaf(
 
         // `Touches` is handled above (it may need to read a tree, hence the early return);
         // it can never reach this match.
-        _ => unreachable!("identity leaves are handled above; touches is handled before this match"),
+        _ => {
+            unreachable!("identity leaves are handled above; touches is handled before this match")
+        }
     })
 }
 
@@ -1661,8 +1713,7 @@ pub fn run_query(
     // at the limit (cursor = the sorted frontier plus any still-undecided survivors).
     macro_rules! outcome_at_limit {
         ($leftover:expr) => {{
-            let mut frontier: Vec<String> =
-                heap.into_iter().map(|(_, hash)| hash).collect();
+            let mut frontier: Vec<String> = heap.into_iter().map(|(_, hash)| hash).collect();
             frontier.extend($leftover);
             frontier.sort();
             frontier.dedup();
@@ -1706,8 +1757,7 @@ pub fn run_query(
 
         // Phase 1: prune on what needs no identity. An identity leaf reads Unknown (or, under
         // recorded trust, the recorded facts — pruning early there is the mode's stated point).
-        let recorded_resolution =
-            (!verified).then(|| resolve_recorded(&parcel, office));
+        let recorded_resolution = (!verified).then(|| resolve_recorded(&parcel, office));
         let phase1_facts = match &recorded_resolution {
             Some(resolution) => identity_facts(resolution),
             None => IdentityFacts::Unresolved,
@@ -1732,7 +1782,9 @@ pub fn run_query(
             let tags = ctx.tags_of(&hash).to_vec();
             if !on_match(QueryMatch { hash, parcel, identity: resolution, provenance, tags }) {
                 return Ok(QueryOutcome {
-                    next: None, walked, matched,
+                    next: None,
+                    walked,
+                    matched,
                     out_of_scope: ctx.out_of_scope.get(),
                     provenance_present: ctx.provenance.is_some(),
                     tags_present: ctx.tags.is_some(),
@@ -1767,7 +1819,9 @@ pub fn run_query(
             let tags = ctx.tags_of(&hash).to_vec();
             if !on_match(QueryMatch { hash, parcel, identity: resolution, provenance, tags }) {
                 return Ok(QueryOutcome {
-                    next: None, walked, matched,
+                    next: None,
+                    walked,
+                    matched,
                     out_of_scope: ctx.out_of_scope.get(),
                     provenance_present: ctx.provenance.is_some(),
                     tags_present: ctx.tags.is_some(),
@@ -1795,8 +1849,13 @@ pub fn run_query(
                 if needs_boundary_for_eval {
                     ctx.fill_boundary(&hash, &mut resolution, office)?;
                 }
-                let verdict =
-                    evaluate(&params.predicate, &hash, &parcel, &identity_facts(&resolution), &ctx)?;
+                let verdict = evaluate(
+                    &params.predicate,
+                    &hash,
+                    &parcel,
+                    &identity_facts(&resolution),
+                    &ctx,
+                )?;
                 if verdict != Truth::True {
                     continue;
                 }
@@ -1808,7 +1867,9 @@ pub fn run_query(
                 let tags = ctx.tags_of(&hash).to_vec();
                 if !on_match(QueryMatch { hash, parcel, identity: resolution, provenance, tags }) {
                     return Ok(QueryOutcome {
-                        next: None, walked, matched,
+                        next: None,
+                        walked,
+                        matched,
                         out_of_scope: ctx.out_of_scope.get(),
                         provenance_present: ctx.provenance.is_some(),
                         tags_present: ctx.tags.is_some(),
@@ -1833,7 +1894,8 @@ pub fn run_query(
         if needs_boundary_for_eval {
             ctx.fill_boundary(&hash, &mut resolution, office)?;
         }
-        let verdict = evaluate(&params.predicate, &hash, &parcel, &identity_facts(&resolution), &ctx)?;
+        let verdict =
+            evaluate(&params.predicate, &hash, &parcel, &identity_facts(&resolution), &ctx)?;
         if verdict != Truth::True {
             continue;
         }
@@ -1845,7 +1907,9 @@ pub fn run_query(
         let tags = ctx.tags_of(&hash).to_vec();
         if !on_match(QueryMatch { hash, parcel, identity: resolution, provenance, tags }) {
             return Ok(QueryOutcome {
-                next: None, walked, matched,
+                next: None,
+                walked,
+                matched,
                 out_of_scope: ctx.out_of_scope.get(),
                 provenance_present: ctx.provenance.is_some(),
                 tags_present: ctx.tags.is_some(),
@@ -1858,7 +1922,9 @@ pub fn run_query(
     }
 
     Ok(QueryOutcome {
-        next: None, walked, matched,
+        next: None,
+        walked,
+        matched,
         out_of_scope: ctx.out_of_scope.get(),
         provenance_present: ctx.provenance.is_some(),
         tags_present: ctx.tags.is_some(),
@@ -1872,27 +1938,17 @@ fn resolve_batch(
     office: &OfficeState,
 ) -> Result<Vec<IdentityResolution>, String> {
     if survivors.len() < PHASE2_BATCH {
-        return survivors
-            .iter()
-            .map(|(hash, _)| resolve_verified(hash, office))
-            .collect();
+        return survivors.iter().map(|(hash, _)| resolve_verified(hash, office)).collect();
     }
 
     let hashes: Vec<String> = survivors.iter().map(|(hash, _)| hash.clone()).collect();
-    fanout_utils::fanout_map(&hashes, |hash| resolve_verified(hash, office))
-        .into_iter()
-        .collect()
+    fanout_utils::fanout_map(&hashes, |hash| resolve_verified(hash, office)).into_iter().collect()
 }
 
 /// The latest action timestamp of a parcel (Unix seconds) — the walk's newest-first order,
 /// same as history's (recorded, honesty caveat and all).
 fn latest_action_timestamp(parcel: &Parcel) -> i64 {
-    parcel
-        .actions
-        .iter()
-        .map(|action| action.timestamp.timestamp())
-        .max()
-        .unwrap_or(0)
+    parcel.actions.iter().map(|action| action.timestamp.timestamp()).max().unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -1946,19 +2002,29 @@ mod tests {
         let truth = leaf("is_merge", "eq", Value::Bool(true));
         let conjunction = |count: usize| serde_json::json!({ "all": vec![truth.clone(); count] });
         assert!(parse_value(&conjunction(MAX_PREDICATE_LEAVES)).is_ok(), "leaves at the limit");
-        assert!(refusal_message(parse_value(&conjunction(MAX_PREDICATE_LEAVES + 1))).contains("leaves"));
+        assert!(
+            refusal_message(parse_value(&conjunction(MAX_PREDICATE_LEAVES + 1))).contains("leaves")
+        );
 
         let operators = |count: usize| {
             let values: Vec<Value> = (0..count).map(|i| Value::String(i.to_string())).collect();
             leaf("author.operator", "in", Value::Array(values))
         };
         assert!(parse_value(&operators(MAX_IN_VALUES)).is_ok(), "an in array at the limit");
-        assert!(refusal_message(parse_value(&operators(MAX_IN_VALUES + 1))).contains("the maximum is"));
+        assert!(
+            refusal_message(parse_value(&operators(MAX_IN_VALUES + 1))).contains("the maximum is")
+        );
 
         // Counted in characters, not bytes: a two-byte character at the limit is admitted.
         let pattern = |text: String| leaf("description", "matches", Value::String(text));
-        assert!(parse_value(&pattern("\u{e9}".repeat(MAX_GLOB_CHARS))).is_ok(), "a glob at the limit");
-        assert!(refusal_message(parse_value(&pattern("x".repeat(MAX_GLOB_CHARS + 1)))).contains("longer"));
+        assert!(
+            parse_value(&pattern("\u{e9}".repeat(MAX_GLOB_CHARS))).is_ok(),
+            "a glob at the limit"
+        );
+        assert!(
+            refusal_message(parse_value(&pattern("x".repeat(MAX_GLOB_CHARS + 1))))
+                .contains("longer")
+        );
 
         let small = truth.to_string();
         let padded = |bytes: usize| format!("{}{}", small, " ".repeat(bytes - small.len()));
@@ -1982,26 +2048,43 @@ mod tests {
     fn hash_prefixes_take_only_the_lower_case_hex_spelling() {
         for field in ["parcel", "signer.key"] {
             for good in ["9".to_string(), "0123456789abcdef".to_string(), "f".repeat(64)] {
-                assert!(parse_value(&leaf(field, "eq", Value::String(good.clone()))).is_ok(), "{field} {good}");
+                assert!(
+                    parse_value(&leaf(field, "eq", Value::String(good.clone()))).is_ok(),
+                    "{field} {good}"
+                );
             }
             // Empty would match every hash; the others would match none.
-            for bad in ["".to_string(), "9F".to_string(), "9g".to_string(), " 9".to_string(), "f".repeat(65)] {
-                let message = refusal_message(parse_value(&leaf(field, "eq", Value::String(bad.clone()))));
+            for bad in [
+                "".to_string(),
+                "9F".to_string(),
+                "9g".to_string(),
+                " 9".to_string(),
+                "f".repeat(65),
+            ] {
+                let message =
+                    refusal_message(parse_value(&leaf(field, "eq", Value::String(bad.clone()))));
                 assert!(message.contains("lower-case hex"), "{field} {bad:?}: {message}");
             }
             let mixed = serde_json::json!(["9f", ""]);
-            assert!(refusal_message(parse_value(&leaf(field, "in", mixed))).contains("lower-case hex"));
+            assert!(
+                refusal_message(parse_value(&leaf(field, "in", mixed))).contains("lower-case hex")
+            );
         }
     }
 
     #[test]
     fn an_empty_pattern_or_path_is_refused_never_read_as_everything() {
         for field in ["description", "provenance.model", "provenance.tool", "provenance.session"] {
-            let empty = refusal_message(parse_value(&leaf(field, "matches", Value::String(String::new()))));
+            let empty =
+                refusal_message(parse_value(&leaf(field, "matches", Value::String(String::new()))));
             assert!(empty.contains("is empty"), "{field}: {empty}");
-            assert!(parse_value(&leaf(field, "matches", Value::String("*".to_string()))).is_ok(), "{field}");
+            assert!(
+                parse_value(&leaf(field, "matches", Value::String("*".to_string()))).is_ok(),
+                "{field}"
+            );
         }
-        let empty = refusal_message(parse_value(&leaf("path", "touches", Value::String(String::new()))));
+        let empty =
+            refusal_message(parse_value(&leaf("path", "touches", Value::String(String::new()))));
         assert!(empty.contains("\"path\" is empty"), "{empty}");
     }
 
@@ -2015,9 +2098,13 @@ mod tests {
         assert!(refusal_message(parse_conjunction(&flags, Some(&past))).contains("deeper"));
 
         let truth = leaf("is_merge", "eq", Value::Bool(true));
-        let fill = |count: usize| serde_json::json!({ "all": vec![truth.clone(); count] }).to_string();
+        let fill =
+            |count: usize| serde_json::json!({ "all": vec![truth.clone(); count] }).to_string();
         assert!(parse_conjunction(&flags, Some(&fill(MAX_PREDICATE_LEAVES - 1))).is_ok());
-        assert!(refusal_message(parse_conjunction(&flags, Some(&fill(MAX_PREDICATE_LEAVES)))).contains("leaves"));
+        assert!(
+            refusal_message(parse_conjunction(&flags, Some(&fill(MAX_PREDICATE_LEAVES))))
+                .contains("leaves")
+        );
 
         // The payload goes through the strict read and the byte bound too.
         let twice = r#"{"all": [], "all": []}"#;
@@ -2031,7 +2118,10 @@ mod tests {
     fn reference_glob(pattern: &[char], text: &[char]) -> bool {
         match pattern.first() {
             None => text.is_empty(),
-            Some('*') => reference_glob(&pattern[1..], text) || (!text.is_empty() && reference_glob(pattern, &text[1..])),
+            Some('*') => {
+                reference_glob(&pattern[1..], text)
+                    || (!text.is_empty() && reference_glob(pattern, &text[1..]))
+            }
             Some('?') => !text.is_empty() && reference_glob(&pattern[1..], &text[1..]),
             Some(c) => text.first() == Some(c) && reference_glob(&pattern[1..], &text[1..]),
         }
@@ -2061,7 +2151,10 @@ mod tests {
             let pattern: String = (0..rng.below(9)).map(|_| alphabet[rng.below(4)]).collect();
             let text: String = (0..rng.below(9)).map(|_| alphabet[rng.below(2)]).collect();
             let expected = if pattern.contains(['*', '?']) {
-                reference_glob(&pattern.chars().collect::<Vec<_>>(), &text.chars().collect::<Vec<_>>())
+                reference_glob(
+                    &pattern.chars().collect::<Vec<_>>(),
+                    &text.chars().collect::<Vec<_>>(),
+                )
             } else {
                 text.contains(&pattern)
             };
@@ -2149,12 +2242,14 @@ mod tests {
 
         // Unresolved identity: not(Unknown) stays Unknown — the parcel survives to phase 2
         // rather than being pruned on a value nobody verified.
-        let verdict = evaluate(&predicate, "abc", &parcel, &IdentityFacts::Unresolved, &ctx).unwrap();
+        let verdict =
+            evaluate(&predicate, "abc", &parcel, &IdentityFacts::Unresolved, &ctx).unwrap();
         assert!(verdict == Truth::Unknown);
 
         // An unsigned parcel resolves to Unknowable: still Unknown, so an identity query
         // neither matches nor negation-matches it.
-        let verdict = evaluate(&predicate, "abc", &parcel, &IdentityFacts::Unknowable, &ctx).unwrap();
+        let verdict =
+            evaluate(&predicate, "abc", &parcel, &IdentityFacts::Unknowable, &ctx).unwrap();
         assert!(verdict == Truth::Unknown);
     }
 
@@ -2200,7 +2295,12 @@ mod tests {
 
     #[test]
     fn a_tag_or_provenance_entry_that_cannot_be_read_is_unknown_never_an_absence() {
-        let parcel = Parcel { tree_hash: String::new(), parents: Vec::new(), actions: Vec::new(), description: None };
+        let parcel = Parcel {
+            tree_hash: String::new(),
+            parents: Vec::new(),
+            actions: Vec::new(),
+            description: None,
+        };
         let (tagged, other) = ("a".repeat(64), "b".repeat(64));
 
         let mut tags = TagIndex::default();
@@ -2208,9 +2308,15 @@ mod tests {
         tags.unreadable.insert("v2.0".to_string());
 
         let mut provenance = ProvenanceIndex::default();
-        provenance.records.insert(other.clone(), vec![ProvenanceRecord {
-            model: "m".to_string(), tool: Some("cli".to_string()), session: None, recorded_at: 1,
-        }]);
+        provenance.records.insert(
+            other.clone(),
+            vec![ProvenanceRecord {
+                model: "m".to_string(),
+                tool: Some("cli".to_string()),
+                session: None,
+                recorded_at: 1,
+            }],
+        );
 
         let ctx = QueryContext {
             provenance: Some(provenance),
@@ -2222,16 +2328,31 @@ mod tests {
         };
 
         let truth = |predicate: Value, hash: &str| {
-            evaluate(&parse_value(&predicate).unwrap(), hash, &parcel, &IdentityFacts::Unresolved, &ctx).unwrap()
+            evaluate(
+                &parse_value(&predicate).unwrap(),
+                hash,
+                &parcel,
+                &IdentityFacts::Unresolved,
+                &ctx,
+            )
+            .unwrap()
         };
 
-        assert!(truth(leaf("tag", "eq", Value::String("v1.0".to_string())), &tagged) == Truth::True);
-        assert!(truth(leaf("tag", "eq", Value::String("v1.0".to_string())), &other) == Truth::False);
-        assert!(truth(leaf("tag", "eq", Value::String("v2.0".to_string())), &other) == Truth::Unknown);
-        let not_v2 = serde_json::json!({"not": leaf("tag", "eq", Value::String("v2.0".to_string()))});
+        assert!(
+            truth(leaf("tag", "eq", Value::String("v1.0".to_string())), &tagged) == Truth::True
+        );
+        assert!(
+            truth(leaf("tag", "eq", Value::String("v1.0".to_string())), &other) == Truth::False
+        );
+        assert!(
+            truth(leaf("tag", "eq", Value::String("v2.0".to_string())), &other) == Truth::Unknown
+        );
+        let not_v2 =
+            serde_json::json!({"not": leaf("tag", "eq", Value::String("v2.0".to_string()))});
         assert!(truth(not_v2, &other) == Truth::Unknown);
 
-        let tool = |op: &str, value: &str| leaf("provenance.tool", op, Value::String(value.to_string()));
+        let tool =
+            |op: &str, value: &str| leaf("provenance.tool", op, Value::String(value.to_string()));
         assert!(truth(tool("eq", "other"), &other) == Truth::False);
         assert!(truth(tool("ne", "other"), &other) == Truth::True);
 
@@ -2239,7 +2360,14 @@ mod tests {
         let mut ctx = ctx;
         ctx.provenance.as_mut().unwrap().incomplete.insert(other.clone());
         let truth = |predicate: Value, hash: &str| {
-            evaluate(&parse_value(&predicate).unwrap(), hash, &parcel, &IdentityFacts::Unresolved, &ctx).unwrap()
+            evaluate(
+                &parse_value(&predicate).unwrap(),
+                hash,
+                &parcel,
+                &IdentityFacts::Unresolved,
+                &ctx,
+            )
+            .unwrap()
         };
 
         assert!(truth(tool("eq", "other"), &other) == Truth::Unknown);

@@ -10,13 +10,20 @@ use std::process::Command;
 #[test]
 fn proof_load_depends_on_no_forklift_crate() {
     let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
-    let output = Command::new(env!("CARGO")).args(["metadata", "--format-version", "1", "--manifest-path", manifest])
-        .output().expect("cargo metadata runs");
+    let output = Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--manifest-path", manifest])
+        .output()
+        .expect("cargo metadata runs");
     assert!(output.status.success(), "cargo metadata: {}", String::from_utf8_lossy(&output.stderr));
 
     let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let packages = metadata["packages"].as_array().unwrap();
-    let id_of = |name: &str| packages.iter().find(|package| package["name"] == name).map(|package| package["id"].as_str().unwrap().to_string());
+    let id_of = |name: &str| {
+        packages
+            .iter()
+            .find(|package| package["name"] == name)
+            .map(|package| package["id"].as_str().unwrap().to_string())
+    };
     let root = id_of("proof-load").expect("proof-load is in the workspace");
 
     let nodes = metadata["resolve"]["nodes"].as_array().unwrap();
@@ -26,7 +33,10 @@ fn proof_load_depends_on_no_forklift_crate() {
         if !seen.insert(id.clone()) {
             continue;
         }
-        let node = nodes.iter().find(|node| node["id"] == id.as_str()).expect("every reached id has a node");
+        let node = nodes
+            .iter()
+            .find(|node| node["id"] == id.as_str())
+            .expect("every reached id has a node");
         for dependency in node["deps"].as_array().unwrap() {
             stack.push(dependency["pkg"].as_str().unwrap().to_string());
         }

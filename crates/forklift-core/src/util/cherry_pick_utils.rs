@@ -14,15 +14,15 @@
 //! The state lives in the bay (a pick in progress belongs to the bay resolving it),
 //! mutually exclusive with a consolidation.
 
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 use crate::enums::parcel_action_type::ParcelActionType;
 use crate::globals::bay_root;
 use crate::model::operator::Operator;
-use crate::util::{merge_utils, object_utils, record_utils};
 use crate::util::merge_state_heal::{self, MergeRecord};
 use crate::util::merge_utils::Unusable;
 use crate::util::taint_utils::{Checkout, DurablePath};
+use crate::util::{merge_utils, object_utils, record_utils};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 /// The name of the cherry-pick-state file (inside the bay root). While a pick is in
 /// progress (its merge left conflicts), it records the source parcel, the head and pallet the pick
@@ -85,33 +85,41 @@ pub fn read_state() -> Result<Option<CherryPickState>, String> {
 /// * `dir` - The bay's state directory.
 pub fn read_state_in(dir: &Path) -> Result<Option<CherryPickState>, String> {
     let path = dir.join(FILE_NAME_CHERRY_PICK);
-    let found = |reason: &str| format!("The pick state file \"{}\" {}", path.to_string_lossy(), reason);
-    let damaged = |reason: String| merge_state_heal::damaged_in(dir, &found(&reason), MergeRecord::Pick, None);
+    let found =
+        |reason: &str| format!("The pick state file \"{}\" {}", path.to_string_lossy(), reason);
+    let damaged = |reason: String| {
+        merge_state_heal::damaged_in(dir, &found(&reason), MergeRecord::Pick, None)
+    };
 
-    let Some(bytes) = merge_utils::read_record_bytes(&path).map_err(|e| e.map_or_else(|e| e, &damaged))? else {
+    let Some(bytes) =
+        merge_utils::read_record_bytes(&path).map_err(|e| e.map_or_else(|e| e, &damaged))?
+    else {
         return Ok(None);
     };
 
     match parse_state(&bytes) {
         Ok(state) => Ok(Some(state)),
-        Err(Unusable::Newer(reason)) => Err(format!("{} Use the Forklift that wrote it.", found(&reason))),
+        Err(Unusable::Newer(reason)) => {
+            Err(format!("{} Use the Forklift that wrote it.", found(&reason)))
+        }
         Err(Unusable::Damaged(reason)) => Err(damaged(reason)),
     }
 }
 
 /// Parse the bytes of a cherry-pick-state file, or of its copy.
 pub(crate) fn parse_state(bytes: &[u8]) -> Result<CherryPickState, Unusable> {
-    let entries = record_utils::from_bytes(bytes, CHERRY_PICK_RECORD, CHERRY_PICK_VERSION).map_err(|e| {
-        match e.is_newer(CHERRY_PICK_RECORD, CHERRY_PICK_VERSION) {
+    let entries = record_utils::from_bytes(bytes, CHERRY_PICK_RECORD, CHERRY_PICK_VERSION)
+        .map_err(|e| match e.is_newer(CHERRY_PICK_RECORD, CHERRY_PICK_VERSION) {
             true => Unusable::Newer(e.describe()),
             false => Unusable::Damaged(e.describe()),
-        }
-    })?;
+        })?;
 
     let malformed = || Unusable::Damaged("is malformed.".to_string());
 
     let mut entries = entries.into_iter();
-    let (Some(source), Some(our_head), Some(our_pallet)) = (entries.next(), entries.next(), entries.next()) else {
+    let (Some(source), Some(our_head), Some(our_pallet)) =
+        (entries.next(), entries.next(), entries.next())
+    else {
         return Err(malformed());
     };
     let description = entries.next();
@@ -119,7 +127,8 @@ pub(crate) fn parse_state(bytes: &[u8]) -> Result<CherryPickState, Unusable> {
         return Err(malformed());
     }
 
-    let is_valid = object_utils::is_object_hash(&source) && object_utils::is_object_hash(&our_head)
+    let is_valid = object_utils::is_object_hash(&source)
+        && object_utils::is_object_hash(&our_head)
         && crate::util::pallet_utils::validate_pallet_name(&our_pallet).is_ok();
 
     if !is_valid {
@@ -139,13 +148,17 @@ pub(crate) fn parse_state(bytes: &[u8]) -> Result<CherryPickState, Unusable> {
 /// * `Err(String)` - If the file could not be written.
 pub fn write_state(state: &CherryPickState) -> Result<(), String> {
     let checkout = Checkout::active();
-    merge_utils::write_record_and_copy(&DurablePath::cherry_pick(&checkout), &DurablePath::cherry_pick_copy(&checkout),
-        &state_bytes(state))
+    merge_utils::write_record_and_copy(
+        &DurablePath::cherry_pick(&checkout),
+        &DurablePath::cherry_pick_copy(&checkout),
+        &state_bytes(state),
+    )
 }
 
 /// The bytes [`write_state`] writes for `state`.
 pub(crate) fn state_bytes(state: &CherryPickState) -> Vec<u8> {
-    let mut entries = vec![state.source.as_str(), state.our_head.as_str(), state.our_pallet.as_str()];
+    let mut entries =
+        vec![state.source.as_str(), state.our_head.as_str(), state.our_pallet.as_str()];
     entries.extend(state.description.as_deref());
 
     record_utils::to_bytes(CHERRY_PICK_RECORD, CHERRY_PICK_VERSION, entries)
@@ -178,7 +191,8 @@ pub fn collect_source_authors(source: &str, picker: &Operator) -> Result<Vec<Ope
 
     for action in parcel.actions {
         if matches!(action.action, ParcelActionType::Author)
-            && seen.insert(action.operator.identifier.clone()) {
+            && seen.insert(action.operator.identifier.clone())
+        {
             authors.push(action.operator);
         }
     }
@@ -196,7 +210,11 @@ mod tests {
     use crate::util::file_utils;
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("forklift-pick-state-{}-{}", tag, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-pick-state-{}-{}",
+            tag,
+            std::process::id()
+        ));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -257,8 +275,17 @@ mod tests {
         let bad_head = [good.source.as_str(), "not-a-hash", "main"];
 
         for entries in [&short[..], &long[..], &bad_head[..]] {
-            write(&dir, &record_utils::to_bytes(CHERRY_PICK_RECORD, CHERRY_PICK_VERSION, entries.iter().copied()));
-            let error = read_state_in(&dir).err().unwrap_or_else(|| panic!("{:?} must be refused", entries));
+            write(
+                &dir,
+                &record_utils::to_bytes(
+                    CHERRY_PICK_RECORD,
+                    CHERRY_PICK_VERSION,
+                    entries.iter().copied(),
+                ),
+            );
+            let error = read_state_in(&dir)
+                .err()
+                .unwrap_or_else(|| panic!("{:?} must be refused", entries));
             assert!(error.contains("is malformed"), "{}", error);
         }
         let _ = file_utils::remove_dir_all(&dir);

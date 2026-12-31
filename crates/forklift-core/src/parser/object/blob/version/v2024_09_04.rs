@@ -11,15 +11,14 @@ use crate::model::blob::Blob;
 /// * `Ok(Blob)`    - The parsed blob object.
 /// * `Err(String)` - The error message.
 pub fn parse(offset: usize, input: &[u8]) -> Result<Blob, String> {
-    let payload = input.get(offset..).ok_or_else(|| format!(
-        "Blob object is truncated: the header ends past the object's {} bytes.", input.len()
-    ))?;
+    let payload = input.get(offset..).ok_or_else(|| {
+        format!(
+            "Blob object is truncated: the header ends past the object's {} bytes.",
+            input.len()
+        )
+    })?;
 
-    Ok (
-        Blob {
-            content: payload.to_vec()
-        }
-    )
+    Ok(Blob { content: payload.to_vec() })
 }
 
 #[cfg(test)]

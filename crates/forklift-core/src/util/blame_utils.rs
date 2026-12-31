@@ -16,8 +16,8 @@
 //! side line (its second parent) are attributed to the merge — the honest limit of a
 //! first-parent walk, and the natural reading of "where did this line enter this pallet".
 
-use std::collections::HashMap;
 use crate::util::{graph_utils, lcs, object_utils};
+use std::collections::HashMap;
 
 /// The most steps the search for one version's match may take (see
 /// [`lcs::myers_matches_within`]), a fraction of a second per version; it bounds each version,
@@ -65,16 +65,20 @@ pub fn blame(head: &str, path: &str) -> Result<FileBlame, String> {
     let head_tree = object_utils::load_parcel(head)?.tree_hash;
 
     match object_utils::resolve_tree_file(&head_tree, path)? {
-        None => return Err(format!(
-            "There is no file \"{}\" at that revision (it may be a directory, or not exist there).",
-            path
-        )),
+        None => {
+            return Err(format!(
+                "There is no file \"{}\" at that revision (it may be a directory, or not exist there).",
+                path
+            ));
+        }
         // A chunked file is an opaque binary — there are no lines to attribute. Refuse loudly
         // from the tree entry type alone (no object load), the way `diff` reports it as binary.
-        Some((_, item_type)) if item_type.is_chunked() => return Err(format!(
-            "\"{}\" is a large binary file (stored in chunks); blame is only available for text files.",
-            path
-        )),
+        Some((_, item_type)) if item_type.is_chunked() => {
+            return Err(format!(
+                "\"{}\" is a large binary file (stored in chunks); blame is only available for text files.",
+                path
+            ));
+        }
         Some(_) => {}
     }
 
@@ -104,7 +108,10 @@ pub fn blame(head: &str, path: &str) -> Result<FileBlame, String> {
         // exactly this walk's "changed vs the previous version". A `false` is definitive (no
         // false negatives); the oldest parcel has no in-chain parent, so it is always examined;
         // and any graph hiccup falls back to the real tree check below — never a wrong answer.
-        if index > 0 && index < recorded && !graph_utils::path_maybe_changed(parcel, path).unwrap_or(true) {
+        if index > 0
+            && index < recorded
+            && !graph_utils::path_maybe_changed(parcel, path).unwrap_or(true)
+        {
             continue;
         }
 
@@ -186,15 +193,19 @@ fn attribute_version(previous: &[BlameLine], content: &[u8], parcel: &str) -> Ve
     // little to search. `old_kept[i]` is the old line the i-th searched one stands for.
     let in_old = present(&old_ids, ids.len());
     let in_new = present(&new_ids, ids.len());
-    let old_kept: Vec<usize> = (0..old_ids.len()).filter(|&i| in_new[old_ids[i] as usize]).collect();
-    let new_kept: Vec<usize> = (0..new_ids.len()).filter(|&j| in_old[new_ids[j] as usize]).collect();
+    let old_kept: Vec<usize> =
+        (0..old_ids.len()).filter(|&i| in_new[old_ids[i] as usize]).collect();
+    let new_kept: Vec<usize> =
+        (0..new_ids.len()).filter(|&j| in_old[new_ids[j] as usize]).collect();
     let old_searched: Vec<u32> = old_kept.iter().map(|&i| old_ids[i]).collect();
     let new_searched: Vec<u32> = new_kept.iter().map(|&j| new_ids[j]).collect();
 
     // Past the budget, skip the match and attribute the whole version to the introducing
     // parcel: coarse, but bounded.
-    let Some(searched) = lcs::myers_matches_within(&old_searched, &new_searched, MAX_BLAME_STEPS) else {
-        return new_lines.into_iter()
+    let Some(searched) = lcs::myers_matches_within(&old_searched, &new_searched, MAX_BLAME_STEPS)
+    else {
+        return new_lines
+            .into_iter()
             .map(|line| BlameLine { content: line.to_vec(), parcel: parcel.to_string() })
             .collect();
     };
@@ -217,7 +228,9 @@ fn attribute_version(previous: &[BlameLine], content: &[u8], parcel: &str) -> Ve
         }
     }
 
-    new_lines.iter().enumerate()
+    new_lines
+        .iter()
+        .enumerate()
         .map(|(index, line)| BlameLine {
             content: line.to_vec(),
             parcel: inherited[index].unwrap_or(parcel).to_string(),
@@ -379,7 +392,8 @@ mod tests {
         let scope = StorageRootScope::enter(&dir);
 
         let store_file_tree = |content: &str| -> String {
-            let mut blob = LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
+            let mut blob =
+                LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
             blob.store().unwrap();
             let mut tree = TreeItem::new(String::new(), String::new(), Tree);
             tree.add_child(TreeItem::new("notes.txt".to_string(), blob.hash.clone(), Normal));
@@ -425,12 +439,17 @@ mod tests {
 
         let lines = result.expect("an unreadable merge parent must not fail a first-parent blame");
         let parcels: Vec<&str> = lines.lines.iter().map(|line| line.parcel.as_str()).collect();
-        assert_eq!(parcels, vec![root.as_str(), merge.as_str(), last.as_str()],
-            "each line must be attributed to the parcel that introduced it");
+        assert_eq!(
+            parcels,
+            vec![root.as_str(), merge.as_str(), last.as_str()],
+            "each line must be attributed to the parcel that introduced it"
+        );
         // The filter pass: one failed walk from the newest parcel and a binary search over the
         // chain (about log2(52)). One more walk per parcel above the merge would be 41 more.
-        assert!(walks <= 1 + 7,
-            "the blame must not walk the unresolvable ancestry once per parcel above it; it made {walks}");
+        assert!(
+            walks <= 1 + 7,
+            "the blame must not walk the unresolvable ancestry once per parcel above it; it made {walks}"
+        );
     }
 
     #[test]
@@ -438,7 +457,8 @@ mod tests {
         // A rare-line anchor (the display diff's) keeps the moved unique line and calls the
         // three braces new. The longest common subsequence keeps the three braces: only the
         // moved line is the second parcel's.
-        let previous = vec![line("unique\n", "P1"), line("}\n", "P1"), line("}\n", "P1"), line("}\n", "P1")];
+        let previous =
+            vec![line("unique\n", "P1"), line("}\n", "P1"), line("}\n", "P1"), line("}\n", "P1")];
 
         let result = attribute_version(&previous, b"}\n}\n}\nunique\n", "P2");
         let parcels: Vec<&str> = result.iter().map(|blame| blame.parcel.as_str()).collect();

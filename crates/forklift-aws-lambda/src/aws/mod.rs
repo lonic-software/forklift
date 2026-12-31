@@ -39,8 +39,8 @@ pub mod s3_ops;
 
 mod sdk;
 
-pub use config::{build_clients, build_stores, AwsConfig};
+pub use config::{AwsConfig, build_clients, build_stores};
 pub use dynamo::DynamoRefStore;
 pub use dynamo_ops::DynamoOps;
-pub use s3::{S3ObjectStore, PRESIGN_TTL, STREAMING_THRESHOLD_BYTES};
+pub use s3::{PRESIGN_TTL, S3ObjectStore, STREAMING_THRESHOLD_BYTES};
 pub use s3_ops::S3Ops;

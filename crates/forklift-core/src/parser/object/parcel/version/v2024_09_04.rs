@@ -3,7 +3,7 @@ use crate::globals;
 use crate::model::operator::Operator;
 use crate::model::parcel::Parcel;
 use crate::model::parcel_action::ParcelAction;
-use crate::util::{byte_utils};
+use crate::util::byte_utils;
 
 /// Parse a parcel object with version `V2024_09_04`.
 ///
@@ -25,37 +25,28 @@ pub fn parse(offset: usize, input: &[u8]) -> Result<Parcel, String> {
             String::from_utf8(line).map_err(|_| "Failed to parse tree hash.".to_string())
         })?;
 
-    let parents = read_parents(cursor, input)
-        .map(|(p, bytes_read)| {
-            cursor += bytes_read;
-            p
-        })?;
+    let parents = read_parents(cursor, input).map(|(p, bytes_read)| {
+        cursor += bytes_read;
+        p
+    })?;
 
-    let actions = read_actions(cursor, input)
-        .map(|(a, bytes_read)| {
-            cursor += bytes_read;
-            a
-        })?;
+    let actions = read_actions(cursor, input).map(|(a, bytes_read)| {
+        cursor += bytes_read;
+        a
+    })?;
 
     // The description is optional: the builder writes nothing for a missing description,
     // so an empty remainder must parse back to `None` to keep round-trips symmetric.
     let description = if cursor < input.len() {
         Some(
             String::from_utf8(input[cursor..].to_vec())
-                .map_err(|_| "Failed to parse description.".to_string())?
+                .map_err(|_| "Failed to parse description.".to_string())?,
         )
     } else {
         None
     };
 
-    Ok(
-        Parcel {
-            tree_hash,
-            parents,
-            actions,
-            description,
-        }
-    )
+    Ok(Parcel { tree_hash, parents, actions, description })
 }
 
 /// Read the parents section of the parcel object.
@@ -117,21 +108,21 @@ fn read_actions(offset: usize, content: &[u8]) -> Result<(Vec<ParcelAction>, usi
             break;
         }
 
-        let action_type_code = byte_utils::number_from_vlq_bytes(
-            offset + cursor,
-            content
-        ).map(|(action_type_code, bytes_read)| {
-            cursor += bytes_read;
-            action_type_code
-        }).map_err(|e| format!("Failed to parse action type code: {}", e))?;
+        let action_type_code = byte_utils::number_from_vlq_bytes(offset + cursor, content)
+            .map(|(action_type_code, bytes_read)| {
+                cursor += bytes_read;
+                action_type_code
+            })
+            .map_err(|e| format!("Failed to parse action type code: {}", e))?;
 
         let action_type = ParcelActionType::from_code(action_type_code)?;
         let action_time =
-            byte_utils::read_date_time_from_vlq_timestamp_bytes(offset + cursor, content)
-                .map(|(date, bytes_read)| {
+            byte_utils::read_date_time_from_vlq_timestamp_bytes(offset + cursor, content).map(
+                |(date, bytes_read)| {
                     cursor += bytes_read;
                     date
-                })?;
+                },
+            )?;
 
         let operator_identifier =
             byte_utils::read_until_byte_value(offset + cursor, content, globals::BYTE_END_OF_TEXT)
@@ -148,7 +139,8 @@ fn read_actions(offset: usize, content: &[u8]) -> Result<(Vec<ParcelAction>, usi
             .map(|(line, bytes_read)| {
                 cursor += bytes_read;
                 String::from_utf8(line).map_err(|_| "Failed to parse description.".to_string())
-            }).transpose()?
+            })
+            .transpose()?
             .filter(|description| !description.is_empty());
 
         actions.push(ParcelAction {

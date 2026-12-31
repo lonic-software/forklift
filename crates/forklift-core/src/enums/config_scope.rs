@@ -15,7 +15,7 @@ pub enum ConfigScope {
 impl Display for ConfigScope {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let scope_str = match self {
-            ConfigScope::Global    => "global",
+            ConfigScope::Global => "global",
             ConfigScope::Warehouse => "warehouse",
         };
 

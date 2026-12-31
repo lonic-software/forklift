@@ -1,7 +1,6 @@
-use std::io::{Read, Write};
+use crate::color;
+use crate::output::{self, CommandOutput};
 use chrono::{DateTime, Utc};
-use serde::{Serialize, Serializer};
-use serde_json::{json, Value};
 use forklift_core::error::sanitize;
 use forklift_core::model::parcel::Parcel;
 use forklift_core::util::office_utils::{OfficeState, RevocationReason};
@@ -9,8 +8,9 @@ use forklift_core::util::query_utils::{
     self, Boundary, MatchTrust, QueryMatch, QueryOutcome, QueryParams, TrustMode,
 };
 use forklift_core::util::{office_utils, pallet_utils, scope_utils};
-use crate::color;
-use crate::output::{self, CommandOutput};
+use serde::{Serialize, Serializer};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
 
 /// The query command's flag inputs, one struct so the CLI arm stays readable.
 pub struct QueryArgs {
@@ -62,7 +62,10 @@ pub async fn handle_command(args: QueryArgs) -> Result<(), String> {
             if hashes.is_empty() {
                 return Err("The --after cursor is empty.".to_string());
             }
-            hashes.iter().map(|hash| pallet_utils::resolve_revision(hash)).collect::<Result<_, _>>()?
+            hashes
+                .iter()
+                .map(|hash| pallet_utils::resolve_revision(hash))
+                .collect::<Result<_, _>>()?
         }
         None if !args.revisions.is_empty() => args
             .revisions
@@ -177,7 +180,8 @@ pub async fn handle_command(args: QueryArgs) -> Result<(), String> {
 fn build_predicate(args: &QueryArgs) -> Result<query_utils::Predicate, String> {
     let mut leaves: Vec<Value> = Vec::new();
 
-    let leaf = |field: &str, op: &str, value: Value| json!({ "field": field, "op": op, "value": value });
+    let leaf =
+        |field: &str, op: &str, value: Value| json!({ "field": field, "op": op, "value": value });
 
     if let Some(class) = &args.class {
         leaves.push(leaf("author.class", "eq", json!(class)));
@@ -237,7 +241,11 @@ fn build_predicate(args: &QueryArgs) -> Result<query_utils::Predicate, String> {
     query_utils::parse_conjunction(&leaves, payload.as_deref())
 }
 
-fn scope_block(trust: TrustMode, outcome: &QueryOutcome, fetch_scope: Option<Vec<String>>) -> QueryScope {
+fn scope_block(
+    trust: TrustMode,
+    outcome: &QueryOutcome,
+    fetch_scope: Option<Vec<String>>,
+) -> QueryScope {
     QueryScope {
         trust: match trust {
             TrustMode::Verified => "verified".to_string(),
@@ -247,8 +255,14 @@ fn scope_block(trust: TrustMode, outcome: &QueryOutcome, fetch_scope: Option<Vec
         walked: outcome.walked,
         matched: outcome.matched,
         out_of_scope: outcome.out_of_scope,
-        provenance_source: if outcome.provenance_present { "present" } else { "meta_pallet_absent" }.to_string(),
-        tags_source: if outcome.tags_present { "present" } else { "meta_pallet_absent" }.to_string(),
+        provenance_source: if outcome.provenance_present {
+            "present"
+        } else {
+            "meta_pallet_absent"
+        }
+        .to_string(),
+        tags_source: if outcome.tags_present { "present" } else { "meta_pallet_absent" }
+            .to_string(),
         fetch_scope,
     }
 }
@@ -287,13 +301,11 @@ fn trust_suffix(
         return trust.as_str().to_string();
     }
 
-    let parts: Vec<&str> = [
-        revocation_reason.map(|reason| reason.as_str()),
-        boundary.map(Boundary::as_str),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let parts: Vec<&str> =
+        [revocation_reason.map(|reason| reason.as_str()), boundary.map(Boundary::as_str)]
+            .into_iter()
+            .flatten()
+            .collect();
 
     if parts.is_empty() {
         "signed-revoked".to_string()
@@ -322,17 +334,16 @@ fn render_match(
     let mut qualifiers: Vec<String> = Vec::new();
     if let Some(class) = identity.class.filter(|class| class.is_automated()) {
         match &identity.supervisor {
-            Some(supervisor) => {
-                qualifiers.push(format!("{}, supervised by {}", class.as_str(), sanitize(supervisor)))
-            }
+            Some(supervisor) => qualifiers.push(format!(
+                "{}, supervised by {}",
+                class.as_str(),
+                sanitize(supervisor)
+            )),
             None => qualifiers.push(class.as_str().to_string()),
         }
     }
-    let qualifiers = if qualifiers.is_empty() {
-        String::new()
-    } else {
-        format!(" [{}]", qualifiers.join(", "))
-    };
+    let qualifiers =
+        if qualifiers.is_empty() { String::new() } else { format!(" [{}]", qualifiers.join(", ")) };
     let trust = trust_suffix(identity.trust, identity.revocation_reason, identity.boundary);
     writeln!(out, "identity {}{} — {}", operator, qualifiers, trust)?;
 
@@ -550,7 +561,10 @@ pub(crate) struct QueryAction {
     timestamp: DateTime<Utc>,
 }
 
-fn serialize_rfc3339<S: Serializer>(timestamp: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
+fn serialize_rfc3339<S: Serializer>(
+    timestamp: &DateTime<Utc>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&timestamp.to_rfc3339())
 }
 
@@ -645,11 +659,19 @@ mod tests {
     fn trust_suffix_combines_reason_and_boundary_independently() {
         // Both present: the headline case.
         assert_eq!(
-            trust_suffix(MatchTrust::SignedRevoked, Some(RevocationReason::Compromise), Some(Boundary::Suspect)),
+            trust_suffix(
+                MatchTrust::SignedRevoked,
+                Some(RevocationReason::Compromise),
+                Some(Boundary::Suspect)
+            ),
             "signed-revoked (compromise, suspect)"
         );
         assert_eq!(
-            trust_suffix(MatchTrust::SignedRevoked, Some(RevocationReason::Retirement), Some(Boundary::Vouched)),
+            trust_suffix(
+                MatchTrust::SignedRevoked,
+                Some(RevocationReason::Retirement),
+                Some(Boundary::Vouched)
+            ),
             "signed-revoked (retirement, vouched)"
         );
 

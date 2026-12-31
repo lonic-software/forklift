@@ -1,9 +1,9 @@
+use crate::enums::dir_entry_type::DirEntryType;
+use crate::enums::inventory_item_state::InventoryItemState;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Iter;
 use std::fmt::Display;
 use std::sync::Arc;
-use crate::enums::inventory_item_state::InventoryItemState;
-use crate::enums::dir_entry_type::DirEntryType;
 
 /// The inventory contains the full list of objects that have been taken into inventory
 /// (using the `load` command). Changes that have not been loaded yet are not reflected in
@@ -44,10 +44,7 @@ impl Inventory {
     /// # Returns
     /// * `Inventory` - The new inventory.
     pub fn new() -> Inventory {
-        Inventory {
-            items_by_name: BTreeMap::new(),
-            rollup_hash: None,
-        }
+        Inventory { items_by_name: BTreeMap::new(), rollup_hash: None }
     }
 
     /// Get the rollup hash of this shard's subtree, if currently known.
@@ -160,8 +157,12 @@ impl Inventory {
     /// * `true`  - If at least one item changed state.
     /// * `false` - If none did.
     pub fn mark_items_deleted_keeping(&mut self, kept: &[InventoryItemState]) -> bool {
-        let names_to_mark: Vec<String> = self.items_by_name.iter()
-            .filter(|(_, item)| item.state != InventoryItemState::Deleted && !kept.contains(&item.state))
+        let names_to_mark: Vec<String> = self
+            .items_by_name
+            .iter()
+            .filter(|(_, item)| {
+                item.state != InventoryItemState::Deleted && !kept.contains(&item.state)
+            })
             .map(|(name, _)| name.clone())
             .collect();
 

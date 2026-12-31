@@ -1,5 +1,5 @@
-use serde::Serialize;
 use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -26,11 +26,8 @@ impl CommandOutput for Version {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<Version>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<Version>()]
 }

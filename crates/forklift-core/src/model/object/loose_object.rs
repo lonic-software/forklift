@@ -1,14 +1,14 @@
-use std::path::PathBuf;
 use crate::enums::object_type::ObjectType;
-use crate::util::{file_utils, object_utils};
 use crate::util::taint_utils::DurablePath;
+use crate::util::{file_utils, object_utils};
+use std::path::PathBuf;
 
 /// A loose object.
 /// Compress it before saving it to the object store.
 pub struct LooseObject {
     pub content: Vec<u8>,
     pub object_type: ObjectType,
-    pub hash: String
+    pub hash: String,
 }
 
 impl LooseObject {
@@ -70,7 +70,10 @@ impl LooseObject {
     ///    * `bool`: True if a write was staged, false if the object already existed (or was
     ///      already staged earlier in this batch) and nothing was staged here.
     /// * `Err(String)` - The error message, if the operation failed.
-    pub fn store_deferred(&mut self, batch: &file_utils::WriteBatch) -> Result<(PathBuf, bool), String> {
+    pub fn store_deferred(
+        &mut self,
+        batch: &file_utils::WriteBatch,
+    ) -> Result<(PathBuf, bool), String> {
         object_utils::check_object_ceiling(&self.object_type, self.content.len())?;
 
         let final_path = DurablePath::loose_object(&self.hash)?;
@@ -96,10 +99,10 @@ impl LooseObject {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use crate::builder::object::loose_object_builder::LooseObjectBuilder;
     use crate::globals::StorageRootScope;
     use crate::model::blob::Blob;
+    use std::path::Path;
 
     /// A fresh warehouse root for one test, entered as the active storage-root scope for its
     /// lifetime.
@@ -114,7 +117,10 @@ mod tests {
             let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
             let root = std::env::temp_dir().join(format!(
-                "forklift-loose-object-test-{}-{}-{}", name, std::process::id(), id
+                "forklift-loose-object-test-{}-{}-{}",
+                name,
+                std::process::id(),
+                id
             ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
@@ -180,15 +186,21 @@ mod tests {
             }
         }
 
-        assert_eq!(staged_count, 1,
-            "only the first of {} identical occurrences may actually stage a write", OCCURRENCES);
+        assert_eq!(
+            staged_count, 1,
+            "only the first of {} identical occurrences may actually stage a write",
+            OCCURRENCES
+        );
 
         // The proof that matters: only one temp file sits in the store before `finish` runs —
         // not one per occurrence. Pre-fix, this would be `OCCURRENCES` (50) full compressed
         // temps; the fix collapses it to 1.
         let staged_files = count_loose_files(&objects_root);
-        assert_eq!(staged_files, 1,
-            "exactly one staged temp file may exist before finish, found {}", staged_files);
+        assert_eq!(
+            staged_files, 1,
+            "exactly one staged temp file may exist before finish, found {}",
+            staged_files
+        );
 
         batch.finish().unwrap();
 
@@ -207,21 +219,44 @@ mod tests {
     #[test]
     fn a_stored_object_is_named_by_the_path_it_was_written_at() {
         let scratch = Scratch::new("named");
-        let mut object = LooseObjectBuilder::build_blob(&Blob { content: b"named by its path".to_vec() });
-        let expected = scratch.root.join(".forklift").join("objects").join(&object.hash[..2]).join(&object.hash[2..]);
+        let mut object =
+            LooseObjectBuilder::build_blob(&Blob { content: b"named by its path".to_vec() });
+        let expected = scratch
+            .root
+            .join(".forklift")
+            .join("objects")
+            .join(&object.hash[..2])
+            .join(&object.hash[2..]);
 
         assert_eq!(object.store().unwrap(), (expected.clone(), true), "a new object");
         assert!(expected.is_file(), "the object is written at that path");
         assert_eq!(object.store().unwrap(), (expected.clone(), false), "an object already stored");
 
         let mut other = LooseObjectBuilder::build_blob(&Blob { content: b"deferred".to_vec() });
-        let deferred = scratch.root.join(".forklift").join("objects").join(&other.hash[..2]).join(&other.hash[2..]);
+        let deferred = scratch
+            .root
+            .join(".forklift")
+            .join("objects")
+            .join(&other.hash[..2])
+            .join(&other.hash[2..]);
         let batch = file_utils::WriteBatch::new();
-        assert_eq!(other.store_deferred(&batch).unwrap(), (deferred.clone(), true), "a staged object");
-        assert_eq!(other.store_deferred(&batch).unwrap(), (deferred.clone(), false), "an object already staged");
+        assert_eq!(
+            other.store_deferred(&batch).unwrap(),
+            (deferred.clone(), true),
+            "a staged object"
+        );
+        assert_eq!(
+            other.store_deferred(&batch).unwrap(),
+            (deferred.clone(), false),
+            "an object already staged"
+        );
         batch.finish().unwrap();
         assert!(deferred.is_file(), "the staged object is written at that path");
-        assert_eq!(other.store_deferred(&file_utils::WriteBatch::new()).unwrap(), (deferred, false), "an object already stored");
+        assert_eq!(
+            other.store_deferred(&file_utils::WriteBatch::new()).unwrap(),
+            (deferred, false),
+            "an object already stored"
+        );
     }
 
     /// The companion case: distinct content hashes must each still stage their own write — the
@@ -247,7 +282,10 @@ mod tests {
         assert_eq!(staged_count, DISTINCT, "every distinct content hash must stage its own write");
 
         let staged_files = count_loose_files(&objects_root);
-        assert_eq!(staged_files, DISTINCT, "every distinct content hash must have its own staged temp");
+        assert_eq!(
+            staged_files, DISTINCT,
+            "every distinct content hash must have its own staged temp"
+        );
 
         batch.finish().unwrap();
         drop(scratch);

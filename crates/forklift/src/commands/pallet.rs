@@ -1,12 +1,17 @@
-use serde::Serialize;
 use crate::commands::{consolidate, shift};
 use crate::output::{self, CommandOutput};
 use forklift_core::error;
-use forklift_core::util::{bay_utils, file_utils, haul_utils, journal_utils, merge_utils, object_utils, take_utils, tombstone_utils};
 use forklift_core::util::office_utils::TrustReadMode;
-use forklift_core::util::take_utils::{FetchAt, TakeTrust};
-use forklift_core::util::pallet_utils::{self, PalletNamespace, PalletRef, PalletsPrecondition, RefPreconditions, RefUpdateError};
+use forklift_core::util::pallet_utils::{
+    self, PalletNamespace, PalletRef, PalletsPrecondition, RefPreconditions, RefUpdateError,
+};
 use forklift_core::util::remote_utils::{self, RemoteClient};
+use forklift_core::util::take_utils::{FetchAt, TakeTrust};
+use forklift_core::util::{
+    bay_utils, file_utils, haul_utils, journal_utils, merge_utils, object_utils, take_utils,
+    tombstone_utils,
+};
+use serde::Serialize;
 
 /// Create a new pallet and make it the current pallet.
 ///
@@ -48,7 +53,14 @@ pub async fn create_pallet(name: &str, revision: Option<&str>) -> Result<(), Str
             // A hash can name history a lower fetched and refused, so it is verified like any
             // take: every local pallet head must be one this warehouse's anchor vouches for. A
             // pallet name resolves to a head that already is.
-            let preconditions = take_utils::verify_take(None, &TakeTrust::local()?, &parcel_hash, name, FetchAt::Warehouse).await?;
+            let preconditions = take_utils::verify_take(
+                None,
+                &TakeTrust::local()?,
+                &parcel_hash,
+                name,
+                FetchAt::Warehouse,
+            )
+            .await?;
 
             // Checked before the ref is created too, so the common refusal leaves no pallet
             // behind. The shift checks again after its own anchor; a refusal there comes after
@@ -58,7 +70,8 @@ pub async fn create_pallet(name: &str, revision: Option<&str>) -> Result<(), Str
                 Some(hash) => Some(object_utils::load_parcel(hash)?.tree_hash),
                 None => None,
             };
-            consolidate::ensure_warehouse_is_clean(current_tree.as_deref(), "shifting", &command).await?;
+            consolidate::ensure_warehouse_is_clean(current_tree.as_deref(), "shifting", &command)
+                .await?;
 
             pallet_utils::update_pallet_head(name, None, &parcel_hash, &preconditions)?;
 
@@ -81,17 +94,18 @@ pub async fn create_pallet(name: &str, revision: Option<&str>) -> Result<(), Str
             let head = position.base.clone();
 
             match &head {
-                Some(head) => pallet_utils::update_pallet_head(name, None, head, &pallet_utils::RefPreconditions::NONE)?,
+                Some(head) => pallet_utils::update_pallet_head(
+                    name,
+                    None,
+                    head,
+                    &pallet_utils::RefPreconditions::NONE,
+                )?,
                 None => tombstone_utils::refuse_a_tombstoned_name(name)?,
             }
 
             pallet_utils::write_position(&pallet_utils::BayPosition::new(name, head.clone()))?;
 
-            output::emit(&Palletized {
-                pallet: name.to_string(),
-                head,
-                at_revision: None,
-            });
+            output::emit(&Palletized { pallet: name.to_string(), head, at_revision: None });
 
             Ok(())
         }
@@ -169,7 +183,8 @@ pub async fn delete_pallet(name: &str, force: bool) -> Result<(), String> {
         ));
     }
 
-    let merged_hauls = haul_utils::refuse_an_open_haul(&reference.name, &haul_utils::read_hauls()?)?;
+    let merged_hauls =
+        haul_utils::refuse_an_open_haul(&reference.name, &haul_utils::read_hauls()?)?;
 
     let (contained_by, preconditions) = if force {
         (None, RefPreconditions::NONE)
@@ -182,29 +197,38 @@ pub async fn delete_pallet(name: &str, force: bool) -> Result<(), String> {
 
     let entry = journal_utils::delete_entry(&reference.name, &head)?;
 
-    match pallet_utils::remove_pallet_head_in(PalletNamespace::User, &reference.name, &head, &preconditions, Some(&entry)) {
+    match pallet_utils::remove_pallet_head_in(
+        PalletNamespace::User,
+        &reference.name,
+        &head,
+        &preconditions,
+        Some(&entry),
+    ) {
         Ok(()) => {}
-        Err(RefUpdateError::Moved(_)) => return Err(format!(
-            "Pallet \"{}\" moved while it was being deleted; nothing was deleted. Run the command \
+        Err(RefUpdateError::Moved(_)) => {
+            return Err(format!(
+                "Pallet \"{}\" moved while it was being deleted; nothing was deleted. Run the command \
             again.",
-            reference.name
-        )),
+                reference.name
+            ));
+        }
         // A failed removal can still have landed: what the ref holds now decides.
-        Err(RefUpdateError::Failed(e)) if pallet_utils::get_pallet_head(&reference.name) != Ok(None) => return Err(e),
-        Err(RefUpdateError::Failed(e)) => return Err(format!(
-            "{} The pallet's ref is gone all the same, so it was deleted; \"forklift undo\" brings \
+        Err(RefUpdateError::Failed(e))
+            if pallet_utils::get_pallet_head(&reference.name) != Ok(None) =>
+        {
+            return Err(e);
+        }
+        Err(RefUpdateError::Failed(e)) => {
+            return Err(format!(
+                "{} The pallet's ref is gone all the same, so it was deleted; \"forklift undo\" brings \
             it back.",
-            e
-        )),
+                e
+            ));
+        }
         Err(e) => return Err(e.into()),
     }
 
-    output::emit(&Deleted {
-        pallet: reference.name,
-        head,
-        contained_by,
-        merged_hauls,
-    });
+    output::emit(&Deleted { pallet: reference.name, head, contained_by, merged_hauls });
 
     Ok(())
 }
@@ -213,20 +237,24 @@ pub async fn delete_pallet(name: &str, force: bool) -> Result<(), String> {
 /// pins as its witness, else a head of the configured remote reaching it over the history held
 /// here (no local write can remove a remote head, so that needs no precondition). Neither is a
 /// refusal naming `--force`.
-async fn containment(pallet: &str, head: &str) -> Result<(Option<String>, RefPreconditions), String> {
+async fn containment(
+    pallet: &str,
+    head: &str,
+) -> Result<(Option<String>, RefPreconditions), String> {
     // A history that cannot be read is never taken as "does not hold it", which would steer the
     // user to "--force": the first such error is the refusal when nothing else holds the work.
     let mut unreadable: Option<String> = None;
-    let reaches = |which: &str, other: &str| -> Result<bool, String> {
-        if other == head {
-            return Ok(true);
-        }
+    let reaches =
+        |which: &str, other: &str| -> Result<bool, String> {
+            if other == head {
+                return Ok(true);
+            }
 
-        merge_utils::is_ancestor(head, other).map_err(|e| format!(
+            merge_utils::is_ancestor(head, other).map_err(|e| format!(
             "Cannot tell whether {} holds the work on pallet \"{}\": {} Nothing was deleted.",
             which, pallet, e
         ))
-    };
+        };
 
     for (reference, other) in pallet_utils::all_pallet_refs()? {
         if reference.namespace != PalletNamespace::User || reference.name == pallet {
@@ -243,7 +271,10 @@ async fn containment(pallet: &str, head: &str) -> Result<(Option<String>, RefPre
 
         if held {
             let preconditions = RefPreconditions {
-                pallets: PalletsPrecondition::Witness { pallet: reference.name.clone(), head: other },
+                pallets: PalletsPrecondition::Witness {
+                    pallet: reference.name.clone(),
+                    head: other,
+                },
                 ..RefPreconditions::NONE
             };
 
@@ -257,17 +288,22 @@ async fn containment(pallet: &str, head: &str) -> Result<(Option<String>, RefPre
         recoverable by \"forklift undo\" only while the delete is in this bay's undo journal (until \
         it is undone, pushed out by {} later journaled operations here, or this bay is removed), and \
         is collectable after that.",
-        pallet, head, journal_utils::MAX_ENTRIES
+        pallet,
+        head,
+        journal_utils::MAX_ENTRIES
     );
 
     if !RemoteClient::is_configured() {
         return Err(unreadable.unwrap_or(unheld));
     }
 
-    let note = "The delete asks the remote whether it holds the pallet's work; nothing was deleted.";
-    let client = RemoteClient::for_warehouse().map_err(|e| error::append_to_message(e.into(), note))?;
+    let note =
+        "The delete asks the remote whether it holds the pallet's work; nothing was deleted.";
+    let client =
+        RemoteClient::for_warehouse().map_err(|e| error::append_to_message(e.into(), note))?;
     let info = client.fetch_info().await.map_err(|e| error::append_to_message(e, note))?;
-    remote_utils::check_remote_trust(&client, &info, None, TrustReadMode::Checked).map_err(|e| error::append_to_message(e, note))?;
+    remote_utils::check_remote_trust(&client, &info, None, TrustReadMode::Checked)
+        .map_err(|e| error::append_to_message(e, note))?;
 
     // A pallet deleted on the remote counts at the head its tombstone keeps there.
     let mut held = false;
@@ -309,7 +345,10 @@ pub fn restore_pallet(name: &str) -> Result<(), String> {
 
 /// The handshake of the configured remote, trust-checked, for a delete or restore of user pallet
 /// `name` there; refused before anything is sent when the remote cannot delete pallets.
-async fn remote_for_deletes(name: &str, verb: &str) -> Result<(RemoteClient, forklift_core::model::remote::WarehouseInfo), String> {
+async fn remote_for_deletes(
+    name: &str,
+    verb: &str,
+) -> Result<(RemoteClient, forklift_core::model::remote::WarehouseInfo), String> {
     let reference = PalletRef::parse(name)?;
 
     if reference.namespace == PalletNamespace::Meta {
@@ -328,7 +367,8 @@ async fn remote_for_deletes(name: &str, verb: &str) -> Result<(RemoteClient, for
         return Err(format!(
             "The remote {} does not support deleting pallets, so there is nothing to {}; nothing was \
             sent.",
-            forklift_core::error::sanitize(client.url()), verb
+            forklift_core::error::sanitize(client.url()),
+            verb
         ));
     }
 
@@ -364,7 +404,8 @@ pub async fn delete_remote_pallet(name: &str, at: Option<&str>) -> Result<(), St
         // standing now is of a head it was not pinned to.
         let Some(head) = info.tombstone(name) else {
             return Err(format!(
-                "The remote has no pallet \"{}\"; \"forklift pallet list --remote\" lists them.", name
+                "The remote has no pallet \"{}\"; \"forklift pallet list --remote\" lists them.",
+                name
             ));
         };
 
@@ -436,11 +477,15 @@ impl CommandOutput for RemoteDeleted {
         match self.already {
             true => println!(
                 "Pallet \"{}\" is already deleted on {} (it was at {}); nothing was sent.",
-                self.pallet, forklift_core::error::sanitize(&self.remote), self.head
+                self.pallet,
+                forklift_core::error::sanitize(&self.remote),
+                self.head
             ),
             false => println!(
                 "Deleted pallet \"{}\" on {} (it was at {}).",
-                self.pallet, forklift_core::error::sanitize(&self.remote), self.head
+                self.pallet,
+                forklift_core::error::sanitize(&self.remote),
+                self.head
             ),
         }
         println!(
@@ -530,37 +575,59 @@ fn moved_since_read(why: String, name: &str, head: &str, action: RemoteAction) -
 
     let listing = "forklift pallet list --remote".to_string();
     let (refusal, message, next_step) = match (error::RefusalCode::from_code(code), action) {
-        (Some(refusal @ error::RefusalCode::RemoteAhead), RemoteAction::Restore) => (refusal, format!(
-            "The remote's pallet \"{}\" changed after this command read it ({}); nothing was changed. \
+        (Some(refusal @ error::RefusalCode::RemoteAhead), RemoteAction::Restore) => (
+            refusal,
+            format!(
+                "The remote's pallet \"{}\" changed after this command read it ({}); nothing was changed. \
             Running the restore again acts on what the remote holds now.",
-            name, human.strip_suffix(" Lower and retry.").unwrap_or(&human)
-        ), action.rerun(name)),
-        (Some(refusal @ error::RefusalCode::RemoteAhead), RemoteAction::Delete) => (refusal, format!(
-            "The remote's pallet \"{}\" changed after this command read it at {} ({}); nothing was \
+                name,
+                human.strip_suffix(" Lower and retry.").unwrap_or(&human)
+            ),
+            action.rerun(name),
+        ),
+        (Some(refusal @ error::RefusalCode::RemoteAhead), RemoteAction::Delete) => (
+            refusal,
+            format!(
+                "The remote's pallet \"{}\" changed after this command read it at {} ({}); nothing was \
             changed. Check what it holds now before deleting it; \"forklift pallet delete {} --remote \
             --at <head>\" deletes it only at the head you checked.",
-            name, head, human.strip_suffix(" Lower and retry.").unwrap_or(&human), name
-        ), listing),
-        (Some(refusal @ error::RefusalCode::PalletDeletedOnRemote), RemoteAction::Restore) => (refusal, format!(
-            "The remote's pallet \"{}\" was deleted again after this command read it; nothing was \
+                name,
+                head,
+                human.strip_suffix(" Lower and retry.").unwrap_or(&human),
+                name
+            ),
+            listing,
+        ),
+        (Some(refusal @ error::RefusalCode::PalletDeletedOnRemote), RemoteAction::Restore) => (
+            refusal,
+            format!(
+                "The remote's pallet \"{}\" was deleted again after this command read it; nothing was \
             changed. Running the restore again brings it back at its new tombstone's head.",
-            name
-        ), action.rerun(name)),
-        (Some(refusal @ error::RefusalCode::PalletDeletedOnRemote), RemoteAction::Delete) => (refusal, format!(
-            "The remote's pallet \"{}\" was deleted, at a head this command did not see, after \
+                name
+            ),
+            action.rerun(name),
+        ),
+        (Some(refusal @ error::RefusalCode::PalletDeletedOnRemote), RemoteAction::Delete) => (
+            refusal,
+            format!(
+                "The remote's pallet \"{}\" was deleted, at a head this command did not see, after \
             this command read it at {}; nothing more was changed, and the pallet stays deleted \
             there.",
-            name, head
-        ), listing),
+                name, head
+            ),
+            listing,
+        ),
         // Worded for a lift, whose next step uploads the history again. A restore uploads nothing:
         // the history the tombstone holds is the remote's own, so no command here fixes it.
-        (Some(error::RefusalCode::RemoteHistoryIncomplete), RemoteAction::Restore) => return format!(
-            "The remote does not hold the whole history of the head its tombstone of pallet \"{}\" \
+        (Some(error::RefusalCode::RemoteHistoryIncomplete), RemoteAction::Restore) => {
+            return format!(
+                "The remote does not hold the whole history of the head its tombstone of pallet \"{}\" \
             holds ({}), so it cannot restore the pallet there; nothing was changed. The remote's \
             store lacks or cannot read content that history names, which only its operator can \
             restore.",
-            name, human
-        ),
+                name, human
+            );
+        }
         _ => return why,
     };
 
@@ -581,14 +648,22 @@ pub async fn restore_remote_pallet(name: &str) -> Result<(), String> {
                 name, head
             ),
             None => format!(
-                "The remote has no deleted pallet \"{}\"; \"forklift pallet list --remote\" lists them.", name
+                "The remote has no deleted pallet \"{}\"; \"forklift pallet list --remote\" lists them.",
+                name
             ),
         });
     };
 
-    client.update_ref(name, None, head, Some(head)).await.map_err(|why| moved_since_read(why, name, head, RemoteAction::Restore))?;
+    client
+        .update_ref(name, None, head, Some(head))
+        .await
+        .map_err(|why| moved_since_read(why, name, head, RemoteAction::Restore))?;
 
-    output::emit(&Restored { pallet: name.to_string(), head: head.clone(), remote: Some(client.url().to_string()) });
+    output::emit(&Restored {
+        pallet: name.to_string(),
+        head: head.clone(),
+        remote: Some(client.url().to_string()),
+    });
 
     Ok(())
 }
@@ -614,7 +689,10 @@ impl CommandOutput for Restored {
         match &self.remote {
             Some(remote) => println!(
                 "Restored pallet \"{}\" on {} at {}; \"forklift lower {}\" brings it in.",
-                self.pallet, forklift_core::error::sanitize(remote), self.head, self.pallet
+                self.pallet,
+                forklift_core::error::sanitize(remote),
+                self.head,
+                self.pallet
             ),
             None => println!("Restored pallet \"{}\" at {}.", self.pallet, self.head),
         }
@@ -647,11 +725,16 @@ impl CommandOutput for Deleted {
 
         match &self.contained_by {
             Some(by) => println!("Its work is still held by {}.", by),
-            None => println!("Nothing else was checked for its work: it stays recoverable only while this delete can be undone."),
+            None => println!(
+                "Nothing else was checked for its work: it stays recoverable only while this delete can be undone."
+            ),
         }
 
         for haul in &self.merged_hauls {
-            println!("Haul {} was merged into it; its proof now reads as unproven, as no pallet holds the target.", haul);
+            println!(
+                "Haul {} was merged into it; its proof now reads as unproven, as no pallet holds the target.",
+                haul
+            );
         }
 
         println!("\"forklift undo\" brings it back.");
@@ -683,7 +766,8 @@ pub fn list_pallets(all: bool) -> Result<(), String> {
         names.sort();
     }
 
-    let pallets = names.into_iter()
+    let pallets = names
+        .into_iter()
         .map(|name| {
             let head = pallet_utils::get_pallet_head(&name)?;
             Ok(PalletEntry { current: name == current, name, head })
@@ -829,21 +913,39 @@ pub async fn list_remote_pallets(all: bool) -> Result<(), String> {
         let local_head = pallet_utils::get_pallet_head_in(reference.namespace, &reference.name)?;
         let relation = relation_to_remote(remote_head, local_head.as_deref())?;
 
-        entries.push(RemotePalletEntry { name: reference.to_wire(), remote_head: remote_head.clone(), local_head, relation });
+        entries.push(RemotePalletEntry {
+            name: reference.to_wire(),
+            remote_head: remote_head.clone(),
+            local_head,
+            relation,
+        });
     }
 
-    let deleted = info.tombstones.iter().flatten()
-        .map(|(name, head)| Ok(RemoteDeletedEntry {
-            name: name.clone(),
-            head: head.clone(),
-            local_head: match PalletRef::parse(name) {
-                Ok(reference) if reference.namespace == PalletNamespace::User => pallet_utils::get_pallet_head(&reference.name)?,
-                _ => None,
-            },
-        }))
+    let deleted = info
+        .tombstones
+        .iter()
+        .flatten()
+        .map(|(name, head)| {
+            Ok(RemoteDeletedEntry {
+                name: name.clone(),
+                head: head.clone(),
+                local_head: match PalletRef::parse(name) {
+                    Ok(reference) if reference.namespace == PalletNamespace::User => {
+                        pallet_utils::get_pallet_head(&reference.name)?
+                    }
+                    _ => None,
+                },
+            })
+        })
         .collect::<Result<Vec<_>, String>>()?;
 
-    output::emit(&RemotePalletList { remote: client.url().to_string(), pallets, meta, unnamed, deleted });
+    output::emit(&RemotePalletList {
+        remote: client.url().to_string(),
+        pallets,
+        meta,
+        unnamed,
+        deleted,
+    });
 
     Ok(())
 }
@@ -852,7 +954,10 @@ pub async fn list_remote_pallets(all: bool) -> Result<(), String> {
 /// whose parcel is not here cannot be a local ancestor — a parcel is fetched whole, and a ref
 /// moves only once its closure is present — so it differs, without a walk; behind and diverged
 /// cannot be told apart without fetching, which `lower` does.
-pub(crate) fn relation_to_remote(remote_head: &str, local_head: Option<&str>) -> Result<RemoteRelation, String> {
+pub(crate) fn relation_to_remote(
+    remote_head: &str,
+    local_head: Option<&str>,
+) -> Result<RemoteRelation, String> {
     let Some(local_head) = local_head else {
         return Ok(RemoteRelation::Absent);
     };
@@ -861,7 +966,9 @@ pub(crate) fn relation_to_remote(remote_head: &str, local_head: Option<&str>) ->
         return Ok(RemoteRelation::Same);
     }
 
-    if file_utils::does_object_exist(remote_head)? && merge_utils::is_ancestor(remote_head, local_head)? {
+    if file_utils::does_object_exist(remote_head)?
+        && merge_utils::is_ancestor(remote_head, local_head)?
+    {
         return Ok(RemoteRelation::LocalAhead);
     }
 
@@ -971,14 +1078,21 @@ impl CommandOutput for RemotePalletList {
         }
 
         if !self.deleted.is_empty() {
-            println!("Deleted on the remote (\"forklift pallet restore <name> --remote\" brings one back):");
+            println!(
+                "Deleted on the remote (\"forklift pallet restore <name> --remote\" brings one back):"
+            );
 
             for entry in &self.deleted {
                 let here = match entry.local_head {
                     Some(_) => "; still here",
                     None => "",
                 };
-                println!("  {} (at {}{})", forklift_core::error::sanitize(&entry.name), entry.head, here);
+                println!(
+                    "  {} (at {}{})",
+                    forklift_core::error::sanitize(&entry.name),
+                    entry.head,
+                    here
+                );
             }
         }
     }
@@ -995,15 +1109,24 @@ fn describe_remote_entry(entry: &RemotePalletEntry, namespace: PalletNamespace) 
         return match entry.relation {
             RemoteRelation::Same => format!("{} (same as here)", pallet),
             RemoteRelation::LocalAhead => format!("{} (ahead here)", pallet),
-            RemoteRelation::Absent | RemoteRelation::Differs => format!("{} (\"forklift lower\" syncs it)", pallet),
+            RemoteRelation::Absent | RemoteRelation::Differs => {
+                format!("{} (\"forklift lower\" syncs it)", pallet)
+            }
         };
     }
 
     match entry.relation {
-        RemoteRelation::Absent => format!("{} (not here; \"forklift lower {}\" brings it in)", pallet, entry.name),
+        RemoteRelation::Absent => {
+            format!("{} (not here; \"forklift lower {}\" brings it in)", pallet, entry.name)
+        }
         RemoteRelation::Same => format!("{} (same as here)", pallet),
-        RemoteRelation::LocalAhead => format!("{} (ahead here; \"forklift lift\" from it publishes it)", pallet),
-        RemoteRelation::Differs => format!("{} (differs; \"forklift lower {}\" fast-forwards or reports a divergence)", pallet, entry.name),
+        RemoteRelation::LocalAhead => {
+            format!("{} (ahead here; \"forklift lift\" from it publishes it)", pallet)
+        }
+        RemoteRelation::Differs => format!(
+            "{} (differs; \"forklift lower {}\" fast-forwards or reports a divergence)",
+            pallet, entry.name
+        ),
     }
 }
 
@@ -1036,31 +1159,59 @@ mod tests {
         let (read, now) = ("a".repeat(64), "b".repeat(64));
         let moved: String = pallet_utils::pallet_moved_refusal(Some(&now), Some(&read)).into();
 
-        let error: crate::output::ForkliftError = moved_since_read(moved.clone(), "feat", &read, RemoteAction::Delete).into();
+        let error: crate::output::ForkliftError =
+            moved_since_read(moved.clone(), "feat", &read, RemoteAction::Delete).into();
         assert_eq!(error.code.as_str(), "remote_ahead");
-        assert_eq!(error.next_step.as_deref(), Some("forklift pallet list --remote"), "a delete is never told to rerun bare");
+        assert_eq!(
+            error.next_step.as_deref(),
+            Some("forklift pallet list --remote"),
+            "a delete is never told to rerun bare"
+        );
         assert!(error.message.contains(&format!("read it at {}", read)), "{}", error.message);
         assert!(error.message.contains(&format!("its head is {}", now)), "{}", error.message);
-        assert!(error.message.contains("\"forklift pallet delete feat --remote --at <head>\""), "{}", error.message);
+        assert!(
+            error.message.contains("\"forklift pallet delete feat --remote --at <head>\""),
+            "{}",
+            error.message
+        );
         assert!(!error.message.contains("Lower and retry"), "{}", error.message);
 
-        let error: crate::output::ForkliftError = moved_since_read(moved, "feat", &read, RemoteAction::Restore).into();
+        let error: crate::output::ForkliftError =
+            moved_since_read(moved, "feat", &read, RemoteAction::Restore).into();
         assert_eq!(error.code.as_str(), "remote_ahead");
-        assert_eq!(error.next_step.as_deref(), Some("forklift pallet restore feat --remote"), "a restore reruns");
+        assert_eq!(
+            error.next_step.as_deref(),
+            Some("forklift pallet restore feat --remote"),
+            "a restore reruns"
+        );
 
         let deleted: String = error::CoreError::refusal(
-            error::RefusalCode::PalletDeletedOnRemote, "words for a lift", "forklift pallet restore feat --remote"
-        ).into();
-        let error: crate::output::ForkliftError = moved_since_read(deleted.clone(), "feat", &read, RemoteAction::Restore).into();
+            error::RefusalCode::PalletDeletedOnRemote,
+            "words for a lift",
+            "forklift pallet restore feat --remote",
+        )
+        .into();
+        let error: crate::output::ForkliftError =
+            moved_since_read(deleted.clone(), "feat", &read, RemoteAction::Restore).into();
         assert_eq!(error.code.as_str(), "pallet_deleted_on_remote", "a restore keeps the code");
         assert_eq!(error.next_step.as_deref(), Some("forklift pallet restore feat --remote"));
         assert!(!error.message.contains("words for a lift"), "{}", error.message);
-        let error: crate::output::ForkliftError = moved_since_read(deleted.clone(), "feat", &read, RemoteAction::Delete).into();
+        let error: crate::output::ForkliftError =
+            moved_since_read(deleted.clone(), "feat", &read, RemoteAction::Delete).into();
         assert_eq!(error.code.as_str(), "pallet_deleted_on_remote");
-        assert_eq!(error.next_step.as_deref(), Some("forklift pallet list --remote"), "a delete is not told to restore");
+        assert_eq!(
+            error.next_step.as_deref(),
+            Some("forklift pallet list --remote"),
+            "a delete is not told to restore"
+        );
         assert!(error.message.contains(&read), "{}", error.message);
 
-        let other = moved_since_read("the transport failed".to_string(), "feat", &read, RemoteAction::Restore);
+        let other = moved_since_read(
+            "the transport failed".to_string(),
+            "feat",
+            &read,
+            RemoteAction::Restore,
+        );
         assert_eq!(other, "the transport failed", "anything else is passed on as it is");
     }
 
@@ -1074,13 +1225,21 @@ mod tests {
 
         // A lost answer: the transport's "retrying is safe" is about the same request, which a
         // plain rerun is not, so it gives way to the pinned rerun.
-        let lost = delete_failed(format!(
-            "Timed out while deleting the remote pallet \"feat\": no response arrived.{}",
-            remote_utils::MUTATION_RERUN_CONVERGES
-        ), "feat", &head);
+        let lost = delete_failed(
+            format!(
+                "Timed out while deleting the remote pallet \"feat\": no response arrived.{}",
+                remote_utils::MUTATION_RERUN_CONVERGES
+            ),
+            "feat",
+            &head,
+        );
         assert!(lost.contains(&target) && lost.contains(&pinned), "{}", lost);
         assert!(!lost.contains("retrying is safe"), "{}", lost);
-        let proxied = delete_failed("The remote refused deleting pallet \"feat\" (502): bad gateway".to_string(), "feat", &head);
+        let proxied = delete_failed(
+            "The remote refused deleting pallet \"feat\" (502): bad gateway".to_string(),
+            "feat",
+            &head,
+        );
         assert!(proxied.contains(&target) && proxied.contains(&pinned), "{}", proxied);
 
         // Definite answers without a frame: they gain the head, never the unknown-fate advice.
@@ -1098,24 +1257,37 @@ mod tests {
         // pinned rerun.
         let contention = format!(
             "The remote refused deleting pallet \"feat\" (503): The delete could not complete. None of its attempts \
-            was applied. {} Check the pallet's head now before deleting \"feat\" again.", target
+            was applied. {} Check the pallet's head now before deleting \"feat\" again.",
+            target
         );
         let said = delete_failed(contention.clone(), "feat", &head);
         assert!(said.starts_with(&contention) && said.contains(&pinned), "{}", said);
         assert_eq!(said.matches(&target).count(), 1, "the head is named once: {}", said);
 
         let refused: String = error::CoreError::refusal(
-            error::RefusalCode::Diverged, "some other refusal", "its own next step"
-        ).into();
+            error::RefusalCode::Diverged,
+            "some other refusal",
+            "its own next step",
+        )
+        .into();
         let error: crate::output::ForkliftError = delete_failed(refused, "feat", &head).into();
         assert_eq!(error.code.as_str(), "diverged", "a refusal keeps its code");
         assert_eq!(error.next_step.as_deref(), Some("its own next step"), "and its next step");
         assert!(error.message.contains(&target), "{}", error.message);
-        assert!(!error.message.contains("--at"), "a definite refusal is not a lost answer: {}", error.message);
+        assert!(
+            !error.message.contains("--at"),
+            "a definite refusal is not a lost answer: {}",
+            error.message
+        );
 
-        let moved: String = pallet_utils::pallet_moved_refusal(Some(&"d".repeat(64)), Some(&head)).into();
+        let moved: String =
+            pallet_utils::pallet_moved_refusal(Some(&"d".repeat(64)), Some(&head)).into();
         let error: crate::output::ForkliftError = delete_failed(moved, "feat", &head).into();
-        assert_eq!(error.next_step.as_deref(), Some("forklift pallet list --remote"), "a move goes through moved_since_read");
+        assert_eq!(
+            error.next_step.as_deref(),
+            Some("forklift pallet list --remote"),
+            "a move goes through moved_since_read"
+        );
     }
 
     #[test]
@@ -1127,26 +1299,44 @@ mod tests {
         let shared = test_support::store_parcel(&test_support::store_tree("a.txt", b"a\n"), &[]);
         let unrelated = test_support::store_parcel(&test_support::store_tree("b.txt", b"b\n"), &[]);
         pallet_utils::update_pallet_head("main", None, &unrelated, &none).unwrap();
-        pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(unrelated))).unwrap();
+        pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(unrelated)))
+            .unwrap();
         pallet_utils::update_pallet_head("x", None, &shared, &none).unwrap();
         pallet_utils::update_pallet_head("y", None, &shared, &none).unwrap();
 
         // Another bay deletes "y", witnessed by "x", after this delete of "x" judged "y" its witness.
         let head = shared.clone();
-        AFTER_CONTAINMENT.with(|seam| seam.set(Some(Box::new(move || {
-            let entry = journal_utils::delete_entry("y", &head).unwrap();
-            let witness = RefPreconditions {
-                pallets: PalletsPrecondition::Witness { pallet: "x".to_string(), head: head.clone() },
-                ..RefPreconditions::NONE
-            };
-            pallet_utils::remove_pallet_head_in(PalletNamespace::User, "y", &head, &witness, Some(&entry)).unwrap();
-        }))));
+        AFTER_CONTAINMENT.with(|seam| {
+            seam.set(Some(Box::new(move || {
+                let entry = journal_utils::delete_entry("y", &head).unwrap();
+                let witness = RefPreconditions {
+                    pallets: PalletsPrecondition::Witness {
+                        pallet: "x".to_string(),
+                        head: head.clone(),
+                    },
+                    ..RefPreconditions::NONE
+                };
+                pallet_utils::remove_pallet_head_in(
+                    PalletNamespace::User,
+                    "y",
+                    &head,
+                    &witness,
+                    Some(&entry),
+                )
+                .unwrap();
+            })))
+        });
 
-        let refused = test_support::block_on(delete_pallet("x", false)).expect_err("the second delete must refuse");
+        let refused = test_support::block_on(delete_pallet("x", false))
+            .expect_err("the second delete must refuse");
         assert!(refused.contains("Run it again"), "{}", refused);
         assert_eq!(pallet_utils::get_pallet_head("x").unwrap(), Some(shared), "x stays");
         assert_eq!(pallet_utils::get_pallet_head("y").unwrap(), None);
-        assert_eq!(journal_utils::removed_heads().unwrap().len(), 1, "only the landed delete is journaled");
+        assert_eq!(
+            journal_utils::removed_heads().unwrap().len(),
+            1,
+            "only the landed delete is journaled"
+        );
     }
 
     #[test]
@@ -1162,7 +1352,10 @@ mod tests {
 
         // "x" stands on a parcel whose parent this store does not hold.
         let missing = "9".repeat(64);
-        let x = test_support::store_parcel(&test_support::store_tree("x.txt", b"x\n"), &[missing.as_str()]);
+        let x = test_support::store_parcel(
+            &test_support::store_tree("x.txt", b"x\n"),
+            &[missing.as_str()],
+        );
         test_support::write_ref_unchecked("x", &x);
 
         let refused = test_support::block_on(delete_pallet("side", false)).unwrap_err();
@@ -1178,12 +1371,22 @@ mod tests {
     #[test]
     fn a_delete_refuses_while_any_haul_cannot_be_read() {
         let hauls = haul_utils::HaulsRead {
-            unreadable: vec![haul_utils::UnreadableHaul { id: "0123abcd".to_string(), reason: "its opened cell is damaged.".to_string() }],
+            unreadable: vec![haul_utils::UnreadableHaul {
+                id: "0123abcd".to_string(),
+                reason: "its opened cell is damaged.".to_string(),
+            }],
             ..Default::default()
         };
 
         let refused = haul_utils::refuse_an_open_haul("side", &hauls).unwrap_err();
-        assert!(refused.contains("Cannot tell whether haul 0123abcd names pallet \"side\""), "{}", refused);
-        assert_eq!(haul_utils::refuse_an_open_haul("side", &haul_utils::HaulsRead::default()), Ok(Vec::new()));
+        assert!(
+            refused.contains("Cannot tell whether haul 0123abcd names pallet \"side\""),
+            "{}",
+            refused
+        );
+        assert_eq!(
+            haul_utils::refuse_an_open_haul("side", &haul_utils::HaulsRead::default()),
+            Ok(Vec::new())
+        );
     }
 }

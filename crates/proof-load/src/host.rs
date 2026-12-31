@@ -19,7 +19,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use crate::proxy::{lock, Exchange, Proxy};
+use crate::proxy::{Exchange, Proxy, lock};
 use crate::remedy::{self, Remedy};
 use crate::scenario::Tool;
 use crate::scrub::{Environment, Scratch};
@@ -89,7 +89,8 @@ fn traced(pid: u32) -> bool {
 
 /// Whether `pid` has ended: no longer listed, or a zombie its parent has not reaped.
 fn gone(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{}/stat", pid)).map_or(true, |stat| state_of(&stat).is_none_or(|state| state == 'Z' || state == 'X'))
+    std::fs::read_to_string(format!("/proc/{}/stat", pid))
+        .map_or(true, |stat| state_of(&stat).is_none_or(|state| state == 'Z' || state == 'X'))
 }
 
 /// The state letter of a `/proc/<pid>/stat` line: the first field after the command's closing
@@ -102,9 +103,24 @@ fn state_of(stat: &str) -> Option<char> {
 /// trace written to `trace`; returns once every thread the process has shows a tracer, or, for an
 /// `injecting` trace, once strace has ended cleanly with the process gone. What strace said is the
 /// error when it exits otherwise first, or does not attach within `limit`.
-fn attach(strace: &Path, pid: u32, trace: &Path, filter: &[String], injecting: bool, limit: Duration) -> Result<Attached, String> {
-    let mut child = Command::new(strace).args(["-f", "-qq", "-y", "-ttt", "-o"]).arg(trace).args(filter).arg("-p").arg(pid.to_string())
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
+fn attach(
+    strace: &Path,
+    pid: u32,
+    trace: &Path,
+    filter: &[String],
+    injecting: bool,
+    limit: Duration,
+) -> Result<Attached, String> {
+    let mut child = Command::new(strace)
+        .args(["-f", "-qq", "-y", "-ttt", "-o"])
+        .arg(trace)
+        .args(filter)
+        .arg("-p")
+        .arg(pid.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|error| format!("strace could not be started: {}", error))?;
     let said = tool::drain(child.stderr.take().expect("stderr is piped"));
     let mut attached = Attached { child, trace: trace.to_path_buf(), said: Some(said) };
@@ -116,8 +132,16 @@ fn attach(strace: &Path, pid: u32, trace: &Path, filter: &[String], injecting: b
             if injecting && status.success() && gone(pid) {
                 return Ok(attached);
             }
-            let said = attached.said.take().map(|said| said.join().unwrap_or_default()).unwrap_or_default();
-            return Err(format!("strace exited ({}) attaching to the server: {}", status, String::from_utf8_lossy(&said).trim()));
+            let said = attached
+                .said
+                .take()
+                .map(|said| said.join().unwrap_or_default())
+                .unwrap_or_default();
+            return Err(format!(
+                "strace exited ({}) attaching to the server: {}",
+                status,
+                String::from_utf8_lossy(&said).trim()
+            ));
         }
         if traced(pid) {
             return Ok(attached);
@@ -125,8 +149,16 @@ fn attach(strace: &Path, pid: u32, trace: &Path, filter: &[String], injecting: b
         if Instant::now() >= deadline {
             let _ = attached.child.kill();
             let _ = attached.child.wait();
-            let said = attached.said.take().map(|said| said.join().unwrap_or_default()).unwrap_or_default();
-            return Err(format!("strace had not attached to every thread of the server within {:?}: {}", limit, String::from_utf8_lossy(&said).trim()));
+            let said = attached
+                .said
+                .take()
+                .map(|said| said.join().unwrap_or_default())
+                .unwrap_or_default();
+            return Err(format!(
+                "strace had not attached to every thread of the server within {:?}: {}",
+                limit,
+                String::from_utf8_lossy(&said).trim()
+            ));
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -155,30 +187,69 @@ impl std::fmt::Debug for Host {
 
 /// The address a server's printed URL names: `http://<address>`.
 fn address_of(url: &str) -> Result<SocketAddr, String> {
-    url.trim_start_matches("http://").trim_end_matches('/').parse().map_err(|_| format!("the server printed {:?}, not an http://<address> URL", url))
+    url.trim_start_matches("http://")
+        .trim_end_matches('/')
+        .parse()
+        .map_err(|_| format!("the server printed {:?}, not an http://<address> URL", url))
 }
 
 impl Host {
     /// Serves the warehouse at `root` with `program`, behind a new proxy.
-    pub fn start(program: &Path, root: &Path, scratch: &Scratch, environment: &Environment, limit: Duration) -> Result<Host, ToolError> {
+    pub fn start(
+        program: &Path,
+        root: &Path,
+        scratch: &Scratch,
+        environment: &Environment,
+        limit: Duration,
+    ) -> Result<Host, ToolError> {
         let served = tool::serve(program, root, scratch, environment, limit)?;
-        let upstream = address_of(&served.url).map_err(|reason| ToolError::Spawn { program: program.to_path_buf(), reason })?;
-        let proxy = Proxy::start(upstream).map_err(|error| ToolError::Spawn { program: program.to_path_buf(), reason: format!("the network proxy: {}", error) })?;
+        let upstream = address_of(&served.url)
+            .map_err(|reason| ToolError::Spawn { program: program.to_path_buf(), reason })?;
+        let proxy = Proxy::start(upstream).map_err(|error| ToolError::Spawn {
+            program: program.to_path_buf(),
+            reason: format!("the network proxy: {}", error),
+        })?;
         let server = Arc::new(Mutex::new(Some(served)));
         // Weak: a proxy connection thread outliving the host must not keep its server alive.
         let killed: Weak<Mutex<Option<Served>>> = Arc::downgrade(&server);
-        proxy.set_killer(move || if let Some(server) = killed.upgrade() { drop(lock(&server).take()) });
-        Ok(Host { url: proxy.url.clone(), proxy, server, program: program.to_path_buf(), root: root.to_path_buf(), tracing: Mutex::new(None), takedowns: Mutex::new(Vec::new()) })
+        proxy.set_killer(move || {
+            if let Some(server) = killed.upgrade() {
+                drop(lock(&server).take())
+            }
+        });
+        Ok(Host {
+            url: proxy.url.clone(),
+            proxy,
+            server,
+            program: program.to_path_buf(),
+            root: root.to_path_buf(),
+            tracing: Mutex::new(None),
+            takedowns: Mutex::new(Vec::new()),
+        })
     }
 
     /// [`Host::start`], with `strace` attached to the server once it is listening, its trace
     /// written beside `base`, and the proxy forwarding one request at a time. When strace cannot
     /// attach, the host serves untraced and the second value is what strace said: the harness never
     /// falls back to a trace it did not take.
-    pub fn start_traced(program: &Path, root: &Path, scratch: &Scratch, environment: &Environment, limit: Duration, strace: &Path, base: &Path) -> Result<(Host, Option<String>), ToolError> {
+    pub fn start_traced(
+        program: &Path,
+        root: &Path,
+        scratch: &Scratch,
+        environment: &Environment,
+        limit: Duration,
+        strace: &Path,
+        base: &Path,
+    ) -> Result<(Host, Option<String>), ToolError> {
         let host = Host::start(program, root, scratch, environment, limit)?;
         host.proxy.set_serial(true);
-        *lock(&host.tracing) = Some(Tracing { strace: strace.to_path_buf(), base: base.to_path_buf(), filter: Vec::new(), again: true, attached: Vec::new() });
+        *lock(&host.tracing) = Some(Tracing {
+            strace: strace.to_path_buf(),
+            base: base.to_path_buf(),
+            filter: Vec::new(),
+            again: true,
+            attached: Vec::new(),
+        });
         let failed = host.attach(limit).err();
         if failed.is_some() {
             *lock(&host.tracing) = None;
@@ -190,13 +261,25 @@ impl Host {
     /// it: a server restarted later serves untraced. Its trace is written to `<base>-0.trace` and
     /// read by [`Host::finish`]. For a host that is not traced already; the proxy forwards one
     /// request at a time from here on, as a traced host's does.
-    pub fn trace_once(&self, strace: &Path, base: &Path, filter: &[String], limit: Duration) -> Result<(), String> {
+    pub fn trace_once(
+        &self,
+        strace: &Path,
+        base: &Path,
+        filter: &[String],
+        limit: Duration,
+    ) -> Result<(), String> {
         {
             let mut tracing = lock(&self.tracing);
             if tracing.is_some() {
                 return Err("the host is traced already".to_string());
             }
-            *tracing = Some(Tracing { strace: strace.to_path_buf(), base: base.to_path_buf(), filter: filter.to_vec(), again: false, attached: Vec::new() });
+            *tracing = Some(Tracing {
+                strace: strace.to_path_buf(),
+                base: base.to_path_buf(),
+                filter: filter.to_vec(),
+                again: false,
+                attached: Vec::new(),
+            });
         }
         self.proxy.set_serial(true);
         self.attach(limit)
@@ -210,10 +293,20 @@ impl Host {
         if !tracing.again && !tracing.attached.is_empty() {
             return Ok(());
         }
-        let Some(pid) = lock(&self.server).as_ref().map(Served::pid) else { return Err("the server is not running".to_string()) };
-        let trace = PathBuf::from(format!("{}-{}.trace", tracing.base.display(), tracing.attached.len()));
+        let Some(pid) = lock(&self.server).as_ref().map(Served::pid) else {
+            return Err("the server is not running".to_string());
+        };
+        let trace =
+            PathBuf::from(format!("{}-{}.trace", tracing.base.display(), tracing.attached.len()));
         let injecting = tracing.filter.iter().any(|part| part.starts_with("inject="));
-        tracing.attached.push(attach(&tracing.strace, pid, &trace, &tracing.filter, injecting, limit)?);
+        tracing.attached.push(attach(
+            &tracing.strace,
+            pid,
+            &trace,
+            &tracing.filter,
+            injecting,
+            limit,
+        )?);
         Ok(())
     }
 
@@ -240,23 +333,35 @@ impl Host {
     /// serves the same warehouse behind the same URL, untraced.
     pub fn end_traces(&self) -> Vec<Result<String, String>> {
         self.kill();
-        let attached = lock(&self.tracing).take().map(|tracing| tracing.attached).unwrap_or_default();
+        let attached =
+            lock(&self.tracing).take().map(|tracing| tracing.attached).unwrap_or_default();
         let mut traces = Vec::new();
         for mut tracer in attached {
             let deadline = Instant::now() + TRACE_END;
             let ended = loop {
                 match tracer.child.try_wait() {
                     Ok(Some(_)) => break true,
-                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
                     _ => break false,
                 }
             };
             if !ended {
-                traces.push(Err(format!("strace did not end within {:?} of its server's kill", TRACE_END)));
+                traces.push(Err(format!(
+                    "strace did not end within {:?} of its server's kill",
+                    TRACE_END
+                )));
                 continue;
             }
-            traces.push(std::fs::read_to_string(&tracer.trace).map_err(|error| format!("{}: {}", tracer.trace.display(), error)));
-            #[allow(clippy::disallowed_methods, reason = "the harness's own trace, read in full above")]
+            traces.push(
+                std::fs::read_to_string(&tracer.trace)
+                    .map_err(|error| format!("{}: {}", tracer.trace.display(), error)),
+            );
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "the harness's own trace, read in full above"
+            )]
             let _ = std::fs::remove_file(&tracer.trace);
         }
         traces
@@ -305,12 +410,20 @@ impl Host {
     /// is answered with the removals it names inside the run's roots, then the server is started
     /// again; a refusal after which nothing was removed ends the restart, the server down and the
     /// refusal kept. An error is the harness failing to run the server at all.
-    pub fn restart(&self, scratch: &Scratch, environment: &Environment, limit: Duration) -> Result<Restarted, ToolError> {
+    pub fn restart(
+        &self,
+        scratch: &Scratch,
+        environment: &Environment,
+        limit: Duration,
+    ) -> Result<Restarted, ToolError> {
         let mut restarted = Restarted::default();
         for _ in 0..STARTS {
             match tool::serve(&self.program, &self.root, scratch, environment, limit) {
                 Ok(served) => {
-                    let upstream = address_of(&served.url).map_err(|reason| ToolError::Spawn { program: self.program.clone(), reason })?;
+                    let upstream = address_of(&served.url).map_err(|reason| ToolError::Spawn {
+                        program: self.program.clone(),
+                        reason,
+                    })?;
                     *lock(&self.server) = Some(served);
                     restarted.refused = None;
                     // A host traced on every start traces its restarted server before the proxy
@@ -333,8 +446,12 @@ impl Host {
                                 restarted.outside_knowledge.push(step);
                                 removed |= done;
                             }
-                            Remedy::Command { arguments } => restarted.unextractable.push(format!("forklift {}", arguments.join(" "))),
-                            Remedy::Operator { arguments } => restarted.unextractable.push(format!("forklift-server {}", arguments.join(" "))),
+                            Remedy::Command { arguments } => restarted
+                                .unextractable
+                                .push(format!("forklift {}", arguments.join(" "))),
+                            Remedy::Operator { arguments } => restarted
+                                .unextractable
+                                .push(format!("forklift-server {}", arguments.join(" "))),
                         }
                     }
                     for text in extracted.unextractable {
@@ -371,14 +488,35 @@ impl Host {
     /// first that cannot be run, then the server started again behind the same URL
     /// ([`Host::restart`]), even when a command could not be run. A server that will not stop is an
     /// error, and nothing is run after it.
-    pub fn operate(&self, arguments: Vec<String>, then: impl FnOnce(&tool::Outcome) -> Vec<Vec<String>>, scratch: &Scratch, environment: &Environment, limit: Duration) -> Result<Operated, ToolError> {
-        let spawn = |reason: String| ToolError::Spawn { program: self.program.clone(), reason: format!("stopping the server for its operator's remedy: {}", reason) };
+    pub fn operate(
+        &self,
+        arguments: Vec<String>,
+        then: impl FnOnce(&tool::Outcome) -> Vec<Vec<String>>,
+        scratch: &Scratch,
+        environment: &Environment,
+        limit: Duration,
+    ) -> Result<Operated, ToolError> {
+        let spawn = |reason: String| ToolError::Spawn {
+            program: self.program.clone(),
+            reason: format!("stopping the server for its operator's remedy: {}", reason),
+        };
         // Out of the slot first, as a kill takes it, so the stop never reads as a server that ended.
         let served = lock(&self.server).take();
         if let Some(served) = served {
             served.stop(limit).map_err(spawn)?;
         }
-        let run = |arguments: Vec<String>| tool::run(&tool::Invocation { program: self.program.clone(), arguments, directory: scratch.root().to_path_buf(), limit }, scratch, environment);
+        let run = |arguments: Vec<String>| {
+            tool::run(
+                &tool::Invocation {
+                    program: self.program.clone(),
+                    arguments,
+                    directory: scratch.root().to_path_buf(),
+                    limit,
+                },
+                scratch,
+                environment,
+            )
+        };
         let ran = run(arguments).and_then(|outcome| {
             let then = then(&outcome).into_iter().map(run).collect::<Result<Vec<_>, _>>()?;
             Ok((outcome, then))

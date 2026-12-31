@@ -115,11 +115,11 @@
 //! on, so it self-heals by overwriting; a `stack`/`park` about to durably commit must never treat
 //! "I could not read this" as "nothing is recorded", so it refuses.
 
+use crate::error::{CoreError, RefusalCode};
+use crate::util::taint_utils::{Checkout, DurablePath};
+use crate::util::{file_utils, marker_utils, tree_utils};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use crate::error::{CoreError, RefusalCode};
-use crate::util::{file_utils, marker_utils, tree_utils};
-use crate::util::taint_utils::{Checkout, DurablePath};
 
 /// The name of the incomplete-load marker file (kept beside the inventory metadata file — see
 /// the module doc comment on why this placement is safe against a whole-staging-area wipe).
@@ -239,11 +239,8 @@ pub fn display_path(key: &str) -> &str {
 fn format_roots(recorded: &BTreeSet<String>) -> String {
     const SHOWN: usize = 3;
 
-    let mut description = recorded.iter()
-        .take(SHOWN)
-        .map(|key| display_path(key))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let mut description =
+        recorded.iter().take(SHOWN).map(|key| display_path(key)).collect::<Vec<_>>().join(", ");
 
     if recorded.len() > SHOWN {
         description.push_str(&format!(", and {} more", recorded.len() - SHOWN));
@@ -285,11 +282,19 @@ fn incomplete_load_refusal_when(recorded: &BTreeSet<String>, windows: bool) -> C
         // Every root is named here, not just the ones the description shows: each needs its own
         // load or unload, and the refusal has nowhere else to list them.
         let paths: Vec<&str> = recorded.iter().map(|key| display_path(key)).collect();
-        match paths.iter().map(|path| tree_utils::remedy_path_when(path, windows)).collect::<Option<Vec<_>>>() {
+        match paths
+            .iter()
+            .map(|path| tree_utils::remedy_path_when(path, windows))
+            .collect::<Option<Vec<_>>>()
+        {
             Some(arguments) => format!(
                 "From the working tree's root, run each of these again, or \"forklift unload\" with the \
                 same path to abandon it: {}.",
-                arguments.iter().map(|argument| format!("\"forklift load {}\"", argument)).collect::<Vec<_>>().join(", ")
+                arguments
+                    .iter()
+                    .map(|argument| format!("\"forklift load {}\"", argument))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             None => format!(
                 "From the working tree's root, run \"forklift load -- <path>\" again for each of these \
@@ -358,7 +363,11 @@ mod tests {
     use crate::globals::StorageRootScope;
 
     fn temp_warehouse(name: &str) -> std::path::PathBuf {
-        let temp = std::env::temp_dir().join(format!("forklift-load-guard-{}-{}", name, std::process::id()));
+        let temp = std::env::temp_dir().join(format!(
+            "forklift-load-guard-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(temp.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         temp
@@ -448,7 +457,11 @@ mod tests {
         let error = check_no_incomplete_load().unwrap_err();
         match error {
             CoreError::Refusal { message, .. } => {
-                assert!(!message.contains("src/a"), "src/a healed, must not still be named: {}", message);
+                assert!(
+                    !message.contains("src/a"),
+                    "src/a healed, must not still be named: {}",
+                    message
+                );
                 assert!(message.contains("src/b"), "src/b still outstanding: {}", message);
             }
             other => panic!("expected a refusal, got {:?}", other),
@@ -468,7 +481,9 @@ mod tests {
     /// load's own root stays recorded → red.
     #[test]
     fn a_withdrawn_start_is_put_back_under_a_taint_recorded_since_it_was_written() {
-        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         crate::util::taint_utils::activate();
         let temp = temp_warehouse("withdraw-under-taint");
         let _scope = StorageRootScope::enter(&temp);
@@ -482,15 +497,24 @@ mod tests {
         std::fs::write(
             taint_dir.join("taint-99999-0"),
             crate::util::taint_utils::taint_file_bytes(["objects/zz/recorded-elsewhere"]),
-        ).unwrap();
+        )
+        .unwrap();
 
         let ordinary = file_utils::write_file_atomically(&marker_path(), b"an ordinary write")
             .expect_err("an ordinary write of the marker is refused under the taint");
-        assert!(ordinary.contains(crate::util::taint_utils::GATE_TAINT_MARKER), "got: {}", ordinary);
+        assert!(
+            ordinary.contains(crate::util::taint_utils::GATE_TAINT_MARKER),
+            "got: {}",
+            ordinary
+        );
 
         withdraw_start(Some(&before));
 
-        assert_eq!(recorded(), Some(BTreeSet::from(["src/api".to_string()])), "the start is withdrawn");
+        assert_eq!(
+            recorded(),
+            Some(BTreeSet::from(["src/api".to_string()])),
+            "the start is withdrawn"
+        );
 
         file_utils::remove_dir_all(&temp).ok();
     }
@@ -523,7 +547,10 @@ mod tests {
         // A load over the malformed marker proceeds, and rewrites it as the root: the unreadable
         // file may have recorded any load, so finishing one under "src" does not clear it.
         start_load("src");
-        assert_eq!(marker_utils::read(marker_path().as_path()).unwrap(), BTreeSet::from([String::new()]));
+        assert_eq!(
+            marker_utils::read(marker_path().as_path()).unwrap(),
+            BTreeSet::from([String::new()])
+        );
 
         mark_load_completed("src");
         let error = check_no_incomplete_load().unwrap_err();
@@ -588,29 +615,69 @@ mod tests {
         let mut failures = Vec::new();
         let roots = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<BTreeSet<_>>();
         let cases: [(&[&str], bool, &str); 10] = [
-            (&["src/api"], false, "run \"forklift load src/api\" again, or \"forklift unload src/api\""),
-            (&["src/api"], true, "run \"forklift load src/api\" again, or \"forklift unload src/api\""),
+            (
+                &["src/api"],
+                false,
+                "run \"forklift load src/api\" again, or \"forklift unload src/api\"",
+            ),
+            (
+                &["src/api"],
+                true,
+                "run \"forklift load src/api\" again, or \"forklift unload src/api\"",
+            ),
             (&[""], false, "run \"forklift load ./\" again, or \"forklift unload ./\""),
-            (&["my dir"], false, "run \"forklift load 'my dir'\" again, or \"forklift unload 'my dir'\""),
-            (&["my dir"], true, "run \"forklift load -- <path>\" again, or \"forklift unload -- <path>\" to \
-                abandon it, with that path quoted for your shell."),
-            (&["-draft"], false, "run \"forklift load ./-draft\" again, or \"forklift unload ./-draft\""),
-            (&["-draft"], true, "run \"forklift load ./-draft\" again, or \"forklift unload ./-draft\""),
-            (&["a, b", "c"], false, "run each of these again, or \"forklift unload\" with the same path \
-                to abandon it: \"forklift load 'a, b'\", \"forklift load c\"."),
-            (&["a", "b", "c", "d", "e"], false, "run each of these again, or \"forklift unload\" with the \
+            (
+                &["my dir"],
+                false,
+                "run \"forklift load 'my dir'\" again, or \"forklift unload 'my dir'\"",
+            ),
+            (
+                &["my dir"],
+                true,
+                "run \"forklift load -- <path>\" again, or \"forklift unload -- <path>\" to \
+                abandon it, with that path quoted for your shell.",
+            ),
+            (
+                &["-draft"],
+                false,
+                "run \"forklift load ./-draft\" again, or \"forklift unload ./-draft\"",
+            ),
+            (
+                &["-draft"],
+                true,
+                "run \"forklift load ./-draft\" again, or \"forklift unload ./-draft\"",
+            ),
+            (
+                &["a, b", "c"],
+                false,
+                "run each of these again, or \"forklift unload\" with the same path \
+                to abandon it: \"forklift load 'a, b'\", \"forklift load c\".",
+            ),
+            (
+                &["a", "b", "c", "d", "e"],
+                false,
+                "run each of these again, or \"forklift unload\" with the \
                 same path to abandon it: \"forklift load a\", \"forklift load b\", \"forklift load c\", \
-                \"forklift load d\", \"forklift load e\"."),
-            (&["my dir", "src"], true, "run \"forklift load -- <path>\" again for each of these paths, or \
+                \"forklift load d\", \"forklift load e\".",
+            ),
+            (
+                &["my dir", "src"],
+                true,
+                "run \"forklift load -- <path>\" again for each of these paths, or \
                 \"forklift unload -- <path>\" to abandon it, with the path quoted for your shell: \
-                \"my dir\", \"src\"."),
+                \"my dir\", \"src\".",
+            ),
         ];
 
         for (keys, windows, expected) in cases {
             match incomplete_load_refusal_when(&roots(keys), windows) {
-                CoreError::Refusal { next_step, .. } if next_step.starts_with("From the working tree's root, ")
-                    && next_step.contains(expected) => {}
-                other => failures.push(format!("{:?} (windows: {}): expected {:?} in {:?}", keys, windows, expected, other)),
+                CoreError::Refusal { next_step, .. }
+                    if next_step.starts_with("From the working tree's root, ")
+                        && next_step.contains(expected) => {}
+                other => failures.push(format!(
+                    "{:?} (windows: {}): expected {:?} in {:?}",
+                    keys, windows, expected, other
+                )),
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));

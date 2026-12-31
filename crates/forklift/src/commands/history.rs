@@ -1,13 +1,13 @@
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
-use std::io::Write;
+use crate::color;
+use crate::output::{self, CommandOutput};
 use chrono::{DateTime, Utc};
-use serde::{Serialize, Serializer};
 use forklift_core::error::sanitize;
 use forklift_core::model::parcel::Parcel;
 use forklift_core::util::office_utils::OfficeState;
 use forklift_core::util::{object_utils, office_utils, pallet_utils, remote_utils};
-use crate::color;
-use crate::output::{self, CommandOutput};
+use serde::{Serialize, Serializer};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::io::Write;
 
 /// Handle the history command (git's "log"): walk the parcel graph from a revision and
 /// print the parcels, newest first.
@@ -36,7 +36,12 @@ use crate::output::{self, CommandOutput};
 /// # Returns
 /// * `Ok(())`      - If the history was printed.
 /// * `Err(String)` - If the revision cannot be resolved or a parcel could not be read.
-pub async fn handle_command(revision: Option<String>, limit: Option<usize>, after: Option<String>, oneline: bool) -> Result<(), String> {
+pub async fn handle_command(
+    revision: Option<String>,
+    limit: Option<usize>,
+    after: Option<String>,
+    oneline: bool,
+) -> Result<(), String> {
     // The terse human form (`--oneline`) prints only the abbreviated hash and subject, so it
     // needs neither display names nor the office. That lets it skip the display-name
     // resolution (a network round-trip) and the office read entirely, which is much of what the
@@ -47,11 +52,8 @@ pub async fn handle_command(revision: Option<String>, limit: Option<usize>, afte
     // Display names, resolved through the configured remote (server-mediated per
     // §8.12): one batched call bounded by the office roster; no remote or any failure
     // falls back to the pseudonymous identifiers (display sugar, never verification).
-    let names = if terse {
-        BTreeMap::new()
-    } else {
-        remote_utils::resolve_office_display_names().await
-    };
+    let names =
+        if terse { BTreeMap::new() } else { remote_utils::resolve_office_display_names().await };
 
     // The office maps an operator to their signed identity class (§7.1); best-effort, so
     // a warehouse without trust simply shows no classes. Authorship stays forge-proof —
@@ -68,7 +70,8 @@ pub async fn handle_command(revision: Option<String>, limit: Option<usize>, afte
     // comma-joined list of parcel hashes); otherwise start from the revision, or the head.
     let seeds: Vec<String> = match &after {
         Some(cursor) => {
-            let hashes: Vec<&str> = cursor.split(',').map(str::trim).filter(|h| !h.is_empty()).collect();
+            let hashes: Vec<&str> =
+                cursor.split(',').map(str::trim).filter(|h| !h.is_empty()).collect();
             if hashes.is_empty() {
                 return Err("The --after cursor is empty.".to_string());
             }
@@ -78,9 +81,12 @@ pub async fn handle_command(revision: Option<String>, limit: Option<usize>, afte
             Some(revision) => pallet_utils::resolve_revision(&revision)?,
             None => {
                 let pallet = pallet_utils::read_position()?.pallet;
-                pallet_utils::get_pallet_head(&pallet)?.ok_or_else(|| output::empty_history(format!(
-                    "Pallet \"{}\" has nothing stacked yet; there is no history.", pallet
-                )))?
+                pallet_utils::get_pallet_head(&pallet)?.ok_or_else(|| {
+                    output::empty_history(format!(
+                        "Pallet \"{}\" has nothing stacked yet; there is no history.",
+                        pallet
+                    ))
+                })?
             }
         }],
     };
@@ -108,7 +114,8 @@ pub async fn handle_command(revision: Option<String>, limit: Option<usize>, afte
     // Buffered (256KiB) so ~17 `writeln!`s per parcel become one `write` syscall's worth
     // instead of many: history on a large corpus is dominated by syscall count, not bytes.
     let streaming = !output::is_json();
-    let mut sink = streaming.then(|| std::io::BufWriter::with_capacity(256 * 1024, std::io::stdout().lock()));
+    let mut sink =
+        streaming.then(|| std::io::BufWriter::with_capacity(256 * 1024, std::io::stdout().lock()));
 
     let mut entries: Vec<HistoryEntry> = Vec::new();
     let mut shown: usize = 0;
@@ -121,14 +128,18 @@ pub async fn handle_command(revision: Option<String>, limit: Option<usize>, afte
         match sink.as_mut() {
             // A write error means the reader (pager / pipe) went away: stop cleanly.
             Some(out) => {
-                if entry.render(out, shown == 0).is_err() { return Ok(()); }
+                if entry.render(out, shown == 0).is_err() {
+                    return Ok(());
+                }
                 shown += 1;
 
                 // Flushed every 16 entries (not just at the end): otherwise a reader that
                 // goes away (`| head`, a closed pager) is only noticed once the 256KiB
                 // buffer fills. A failed flush is a write error like any other: stop
                 // cleanly the same way.
-                if shown % 16 == 0 && out.flush().is_err() { return Ok(()); }
+                if shown % 16 == 0 && out.flush().is_err() {
+                    return Ok(());
+                }
             }
             None => {
                 entries.push(entry);
@@ -190,7 +201,9 @@ fn render_terse(
     while let Some((_, hash)) = heap.pop() {
         let parcel = loaded.remove(&hash).expect("every heap entry has its parcel loaded");
 
-        let subject = parcel.description.as_deref()
+        let subject = parcel
+            .description
+            .as_deref()
             .and_then(|description| description.lines().next())
             .unwrap_or("");
         let abbrev = &hash[..hash.len().min(ABBREV)];
@@ -241,10 +254,7 @@ fn enqueue_parents(
 /// The latest action timestamp of a parcel (in Unix seconds) — the moment it was
 /// stacked, which is what the history is ordered by.
 fn latest_action_timestamp(parcel: &Parcel) -> i64 {
-    parcel.actions.iter()
-        .map(|action| action.timestamp.timestamp())
-        .max()
-        .unwrap_or(0)
+    parcel.actions.iter().map(|action| action.timestamp.timestamp()).max().unwrap_or(0)
 }
 
 /// The parcel history: parcels newest first.
@@ -315,43 +325,59 @@ pub(crate) struct HistoryAction {
 
 /// Serialize a timestamp as RFC 3339 (the machine-output format), without the round-trip
 /// through a stored string that the human renderer used to parse back.
-fn serialize_rfc3339<S: Serializer>(timestamp: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
+fn serialize_rfc3339<S: Serializer>(
+    timestamp: &DateTime<Utc>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&timestamp.to_rfc3339())
 }
 
 impl HistoryEntry {
-    fn of(hash: &str, parcel: &Parcel, names: &BTreeMap<String, String>, office: &OfficeState) -> HistoryEntry {
-        let actions = parcel.actions.iter().map(|action| {
-            let identifier = action.operator.identifier.clone();
+    fn of(
+        hash: &str,
+        parcel: &Parcel,
+        names: &BTreeMap<String, String>,
+        office: &OfficeState,
+    ) -> HistoryEntry {
+        let actions = parcel
+            .actions
+            .iter()
+            .map(|action| {
+                let identifier = action.operator.identifier.clone();
 
-            // Names come only from the remote's directory (the resolution hook); an operator it
-            // does not name has none.
-            let name = names.get(&identifier).cloned();
+                // Names come only from the remote's directory (the resolution hook); an operator it
+                // does not name has none.
+                let name = names.get(&identifier).cloned();
 
-            // The signed office record carries the class and supervisor (§7.1). A human
-            // (the default, and the fallback for an operator not in the office) shows
-            // neither — only automated authorship is worth calling out.
-            let user = office.find_user(&identifier);
-            let class = user
-                .map(|user| user.class)
-                .filter(|class| class.is_automated())
-                .map(|class| class.as_str().to_string());
-            let supervisor = user.and_then(|user| user.supervisor.clone());
+                // The signed office record carries the class and supervisor (§7.1). A human
+                // (the default, and the fallback for an operator not in the office) shows
+                // neither — only automated authorship is worth calling out.
+                let user = office.find_user(&identifier);
+                let class = user
+                    .map(|user| user.class)
+                    .filter(|class| class.is_automated())
+                    .map(|class| class.as_str().to_string());
+                let supervisor = user.and_then(|user| user.supervisor.clone());
 
-            HistoryAction {
-                action: action.action.get_name_for_peek().to_string(),
-                operator: identifier,
-                name,
-                class,
-                supervisor,
-                trust: "recorded",
-                timestamp: action.timestamp,
-            }
-        }).collect();
+                HistoryAction {
+                    action: action.action.get_name_for_peek().to_string(),
+                    operator: identifier,
+                    name,
+                    class,
+                    supervisor,
+                    trust: "recorded",
+                    timestamp: action.timestamp,
+                }
+            })
+            .collect();
 
         HistoryEntry {
             parcel: hash.to_string(),
-            consolidates: if parcel.parents.len() > 1 { parcel.parents.clone() } else { Vec::new() },
+            consolidates: if parcel.parents.len() > 1 {
+                parcel.parents.clone()
+            } else {
+                Vec::new()
+            },
             parents: parcel.parents.clone(),
             actions,
             description: parcel.description.clone(),
@@ -386,7 +412,9 @@ impl HistoryEntry {
             // Automated authorship is called out inline: "[agent, supervised by …]".
             let class = match &action.class {
                 Some(class) => {
-                    let supervisor = action.supervisor.as_ref()
+                    let supervisor = action
+                        .supervisor
+                        .as_ref()
                         .map(|s| format!(", supervised by {}", sanitize(s)))
                         .unwrap_or_default();
                     format!(" [{}{}]", class, supervisor)
@@ -441,12 +469,8 @@ impl CommandOutput for History {
     }
 }
 
-
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<History>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<History>()]
 }

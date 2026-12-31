@@ -63,7 +63,9 @@ impl Value {
     fn nests_within(&self, levels: usize) -> bool {
         match self {
             Value::String(_) | Value::Integer(_) | Value::Boolean(_) => true,
-            Value::Array(values) => levels > 0 && values.iter().all(|value| value.nests_within(levels - 1)),
+            Value::Array(values) => {
+                levels > 0 && values.iter().all(|value| value.nests_within(levels - 1))
+            }
             Value::Table(table) => levels > 0 && table.nests_within(levels - 1),
         }
     }
@@ -294,7 +296,13 @@ impl<'a> Reader<'a> {
     /// What follows a backslash.
     fn escaped(&mut self) -> Result<char, Refusal> {
         const SHORT: [(&str, char); 7] = [
-            ("\"", '"'), ("\\", '\\'), ("n", '\n'), ("t", '\t'), ("r", '\r'), ("b", '\u{8}'), ("f", '\u{c}'),
+            ("\"", '"'),
+            ("\\", '\\'),
+            ("n", '\n'),
+            ("t", '\t'),
+            ("r", '\r'),
+            ("b", '\u{8}'),
+            ("f", '\u{c}'),
         ];
 
         if let Some((_, c)) = SHORT.into_iter().find(|(token, _)| self.eat(token)) {
@@ -302,12 +310,17 @@ impl<'a> Reader<'a> {
         }
 
         self.expect("u")?;
-        let digits = self.rest.get(..4)
+        let digits = self
+            .rest
+            .get(..4)
             .filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or(Refusal::AnotherSpelling)?;
         self.rest = &self.rest[4..];
 
-        u32::from_str_radix(digits, 16).ok().and_then(char::from_u32).ok_or(Refusal::AnotherSpelling)
+        u32::from_str_radix(digits, 16)
+            .ok()
+            .and_then(char::from_u32)
+            .ok_or(Refusal::AnotherSpelling)
     }
 
     /// The entries of a table up to the end of the text, one per line.
@@ -438,15 +451,60 @@ mod tests {
     #[test]
     fn another_spelling_is_refused() {
         let foreign = [
-            "\n", "a\n", "a = \n", "a = 1", "a = 1 \n", " a = 1\n", "a=1\n", "a =1\n", "a= 1\n", "a\t= 1\n",
-            "a = 1\r\n", "a = 1 # note\n", "# note\n", "a.b = 1\n", "a = 1.0\n", "a = +1\n", "a = 0x1\n", "a = 1_0\n",
-            "a = -\n", "a = 1-1\n", "a = 9223372036854775808\n", "a = truely\n", "a = True\n", "a = 1979-05-27\n",
-            "a = 'x'\n", "a = \"x\n", "a = \"x\ny\"\n", "a = \"\t\"\n", "a = \"\u{7f}\"\n", "a = \"\\x\"\n", "a = \"\\u12\"\n",
-            "a = \"\\u+123\"\n", "a = \"\\uD800\"\n", "a = \"\\u00é\"\n", "a = \"\"\"x\"\"\"\n", "a = \"x\"y\n", "a = x\"y\"\n",
-            "a = [1,2]\n", "a = [1, ]\n", "a = [ 1]\n", "a = [1\n", "a = [, 1]\n", "a = {b = 1}\n", "a = { }\n",
-            "a = { b = 1\n", "a = { b = 1, }\n", "[a]\n", "[[a]]\n", "é = 1\n",
+            "\n",
+            "a\n",
+            "a = \n",
+            "a = 1",
+            "a = 1 \n",
+            " a = 1\n",
+            "a=1\n",
+            "a =1\n",
+            "a= 1\n",
+            "a\t= 1\n",
+            "a = 1\r\n",
+            "a = 1 # note\n",
+            "# note\n",
+            "a.b = 1\n",
+            "a = 1.0\n",
+            "a = +1\n",
+            "a = 0x1\n",
+            "a = 1_0\n",
+            "a = -\n",
+            "a = 1-1\n",
+            "a = 9223372036854775808\n",
+            "a = truely\n",
+            "a = True\n",
+            "a = 1979-05-27\n",
+            "a = 'x'\n",
+            "a = \"x\n",
+            "a = \"x\ny\"\n",
+            "a = \"\t\"\n",
+            "a = \"\u{7f}\"\n",
+            "a = \"\\x\"\n",
+            "a = \"\\u12\"\n",
+            "a = \"\\u+123\"\n",
+            "a = \"\\uD800\"\n",
+            "a = \"\\u00é\"\n",
+            "a = \"\"\"x\"\"\"\n",
+            "a = \"x\"y\n",
+            "a = x\"y\"\n",
+            "a = [1,2]\n",
+            "a = [1, ]\n",
+            "a = [ 1]\n",
+            "a = [1\n",
+            "a = [, 1]\n",
+            "a = {b = 1}\n",
+            "a = { }\n",
+            "a = { b = 1\n",
+            "a = { b = 1, }\n",
+            "[a]\n",
+            "[[a]]\n",
+            "é = 1\n",
             // Names out of order, or twice.
-            "b = 1\na = 1\n", "a = 1\na = 1\n", "a = { c = 1, b = 1 }\n", "\"é\" = 1\n\"\\u007F\" = 1\n",
+            "b = 1\na = 1\n",
+            "a = 1\na = 1\n",
+            "a = { c = 1, b = 1 }\n",
+            "\"é\" = 1\n\"\\u007F\" = 1\n",
         ];
 
         for text in foreign {
@@ -459,7 +517,8 @@ mod tests {
         assert_eq!(MAX_NESTING, 32, "a reader with a lower limit would refuse what another wrote");
 
         for (open, close) in [("[", "]"), ("{ a = ", " }")] {
-            let nested = |depth: usize| format!("a = {}0{}\n", open.repeat(depth), close.repeat(depth));
+            let nested =
+                |depth: usize| format!("a = {}0{}\n", open.repeat(depth), close.repeat(depth));
 
             let deepest = Reader::new(&nested(32)).lines().unwrap();
             assert!(deepest.nests_within(32) && !deepest.nests_within(31));
@@ -467,7 +526,8 @@ mod tests {
         }
 
         // An empty array or table is a level too.
-        let empty = |depth: usize| format!("a = {}{{}}{}\n", "[".repeat(depth - 1), "]".repeat(depth - 1));
+        let empty =
+            |depth: usize| format!("a = {}{{}}{}\n", "[".repeat(depth - 1), "]".repeat(depth - 1));
         assert!(Reader::new(&empty(32)).lines().is_ok());
         assert_eq!(Reader::new(&empty(33)).lines(), Err(Refusal::TooDeep));
     }
@@ -479,7 +539,10 @@ mod tests {
         table.insert("a", 2);
         table.insert("b", 3);
 
-        assert_eq!(table.iter().map(|(key, value)| (key, value.as_integer().unwrap())).collect::<Vec<_>>(), [("a", 2), ("b", 3)]);
+        assert_eq!(
+            table.iter().map(|(key, value)| (key, value.as_integer().unwrap())).collect::<Vec<_>>(),
+            [("a", 2), ("b", 3)]
+        );
         assert!(table.contains_key("a"));
         assert_eq!(table.remove("a"), Some(Value::Integer(2)));
         assert_eq!(table.remove("a"), None);

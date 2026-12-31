@@ -15,24 +15,25 @@
 //! express the state invariant 1 forbids, so a test cannot accidentally assert it is reachable.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use forklift_core::model::remote::TrustAnchorDto;
 use forklift_core::util::object_utils;
-use forklift_core::util::office_utils::{TrustAnchor, OFFICE_PALLET_NAME};
+use forklift_core::util::office_utils::{OFFICE_PALLET_NAME, TrustAnchor};
+use forklift_core::util::pallet_utils::{DEFAULT_PALLET_NAME, PalletNamespace, PalletRef};
 use forklift_core::util::redaction_utils::REDACTIONS_PALLET_NAME;
-use forklift_core::util::pallet_utils::{PalletNamespace, PalletRef, DEFAULT_PALLET_NAME};
 
 use crate::aws::dynamo::{
-    item_entity, ATTR_ANCHOR, ATTR_DELETED_HEAD, ATTR_HEAD, ATTR_STATE, ENTITY_CHUNK_FENCE, ENTITY_CHUNK_LEDGER,
-    ENTITY_FORMAT, ENTITY_PALLET_PREFIX, ENTITY_REDACTION_PREFIX, ENTITY_TRUST, ENTITY_TRUST_SEAL, ENTITY_WITHHELD_PREFIX,
-    ENTITY_WITHHELD_ROWS, ENTITY_WITNESS_PREFIX,
+    ATTR_ANCHOR, ATTR_DELETED_HEAD, ATTR_HEAD, ATTR_STATE, ENTITY_CHUNK_FENCE, ENTITY_CHUNK_LEDGER,
+    ENTITY_FORMAT, ENTITY_PALLET_PREFIX, ENTITY_REDACTION_PREFIX, ENTITY_TRUST, ENTITY_TRUST_SEAL,
+    ENTITY_WITHHELD_PREFIX, ENTITY_WITHHELD_ROWS, ENTITY_WITNESS_PREFIX, item_entity,
 };
 use crate::store::{
-    CasOutcome, ExpectedHead, FormatFence, FormatStore, IntakeCopy, ObjectAccess, ObjectStore, OffloadedResponse,
-    ItemKey, ItemWrite, ItemsRead, OfficePrecondition, PromoteOutcome, PutOutcome, PutTarget, RedactionWrite, RedactionsPrecondition, RefHead, RefListing, RefStore,
-    SealLift, SignatureOutcome, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome, WithheldRow,
+    CasOutcome, ExpectedHead, FormatFence, FormatStore, IntakeCopy, ItemKey, ItemWrite, ItemsRead,
+    ObjectAccess, ObjectStore, OfficePrecondition, OffloadedResponse, PromoteOutcome, PutOutcome,
+    PutTarget, RedactionWrite, RedactionsPrecondition, RefHead, RefListing, RefStore, SealLift,
+    SignatureOutcome, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome, WithheldRow,
 };
 
 /// An in-memory [`ObjectStore`]. Object bytes are the uncompressed wire form, keyed by hash.
@@ -95,7 +96,11 @@ impl MemoryObjectStore {
     /// form check: an object written by a newer build, in a form this one cannot read, which
     /// no upload path of this build admits. Panics if the bytes do not hash to `hash`.
     pub fn plant_unreadable(&self, hash: &str, bytes: &[u8]) {
-        assert_eq!(object_utils::hash_object_bytes(bytes), hash, "planted bytes must hash to their key");
+        assert_eq!(
+            object_utils::hash_object_bytes(bytes),
+            hash,
+            "planted bytes must hash to their key"
+        );
         self.objects.lock().unwrap().insert(hash.to_string(), bytes.to_vec());
     }
 
@@ -180,7 +185,10 @@ impl ObjectStore for MemoryObjectStore {
 
     /// An object's kind, read from its header without counting a read: the S3 store answers it from
     /// the metadata its writers recorded, on the `HEAD` a presence check already sends.
-    fn kind(&self, hash: &str) -> Result<Option<forklift_core::enums::object_type::ObjectType>, String> {
+    fn kind(
+        &self,
+        hash: &str,
+    ) -> Result<Option<forklift_core::enums::object_type::ObjectType>, String> {
         match self.objects.lock().unwrap().get(hash) {
             Some(bytes) => object_utils::peek_object_type(bytes).map(Some),
             None => Ok(None),
@@ -199,7 +207,11 @@ impl ObjectStore for MemoryObjectStore {
 
     /// Reads concurrently, as the S3 backend does: however many objects it answers for, it takes
     /// the read delay once. Only those count as reads.
-    fn get_within(&self, hashes: &[String], byte_limit: u64) -> Vec<Result<Option<Vec<u8>>, String>> {
+    fn get_within(
+        &self,
+        hashes: &[String],
+        byte_limit: u64,
+    ) -> Vec<Result<Option<Vec<u8>>, String>> {
         if let Some(delay) = self.read_delay {
             std::thread::sleep(delay);
         }
@@ -598,7 +610,8 @@ impl MemoryRefStore {
     /// Have the items of these sort keys deleted, as an edit of the table by hand would, just before
     /// the next [`RefStore::put_items`] call checks its conditions.
     pub fn lose_at_next_write(&self, entities: &[&str]) {
-        self.state.lock().unwrap().losing_at_write = entities.iter().map(|entity| entity.to_string()).collect();
+        self.state.lock().unwrap().losing_at_write =
+            entities.iter().map(|entity| entity.to_string()).collect();
     }
 
     /// Have another writer's transaction put `rows`, each a sort key and its state, during the next
@@ -623,8 +636,12 @@ impl MemoryRefStore {
         guard.stateless.remove(entity);
 
         match state {
-            Some(state) => { guard.items.insert(entity.to_string(), state.to_string()); }
-            None => { guard.stateless.insert(entity.to_string()); }
+            Some(state) => {
+                guard.items.insert(entity.to_string(), state.to_string());
+            }
+            None => {
+                guard.stateless.insert(entity.to_string());
+            }
         }
     }
 
@@ -655,7 +672,9 @@ impl MemoryRefStore {
             let entity = format!("{}{}", ENTITY_PALLET_PREFIX, wire);
             match head {
                 RefHead::Live(head) => items.push((entity, ATTR_HEAD.to_string(), head.clone())),
-                RefHead::Deleted(head) => items.push((entity, ATTR_DELETED_HEAD.to_string(), head.clone())),
+                RefHead::Deleted(head) => {
+                    items.push((entity, ATTR_DELETED_HEAD.to_string(), head.clone()))
+                }
                 RefHead::Absent => {}
             }
         }
@@ -682,7 +701,8 @@ impl MemoryRefStore {
                 return Err(format!("The item \"{}\" is listed twice.", entity));
             }
             let pallet = entity.strip_prefix(ENTITY_PALLET_PREFIX).filter(|wire| !wire.is_empty());
-            let redaction = entity.strip_prefix(ENTITY_REDACTION_PREFIX).filter(|hash| !hash.is_empty());
+            let redaction =
+                entity.strip_prefix(ENTITY_REDACTION_PREFIX).filter(|hash| !hash.is_empty());
             let withheld = [ENTITY_WITHHELD_PREFIX, ENTITY_WITNESS_PREFIX]
                 .iter()
                 .find_map(|prefix| entity.strip_prefix(prefix))
@@ -697,11 +717,18 @@ impl MemoryRefStore {
                     state.items.insert(entity.clone(), value.clone());
                 }
                 (ENTITY_TRUST, _, ATTR_ANCHOR) => state.trust = Some(value.clone()),
-                (_, Some(wire), ATTR_HEAD) => { state.pallets.insert(wire.to_string(), RefHead::Live(value.clone())); }
+                (_, Some(wire), ATTR_HEAD) => {
+                    state.pallets.insert(wire.to_string(), RefHead::Live(value.clone()));
+                }
                 (_, Some(wire), ATTR_DELETED_HEAD) => {
                     state.pallets.insert(wire.to_string(), RefHead::Deleted(value.clone()));
                 }
-                _ => return Err(format!("The item \"{}\" carries \"{}\", which this build does not keep.", entity, attribute)),
+                _ => {
+                    return Err(format!(
+                        "The item \"{}\" carries \"{}\", which this build does not keep.",
+                        entity, attribute
+                    ));
+                }
             }
         }
 
@@ -738,7 +765,10 @@ impl MemoryRefStore {
     /// treating it as "unborn" here would refuse an untrusted push whose office pallet genuinely
     /// (if unaudited) has a real head, every time, not just under a race. `Unborn` is the
     /// opposite claim and is checked: the office must still have no head.
-    fn office_condition<'a>(key: &str, office_head: OfficePrecondition<'a>) -> Option<Option<&'a str>> {
+    fn office_condition<'a>(
+        key: &str,
+        office_head: OfficePrecondition<'a>,
+    ) -> Option<Option<&'a str>> {
         if key == Self::key(PalletNamespace::Meta, OFFICE_PALLET_NAME) {
             return None;
         }
@@ -752,7 +782,10 @@ impl MemoryRefStore {
 
     /// The `@redactions` head a commit to `key` conditions on, by the same rule as
     /// [`office_condition`](Self::office_condition): none for a write of `@redactions` itself.
-    fn redactions_condition<'a>(key: &str, redactions: RedactionsPrecondition<'a>) -> Option<Option<&'a str>> {
+    fn redactions_condition<'a>(
+        key: &str,
+        redactions: RedactionsPrecondition<'a>,
+    ) -> Option<Option<&'a str>> {
         if key == Self::key(PalletNamespace::Meta, REDACTIONS_PALLET_NAME) {
             return None;
         }
@@ -776,7 +809,8 @@ impl MemoryRefStore {
         chunk_fence: Option<Option<&str>>,
     ) -> Option<CasOutcome> {
         if let Some(office_head) = office {
-            let current_office = state.live_head(&Self::key(PalletNamespace::Meta, OFFICE_PALLET_NAME));
+            let current_office =
+                state.live_head(&Self::key(PalletNamespace::Meta, OFFICE_PALLET_NAME));
 
             if current_office.as_deref() != office_head {
                 return Some(CasOutcome::OfficeMoved { current: current_office });
@@ -784,7 +818,8 @@ impl MemoryRefStore {
         }
 
         if let Some(redactions_head) = redactions {
-            let current = state.live_head(&Self::key(PalletNamespace::Meta, REDACTIONS_PALLET_NAME));
+            let current =
+                state.live_head(&Self::key(PalletNamespace::Meta, REDACTIONS_PALLET_NAME));
 
             if current.as_deref() != redactions_head {
                 return Some(CasOutcome::RedactionsMoved);
@@ -842,7 +877,8 @@ impl RefState {
 
         let moved = |write: &ItemWrite<'_>| {
             let entity = item_entity(write.key);
-            self.stateless.contains(&entity) || self.items.get(&entity).map(String::as_str) != write.expected
+            self.stateless.contains(&entity)
+                || self.items.get(&entity).map(String::as_str) != write.expected
         };
 
         if writes.iter().any(moved) {
@@ -956,7 +992,14 @@ impl RefStore for MemoryRefStore {
             return Ok(CasOutcome::Conflict { current });
         }
 
-        if let Some(moved) = Self::moved_inputs(&state, office, redactions, anchor, Some(trust_seal), Some(chunk_fence)) {
+        if let Some(moved) = Self::moved_inputs(
+            &state,
+            office,
+            redactions,
+            anchor,
+            Some(trust_seal),
+            Some(chunk_fence),
+        ) {
             return Ok(moved);
         }
 
@@ -1053,7 +1096,11 @@ impl RefStore for MemoryRefStore {
             .collect())
     }
 
-    fn put_items(&self, writes: &[ItemWrite<'_>], format: &FormatFence) -> Result<RedactionWrite, String> {
+    fn put_items(
+        &self,
+        writes: &[ItemWrite<'_>],
+        format: &FormatFence,
+    ) -> Result<RedactionWrite, String> {
         // DynamoDB refuses the whole call, before any condition is looked at.
         if writes.len() + 1 > TRANSACTION_ACTIONS {
             return Err(format!(
@@ -1077,10 +1124,12 @@ impl RefStore for MemoryRefStore {
 
         if let Some((left, entities)) = guard.losing_after_writes.take() {
             match left {
-                0 | 1 => for entity in entities {
-                    guard.items.remove(&entity);
-                    guard.stateless.remove(&entity);
-                },
+                0 | 1 => {
+                    for entity in entities {
+                        guard.items.remove(&entity);
+                        guard.stateless.remove(&entity);
+                    }
+                }
                 _ => guard.losing_after_writes = Some((left - 1, entities)),
             }
         }
@@ -1217,7 +1266,9 @@ impl FormatStore for MemoryRefStore {
         };
 
         let answer = match fault {
-            Some(SwapFault::Before) => Err(SwapError::Failed("the format swap failed before it was written".to_string())),
+            Some(SwapFault::Before) => {
+                Err(SwapError::Failed("the format swap failed before it was written".to_string()))
+            }
             Some(SwapFault::Busy) => Err(SwapError::Busy),
             Some(SwapFault::Late(_)) => Err(SwapError::Unconfirmed(
                 "the format swap was answered with an error before it was written".to_string(),
@@ -1248,13 +1299,18 @@ impl FormatStore for MemoryRefStore {
                     state.format_swaps.push(late_new);
                 }
             }
-            Some((calls, late_expected, late_new)) => state.late_swap = Some((calls - 1, late_expected, late_new)),
+            Some((calls, late_expected, late_new)) => {
+                state.late_swap = Some((calls - 1, late_expected, late_new))
+            }
             None => {}
         }
 
         if let Some(SwapFault::Late(calls)) = fault {
             // One late swap at a time: a second would replace the first, which then never lands.
-            assert!(state.late_swap.is_none(), "a late swap is already waiting to land; inject one at a time");
+            assert!(
+                state.late_swap.is_none(),
+                "a late swap is already waiting to land; inject one at a time"
+            );
             state.late_swap = Some((calls.max(1), expected.to_string(), new.to_string()));
         }
 
@@ -1276,7 +1332,11 @@ mod tests {
     /// the bare prefix loads.
     #[test]
     fn from_items_loads_only_items_this_store_writes() {
-        let items = vec![item("format", "state", "1"), item("pallet#main", "head", "h"), item("trust", "anchor", "{}")];
+        let items = vec![
+            item("format", "state", "1"),
+            item("pallet#main", "head", "h"),
+            item("trust", "anchor", "{}"),
+        ];
         assert_eq!(MemoryRefStore::from_items(&items).unwrap().items(), items);
 
         for refused in [
@@ -1303,7 +1363,8 @@ mod tests {
         let mut withheld: Vec<String> = Vec::new();
 
         for i in 0..400u32 {
-            let blob = forklift_core::model::blob::Blob { content: format!("chunk-{i}").into_bytes() };
+            let blob =
+                forklift_core::model::blob::Blob { content: format!("chunk-{i}").into_bytes() };
             let bytes = forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(&blob).content;
             let hash = object_utils::hash_object_bytes(&bytes);
             all.push(hash.clone());
@@ -1349,7 +1410,8 @@ mod tests {
         store.set_format(Some("1"));
         store.fail_swaps(0, &[SwapFault::Late(2), SwapFault::Late(1)]);
         let _ = store.swap_format("1", "2");
-        let second = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.swap_format("1", "3")));
+        let second =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.swap_format("1", "3")));
         assert!(second.is_err(), "a second late swap while one waits must panic");
     }
 }

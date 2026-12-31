@@ -71,7 +71,10 @@ pub struct Serving {
 /// `text` with each `%XX` escape decoded, as the server's router decodes a path capture; one
 /// that does not decode to UTF-8 is kept as written.
 fn decoded(text: &str) -> String {
-    percent_encoding::percent_decode_str(text).decode_utf8().map(|text| text.into_owned()).unwrap_or_else(|_| text.to_string())
+    percent_encoding::percent_decode_str(text)
+        .decode_utf8()
+        .map(|text| text.into_owned())
+        .unwrap_or_else(|_| text.to_string())
 }
 
 /// A piece of a compiled template.
@@ -126,22 +129,34 @@ fn compile(template: &str, captures: &BTreeMap<String, String>) -> Option<Vec<Pi
 fn fits(pieces: &[Piece], path: &[char]) -> bool {
     match pieces.split_first() {
         None => path.is_empty(),
-        Some((Piece::Literal(wanted), more)) => path.first() == Some(wanted) && fits(more, &path[1..]),
+        Some((Piece::Literal(wanted), more)) => {
+            path.first() == Some(wanted) && fits(more, &path[1..])
+        }
         Some((Piece::Star, more)) => {
             let segment = path.iter().position(|c| *c == '/').unwrap_or(path.len());
             (0..=segment).any(|taken| fits(more, &path[taken..]))
         }
-        Some((Piece::Rest, more)) => (1..=path.len()).any(|taken| path[taken - 1] != '/' && fits(more, &path[taken..])),
+        Some((Piece::Rest, more)) => {
+            (1..=path.len()).any(|taken| path[taken - 1] != '/' && fits(more, &path[taken..]))
+        }
     }
 }
 
 /// Whether the change `kind` at `relative` (to the warehouse root) is in `set`, its templates
 /// filled from `captures`.
-pub fn holds(set: &[Entry], kind: Kind, relative: &str, captures: &BTreeMap<String, String>) -> bool {
+pub fn holds(
+    set: &[Entry],
+    kind: Kind,
+    relative: &str,
+    captures: &BTreeMap<String, String>,
+) -> bool {
     let path: Vec<char> = relative.chars().collect();
-    set.iter().any(|entry| entry.kind == kind && filled(entry.path, captures).iter().any(|captures| {
-        compile(entry.path, captures).is_some_and(|pieces| fits(&pieces, &path))
-    }))
+    set.iter().any(|entry| {
+        entry.kind == kind
+            && filled(entry.path, captures).iter().any(|captures| {
+                compile(entry.path, captures).is_some_and(|pieces| fits(&pieces, &path))
+            })
+    })
 }
 
 /// The captures `template` is compiled with: `captures` as they are, or, when it names
@@ -150,11 +165,14 @@ fn filled(template: &str, captures: &BTreeMap<String, String>) -> Vec<BTreeMap<S
     let Some(at) = template.find(":parents") else { return vec![captures.clone()] };
     let name = &template[template[..at].rfind('{').map_or(0, |open| open + 1)..at];
     let Some(value) = captures.get(name) else { return vec![] };
-    value.match_indices('/').map(|(cut, _)| {
-        let mut with = captures.clone();
-        with.insert(format!("{}:parents", name), value[..cut].to_string());
-        with
-    }).collect()
+    value
+        .match_indices('/')
+        .map(|(cut, _)| {
+            let mut with = captures.clone();
+            with.insert(format!("{}:parents", name), value[..cut].to_string());
+            with
+        })
+        .collect()
 }
 
 /// A request's window, its route's binding and captures, and whether it was answered with success.
@@ -169,17 +187,37 @@ struct Window<'a> {
 /// falls in no set its moment allows; every writing route answered with success with no write of
 /// its own in any such request's window; every listed route with no binding; and every binding that
 /// names no listed route.
-pub fn check(table: &RouteTable, mode: Mode, servings: &[Serving], bindings: &[RouteWrites], background: &[Entry], admission: &[Entry]) -> Vec<String> {
+pub fn check(
+    table: &RouteTable,
+    mode: Mode,
+    servings: &[Serving],
+    bindings: &[RouteWrites],
+    background: &[Entry],
+    admission: &[Entry],
+) -> Vec<String> {
     let mut missing = Vec::new();
-    let bound = |route: &routes::Route| bindings.iter().find(|binding| binding.method == route.method && binding.path == route.path && binding.mount == route.mount);
+    let bound = |route: &routes::Route| {
+        bindings.iter().find(|binding| {
+            binding.method == route.method
+                && binding.path == route.path
+                && binding.mount == route.mount
+        })
+    };
     for route in &table.routes {
         if bound(route).is_none() {
             missing.push(format!("{}: no write binding", route.label()));
         }
     }
     for binding in bindings {
-        if !table.routes.iter().any(|route| route.method == binding.method && route.path == binding.path && route.mount == binding.mount) {
-            missing.push(format!("stale write binding: {} {} is not a listed route at that mount", binding.method, binding.path));
+        if !table.routes.iter().any(|route| {
+            route.method == binding.method
+                && route.path == binding.path
+                && route.mount == binding.mount
+        }) {
+            missing.push(format!(
+                "stale write binding: {} {} is not a listed route at that mount",
+                binding.method, binding.path
+            ));
         }
     }
     let none = BTreeMap::new();
@@ -187,23 +225,41 @@ pub fn check(table: &RouteTable, mode: Mode, servings: &[Serving], bindings: &[R
     let mut answered: BTreeSet<String> = BTreeSet::new();
     let mut credited: BTreeSet<String> = BTreeSet::new();
     for serving in servings {
-        missing.extend(serving.unsound.iter().map(|reason| format!("{}: {}", serving.scenario, reason)));
+        missing.extend(
+            serving.unsound.iter().map(|reason| format!("{}: {}", serving.scenario, reason)),
+        );
         let Ok(root) = Root::of(std::path::Path::new(&serving.root)) else {
-            missing.push(format!("{}: the host warehouse {} is gone, so its writes cannot be placed", serving.scenario, serving.root));
+            missing.push(format!(
+                "{}: the host warehouse {} is gone, so its writes cannot be placed",
+                serving.scenario, serving.root
+            ));
             continue;
         };
-        let windows: Vec<Window> = serving.exchanges.iter().filter_map(|exchange| {
-            let from = exchange.forwarded?;
-            let route = table.resolve(mode, &exchange.method, &exchange.path).ok().flatten().and_then(|route| {
-                let binding = bound(route)?;
-                let captures = routes::captures(&table.template(route, mode)?, &exchange.path)?.into_iter().map(|(name, value)| (name, decoded(&value))).collect();
-                Some((route.label(), binding, captures))
-            });
-            Some(Window { exchange, route, from, to: exchange.answered.unwrap_or(u64::MAX) })
-        }).collect();
+        let windows: Vec<Window> = serving
+            .exchanges
+            .iter()
+            .filter_map(|exchange| {
+                let from = exchange.forwarded?;
+                let route =
+                    table.resolve(mode, &exchange.method, &exchange.path).ok().flatten().and_then(
+                        |route| {
+                            let binding = bound(route)?;
+                            let captures =
+                                routes::captures(&table.template(route, mode)?, &exchange.path)?
+                                    .into_iter()
+                                    .map(|(name, value)| (name, decoded(&value)))
+                                    .collect();
+                            Some((route.label(), binding, captures))
+                        },
+                    );
+                Some(Window { exchange, route, from, to: exchange.answered.unwrap_or(u64::MAX) })
+            })
+            .collect();
         for window in &windows {
             if let Some((label, binding, _)) = &window.route {
-                if matches!(binding.bound, Bound::Writes(_)) && window.exchange.status.is_some_and(|status| (200..300).contains(&status)) {
+                if matches!(binding.bound, Bound::Writes(_))
+                    && window.exchange.status.is_some_and(|status| (200..300).contains(&status))
+                {
                     answered.insert(label.clone());
                 }
             }
@@ -212,24 +268,38 @@ pub fn check(table: &RouteTable, mode: Mode, servings: &[Serving], bindings: &[R
             if !root.holds(&write.path) {
                 continue;
             }
-            let relative = root.tokenized(&write.path).trim_start_matches("<root>").trim_start_matches('/').to_string();
+            let relative = root
+                .tokenized(&write.path)
+                .trim_start_matches("<root>")
+                .trim_start_matches('/')
+                .to_string();
             if relative.is_empty() || is_lock(&relative) {
                 continue;
             }
-            let named = format!("{}: {} {} ({})", serving.scenario, write.kind.label(), relative, write.call);
+            let named = format!(
+                "{}: {} {} ({})",
+                serving.scenario,
+                write.kind.label(),
+                relative,
+                write.call
+            );
             let Some(when) = write.when else {
                 missing.push(format!("{}: unstamped, so no window can hold it", named));
                 continue;
             };
-            let shared = holds(background, write.kind, &relative, &none) || holds(admission, write.kind, &relative, &none);
-            let open: Vec<&Window> = windows.iter().filter(|window| window.from <= when && when <= window.to).collect();
+            let shared = holds(background, write.kind, &relative, &none)
+                || holds(admission, write.kind, &relative, &none);
+            let open: Vec<&Window> =
+                windows.iter().filter(|window| window.from <= when && when <= window.to).collect();
             let mut placed = shared;
             for window in &open {
                 let Some((label, binding, captures)) = &window.route else { continue };
                 let Bound::Writes(set) = binding.bound else { continue };
                 if holds(set, write.kind, &relative, captures) {
                     placed = true;
-                    if !shared && window.exchange.status.is_some_and(|status| (200..300).contains(&status)) {
+                    if !shared
+                        && window.exchange.status.is_some_and(|status| (200..300).contains(&status))
+                    {
                         credited.insert(label.clone());
                     }
                 }
@@ -238,7 +308,16 @@ pub fn check(table: &RouteTable, mode: Mode, servings: &[Serving], bindings: &[R
                 let during = if open.is_empty() {
                     "outside every request".to_string()
                 } else {
-                    format!("during {}", open.iter().map(|window| format!("{} {}", window.exchange.method, window.exchange.path)).collect::<Vec<_>>().join(", "))
+                    format!(
+                        "during {}",
+                        open.iter()
+                            .map(|window| format!(
+                                "{} {}",
+                                window.exchange.method, window.exchange.path
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
                 };
                 let unplaced = format!("{}: in no set, written {}", named, during);
                 if !missing.contains(&unplaced) {
@@ -248,7 +327,10 @@ pub fn check(table: &RouteTable, mode: Mode, servings: &[Serving], bindings: &[R
         }
     }
     for label in answered.difference(&credited) {
-        missing.push(format!("{}: answered with success, and no write in its set fell inside any such request", label));
+        missing.push(format!(
+            "{}: answered with success, and no write in its set fell inside any such request",
+            label
+        ));
     }
     missing
 }
@@ -267,12 +349,33 @@ mod tests {
         | `POST` | `/pallets/{*name}` | `protocol` | both | authenticated |\n\
         <!-- routes:end -->\n";
 
-    const OBJECT: &[Entry] = &[Entry { kind: Kind::Write, path: ".forklift/objects/{hash}.tmp~*" }, Entry { kind: Kind::Rename, path: ".forklift/objects/{hash}*" }];
-    const PALLET: &[Entry] = &[Entry { kind: Kind::Rename, path: ".forklift/pallets/{name}*" }, Entry { kind: Kind::Rename, path: ".forklift/meta/{name[1..]}" }];
+    const OBJECT: &[Entry] = &[
+        Entry { kind: Kind::Write, path: ".forklift/objects/{hash}.tmp~*" },
+        Entry { kind: Kind::Rename, path: ".forklift/objects/{hash}*" },
+    ];
+    const PALLET: &[Entry] = &[
+        Entry { kind: Kind::Rename, path: ".forklift/pallets/{name}*" },
+        Entry { kind: Kind::Rename, path: ".forklift/meta/{name[1..]}" },
+    ];
     const BINDINGS: &[RouteWrites] = &[
-        RouteWrites { method: "GET", path: "/objects/{hash}", mount: Mount::Protocol, bound: Bound::ReadOnly },
-        RouteWrites { method: "PUT", path: "/objects/{hash}", mount: Mount::Protocol, bound: Bound::Writes(OBJECT) },
-        RouteWrites { method: "POST", path: "/pallets/{*name}", mount: Mount::Protocol, bound: Bound::Writes(PALLET) },
+        RouteWrites {
+            method: "GET",
+            path: "/objects/{hash}",
+            mount: Mount::Protocol,
+            bound: Bound::ReadOnly,
+        },
+        RouteWrites {
+            method: "PUT",
+            path: "/objects/{hash}",
+            mount: Mount::Protocol,
+            bound: Bound::Writes(OBJECT),
+        },
+        RouteWrites {
+            method: "POST",
+            path: "/pallets/{*name}",
+            mount: Mount::Protocol,
+            bound: Bound::Writes(PALLET),
+        },
     ];
     const BACKGROUND: &[Entry] = &[Entry { kind: Kind::Remove, path: ".forklift/bundles/**" }];
 
@@ -280,8 +383,22 @@ mod tests {
         RouteTable::parse(TABLE, PathBuf::from("x")).unwrap().unwrap()
     }
 
-    fn exchange(method: &str, path: &str, status: u16, forwarded: u64, answered: Option<u64>) -> Exchange {
-        Exchange { index: 0, method: method.into(), path: path.into(), status: Some(status), fault: None, forwarded: Some(forwarded), answered }
+    fn exchange(
+        method: &str,
+        path: &str,
+        status: u16,
+        forwarded: u64,
+        answered: Option<u64>,
+    ) -> Exchange {
+        Exchange {
+            index: 0,
+            method: method.into(),
+            path: path.into(),
+            status: Some(status),
+            fault: None,
+            forwarded: Some(forwarded),
+            answered,
+        }
     }
 
     fn write(root: &str, kind: Kind, relative: &str, when: u64) -> Write {
@@ -296,8 +413,14 @@ mod tests {
     /// matches any name.
     #[test]
     fn templates_match_what_they_name() {
-        let captures: BTreeMap<String, String> = [("hash".to_string(), "ab12".to_string()), ("name".to_string(), "feature/x".to_string())].into();
-        let fit = |template: &'static str, path: &str| holds(&[Entry { kind: Kind::Write, path: template }], Kind::Write, path, &captures);
+        let captures: BTreeMap<String, String> = [
+            ("hash".to_string(), "ab12".to_string()),
+            ("name".to_string(), "feature/x".to_string()),
+        ]
+        .into();
+        let fit = |template: &'static str, path: &str| {
+            holds(&[Entry { kind: Kind::Write, path: template }], Kind::Write, path, &captures)
+        };
         assert!(fit("objects/{hash}", "objects/ab12"));
         assert!(!fit("objects/{hash}", "objects/ab13"));
         assert!(fit("objects/{hash}.tmp~*", "objects/ab12.tmp~41-0"));
@@ -307,17 +430,29 @@ mod tests {
         assert!(!fit("a/**", "a/"));
         assert!(fit("pallets/{name}", "pallets/feature/x"));
         assert!(fit("pallets/{name:parents}", "pallets/feature"));
-        assert!(!fit("pallets/{name:parents}", "pallets/feature/x"), "the name itself is no parent");
+        assert!(
+            !fit("pallets/{name:parents}", "pallets/feature/x"),
+            "the name itself is no parent"
+        );
         assert!(!fit("pallets/{name:parents}", "pallets/main"));
-        assert!(!fit("objects/{hash:parents}", "objects/ab12"), "a one-segment name has no parents");
+        assert!(
+            !fit("objects/{hash:parents}", "objects/ab12"),
+            "a one-segment name has no parents"
+        );
         assert!(!fit("objects/{missing}", "objects/ab12"));
         assert!(fit("objects/{hash[..2]}/{hash[2..]}", "objects/ab/12"));
         assert!(!fit("objects/{hash[..2]}/{hash[2..]}", "objects/ab/13"));
         assert!(fit("meta/{name[1..5]}", "meta/eatu"));
-        assert!(!fit("objects/{hash[3..9]}", "objects/2"), "a range past the capture's end matches nothing");
+        assert!(
+            !fit("objects/{hash[3..9]}", "objects/2"),
+            "a range past the capture's end matches nothing"
+        );
         assert_eq!(decoded("%40office"), "@office");
         assert_eq!(decoded("a%2Fb%zz%"), "a/b%zz%");
-        assert!(!holds(&[Entry { kind: Kind::Rename, path: "a/*" }], Kind::Write, "a/b", &captures), "a kind the entry does not name");
+        assert!(
+            !holds(&[Entry { kind: Kind::Rename, path: "a/*" }], Kind::Write, "a/b", &captures),
+            "a kind the entry does not name"
+        );
     }
 
     /// A write in its route's set inside that request's window covers the route; one outside every
@@ -334,23 +469,40 @@ mod tests {
         let root = std::env::temp_dir().join(format!("routewrites-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let root = std::fs::canonicalize(&root).unwrap().to_string_lossy().into_owned();
-        let serving = |exchanges: Vec<Exchange>, writes: Vec<Write>| Serving { scenario: "s".into(), root: root.clone(), exchanges, writes, unsound: vec![] };
-        let check = |servings: &[Serving]| check(&table(), Mode::Single, servings, BINDINGS, BACKGROUND, &[]);
+        let serving = |exchanges: Vec<Exchange>, writes: Vec<Write>| Serving {
+            scenario: "s".into(),
+            root: root.clone(),
+            exchanges,
+            writes,
+            unsound: vec![],
+        };
+        let check = |servings: &[Serving]| {
+            check(&table(), Mode::Single, servings, BINDINGS, BACKGROUND, &[])
+        };
 
         let covered = serving(
-            vec![exchange("PUT", "/v1/objects/ab", 201, 100, Some(200)), exchange("POST", "/v1/pallets/main", 204, 300, Some(400)), exchange("GET", "/v1/objects/ab", 200, 500, Some(600))],
             vec![
-                write(&root, Kind::Write, ".forklift/objects/ab.tmp~7-0", 150), write(&root, Kind::Rename, ".forklift/objects/ab", 160),
-                write(&root, Kind::Rename, ".forklift/pallets/main.tmp~7-1", 350), write(&root, Kind::Remove, ".forklift/bundles/old", 550),
-                write(&root, Kind::Remove, ".forklift/bundles/older", 700), write(&root, Kind::Write, ".forklift/lock", 800),
+                exchange("PUT", "/v1/objects/ab", 201, 100, Some(200)),
+                exchange("POST", "/v1/pallets/main", 204, 300, Some(400)),
+                exchange("GET", "/v1/objects/ab", 200, 500, Some(600)),
+            ],
+            vec![
+                write(&root, Kind::Write, ".forklift/objects/ab.tmp~7-0", 150),
+                write(&root, Kind::Rename, ".forklift/objects/ab", 160),
+                write(&root, Kind::Rename, ".forklift/pallets/main.tmp~7-1", 350),
+                write(&root, Kind::Remove, ".forklift/bundles/old", 550),
+                write(&root, Kind::Remove, ".forklift/bundles/older", 700),
+                write(&root, Kind::Write, ".forklift/lock", 800),
             ],
         );
         assert_eq!(check(std::slice::from_ref(&covered)), Vec::<String>::new());
 
         let mut astray = covered.clone();
         astray.writes = vec![
-            write(&root, Kind::Write, ".forklift/objects/ab.tmp~7-0", 350), write(&root, Kind::Rename, ".forklift/objects/cd", 160),
-            write(&root, Kind::Rename, ".forklift/pallets/main", 350), write(&root, Kind::Write, ".forklift/objects/ab.tmp~7-2", 550),
+            write(&root, Kind::Write, ".forklift/objects/ab.tmp~7-0", 350),
+            write(&root, Kind::Rename, ".forklift/objects/cd", 160),
+            write(&root, Kind::Rename, ".forklift/pallets/main", 350),
+            write(&root, Kind::Write, ".forklift/objects/ab.tmp~7-2", 550),
             write(&root, Kind::Write, ".forklift/stray", 900),
         ];
         assert_eq!(check(&[astray]), vec![
@@ -362,16 +514,25 @@ mod tests {
         ]);
 
         // A shared set's write in the route's own set credits nothing.
-        let shared = serving(vec![exchange("PUT", "/v1/objects/ab", 201, 100, Some(200))], vec![write(&root, Kind::Remove, ".forklift/bundles/x", 150)]);
+        let shared = serving(
+            vec![exchange("PUT", "/v1/objects/ab", 201, 100, Some(200))],
+            vec![write(&root, Kind::Remove, ".forklift/bundles/x", 150)],
+        );
         let check_shared = check(&[shared]);
         assert_eq!(check_shared, vec!["PUT /objects/{hash}: answered with success, and no write in its set fell inside any such request".to_string()]);
         let overlapping: &[Entry] = &[Entry { kind: Kind::Rename, path: ".forklift/objects/**" }];
-        let both = serving(vec![exchange("PUT", "/v1/objects/ab", 201, 100, Some(200))], vec![write(&root, Kind::Rename, ".forklift/objects/ab", 150)]);
+        let both = serving(
+            vec![exchange("PUT", "/v1/objects/ab", 201, 100, Some(200))],
+            vec![write(&root, Kind::Rename, ".forklift/objects/ab", 150)],
+        );
         assert_eq!(super::check(&table(), Mode::Single, &[both], BINDINGS, overlapping, &[]),
             vec!["PUT /objects/{hash}: answered with success, and no write in its set fell inside any such request".to_string()]);
 
         // A capture is matched decoded, as the server reads it.
-        let meta = serving(vec![exchange("POST", "/v1/pallets/%40office", 204, 100, Some(200))], vec![write(&root, Kind::Rename, ".forklift/meta/office", 150)]);
+        let meta = serving(
+            vec![exchange("POST", "/v1/pallets/%40office", 204, 100, Some(200))],
+            vec![write(&root, Kind::Rename, ".forklift/meta/office", 150)],
+        );
         assert_eq!(check(&[meta]), Vec::<String>::new());
 
         // A serving whose writes are not known in full refuses, naming why.
@@ -380,7 +541,10 @@ mod tests {
         assert_eq!(check(&[untold]), vec!["s: the server's trace: unplaced".to_string()]);
 
         // A request whose response was never read keeps its window open.
-        let cut = serving(vec![exchange("POST", "/v1/pallets/main", 204, 100, None)], vec![write(&root, Kind::Rename, ".forklift/pallets/main", 5_000)]);
+        let cut = serving(
+            vec![exchange("POST", "/v1/pallets/main", 204, 100, None)],
+            vec![write(&root, Kind::Rename, ".forklift/pallets/main", 5_000)],
+        );
         assert_eq!(check(&[cut]), Vec::<String>::new());
         #[allow(clippy::disallowed_methods, reason = "the test's own folder")]
         let _ = std::fs::remove_dir_all(&root);
@@ -391,8 +555,24 @@ mod tests {
     /// Revert: skip the binding sweep → a route added to the table is never asked for its set.
     #[test]
     fn every_route_is_bound() {
-        assert_eq!(check(&table(), Mode::Single, &[], &BINDINGS[1..], BACKGROUND, &[]), vec!["GET /objects/{hash}: no write binding".to_string()]);
-        let stale = [BINDINGS[0], BINDINGS[1], BINDINGS[2], RouteWrites { method: "GET", path: "/gone", mount: Mount::Root, bound: Bound::ReadOnly }];
-        assert_eq!(check(&table(), Mode::Single, &[], &stale, BACKGROUND, &[]), vec!["stale write binding: GET /gone is not a listed route at that mount".to_string()]);
+        assert_eq!(
+            check(&table(), Mode::Single, &[], &BINDINGS[1..], BACKGROUND, &[]),
+            vec!["GET /objects/{hash}: no write binding".to_string()]
+        );
+        let stale = [
+            BINDINGS[0],
+            BINDINGS[1],
+            BINDINGS[2],
+            RouteWrites {
+                method: "GET",
+                path: "/gone",
+                mount: Mount::Root,
+                bound: Bound::ReadOnly,
+            },
+        ];
+        assert_eq!(
+            check(&table(), Mode::Single, &[], &stale, BACKGROUND, &[]),
+            vec!["stale write binding: GET /gone is not a listed route at that mount".to_string()]
+        );
     }
 }

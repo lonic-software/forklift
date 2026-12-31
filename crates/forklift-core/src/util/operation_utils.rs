@@ -26,12 +26,17 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use crate::error::{CoreError, RefusalCode};
 use crate::enums::dir_entry_type::DirEntryType;
 use crate::enums::inventory_item_state::InventoryItemState;
-use crate::util::pallet_utils::{self, AnchorPrecondition, BayPosition, OfficePrecondition, RefPreconditions, TrustEntryState};
+use crate::error::{CoreError, RefusalCode};
+use crate::util::pallet_utils::{
+    self, AnchorPrecondition, BayPosition, OfficePrecondition, RefPreconditions, TrustEntryState,
+};
 use crate::util::shift_utils::{self, CarriedEntry, CarriedItem, FileOp, TreeProvenance};
-use crate::util::{cherry_pick_utils, file_utils, inventory_utils, merge_utils, object_utils, park_utils, path_utils, record_utils};
+use crate::util::{
+    cherry_pick_utils, file_utils, inventory_utils, merge_utils, object_utils, park_utils,
+    path_utils, record_utils,
+};
 
 /// The name of the marker file in the bay-local state dir.
 pub(crate) const FILE_NAME_OPERATION: &str = "operation";
@@ -72,21 +77,34 @@ impl OperationKind {
 
     fn parse(name: &str) -> Option<OperationKind> {
         [
-            OperationKind::Shift, OperationKind::Park, OperationKind::FastForward, OperationKind::Lower,
-            OperationKind::BayCreation, OperationKind::ImportGit, OperationKind::Merge,
-            OperationKind::CherryPick, OperationKind::Franchise,
-        ].into_iter().find(|kind| kind.as_str() == name)
+            OperationKind::Shift,
+            OperationKind::Park,
+            OperationKind::FastForward,
+            OperationKind::Lower,
+            OperationKind::BayCreation,
+            OperationKind::ImportGit,
+            OperationKind::Merge,
+            OperationKind::CherryPick,
+            OperationKind::Franchise,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == name)
     }
 
     /// Whether the operation ends by moving the bay to its target with a position write that is
     /// its last durable step, so a position already at the target means it finished.
     fn ends_with_position(self) -> bool {
         match self {
-            OperationKind::Shift | OperationKind::FastForward | OperationKind::Lower
-            | OperationKind::Merge | OperationKind::CherryPick => true,
+            OperationKind::Shift
+            | OperationKind::FastForward
+            | OperationKind::Lower
+            | OperationKind::Merge
+            | OperationKind::CherryPick => true,
             // Park does not move the bay; bay creation and git import write the position BEFORE
             // their rewrite; clone only refuses.
-            OperationKind::Park | OperationKind::BayCreation | OperationKind::ImportGit
+            OperationKind::Park
+            | OperationKind::BayCreation
+            | OperationKind::ImportGit
             | OperationKind::Franchise => false,
         }
     }
@@ -151,7 +169,12 @@ pub struct Operation {
 impl Operation {
     /// An operation of `kind` from `source` (standing on `source_tree`) to `target`, with nothing
     /// else recorded.
-    pub fn new(kind: OperationKind, source: BayPosition, source_tree: Option<String>, target: BayPosition) -> Operation {
+    pub fn new(
+        kind: OperationKind,
+        source: BayPosition,
+        source_tree: Option<String>,
+        target: BayPosition,
+    ) -> Operation {
         Operation {
             kind,
             rolling_back: false,
@@ -173,57 +196,93 @@ impl Operation {
 
     /// The preconditions of the operation's ref write: the office and anchor it recorded.
     pub fn preconditions(&self) -> RefPreconditions {
-        RefPreconditions { office: self.office.clone(), anchor: self.anchor.clone(), ..RefPreconditions::NONE }
+        RefPreconditions {
+            office: self.office.clone(),
+            anchor: self.anchor.clone(),
+            ..RefPreconditions::NONE
+        }
     }
 
     fn to_bytes(&self) -> Vec<u8> {
         let or_empty = |value: &Option<String>| value.clone().unwrap_or_default();
 
-        record_utils::to_bytes(OPERATION_RECORD, OPERATION_VERSION, [
-            self.kind.as_str().to_string(),
-            if self.rolling_back { "rolling-back" } else { "running" }.to_string(),
-            self.source.pallet.clone(),
-            or_empty(&self.source.base),
-            or_empty(&self.source_tree),
-            self.target.pallet.clone(),
-            or_empty(&self.target.base),
-            or_empty(&self.target_tree),
-            or_empty(&self.expected),
-            or_empty(&self.parked),
-            or_empty(&self.park_name),
-            if self.listed { "listed" } else { "" }.to_string(),
-            or_empty(&self.their_tree),
-            match &self.office {
-                OfficePrecondition::NotConsumed => String::new(),
-                OfficePrecondition::At(None) => "unborn".to_string(),
-                OfficePrecondition::At(Some(head)) => head.clone(),
-            },
-            match &self.anchor {
-                AnchorPrecondition::NotConsumed => String::new(),
-                AnchorPrecondition::Absent => "absent".to_string(),
-                AnchorPrecondition::Bytes(bytes) => format!("bytes {}", crate::util::sign_utils::to_hex(bytes)),
-                AnchorPrecondition::Files { trust, copy } => format!("files {} {}", trust_entry_code(trust), trust_entry_code(copy)),
-            },
-            // The pathspec's length, then its paths, so the carried triples after it stay apart.
-            self.pathspec.len().to_string(),
-        ].into_iter().chain(self.pathspec.iter().cloned()).chain(self.carried.iter().flat_map(|carried| match &carried.entry {
-            // Three entries each: the path, then the hash and the "<type> <state>" codes, both
-            // empty for a path the inventory held no entry for.
-            Some(item) => [carried.path.clone(), item.hash.clone(), format!("{} {}", item.item_type.get_code(), item.state.get_code())],
-            None => [carried.path.clone(), String::new(), String::new()],
-        })))
+        record_utils::to_bytes(
+            OPERATION_RECORD,
+            OPERATION_VERSION,
+            [
+                self.kind.as_str().to_string(),
+                if self.rolling_back { "rolling-back" } else { "running" }.to_string(),
+                self.source.pallet.clone(),
+                or_empty(&self.source.base),
+                or_empty(&self.source_tree),
+                self.target.pallet.clone(),
+                or_empty(&self.target.base),
+                or_empty(&self.target_tree),
+                or_empty(&self.expected),
+                or_empty(&self.parked),
+                or_empty(&self.park_name),
+                if self.listed { "listed" } else { "" }.to_string(),
+                or_empty(&self.their_tree),
+                match &self.office {
+                    OfficePrecondition::NotConsumed => String::new(),
+                    OfficePrecondition::At(None) => "unborn".to_string(),
+                    OfficePrecondition::At(Some(head)) => head.clone(),
+                },
+                match &self.anchor {
+                    AnchorPrecondition::NotConsumed => String::new(),
+                    AnchorPrecondition::Absent => "absent".to_string(),
+                    AnchorPrecondition::Bytes(bytes) => {
+                        format!("bytes {}", crate::util::sign_utils::to_hex(bytes))
+                    }
+                    AnchorPrecondition::Files { trust, copy } => {
+                        format!("files {} {}", trust_entry_code(trust), trust_entry_code(copy))
+                    }
+                },
+                // The pathspec's length, then its paths, so the carried triples after it stay apart.
+                self.pathspec.len().to_string(),
+            ]
+            .into_iter()
+            .chain(self.pathspec.iter().cloned())
+            .chain(self.carried.iter().flat_map(|carried| match &carried.entry {
+                // Three entries each: the path, then the hash and the "<type> <state>" codes, both
+                // empty for a path the inventory held no entry for.
+                Some(item) => [
+                    carried.path.clone(),
+                    item.hash.clone(),
+                    format!("{} {}", item.item_type.get_code(), item.state.get_code()),
+                ],
+                None => [carried.path.clone(), String::new(), String::new()],
+            })),
+        )
     }
 
     fn from_bytes(bytes: &[u8]) -> Result<Operation, String> {
-        let entries = record_utils::from_bytes(bytes, OPERATION_RECORD, OPERATION_VERSION).map_err(|e| e.describe())?;
+        let entries = record_utils::from_bytes(bytes, OPERATION_RECORD, OPERATION_VERSION)
+            .map_err(|e| e.describe())?;
 
         if entries.len() < 16 {
             return Err("is malformed.".to_string());
         }
 
         let mut entries = entries.into_iter();
-        let [kind, phase, source_pallet, source_base, source_tree, target_pallet, target_base, target_tree, expected, parked, park_name, listed, their_tree, office, anchor, pathspec_len] =
-            std::array::from_fn(|_| entries.next().expect("counted above"));
+        let [
+            kind,
+            phase,
+            source_pallet,
+            source_base,
+            source_tree,
+            target_pallet,
+            target_base,
+            target_tree,
+            expected,
+            parked,
+            park_name,
+            listed,
+            their_tree,
+            office,
+            anchor,
+            pathspec_len,
+        ] = std::array::from_fn(|_| entries.next().expect("counted above"));
         let rest: Vec<String> = entries.collect();
 
         // A count written by `to_bytes` is plain decimal: no sign, no leading zero.
@@ -237,7 +296,10 @@ impl Operation {
             return Err("is malformed.".to_string());
         }
 
-        let kind = OperationKind::parse(&kind).ok_or(format!("names an operation this version of Forklift does not know (\"{}\").", kind.escape_debug()))?;
+        let kind = OperationKind::parse(&kind).ok_or(format!(
+            "names an operation this version of Forklift does not know (\"{}\").",
+            kind.escape_debug()
+        ))?;
 
         // Only a park records paths: on any other operation they would be read and never obeyed.
         if kind != OperationKind::Park && !pathspec.is_empty() {
@@ -258,7 +320,8 @@ impl Operation {
             }
         };
         let pallet = |name: String| -> Result<String, String> {
-            pallet_utils::validate_pallet_name(&name).map_err(|e| format!("names an invalid pallet: {}", e))?;
+            pallet_utils::validate_pallet_name(&name)
+                .map_err(|e| format!("names an invalid pallet: {}", e))?;
             Ok(name)
         };
 
@@ -282,45 +345,64 @@ impl Operation {
             office: match office.as_str() {
                 "" => OfficePrecondition::NotConsumed,
                 "unborn" => OfficePrecondition::At(None),
-                _ => OfficePrecondition::At(Some(hash(office)?.ok_or("is malformed.".to_string())?)),
+                _ => {
+                    OfficePrecondition::At(Some(hash(office)?.ok_or("is malformed.".to_string())?))
+                }
             },
             anchor: match anchor.as_str() {
                 "" => AnchorPrecondition::NotConsumed,
                 "absent" => AnchorPrecondition::Absent,
-                _ => match (anchor.strip_prefix("bytes "), anchor.strip_prefix("files ").map(|codes| codes.split(' ').collect::<Vec<_>>())) {
-                    (Some(hex), _) => AnchorPrecondition::Bytes(crate::util::sign_utils::from_hex(hex).map_err(|_| "is malformed.".to_string())?),
+                _ => match (
+                    anchor.strip_prefix("bytes "),
+                    anchor.strip_prefix("files ").map(|codes| codes.split(' ').collect::<Vec<_>>()),
+                ) {
+                    (Some(hex), _) => AnchorPrecondition::Bytes(
+                        crate::util::sign_utils::from_hex(hex)
+                            .map_err(|_| "is malformed.".to_string())?,
+                    ),
                     (_, Some(codes)) => match codes.as_slice() {
-                        [trust, copy] => AnchorPrecondition::Files { trust: parse_trust_entry_code(trust)?, copy: parse_trust_entry_code(copy)? },
+                        [trust, copy] => AnchorPrecondition::Files {
+                            trust: parse_trust_entry_code(trust)?,
+                            copy: parse_trust_entry_code(copy)?,
+                        },
                         _ => return Err("is malformed.".to_string()),
                     },
                     _ => return Err("is malformed.".to_string()),
                 },
             },
-            carried: carried.chunks(3).map(|fields| {
-                let [path, hash, codes] = fields else { unreachable!("counted above") };
+            carried: carried
+                .chunks(3)
+                .map(|fields| {
+                    let [path, hash, codes] = fields else { unreachable!("counted above") };
 
-                let entry = match (hash.as_str(), codes.as_str()) {
-                    ("", "") => None,
-                    (hash, codes) if object_utils::is_object_hash(hash) => {
-                        let (item_type, state) = codes.split_once(' ')
-                            .and_then(|(item_type, state)| Some((item_type.parse().ok()?, state.parse().ok()?)))
-                            .ok_or("is malformed.".to_string())?;
+                    let entry = match (hash.as_str(), codes.as_str()) {
+                        ("", "") => None,
+                        (hash, codes) if object_utils::is_object_hash(hash) => {
+                            let (item_type, state) = codes
+                                .split_once(' ')
+                                .and_then(|(item_type, state)| {
+                                    Some((item_type.parse().ok()?, state.parse().ok()?))
+                                })
+                                .ok_or("is malformed.".to_string())?;
 
-                        Some(CarriedItem {
-                            hash: hash.to_string(),
-                            item_type: DirEntryType::from_code(item_type).map_err(|_| "is malformed.".to_string())?,
-                            state: InventoryItemState::from_code(state).map_err(|_| "is malformed.".to_string())?,
-                        })
+                            Some(CarriedItem {
+                                hash: hash.to_string(),
+                                item_type: DirEntryType::from_code(item_type)
+                                    .map_err(|_| "is malformed.".to_string())?,
+                                state: InventoryItemState::from_code(state)
+                                    .map_err(|_| "is malformed.".to_string())?,
+                            })
+                        }
+                        _ => return Err("is malformed.".to_string()),
+                    };
+
+                    if path.is_empty() {
+                        return Err("is malformed.".to_string());
                     }
-                    _ => return Err("is malformed.".to_string()),
-                };
 
-                if path.is_empty() {
-                    return Err("is malformed.".to_string());
-                }
-
-                Ok(CarriedEntry { path: path.clone(), entry })
-            }).collect::<Result<_, _>>()?,
+                    Ok(CarriedEntry { path: path.clone(), entry })
+                })
+                .collect::<Result<_, _>>()?,
         })
     }
 }
@@ -338,7 +420,9 @@ fn trust_entry_code(state: &TrustEntryState) -> String {
     match state {
         TrustEntryState::Absent => "absent".to_string(),
         TrustEntryState::NotAFile => "not-a-file".to_string(),
-        TrustEntryState::Bytes(bytes) => format!("bytes:{}", crate::util::sign_utils::to_hex(bytes)),
+        TrustEntryState::Bytes(bytes) => {
+            format!("bytes:{}", crate::util::sign_utils::to_hex(bytes))
+        }
     }
 }
 
@@ -347,7 +431,9 @@ fn parse_trust_entry_code(code: &str) -> Result<TrustEntryState, String> {
     match (code, code.strip_prefix("bytes:")) {
         ("absent", _) => Ok(TrustEntryState::Absent),
         ("not-a-file", _) => Ok(TrustEntryState::NotAFile),
-        (_, Some(hex)) => Ok(TrustEntryState::Bytes(crate::util::sign_utils::from_hex(hex).map_err(|_| "is malformed.".to_string())?)),
+        (_, Some(hex)) => Ok(TrustEntryState::Bytes(
+            crate::util::sign_utils::from_hex(hex).map_err(|_| "is malformed.".to_string())?,
+        )),
         _ => Err("is malformed.".to_string()),
     }
 }
@@ -399,8 +485,9 @@ pub fn raise_in(dir: &Path, operation: &Operation) -> Result<(), String> {
 }
 
 fn write_marker(path: &Path, operation: &Operation) -> Result<(), String> {
-    file_utils::replace_file_atomically(path, &operation.to_bytes())
-        .map_err(|e| format!("Error while recording the {} in progress: {}", operation.kind.as_str(), e))
+    file_utils::replace_file_atomically(path, &operation.to_bytes()).map_err(|e| {
+        format!("Error while recording the {} in progress: {}", operation.kind.as_str(), e)
+    })
 }
 
 /// The marker this thread raised, if one stands.
@@ -451,8 +538,9 @@ pub fn record_listed() -> Result<(), String> {
 /// starts (see [`Operation::rolling_back`]). Refuses if this thread raised none: a rollback that
 /// rewrites staging must be recoverable.
 pub fn mark_rolling_back() -> Result<(), String> {
-    let mut operation = raised_operation()?
-        .ok_or("Internal error: a rollback started with no operation recorded in progress.".to_string())?;
+    let mut operation = raised_operation()?.ok_or(
+        "Internal error: a rollback started with no operation recorded in progress.".to_string(),
+    )?;
 
     operation.rolling_back = true;
     write_marker(&marker_path(), &operation)
@@ -481,7 +569,13 @@ fn remove_marker(path: &Path) -> Result<(), String> {
     match file_utils::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("Error while clearing the operation record \"{}\": {}", path.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!(
+                "Error while clearing the operation record \"{}\": {}",
+                path.to_string_lossy(),
+                e
+            ));
+        }
     }
 
     match path.parent() {
@@ -531,7 +625,13 @@ fn read_at(path: &Path) -> Result<Option<Operation>, String> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("Error while reading the operation record \"{}\": {}", path.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!(
+                "Error while reading the operation record \"{}\": {}",
+                path.to_string_lossy(),
+                e
+            ));
+        }
     };
 
     Operation::from_bytes(&bytes)
@@ -553,8 +653,11 @@ fn standing_refusal_message(path: &Path) -> String {
             finishes or undoes it.",
             operation.kind.as_str()
         ),
-        Ok(None) => "An operation in this bay was interrupted before it finished. The next step finishes \
-            or undoes it.".to_string(),
+        Ok(None) => {
+            "An operation in this bay was interrupted before it finished. The next step finishes \
+            or undoes it."
+                .to_string()
+        }
         Err(error) => format!(
             "{} An operation in this bay was interrupted, and this version of Forklift cannot tell \
             which one, so it cannot finish or undo it; only the version of Forklift that started it \
@@ -651,7 +754,8 @@ fn recover_operation(operation: &Operation) -> Result<(RecoveryOutcome, Vec<Stri
     if operation.kind == OperationKind::Franchise {
         return Err(
             "A clone into this directory was interrupted before it finished. It held no work of \
-            its own yet: remove the directory and clone again.".to_string()
+            its own yet: remove the directory and clone again."
+                .to_string(),
         );
     }
 
@@ -661,7 +765,10 @@ fn recover_operation(operation: &Operation) -> Result<(RecoveryOutcome, Vec<Stri
 
     let position = pallet_utils::read_position()?;
 
-    if operation.kind.ends_with_position() && operation.target.base.is_some() && position == operation.target {
+    if operation.kind.ends_with_position()
+        && operation.target.base.is_some()
+        && position == operation.target
+    {
         clear_in_progress_state(operation)?;
         return Ok((RecoveryOutcome::Finished, Vec::new()));
     }
@@ -697,7 +804,9 @@ fn recover_operation(operation: &Operation) -> Result<(RecoveryOutcome, Vec<Stri
                 put_back(&object_utils::load_parcel(parcel)?.tree_hash, &head_tree, &[])?;
                 let unheld = match operation.pathspec.as_slice() {
                     [] => rebuild_staging(Some(&head_tree), &[])?,
-                    paths => shift_utils::reset_staging_under(&head_tree, paths, TreeProvenance::Verify)?,
+                    paths => {
+                        shift_utils::reset_staging_under(&head_tree, paths, TreeProvenance::Verify)?
+                    }
                 };
                 Ok((RecoveryOutcome::RolledForward, unheld))
             } else {
@@ -707,8 +816,10 @@ fn recover_operation(operation: &Operation) -> Result<(RecoveryOutcome, Vec<Stri
         }
 
         OperationKind::FastForward | OperationKind::Lower => {
-            let new = operation.target.base.as_deref()
-                .ok_or("The operation record is malformed: it names no new head.".to_string())?;
+            let new =
+                operation.target.base.as_deref().ok_or(
+                    "The operation record is malformed: it names no new head.".to_string(),
+                )?;
             let head = pallet_utils::get_pallet_head(&operation.target.pallet)?;
 
             let landed = match head.as_deref() {
@@ -719,13 +830,23 @@ fn recover_operation(operation: &Operation) -> Result<(RecoveryOutcome, Vec<Stri
 
             // Under the preconditions the operation recorded: a lower's take lands only while the
             // office and anchor it was verified against stand, and is rolled back otherwise.
-            let landed = landed || (head == operation.expected && pallet_utils::update_pallet_head(
-                &operation.target.pallet, operation.expected.as_deref(), new, &operation.preconditions()
-            ).is_ok());
+            let landed = landed
+                || (head == operation.expected
+                    && pallet_utils::update_pallet_head(
+                        &operation.target.pallet,
+                        operation.expected.as_deref(),
+                        new,
+                        &operation.preconditions(),
+                    )
+                    .is_ok());
 
             if landed {
                 let target_tree = tree_or_empty(operation.target_tree.as_deref())?;
-                put_back(&tree_or_empty(operation.source_tree.as_deref())?, &target_tree, &operation.carried)?;
+                put_back(
+                    &tree_or_empty(operation.source_tree.as_deref())?,
+                    &target_tree,
+                    &operation.carried,
+                )?;
                 let unheld = rebuild_staging(Some(&target_tree), &operation.carried)?;
                 pallet_utils::record_landed(&operation.target.pallet, new)?;
                 Ok((RecoveryOutcome::RolledForward, unheld))
@@ -735,13 +856,19 @@ fn recover_operation(operation: &Operation) -> Result<(RecoveryOutcome, Vec<Stri
         }
 
         OperationKind::Merge | OperationKind::CherryPick => {
-            let landed = match (operation.target.base.as_deref(), pallet_utils::get_pallet_head(&operation.target.pallet)?) {
-                (Some(parcel), Some(head)) => head == parcel || crate::util::merge_utils::is_ancestor(parcel, &head)?,
+            let landed = match (
+                operation.target.base.as_deref(),
+                pallet_utils::get_pallet_head(&operation.target.pallet)?,
+            ) {
+                (Some(parcel), Some(head)) => {
+                    head == parcel || crate::util::merge_utils::is_ancestor(parcel, &head)?
+                }
                 _ => false,
             };
 
             if landed {
-                let parcel = operation.target.base.as_deref().expect("landed implies a completing parcel");
+                let parcel =
+                    operation.target.base.as_deref().expect("landed implies a completing parcel");
                 let tree = object_utils::load_parcel(parcel)?.tree_hash;
                 let unheld = rebuild_staging(Some(&tree), &[])?;
 
@@ -760,7 +887,10 @@ fn recover_operation(operation: &Operation) -> Result<(RecoveryOutcome, Vec<Stri
                 put_back(&object_utils::empty_tree_hash()?, tree, &[])?;
             }
 
-            Ok((RecoveryOutcome::RolledForward, rebuild_staging(operation.target_tree.as_deref(), &[])?))
+            Ok((
+                RecoveryOutcome::RolledForward,
+                rebuild_staging(operation.target_tree.as_deref(), &[])?,
+            ))
         }
 
         OperationKind::ImportGit => {
@@ -822,20 +952,29 @@ fn clear_in_progress_state(operation: &Operation) -> Result<(), String> {
 /// deletion), and the rebuild keeps its entry.
 fn put_back(from: &str, to: &str, carried: &[CarriedEntry]) -> Result<(), String> {
     let (ops, removed_dirs) = shift_utils::diff_trees(Some(from), to)?;
-    let carried: std::collections::HashSet<&str> = carried.iter().map(|carried| carried.path.as_str()).collect();
+    let carried: std::collections::HashSet<&str> =
+        carried.iter().map(|carried| carried.path.as_str()).collect();
 
     // Every file not at a tree's content, a missing one included, comes back from its rebuild.
     let unheld = |tree: &str| -> Result<std::collections::HashSet<String>, String> {
-        Ok(shift_utils::build_inventories_for_tree(tree, TreeProvenance::Verify)?.unheld.into_iter().collect())
+        Ok(shift_utils::build_inventories_for_tree(tree, TreeProvenance::Verify)?
+            .unheld
+            .into_iter()
+            .collect())
     };
     let (off_from, off_to) = (unheld(from)?, unheld(to)?);
-    let present = |path: &str| crate::globals::warehouse_root().join(path).symlink_metadata().is_ok();
+    let present =
+        |path: &str| crate::globals::warehouse_root().join(path).symlink_metadata().is_ok();
     let not_checked_out = shift_utils::NotCheckedOut::read()?;
     let mut put: Vec<FileOp> = Vec::new();
 
     for op in ops {
         let op = match op {
-            FileOp::Write { path, .. } | FileOp::Remove { path } if carried.contains(path.as_str()) => None,
+            FileOp::Write { path, .. } | FileOp::Remove { path }
+                if carried.contains(path.as_str()) =>
+            {
+                None
+            }
 
             // Content left out is at `to` when no file stands at its path, which the rebuild never
             // counts as unheld: a file holding `from`'s content is the operation's, and the
@@ -846,10 +985,13 @@ fn put_back(from: &str, to: &str, carried: &[CarriedEntry]) -> Result<(), String
             }
 
             FileOp::Write { path, hash, item_type, is_new } => {
-                let writable = off_to.contains(&path) && (!present(&path) || (!is_new && !off_from.contains(&path)));
+                let writable = off_to.contains(&path)
+                    && (!present(&path) || (!is_new && !off_from.contains(&path)));
                 writable.then_some(FileOp::Write { path, hash, item_type, is_new: false })
             }
-            FileOp::Remove { path } => (present(&path) && !off_from.contains(&path)).then_some(FileOp::Remove { path }),
+            FileOp::Remove { path } => {
+                (present(&path) && !off_from.contains(&path)).then_some(FileOp::Remove { path })
+            }
         };
 
         put.extend(op);
@@ -864,12 +1006,17 @@ fn put_back(from: &str, to: &str, carried: &[CarriedEntry]) -> Result<(), String
 /// Whether `pathspec` is as a partial park records it: warehouse path keys, none the root, none
 /// with an empty, `.` or `..` component, and none at or under another.
 fn pathspec_is_well_formed(pathspec: &[String]) -> bool {
-    let key_is_well_formed = |key: &String| !key.is_empty()
-        && key.split('/').all(|component| !matches!(component, "" | "." | ".."));
+    let key_is_well_formed = |key: &String| {
+        !key.is_empty() && key.split('/').all(|component| !matches!(component, "" | "." | ".."))
+    };
 
-    pathspec.iter().all(key_is_well_formed) && pathspec.iter().enumerate().all(|(index, key)| {
-        pathspec.iter().enumerate().all(|(other_index, other)| index == other_index || !path_utils::covers(other, key))
-    })
+    pathspec.iter().all(key_is_well_formed)
+        && pathspec.iter().enumerate().all(|(index, key)| {
+            pathspec
+                .iter()
+                .enumerate()
+                .all(|(other_index, other)| index == other_index || !path_utils::covers(other, key))
+        })
 }
 
 /// `tree`, or the empty tree for `None`.
@@ -960,16 +1107,25 @@ mod tests {
         operation.kind = OperationKind::Lower;
 
         for (office, anchor) in [
-            (OfficePrecondition::At(Some("e".repeat(64))), AnchorPrecondition::Bytes(b"anchor\nbytes".to_vec())),
+            (
+                OfficePrecondition::At(Some("e".repeat(64))),
+                AnchorPrecondition::Bytes(b"anchor\nbytes".to_vec()),
+            ),
             (OfficePrecondition::At(None), AnchorPrecondition::Absent),
-            (OfficePrecondition::NotConsumed, AnchorPrecondition::Files {
-                trust: TrustEntryState::Absent,
-                copy: TrustEntryState::Bytes(b"copy\nbytes".to_vec()),
-            }),
-            (OfficePrecondition::NotConsumed, AnchorPrecondition::Files {
-                trust: TrustEntryState::NotAFile,
-                copy: TrustEntryState::Bytes(Vec::new()),
-            }),
+            (
+                OfficePrecondition::NotConsumed,
+                AnchorPrecondition::Files {
+                    trust: TrustEntryState::Absent,
+                    copy: TrustEntryState::Bytes(b"copy\nbytes".to_vec()),
+                },
+            ),
+            (
+                OfficePrecondition::NotConsumed,
+                AnchorPrecondition::Files {
+                    trust: TrustEntryState::NotAFile,
+                    copy: TrustEntryState::Bytes(Vec::new()),
+                },
+            ),
             (OfficePrecondition::NotConsumed, AnchorPrecondition::NotConsumed),
         ] {
             operation.office = office;
@@ -1001,7 +1157,11 @@ mod tests {
         let head = &lines[..lines.len() - 6];
         assert_eq!(&lines[lines.len() - 6..], ["2", "a", "b/c.txt", "mv/from.txt", "", ""]);
         let with = |tail: &[&str]| [head, tail].concat().join("\n") + "\n";
-        assert_eq!(with(&["2", "a", "b/c.txt", "mv/from.txt", "", ""]), text, "the edits below change only the tail");
+        assert_eq!(
+            with(&["2", "a", "b/c.txt", "mv/from.txt", "", ""]),
+            text,
+            "the edits below change only the tail"
+        );
 
         for malformed in [
             // A count past the entries, a count that is not plain decimal, and one that leaves
@@ -1016,7 +1176,12 @@ mod tests {
             with(&["2", "a", "a/c.txt", "mv/from.txt", "", ""]),
             with(&["2", "a", "a", "mv/from.txt", "", ""]),
         ] {
-            assert_eq!(Operation::from_bytes(&digested(&malformed)), Err("is malformed.".to_string()), "{}", malformed);
+            assert_eq!(
+                Operation::from_bytes(&digested(&malformed)),
+                Err("is malformed.".to_string()),
+                "{}",
+                malformed
+            );
         }
 
         // Only a park records paths.
@@ -1030,16 +1195,35 @@ mod tests {
         let mut operation = operation();
         operation.kind = OperationKind::Lower;
         operation.carried = vec![
-            CarriedEntry { path: "app.txt".to_string(), entry: Some(CarriedItem { hash: "f".repeat(64), item_type: DirEntryType::Executable, state: InventoryItemState::Normal }) },
-            CarriedEntry { path: "gone.txt".to_string(), entry: Some(CarriedItem { hash: "e".repeat(64), item_type: DirEntryType::Normal, state: InventoryItemState::Deleted }) },
+            CarriedEntry {
+                path: "app.txt".to_string(),
+                entry: Some(CarriedItem {
+                    hash: "f".repeat(64),
+                    item_type: DirEntryType::Executable,
+                    state: InventoryItemState::Normal,
+                }),
+            },
+            CarriedEntry {
+                path: "gone.txt".to_string(),
+                entry: Some(CarriedItem {
+                    hash: "e".repeat(64),
+                    item_type: DirEntryType::Normal,
+                    state: InventoryItemState::Deleted,
+                }),
+            },
             CarriedEntry { path: "mv/from.txt".to_string(), entry: None },
         ];
         assert_eq!(Operation::from_bytes(&operation.to_bytes()), Ok(operation.clone()));
 
         let text = body(&operation.to_bytes());
         let lines: Vec<&str> = text.strip_suffix('\n').unwrap().split('\n').collect();
-        let with_last = |last: &[&str]| [&lines[..lines.len() - 3], last].concat().join("\n") + "\n";
-        assert_eq!(with_last(&lines[lines.len() - 3..]), text, "the edits below change only the last entry");
+        let with_last =
+            |last: &[&str]| [&lines[..lines.len() - 3], last].concat().join("\n") + "\n";
+        assert_eq!(
+            with_last(&lines[lines.len() - 3..]),
+            text,
+            "the edits below change only the last entry"
+        );
         for malformed in [
             with_last(&["mv/from.txt", ""]),
             with_last(&["mv/from.txt", "", "1 0"]),
@@ -1049,7 +1233,12 @@ mod tests {
             with_last(&["mv/from.txt", "zz", "1 0"]),
             with_last(&["", "", ""]),
         ] {
-            assert_eq!(Operation::from_bytes(&digested(&malformed)), Err("is malformed.".to_string()), "{}", malformed);
+            assert_eq!(
+                Operation::from_bytes(&digested(&malformed)),
+                Err("is malformed.".to_string()),
+                "{}",
+                malformed
+            );
         }
     }
 
@@ -1058,10 +1247,15 @@ mod tests {
         let text = body(&operation().to_bytes());
 
         let unknown = text.replace("\nmerge\n", "\nrebase\n");
-        assert!(Operation::from_bytes(&digested(&unknown)).unwrap_err().contains("does not know (\"rebase\")"));
+        assert!(
+            Operation::from_bytes(&digested(&unknown))
+                .unwrap_err()
+                .contains("does not know (\"rebase\")")
+        );
 
         let newer = text.replace(
-            &format!("/forklift-operation {}", OPERATION_VERSION), &format!("/forklift-operation {}", OPERATION_VERSION + 1)
+            &format!("/forklift-operation {}", OPERATION_VERSION),
+            &format!("/forklift-operation {}", OPERATION_VERSION + 1),
         );
         assert_ne!(newer, text);
         assert!(Operation::from_bytes(&digested(&newer)).unwrap_err().contains("does not know"));
@@ -1072,7 +1266,8 @@ mod tests {
 
     #[test]
     fn a_wholesale_rewrite_of_staging_refuses_unless_this_process_raised_a_marker() {
-        let root = std::env::temp_dir().join(format!("forklift-operation-required-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .join(format!("forklift-operation-required-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let scope = crate::globals::StorageRootScope::enter(&root);
@@ -1100,14 +1295,17 @@ mod tests {
     // Revert: `raise_in` returns the bare message → no code, and no step to finish it by.
     #[test]
     fn raising_over_a_standing_marker_refuses_naming_heal() {
-        let root = std::env::temp_dir().join(format!("forklift-operation-raise-over-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .join(format!("forklift-operation-raise-over-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let scope = crate::globals::StorageRootScope::enter(&root);
 
         raise(&operation()).unwrap();
         forget_raised_for_tests();
-        let error = CoreError::from(raise(&operation()).expect_err("a standing marker must refuse a second"));
+        let error = CoreError::from(
+            raise(&operation()).expect_err("a standing marker must refuse a second"),
+        );
 
         match error {
             CoreError::Refusal { code, next_step, .. } => {

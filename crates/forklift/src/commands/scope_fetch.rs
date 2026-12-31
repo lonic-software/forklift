@@ -1,9 +1,9 @@
-use serde::Serialize;
+use crate::output::{self, CommandOutput};
 use forklift_core::util::path_utils::WarehousePath;
 use forklift_core::util::remote_utils::{BatchLaneClosure, ExpandCommit, RemoteClient};
 use forklift_core::util::scope_utils::ScopeClass;
 use forklift_core::util::{object_utils, pallet_utils, remote_utils, scope_utils};
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 /// Handle `scope fetch` (§7.6): widen a sparse warehouse's fetch scope and download the
 /// newly in-scope subtree(s) across every closure the warehouse holds.
@@ -49,10 +49,9 @@ pub async fn handle_command(paths: Vec<String>) -> Result<(), String> {
         let path = WarehousePath::from_user_input(raw)?;
 
         if path.is_root() {
-            return Err(
-                "Fetching the warehouse root would fetch the whole tree — re-clone \
-                without --only for a full warehouse.".to_string()
-            );
+            return Err("Fetching the warehouse root would fetch the whole tree — re-clone \
+                without --only for a full warehouse."
+                .to_string());
         }
 
         let key = path.as_key().to_string();
@@ -80,9 +79,9 @@ pub async fn handle_command(paths: Vec<String>) -> Result<(), String> {
     // The tree this bay holds: its base, not the pallet's ref, which another bay can move.
     let position = pallet_utils::read_position()?;
     let pallet = position.pallet.clone();
-    let head = position.base.clone().ok_or_else(|| format!(
-        "Pallet \"{}\" has nothing stacked yet; there is nothing to fetch.", pallet
-    ))?;
+    let head = position.base.clone().ok_or_else(|| {
+        format!("Pallet \"{}\" has nothing stacked yet; there is nothing to fetch.", pallet)
+    })?;
 
     // The handshake sets the client to leave out of the widened walk the content the remote's host
     // withholds, recorded unavailable, as a lower leaves it out, so a path brought into scope that
@@ -180,7 +179,9 @@ impl CommandOutput for ScopeFetchReport {
         } else {
             println!(
                 "Widened the fetch scope with {} ({} object(s) fetched). Fetch scope now: {}.",
-                self.added.join(", "), self.fetched_objects, self.scope.join(", ")
+                self.added.join(", "),
+                self.fetched_objects,
+                self.scope.join(", ")
             );
             println!("Scope a bay to a newly fetched path with \"forklift bay add --scope\".");
         }
@@ -189,11 +190,8 @@ impl CommandOutput for ScopeFetchReport {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<ScopeFetchReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<ScopeFetchReport>()]
 }

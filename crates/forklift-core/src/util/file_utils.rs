@@ -1,3 +1,14 @@
+use crate::enums::dir_entry_type::DirEntryType;
+use crate::error::{CoreError, RefusalCode};
+use crate::globals::{
+    FOLDER_NAME_GRAPH_ROOT, FOLDER_NAME_INVENTORY_ROOT, FOLDER_NAME_OBJECTS_ROOT, bay_root,
+    forklift_root,
+};
+use crate::util::load_guard_utils;
+use crate::util::record_utils;
+use crate::util::taint_utils;
+use crate::util::taint_utils::DurablePath;
+use regex::Regex;
 use std::collections::BTreeSet;
 use std::fs::Metadata;
 #[cfg(unix)]
@@ -6,14 +17,6 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use regex::Regex;
-use crate::error::{CoreError, RefusalCode};
-use crate::enums::dir_entry_type::DirEntryType;
-use crate::globals::{bay_root, forklift_root, FOLDER_NAME_GRAPH_ROOT, FOLDER_NAME_INVENTORY_ROOT, FOLDER_NAME_OBJECTS_ROOT};
-use crate::util::load_guard_utils;
-use crate::util::record_utils;
-use crate::util::taint_utils;
-use crate::util::taint_utils::DurablePath;
 
 /// The number of characters in an object hash that are used for creating the folders.
 /// The remaining characters are used for the file name.
@@ -38,7 +41,8 @@ const IGNORE_FILE_COMMENT_PREFIX: &str = "#";
 /// Anchored at both ends, and the staging rule on a whole path component, so a tracked sibling that
 /// merely starts with the same name (`.forklift-notes`, the ignore file itself) is not swallowed.
 /// The ignore file is tracked content, like `.gitignore`: its rules travel with the history.
-const DEFAULT_IGNORED_PATHS: [&str; 2] = [r"^\.forklift(/.*)?$", r"(^|/)\.forklift\.tmp~[0-9]+-[0-9]+(/.*)?$"];
+const DEFAULT_IGNORED_PATHS: [&str; 2] =
+    [r"^\.forklift(/.*)?$", r"(^|/)\.forklift\.tmp~[0-9]+-[0-9]+(/.*)?$"];
 
 /// The path separator used in warehouse-internal paths (inventory keys, metadata entries,
 /// object store paths). This is always `/`, on every platform: keys written on one platform
@@ -78,12 +82,14 @@ pub const INVENTORY_METADATA_VERSION: u32 = 3;
 /// * `Ok(false)`   - If the folder already existed.
 /// * `Err(String)` - If an error occurred while creating (or checking) the folder.
 pub fn create_folder_if_not_exists(path: &Path) -> Result<bool, String> {
-    let does_exist = Path::new(path).try_exists()
-        .map_err(|e| format!("Error while checking if folder \"{}\" exists: {}", path.to_string_lossy(), e))?;
+    let does_exist = Path::new(path).try_exists().map_err(|e| {
+        format!("Error while checking if folder \"{}\" exists: {}", path.to_string_lossy(), e)
+    })?;
 
     if !does_exist {
-        std::fs::create_dir_all(path)
-            .map_err(|e| format!("Error while creating folder \"{}\": {}", path.to_string_lossy(), e))?;
+        std::fs::create_dir_all(path).map_err(|e| {
+            format!("Error while creating folder \"{}\": {}", path.to_string_lossy(), e)
+        })?;
         Ok(true)
     } else {
         Ok(false)
@@ -105,10 +111,7 @@ type RootMemo = std::cell::RefCell<Option<((u64, u64), PathBuf)>>;
 /// The root is `forklift_root().join(folder)`, a path and never a string, so it is the folder the
 /// [`DurablePath`] constructors write in whatever the root's name: a lossy string of a root whose
 /// name is not UTF-8 named another folder.
-fn memoized_root(
-    memo: &'static std::thread::LocalKey<RootMemo>,
-    folder: &str,
-) -> PathBuf {
+fn memoized_root(memo: &'static std::thread::LocalKey<RootMemo>, folder: &str) -> PathBuf {
     let fingerprint = crate::globals::scope_fingerprint();
     memo.with(|memo| {
         let mut memo = memo.borrow_mut();
@@ -225,7 +228,10 @@ pub fn canonical_loose_entry(folder: &Path, file_name: &str) -> Option<(String, 
 ///                                  entries.
 /// * `Err(String)`                - If either spelling could not be read, so whether it is this
 ///                                  object is unknown.
-pub fn judged_loose_entry(folder: &Path, file_name: &str) -> Result<Option<(String, String)>, String> {
+pub fn judged_loose_entry(
+    folder: &Path,
+    file_name: &str,
+) -> Result<Option<(String, String)>, String> {
     let Some(folder_name) = folder.file_name().and_then(|name| name.to_str()) else {
         return Ok(None);
     };
@@ -236,10 +242,21 @@ pub fn judged_loose_entry(folder: &Path, file_name: &str) -> Result<Option<(Stri
         return Ok(Some((lower_folder, lower_file)));
     }
 
-    let unread = |path: &Path, error: String| format!("The object store entry {} could not be read: {}", path.display(), error);
+    let unread = |path: &Path, error: String| {
+        format!("The object store entry {} could not be read: {}", path.display(), error)
+    };
     let identity = |path: &Path| match std::fs::symlink_metadata(path) {
-        Ok(metadata) => get_device_and_inode(path, &metadata).map(Some).map_err(|error| unread(path, error)),
-        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(None),
+        Ok(metadata) => {
+            get_device_and_inode(path, &metadata).map(Some).map_err(|error| unread(path, error))
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
         Err(error) => Err(unread(path, error.to_string())),
     };
     let Some(listed) = identity(&folder.join(file_name))? else {
@@ -373,7 +390,10 @@ static REAL_SYNCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsi
 /// pass without running the syncs it exists for.
 #[cfg(test)]
 pub(crate) fn real_syncs() -> RealSyncs {
-    assert!(fsync_setting(), "FORKLIFT_FSYNC turns fsync off, and this test needs real syncs; unset it");
+    assert!(
+        fsync_setting(),
+        "FORKLIFT_FSYNC turns fsync off, and this test needs real syncs; unset it"
+    );
     REAL_SYNCS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     RealSyncs { _private: () }
 }
@@ -428,7 +448,9 @@ pub fn sync_tree(dir: &Path) -> Result<(), String> {
         return Ok(());
     }
 
-    let failed = |path: &Path, e: std::io::Error| format!("Error while syncing \"{}\": {}", path.display(), e);
+    let failed = |path: &Path, e: std::io::Error| {
+        format!("Error while syncing \"{}\": {}", path.display(), e)
+    };
 
     for entry in std::fs::read_dir(dir).map_err(|e| failed(dir, e))? {
         let entry = entry.map_err(|e| failed(dir, e))?;
@@ -439,7 +461,9 @@ pub fn sync_tree(dir: &Path) -> Result<(), String> {
             sync_tree(&path)?;
         } else if file_type.is_file() {
             // A write handle: Windows refuses to flush a file opened read-only.
-            std::fs::OpenOptions::new().write(true).open(&path)
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
                 .and_then(|file| file.sync_all())
                 .map_err(|e| failed(&path, e))?;
         }
@@ -480,7 +504,11 @@ pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<(
 /// passed one for the same rename.
 fn rename_held(from: &Path, to: &Path) -> std::io::Result<()> {
     #[allow(clippy::disallowed_methods)] // the one sanctioned call: this is the wrapper
-    retry_while_held(|| std::fs::rename(from, to), is_held_by_another_process, || path_remains(from))
+    retry_while_held(
+        || std::fs::rename(from, to),
+        is_held_by_another_process,
+        || path_remains(from),
+    )
 }
 
 /// The exit code of a process that stopped at its [`crash_point`].
@@ -514,8 +542,12 @@ fn crash_point() {
         // Renames this process has started.
         static RENAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-        let at = AT.get_or_init(|| std::env::var("FORKLIFT_DEBUG_CRASH_AT_RENAME").ok()
-            .and_then(|n| n.parse().ok()).filter(|&n| n > 0));
+        let at = AT.get_or_init(|| {
+            std::env::var("FORKLIFT_DEBUG_CRASH_AT_RENAME")
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .filter(|&n| n > 0)
+        });
 
         if let Some(at) = *at {
             let nth = RENAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -582,7 +614,10 @@ pub fn remove_dir_all(path: impl AsRef<Path>) -> std::io::Result<()> {
 /// and anything else as a file. Asking the platform by type, rather than trying `remove_file` and
 /// falling back, keeps a folder link on Windows from waiting out [`HELD_DEADLINE`] on the
 /// `ERROR_ACCESS_DENIED` its `remove_file` returns.
-pub fn remove_entry_unfollowed(path: impl AsRef<Path>, file_type: std::fs::FileType) -> std::io::Result<()> {
+pub fn remove_entry_unfollowed(
+    path: impl AsRef<Path>,
+    file_type: std::fs::FileType,
+) -> std::io::Result<()> {
     let path = path.as_ref();
     if file_type.is_dir() {
         remove_dir_all(path)
@@ -641,7 +676,10 @@ fn is_folder_link(_file_type: std::fs::FileType) -> bool {
 /// the state this call was asked for. (Should a parent have been renamed away meanwhile, the
 /// entry survives under the new name; a held file blocks that rename, so only the last sleep is
 /// exposed.)
-fn delete_while_held(path: &Path, op: impl Fn(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+fn delete_while_held(
+    path: &Path,
+    op: impl Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     delete_while_held_when(path, op, is_held_by_another_process)
 }
 
@@ -670,7 +708,9 @@ fn delete_while_held_when(
 /// the same error.
 #[cfg(windows)]
 fn is_held_by_another_process(error: &std::io::Error) -> bool {
-    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+    };
 
     matches!(
         error.raw_os_error().map(|code| code as u32),
@@ -720,17 +760,29 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
         use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-        let wide = |path: &Path| path.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let wide = |path: &Path| {
+            path.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>()
+        };
         let (w_from, w_to) = (wide(from), wide(to));
 
-        let moved = retry_while_held(|| match unsafe { MoveFileExW(w_from.as_ptr(), w_to.as_ptr(), 0) } {
-            0 => Err(std::io::Error::last_os_error()),
-            _ => Ok(()),
-        }, is_held_by_another_process, || path_remains(from));
+        let moved = retry_while_held(
+            || match unsafe { MoveFileExW(w_from.as_ptr(), w_to.as_ptr(), 0) } {
+                0 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            },
+            is_held_by_another_process,
+            || path_remains(from),
+        );
 
         return match moved {
-            Err(error) if matches!(error.raw_os_error().map(|code| code as u32), Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS)) =>
-                Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
+            Err(error)
+                if matches!(
+                    error.raw_os_error().map(|code| code as u32),
+                    Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS)
+                ) =>
+            {
+                Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+            }
             moved => moved,
         };
     }
@@ -739,16 +791,25 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     {
         use std::os::unix::ffi::OsStrExt;
 
-        let c_path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes())
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e));
+        let c_path = |path: &Path| {
+            std::ffi::CString::new(path.as_os_str().as_bytes())
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+        };
         let (c_from, c_to) = (c_path(from)?, c_path(to)?);
 
         #[cfg(target_os = "macos")]
-        let renamed = unsafe { libc::renamex_np(c_from.as_ptr(), c_to.as_ptr(), libc::RENAME_EXCL) };
+        let renamed =
+            unsafe { libc::renamex_np(c_from.as_ptr(), c_to.as_ptr(), libc::RENAME_EXCL) };
 
         #[cfg(target_os = "linux")]
         let renamed = unsafe {
-            libc::renameat2(libc::AT_FDCWD, c_from.as_ptr(), libc::AT_FDCWD, c_to.as_ptr(), libc::RENAME_NOREPLACE)
+            libc::renameat2(
+                libc::AT_FDCWD,
+                c_from.as_ptr(),
+                libc::AT_FDCWD,
+                c_to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
         };
 
         if renamed == 0 {
@@ -788,7 +849,8 @@ pub(crate) fn ancestors_to_storage_root(dir: &Path) -> Vec<PathBuf> {
 /// The folders strictly above `dir`, nearest first, up to and including `root`, compared by
 /// spelling. Empty when `dir` is `root` itself or is not spelled under it.
 pub(crate) fn ancestors_within(dir: &Path, root: &Path) -> Vec<PathBuf> {
-    dir.ancestors().skip(1)
+    dir.ancestors()
+        .skip(1)
         .take_while(|folder| folder.starts_with(root))
         .map(Path::to_path_buf)
         .collect()
@@ -797,7 +859,8 @@ pub(crate) fn ancestors_within(dir: &Path, root: &Path) -> Vec<PathBuf> {
 /// `folders` together with every folder between each of them and the storage root (see
 /// [`ancestors_to_storage_root`]), each once.
 pub(crate) fn with_ancestors_to_storage_root(folders: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
-    folders.iter()
+    folders
+        .iter()
         .flat_map(|folder| std::iter::once(folder.clone()).chain(ancestors_to_storage_root(folder)))
         .collect()
 }
@@ -883,9 +946,9 @@ pub(crate) fn sync_dir_alone(dir: &Path) -> Result<(), String> {
             return Err(injected);
         }
 
-        std::fs::File::open(dir)
-            .and_then(|handle| handle.sync_all())
-            .map_err(|e| format!("Error while syncing directory \"{}\": {}", dir.to_string_lossy(), e))
+        std::fs::File::open(dir).and_then(|handle| handle.sync_all()).map_err(|e| {
+            format!("Error while syncing directory \"{}\": {}", dir.to_string_lossy(), e)
+        })
     }
     #[cfg(not(unix))]
     {
@@ -902,16 +965,28 @@ fn injected_sync_dir_fault(folder: &Path) -> Option<String> {
         f.attempted.push(folder.to_path_buf());
         // A delayed guard lets its first matches through; a limited one fails only its first
         // failing matches; an unlimited one fails every match.
-        let passes = || SYNC_DIR_MATCHES_TO_PASS.with(|pass| match pass.get() {
-            0 => false,
-            n => { pass.set(n - 1); true }
-        });
-        let fails = f.fails(folder) && !passes() && SYNC_DIR_FAULTS_LEFT.with(|left| match left.get() {
-            None => true,
-            Some(0) => false,
-            Some(n) => { left.set(Some(n - 1)); true }
-        });
-        fails.then(|| format!("injected directory-sync failure for \"{}\"", folder.to_string_lossy()))
+        let passes = || {
+            SYNC_DIR_MATCHES_TO_PASS.with(|pass| match pass.get() {
+                0 => false,
+                n => {
+                    pass.set(n - 1);
+                    true
+                }
+            })
+        };
+        let fails = f.fails(folder)
+            && !passes()
+            && SYNC_DIR_FAULTS_LEFT.with(|left| match left.get() {
+                None => true,
+                Some(0) => false,
+                Some(n) => {
+                    left.set(Some(n - 1));
+                    true
+                }
+            });
+        fails.then(|| {
+            format!("injected directory-sync failure for \"{}\"", folder.to_string_lossy())
+        })
     })
 }
 
@@ -953,7 +1028,10 @@ impl SyncDirFaultGuard {
         // Before arming: a panic here must leave nothing armed.
         let syncs = real_syncs();
         reset_sync_dir_counters();
-        SYNC_DIR_FAULT.with(|f| *f.borrow_mut() = DirSyncFaultState { attempted: Vec::new(), fail_needle: None, fail_exact: false });
+        SYNC_DIR_FAULT.with(|f| {
+            *f.borrow_mut() =
+                DirSyncFaultState { attempted: Vec::new(), fail_needle: None, fail_exact: false }
+        });
         SyncDirFaultGuard { _syncs: syncs }
     }
 
@@ -963,10 +1041,12 @@ impl SyncDirFaultGuard {
         // Before arming: a panic here must leave nothing armed.
         let syncs = real_syncs();
         reset_sync_dir_counters();
-        SYNC_DIR_FAULT.with(|f| *f.borrow_mut() = DirSyncFaultState {
-            attempted: Vec::new(),
-            fail_needle: Some(needle.to_string()),
-            fail_exact: false,
+        SYNC_DIR_FAULT.with(|f| {
+            *f.borrow_mut() = DirSyncFaultState {
+                attempted: Vec::new(),
+                fail_needle: Some(needle.to_string()),
+                fail_exact: false,
+            }
         });
         SyncDirFaultGuard { _syncs: syncs }
     }
@@ -977,10 +1057,12 @@ impl SyncDirFaultGuard {
         // Before arming: a panic here must leave nothing armed.
         let syncs = real_syncs();
         reset_sync_dir_counters();
-        SYNC_DIR_FAULT.with(|f| *f.borrow_mut() = DirSyncFaultState {
-            attempted: Vec::new(),
-            fail_needle: Some(dir.to_string_lossy().into_owned()),
-            fail_exact: true,
+        SYNC_DIR_FAULT.with(|f| {
+            *f.borrow_mut() = DirSyncFaultState {
+                attempted: Vec::new(),
+                fail_needle: Some(dir.to_string_lossy().into_owned()),
+                fail_exact: true,
+            }
         });
         SyncDirFaultGuard { _syncs: syncs }
     }
@@ -1014,7 +1096,10 @@ fn reset_sync_dir_counters() {
 impl Drop for SyncDirFaultGuard {
     fn drop(&mut self) {
         reset_sync_dir_counters();
-        SYNC_DIR_FAULT.with(|f| *f.borrow_mut() = DirSyncFaultState { attempted: Vec::new(), fail_needle: None, fail_exact: false });
+        SYNC_DIR_FAULT.with(|f| {
+            *f.borrow_mut() =
+                DirSyncFaultState { attempted: Vec::new(), fail_needle: None, fail_exact: false }
+        });
     }
 }
 
@@ -1050,7 +1135,10 @@ pub(crate) fn sync_dir_attempts() -> Vec<PathBuf> {
 /// [`taint_utils::record_taint`] and [`taint_utils::read_taints`] (which the re-check goes
 /// through) gate themselves on activation, so an unactivated process sees no behavior change
 /// from this routine's existence at all.
-fn sync_result_or_taint(sync_result: Result<(), String>, final_paths: &[&Path]) -> Result<(), String> {
+fn sync_result_or_taint(
+    sync_result: Result<(), String>,
+    final_paths: &[&Path],
+) -> Result<(), String> {
     match sync_result {
         Ok(()) => taint_recheck(final_paths),
         Err(sync_error) => Err(taint_after_sync_failure(sync_error, final_paths)),
@@ -1075,7 +1163,10 @@ pub(crate) fn sync_dir_or_taint(dir: &Path, final_paths: &[&DurablePath]) -> Res
 /// recorded since the write. Its callers: heal, the process resolving taints, while
 /// [`SelfTripExemptionGuard`] skips that re-check anyway; and a compensating write or removal
 /// ([`write_file_compensating`]), which puts back what stood before its command.
-pub(crate) fn sync_dir_again_or_taint(dir: &Path, final_paths: &[&DurablePath]) -> Result<(), String> {
+pub(crate) fn sync_dir_again_or_taint(
+    dir: &Path,
+    final_paths: &[&DurablePath],
+) -> Result<(), String> {
     let final_paths = final_paths_of(final_paths);
     sync_dir(dir).map_err(|sync_error| taint_after_sync_failure(sync_error, &final_paths))
 }
@@ -1102,11 +1193,16 @@ fn final_paths_of<'a>(final_paths: &[&'a DurablePath]) -> Vec<&'a Path> {
 /// [`taint_utils::record_taint`]'s own doc comment.
 fn taint_after_sync_failure(sync_error: String, final_paths: &[&Path]) -> String {
     #[cfg(test)]
-    if TAINT_RECORD_FAULT.with(|fault| fault.get()) && TAINT_RECORD_FAULTS_LEFT.with(|left| match left.get() {
-        None => true,
-        Some(0) => false,
-        Some(n) => { left.set(Some(n - 1)); true }
-    }) {
+    if TAINT_RECORD_FAULT.with(|fault| fault.get())
+        && TAINT_RECORD_FAULTS_LEFT.with(|left| match left.get() {
+            None => true,
+            Some(0) => false,
+            Some(n) => {
+                left.set(Some(n - 1));
+                true
+            }
+        })
+    {
         return format!("{}{}injected taint-record failure)", sync_error, TAINT_UNRECORDED);
     }
 
@@ -1198,12 +1294,15 @@ pub(crate) struct PostRenameTaintSeam;
 #[cfg(test)]
 impl PostRenameTaintSeam {
     pub(crate) fn arm() -> Self {
-        POST_RENAME_TAINT_SEAM.with(|seam| seam.replace(Some(SeamArming { at: None, standing: false })));
+        POST_RENAME_TAINT_SEAM
+            .with(|seam| seam.replace(Some(SeamArming { at: None, standing: false })));
         PostRenameTaintSeam
     }
 
     pub(crate) fn arm_standing_at(path: &Path) -> Self {
-        POST_RENAME_TAINT_SEAM.with(|seam| seam.replace(Some(SeamArming { at: Some(path.to_path_buf()), standing: true })));
+        POST_RENAME_TAINT_SEAM.with(|seam| {
+            seam.replace(Some(SeamArming { at: Some(path.to_path_buf()), standing: true }))
+        });
         PostRenameTaintSeam
     }
 }
@@ -1230,7 +1329,9 @@ impl Drop for PostRenameTaintSeam {
 fn plant_post_rename_taint(file_path: &Path) -> Option<PathBuf> {
     let arming = POST_RENAME_TAINT_SEAM.with(|seam| {
         let mut seam = seam.borrow_mut();
-        let fires = seam.as_ref().is_some_and(|arming| arming.at.as_deref().is_none_or(|at| at == file_path));
+        let fires = seam
+            .as_ref()
+            .is_some_and(|arming| arming.at.as_deref().is_none_or(|at| at == file_path));
         if fires { seam.take() } else { None }
     })?;
     let root = taint_utils::resolve_root_for(&[file_path])?;
@@ -1244,13 +1345,15 @@ fn plant_post_rename_taint(file_path: &Path) -> Option<PathBuf> {
     let folder = root.join("taint");
     std::fs::create_dir_all(&folder).expect("the seam's taint folder is created");
     let planted = folder.join(format!("taint-seam-{}", std::process::id()));
-    std::fs::write(&planted, taint_utils::taint_file_bytes(["objects/zz/seam"])).expect("the seam's taint file is written");
+    std::fs::write(&planted, taint_utils::taint_file_bytes(["objects/zz/seam"]))
+        .expect("the seam's taint file is written");
 
     Some(planted)
 }
 
 /// What [`taint_after_sync_failure`] puts between the sync error and the taint write's own.
-const TAINT_UNRECORDED: &str = " (additionally, while recording a durability taint for the affected object(s): ";
+const TAINT_UNRECORDED: &str =
+    " (additionally, while recording a durability taint for the affected object(s): ";
 
 /// Whether `error`, as a write reported it, says a directory sync failed and no taint records
 /// it: what the write renamed into place is visible, not durable, and nothing will heal it. A
@@ -1265,7 +1368,8 @@ pub fn is_taint_unrecorded(error: &str) -> bool {
 /// `Drop` clearing a still-needed exemption early. Consulted only by [`taint_recheck`]'s early
 /// check; see that function and the guard's own doc comment for what arming it does and does not
 /// make safe.
-static SELF_TRIP_EXEMPTION_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static SELF_TRIP_EXEMPTION_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// The no-self-trip exemption for heal's own writes (extending `heal_utils`'s own "no-self-trip
 /// rule", see that module's doc comment, to the writes heal makes through the ordinary
@@ -1359,7 +1463,10 @@ impl Drop for SelfTripExemptionGuard {
 /// admits forward writes only, since its writes have not landed when they return, so there is
 /// nothing yet for a put-back to restore, and neither staging it nor landing it at once would
 /// leave what stood before.
-pub(crate) fn write_file_compensating(file_path: &DurablePath, content: &[u8]) -> Result<(), String> {
+pub(crate) fn write_file_compensating(
+    file_path: &DurablePath,
+    content: &[u8],
+) -> Result<(), String> {
     write_file_atomically_as(file_path, content, true)
 }
 
@@ -1387,11 +1494,13 @@ pub(crate) fn put_back_as_read<T: ?Sized, R: PartialEq<T>>(
         Ok(()) => format!("{} The {} was put back.", error, what),
         Err(failed) => match read() {
             Ok(now) if now == *before => format!(
-                "{} The {} holds what it held before, but it may not be on disk durably yet ({}).", error, what, failed
+                "{} The {} holds what it held before, but it may not be on disk durably yet ({}).",
+                error, what, failed
             ),
             Ok(_) => format!("{} The {} could not be put back either: {}", error, what, failed),
             Err(unread) => format!(
-                "{} Whether the {} was put back is not known: {} It could not be read back: {}", error, what, failed, unread
+                "{} Whether the {} was put back is not known: {} It could not be read back: {}",
+                error, what, failed, unread
             ),
         },
     }
@@ -1449,8 +1558,12 @@ fn create_and_write_file(path: &Path, content: &[u8]) -> Result<std::fs::File, S
 
     #[cfg(test)]
     if TEMP_WRITE_FAULT.with(|fault| fault.get()) {
-        file.write_all(&content[..content.len() / 2]).expect("the fault seam writes half the content");
-        return Err(format!("Error while writing file \"{}\": No space left on device (injected)", path.to_string_lossy()));
+        file.write_all(&content[..content.len() / 2])
+            .expect("the fault seam writes half the content");
+        return Err(format!(
+            "Error while writing file \"{}\": No space left on device (injected)",
+            path.to_string_lossy()
+        ));
     }
 
     file.write_all(content)
@@ -1474,7 +1587,10 @@ pub(crate) struct TempWriteFaultGuard;
 impl TempWriteFaultGuard {
     pub(crate) fn failing() -> TempWriteFaultGuard {
         // Not nestable: an inner guard's drop would end the outer guard's faults early.
-        assert!(!TEMP_WRITE_FAULT.with(|fault| fault.replace(true)), "a temp write fault is already armed on this thread");
+        assert!(
+            !TEMP_WRITE_FAULT.with(|fault| fault.replace(true)),
+            "a temp write fault is already armed on this thread"
+        );
         TempWriteFaultGuard
     }
 }
@@ -1493,8 +1609,9 @@ impl Drop for TempWriteFaultGuard {
 pub(crate) fn write_and_sync_file(path: &Path, content: &[u8]) -> Result<(), String> {
     let file = create_and_write_file(path, content)?;
     if fsync_enabled() {
-        file.sync_all()
-            .map_err(|e| format!("Error while syncing file \"{}\": {}", path.to_string_lossy(), e))?;
+        file.sync_all().map_err(|e| {
+            format!("Error while syncing file \"{}\": {}", path.to_string_lossy(), e)
+        })?;
     }
     Ok(())
 }
@@ -1505,7 +1622,9 @@ pub(crate) fn remove_unfollowed(path: &Path) -> Result<(), String> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("Error while checking \"{}\": {}", path.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!("Error while checking \"{}\": {}", path.to_string_lossy(), e));
+        }
     };
 
     let removed = remove_entry_unfollowed(path, metadata.file_type());
@@ -1548,13 +1667,23 @@ pub(crate) static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic
 /// `.tmp` the object-store readers match on is kept. [`staged_temp_base`] recognises exactly
 /// this form.
 pub(crate) fn temp_path_for(file_path: &Path) -> Result<PathBuf, String> {
-    let file_name = file_path.file_name()
-        .ok_or(format!("Cannot write to \"{}\": it has no file name.", file_path.to_string_lossy()))?
+    let file_name = file_path
+        .file_name()
+        .ok_or(format!(
+            "Cannot write to \"{}\": it has no file name.",
+            file_path.to_string_lossy()
+        ))?
         .to_string_lossy();
 
     let write_id = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut temporary_file_path = PathBuf::from(file_path);
-    temporary_file_path.set_file_name(format!("{}{}{}-{}", file_name, TEMP_INFIX, std::process::id(), write_id));
+    temporary_file_path.set_file_name(format!(
+        "{}{}{}-{}",
+        file_name,
+        TEMP_INFIX,
+        std::process::id(),
+        write_id
+    ));
     Ok(temporary_file_path)
 }
 
@@ -1623,8 +1752,11 @@ pub(crate) fn staged_temp_base(file_name: &str) -> Option<&str> {
 /// For [`Access::OwnerOnly`] the file is created `0600` on Unix (the umask can only narrow it), so
 /// it is never open to anyone else, not even empty: a descriptor another user opened while it was
 /// wider would read whatever is written to it later.
-fn create_fresh_temp(file_path: &Path, access: Access,
-                     mut next_name: impl FnMut(&Path) -> Result<PathBuf, String>) -> Result<(PathBuf, std::fs::File), String> {
+fn create_fresh_temp(
+    file_path: &Path,
+    access: Access,
+    mut next_name: impl FnMut(&Path) -> Result<PathBuf, String>,
+) -> Result<(PathBuf, std::fs::File), String> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
@@ -1640,7 +1772,13 @@ fn create_fresh_temp(file_path: &Path, access: Access,
         match options.open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("Error while writing file \"{}\": {}", path.to_string_lossy(), e)),
+            Err(e) => {
+                return Err(format!(
+                    "Error while writing file \"{}\": {}",
+                    path.to_string_lossy(),
+                    e
+                ));
+            }
         }
     }
 }
@@ -1652,13 +1790,19 @@ fn create_fresh_temp(file_path: &Path, access: Access,
 /// at once; running out of candidates returns `AlreadyExists`. On Windows a *folder* at a candidate
 /// is refused as access denied, so it returns rather than being skipped: no caller draws file and
 /// folder names from one sequence.
-pub fn create_first_new_file(candidates: impl IntoIterator<Item = PathBuf>) -> std::io::Result<(PathBuf, std::fs::File)> {
-    first_new(candidates, |path| std::fs::OpenOptions::new().write(true).create_new(true).open(path))
+pub fn create_first_new_file(
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+    first_new(candidates, |path| {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+    })
 }
 
 /// [`create_first_new_file`] for a folder: create a new, empty folder at the first of
 /// `candidates` that is not taken, so nothing a dead process left in a taken one is ever adopted.
-pub fn create_first_new_folder(candidates: impl IntoIterator<Item = PathBuf>) -> std::io::Result<PathBuf> {
+pub fn create_first_new_folder(
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> std::io::Result<PathBuf> {
     first_new(candidates, |path| std::fs::create_dir(path)).map(|(path, ())| path)
 }
 
@@ -1670,14 +1814,19 @@ pub const PID_NUMBERED_TRIES: u64 = 64;
 /// this process's id and the next [`PID_NUMBERED_TRIES`] numbers drawn from `counter`. Sites whose
 /// names can meet share one `counter` ([`TEMP_COUNTER`]), so no two calls in one process draw the
 /// same name.
-pub fn pid_numbered<'a>(counter: &'a std::sync::atomic::AtomicU64,
-                        name: impl Fn(u32, u64) -> PathBuf + 'a) -> impl Iterator<Item = PathBuf> + 'a {
+pub fn pid_numbered<'a>(
+    counter: &'a std::sync::atomic::AtomicU64,
+    name: impl Fn(u32, u64) -> PathBuf + 'a,
+) -> impl Iterator<Item = PathBuf> + 'a {
     let pid = std::process::id();
-    (0..PID_NUMBERED_TRIES).map(move |_| name(pid, counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+    (0..PID_NUMBERED_TRIES)
+        .map(move |_| name(pid, counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
 }
 
-fn first_new<T>(candidates: impl IntoIterator<Item = PathBuf>,
-                create: impl Fn(&Path) -> std::io::Result<T>) -> std::io::Result<(PathBuf, T)> {
+fn first_new<T>(
+    candidates: impl IntoIterator<Item = PathBuf>,
+    create: impl Fn(&Path) -> std::io::Result<T>,
+) -> std::io::Result<(PathBuf, T)> {
     let mut last = None;
     for path in candidates {
         match create(&path) {
@@ -1730,7 +1879,11 @@ pub fn write_file_atomically(file_path: &DurablePath, content: &[u8]) -> Result<
 }
 
 /// [`write_file_atomically`], or with `compensating` [`write_file_compensating`].
-fn write_file_atomically_as(durable: &DurablePath, content: &[u8], compensating: bool) -> Result<(), String> {
+fn write_file_atomically_as(
+    durable: &DurablePath,
+    content: &[u8],
+    compensating: bool,
+) -> Result<(), String> {
     let file_path = durable.as_path();
     let temp = UnpublishedTemp::new(temp_path_for(file_path)?);
 
@@ -1769,9 +1922,9 @@ fn write_file_atomically_as(durable: &DurablePath, content: &[u8], compensating:
         taint_recheck(&[file_path])?;
     }
 
-    rename(temp.path(), file_path).map_err(|e|
+    rename(temp.path(), file_path).map_err(|e| {
         format!("Error while moving file into place at \"{}\": {}", file_path.to_string_lossy(), e)
-    )?;
+    })?;
     temp.hand_off();
 
     #[cfg(test)]
@@ -1784,7 +1937,9 @@ fn write_file_atomically_as(durable: &DurablePath, content: &[u8], compensating:
     // sibling process) — see `sync_dir_or_taint`. Either refusal comes after the rename: the
     // write is visible, and not proven durable.
     let synced = match file_path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() && compensating => sync_dir_again_or_taint(parent, &[durable]),
+        Some(parent) if !parent.as_os_str().is_empty() && compensating => {
+            sync_dir_again_or_taint(parent, &[durable])
+        }
         Some(parent) if !parent.as_os_str().is_empty() => sync_dir_or_taint(parent, &[durable]),
         _ => Ok(()),
     };
@@ -1851,7 +2006,11 @@ pub(crate) fn replace_file_atomically(file_path: &Path, content: &[u8]) -> Resul
 /// before any content is written: a file is never left readable beyond its owner once it holds the
 /// secret, whatever the umask or its earlier mode. Elsewhere no permission is set: on Windows the
 /// new file takes the folder's inherited ACL.
-pub(crate) fn replace_secret_file_atomically(file_path: &Path, content: &[u8], mode_of: &Path) -> Result<(), String> {
+pub(crate) fn replace_secret_file_atomically(
+    file_path: &Path,
+    content: &[u8],
+    mode_of: &Path,
+) -> Result<(), String> {
     replace_file_atomically_as(file_path, content, mode_of, Access::OwnerOnly)
 }
 
@@ -1864,7 +2023,12 @@ enum Access {
     OwnerOnly,
 }
 
-fn replace_file_atomically_as(file_path: &Path, content: &[u8], mode_of: &Path, access: Access) -> Result<(), String> {
+fn replace_file_atomically_as(
+    file_path: &Path,
+    content: &[u8],
+    mode_of: &Path,
+    access: Access,
+) -> Result<(), String> {
     publish_replacement(file_path, content, true, mode_of, access)?;
 
     match file_path.parent() {
@@ -1909,15 +2073,26 @@ pub(crate) fn replace_file_unsynced(file_path: &Path, content: &[u8]) -> Result<
 /// [`write_replacement`]) and rename it over `file_path`, removing the temporary file if either
 /// step fails. `sync` says whether the replacement's bytes are fsynced before the rename; the
 /// folder sync, if any, is the caller's. The replacement takes `mode_of`'s permissions.
-fn publish_replacement(file_path: &Path, content: &[u8], sync: bool, mode_of: &Path, access: Access) -> Result<(), String> {
+fn publish_replacement(
+    file_path: &Path,
+    content: &[u8],
+    sync: bool,
+    mode_of: &Path,
+    access: Access,
+) -> Result<(), String> {
     let (temporary_file_path, file) = create_fresh_temp(file_path, access, temp_path_for)?;
     let temporary_file_path = temporary_file_path.as_path();
 
-    let written = write_replacement(file, temporary_file_path, mode_of, access, content, sync).and_then(|()|
-        rename(temporary_file_path, file_path).map_err(|e| format!(
-            "Error while moving file into place at \"{}\": {}", file_path.to_string_lossy(), e
-        ))
-    );
+    let written = write_replacement(file, temporary_file_path, mode_of, access, content, sync)
+        .and_then(|()| {
+            rename(temporary_file_path, file_path).map_err(|e| {
+                format!(
+                    "Error while moving file into place at \"{}\": {}",
+                    file_path.to_string_lossy(),
+                    e
+                )
+            })
+        });
 
     if let Err(error) = written {
         // Nothing was published; the temporary file is litter, and nobody else knows its name.
@@ -1935,10 +2110,19 @@ fn publish_replacement(file_path: &Path, content: &[u8], sync: bool, mode_of: &P
 ///
 /// The permissions are set on the open handle rather than requested at creation, because a
 /// creation mode is filtered through the umask and would turn a `0664` file into `0644`.
-fn write_replacement(mut file: std::fs::File, path: &Path, replaced: &Path, access: Access, content: &[u8], sync: bool) -> Result<(), String> {
+fn write_replacement(
+    mut file: std::fs::File,
+    path: &Path,
+    replaced: &Path,
+    access: Access,
+    content: &[u8],
+    sync: bool,
+) -> Result<(), String> {
     use std::io::Write;
 
-    let error = |e: std::io::Error| format!("Error while writing file \"{}\": {}", path.to_string_lossy(), e);
+    let error = |e: std::io::Error| {
+        format!("Error while writing file \"{}\": {}", path.to_string_lossy(), e)
+    };
 
     // Only a file that is truly absent has no mode to keep; any other failure to read it would
     // quietly widen the replacement to the umask's default, so it refuses instead.
@@ -1949,9 +2133,13 @@ fn write_replacement(mut file: std::fs::File, path: &Path, replaced: &Path, acce
         let existing = match std::fs::metadata(replaced) {
             Ok(existing) => Some(existing.permissions().mode()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(format!(
-                "Error while reading the permissions of \"{}\": {}", replaced.to_string_lossy(), e
-            )),
+            Err(e) => {
+                return Err(format!(
+                    "Error while reading the permissions of \"{}\": {}",
+                    replaced.to_string_lossy(),
+                    e
+                ));
+            }
         };
         if let Some(mode) = replacement_mode(existing, access) {
             file.set_permissions(std::fs::Permissions::from_mode(mode)).map_err(error)?;
@@ -1963,8 +2151,9 @@ fn write_replacement(mut file: std::fs::File, path: &Path, replaced: &Path, acce
     file.write_all(content).map_err(error)?;
 
     if sync && fsync_enabled() {
-        file.sync_all()
-            .map_err(|e| format!("Error while syncing file \"{}\": {}", path.to_string_lossy(), e))?;
+        file.sync_all().map_err(|e| {
+            format!("Error while syncing file \"{}\": {}", path.to_string_lossy(), e)
+        })?;
     }
     Ok(())
 }
@@ -1983,7 +2172,7 @@ fn replacement_mode(existing: Option<u32>, access: Access) -> Option<u32> {
 
 #[cfg(all(test, unix))]
 mod replacement_mode_tests {
-    use super::{create_fresh_temp, replacement_mode, Access};
+    use super::{Access, create_fresh_temp, replacement_mode};
     use std::os::unix::fs::PermissionsExt;
 
     /// A secret's temp file is never open to anyone else, even before it is narrowed and filled.
@@ -1996,7 +2185,8 @@ mod replacement_mode_tests {
         let target = dir.join("config.toml");
         let temp = target.with_extension("tmp");
 
-        let (path, _file) = create_fresh_temp(&target, Access::OwnerOnly, |_| Ok(temp.clone())).unwrap();
+        let (path, _file) =
+            create_fresh_temp(&target, Access::OwnerOnly, |_| Ok(temp.clone())).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode & 0o077, 0, "the empty temp is readable beyond its owner: {:o}", mode);
         super::remove_dir_all(&dir).unwrap();
@@ -2014,7 +2204,13 @@ mod replacement_mode_tests {
             (Some(0o100644), Access::Kept, Some(0o100644)),
             (None, Access::Kept, None),
         ] {
-            assert_eq!(replacement_mode(existing, access), expected, "{:?} {:?}", existing.map(|m| format!("{:o}", m)), access);
+            assert_eq!(
+                replacement_mode(existing, access),
+                expected,
+                "{:?} {:?}",
+                existing.map(|m| format!("{:o}", m)),
+                access
+            );
         }
     }
 }
@@ -2022,7 +2218,12 @@ mod replacement_mode_tests {
 /// A write staged into an open session's `pending` list: the bytes are written under the temp
 /// name, and the temp joins the list only once they are. If the write fails, the guard removes the
 /// temp and the list never holds it.
-fn stage_write(pending: &mut Vec<(PathBuf, PathBuf)>, temp: UnpublishedTemp, file_path: &Path, content: &[u8]) -> Result<(), String> {
+fn stage_write(
+    pending: &mut Vec<(PathBuf, PathBuf)>,
+    temp: UnpublishedTemp,
+    file_path: &Path,
+    content: &[u8],
+) -> Result<(), String> {
     create_and_write_file(temp.path(), content)?;
     pending.push((temp.hand_off(), file_path.to_path_buf()));
     Ok(())
@@ -2075,7 +2276,8 @@ impl BulkStoreSession {
     /// Open a bulk-store session. Fails if one is already active in this process (see the type's
     /// doc comment — only one may ever be open at a time).
     pub fn open() -> Result<BulkStoreSession, String> {
-        let mut registry = bulk_session_registry().lock().expect("bulk store session lock poisoned");
+        let mut registry =
+            bulk_session_registry().lock().expect("bulk store session lock poisoned");
         if registry.is_some() {
             return Err("A bulk store session is already active in this process.".to_string());
         }
@@ -2182,8 +2384,11 @@ impl BulkStoreSession {
     /// which is a fine outcome for it, not a violation: the barrier had already made its bytes
     /// durable before any rename began.
     fn run_barrier(&mut self) -> Result<(), String> {
-        let pending = bulk_session_registry().lock().expect("bulk store session lock poisoned")
-            .take().unwrap_or_default();
+        let pending = bulk_session_registry()
+            .lock()
+            .expect("bulk store session lock poisoned")
+            .take()
+            .unwrap_or_default();
 
         if pending.is_empty() {
             return Ok(());
@@ -2228,7 +2433,9 @@ fn run_write_barrier(pending: &[(PathBuf, PathBuf)]) -> Result<(), String> {
     for (temp, final_path) in pending {
         if let Err(e) = rename(temp, final_path) {
             let rename_error = format!(
-                "Error while moving file into place at \"{}\": {}", final_path.to_string_lossy(), e
+                "Error while moving file into place at \"{}\": {}",
+                final_path.to_string_lossy(),
+                e
             );
 
             // Everything renamed above is already visible but, without this, its directory
@@ -2251,7 +2458,8 @@ fn run_write_barrier(pending: &[(PathBuf, PathBuf)]) -> Result<(), String> {
                         let sync_error = taint_after_sync_failure(sync_error, &renamed_finals);
                         return Err(format!(
                             "{} (additionally, failed to sync the directories of entries already \
-                            renamed before this failure: {})", rename_error, sync_error
+                            renamed before this failure: {})",
+                            rename_error, sync_error
                         ));
                     }
                 }
@@ -2286,7 +2494,11 @@ fn run_write_barrier(pending: &[(PathBuf, PathBuf)]) -> Result<(), String> {
 
 /// The trailing step of [`run_write_barrier`]: every rename in `pending` ran, so sync the folders
 /// they touched, then re-check.
-fn barrier_sync(pending: &[(PathBuf, PathBuf)], touched_parents: &BTreeSet<PathBuf>, renamed_finals: &[&Path]) -> Result<(), String> {
+fn barrier_sync(
+    pending: &[(PathBuf, PathBuf)],
+    touched_parents: &BTreeSet<PathBuf>,
+    renamed_finals: &[&Path],
+) -> Result<(), String> {
     if fsync_enabled() {
         // `pending[0].1` (a final path) is guaranteed to exist now (every rename above already
         // ran) and is an ordinary file, safely opened write-mode by `macos_flush_device_cache` —
@@ -2304,7 +2516,10 @@ fn barrier_sync(pending: &[(PathBuf, PathBuf)], touched_parents: &BTreeSet<PathB
         // Every rename above ran, so on failure this taints the batch's full set of final paths
         // (`renamed_finals` now covers every entry in `pending`); on success it re-checks for a
         // standing taint before this function may return `Ok` — see `sync_result_or_taint`.
-        sync_result_or_taint(sync_touched_directories(touched_parents, &pending[0].1), renamed_finals)?;
+        sync_result_or_taint(
+            sync_touched_directories(touched_parents, &pending[0].1),
+            renamed_finals,
+        )?;
     }
 
     // One barrier no matter how many files `pending` covers — see `BARRIER_COUNT`'s doc comment.
@@ -2352,7 +2567,10 @@ fn barrier_sync(pending: &[(PathBuf, PathBuf)], touched_parents: &BTreeSet<PathB
 /// fsync at all (NTFS gives the ordering some other way — see `sync_dir`'s doc comment), so the
 /// non-Unix half of this is a no-op, matching `sync_dir`'s own no-op there.
 #[cfg(unix)]
-fn sync_touched_directories(touched_parents: &BTreeSet<PathBuf>, flush_via: &Path) -> Result<(), String> {
+fn sync_touched_directories(
+    touched_parents: &BTreeSet<PathBuf>,
+    flush_via: &Path,
+) -> Result<(), String> {
     let mut first_error: Option<String> = None;
     for parent in &with_ancestors_to_storage_root(touched_parents) {
         if let Err(e) = fsync_dir_data(parent) {
@@ -2374,7 +2592,10 @@ fn sync_touched_directories(touched_parents: &BTreeSet<PathBuf>, flush_via: &Pat
 }
 
 #[cfg(not(unix))]
-fn sync_touched_directories(_touched_parents: &BTreeSet<PathBuf>, _flush_via: &Path) -> Result<(), String> {
+fn sync_touched_directories(
+    _touched_parents: &BTreeSet<PathBuf>,
+    _flush_via: &Path,
+) -> Result<(), String> {
     Ok(())
 }
 
@@ -2429,8 +2650,9 @@ impl DirSyncFaultState {
     fn fails(&self, dir: &Path) -> bool {
         let path = dir.to_string_lossy();
 
-        self.fail_needle.as_deref()
-            .is_some_and(|needle| if self.fail_exact { path == needle } else { path.contains(needle) })
+        self.fail_needle.as_deref().is_some_and(|needle| {
+            if self.fail_exact { path == needle } else { path.contains(needle) }
+        })
     }
 }
 
@@ -2448,7 +2670,10 @@ impl DirSyncFaultGuard {
     pub(crate) fn recording() -> Self {
         // Before arming: a panic here must leave nothing armed.
         let syncs = real_syncs();
-        DIR_SYNC_FAULT.with(|f| *f.borrow_mut() = DirSyncFaultState { attempted: Vec::new(), fail_needle: None, fail_exact: false });
+        DIR_SYNC_FAULT.with(|f| {
+            *f.borrow_mut() =
+                DirSyncFaultState { attempted: Vec::new(), fail_needle: None, fail_exact: false }
+        });
         DirSyncFaultGuard { _syncs: syncs }
     }
 
@@ -2457,10 +2682,12 @@ impl DirSyncFaultGuard {
     pub(crate) fn failing(needle: &str) -> Self {
         // Before arming: a panic here must leave nothing armed.
         let syncs = real_syncs();
-        DIR_SYNC_FAULT.with(|f| *f.borrow_mut() = DirSyncFaultState {
-            attempted: Vec::new(),
-            fail_needle: Some(needle.to_string()),
-            fail_exact: false,
+        DIR_SYNC_FAULT.with(|f| {
+            *f.borrow_mut() = DirSyncFaultState {
+                attempted: Vec::new(),
+                fail_needle: Some(needle.to_string()),
+                fail_exact: false,
+            }
         });
         DirSyncFaultGuard { _syncs: syncs }
     }
@@ -2471,10 +2698,12 @@ impl DirSyncFaultGuard {
     pub(crate) fn failing_exactly(dir: &Path) -> Self {
         // Before arming: a panic here must leave nothing armed.
         let syncs = real_syncs();
-        DIR_SYNC_FAULT.with(|f| *f.borrow_mut() = DirSyncFaultState {
-            attempted: Vec::new(),
-            fail_needle: Some(dir.to_string_lossy().into_owned()),
-            fail_exact: true,
+        DIR_SYNC_FAULT.with(|f| {
+            *f.borrow_mut() = DirSyncFaultState {
+                attempted: Vec::new(),
+                fail_needle: Some(dir.to_string_lossy().into_owned()),
+                fail_exact: true,
+            }
         });
         DirSyncFaultGuard { _syncs: syncs }
     }
@@ -2483,7 +2712,10 @@ impl DirSyncFaultGuard {
 #[cfg(test)]
 impl Drop for DirSyncFaultGuard {
     fn drop(&mut self) {
-        DIR_SYNC_FAULT.with(|f| *f.borrow_mut() = DirSyncFaultState { attempted: Vec::new(), fail_needle: None, fail_exact: false });
+        DIR_SYNC_FAULT.with(|f| {
+            *f.borrow_mut() =
+                DirSyncFaultState { attempted: Vec::new(), fail_needle: None, fail_exact: false }
+        });
     }
 }
 
@@ -2529,12 +2761,15 @@ pub(crate) fn fsync_dir_data(dir: &Path) -> Result<(), String> {
 fn plain_fsync_dir(dir: &Path) -> Result<(), String> {
     use std::os::unix::io::AsRawFd;
 
-    let file = std::fs::File::open(dir)
-        .map_err(|e| format!("Error while opening directory \"{}\" to sync it: {}", dir.to_string_lossy(), e))?;
+    let file = std::fs::File::open(dir).map_err(|e| {
+        format!("Error while opening directory \"{}\" to sync it: {}", dir.to_string_lossy(), e)
+    })?;
 
     if unsafe { libc::fsync(file.as_raw_fd()) } != 0 {
         return Err(format!(
-            "Error while syncing directory \"{}\": {}", dir.to_string_lossy(), std::io::Error::last_os_error()
+            "Error while syncing directory \"{}\": {}",
+            dir.to_string_lossy(),
+            std::io::Error::last_os_error()
         ));
     }
 
@@ -2898,8 +3133,11 @@ impl Drop for WriteBatch {
 /// # Returns
 /// * `Ok(())`      - If the write was staged.
 /// * `Err(String)` - If an error occurred while staging the write.
-pub fn write_object_to_file_deferred(object: &DurablePath, content: Vec<u8>,
-                                     batch: &WriteBatch) -> Result<(), String> {
+pub fn write_object_to_file_deferred(
+    object: &DurablePath,
+    content: Vec<u8>,
+    batch: &WriteBatch,
+) -> Result<(), String> {
     create_object_folder(object)?;
 
     batch.stage(object, &content)
@@ -2930,8 +3168,9 @@ impl Drop for BulkStoreSession {
 /// constraint on `pack_utils::sync_file`). Opening for write here keeps every platform's staged
 /// temp file syncable through one code path.
 fn open_for_sync(path: &Path) -> Result<std::fs::File, String> {
-    std::fs::OpenOptions::new().write(true).open(path)
-        .map_err(|e| format!("Error while opening \"{}\" to sync it: {}", path.to_string_lossy(), e))
+    std::fs::OpenOptions::new().write(true).open(path).map_err(|e| {
+        format!("Error while opening \"{}\" to sync it: {}", path.to_string_lossy(), e)
+    })
 }
 
 /// Fsync one file's data to the drive — the *cheap* half of the durability barrier compared to
@@ -2947,7 +3186,9 @@ fn fsync_data(path: &Path) -> Result<(), String> {
     let file = open_for_sync(path)?;
     if unsafe { libc::fsync(file.as_raw_fd()) } != 0 {
         return Err(format!(
-            "Error while syncing \"{}\": {}", path.to_string_lossy(), std::io::Error::last_os_error()
+            "Error while syncing \"{}\": {}",
+            path.to_string_lossy(),
+            std::io::Error::last_os_error()
         ));
     }
     Ok(())
@@ -2958,7 +3199,8 @@ fn fsync_data(path: &Path) -> Result<(), String> {
 /// (steps 3-4 of [`BulkStoreSession::finish`]), just not this one.
 #[cfg(windows)]
 fn fsync_data(path: &Path) -> Result<(), String> {
-    open_for_sync(path)?.sync_all()
+    open_for_sync(path)?
+        .sync_all()
         .map_err(|e| format!("Error while syncing \"{}\": {}", path.to_string_lossy(), e))
 }
 
@@ -2979,7 +3221,8 @@ pub(crate) fn macos_flush_device_cache(path: &Path) -> Result<(), String> {
     if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == -1 {
         return Err(format!(
             "Error while flushing the device cache via \"{}\": {}",
-            path.to_string_lossy(), std::io::Error::last_os_error()
+            path.to_string_lossy(),
+            std::io::Error::last_os_error()
         ));
     }
     Ok(())
@@ -3056,8 +3299,9 @@ pub fn retrieve_object_by_hash_shared(hash: &str) -> Result<std::sync::Arc<Vec<u
 
 /// [`retrieve_object_by_hash_shared`], whose error also carries what [`read_object_as_classified`]
 /// says of the failure, so a caller judging it need not read the object again.
-pub(crate) fn retrieve_object_by_hash_shared_classified(hash: &str)
-    -> Result<std::sync::Arc<Vec<u8>>, (String, Option<Unreadable>)> {
+pub(crate) fn retrieve_object_by_hash_shared_classified(
+    hash: &str,
+) -> Result<std::sync::Arc<Vec<u8>>, (String, Option<Unreadable>)> {
     if let Some(bytes) = read_cache_get(hash) {
         return Ok(bytes);
     }
@@ -3083,7 +3327,9 @@ pub fn retrieve_object_by_hash_uncached(hash: &str) -> Result<Vec<u8>, String> {
 
 /// [`retrieve_object_by_hash_uncached`], whose error also carries what [`read_object_as_classified`]
 /// says of the failure.
-pub(crate) fn retrieve_object_by_hash_uncached_classified(hash: &str) -> Result<Vec<u8>, (String, Option<Unreadable>)> {
+pub(crate) fn retrieve_object_by_hash_uncached_classified(
+    hash: &str,
+) -> Result<Vec<u8>, (String, Option<Unreadable>)> {
     read_object_as_classified(hash, Absence::History)
 }
 
@@ -3175,7 +3421,9 @@ impl ReadFault {
     pub(crate) fn of(cause: Option<Unreadable>) -> ReadFault {
         match cause {
             None => ReadFault::Decided(Decided::Absent),
-            Some(Unreadable::LooseCorrupt | Unreadable::RecordDamage) => ReadFault::Decided(Decided::Damaged),
+            Some(Unreadable::LooseCorrupt | Unreadable::RecordDamage) => {
+                ReadFault::Decided(Decided::Damaged)
+            }
             Some(Unreadable::PackDamage | Unreadable::Other) => ReadFault::Untold,
         }
     }
@@ -3274,7 +3522,8 @@ pub(crate) fn read_object_classified(hash: &str) -> Result<StoreReadOutcome, Str
                 Err(loose_io) if crate::util::pack_utils::in_reconstruction() => {
                     return Err(format!(
                         "the loose store could not be consulted ({}) while deciding a hash \
-                        whose located pack record failed ({})", loose_io, pack_error
+                        whose located pack record failed ({})",
+                        loose_io, pack_error
                     ));
                 }
                 Ok(None) => {
@@ -3293,10 +3542,12 @@ pub(crate) fn read_object_classified(hash: &str) -> Result<StoreReadOutcome, Str
                     // Cold/corruption-path only (a located record already failed to resolve
                     // first) — the known reload-thrash class (FORK-50); the loose-miss branch
                     // below no longer shares it, since it revalidates rather than reloading.
-                    return Ok(match crate::util::pack_utils::retrieve_from_packs_reloading(hash) {
-                        Ok(PackRetrieval::Verified(bytes)) => StoreReadOutcome::Verified(bytes),
-                        _ => StoreReadOutcome::Unverifiable(pack_error, cause),
-                    });
+                    return Ok(
+                        match crate::util::pack_utils::retrieve_from_packs_reloading(hash) {
+                            Ok(PackRetrieval::Verified(bytes)) => StoreReadOutcome::Verified(bytes),
+                            _ => StoreReadOutcome::Unverifiable(pack_error, cause),
+                        },
+                    );
                 }
                 Err(loose_io) => {
                     // The loose store itself could not be *consulted* (a genuine I/O error, not
@@ -3318,7 +3569,8 @@ pub(crate) fn read_object_classified(hash: &str) -> Result<StoreReadOutcome, Str
                         Ok(PackRetrieval::Verified(bytes)) => Ok(StoreReadOutcome::Verified(bytes)),
                         _ => Err(format!(
                             "the loose store could not be consulted ({}) while deciding a hash \
-                            whose located pack record failed ({})", loose_io, pack_error
+                            whose located pack record failed ({})",
+                            loose_io, pack_error
                         )),
                     };
                 }
@@ -3350,10 +3602,12 @@ pub(crate) fn read_object_classified(hash: &str) -> Result<StoreReadOutcome, Str
                 // indistinguishable from never-existed. An *unenumerable* (unparseable) index is
                 // never consulted here — its hash set is unknown, so it can only ever change what
                 // gets surfaced (a later leg), never this verdict (I4).
-                Ok(PackRetrieval::NotLocated) => match crate::util::pack_utils::quarantine_reason(hash)? {
-                    Some((reason, cause)) => Ok(StoreReadOutcome::Unverifiable(reason, cause)),
-                    None => Ok(StoreReadOutcome::Absent),
-                },
+                Ok(PackRetrieval::NotLocated) => {
+                    match crate::util::pack_utils::quarantine_reason(hash)? {
+                        Some((reason, cause)) => Ok(StoreReadOutcome::Unverifiable(reason, cause)),
+                        None => Ok(StoreReadOutcome::Absent),
+                    }
+                }
                 Ok(PackRetrieval::Failed(e, cause)) => Ok(StoreReadOutcome::Unverifiable(e, cause)),
                 // The reload itself could not consult the store at all — an environment unknown,
                 // not a decisive verdict about this hash, so it must propagate as `Err` rather
@@ -3361,7 +3615,13 @@ pub(crate) fn read_object_classified(hash: &str) -> Result<StoreReadOutcome, Str
                 Err(e) => Err(e),
             };
         }
-        Err(error) => return Err(format!("Error while reading object from file \"{}\": {}", file_path.display(), error)),
+        Err(error) => {
+            return Err(format!(
+                "Error while reading object from file \"{}\": {}",
+                file_path.display(),
+                error
+            ));
+        }
     };
 
     Ok(match decode_loose(hash, &compressed) {
@@ -3421,8 +3681,9 @@ pub(crate) fn decode_loose(hash: &str, compressed: &[u8]) -> Result<Vec<u8>, Str
     // compressed bytes, and the grandfathered-giant contract requires this read to stay
     // unbounded so a pre-existing over-ceiling object stays readable.
     #[allow(clippy::disallowed_methods)]
-    let bytes = zstd::stream::decode_all(compressed)
-        .map_err(|e| format!("Object {} is corrupt: its stored bytes do not decompress ({}).", hash, e))?;
+    let bytes = zstd::stream::decode_all(compressed).map_err(|e| {
+        format!("Object {} is corrupt: its stored bytes do not decompress ({}).", hash, e)
+    })?;
 
     // Same content-addressing guarantee the pack path enforces: a corrupt loose file fails the
     // read rather than silently returning wrong bytes.
@@ -3442,7 +3703,13 @@ fn read_loose_if_verified(hash: &str) -> Result<Option<Vec<u8>>, String> {
     let compressed = match std::fs::read(&file_path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("Error while reading object from file \"{}\": {}", file_path.display(), error)),
+        Err(error) => {
+            return Err(format!(
+                "Error while reading object from file \"{}\": {}",
+                file_path.display(),
+                error
+            ));
+        }
     };
 
     Ok(decode_loose(hash, &compressed).ok())
@@ -3481,10 +3748,15 @@ fn read_object_as(hash: &str, absence: Absence) -> Result<Vec<u8>, String> {
 /// [`read_object_as`], whose error also says what is known of the failure: the cause of an
 /// [`StoreReadOutcome::Unverifiable`] read, [`Unreadable::Other`] for an environment error or an
 /// absence left undecided, and `None` only for an absence nothing else accounts for.
-fn read_object_as_classified(hash: &str, absence: Absence) -> Result<Vec<u8>, (String, Option<Unreadable>)> {
+fn read_object_as_classified(
+    hash: &str,
+    absence: Absence,
+) -> Result<Vec<u8>, (String, Option<Unreadable>)> {
     match read_object_classified(hash).map_err(|error| (error, Some(Unreadable::Other)))? {
         StoreReadOutcome::Verified(bytes) => Ok(bytes),
-        StoreReadOutcome::Unverifiable(e, cause) => Err((unverifiable_read_error(hash, e, cause), Some(cause))),
+        StoreReadOutcome::Unverifiable(e, cause) => {
+            Err((unverifiable_read_error(hash, e, cause), Some(cause)))
+        }
         StoreReadOutcome::Absent => read_absent(hash, absence),
     }
 }
@@ -3499,9 +3771,12 @@ fn read_absent(hash: &str, absence: Absence) -> Result<Vec<u8>, (String, Option<
     if super::cache_miss::refill_recorded(hash).map_err(other)? {
         return match read_object_classified(hash).map_err(other)? {
             StoreReadOutcome::Verified(bytes) => Ok(bytes),
-            StoreReadOutcome::Unverifiable(e, cause) => Err((unverifiable_read_error(hash, e, cause), Some(cause))),
+            StoreReadOutcome::Unverifiable(e, cause) => {
+                Err((unverifiable_read_error(hash, e, cause), Some(cause)))
+            }
             StoreReadOutcome::Absent => Err(other(format!(
-                "Object {} was fetched from the origin and stored, yet the store does not hold it.", hash
+                "Object {} was fetched from the origin and stored, yet the store does not hold it.",
+                hash
             ))),
         };
     }
@@ -3531,18 +3806,19 @@ fn read_absent(hash: &str, absence: Absence) -> Result<Vec<u8>, (String, Option<
     let file_path = get_path_for_object_file(hash).map_err(other)?;
     let missing = format!(
         "Error while reading object from file \"{}\": {}",
-        file_path.display(), std::io::Error::from(std::io::ErrorKind::NotFound)
+        file_path.display(),
+        std::io::Error::from(std::io::ErrorKind::NotFound)
     );
     let missing = match applied {
-        Err(record) => format!(
-            "{}. Whether a redaction removed it could not be told: {}", missing, record
-        ),
+        Err(record) => {
+            format!("{}. Whether a redaction removed it could not be told: {}", missing, record)
+        }
         Ok(_) => missing,
     };
     let missing = match unavailable {
-        Err(record) => format!(
-            "{}. Whether its remote withholds it could not be told: {}", missing, record
-        ),
+        Err(record) => {
+            format!("{}. Whether its remote withholds it could not be told: {}", missing, record)
+        }
         Ok(_) => missing,
     };
 
@@ -3554,9 +3830,9 @@ fn read_absent(hash: &str, absence: Absence) -> Result<Vec<u8>, (String, Option<
         Err(error) => (Vec::new(), Some(error)),
     };
     let missing = match &registry {
-        Some(error) => format!(
-            "{}. Whether a pack file holds it could not be told: {}", missing, error
-        ),
+        Some(error) => {
+            format!("{}. Whether a pack file holds it could not be told: {}", missing, error)
+        }
         None => missing,
     };
 
@@ -3572,7 +3848,11 @@ fn read_absent(hash: &str, absence: Absence) -> Result<Vec<u8>, (String, Option<
         false => format!(
             "{}. It may be in a pack file this read cannot use: {}",
             missing.trim_end_matches('.'),
-            holders.iter().map(|path| format!("\"{}\"", path.to_string_lossy())).collect::<Vec<_>>().join(", ")
+            holders
+                .iter()
+                .map(|path| format!("\"{}\"", path.to_string_lossy()))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
     };
     Err((object_unreadable(missing), if decided { None } else { Some(Unreadable::Other) }))
@@ -3587,15 +3867,23 @@ fn read_absent(hash: &str, absence: Absence) -> Result<Vec<u8>, (String, Option<
 /// * `Ok(Err(String))`     - It does not decompress, or decompresses to other content; the message
 ///                           names `hash`, as [`decode_loose`]'s does.
 /// * `Err(std::io::Error)` - `reader` itself failed: nothing is known about the file.
-pub(crate) fn verify_loose(hash: &str, reader: impl std::io::Read) -> std::io::Result<Result<(), String>> {
+pub(crate) fn verify_loose(
+    hash: &str,
+    reader: impl std::io::Read,
+) -> std::io::Result<Result<(), String>> {
     // An environment failure is told apart from a decode failure by reading through a reader that
     // records the errors it passes on. An interruption is retried by the readers above it, so it
     // is never one.
-    struct Tracked<R> { inner: R, error: Option<std::io::ErrorKind> }
+    struct Tracked<R> {
+        inner: R,
+        error: Option<std::io::ErrorKind>,
+    }
     impl<R: std::io::Read> std::io::Read for Tracked<R> {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            self.inner.read(buf).inspect_err(|error| if error.kind() != std::io::ErrorKind::Interrupted {
-                self.error = Some(error.kind());
+            self.inner.read(buf).inspect_err(|error| {
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    self.error = Some(error.kind());
+                }
             })
         }
     }
@@ -3609,7 +3897,10 @@ pub(crate) fn verify_loose(hash: &str, reader: impl std::io::Read) -> std::io::R
     match (hashed, tracked.error) {
         (Ok(actual), _) => Ok(crate::util::object_utils::verify_object_hash(hash, &actual)),
         (Err(error), Some(_)) => Err(error),
-        (Err(e), None) => Ok(Err(format!("Object {} is corrupt: its stored bytes do not decompress ({}).", hash, e))),
+        (Err(e), None) => Ok(Err(format!(
+            "Object {} is corrupt: its stored bytes do not decompress ({}).",
+            hash, e
+        ))),
     }
 }
 
@@ -3653,8 +3944,11 @@ pub(crate) const READ_CACHE_MAX_ENTRY: usize = READ_CACHE_BUDGET / 8;
 /// See [`super::two_gen_cache::TwoGenCache`] for the eviction/bounding shape (shared with
 /// `object_utils`'s parsed-tree cache).
 fn read_cache() -> &'static super::two_gen_cache::TwoGenCache<Vec<u8>> {
-    static CACHE: std::sync::OnceLock<super::two_gen_cache::TwoGenCache<Vec<u8>>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| super::two_gen_cache::TwoGenCache::new(READ_CACHE_BUDGET, READ_CACHE_MAX_ENTRY))
+    static CACHE: std::sync::OnceLock<super::two_gen_cache::TwoGenCache<Vec<u8>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        super::two_gen_cache::TwoGenCache::new(READ_CACHE_BUDGET, READ_CACHE_MAX_ENTRY)
+    })
 }
 
 /// The cache key: the object hash qualified by the warehouse's object root, so a server hosting
@@ -3700,7 +3994,8 @@ fn read_cache_put(hash: &str, bytes: std::sync::Arc<Vec<u8>>) {
 pub fn retrieve_inventory_by_key(key: &str) -> Result<(PathBuf, Vec<u8>), String> {
     let (path, bytes_opt) = retrieve_inventory_or_none_by_key(key)?;
     let bytes = bytes_opt.ok_or(format!(
-        "Inventory file not found for folder \"{}\".", load_guard_utils::display_path(key)
+        "Inventory file not found for folder \"{}\".",
+        load_guard_utils::display_path(key)
     ))?;
 
     Ok((path, bytes))
@@ -3733,7 +4028,9 @@ pub fn retrieve_inventory_or_none_by_key(key: &str) -> Result<(PathBuf, Option<V
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((file_path, None)),
         Err(e) => Err(format!(
             "Error while reading the inventory of folder \"{}\" from file \"{}\": {}",
-            load_guard_utils::display_path(key), file_path.to_string_lossy(), e
+            load_guard_utils::display_path(key),
+            file_path.to_string_lossy(),
+            e
         )),
     }
 }
@@ -3765,10 +4062,15 @@ pub fn judge_shard_address(key: &str) -> Result<(PathBuf, bool), String> {
 /// whether a shard file is there, once every level of its address has been judged without
 /// following a link.
 pub(crate) fn judge_shard_file(key: &str, file_path: &Path) -> Result<bool, String> {
-    let damaged = |entry: &Path, expected: &str| Err(format!(
-        "The inventory of folder \"{}\" cannot be used: \"{}\" is not a {} (a link is never followed). {}",
-        load_guard_utils::display_path(key), entry.to_string_lossy(), expected, STAGING_DAMAGE_REMEDY
-    ));
+    let damaged = |entry: &Path, expected: &str| {
+        Err(format!(
+            "The inventory of folder \"{}\" cannot be used: \"{}\" is not a {} (a link is never followed). {}",
+            load_guard_utils::display_path(key),
+            entry.to_string_lossy(),
+            expected,
+            STAGING_DAMAGE_REMEDY
+        ))
+    };
 
     // The folders first: below a non-folder, the shard itself reads as not found on Windows and as
     // not a directory elsewhere, and neither names the damage.
@@ -3785,7 +4087,9 @@ pub(crate) fn judge_shard_file(key: &str, file_path: &Path) -> Result<bool, Stri
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!(
             "Error while reading the inventory of folder \"{}\" from file \"{}\": {}",
-            load_guard_utils::display_path(key), file_path.to_string_lossy(), e
+            load_guard_utils::display_path(key),
+            file_path.to_string_lossy(),
+            e
         )),
     }
 }
@@ -3802,7 +4106,8 @@ pub fn unresolved_inventory_root(inventory_root: &Path) -> String {
     format!(
         "The inventory folder \"{}\" does not resolve to a folder. If it is a link to an inventory moved \
         elsewhere, make its target available again (a drive that is not mounted, say); otherwise {}",
-        inventory_root.to_string_lossy(), STAGING_DAMAGE_REMEDY.replacen("Remove", "remove", 1)
+        inventory_root.to_string_lossy(),
+        STAGING_DAMAGE_REMEDY.replacen("Remove", "remove", 1)
     )
 }
 
@@ -3813,11 +4118,17 @@ pub fn unresolved_inventory_root(inventory_root: &Path) -> String {
 fn non_folder_in_shard_chain(data_path: &Path) -> Option<&Path> {
     let mut chain = data_path.ancestors().skip(1);
 
-    let in_store = chain.by_ref().take(3)
+    let in_store = chain
+        .by_ref()
+        .take(3)
         .find(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| !meta.is_dir()));
 
-    in_store.or_else(|| chain.next().filter(|root| std::fs::symlink_metadata(root).is_ok()
-        && !std::fs::metadata(root).is_ok_and(|meta| meta.is_dir())))
+    in_store.or_else(|| {
+        chain.next().filter(|root| {
+            std::fs::symlink_metadata(root).is_ok()
+                && !std::fs::metadata(root).is_ok_and(|meta| meta.is_dir())
+        })
+    })
 }
 
 /// The path of the inventory metadata file, whether or not it exists.
@@ -3840,7 +4151,8 @@ pub fn get_inventory_metadata_path() -> PathBuf {
 ///   damaged, missing while the store holds a shard, or not a regular file is refused as
 ///   `inventory_damaged` (the last with removing it as the next step), and one in another
 ///   version's format with its own message.
-pub fn retrieve_inventory_metadata_or_none() -> Result<(PathBuf, Option<BTreeSet<String>>), String> {
+pub fn retrieve_inventory_metadata_or_none() -> Result<(PathBuf, Option<BTreeSet<String>>), String>
+{
     let metadata_store_path = get_inventory_metadata_path();
 
     // The registered set decides what every writer may touch, so it is never read through a link,
@@ -3860,10 +4172,13 @@ pub fn retrieve_inventory_metadata_or_none() -> Result<(PathBuf, Option<BTreeSet
                 "remove \"{}\", then run \"forklift heal\" to rebuild it from the staging on disk",
                 metadata_store_path.to_string_lossy()
             ),
-        ).into()),
+        )
+        .into()),
         Err(e) => {
             let inventory_root = get_path_inventory_root();
-            if std::fs::symlink_metadata(&inventory_root).is_ok() && !std::fs::metadata(&inventory_root).is_ok_and(|meta| meta.is_dir()) {
+            if std::fs::symlink_metadata(&inventory_root).is_ok()
+                && !std::fs::metadata(&inventory_root).is_ok_and(|meta| meta.is_dir())
+            {
                 return Err(unresolved_inventory_root(&inventory_root));
             }
             // No writer publishes a shard before registering its key, and nothing removes the
@@ -3872,34 +4187,48 @@ pub fn retrieve_inventory_metadata_or_none() -> Result<(PathBuf, Option<BTreeSet
             if e.kind() == std::io::ErrorKind::NotFound {
                 return match shard_data_addresses(true)?.is_empty() {
                     true => Ok((metadata_store_path, None)),
-                    false => Err(inventory_damaged(&metadata_store_path,
-                        "is missing, while the staging area still holds shards")),
+                    false => Err(inventory_damaged(
+                        &metadata_store_path,
+                        "is missing, while the staging area still holds shards",
+                    )),
                 };
             }
             return Err(format!(
-                "Error while reading inventory metadata from file \"{}\": {}", metadata_store_path.to_string_lossy(), e
+                "Error while reading inventory metadata from file \"{}\": {}",
+                metadata_store_path.to_string_lossy(),
+                e
             ));
         }
     }
 
-    let metadata_bytes = std::fs::read(&metadata_store_path)
-        .map_err(|e| format!("Error while reading inventory metadata from file \"{}\": {}", metadata_store_path.to_string_lossy(), e))?;
-    let metadata: BTreeSet<String> =
-        record_utils::from_bytes(&metadata_bytes, INVENTORY_METADATA_RECORD, INVENTORY_METADATA_VERSION)
-            .map_err(|e| match e {
-                // Another version's header is not damage: gate_inventory_layout refuses it too.
-                record_utils::RecordError::OtherVersion(_) => format!(
-                    "The inventory metadata file \"{}\" {}",
-                    metadata_store_path.to_string_lossy(), e.describe()
-                ),
-                // A zeroed or cut file loses its header, so a missing one is damage too, never the
-                // older Forklift that `describe` names: the gate refuses an older layout first.
-                record_utils::RecordError::Unversioned => inventory_damaged(&metadata_store_path,
-                    "does not open with its format header"),
-                _ => inventory_damaged(&metadata_store_path, e.describe().trim_end_matches('.')),
-            })?
-            .into_iter()
-            .collect();
+    let metadata_bytes = std::fs::read(&metadata_store_path).map_err(|e| {
+        format!(
+            "Error while reading inventory metadata from file \"{}\": {}",
+            metadata_store_path.to_string_lossy(),
+            e
+        )
+    })?;
+    let metadata: BTreeSet<String> = record_utils::from_bytes(
+        &metadata_bytes,
+        INVENTORY_METADATA_RECORD,
+        INVENTORY_METADATA_VERSION,
+    )
+    .map_err(|e| match e {
+        // Another version's header is not damage: gate_inventory_layout refuses it too.
+        record_utils::RecordError::OtherVersion(_) => format!(
+            "The inventory metadata file \"{}\" {}",
+            metadata_store_path.to_string_lossy(),
+            e.describe()
+        ),
+        // A zeroed or cut file loses its header, so a missing one is damage too, never the
+        // older Forklift that `describe` names: the gate refuses an older layout first.
+        record_utils::RecordError::Unversioned => {
+            inventory_damaged(&metadata_store_path, "does not open with its format header")
+        }
+        _ => inventory_damaged(&metadata_store_path, e.describe().trim_end_matches('.')),
+    })?
+    .into_iter()
+    .collect();
 
     Ok((metadata_store_path, Some(metadata)))
 }
@@ -3932,7 +4261,13 @@ pub fn shard_data_addresses(first: bool) -> Result<BTreeSet<(String, String)>, S
     let list = |folder: &Path| -> Result<Vec<std::fs::DirEntry>, String> {
         std::fs::read_dir(folder)
             .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
-            .map_err(|e| format!("Error while listing the staging area folder \"{}\": {}", folder.to_string_lossy(), e))
+            .map_err(|e| {
+                format!(
+                    "Error while listing the staging area folder \"{}\": {}",
+                    folder.to_string_lossy(),
+                    e
+                )
+            })
     };
 
     if !std::fs::symlink_metadata(&store_root).is_ok_and(|meta| meta.is_dir()) {
@@ -3993,7 +4328,8 @@ pub fn shard_folder_relative(key: &str) -> PathBuf {
 
 /// The inventory roots whose metadata [`gate_inventory_layout`] has already passed in this
 /// process. A read lock answers every shard path after the first, so parallel shard work shares it.
-static PASSED_INVENTORY_ROOTS: std::sync::RwLock<BTreeSet<PathBuf>> = std::sync::RwLock::new(BTreeSet::new());
+static PASSED_INVENTORY_ROOTS: std::sync::RwLock<BTreeSet<PathBuf>> =
+    std::sync::RwLock::new(BTreeSet::new());
 
 /// Refuse an inventory root whose metadata header names another format version, once per process
 /// per root. [`get_inventory_store_root`] and `DurablePath::shard` both run it, so it guards the paths
@@ -4005,7 +4341,11 @@ static PASSED_INVENTORY_ROOTS: std::sync::RwLock<BTreeSet<PathBuf>> = std::sync:
 pub(crate) fn gate_inventory_layout(inventory_root: &Path) -> Result<(), String> {
     use std::io::BufRead;
 
-    if PASSED_INVENTORY_ROOTS.read().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(inventory_root) {
+    if PASSED_INVENTORY_ROOTS
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(inventory_root)
+    {
         return Ok(());
     }
 
@@ -4013,21 +4353,31 @@ pub(crate) fn gate_inventory_layout(inventory_root: &Path) -> Result<(), String>
 
     // The header line alone decides the version; a longer first line is not a header.
     let mut header = Vec::new();
-    let regular = std::fs::symlink_metadata(&metadata_path).is_ok_and(|metadata| metadata.is_file());
+    let regular =
+        std::fs::symlink_metadata(&metadata_path).is_ok_and(|metadata| metadata.is_file());
     if let Some(file) = regular.then(|| std::fs::File::open(&metadata_path).ok()).flatten() {
-        let _ = std::io::Read::take(std::io::BufReader::new(file), 256).read_until(b'\n', &mut header);
+        let _ =
+            std::io::Read::take(std::io::BufReader::new(file), 256).read_until(b'\n', &mut header);
     }
 
     if header.ends_with(b"\n") {
-        if let Err(e @ record_utils::RecordError::OtherVersion(_)) =
-            record_utils::read_header(&header, INVENTORY_METADATA_RECORD, INVENTORY_METADATA_VERSION) {
+        if let Err(e @ record_utils::RecordError::OtherVersion(_)) = record_utils::read_header(
+            &header,
+            INVENTORY_METADATA_RECORD,
+            INVENTORY_METADATA_VERSION,
+        ) {
             return Err(format!(
-                "The inventory metadata file \"{}\" {}", metadata_path.to_string_lossy(), e.describe()
+                "The inventory metadata file \"{}\" {}",
+                metadata_path.to_string_lossy(),
+                e.describe()
             ));
         }
     }
 
-    PASSED_INVENTORY_ROOTS.write().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(inventory_root.to_path_buf());
+    PASSED_INVENTORY_ROOTS
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(inventory_root.to_path_buf());
 
     Ok(())
 }
@@ -4154,7 +4504,9 @@ pub fn object_type_of(hash: &str) -> Result<Option<crate::enums::object_type::Ob
     }
 
     let peeked = super::pack_utils::packed_header(hash).or_else(|| loose_header(hash));
-    if let Some(object_type) = peeked.and_then(|header| crate::util::object_utils::peek_object_type(&header).ok()) {
+    if let Some(object_type) =
+        peeked.and_then(|header| crate::util::object_utils::peek_object_type(&header).ok())
+    {
         return Ok(Some(object_type));
     }
     whole_object_type(hash).map(Some)
@@ -4162,7 +4514,9 @@ pub fn object_type_of(hash: &str) -> Result<Option<crate::enums::object_type::Ob
 
 /// [`object_type_of`] from the object read whole and verified against its hash: what a refusal
 /// over the type rests on, since a peeked header is not verified.
-pub(crate) fn verified_object_type_of(hash: &str) -> Result<Option<crate::enums::object_type::ObjectType>, String> {
+pub(crate) fn verified_object_type_of(
+    hash: &str,
+) -> Result<Option<crate::enums::object_type::ObjectType>, String> {
     if !does_object_exist(hash)? {
         return Ok(None);
     }
@@ -4173,8 +4527,9 @@ pub(crate) fn verified_object_type_of(hash: &str) -> Result<Option<crate::enums:
 fn whole_object_type(hash: &str) -> Result<crate::enums::object_type::ObjectType, String> {
     let bytes = retrieve_object_by_hash_uncached(hash)?;
 
-    crate::util::object_utils::peek_object_type(&bytes)
-        .map_err(|reason| format!("Object {} has a header this build cannot read: {}", hash, reason))
+    crate::util::object_utils::peek_object_type(&bytes).map_err(|reason| {
+        format!("Object {} has a header this build cannot read: {}", hash, reason)
+    })
 }
 
 /// The first [`object_utils::MAX_HEADER_BYTES`](crate::util::object_utils::MAX_HEADER_BYTES)
@@ -4230,8 +4585,7 @@ pub(crate) fn is_present_for_sweep(hash: &str) -> Result<bool, String> {
 pub(crate) fn loose_dentry_exists(hash: &str) -> Result<bool, String> {
     let file_path = get_path_for_object_file(hash)?;
 
-    std::fs::exists(&file_path)
-        .map_err(|e| format!("Error while checking if object exists: {}", e))
+    std::fs::exists(&file_path).map_err(|e| format!("Error while checking if object exists: {}", e))
 }
 
 /// The gate-free sibling of [`does_object_exist`]: checks a hash's raw presence (packed, or a
@@ -4272,8 +4626,7 @@ pub fn raw_object_present(hash: &str) -> Result<bool, String> {
 /// * `Ok(String)`  - The name of the file or directory.
 /// * `Err(String)` - If an error occurred while converting the name to UTF-8.
 pub fn get_name_for_file_or_directory(item: &std::fs::DirEntry) -> Result<String, String> {
-    item.file_name().into_string()
-        .map_err(|_| "Error while converting name to UTF-8".to_string())
+    item.file_name().into_string().map_err(|_| "Error while converting name to UTF-8".to_string())
 }
 
 /// Check if a directory entry is executable.
@@ -4315,11 +4668,9 @@ pub fn is_dir_entry_executable(_metadata: &Metadata) -> bool {
 /// * `Ok(std::fs::ReadDir)` - The content of the directory (as a list of directory entries).
 /// * `Err(String)`          - If an error occurred while reading the directory.
 pub fn read_directory(path: &PathBuf) -> Result<std::fs::ReadDir, String> {
-    std::fs::read_dir(path).map_err(|e| format!(
-        "Error while reading directory \"{}\": {}",
-        path.to_str().unwrap_or(""),
-        e
-    ))
+    std::fs::read_dir(path).map_err(|e| {
+        format!("Error while reading directory \"{}\": {}", path.to_str().unwrap_or(""), e)
+    })
 }
 
 /// Get the name of the directory or file from the given path.
@@ -4337,7 +4688,7 @@ pub fn get_filename_from_path(path: &Path) -> Result<Option<String>, String> {
     if let Some(name) = file_name {
         return name.to_str().map_or_else(
             || Err("Error while converting file name to UTF-8.".to_string()),
-            |s| Ok(Some(s.to_string()))
+            |s| Ok(Some(s.to_string())),
         );
     }
 
@@ -4353,9 +4704,7 @@ pub fn get_filename_from_path(path: &Path) -> Result<Option<String>, String> {
 /// * `Ok(String)`  - The path as a string.
 /// * `Err(String)` - If an error occurred while converting the path to a string.
 pub fn path_to_string(path: &Path) -> Result<String, String> {
-    path.to_str().ok_or(
-        "Error while converting path to string.".to_string()
-    ).map(|s| s.to_string())
+    path.to_str().ok_or("Error while converting path to string.".to_string()).map(|s| s.to_string())
 }
 
 /// Get the type of a directory entry.
@@ -4442,19 +4791,26 @@ static EXECUTABLE_BIT_PROBES: std::sync::LazyLock<ExecutableBitProbes> =
 /// * `Err(String)` - If the probe could not be created, set or read for any other reason.
 #[cfg(unix)]
 pub fn executable_bit_is_observable(metadata: &Metadata) -> Result<bool, String> {
-    executable_bit_is_observable_in(&EXECUTABLE_BIT_PROBES, std::os::unix::fs::MetadataExt::dev(metadata),
-                                    crate::globals::working_forklift)
+    executable_bit_is_observable_in(
+        &EXECUTABLE_BIT_PROBES,
+        std::os::unix::fs::MetadataExt::dev(metadata),
+        crate::globals::working_forklift,
+    )
 }
 
 /// [`executable_bit_is_observable`] for an entry on `device`, with the answers kept in `probes`,
 /// probing in `root()`.
 #[cfg(unix)]
-fn executable_bit_is_observable_in(probes: &ExecutableBitProbes,
-                                   device: u64,
-                                   root: impl FnOnce() -> PathBuf) -> Result<bool, String> {
+fn executable_bit_is_observable_in(
+    probes: &ExecutableBitProbes,
+    device: u64,
+    root: impl FnOnce() -> PathBuf,
+) -> Result<bool, String> {
     use std::os::unix::fs::MetadataExt;
 
-    if let Some(observable) = probes.read().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&device) {
+    if let Some(observable) =
+        probes.read().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&device)
+    {
         return Ok(*observable);
     }
 
@@ -4465,7 +4821,9 @@ fn executable_bit_is_observable_in(probes: &ExecutableBitProbes,
 
     let root = root();
     let root_device = std::fs::metadata(&root)
-        .map_err(|err| format!("Could not probe {} for the executable bit: {}", root.display(), err))?
+        .map_err(|err| {
+            format!("Could not probe {} for the executable bit: {}", root.display(), err)
+        })?
         .dev();
     if root_device != device {
         // Only the metadata folder's volume can be measured; another device's answer would be a
@@ -4489,20 +4847,30 @@ pub fn executable_bit_is_observable(_metadata: &Metadata) -> Result<bool, String
 /// remove it. A name already taken is skipped: it is litter from a dead process with this one's id.
 #[cfg(unix)]
 fn probe_executable_bit(folder: &Path) -> Result<bool, String> {
-    let failed = |path: &Path, err: std::io::Error| format!(
-        "Could not probe {} for the executable bit: {}", path.display(), err
-    );
+    let failed = |path: &Path, err: std::io::Error| {
+        format!("Could not probe {} for the executable bit: {}", path.display(), err)
+    };
 
     for attempt in 0..1024u32 {
-        let path = folder.join(format!("{}{}-{}", FILE_NAME_PREFIX_EXECUTABLE_BIT_PROBE, std::process::id(), attempt));
+        let path = folder.join(format!(
+            "{}{}-{}",
+            FILE_NAME_PREFIX_EXECUTABLE_BIT_PROBE,
+            std::process::id(),
+            attempt
+        ));
 
         match std::fs::File::create_new(&path) {
             Ok(file) => drop(file),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) if matches!(err.kind(), std::io::ErrorKind::PermissionDenied
-                                             | std::io::ErrorKind::ReadOnlyFilesystem
-                                             | std::io::ErrorKind::StorageFull
-                                             | std::io::ErrorKind::QuotaExceeded) => {
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied
+                        | std::io::ErrorKind::ReadOnlyFilesystem
+                        | std::io::ErrorKind::StorageFull
+                        | std::io::ErrorKind::QuotaExceeded
+                ) =>
+            {
                 return Ok(true);
             }
             Err(err) => return Err(failed(&path, err)),
@@ -4517,7 +4885,10 @@ fn probe_executable_bit(folder: &Path) -> Result<bool, String> {
         return measured.and_then(|observable| removed.map(|_| observable));
     }
 
-    Err(format!("Could not probe {} for the executable bit: every probe name tried already exists.", folder.display()))
+    Err(format!(
+        "Could not probe {} for the executable bit: every probe name tried already exists.",
+        folder.display()
+    ))
 }
 
 /// Whether the file at `path` keeps the executable bit: set it to `0o644`, then `0o755`, and read
@@ -4529,7 +4900,12 @@ fn measure_executable_bit(path: &Path) -> Result<bool, std::io::Error> {
     for (mode, executable) in [(0o644, false), (0o755, true)] {
         match std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)) {
             Ok(()) => {}
-            Err(err) if matches!(err.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported) => {
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+                ) =>
+            {
                 return Ok(false);
             }
             Err(err) => return Err(err),
@@ -4557,16 +4933,21 @@ fn measure_executable_bit(path: &Path) -> Result<bool, std::io::Error> {
 /// # Returns
 /// * `Ok(DirEntryType)` - The file's kind as the working directory holds it (never chunked).
 /// * `Err(String)`      - If the volume could not be probed for the bit.
-pub fn effective_kind(metadata: &Metadata,
-                      stat_kind: DirEntryType,
-                      entry_kind: DirEntryType) -> Result<DirEntryType, String> {
+pub fn effective_kind(
+    metadata: &Metadata,
+    stat_kind: DirEntryType,
+    entry_kind: DirEntryType,
+) -> Result<DirEntryType, String> {
     Ok(effective_kind_when(stat_kind, entry_kind, executable_bit_is_observable(metadata)?))
 }
 
-fn effective_kind_when(stat_kind: DirEntryType,
-                     entry_kind: DirEntryType,
-                     executable_bit_is_observable: bool) -> DirEntryType {
-    let is_plain = |kind: DirEntryType| matches!(kind, DirEntryType::Normal | DirEntryType::Executable);
+fn effective_kind_when(
+    stat_kind: DirEntryType,
+    entry_kind: DirEntryType,
+    executable_bit_is_observable: bool,
+) -> DirEntryType {
+    let is_plain =
+        |kind: DirEntryType| matches!(kind, DirEntryType::Normal | DirEntryType::Executable);
     let entry_on_disk = entry_kind.on_disk_kind();
 
     if !executable_bit_is_observable && is_plain(stat_kind) && is_plain(entry_on_disk) {
@@ -4613,14 +4994,19 @@ pub fn get_metadata_modification_timestamp_for_file(file_metadata: &Metadata) ->
 /// # Returns
 /// * `Ok(u64)`     - The modification timestamp of the content.
 /// * `Err(String)` - If an error occurred while processing the file metadata.
-pub fn get_content_modification_timestamp_for_file(file_metadata: &Metadata) -> Result<u64, String> {
-    file_metadata.modified()
+pub fn get_content_modification_timestamp_for_file(
+    file_metadata: &Metadata,
+) -> Result<u64, String> {
+    file_metadata
+        .modified()
         .map_or_else(
             |err| Err(format!("Error while getting creation time for file: {}", err)),
-            |time| time.duration_since(std::time::SystemTime::UNIX_EPOCH).map_err(|err|
-                format!("Error while getting creation time for file: {}", err)
-            )
-        ).map(|time| time.as_secs())
+            |time| {
+                time.duration_since(std::time::SystemTime::UNIX_EPOCH)
+                    .map_err(|err| format!("Error while getting creation time for file: {}", err))
+            },
+        )
+        .map(|time| time.as_secs())
 }
 
 /// The name of the probe file, directly under the working tree's metadata folder
@@ -4669,7 +5055,9 @@ impl StatAnchor {
     /// the probe's.
     pub fn proves(self, device: u64, mtime: u64) -> bool {
         match self {
-            StatAnchor::At { device: probed, stamp } => device == probed && mtime.saturating_add(1) < stamp,
+            StatAnchor::At { device: probed, stamp } => {
+                device == probed && mtime.saturating_add(1) < stamp
+            }
             StatAnchor::Unproven => false,
         }
     }
@@ -4686,8 +5074,9 @@ impl StatAnchor {
 /// The last stamp of each probe file this process has written: when (monotonic) and the anchor
 /// it produced, device included. Keyed by the probe's absolute path, as one process can work
 /// several warehouses.
-static CLOCK_PROBE_STAMPS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, StatAnchor)>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+static CLOCK_PROBE_STAMPS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, StatAnchor)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 /// Take a [`StatAnchor`] for a stat about to be made in this working tree: stamp the clock probe
 /// in its metadata folder ([`working_forklift`], on the working tree's own volume, a bay's too)
@@ -4731,8 +5120,14 @@ pub fn take_stat_anchor_at(probe: &Path) -> Result<StatAnchor, String> {
 fn stamp_clock_probe(probe: &Path) -> Result<StatAnchor, String> {
     use std::io::Write;
 
-    let failed = |err: std::io::Error| format!("Could not stamp the clock probe {}: {}", probe.display(), err);
-    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(probe)
+    let failed = |err: std::io::Error| {
+        format!("Could not stamp the clock probe {}: {}", probe.display(), err)
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(probe)
         .map_err(failed)?;
     file.write_all(b"x").map_err(failed)?;
     let metadata = file.metadata().map_err(failed)?;
@@ -4788,7 +5183,9 @@ pub fn get_device_and_inode(path: &Path, _metadata: &Metadata) -> Result<(u64, u
 #[cfg(windows)]
 fn get_device_and_inode_of(entry: &std::fs::File) -> Result<(u64, u64), String> {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
 
     // SAFETY: the handle is open for the whole call, and `info` is a plain-data out parameter
     // the call fills in.
@@ -4796,11 +5193,16 @@ fn get_device_and_inode_of(entry: &std::fs::File) -> Result<(u64, u64), String> 
     let ok = unsafe { GetFileInformationByHandle(entry.as_raw_handle() as _, &mut info) };
 
     if ok == 0 {
-        return Err(format!("Error while getting file ID for file: {}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "Error while getting file ID for file: {}",
+            std::io::Error::last_os_error()
+        ));
     }
 
-    Ok((info.dwVolumeSerialNumber as u64,
-        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64))
+    Ok((
+        info.dwVolumeSerialNumber as u64,
+        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+    ))
 }
 
 /// Get the full (volume serial, 128-bit file id) identity of a directory entry, without following
@@ -4815,7 +5217,9 @@ fn get_device_and_inode_of(entry: &std::fs::File) -> Result<(u64, u64), String> 
 #[cfg(windows)]
 pub fn get_full_file_id(path: &Path) -> Result<(u64, u128), String> {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
 
     let entry = open_entry_unfollowed(path)?;
 
@@ -4823,9 +5227,12 @@ pub fn get_full_file_id(path: &Path) -> Result<(u64, u128), String> {
     // exactly the size passed.
     let mut info: FILE_ID_INFO = unsafe { std::mem::zeroed() };
     let ok = unsafe {
-        GetFileInformationByHandleEx(entry.as_raw_handle() as _, FileIdInfo,
-                                     &mut info as *mut FILE_ID_INFO as *mut _,
-                                     std::mem::size_of::<FILE_ID_INFO>() as u32)
+        GetFileInformationByHandleEx(
+            entry.as_raw_handle() as _,
+            FileIdInfo,
+            &mut info as *mut FILE_ID_INFO as *mut _,
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
     };
 
     // A volume without 128-bit ids (FAT, some network shares) answers the 64-bit query instead.
@@ -4844,7 +5251,9 @@ pub fn get_full_file_id(path: &Path) -> Result<(u64, u128), String> {
 #[cfg(windows)]
 fn open_entry_unfollowed(path: &Path) -> Result<std::fs::File, String> {
     use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
 
     std::fs::OpenOptions::new()
         .access_mode(0)
@@ -4946,7 +5355,11 @@ impl RuleContext {
 impl IgnoreRules {
     /// The built-in rules alone, for a caller whose answer no user rule can change.
     pub fn built_in_only() -> Result<IgnoreRules, String> {
-        Ok(IgnoreRules { built_in: get_default_ignored_paths()?, forklift: Vec::new(), user: UserRules::None })
+        Ok(IgnoreRules {
+            built_in: get_default_ignored_paths()?,
+            forklift: Vec::new(),
+            user: UserRules::None,
+        })
     }
 
     /// The built-in rules, with every untracked path excluded. A user rule covers only untracked
@@ -4956,7 +5369,11 @@ impl IgnoreRules {
     /// one that is refused or cannot be read does not stop it. This is for a caller that asks only
     /// which tracked paths changed.
     pub fn tracked_only() -> Result<IgnoreRules, String> {
-        Ok(IgnoreRules { built_in: get_default_ignored_paths()?, forklift: Vec::new(), user: UserRules::HideUntracked })
+        Ok(IgnoreRules {
+            built_in: get_default_ignored_paths()?,
+            forklift: Vec::new(),
+            user: UserRules::HideUntracked,
+        })
     }
 
     /// The context a directory passes to its entries, given its parent's. A directory a user rule
@@ -4974,11 +5391,14 @@ impl IgnoreRules {
     /// # Returns
     /// * `Ok(RuleContext)` - The directory's context.
     /// * `Err(String)`     - If the `.gitignore` could not be read, or was refused.
-    pub fn enter(&self,
-                 parent: &RuleContext,
-                 dir_key: &str,
-                 gitignore: impl FnOnce() -> Result<Option<String>, String>) -> Result<RuleContext, String> {
-        let excluded = parent.excluded || (!dir_key.is_empty() && self.user_verdict(dir_key, true, parent) == Some(true));
+    pub fn enter(
+        &self,
+        parent: &RuleContext,
+        dir_key: &str,
+        gitignore: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> Result<RuleContext, String> {
+        let excluded = parent.excluded
+            || (!dir_key.is_empty() && self.user_verdict(dir_key, true, parent) == Some(true));
 
         if excluded || self.user != UserRules::Apply {
             return Ok(RuleContext { excluded, levels: parent.levels.clone() });
@@ -4986,11 +5406,19 @@ impl IgnoreRules {
 
         let levels = match gitignore()? {
             Some(content) => {
-                let label = if dir_key.is_empty() { FILENAME_GITIGNORE.to_string() } else { format!("{}/{}", dir_key, FILENAME_GITIGNORE) };
+                let label = if dir_key.is_empty() {
+                    FILENAME_GITIGNORE.to_string()
+                } else {
+                    format!("{}/{}", dir_key, FILENAME_GITIGNORE)
+                };
                 let rules = parse_ignore_lines(&content, &label, IgnoreFileKind::Gitignore)?;
                 match rules.is_empty() {
                     true => parent.levels.clone(),
-                    false => Some(Arc::new(GitignoreLevel { base: dir_key.to_string(), rules, parent: parent.levels.clone() })),
+                    false => Some(Arc::new(GitignoreLevel {
+                        base: dir_key.to_string(),
+                        rules,
+                        parent: parent.levels.clone(),
+                    })),
                 }
             }
             None => parent.levels.clone(),
@@ -5018,7 +5446,8 @@ impl IgnoreRules {
 
         let mut end = 0;
         loop {
-            end = dir_key[end..].find(PATH_SEPARATOR_CHAR).map(|i| end + i).unwrap_or(dir_key.len());
+            end =
+                dir_key[end..].find(PATH_SEPARATOR_CHAR).map(|i| end + i).unwrap_or(dir_key.len());
             let key = &dir_key[..end];
             context = self.enter(&context, key, || read_gitignore_at(key))?;
             if end == dir_key.len() {
@@ -5051,7 +5480,13 @@ impl IgnoreRules {
     /// # Returns
     /// * `true`  - If the path should be skipped.
     /// * `false` - If the path should be walked.
-    pub fn excludes(&self, key: &str, is_directory: bool, tracked: bool, parent: &RuleContext) -> bool {
+    pub fn excludes(
+        &self,
+        key: &str,
+        is_directory: bool,
+        tracked: bool,
+        parent: &RuleContext,
+    ) -> bool {
         if self.built_in.iter().any(|r| r.is_match(key)) {
             return true;
         }
@@ -5076,7 +5511,8 @@ impl IgnoreRules {
             return Some(true);
         }
 
-        if let Some(rule) = self.forklift.iter().rev().find(|rule| rule.matches(key, is_directory)) {
+        if let Some(rule) = self.forklift.iter().rev().find(|rule| rule.matches(key, is_directory))
+        {
             return Some(!rule.negated);
         }
 
@@ -5084,9 +5520,13 @@ impl IgnoreRules {
         while let Some(current) = level {
             let relative = match current.base.is_empty() {
                 true => Some(key),
-                false => key.strip_prefix(current.base.as_str()).and_then(|rest| rest.strip_prefix(PATH_SEPARATOR_CHAR)),
+                false => key
+                    .strip_prefix(current.base.as_str())
+                    .and_then(|rest| rest.strip_prefix(PATH_SEPARATOR_CHAR)),
             };
-            if let Some(rule) = relative.and_then(|relative| current.rules.iter().rev().find(|rule| rule.matches(relative, is_directory))) {
+            if let Some(rule) = relative.and_then(|relative| {
+                current.rules.iter().rev().find(|rule| rule.matches(relative, is_directory))
+            }) {
                 return Some(!rule.negated);
             }
             level = current.parent.as_deref();
@@ -5147,18 +5587,24 @@ pub fn ignore_rules_from(content: Option<&str>) -> Result<IgnoreRules, String> {
 /// * `Ok(Some(String))` - The file's content.
 /// * `Ok(None)`         - There is no `.gitignore` that is a regular file.
 /// * `Err(String)`      - If the file's type or content could not be read.
-pub fn read_gitignore_in(directory: &Path, entries: &[std::fs::DirEntry]) -> Result<Option<String>, String> {
+pub fn read_gitignore_in(
+    directory: &Path,
+    entries: &[std::fs::DirEntry],
+) -> Result<Option<String>, String> {
     let Some(entry) = entries.iter().find(|entry| entry.file_name() == FILENAME_GITIGNORE) else {
         return Ok(None);
     };
 
     let path = directory.join(FILENAME_GITIGNORE);
-    let is_file = entry.file_type()
+    let is_file = entry
+        .file_type()
         .map_err(|e| format!("Error while getting the type of \"{}\": {}", path.display(), e))?
         .is_file();
 
     match is_file {
-        true => std::fs::read_to_string(&path).map(Some).map_err(|e| format!("Error while reading \"{}\": {}", path.display(), e)),
+        true => std::fs::read_to_string(&path)
+            .map(Some)
+            .map_err(|e| format!("Error while reading \"{}\": {}", path.display(), e)),
         false => Ok(None),
     }
 }
@@ -5181,7 +5627,14 @@ pub fn read_gitignore_at(dir_key: &str) -> Result<Option<String>, String> {
             .map(Some)
             .map_err(|e| format!("Error while reading \"{}\": {}", path.display(), e)),
         Ok(_) => Ok(None),
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
         Err(e) => Err(format!("Error while reading \"{}\": {}", path.display(), e)),
     }
 }
@@ -5219,7 +5672,9 @@ pub fn ignore_file_path() -> PathBuf {
 ///                            could not be read.
 pub fn read_ignore_file() -> Result<Option<String>, IgnoreFileError> {
     let path = ignore_file_path();
-    let unreadable = |e: std::io::Error| IgnoreFileError::Unreadable(format!("Error while reading \"{}\": {}", FILENAME_IGNORE, e));
+    let unreadable = |e: std::io::Error| {
+        IgnoreFileError::Unreadable(format!("Error while reading \"{}\": {}", FILENAME_IGNORE, e))
+    };
 
     let metadata = match std::fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
@@ -5347,7 +5802,11 @@ const REGEX_LINE_PREFIX: &str = "re:";
 /// # Returns
 /// * `Ok(Vec<IgnoreFileRule>)` - The rules, in file order.
 /// * `Err(String)`             - The first refused line, by number.
-fn parse_ignore_lines(content: &str, label: &str, kind: IgnoreFileKind) -> Result<Vec<IgnoreFileRule>, String> {
+fn parse_ignore_lines(
+    content: &str,
+    label: &str,
+    kind: IgnoreFileKind,
+) -> Result<Vec<IgnoreFileRule>, String> {
     static INVISIBLE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let invisible = INVISIBLE.get_or_init(|| Regex::new(r"[\p{Cc}\p{Cf}]").expect("a valid class"));
 
@@ -5359,15 +5818,22 @@ fn parse_ignore_lines(content: &str, label: &str, kind: IgnoreFileKind) -> Resul
             continue;
         }
 
-        if ["<<<<<<<", "|||||||", "=======", ">>>>>>>"].iter().any(|marker| line.starts_with(marker)) {
+        if ["<<<<<<<", "|||||||", "=======", ">>>>>>>"]
+            .iter()
+            .any(|marker| line.starts_with(marker))
+        {
             return Err(format!(
                 "\"{}\" has an unresolved conflict marker on line {}. Resolve the file first.",
-                label, index + 1
+                label,
+                index + 1
             ));
         }
 
         if kind == IgnoreFileKind::Gitignore {
-            rules.extend(parse_glob_line(line).map_err(|e| format!("\"{}\", line {}: {}", label, index + 1, e))?);
+            rules.extend(
+                parse_glob_line(line)
+                    .map_err(|e| format!("\"{}\", line {}: {}", label, index + 1, e))?,
+            );
             continue;
         }
 
@@ -5375,19 +5841,33 @@ fn parse_ignore_lines(content: &str, label: &str, kind: IgnoreFileKind) -> Resul
             continue;
         }
 
-        let regex_line = line.strip_prefix(REGEX_LINE_PREFIX).map(|regex| (false, regex))
-            .or_else(|| line.strip_prefix('!').and_then(|rest| rest.strip_prefix(REGEX_LINE_PREFIX)).map(|regex| (true, regex)));
+        let regex_line =
+            line.strip_prefix(REGEX_LINE_PREFIX).map(|regex| (false, regex)).or_else(|| {
+                line.strip_prefix('!')
+                    .and_then(|rest| rest.strip_prefix(REGEX_LINE_PREFIX))
+                    .map(|regex| (true, regex))
+            });
 
         if let Some(c) = refused_format_character(line, invisible) {
             let remedy = match (c, regex_line.is_some()) {
                 ('\r', _) => "Save the file with newline line endings.".to_string(),
-                (_, true) => format!("Remove it, or write it as {} if the regex needs it.", escape_for(c)),
-                (_, false) => format!("Remove it, or match it with a {} line that writes it as {}.", REGEX_LINE_PREFIX, escape_for(c)),
+                (_, true) => {
+                    format!("Remove it, or write it as {} if the regex needs it.", escape_for(c))
+                }
+                (_, false) => format!(
+                    "Remove it, or match it with a {} line that writes it as {}.",
+                    REGEX_LINE_PREFIX,
+                    escape_for(c)
+                ),
             };
             return Err(format!(
                 "\"{}\", line {}: the pattern {:?} holds an invisible or control character ({}), which \
                 would be part of the pattern. {}",
-                label, index + 1, line, code_point(c), remedy
+                label,
+                index + 1,
+                line,
+                code_point(c),
+                remedy
             ));
         }
 
@@ -5398,19 +5878,33 @@ fn parse_ignore_lines(content: &str, label: &str, kind: IgnoreFileKind) -> Resul
                     prefix is a gitignore pattern, so it would match only a name holding that `^` or \
                     `$`. Prefix it with {} if it is a regex, or write the character as `\\^` or `\\$` \
                     if it is part of a name.",
-                    label, index + 1, line, REGEX_LINE_PREFIX, REGEX_LINE_PREFIX
+                    label,
+                    index + 1,
+                    line,
+                    REGEX_LINE_PREFIX,
+                    REGEX_LINE_PREFIX
                 ));
             }
-            rules.extend(parse_glob_line(line).map_err(|e| format!("\"{}\", line {}: {}", label, index + 1, e))?);
+            rules.extend(
+                parse_glob_line(line)
+                    .map_err(|e| format!("\"{}\", line {}: {}", label, index + 1, e))?,
+            );
             continue;
         };
 
-        let edge = [regex.chars().next(), regex.chars().next_back()].into_iter().flatten().find(|c| c.is_whitespace());
+        let edge = [regex.chars().next(), regex.chars().next_back()]
+            .into_iter()
+            .flatten()
+            .find(|c| c.is_whitespace());
         if let Some(c) = edge {
             return Err(format!(
                 "\"{}\", line {}: the regex {:?} starts or ends with whitespace ({}), which would be part \
                 of the regex. Remove it, or write it as {} if the regex needs it.",
-                label, index + 1, regex, code_point(c), escape_for(c)
+                label,
+                index + 1,
+                regex,
+                code_point(c),
+                escape_for(c)
             ));
         }
 
@@ -5421,7 +5915,9 @@ fn parse_ignore_lines(content: &str, label: &str, kind: IgnoreFileKind) -> Resul
             return Err(format!(
                 "\"{}\", line {}: the regex {:?} matches the empty string, which is no path. Write one \
                 that matches only the paths it is meant to hide.",
-                label, index + 1, regex
+                label,
+                index + 1,
+                regex
             ));
         }
 
@@ -5469,7 +5965,10 @@ fn parse_glob_line(line: &str) -> Result<Option<IgnoreFileRule>, String> {
         None => None,
     };
 
-    Ok(Some(IgnoreFileRule { negated, matcher: RuleMatcher::Glob { directory_only, basename, regex } }))
+    Ok(Some(IgnoreFileRule {
+        negated,
+        matcher: RuleMatcher::Glob { directory_only, basename, regex },
+    }))
 }
 
 /// Whether a glob line reads as an anchored regex of the old `.forkliftignore` format: past a
@@ -5528,7 +6027,8 @@ fn wildmatch_to_regex(pattern: &str) -> Option<String> {
                     i += 1;
                 }
                 let at_segment_start = start == 0 || chars[start - 1] == '/';
-                let at_segment_end = i == chars.len() || chars[i] == '/'
+                let at_segment_end = i == chars.len()
+                    || chars[i] == '/'
                     || (chars[i] == '\\' && chars.get(i + 1) == Some(&'/'));
                 if i - start >= 2 && at_segment_start && at_segment_end {
                     if i == chars.len() {
@@ -5559,7 +6059,10 @@ fn wildmatch_to_regex(pattern: &str) -> Option<String> {
 /// A bracket class opening at `chars[open]`, as a regex class that never matches `/`, and the
 /// index past its `]`. `None` for an unclosed class or an unknown `[:name:]`.
 fn class_to_regex(chars: &[char], open: usize) -> Option<(String, usize)> {
-    const CLASS_NAMES: [&str; 12] = ["alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit"];
+    const CLASS_NAMES: [&str; 12] = [
+        "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space",
+        "upper", "xdigit",
+    ];
     let escaped = |c: char| match c {
         '\\' | ']' | '[' | '^' | '-' | '&' | '~' => format!("\\{}", c),
         _ => c.to_string(),
@@ -5593,7 +6096,12 @@ fn class_to_regex(chars: &[char], open: usize) -> Option<(String, usize)> {
             continue;
         }
 
-        let low = if c == '\\' { i += 1; *chars.get(i)? } else { c };
+        let low = if c == '\\' {
+            i += 1;
+            *chars.get(i)?
+        } else {
+            c
+        };
         i += 1;
         if chars.get(i) == Some(&'-') && chars.get(i + 1).is_some_and(|&next| next != ']') {
             i += 1;
@@ -5631,14 +6139,20 @@ fn refused_format_character(line: &str, invisible: &Regex) -> Option<char> {
     const CANCEL_TAG: char = '\u{E007F}';
     let hidden = |c: char| invisible.is_match(c.encode_utf8(&mut [0; 4]));
     let chars: Vec<char> = line.chars().collect();
-    let name_character = |i: usize| chars.get(i).is_some_and(|&c| !c.is_ascii() && !c.is_whitespace() && !hidden(c));
+    let name_character =
+        |i: usize| chars.get(i).is_some_and(|&c| !c.is_ascii() && !c.is_whitespace() && !hidden(c));
 
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         if c == BLACK_FLAG {
-            let run = chars[i + 1..].iter().take_while(|&&t| ('\u{E0020}'..=CANCEL_TAG).contains(&t)).count();
-            if run >= 2 && chars[i + 1..i + 1 + run].iter().position(|&t| t == CANCEL_TAG) == Some(run - 1) {
+            let run = chars[i + 1..]
+                .iter()
+                .take_while(|&&t| ('\u{E0020}'..=CANCEL_TAG).contains(&t))
+                .count();
+            if run >= 2
+                && chars[i + 1..i + 1 + run].iter().position(|&t| t == CANCEL_TAG) == Some(run - 1)
+            {
                 i += 1 + run;
                 continue;
             }
@@ -5676,8 +6190,7 @@ fn escape_for(c: char) -> String {
 /// * `Ok(Metadata)` - The metadata.
 /// * `Err(String)`  - The error message if there was an error while retrieving the metadata.
 pub fn get_metadata_for_path(path: &Path) -> Result<Metadata, String> {
-    std::fs::metadata(path)
-        .map_err(|e| format!("Error while getting metadata for path: {}", e))
+    std::fs::metadata(path).map_err(|e| format!("Error while getting metadata for path: {}", e))
 }
 
 /// Get the metadata of the file, directory or symbolic link at the given path,
@@ -5729,9 +6242,7 @@ pub fn get_parent_folder_of_file(file_path: &str) -> Result<&Path, String> {
 /// # Returns
 /// * Vec<Regex> - The regex patterns for ignored paths.
 fn get_default_ignored_paths() -> Result<Vec<Regex>, String> {
-    DEFAULT_IGNORED_PATHS.iter()
-        .map(|p| get_regex_for_pattern(p))
-        .collect()
+    DEFAULT_IGNORED_PATHS.iter().map(|p| get_regex_for_pattern(p)).collect()
 }
 
 /// Get a regex for a pattern.
@@ -5743,8 +6254,7 @@ fn get_default_ignored_paths() -> Result<Vec<Regex>, String> {
 /// * Ok(Regex)    - The regex for the pattern.
 /// * Err(String)  - If an error occurred while parsing the pattern.
 fn get_regex_for_pattern(pattern: &str) -> Result<Regex, String> {
-    Regex::new(pattern)
-        .map_err(|e| format!("Error while parsing regex pattern: {}", e))
+    Regex::new(pattern).map_err(|e| format!("Error while parsing regex pattern: {}", e))
 }
 
 /// Keep `bytes`, the damaged record at `path`, beside it as `<name>.damaged-<stamp>`, under a name
@@ -5772,7 +6282,9 @@ pub(crate) fn copy_aside(path: &std::path::Path, bytes: &[u8]) -> Result<PathBuf
                 replace_file_atomically(&target, bytes)?;
                 return Ok(target);
             }
-            Err(e) => return Err(format!("Error while reading \"{}\": {}", target.to_string_lossy(), e)),
+            Err(e) => {
+                return Err(format!("Error while reading \"{}\": {}", target.to_string_lossy(), e));
+            }
         }
     }
 
@@ -5800,24 +6312,48 @@ pub(crate) mod tests {
                 let fails = if reads.get() == 1 { unreadable.0 } else { unreadable.1 };
                 if fails { Err("unreadable".to_string()) } else { Ok(record.get()) }
             };
-            let message = super::put_back_as_read("Failed.".to_string(), "test record", &1u8, read, |before| {
-                written.set(true);
-                if lands { record.set(*before); }
-                if fails { Err("sync failed.".to_string()) } else { Ok(()) }
-            });
+            let message = super::put_back_as_read(
+                "Failed.".to_string(),
+                "test record",
+                &1u8,
+                read,
+                |before| {
+                    written.set(true);
+                    if lands {
+                        record.set(*before);
+                    }
+                    if fails { Err("sync failed.".to_string()) } else { Ok(()) }
+                },
+            );
 
             (message, written.get(), record.get())
         };
 
-        assert_eq!(put_back(1, true, false, (false, false)), ("Failed.".to_string(), false, 1), "an unchanged record is not written");
-        assert_eq!(put_back(2, true, false, (false, false)), ("Failed. The test record was put back.".to_string(), true, 1));
-        assert_eq!(put_back(1, true, false, (true, false)), ("Failed. The test record was put back.".to_string(), true, 1), "an unreadable record is written back");
+        assert_eq!(
+            put_back(1, true, false, (false, false)),
+            ("Failed.".to_string(), false, 1),
+            "an unchanged record is not written"
+        );
+        assert_eq!(
+            put_back(2, true, false, (false, false)),
+            ("Failed. The test record was put back.".to_string(), true, 1)
+        );
+        assert_eq!(
+            put_back(1, true, false, (true, false)),
+            ("Failed. The test record was put back.".to_string(), true, 1),
+            "an unreadable record is written back"
+        );
         assert_eq!(put_back(2, true, true, (false, false)), (
             "Failed. The test record holds what it held before, but it may not be on disk durably yet (sync failed.).".to_string(), true, 1,
         ));
-        assert_eq!(put_back(2, false, true, (false, false)), (
-            "Failed. The test record could not be put back either: sync failed.".to_string(), true, 2,
-        ));
+        assert_eq!(
+            put_back(2, false, true, (false, false)),
+            (
+                "Failed. The test record could not be put back either: sync failed.".to_string(),
+                true,
+                2,
+            )
+        );
         assert_eq!(put_back(2, true, true, (false, true)), (
             "Failed. Whether the test record was put back is not known: sync failed. It could not be read back: unreadable".to_string(), true, 1,
         ));
@@ -5830,7 +6366,8 @@ pub(crate) mod tests {
     /// Revert: fail the kind read on a loose peek that does not decode → red.
     #[test]
     fn a_loose_object_past_the_peeks_window_bound_reads_its_kind() {
-        let temp = std::env::temp_dir().join(format!("forklift-kind-window-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-kind-window-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -5845,7 +6382,10 @@ pub(crate) mod tests {
         write_object_to_file(&DurablePath::loose_object(&hash).unwrap(), frame).unwrap();
 
         assert_eq!(loose_header(&hash), None, "the bounded peek refuses the frame");
-        assert_eq!(object_type_of(&hash).unwrap(), Some(crate::enums::object_type::ObjectType::Blob));
+        assert_eq!(
+            object_type_of(&hash).unwrap(),
+            Some(crate::enums::object_type::ObjectType::Blob)
+        );
         let _ = remove_dir_all(&temp);
     }
 
@@ -5857,7 +6397,11 @@ pub(crate) mod tests {
     /// failure, or record an interruption → red.
     #[test]
     fn verify_loose_tells_a_reader_failure_from_corrupt_bytes() {
-        struct Scripted { interrupt: bool, fail: bool, bytes: std::io::Cursor<Vec<u8>> }
+        struct Scripted {
+            interrupt: bool,
+            fail: bool,
+            bytes: std::io::Cursor<Vec<u8>>,
+        }
         impl std::io::Read for Scripted {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
                 if std::mem::take(&mut self.interrupt) {
@@ -5869,7 +6413,11 @@ pub(crate) mod tests {
                 }
             }
         }
-        let scripted = |interrupt, fail, bytes: &[u8]| Scripted { interrupt, fail, bytes: std::io::Cursor::new(bytes.to_vec()) };
+        let scripted = |interrupt, fail, bytes: &[u8]| Scripted {
+            interrupt,
+            fail,
+            bytes: std::io::Cursor::new(bytes.to_vec()),
+        };
         let bytes = crate::util::object_utils::blob_bytes(b"verify_loose");
         let hash = crate::util::object_utils::hash_object_bytes(&bytes);
         let good = zstd::encode_all(bytes.as_slice(), 0).unwrap();
@@ -5878,10 +6426,18 @@ pub(crate) mod tests {
         assert_eq!(verify_loose(&hash, scripted(true, false, &good)).unwrap(), Ok(()));
         assert!(decode_loose(&hash, &good).is_ok());
         for corrupt in [&b"not zstd"[..], &other] {
-            let verdict = verify_loose(&hash, scripted(true, false, corrupt)).expect("bytes that do not decode are a verdict");
-            assert_eq!(verdict, decode_loose(&hash, corrupt).map(|_| ()), "the streamed check agrees with the read");
+            let verdict = verify_loose(&hash, scripted(true, false, corrupt))
+                .expect("bytes that do not decode are a verdict");
+            assert_eq!(
+                verdict,
+                decode_loose(&hash, corrupt).map(|_| ()),
+                "the streamed check agrees with the read"
+            );
         }
-        assert!(verify_loose(&hash, scripted(false, true, &good)).is_err(), "a reader's failure is no verdict");
+        assert!(
+            verify_loose(&hash, scripted(false, true, &good)).is_err(),
+            "a reader's failure is no verdict"
+        );
     }
 
     /// A distinguishable error for the retry tests: raw code 7 is no error Windows reports for a
@@ -5895,10 +6451,14 @@ pub(crate) mod tests {
     fn a_held_rename_is_retried_until_the_hold_lifts() {
         let mut attempts = 0;
 
-        let result = retry_while_held(|| {
-            attempts += 1;
-            if attempts < 4 { Err(held()) } else { Ok(()) }
-        }, |error| error.raw_os_error() == Some(7), || true);
+        let result = retry_while_held(
+            || {
+                attempts += 1;
+                if attempts < 4 { Err(held()) } else { Ok(()) }
+            },
+            |error| error.raw_os_error() == Some(7),
+            || true,
+        );
 
         assert!(result.is_ok(), "{:?}", result);
         assert_eq!(attempts, 4);
@@ -5909,10 +6469,14 @@ pub(crate) mod tests {
     fn an_error_that_is_not_a_hold_is_not_retried() {
         let mut attempts = 0;
 
-        let result: std::io::Result<()> = retry_while_held(|| {
-            attempts += 1;
-            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
-        }, |error| error.raw_os_error() == Some(7), || true);
+        let result: std::io::Result<()> = retry_while_held(
+            || {
+                attempts += 1;
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            },
+            |error| error.raw_os_error() == Some(7),
+            || true,
+        );
 
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
         assert_eq!(attempts, 1);
@@ -5924,10 +6488,14 @@ pub(crate) mod tests {
         let started = std::time::Instant::now();
         let mut attempts = 0;
 
-        let result: std::io::Result<()> = retry_while_held(|| {
-            attempts += 1;
-            Err(held())
-        }, |error| error.raw_os_error() == Some(7), || true);
+        let result: std::io::Result<()> = retry_while_held(
+            || {
+                attempts += 1;
+                Err(held())
+            },
+            |error| error.raw_os_error() == Some(7),
+            || true,
+        );
 
         let elapsed = started.elapsed();
         assert_eq!(result.unwrap_err().raw_os_error(), Some(7));
@@ -5942,10 +6510,18 @@ pub(crate) mod tests {
     fn a_held_rename_whose_source_is_gone_is_not_retried() {
         let mut attempts = 0;
 
-        let result: std::io::Result<()> = retry_while_held(|| {
-            attempts += 1;
-            if attempts == 1 { Err(held()) } else { Err(std::io::Error::from(std::io::ErrorKind::NotFound)) }
-        }, |error| error.raw_os_error() == Some(7), || false);
+        let result: std::io::Result<()> = retry_while_held(
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(held())
+                } else {
+                    Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+                }
+            },
+            |error| error.raw_os_error() == Some(7),
+            || false,
+        );
 
         assert_eq!(result.unwrap_err().raw_os_error(), Some(7));
         assert_eq!(attempts, 1);
@@ -5954,7 +6530,8 @@ pub(crate) mod tests {
     /// `rename` asks whether its source remains: a vanished source ends the retry.
     #[test]
     fn a_rename_source_remains_until_it_is_moved() {
-        let dir = std::env::temp_dir().join(format!("forklift-source-remains-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("forklift-source-remains-{}", std::process::id()));
         let _ = remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (from, to) = (dir.join("from"), dir.join("to"));
@@ -5971,7 +6548,9 @@ pub(crate) mod tests {
     #[cfg(not(windows))]
     #[test]
     fn nothing_is_held_off_windows() {
-        assert!(!is_held_by_another_process(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+        assert!(!is_held_by_another_process(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
         assert!(!is_held_by_another_process(&std::io::Error::from_raw_os_error(libc::EACCES)));
     }
 
@@ -5982,12 +6561,19 @@ pub(crate) mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
-        std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(path).unwrap()
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(path)
+            .unwrap()
     }
 
     /// Releases `hold` from another thread after `after`.
     #[cfg(windows)]
-    fn release_later(hold: std::fs::File, after: std::time::Duration) -> std::thread::JoinHandle<()> {
+    fn release_later(
+        hold: std::fs::File,
+        after: std::time::Duration,
+    ) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
             std::thread::sleep(after);
             drop(hold);
@@ -6000,7 +6586,9 @@ pub(crate) mod tests {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-        let wide = |path: &Path| path.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let wide = |path: &Path| {
+            path.as_os_str().encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>()
+        };
         match unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) } {
             0 => Err(std::io::Error::last_os_error()),
             _ => Ok(()),
@@ -6009,7 +6597,11 @@ pub(crate) mod tests {
 
     #[cfg(windows)]
     fn held_rename_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("forklift-held-rename-{}-{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-held-rename-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -6106,9 +6698,15 @@ pub(crate) mod tests {
         let dir = held_rename_dir("writers");
 
         for (name, write) in [
-            ("store", (|path: &Path, content: &[u8]|
-                write_file_atomically(&DurablePath::outside_warehouse(path.to_path_buf()), content))
-                as fn(&Path, &[u8]) -> Result<(), String>),
+            (
+                "store",
+                (|path: &Path, content: &[u8]| {
+                    write_file_atomically(
+                        &DurablePath::outside_warehouse(path.to_path_buf()),
+                        content,
+                    )
+                }) as fn(&Path, &[u8]) -> Result<(), String>,
+            ),
             ("config", replace_file_atomically),
         ] {
             let (path, probe) = (dir.join(name), dir.join(format!("{}-probe", name)));
@@ -6136,10 +6734,16 @@ pub(crate) mod tests {
     #[cfg(windows)]
     fn hold_folder_without_share_delete(path: &Path) -> std::fs::File {
         use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
 
-        std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path).unwrap()
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .unwrap()
     }
 
     /// Windows refuses to delete a file another process holds without FILE_SHARE_DELETE, with an
@@ -6292,11 +6896,17 @@ pub(crate) mod tests {
     /// the gate lets it through.
     #[test]
     fn the_layout_gate_refuses_an_older_or_newer_header_from_its_first_line() {
-        for (name, version, refused) in [("older", INVENTORY_METADATA_VERSION - 1, true),
-                                         ("newer", INVENTORY_METADATA_VERSION + 1, true),
-                                         ("this", INVENTORY_METADATA_VERSION, false)] {
+        for (name, version, refused) in [
+            ("older", INVENTORY_METADATA_VERSION - 1, true),
+            ("newer", INVENTORY_METADATA_VERSION + 1, true),
+            ("this", INVENTORY_METADATA_VERSION, false),
+        ] {
             // A fresh root per case: the gate passes a root once per process.
-            let dir = std::env::temp_dir().join(format!("forklift-layout-gate-{}-{}", name, std::process::id()));
+            let dir = std::env::temp_dir().join(format!(
+                "forklift-layout-gate-{}-{}",
+                name,
+                std::process::id()
+            ));
             let _ = remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let bytes = record_utils::to_bytes(INVENTORY_METADATA_RECORD, version, ["./"]);
@@ -6315,21 +6925,27 @@ pub(crate) mod tests {
     /// failure) succeeds, rather than failing `NotFound` on a path that is gone.
     #[test]
     fn a_held_delete_whose_retry_finds_the_path_gone_succeeds() {
-        let dir = std::env::temp_dir().join(format!("forklift-delete-gone-on-retry-{}", std::process::id()));
+        let dir = std::env::temp_dir()
+            .join(format!("forklift-delete-gone-on-retry-{}", std::process::id()));
         let _ = remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("file");
         std::fs::write(&file, b"x").unwrap();
 
         let attempts = std::cell::Cell::new(0);
-        let deleted = delete_while_held_when(&file, |path| {
-            attempts.set(attempts.get() + 1);
-            match attempts.get() {
-                1 => Err(held()),
-                #[allow(clippy::disallowed_methods)] // the other process's removal, then this one's retry
-                _ => std::fs::remove_file(path).and_then(|()| std::fs::remove_file(path)),
-            }
-        }, is_stand_in_held);
+        let deleted = delete_while_held_when(
+            &file,
+            |path| {
+                attempts.set(attempts.get() + 1);
+                match attempts.get() {
+                    1 => Err(held()),
+                    #[allow(clippy::disallowed_methods)]
+                    // the other process's removal, then this one's retry
+                    _ => std::fs::remove_file(path).and_then(|()| std::fs::remove_file(path)),
+                }
+            },
+            is_stand_in_held,
+        );
 
         deleted.unwrap();
         assert_eq!(attempts.get(), 2);
@@ -6340,22 +6956,32 @@ pub(crate) mod tests {
     /// `NotFound` stays an error.
     #[test]
     fn a_held_delete_of_a_path_already_gone_is_not_retried() {
-        let dir = std::env::temp_dir().join(format!("forklift-delete-held-gone-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("forklift-delete-held-gone-{}", std::process::id()));
         let _ = remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let attempts = std::cell::Cell::new(0);
         let started = std::time::Instant::now();
-        let refused = delete_while_held_when(&dir.join("absent"), |_| {
-            attempts.set(attempts.get() + 1);
-            Err(held())
-        }, is_stand_in_held).unwrap_err();
+        let refused = delete_while_held_when(
+            &dir.join("absent"),
+            |_| {
+                attempts.set(attempts.get() + 1);
+                Err(held())
+            },
+            is_stand_in_held,
+        )
+        .unwrap_err();
         assert!(is_stand_in_held(&refused), "{:?}", refused);
         assert_eq!(attempts.get(), 1);
         assert!(started.elapsed() < HELD_DEADLINE);
 
         #[allow(clippy::disallowed_methods)] // the first attempt's NotFound, unretried
-        let missing = delete_while_held_when(&dir.join("absent"), |path| std::fs::remove_file(path), is_stand_in_held)
-            .unwrap_err();
+        let missing = delete_while_held_when(
+            &dir.join("absent"),
+            |path| std::fs::remove_file(path),
+            is_stand_in_held,
+        )
+        .unwrap_err();
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
         let _ = remove_dir_all(&dir);
     }
@@ -6365,7 +6991,8 @@ pub(crate) mod tests {
     /// Windows both kinds are tried: a directory symlink and a junction.
     #[test]
     fn a_folder_link_is_removed_at_once_and_its_target_kept() {
-        let dir = std::env::temp_dir().join(format!("forklift-delete-folder-link-{}", std::process::id()));
+        let dir = std::env::temp_dir()
+            .join(format!("forklift-delete-folder-link-{}", std::process::id()));
         let _ = remove_dir_all(&dir);
         let target = dir.join("target");
         std::fs::create_dir_all(&target).unwrap();
@@ -6381,8 +7008,14 @@ pub(crate) mod tests {
                 Err(error) => assert!(std::env::var_os("CI").is_none(), "symlink_dir: {}", error),
             }
             let junction = dir.join("junction");
-            let made = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(&junction).arg(&target)
-                .output().unwrap();
+            let made = std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(&junction)
+                .arg(&target)
+                .output()
+                .unwrap();
             assert!(made.status.success(), "mklink /J: {:?}", made);
             links.push(junction);
         }
@@ -6414,22 +7047,49 @@ pub(crate) mod tests {
         let long = "x".repeat(250);
         let deep = vec!["A"; 200].join("/");
         let keys = [
-            "", "docs", "Docs", "DOCS", "docs/a", "Docs/a", "caf\u{e9}", "cafe\u{301}", "a", "a.", "a ",
-            "PROGRA~1", "progra~1", "stra\u{df}e", "strasse", &long, &deep,
+            "",
+            "docs",
+            "Docs",
+            "DOCS",
+            "docs/a",
+            "Docs/a",
+            "caf\u{e9}",
+            "cafe\u{301}",
+            "a",
+            "a.",
+            "a ",
+            "PROGRA~1",
+            "progra~1",
+            "stra\u{df}e",
+            "strasse",
+            &long,
+            &deep,
         ];
 
-        let folders: Vec<String> = keys.iter()
+        let folders: Vec<String> = keys
+            .iter()
             .map(|key| shard_folder_relative(key).to_string_lossy().into_owned())
             .collect();
 
-        let folded: BTreeSet<String> = folders.iter().map(|folder| crate::util::alias_utils::fold_key(folder)).collect();
+        let folded: BTreeSet<String> =
+            folders.iter().map(|folder| crate::util::alias_utils::fold_key(folder)).collect();
         assert_eq!(folded.len(), keys.len(), "{:?}", folders);
 
         for folder in &shard_folder_relative_components(&keys) {
             let [store, fan_out, shard] = folder.as_slice() else { panic!("{:?}", folder) };
             assert_eq!(store, FOLDER_NAME_INVENTORY_STORE);
-            assert!(fan_out.len() == 2 && fan_out.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{}", fan_out);
-            assert!(shard.len() == 62 && shard.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{}", shard);
+            assert!(
+                fan_out.len() == 2
+                    && fan_out.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "{}",
+                fan_out
+            );
+            assert!(
+                shard.len() == 62
+                    && shard.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "{}",
+                shard
+            );
         }
     }
 
@@ -6439,7 +7099,10 @@ pub(crate) mod tests {
     fn a_shard_address_is_the_blake3_hash_of_its_key() {
         assert_eq!(
             shard_address(""),
-            ("af".to_string(), "1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262".to_string())
+            (
+                "af".to_string(),
+                "1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262".to_string()
+            )
         );
     }
 
@@ -6448,7 +7111,8 @@ pub(crate) mod tests {
     /// found).
     #[test]
     fn a_file_anywhere_in_a_shards_folder_chain_is_found() {
-        let root = std::env::temp_dir().join(format!("forklift-shard-chain-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-shard-chain-{}", std::process::id()));
         let _ = remove_dir_all(&root);
         let data = root.join("inventory/inv_/af/rest/data");
 
@@ -6458,7 +7122,12 @@ pub(crate) mod tests {
             std::fs::create_dir_all(root.join(link).parent().unwrap()).unwrap();
             std::fs::write(root.join(link), b"not a folder").unwrap();
 
-            assert_eq!(non_folder_in_shard_chain(&data), Some(root.join(link).as_path()), "{}", link);
+            assert_eq!(
+                non_folder_in_shard_chain(&data),
+                Some(root.join(link).as_path()),
+                "{}",
+                link
+            );
         }
 
         remove_dir_all(&root).unwrap();
@@ -6474,14 +7143,21 @@ pub(crate) mod tests {
             assert_eq!(non_folder_in_shard_chain(&data), None, "a linked inventory root");
 
             rename(root.join("relocated/inv_/af"), root.join("fan-out")).unwrap();
-            std::os::unix::fs::symlink(root.join("fan-out"), root.join("relocated/inv_/af")).unwrap();
-            assert_eq!(non_folder_in_shard_chain(&data), Some(root.join("inventory/inv_/af").as_path()),
-                       "a linked fan-out folder");
+            std::os::unix::fs::symlink(root.join("fan-out"), root.join("relocated/inv_/af"))
+                .unwrap();
+            assert_eq!(
+                non_folder_in_shard_chain(&data),
+                Some(root.join("inventory/inv_/af").as_path()),
+                "a linked fan-out folder"
+            );
 
             remove_file(root.join("inventory")).unwrap();
             std::os::unix::fs::symlink(root.join("unmounted"), root.join("inventory")).unwrap();
-            assert_eq!(non_folder_in_shard_chain(&data), Some(root.join("inventory").as_path()),
-                       "a dangling inventory root");
+            assert_eq!(
+                non_folder_in_shard_chain(&data),
+                Some(root.join("inventory").as_path()),
+                "a dangling inventory root"
+            );
         }
 
         remove_dir_all(&root).unwrap();
@@ -6489,9 +7165,12 @@ pub(crate) mod tests {
 
     fn shard_folder_relative_components(keys: &[&str]) -> Vec<Vec<String>> {
         keys.iter()
-            .map(|key| shard_folder_relative(key).components()
-                .map(|component| component.as_os_str().to_string_lossy().into_owned())
-                .collect())
+            .map(|key| {
+                shard_folder_relative(key)
+                    .components()
+                    .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                    .collect()
+            })
             .collect()
     }
 
@@ -6503,7 +7182,13 @@ pub(crate) mod tests {
 
         for stat in [Normal, Executable, SymbolicLink] {
             for entry in [Normal, Executable, NormalChunked, ExecutableChunked, SymbolicLink] {
-                assert_eq!(effective_kind_when(stat, entry, true), stat, "observable: {:?} over {:?}", stat, entry);
+                assert_eq!(
+                    effective_kind_when(stat, entry, true),
+                    stat,
+                    "observable: {:?} over {:?}",
+                    stat,
+                    entry
+                );
             }
         }
 
@@ -6512,8 +7197,16 @@ pub(crate) mod tests {
         assert_eq!(effective_kind_when(Executable, Normal, false), Normal);
         assert_eq!(effective_kind_when(Executable, NormalChunked, false), Normal);
         assert_eq!(effective_kind_when(Normal, Normal, false), Normal);
-        assert_eq!(effective_kind_when(Normal, SymbolicLink, false), Normal, "a link replaced by a file is a change");
-        assert_eq!(effective_kind_when(SymbolicLink, Executable, false), SymbolicLink, "a file replaced by a link is a change");
+        assert_eq!(
+            effective_kind_when(Normal, SymbolicLink, false),
+            Normal,
+            "a link replaced by a file is a change"
+        );
+        assert_eq!(
+            effective_kind_when(SymbolicLink, Executable, false),
+            SymbolicLink,
+            "a file replaced by a link is a change"
+        );
     }
 
     /// On a volume without the bit every plain file reads plain, whatever mode it reports, so a
@@ -6534,12 +7227,17 @@ pub(crate) mod tests {
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(&note, std::fs::Permissions::from_mode(0o644)).unwrap();
         std::os::unix::fs::symlink("note.txt", dir.join("link")).unwrap();
-        let kind = |name: &str, observable: bool| type_of_dir_entry_when(
-            &std::fs::symlink_metadata(dir.join(name)).unwrap(), observable);
+        let kind = |name: &str, observable: bool| {
+            type_of_dir_entry_when(&std::fs::symlink_metadata(dir.join(name)).unwrap(), observable)
+        };
 
         assert_eq!(kind("tool.sh", true), DirEntryType::Executable);
         assert_eq!(kind("note.txt", true), DirEntryType::Normal);
-        assert_eq!(kind("tool.sh", false), DirEntryType::Normal, "a blind volume's mode says nothing");
+        assert_eq!(
+            kind("tool.sh", false),
+            DirEntryType::Normal,
+            "a blind volume's mode says nothing"
+        );
         assert_eq!(kind("note.txt", false), DirEntryType::Normal);
         assert_eq!(kind("link", false), DirEntryType::SymbolicLink);
         assert_eq!(kind("link", true), DirEntryType::SymbolicLink);
@@ -6573,7 +7271,8 @@ pub(crate) mod tests {
     fn the_answer_is_kept_per_device_and_another_device_gets_the_default() {
         use std::os::unix::fs::MetadataExt;
 
-        let dir = std::env::temp_dir().join(format!("forklift-exec-probe-device-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("forklift-exec-probe-device-{}", std::process::id()));
         let _ = remove_dir_all(&dir);
         let root = dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT);
         std::fs::create_dir_all(&root).unwrap();
@@ -6584,24 +7283,41 @@ pub(crate) mod tests {
 
         let probes = ExecutableBitProbes::default();
         assert!(executable_bit_is_observable_in(&probes, note, || root.clone()).unwrap());
-        assert_eq!(probes.read().unwrap().get(&note), Some(&true), "the root's volume was measured");
+        assert_eq!(
+            probes.read().unwrap().get(&note),
+            Some(&true),
+            "the root's volume was measured"
+        );
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "the probe file was left behind");
-        assert!(executable_bit_is_observable_in(&probes, note, || unreachable!("answered from the cache")).unwrap());
+        assert!(
+            executable_bit_is_observable_in(&probes, note, || unreachable!(
+                "answered from the cache"
+            ))
+            .unwrap()
+        );
 
         // The metadata folder's volume measured blind: another device still gets the default.
         let blind = ExecutableBitProbes::default();
         blind.write().unwrap().insert(note, false);
-        assert!(executable_bit_is_observable_in(&blind, elsewhere, || root.clone()).unwrap(),
-                "another device must get the platform default, not the metadata folder's answer");
-        assert_eq!(blind.read().unwrap().get(&elsewhere), None, "a device nothing measured keeps no answer");
+        assert!(
+            executable_bit_is_observable_in(&blind, elsewhere, || root.clone()).unwrap(),
+            "another device must get the platform default, not the metadata folder's answer"
+        );
+        assert_eq!(
+            blind.read().unwrap().get(&elsewhere),
+            None,
+            "a device nothing measured keeps no answer"
+        );
 
         let failing = ExecutableBitProbes::default();
         let absent = dir.join("absent");
         let error = executable_bit_is_observable_in(&failing, note, || absent.clone()).unwrap_err();
         assert!(error.contains("Could not probe"), "{}", error);
         assert!(failing.read().unwrap().is_empty(), "a failure is not kept");
-        assert!(executable_bit_is_observable_in(&failing, note, || root.clone()).unwrap(),
-                "the next caller probes again");
+        assert!(
+            executable_bit_is_observable_in(&failing, note, || root.clone()).unwrap(),
+            "the next caller probes again"
+        );
         let _ = remove_dir_all(&dir);
     }
 
@@ -6612,7 +7328,8 @@ pub(crate) mod tests {
     fn a_folder_the_probe_cannot_write_reads_as_the_platform_default() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("forklift-exec-probe-ro-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("forklift-exec-probe-ro-{}", std::process::id()));
         let _ = remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -6645,9 +7362,17 @@ pub(crate) mod tests {
         std::fs::write(&written, b"after").unwrap();
         let written_metadata = std::fs::symlink_metadata(&written).unwrap();
         let mtime = get_content_modification_timestamp_for_file(&written_metadata).unwrap();
-        assert!(anchor <= mtime, "a write after the anchor must not predate it: {} > {}", anchor, mtime);
-        assert_eq!(get_device_and_inode(&written, &written_metadata).unwrap().0, device,
-            "the anchor records its probe's device as an entry beside it records its own");
+        assert!(
+            anchor <= mtime,
+            "a write after the anchor must not predate it: {} > {}",
+            anchor,
+            mtime
+        );
+        assert_eq!(
+            get_device_and_inode(&written, &written_metadata).unwrap().0,
+            device,
+            "the anchor records its probe's device as an entry beside it records its own"
+        );
         assert!(!first.proves(device, mtime), "a write after the anchor must not be proven");
 
         // Within the second, the cached anchor is handed out without touching the probe. A host
@@ -6661,7 +7386,9 @@ pub(crate) mod tests {
         }
 
         std::thread::sleep(std::time::Duration::from_millis(1100));
-        let StatAnchor::At { stamp: later, .. } = take_stat_anchor_at(&probe).unwrap() else { unreachable!() };
+        let StatAnchor::At { stamp: later, .. } = take_stat_anchor_at(&probe).unwrap() else {
+            unreachable!()
+        };
         assert!(probe.exists(), "the probe must be re-stamped once a second has passed");
         assert!(later >= anchor);
 
@@ -6693,14 +7420,17 @@ pub(crate) mod tests {
         let _ = remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("metadata");
-        let names: Vec<PathBuf> = (0..4).map(|id| dir.join(format!("metadata.tmp~1-{}", id))).collect();
+        let names: Vec<PathBuf> =
+            (0..4).map(|id| dir.join(format!("metadata.tmp~1-{}", id))).collect();
         for litter in &names[..3] {
             std::fs::write(litter, b"litter").unwrap();
         }
 
         let mut source = names.clone().into_iter();
-        let (fresh, _file) = create_fresh_temp(&target, Access::Kept, |_| Ok(source.next().expect("asked past the last name")))
-            .expect("a stale temp must not block the write");
+        let (fresh, _file) = create_fresh_temp(&target, Access::Kept, |_| {
+            Ok(source.next().expect("asked past the last name"))
+        })
+        .expect("a stale temp must not block the write");
         assert_eq!(fresh, names[3], "the first name that does not exist must be the one created");
         for litter in &names[..3] {
             assert_eq!(std::fs::read(litter).unwrap(), b"litter", "litter must be left as it was");
@@ -6709,8 +7439,15 @@ pub(crate) mod tests {
         // Any other failure returns rather than retrying forever.
         let missing = dir.join("absent").join("metadata.tmp~1-0");
         let mut asked = 0;
-        let result = create_fresh_temp(&target, Access::Kept, |_| { asked += 1; Ok(missing.clone()) });
-        assert!(result.is_err() && asked == 1, "a missing folder must fail at once, asked {} times", asked);
+        let result = create_fresh_temp(&target, Access::Kept, |_| {
+            asked += 1;
+            Ok(missing.clone())
+        });
+        assert!(
+            result.is_err() && asked == 1,
+            "a missing folder must fail at once, asked {} times",
+            asked
+        );
         let _ = remove_dir_all(&dir);
     }
 
@@ -6719,13 +7456,16 @@ pub(crate) mod tests {
         let dir = std::env::temp_dir().join(format!("forklift-first-new-{}", std::process::id()));
         let _ = remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let names = |stem: &str| -> Vec<PathBuf> { (0..3).map(|n| dir.join(format!("{}-{}", stem, n))).collect() };
+        let names = |stem: &str| -> Vec<PathBuf> {
+            (0..3).map(|n| dir.join(format!("{}-{}", stem, n))).collect()
+        };
 
         // Files: taken names are skipped and left as they were.
         let files = names("file");
         std::fs::write(&files[0], b"litter").unwrap();
         std::fs::write(&files[1], b"more litter").unwrap();
-        let (created, _file) = create_first_new_file(files.clone()).expect("taken names must be stepped past");
+        let (created, _file) =
+            create_first_new_file(files.clone()).expect("taken names must be stepped past");
         assert_eq!(created, files[2]);
         assert_eq!(std::fs::read(&files[0]).unwrap(), b"litter");
         assert_eq!(std::fs::read(&files[1]).unwrap(), b"more litter");
@@ -6736,21 +7476,35 @@ pub(crate) mod tests {
         std::fs::write(folders[0].join("left.txt"), b"litter").unwrap();
         std::fs::write(&folders[1], b"litter").unwrap();
         assert_eq!(create_first_new_folder(folders.clone()).unwrap(), folders[2]);
-        assert!(std::fs::read_dir(&folders[2]).unwrap().next().is_none(), "the folder made is new and empty");
+        assert!(
+            std::fs::read_dir(&folders[2]).unwrap().next().is_none(),
+            "the folder made is new and empty"
+        );
         assert_eq!(std::fs::read(folders[0].join("left.txt")).unwrap(), b"litter");
 
         // Every name taken: AlreadyExists, after trying each, naming the last one tried.
         let exhausted = create_first_new_folder(folders.clone()).unwrap_err();
         assert_eq!(exhausted.kind(), std::io::ErrorKind::AlreadyExists);
-        assert!(exhausted.to_string().contains(&folders.last().unwrap().display().to_string()), "{}", exhausted);
+        assert!(
+            exhausted.to_string().contains(&folders.last().unwrap().display().to_string()),
+            "{}",
+            exhausted
+        );
         let nothing = create_first_new_folder(std::iter::empty()).unwrap_err();
         assert_eq!(nothing.to_string(), "there was no name to try");
 
         // Any other failure returns at once, without trying the names after it.
         let mut tried = 0;
         let missing = dir.join("absent").join("x");
-        let candidates = std::iter::repeat_with(|| { tried += 1; missing.clone() }).take(5);
-        assert_eq!(create_first_new_file(candidates).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let candidates = std::iter::repeat_with(|| {
+            tried += 1;
+            missing.clone()
+        })
+        .take(5);
+        assert_eq!(
+            create_first_new_file(candidates).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
         assert_eq!(tried, 1, "a failure other than a taken name must not be retried");
 
         let _ = remove_dir_all(&dir);
@@ -6758,9 +7512,18 @@ pub(crate) mod tests {
 
     /// Whether the rules exclude the path, judged as a walk judges it: every directory above it
     /// entered from the root down, each reading its `.gitignore` from `gitignores`.
-    fn walk_excludes(rules: &IgnoreRules, gitignores: &[(&str, &str)], key: &str, is_directory: bool, tracked: bool) -> bool {
+    fn walk_excludes(
+        rules: &IgnoreRules,
+        gitignores: &[(&str, &str)],
+        key: &str,
+        is_directory: bool,
+        tracked: bool,
+    ) -> bool {
         let read = |dir: &str| {
-            let path = match dir.is_empty() { true => FILENAME_GITIGNORE.to_string(), false => format!("{}/{}", dir, FILENAME_GITIGNORE) };
+            let path = match dir.is_empty() {
+                true => FILENAME_GITIGNORE.to_string(),
+                false => format!("{}/{}", dir, FILENAME_GITIGNORE),
+            };
             Ok(gitignores.iter().find(|(p, _)| *p == path).map(|(_, content)| content.to_string()))
         };
         let mut context = rules.enter(&RuleContext::above_root(), "", || read("")).unwrap();
@@ -6780,16 +7543,35 @@ pub(crate) mod tests {
     #[test]
     fn default_ignore_rules_cover_the_warehouse_folder_but_no_sibling() {
         let defaults = IgnoreRules::built_in_only().unwrap();
-        let excludes = |key: &str, tracked: bool| defaults.excludes(key, false, tracked, &RuleContext::above_root());
+        let excludes = |key: &str, tracked: bool| {
+            defaults.excludes(key, false, tracked, &RuleContext::above_root())
+        };
 
-        for ignored in [".forklift", ".forklift/config/warehouse.toml", ".forklift.tmp~12-0", ".forklift.tmp~12-0/lock",
-                        "sub/.forklift.tmp~7-3", "sub/deeper/.forklift.tmp~7-3/.forklift/objects"] {
+        for ignored in [
+            ".forklift",
+            ".forklift/config/warehouse.toml",
+            ".forklift.tmp~12-0",
+            ".forklift.tmp~12-0/lock",
+            "sub/.forklift.tmp~7-3",
+            "sub/deeper/.forklift.tmp~7-3/.forklift/objects",
+        ] {
             // Trackedness never overrides a built-in rule.
             assert!(excludes(ignored, true), "{} must be ignored", ignored);
         }
         // The ignore file is a sibling too: it is tracked content, like `.gitignore`.
-        for tracked in [".forkliftignore", ".forkliftignore.bak", ".forklift-notes", ".forkliftrc", "a/.forklift", "x.forklift",
-                        "x.forklift.tmp~1-2", ".forklift.tmp~1-2x", ".forklift.tmp~1", ".forklift.tmp~a-2", "a/b.forklift.tmp~1-2"] {
+        for tracked in [
+            ".forkliftignore",
+            ".forkliftignore.bak",
+            ".forklift-notes",
+            ".forkliftrc",
+            "a/.forklift",
+            "x.forklift",
+            "x.forklift.tmp~1-2",
+            ".forklift.tmp~1-2x",
+            ".forklift.tmp~1",
+            ".forklift.tmp~a-2",
+            "a/b.forklift.tmp~1-2",
+        ] {
             assert!(!excludes(tracked, false), "{} must not be ignored", tracked);
         }
         // The built-in rules alone know no `.git` rule: that is a user rule.
@@ -6801,11 +7583,20 @@ pub(crate) mod tests {
         // Every case's verdict on every file of the corpus, and on its ignore files, is git's.
         let rules = ignore_rules_from(None).unwrap();
         for (name, gitignores, ignored) in GIT_CASES {
-            let mut files: Vec<&str> = GIT_CORPUS.iter().copied().chain(gitignores.iter().map(|(path, _)| *path)).collect();
+            let mut files: Vec<&str> = GIT_CORPUS
+                .iter()
+                .copied()
+                .chain(gitignores.iter().map(|(path, _)| *path))
+                .collect();
             files.sort();
             for file in files {
-                assert_eq!(walk_excludes(&rules, gitignores, file, false, false), ignored.contains(&file),
-                    "case {}: {}", name, file);
+                assert_eq!(
+                    walk_excludes(&rules, gitignores, file, false, false),
+                    ignored.contains(&file),
+                    "case {}: {}",
+                    name,
+                    file
+                );
             }
         }
     }
@@ -6814,139 +7605,482 @@ pub(crate) mod tests {
     /// the gitignore translation to git 2.55, which recorded the verdicts below. It holds no two
     /// names differing only in case: it was recorded on a volume that folds case.
     const GIT_CORPUS: &[&str] = &[
-        "build/o", "build/sub/o", "src/build/o", "src/rebuild.rs", "rebuild.rs", "a.log",
-        "src/a.log", "src/b.log", "logs/x.txt", "log", "src/log.txt", ".env",
-        "src/.env", "src/environment.md", "node_modules/x/i.js", "doc/a/b/c.md", "doc/c.md", "doc/x.md",
-        "foo/bar/baz.txt", "a/b/foo/x", "xd/foo", "space name.txt", "trail ", "re:foo",
-        "!bang", "#hash", "[x]", "x", "q?x", "qax",
-        "star*x", "starx", "keep/keep.txt", "keep/drop.txt", "deep/a/b/c/d.txt", "deep/d.txt",
-        "Foo.TXT", "out", "src/out/o", "{a,b}", "a.js",
-        "a.ts", "back\\slash", "abc/def", "ab/cd", "bb.log", "cb.log",
-        "_.log", "-.log", "target/debug/x", "vendor/lib/a.log", "vendor/lib/keep.log",
+        "build/o",
+        "build/sub/o",
+        "src/build/o",
+        "src/rebuild.rs",
+        "rebuild.rs",
+        "a.log",
+        "src/a.log",
+        "src/b.log",
+        "logs/x.txt",
+        "log",
+        "src/log.txt",
+        ".env",
+        "src/.env",
+        "src/environment.md",
+        "node_modules/x/i.js",
+        "doc/a/b/c.md",
+        "doc/c.md",
+        "doc/x.md",
+        "foo/bar/baz.txt",
+        "a/b/foo/x",
+        "xd/foo",
+        "space name.txt",
+        "trail ",
+        "re:foo",
+        "!bang",
+        "#hash",
+        "[x]",
+        "x",
+        "q?x",
+        "qax",
+        "star*x",
+        "starx",
+        "keep/keep.txt",
+        "keep/drop.txt",
+        "deep/a/b/c/d.txt",
+        "deep/d.txt",
+        "Foo.TXT",
+        "out",
+        "src/out/o",
+        "{a,b}",
+        "a.js",
+        "a.ts",
+        "back\\slash",
+        "abc/def",
+        "ab/cd",
+        "bb.log",
+        "cb.log",
+        "_.log",
+        "-.log",
+        "target/debug/x",
+        "vendor/lib/a.log",
+        "vendor/lib/keep.log",
     ];
 
     /// (case, its ignore files as (path, content), the files git ignores)
     const GIT_CASES: &[(&str, &[(&str, &str)], &[&str])] = &[
-        ("basename-build", &[(".gitignore", "build\n")],
-         &["build/o", "build/sub/o", "src/build/o"]),
-        ("dir-only", &[(".gitignore", "build/\nout/\n")],
-         &["build/o", "build/sub/o", "src/build/o", "src/out/o"]),
-        ("anchored", &[(".gitignore", "/build\n/out\n")],
-         &["build/o", "build/sub/o", "out"]),
-        ("star-log", &[(".gitignore", "*.log\n")],
-         &["-.log", "_.log", "a.log", "bb.log", "cb.log", "src/a.log", "src/b.log", "vendor/lib/a.log", "vendor/lib/keep.log"]),
-        ("log-word", &[(".gitignore", "log\n")],
-         &["log"]),
-        ("dstar-prefix", &[(".gitignore", "**/build\n")],
-         &["build/o", "build/sub/o", "src/build/o"]),
-        ("dstar-suffix", &[(".gitignore", "build/**\n")],
-         &["build/o", "build/sub/o"]),
-        ("dstar-middle", &[(".gitignore", "doc/**/c.md\n")],
-         &["doc/a/b/c.md", "doc/c.md"]),
-        ("dir-star", &[(".gitignore", "doc/*\n")],
-         &["doc/a/b/c.md", "doc/c.md", "doc/x.md"]),
-        ("a-dstar-x", &[(".gitignore", "a/**/x\n")],
-         &["a/b/foo/x"]),
-        ("slash-middle", &[(".gitignore", "foo/bar\n")],
-         &["foo/bar/baz.txt"]),
-        ("star", &[(".gitignore", "*\n")],
-         &["!bang", "#hash", "-.log", ".env", ".gitignore", "Foo.TXT", "[x]", "_.log", "a.js", "a.log", "a.ts", "a/b/foo/x", "ab/cd", "abc/def", "back\\slash", "bb.log", "build/o", "build/sub/o", "cb.log", "deep/a/b/c/d.txt", "deep/d.txt", "doc/a/b/c.md", "doc/c.md", "doc/x.md", "foo/bar/baz.txt", "keep/drop.txt", "keep/keep.txt", "log", "logs/x.txt", "node_modules/x/i.js", "out", "q?x", "qax", "re:foo", "rebuild.rs", "space name.txt", "src/.env", "src/a.log", "src/b.log", "src/build/o", "src/environment.md", "src/log.txt", "src/out/o", "src/rebuild.rs", "star*x", "starx", "target/debug/x", "trail ", "vendor/lib/a.log", "vendor/lib/keep.log", "x", "xd/foo", "{a,b}"]),
-        ("whitelist", &[(".gitignore", "*\n!*/\n!keep/keep.txt\n")],
-         &["!bang", "#hash", "-.log", ".env", ".gitignore", "Foo.TXT", "[x]", "_.log", "a.js", "a.log", "a.ts", "a/b/foo/x", "ab/cd", "abc/def", "back\\slash", "bb.log", "build/o", "build/sub/o", "cb.log", "deep/a/b/c/d.txt", "deep/d.txt", "doc/a/b/c.md", "doc/c.md", "doc/x.md", "foo/bar/baz.txt", "keep/drop.txt", "log", "logs/x.txt", "node_modules/x/i.js", "out", "q?x", "qax", "re:foo", "rebuild.rs", "space name.txt", "src/.env", "src/a.log", "src/b.log", "src/build/o", "src/environment.md", "src/log.txt", "src/out/o", "src/rebuild.rs", "star*x", "starx", "target/debug/x", "trail ", "vendor/lib/a.log", "vendor/lib/keep.log", "x", "xd/foo", "{a,b}"]),
-        ("whitelist-dir", &[(".gitignore", "/*\n!/src\n")],
-         &["!bang", "#hash", "-.log", ".env", ".gitignore", "Foo.TXT", "[x]", "_.log", "a.js", "a.log", "a.ts", "a/b/foo/x", "ab/cd", "abc/def", "back\\slash", "bb.log", "build/o", "build/sub/o", "cb.log", "deep/a/b/c/d.txt", "deep/d.txt", "doc/a/b/c.md", "doc/c.md", "doc/x.md", "foo/bar/baz.txt", "keep/drop.txt", "keep/keep.txt", "log", "logs/x.txt", "node_modules/x/i.js", "out", "q?x", "qax", "re:foo", "rebuild.rs", "space name.txt", "star*x", "starx", "target/debug/x", "trail ", "vendor/lib/a.log", "vendor/lib/keep.log", "x", "xd/foo", "{a,b}"]),
-        ("reinclude-in-dir", &[(".gitignore", "keep/*\n!keep/keep.txt\n")],
-         &["keep/drop.txt"]),
-        ("no-reinclude-ex-dir", &[(".gitignore", "build/\n!build/o\n")],
-         &["build/o", "build/sub/o", "src/build/o"]),
-        ("escaped-bang", &[(".gitignore", "\\!bang\n")],
-         &["!bang"]),
-        ("escaped-hash", &[(".gitignore", "\\#hash\n")],
-         &["#hash"]),
-        ("escaped-class", &[(".gitignore", "\\[x\\]\n")],
-         &["[x]"]),
-        ("class-x", &[(".gitignore", "[x]\n")],
-         &["a/b/foo/x", "node_modules/x/i.js", "target/debug/x", "x"]),
-        ("escaped-q", &[(".gitignore", "q\\?x\n")],
-         &["q?x"]),
-        ("q-wild", &[(".gitignore", "q?x\n")],
-         &["q?x", "qax"]),
-        ("space-inner", &[(".gitignore", "space name.txt\n")],
-         &["space name.txt"]),
-        ("trailing-spaces", &[(".gitignore", "a.log   \n")],
-         &["a.log", "src/a.log", "vendor/lib/a.log"]),
-        ("escaped-trail", &[(".gitignore", "trail\\ \n")],
-         &["trail "]),
-        ("re-literal", &[(".gitignore", "re:foo\n")],
-         &["re:foo"]),
-        ("re-escaped", &[(".gitignore", "\\re:foo\n")],
-         &["re:foo"]),
-        ("case-sensitive", &[(".gitignore", "*.TXT\n")],
-         &["Foo.TXT"]),
-        ("dstar-all", &[(".gitignore", "**\n")],
-         &["!bang", "#hash", "-.log", ".env", ".gitignore", "Foo.TXT", "[x]", "_.log", "a.js", "a.log", "a.ts", "a/b/foo/x", "ab/cd", "abc/def", "back\\slash", "bb.log", "build/o", "build/sub/o", "cb.log", "deep/a/b/c/d.txt", "deep/d.txt", "doc/a/b/c.md", "doc/c.md", "doc/x.md", "foo/bar/baz.txt", "keep/drop.txt", "keep/keep.txt", "log", "logs/x.txt", "node_modules/x/i.js", "out", "q?x", "qax", "re:foo", "rebuild.rs", "space name.txt", "src/.env", "src/a.log", "src/b.log", "src/build/o", "src/environment.md", "src/log.txt", "src/out/o", "src/rebuild.rs", "star*x", "starx", "target/debug/x", "trail ", "vendor/lib/a.log", "vendor/lib/keep.log", "x", "xd/foo", "{a,b}"]),
-        ("star-slash", &[(".gitignore", "*/\n")],
-         &["a/b/foo/x", "ab/cd", "abc/def", "build/o", "build/sub/o", "deep/a/b/c/d.txt", "deep/d.txt", "doc/a/b/c.md", "doc/c.md", "doc/x.md", "foo/bar/baz.txt", "keep/drop.txt", "keep/keep.txt", "logs/x.txt", "node_modules/x/i.js", "src/.env", "src/a.log", "src/b.log", "src/build/o", "src/environment.md", "src/log.txt", "src/out/o", "src/rebuild.rs", "target/debug/x", "vendor/lib/a.log", "vendor/lib/keep.log", "xd/foo"]),
-        ("deep-dstar", &[(".gitignore", "deep/**/d.txt\n")],
-         &["deep/a/b/c/d.txt", "deep/d.txt"]),
-        ("deep-a-dstar", &[(".gitignore", "deep/a/**\n")],
-         &["deep/a/b/c/d.txt"]),
-        ("q-og", &[(".gitignore", "?og\n")],
-         &["log"]),
-        ("range", &[(".gitignore", "[a-c].log\n")],
-         &["a.log", "src/a.log", "src/b.log", "vendor/lib/a.log"]),
-        ("neg-class", &[(".gitignore", "[!b].log\n")],
-         &["-.log", "_.log", "a.log", "src/a.log", "vendor/lib/a.log"]),
-        ("caret-class", &[(".gitignore", "[^b]b.log\n")],
-         &["cb.log"]),
-        ("posix-class", &[(".gitignore", "[[:alpha:]].log\n")],
-         &["a.log", "src/a.log", "src/b.log", "vendor/lib/a.log"]),
-        ("dash-class", &[(".gitignore", "[-_].log\n")],
-         &["-.log", "_.log"]),
-        ("bracket-first", &[(".gitignore", "[]x]\n")],
-         &["a/b/foo/x", "node_modules/x/i.js", "target/debug/x", "x"]),
-        ("unclosed-class", &[(".gitignore", "[x\n")],
-         &[]),
-        ("src-star-log", &[(".gitignore", "src/*.log\n")],
-         &["src/a.log", "src/b.log"]),
-        ("dstar-foo-x", &[(".gitignore", "**/foo/x\n")],
-         &["a/b/foo/x"]),
-        ("braces-literal", &[(".gitignore", "*.{js,ts}\n{a,b}\n")],
-         &["{a,b}"]),
-        ("star-in-name", &[(".gitignore", "star\\*x\n")],
-         &["star*x"]),
-        ("backslash-trailing", &[(".gitignore", "log\\\n")],
-         &[]),
-        ("backslash-name", &[(".gitignore", "back\\\\slash\n")],
-         &["back\\slash"]),
-        ("triple-star", &[(".gitignore", "a/***/x\n")],
-         &["a/b/foo/x"]),
-        ("star-dstar-mid", &[(".gitignore", "a**b\nab**\n")],
-         &["ab/cd", "abc/def"]),
-        ("crlf", &[(".gitignore", "build\r\nlog\r\n")],
-         &["build/o", "build/sub/o", "log", "src/build/o"]),
-        ("comment-blank", &[(".gitignore", "# c\n\n   \nbuild\n")],
-         &["build/o", "build/sub/o", "src/build/o"]),
-        ("nested-basic", &[("src/.gitignore", "*.log\n!a.log\n")],
-         &["src/b.log"]),
-        ("nested-anchored", &[("doc/.gitignore", "/c.md\n")],
-         &["doc/c.md"]),
-        ("nested-override", &[(".gitignore", "*.log\n"), ("vendor/lib/.gitignore", "!keep.log\n")],
-         &["-.log", "_.log", "a.log", "bb.log", "cb.log", "src/a.log", "src/b.log", "vendor/lib/a.log"]),
-        ("nested-vs-root", &[(".gitignore", "!src/b.log\n"), ("src/.gitignore", "*.log\n")],
-         &["src/a.log", "src/b.log"]),
-        ("nested-in-ignored", &[(".gitignore", "vendor/\n"), ("vendor/lib/.gitignore", "!a.log\n")],
-         &["vendor/lib/.gitignore", "vendor/lib/a.log", "vendor/lib/keep.log"]),
-        ("dstar-anchored-file", &[(".gitignore", "/**/o\n")],
-         &["build/o", "build/sub/o", "src/build/o", "src/out/o"]),
-        ("dir-only-dstar", &[(".gitignore", "**/build/\n")],
-         &["build/o", "build/sub/o", "src/build/o"]),
-        ("middle-slash-dir", &[(".gitignore", "target/debug/\n")],
-         &["target/debug/x"]),
-        ("dot-start", &[(".gitignore", ".*\n")],
-         &[".env", ".gitignore", "src/.env"]),
-        ("neg-then-pos", &[(".gitignore", "!a.log\n*.log\n")],
-         &["-.log", "_.log", "a.log", "bb.log", "cb.log", "src/a.log", "src/b.log", "vendor/lib/a.log", "vendor/lib/keep.log"]),
+        (
+            "basename-build",
+            &[(".gitignore", "build\n")],
+            &["build/o", "build/sub/o", "src/build/o"],
+        ),
+        (
+            "dir-only",
+            &[(".gitignore", "build/\nout/\n")],
+            &["build/o", "build/sub/o", "src/build/o", "src/out/o"],
+        ),
+        ("anchored", &[(".gitignore", "/build\n/out\n")], &["build/o", "build/sub/o", "out"]),
+        (
+            "star-log",
+            &[(".gitignore", "*.log\n")],
+            &[
+                "-.log",
+                "_.log",
+                "a.log",
+                "bb.log",
+                "cb.log",
+                "src/a.log",
+                "src/b.log",
+                "vendor/lib/a.log",
+                "vendor/lib/keep.log",
+            ],
+        ),
+        ("log-word", &[(".gitignore", "log\n")], &["log"]),
+        (
+            "dstar-prefix",
+            &[(".gitignore", "**/build\n")],
+            &["build/o", "build/sub/o", "src/build/o"],
+        ),
+        ("dstar-suffix", &[(".gitignore", "build/**\n")], &["build/o", "build/sub/o"]),
+        ("dstar-middle", &[(".gitignore", "doc/**/c.md\n")], &["doc/a/b/c.md", "doc/c.md"]),
+        ("dir-star", &[(".gitignore", "doc/*\n")], &["doc/a/b/c.md", "doc/c.md", "doc/x.md"]),
+        ("a-dstar-x", &[(".gitignore", "a/**/x\n")], &["a/b/foo/x"]),
+        ("slash-middle", &[(".gitignore", "foo/bar\n")], &["foo/bar/baz.txt"]),
+        (
+            "star",
+            &[(".gitignore", "*\n")],
+            &[
+                "!bang",
+                "#hash",
+                "-.log",
+                ".env",
+                ".gitignore",
+                "Foo.TXT",
+                "[x]",
+                "_.log",
+                "a.js",
+                "a.log",
+                "a.ts",
+                "a/b/foo/x",
+                "ab/cd",
+                "abc/def",
+                "back\\slash",
+                "bb.log",
+                "build/o",
+                "build/sub/o",
+                "cb.log",
+                "deep/a/b/c/d.txt",
+                "deep/d.txt",
+                "doc/a/b/c.md",
+                "doc/c.md",
+                "doc/x.md",
+                "foo/bar/baz.txt",
+                "keep/drop.txt",
+                "keep/keep.txt",
+                "log",
+                "logs/x.txt",
+                "node_modules/x/i.js",
+                "out",
+                "q?x",
+                "qax",
+                "re:foo",
+                "rebuild.rs",
+                "space name.txt",
+                "src/.env",
+                "src/a.log",
+                "src/b.log",
+                "src/build/o",
+                "src/environment.md",
+                "src/log.txt",
+                "src/out/o",
+                "src/rebuild.rs",
+                "star*x",
+                "starx",
+                "target/debug/x",
+                "trail ",
+                "vendor/lib/a.log",
+                "vendor/lib/keep.log",
+                "x",
+                "xd/foo",
+                "{a,b}",
+            ],
+        ),
+        (
+            "whitelist",
+            &[(".gitignore", "*\n!*/\n!keep/keep.txt\n")],
+            &[
+                "!bang",
+                "#hash",
+                "-.log",
+                ".env",
+                ".gitignore",
+                "Foo.TXT",
+                "[x]",
+                "_.log",
+                "a.js",
+                "a.log",
+                "a.ts",
+                "a/b/foo/x",
+                "ab/cd",
+                "abc/def",
+                "back\\slash",
+                "bb.log",
+                "build/o",
+                "build/sub/o",
+                "cb.log",
+                "deep/a/b/c/d.txt",
+                "deep/d.txt",
+                "doc/a/b/c.md",
+                "doc/c.md",
+                "doc/x.md",
+                "foo/bar/baz.txt",
+                "keep/drop.txt",
+                "log",
+                "logs/x.txt",
+                "node_modules/x/i.js",
+                "out",
+                "q?x",
+                "qax",
+                "re:foo",
+                "rebuild.rs",
+                "space name.txt",
+                "src/.env",
+                "src/a.log",
+                "src/b.log",
+                "src/build/o",
+                "src/environment.md",
+                "src/log.txt",
+                "src/out/o",
+                "src/rebuild.rs",
+                "star*x",
+                "starx",
+                "target/debug/x",
+                "trail ",
+                "vendor/lib/a.log",
+                "vendor/lib/keep.log",
+                "x",
+                "xd/foo",
+                "{a,b}",
+            ],
+        ),
+        (
+            "whitelist-dir",
+            &[(".gitignore", "/*\n!/src\n")],
+            &[
+                "!bang",
+                "#hash",
+                "-.log",
+                ".env",
+                ".gitignore",
+                "Foo.TXT",
+                "[x]",
+                "_.log",
+                "a.js",
+                "a.log",
+                "a.ts",
+                "a/b/foo/x",
+                "ab/cd",
+                "abc/def",
+                "back\\slash",
+                "bb.log",
+                "build/o",
+                "build/sub/o",
+                "cb.log",
+                "deep/a/b/c/d.txt",
+                "deep/d.txt",
+                "doc/a/b/c.md",
+                "doc/c.md",
+                "doc/x.md",
+                "foo/bar/baz.txt",
+                "keep/drop.txt",
+                "keep/keep.txt",
+                "log",
+                "logs/x.txt",
+                "node_modules/x/i.js",
+                "out",
+                "q?x",
+                "qax",
+                "re:foo",
+                "rebuild.rs",
+                "space name.txt",
+                "star*x",
+                "starx",
+                "target/debug/x",
+                "trail ",
+                "vendor/lib/a.log",
+                "vendor/lib/keep.log",
+                "x",
+                "xd/foo",
+                "{a,b}",
+            ],
+        ),
+        ("reinclude-in-dir", &[(".gitignore", "keep/*\n!keep/keep.txt\n")], &["keep/drop.txt"]),
+        (
+            "no-reinclude-ex-dir",
+            &[(".gitignore", "build/\n!build/o\n")],
+            &["build/o", "build/sub/o", "src/build/o"],
+        ),
+        ("escaped-bang", &[(".gitignore", "\\!bang\n")], &["!bang"]),
+        ("escaped-hash", &[(".gitignore", "\\#hash\n")], &["#hash"]),
+        ("escaped-class", &[(".gitignore", "\\[x\\]\n")], &["[x]"]),
+        (
+            "class-x",
+            &[(".gitignore", "[x]\n")],
+            &["a/b/foo/x", "node_modules/x/i.js", "target/debug/x", "x"],
+        ),
+        ("escaped-q", &[(".gitignore", "q\\?x\n")], &["q?x"]),
+        ("q-wild", &[(".gitignore", "q?x\n")], &["q?x", "qax"]),
+        ("space-inner", &[(".gitignore", "space name.txt\n")], &["space name.txt"]),
+        (
+            "trailing-spaces",
+            &[(".gitignore", "a.log   \n")],
+            &["a.log", "src/a.log", "vendor/lib/a.log"],
+        ),
+        ("escaped-trail", &[(".gitignore", "trail\\ \n")], &["trail "]),
+        ("re-literal", &[(".gitignore", "re:foo\n")], &["re:foo"]),
+        ("re-escaped", &[(".gitignore", "\\re:foo\n")], &["re:foo"]),
+        ("case-sensitive", &[(".gitignore", "*.TXT\n")], &["Foo.TXT"]),
+        (
+            "dstar-all",
+            &[(".gitignore", "**\n")],
+            &[
+                "!bang",
+                "#hash",
+                "-.log",
+                ".env",
+                ".gitignore",
+                "Foo.TXT",
+                "[x]",
+                "_.log",
+                "a.js",
+                "a.log",
+                "a.ts",
+                "a/b/foo/x",
+                "ab/cd",
+                "abc/def",
+                "back\\slash",
+                "bb.log",
+                "build/o",
+                "build/sub/o",
+                "cb.log",
+                "deep/a/b/c/d.txt",
+                "deep/d.txt",
+                "doc/a/b/c.md",
+                "doc/c.md",
+                "doc/x.md",
+                "foo/bar/baz.txt",
+                "keep/drop.txt",
+                "keep/keep.txt",
+                "log",
+                "logs/x.txt",
+                "node_modules/x/i.js",
+                "out",
+                "q?x",
+                "qax",
+                "re:foo",
+                "rebuild.rs",
+                "space name.txt",
+                "src/.env",
+                "src/a.log",
+                "src/b.log",
+                "src/build/o",
+                "src/environment.md",
+                "src/log.txt",
+                "src/out/o",
+                "src/rebuild.rs",
+                "star*x",
+                "starx",
+                "target/debug/x",
+                "trail ",
+                "vendor/lib/a.log",
+                "vendor/lib/keep.log",
+                "x",
+                "xd/foo",
+                "{a,b}",
+            ],
+        ),
+        (
+            "star-slash",
+            &[(".gitignore", "*/\n")],
+            &[
+                "a/b/foo/x",
+                "ab/cd",
+                "abc/def",
+                "build/o",
+                "build/sub/o",
+                "deep/a/b/c/d.txt",
+                "deep/d.txt",
+                "doc/a/b/c.md",
+                "doc/c.md",
+                "doc/x.md",
+                "foo/bar/baz.txt",
+                "keep/drop.txt",
+                "keep/keep.txt",
+                "logs/x.txt",
+                "node_modules/x/i.js",
+                "src/.env",
+                "src/a.log",
+                "src/b.log",
+                "src/build/o",
+                "src/environment.md",
+                "src/log.txt",
+                "src/out/o",
+                "src/rebuild.rs",
+                "target/debug/x",
+                "vendor/lib/a.log",
+                "vendor/lib/keep.log",
+                "xd/foo",
+            ],
+        ),
+        ("deep-dstar", &[(".gitignore", "deep/**/d.txt\n")], &["deep/a/b/c/d.txt", "deep/d.txt"]),
+        ("deep-a-dstar", &[(".gitignore", "deep/a/**\n")], &["deep/a/b/c/d.txt"]),
+        ("q-og", &[(".gitignore", "?og\n")], &["log"]),
+        (
+            "range",
+            &[(".gitignore", "[a-c].log\n")],
+            &["a.log", "src/a.log", "src/b.log", "vendor/lib/a.log"],
+        ),
+        (
+            "neg-class",
+            &[(".gitignore", "[!b].log\n")],
+            &["-.log", "_.log", "a.log", "src/a.log", "vendor/lib/a.log"],
+        ),
+        ("caret-class", &[(".gitignore", "[^b]b.log\n")], &["cb.log"]),
+        (
+            "posix-class",
+            &[(".gitignore", "[[:alpha:]].log\n")],
+            &["a.log", "src/a.log", "src/b.log", "vendor/lib/a.log"],
+        ),
+        ("dash-class", &[(".gitignore", "[-_].log\n")], &["-.log", "_.log"]),
+        (
+            "bracket-first",
+            &[(".gitignore", "[]x]\n")],
+            &["a/b/foo/x", "node_modules/x/i.js", "target/debug/x", "x"],
+        ),
+        ("unclosed-class", &[(".gitignore", "[x\n")], &[]),
+        ("src-star-log", &[(".gitignore", "src/*.log\n")], &["src/a.log", "src/b.log"]),
+        ("dstar-foo-x", &[(".gitignore", "**/foo/x\n")], &["a/b/foo/x"]),
+        ("braces-literal", &[(".gitignore", "*.{js,ts}\n{a,b}\n")], &["{a,b}"]),
+        ("star-in-name", &[(".gitignore", "star\\*x\n")], &["star*x"]),
+        ("backslash-trailing", &[(".gitignore", "log\\\n")], &[]),
+        ("backslash-name", &[(".gitignore", "back\\\\slash\n")], &["back\\slash"]),
+        ("triple-star", &[(".gitignore", "a/***/x\n")], &["a/b/foo/x"]),
+        ("star-dstar-mid", &[(".gitignore", "a**b\nab**\n")], &["ab/cd", "abc/def"]),
+        (
+            "crlf",
+            &[(".gitignore", "build\r\nlog\r\n")],
+            &["build/o", "build/sub/o", "log", "src/build/o"],
+        ),
+        (
+            "comment-blank",
+            &[(".gitignore", "# c\n\n   \nbuild\n")],
+            &["build/o", "build/sub/o", "src/build/o"],
+        ),
+        ("nested-basic", &[("src/.gitignore", "*.log\n!a.log\n")], &["src/b.log"]),
+        ("nested-anchored", &[("doc/.gitignore", "/c.md\n")], &["doc/c.md"]),
+        (
+            "nested-override",
+            &[(".gitignore", "*.log\n"), ("vendor/lib/.gitignore", "!keep.log\n")],
+            &[
+                "-.log",
+                "_.log",
+                "a.log",
+                "bb.log",
+                "cb.log",
+                "src/a.log",
+                "src/b.log",
+                "vendor/lib/a.log",
+            ],
+        ),
+        (
+            "nested-vs-root",
+            &[(".gitignore", "!src/b.log\n"), ("src/.gitignore", "*.log\n")],
+            &["src/a.log", "src/b.log"],
+        ),
+        (
+            "nested-in-ignored",
+            &[(".gitignore", "vendor/\n"), ("vendor/lib/.gitignore", "!a.log\n")],
+            &["vendor/lib/.gitignore", "vendor/lib/a.log", "vendor/lib/keep.log"],
+        ),
+        (
+            "dstar-anchored-file",
+            &[(".gitignore", "/**/o\n")],
+            &["build/o", "build/sub/o", "src/build/o", "src/out/o"],
+        ),
+        (
+            "dir-only-dstar",
+            &[(".gitignore", "**/build/\n")],
+            &["build/o", "build/sub/o", "src/build/o"],
+        ),
+        ("middle-slash-dir", &[(".gitignore", "target/debug/\n")], &["target/debug/x"]),
+        ("dot-start", &[(".gitignore", ".*\n")], &[".env", ".gitignore", "src/.env"]),
+        (
+            "neg-then-pos",
+            &[(".gitignore", "!a.log\n*.log\n")],
+            &[
+                "-.log",
+                "_.log",
+                "a.log",
+                "bb.log",
+                "cb.log",
+                "src/a.log",
+                "src/b.log",
+                "vendor/lib/a.log",
+                "vendor/lib/keep.log",
+            ],
+        ),
     ];
 
     #[test]
@@ -6962,7 +8096,9 @@ pub(crate) mod tests {
     #[test]
     fn a_user_rule_covers_only_untracked_paths_and_their_descendants() {
         let rules = rules_of("build/\n*.log\n");
-        let excludes = |key: &str, is_directory: bool, tracked: bool| walk_excludes(&rules, &[], key, is_directory, tracked);
+        let excludes = |key: &str, is_directory: bool, tracked: bool| {
+            walk_excludes(&rules, &[], key, is_directory, tracked)
+        };
 
         // A tracked path is never excluded by a user rule, an untracked one is.
         assert!(!excludes("build", true, true));
@@ -6980,7 +8116,8 @@ pub(crate) mod tests {
 
     #[test]
     fn the_root_ignore_file_is_stronger_than_every_gitignore() {
-        let gitignores = [(".gitignore", "*.log\n!keep.txt\n"), ("src/.gitignore", "!a.log\ngen/\n")];
+        let gitignores =
+            [(".gitignore", "*.log\n!keep.txt\n"), ("src/.gitignore", "!a.log\ngen/\n")];
 
         // Without it, the deeper `.gitignore` wins over the root one.
         let rules = ignore_rules_from(None).unwrap();
@@ -7017,7 +8154,10 @@ pub(crate) mod tests {
 
         // `\re:` is the literal name, as git reads it, and `re:` means nothing in a `.gitignore`.
         let rules = rules_of("\\re:foo\n");
-        assert!(walk_excludes(&rules, &[], "re:foo", false, false) && walk_excludes(&rules, &[], "a/re:foo", false, false));
+        assert!(
+            walk_excludes(&rules, &[], "re:foo", false, false)
+                && walk_excludes(&rules, &[], "a/re:foo", false, false)
+        );
         assert!(!walk_excludes(&rules, &[], "foo", false, false));
         let rules = ignore_rules_from(None).unwrap();
         assert!(walk_excludes(&rules, &[(".gitignore", "re:fo+\n")], "re:fo+", false, false));
@@ -7030,7 +8170,11 @@ pub(crate) mod tests {
         let rules = rules_of("!.git\n!re:(.*/)?\\.git\n");
         for key in [".git", "sub/.git", "a/b/.git"] {
             assert!(walk_excludes(&rules, &gitignores, key, true, false), "{}", key);
-            assert!(walk_excludes(&rules, &gitignores, &format!("{}/HEAD", key), false, false), "{}", key);
+            assert!(
+                walk_excludes(&rules, &gitignores, &format!("{}/HEAD", key), false, false),
+                "{}",
+                key
+            );
         }
         // Only the exact name.
         for key in [".github", ".gitignore", ".gitmodules", "a/.git2", "x.git"] {
@@ -7046,25 +8190,44 @@ pub(crate) mod tests {
     fn a_gitignore_inside_an_excluded_directory_is_not_read() {
         let rules = rules_of("vendor/\n");
         let context = rules.enter(&RuleContext::above_root(), "", || Ok(None)).unwrap();
-        let context = rules.enter(&context, "vendor", || panic!("an excluded directory's .gitignore was read")).unwrap();
+        let context = rules
+            .enter(&context, "vendor", || panic!("an excluded directory's .gitignore was read"))
+            .unwrap();
         assert!(rules.excludes("vendor/x", false, false, &context));
     }
 
     #[test]
     fn every_ignore_file_refuses_conflict_markers() {
         for marker in ["<<<<<<< ours", "||||||| base", "=======", ">>>>>>> theirs"] {
-            let error = parse_ignore_lines(&format!("a\n{}\n", marker), FILENAME_IGNORE, IgnoreFileKind::Forklift).unwrap_err();
-            assert!(error.contains("\".forkliftignore\" has an unresolved conflict marker on line 2"), "{}: {}", marker, error);
+            let error = parse_ignore_lines(
+                &format!("a\n{}\n", marker),
+                FILENAME_IGNORE,
+                IgnoreFileKind::Forklift,
+            )
+            .unwrap_err();
+            assert!(
+                error.contains("\".forkliftignore\" has an unresolved conflict marker on line 2"),
+                "{}: {}",
+                marker,
+                error
+            );
             let rules = ignore_rules_from(None).unwrap();
             let content = format!("a\n{}\n", marker);
-            let error = rules.enter(&RuleContext::above_root(), "src", || Ok(Some(content))).err().unwrap();
-            assert!(error.contains("\"src/.gitignore\" has an unresolved conflict marker on line 2"), "{}: {}", marker, error);
+            let error =
+                rules.enter(&RuleContext::above_root(), "src", || Ok(Some(content))).err().unwrap();
+            assert!(
+                error.contains("\"src/.gitignore\" has an unresolved conflict marker on line 2"),
+                "{}: {}",
+                marker,
+                error
+            );
         }
     }
 
     #[test]
     fn a_regex_line_refuses_matching_the_empty_string_and_a_glob_line_never_does() {
-        let forklift = |content: &str| parse_ignore_lines(content, FILENAME_IGNORE, IgnoreFileKind::Forklift);
+        let forklift =
+            |content: &str| parse_ignore_lines(content, FILENAME_IGNORE, IgnoreFileKind::Forklift);
         for regex in [".*", "x*", "a|", "|", "(a)?"] {
             let error = forklift(&format!("re:{}\n", regex)).unwrap_err();
             assert!(error.contains("matches the empty string"), "{}: {}", regex, error);
@@ -7079,10 +8242,18 @@ pub(crate) mod tests {
 
     #[test]
     fn a_glob_line_that_reads_as_an_anchored_regex_is_refused_in_the_root_file_only() {
-        let forklift = |content: &str| parse_ignore_lines(content, FILENAME_IGNORE, IgnoreFileKind::Forklift);
+        let forklift =
+            |content: &str| parse_ignore_lines(content, FILENAME_IGNORE, IgnoreFileKind::Forklift);
         for line in ["^target", "target$", "^target$", "!^keep", "!keep$", "^x  ", "a\\\\$"] {
             let error = forklift(&format!("ok\n{}\n", line)).unwrap_err();
-            assert!(error.contains("line 2") && error.contains("reads as a regex") && error.contains("re:"), "{:?}: {}", line, error);
+            assert!(
+                error.contains("line 2")
+                    && error.contains("reads as a regex")
+                    && error.contains("re:"),
+                "{:?}: {}",
+                line,
+                error
+            );
         }
         // Escaped, the character is part of a name; inside, it never was an anchor; as a regex
         // line it is one; and a `.gitignore` means what git means.
@@ -7090,38 +8261,65 @@ pub(crate) mod tests {
             assert_eq!(forklift(&format!("{}\n", line)).unwrap().len(), 1, "{:?}", line);
         }
         let rules = rules_of("\\^t\nt\\$\n");
-        assert!(walk_excludes(&rules, &[], "^t", false, false) && walk_excludes(&rules, &[], "t$", false, false));
+        assert!(
+            walk_excludes(&rules, &[], "^t", false, false)
+                && walk_excludes(&rules, &[], "t$", false, false)
+        );
         assert!(!walk_excludes(&rules, &[], "t", false, false));
-        assert_eq!(parse_ignore_lines("^target$\n", FILENAME_GITIGNORE, IgnoreFileKind::Gitignore).unwrap().len(), 1);
+        assert_eq!(
+            parse_ignore_lines("^target$\n", FILENAME_GITIGNORE, IgnoreFileKind::Gitignore)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
     fn whitespace_is_trimmed_from_a_glob_line_and_refused_around_a_regex() {
-        let forklift = |content: &str| parse_ignore_lines(content, FILENAME_IGNORE, IgnoreFileKind::Forklift);
+        let forklift =
+            |content: &str| parse_ignore_lines(content, FILENAME_IGNORE, IgnoreFileKind::Forklift);
         // A whitespace-only line is no rule, in either file.
         for blank in [" ", "  ", "\u{00A0}"] {
             assert!(forklift(&format!("{}\n", blank)).unwrap().is_empty(), "{:?}", blank);
         }
-        assert!(parse_ignore_lines("   \n", FILENAME_GITIGNORE, IgnoreFileKind::Gitignore).unwrap().is_empty());
+        assert!(
+            parse_ignore_lines("   \n", FILENAME_GITIGNORE, IgnoreFileKind::Gitignore)
+                .unwrap()
+                .is_empty()
+        );
 
         // A glob line's trailing spaces are trimmed as git trims them, unless escaped.
         let rules = rules_of("a.log   \ntrail\\ \n");
         assert!(walk_excludes(&rules, &[], "a.log", false, false));
-        assert!(walk_excludes(&rules, &[], "trail ", false, false) && !walk_excludes(&rules, &[], "trail", false, false));
+        assert!(
+            walk_excludes(&rules, &[], "trail ", false, false)
+                && !walk_excludes(&rules, &[], "trail", false, false)
+        );
 
         // Whitespace around a regex is refused, naming the line, rather than trimmed or kept.
         for (content, line) in [("re:a\nre:b \n", 2), ("re: a\n", 1), ("!re:a\u{00A0}\n", 1)] {
             let error = forklift(content).unwrap_err();
-            assert!(error.contains(&format!("line {}: the regex", line)) && error.contains("starts or ends with whitespace"),
-                "{:?}: {}", content, error);
+            assert!(
+                error.contains(&format!("line {}: the regex", line))
+                    && error.contains("starts or ends with whitespace"),
+                "{:?}: {}",
+                content,
+                error
+            );
         }
         assert!(forklift("re:a \n").unwrap_err().contains(r"write it as \x20"));
         assert!(forklift("re:a\u{00A0}\n").unwrap_err().contains(r"write it as \x{A0}"));
 
         // A space inside a regex, or spelled as its escape, still matches.
         let rules = rules_of("re:a b\\.txt\nre:.*/\\x20x\n");
-        assert!(walk_excludes(&rules, &[], "a b.txt", false, false) && !walk_excludes(&rules, &[], "ab.txt", false, false));
-        assert!(walk_excludes(&rules, &[], "dir/ x", false, false) && !walk_excludes(&rules, &[], "dir/x", false, false));
+        assert!(
+            walk_excludes(&rules, &[], "a b.txt", false, false)
+                && !walk_excludes(&rules, &[], "ab.txt", false, false)
+        );
+        assert!(
+            walk_excludes(&rules, &[], "dir/ x", false, false)
+                && !walk_excludes(&rules, &[], "dir/x", false, false)
+        );
 
         // A CRLF file reads as its lines.
         assert_eq!(forklift("re:a\r\nb\r\n").unwrap().len(), 2);
@@ -7129,12 +8327,14 @@ pub(crate) mod tests {
 
     #[test]
     fn a_control_character_in_the_root_ignore_file_is_refused_and_a_leading_bom_is_skipped() {
-        let forklift = |content: &str| parse_ignore_lines(content, FILENAME_IGNORE, IgnoreFileKind::Forklift);
+        let forklift =
+            |content: &str| parse_ignore_lines(content, FILENAME_IGNORE, IgnoreFileKind::Forklift);
         // Each is refused wherever it stands, by code point, with the remedy that fits it. Bare-CR
         // line endings read as one line whose rules would never match; a format character makes
         // a rule silently dead, or display as another.
         for (content, c, remedy) in [
-            ("a\rb\n", "U+000D", "newline line endings"), ("re:a\r", "U+000D", "newline line endings"),
+            ("a\rb\n", "U+000D", "newline line endings"),
+            ("re:a\r", "U+000D", "newline line endings"),
             ("re:a\tb\n", "U+0009", r"write it as \t if the regex needs it"),
             ("a\tb\n", "U+0009", r"match it with a re: line that writes it as \t"),
             ("re:a\u{1b}b\n", "U+001B", r"write it as \x{1B}"),
@@ -7143,8 +8343,14 @@ pub(crate) mod tests {
             ("\u{FEFF}\u{FEFF}a\n", "U+FEFF", r"writes it as \x{FEFF}"),
         ] {
             let error = forklift(content).unwrap_err();
-            assert!(error.contains("line 1: the pattern") && error.contains(&format!("invisible or control character ({})", c))
-                && error.contains(remedy), "{:?}: {}", content, error);
+            assert!(
+                error.contains("line 1: the pattern")
+                    && error.contains(&format!("invisible or control character ({})", c))
+                    && error.contains(remedy),
+                "{:?}: {}",
+                content,
+                error
+            );
         }
 
         // A byte order mark is an encoding marker, not part of the first rule or comment.
@@ -7153,8 +8359,11 @@ pub(crate) mod tests {
         assert!(forklift("\u{FEFF}# note\n").unwrap().is_empty());
         // The format characters real names hold are not refused where a name holds them: the
         // joiners of an emoji sequence and of Persian script, the tags of a flag emoji.
-        for name in ["photos/\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}.jpg", "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}",
-                     "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}.png"] {
+        for name in [
+            "photos/\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}.jpg",
+            "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}",
+            "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}.png",
+        ] {
             let rules = rules_of(&format!("/{}\n", name));
             assert!(walk_excludes(&rules, &[], name, false, false), "{:?}", name);
             let rules = rules_of(&format!("re:{}\n", regex::escape(name)));
@@ -7163,13 +8372,25 @@ pub(crate) mod tests {
         // Anywhere else they are invisible text that leaves the rule dead or disguised, as is a
         // soft hyphen, which hyphenated copied text leaves behind.
         for (content, c) in [
-            ("build\u{E0062}\u{E0075}\u{E007F}\n", "U+E0062"), ("build\u{1F3F4}\u{E0062}\n", "U+E0062"),
-            ("\u{1F3F4}\u{E0067}\u{E007F}\u{E0062}\n", "U+E0067"), ("build\u{200D}\n", "U+200D"),
-            ("\u{200C}build\n", "U+200C"), ("a\u{200D}\u{200D}b\n", "U+200D"), ("re:build\u{200D}\n", "U+200D"),
-            ("re:\u{200C}build\n", "U+200C"), ("src/\u{200D}gen\n", "U+200D"), ("a\u{200D}b\n", "U+200D"), ("co\u{AD}op\n", "U+00AD"),
+            ("build\u{E0062}\u{E0075}\u{E007F}\n", "U+E0062"),
+            ("build\u{1F3F4}\u{E0062}\n", "U+E0062"),
+            ("\u{1F3F4}\u{E0067}\u{E007F}\u{E0062}\n", "U+E0067"),
+            ("build\u{200D}\n", "U+200D"),
+            ("\u{200C}build\n", "U+200C"),
+            ("a\u{200D}\u{200D}b\n", "U+200D"),
+            ("re:build\u{200D}\n", "U+200D"),
+            ("re:\u{200C}build\n", "U+200C"),
+            ("src/\u{200D}gen\n", "U+200D"),
+            ("a\u{200D}b\n", "U+200D"),
+            ("co\u{AD}op\n", "U+00AD"),
         ] {
             let error = forklift(content).unwrap_err();
-            assert!(error.contains(&format!("invisible or control character ({})", c)), "{:?}: {}", content, error);
+            assert!(
+                error.contains(&format!("invisible or control character ({})", c)),
+                "{:?}: {}",
+                content,
+                error
+            );
         }
 
         // Past the start of the file it is no encoding marker, and is refused.
@@ -7177,7 +8398,16 @@ pub(crate) mod tests {
         assert!(error.contains("line 2: the pattern") && error.contains("(U+FEFF)"), "{}", error);
 
         // A `.gitignore` refuses none of these: it means in forklift what it means in git.
-        assert_eq!(parse_ignore_lines("a\tb\nbuild\u{200B}\n", FILENAME_GITIGNORE, IgnoreFileKind::Gitignore).unwrap().len(), 2);
+        assert_eq!(
+            parse_ignore_lines(
+                "a\tb\nbuild\u{200B}\n",
+                FILENAME_GITIGNORE,
+                IgnoreFileKind::Gitignore
+            )
+            .unwrap()
+            .len(),
+            2
+        );
     }
 
     #[test]
@@ -7185,7 +8415,8 @@ pub(crate) mod tests {
         // The loose half of the content-hash verification guarantee: a loose file whose bytes decompress cleanly but do not hash to
         // the address they are stored under (a torn or tampered file). The read must error rather
         // than silently hand back the wrong content.
-        let temp = std::env::temp_dir().join(format!("forklift-loose-corrupt-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-loose-corrupt-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -7199,7 +8430,11 @@ pub(crate) mod tests {
         write_object_to_file(&DurablePath::loose_object(&hash_a).unwrap(), compressed_b).unwrap();
 
         let result = retrieve_object_by_hash(&hash_a);
-        assert!(result.is_err(), "a loose file that hashes wrong must fail the read, got {:?}", result);
+        assert!(
+            result.is_err(),
+            "a loose file that hashes wrong must fail the read, got {:?}",
+            result
+        );
         assert!(result.unwrap_err().contains("corrupt"), "the error should name the corruption");
 
         remove_dir_all(&temp).ok();
@@ -7210,7 +8445,8 @@ pub(crate) mod tests {
     // Mutation: count a registry that fails to load as no holders → the cause is None, red.
     #[test]
     fn a_pack_registry_that_cannot_be_loaded_leaves_an_absence_undecided() {
-        let temp = std::env::temp_dir().join(format!("forklift-absent-registry-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-absent-registry-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -7221,7 +8457,8 @@ pub(crate) mod tests {
         assert_eq!(cause, None, "{}", why);
         assert!(matches!(ReadFault::of(cause), ReadFault::Decided(Decided::Absent)), "{}", why);
 
-        let _failing = crate::util::pack_utils::fail_unindexed_holders("the pack registry could not be read");
+        let _failing =
+            crate::util::pack_utils::fail_unindexed_holders("the pack registry could not be read");
         for absence in [Absence::Named, Absence::History] {
             let (why, cause) = read_object_as_classified(&hash, absence).unwrap_err();
             assert_eq!(cause, Some(Unreadable::Other), "{:?}: {}", absence, why);
@@ -7265,8 +8502,11 @@ pub(crate) mod tests {
             let mut final_path = PathBuf::from(&folder);
             final_path.push(&file_name);
 
-            assert_eq!(hash_from_object_path(&final_path), Some(hash.clone()),
-                "must recover the exact hash \"{hash}\" that produced this path");
+            assert_eq!(
+                hash_from_object_path(&final_path),
+                Some(hash.clone()),
+                "must recover the exact hash \"{hash}\" that produced this path"
+            );
         }
     }
 
@@ -7279,13 +8519,18 @@ pub(crate) mod tests {
     /// (macOS, Windows).
     #[test]
     fn a_respelled_loose_entry_resolves_only_where_the_lowercase_path_opens_it() {
-        let temp = std::env::temp_dir().join(format!("forklift-respelled-entry-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-respelled-entry-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(temp.join("ab")).unwrap();
         std::fs::write(temp.join("ab").join("cdef"), b"object").unwrap();
 
         let lower = Some(("ab".to_string(), "cdef".to_string()));
-        assert_eq!(canonical_loose_entry(&temp.join("ab"), "cdef"), lower, "lowercase is its own spelling");
+        assert_eq!(
+            canonical_loose_entry(&temp.join("ab"), "cdef"),
+            lower,
+            "lowercase is its own spelling"
+        );
 
         rename(temp.join("ab"), temp.join("AB")).unwrap();
         rename(temp.join("AB").join("cdef"), temp.join("AB").join("CdEf")).unwrap();
@@ -7297,8 +8542,11 @@ pub(crate) mod tests {
         if !folds {
             std::fs::create_dir_all(temp.join("ab")).unwrap();
             std::fs::write(temp.join("ab").join("cdef"), b"another file").unwrap();
-            assert_eq!(canonical_loose_entry(&temp.join("AB"), "CdEf"), None,
-                "a lowercase entry beside it is not this entry");
+            assert_eq!(
+                canonical_loose_entry(&temp.join("AB"), "CdEf"),
+                None,
+                "a lowercase entry beside it is not this entry"
+            );
         }
 
         remove_dir_all(&temp).ok();
@@ -7330,8 +8578,11 @@ pub(crate) mod tests {
         assert_eq!(hash_from_object_path(&cases[0]), Some("abcdef".to_string()));
 
         for path in &cases[1..] {
-            assert_eq!(hash_from_object_path(path), None,
-                "must reject {path:?} instead of returning a garbage hash");
+            assert_eq!(
+                hash_from_object_path(path),
+                None,
+                "must reject {path:?} instead of returning a garbage hash"
+            );
         }
     }
 
@@ -7363,7 +8614,10 @@ pub(crate) mod tests {
 
         let outer = real_syncs();
         assert!(fsync_enabled(), "a guard turns syncs on");
-        assert!(std::thread::spawn(fsync_enabled).join().unwrap(), "on a thread the test spawns too");
+        assert!(
+            std::thread::spawn(fsync_enabled).join().unwrap(),
+            "on a thread the test spawns too"
+        );
         drop(real_syncs());
         assert!(fsync_enabled(), "dropping a nested guard leaves the outer one's syncs on");
         drop(outer);
@@ -7408,8 +8662,15 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&temp).unwrap();
 
         let _guard = SyncDirFaultGuard::recording();
-        assert!(sync_dir(&temp).is_ok(), "a successful sync must still succeed while only recording");
-        assert_eq!(sync_dir_attempts(), vec![temp.clone()], "the attempted path must still be observed");
+        assert!(
+            sync_dir(&temp).is_ok(),
+            "a successful sync must still succeed while only recording"
+        );
+        assert_eq!(
+            sync_dir_attempts(),
+            vec![temp.clone()],
+            "the attempted path must still be observed"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -7421,7 +8682,8 @@ pub(crate) mod tests {
         // and the rename leaves only that temp file — never a truncated file at the object's real
         // path. A reader keys on the hash, so that debris must be invisible: the object does not
         // exist, and a genuine object at the same address still reads back cleanly alongside it.
-        let temp = std::env::temp_dir().join(format!("forklift-interrupted-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-interrupted-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -7436,7 +8698,10 @@ pub(crate) mod tests {
         std::fs::write(&debris, b"half-written, never renamed").unwrap();
 
         assert!(!does_object_exist(&hash).unwrap(), "temp debris must not read as an object");
-        assert!(retrieve_object_by_hash(&hash).is_err(), "a never-renamed object must not be readable");
+        assert!(
+            retrieve_object_by_hash(&hash).is_err(),
+            "a never-renamed object must not be readable"
+        );
 
         // Now the real object lands; the leftover temp must not have disturbed it.
         let compressed = zstd::encode_all(content.as_slice(), 0).unwrap();
@@ -7470,7 +8735,8 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"second");
 
         // No `.tmp*` sibling is left behind once the rename has consumed it.
-        let leftovers: Vec<_> = std::fs::read_dir(target.parent().unwrap()).unwrap()
+        let leftovers: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
             .collect();
@@ -7490,11 +8756,18 @@ pub(crate) mod tests {
         // other cases need no session open, so they take the lock the one test here that opens a
         // session holds.
         let _serial = lock_taint_activation();
-        let temp = std::env::temp_dir().join(format!("forklift-atomic-failed-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-atomic-failed-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
 
-        enum Step { Write, StagedWrite, Rename }
-        for (name, step) in [("write", Step::Write), ("staged write", Step::StagedWrite), ("rename", Step::Rename)] {
+        enum Step {
+            Write,
+            StagedWrite,
+            Rename,
+        }
+        for (name, step) in
+            [("write", Step::Write), ("staged write", Step::StagedWrite), ("rename", Step::Rename)]
+        {
             let folder = temp.join(name);
             std::fs::create_dir_all(&folder).unwrap();
             let target = folder.join("value");
@@ -7511,7 +8784,11 @@ pub(crate) mod tests {
                         let temp = UnpublishedTemp::new(temp_path_for(&target).unwrap());
                         stage_write(&mut pending, temp, &target, b"bytes the disk has no room for")
                     };
-                    assert!(pending.is_empty(), "a failed staged write joins no list: {:?}", pending);
+                    assert!(
+                        pending.is_empty(),
+                        "a failed staged write joins no list: {:?}",
+                        pending
+                    );
                     staged
                 }
                 Step::Rename => {
@@ -7521,13 +8798,27 @@ pub(crate) mod tests {
                     std::fs::write(target.join("inside"), b"x").unwrap();
                     write_file_atomically(&scratch_file(&target), b"bytes with nowhere to go")
                 }
-            }.expect_err("the write fails");
+            }
+            .expect_err("the write fails");
 
             match step {
-                Step::Write | Step::StagedWrite => assert!(error.contains("No space left on device (injected)"), "{}: got {}", name, error),
-                Step::Rename => assert!(error.contains("Error while moving file into place"), "{}: got {}", name, error),
+                Step::Write | Step::StagedWrite => assert!(
+                    error.contains("No space left on device (injected)"),
+                    "{}: got {}",
+                    name,
+                    error
+                ),
+                Step::Rename => assert!(
+                    error.contains("Error while moving file into place"),
+                    "{}: got {}",
+                    name,
+                    error
+                ),
             }
-            let left: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            let left: Vec<_> = std::fs::read_dir(&folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
             let expected: Vec<std::ffi::OsString> = match step {
                 Step::Rename => vec!["value".into()],
                 _ => Vec::new(),
@@ -7556,8 +8847,10 @@ pub(crate) mod tests {
         let first = retrieve_object_by_hash_shared(&hash).unwrap();
         let second = retrieve_object_by_hash_shared(&hash).unwrap();
         assert_eq!(*first, content);
-        assert!(std::sync::Arc::ptr_eq(&first, &second),
-                "a cache hit must share the one cached allocation, not copy it");
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &second),
+            "a cache hit must share the one cached allocation, not copy it"
+        );
 
         // The owned-bytes wrapper still yields correct, independent bytes (copied off the lock).
         assert_eq!(retrieve_object_by_hash(&hash).unwrap(), content);
@@ -7625,8 +8918,10 @@ pub(crate) mod tests {
 
         {
             let _b = StorageRootScope::enter(&temp_b);
-            assert!(retrieve_object_by_hash_shared(&hash).is_err(),
-                    "warehouse B must not be served warehouse A's cached object");
+            assert!(
+                retrieve_object_by_hash_shared(&hash).is_err(),
+                "warehouse B must not be served warehouse A's cached object"
+            );
         }
 
         remove_dir_all(&temp_a).ok();
@@ -7645,7 +8940,8 @@ pub(crate) mod tests {
         // can be shared via `Arc` across parallel workers — its doc comment promises a second
         // call is a harmless no-op, since the first `finish` already took every staged write out
         // of `pending`. This is also what makes `Drop` safe to run unconditionally afterwards.
-        let temp = std::env::temp_dir().join(format!("forklift-writebatch-idempotent-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-writebatch-idempotent-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -7659,8 +8955,11 @@ pub(crate) mod tests {
 
         // A second `finish` on the same batch must succeed and change nothing further.
         batch.finish().unwrap();
-        assert_eq!(std::fs::read(&target).unwrap(), b"batch content",
-            "a second finish must not disturb the already-published content");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"batch content",
+            "a second finish must not disturb the already-published content"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -7669,7 +8968,8 @@ pub(crate) mod tests {
     fn write_batch_dropped_without_finish_removes_every_staged_temp_and_publishes_nothing() {
         // Abort semantics, exactly like `BulkStoreSession`: a batch dropped without `finish` must
         // remove its staged temp files and must never let the final name come into existence.
-        let temp = std::env::temp_dir().join(format!("forklift-writebatch-abort-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-writebatch-abort-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -7683,25 +8983,32 @@ pub(crate) mod tests {
             // `batch` drops here without `finish` being called.
         }
 
-        assert!(!target_a.exists() && !target_b.exists(),
-            "a dropped batch must never publish its staged writes");
+        assert!(
+            !target_a.exists() && !target_b.exists(),
+            "a dropped batch must never publish its staged writes"
+        );
 
         let leftovers: Vec<_> = std::fs::read_dir(&temp).unwrap().filter_map(|e| e.ok()).collect();
-        assert!(leftovers.is_empty(), "a dropped batch must remove every staged temp, found {:?}",
-            leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>());
+        assert!(
+            leftovers.is_empty(),
+            "a dropped batch must remove every staged temp, found {:?}",
+            leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>()
+        );
 
         remove_dir_all(&temp).ok();
     }
 
     #[test]
-    fn write_batch_concurrent_stage_of_the_same_final_path_ends_with_the_file_intact_and_no_leftover_temps() {
+    fn write_batch_concurrent_stage_of_the_same_final_path_ends_with_the_file_intact_and_no_leftover_temps()
+     {
         // The duplicate-hash race `stage`'s doc comment allows for: several parallel tree-build
         // workers can legitimately build the *same* content-addressed object (e.g. two identical
         // empty-looking directories) and all stage a write to the same final path before any of
         // them is renamed. `finish` must still end with the final file present and correct, and
         // — since every staged temp is individually consumed by its own rename, even when several
         // renames target the same destination — with none of the (many) temp files left behind.
-        let temp = std::env::temp_dir().join(format!("forklift-writebatch-duprace-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-writebatch-duprace-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -7728,13 +9035,16 @@ pub(crate) mod tests {
         assert!(target.exists(), "finish must publish the contested target");
         assert_eq!(std::fs::read(&target).unwrap(), content);
 
-        let leftovers: Vec<_> = std::fs::read_dir(&temp).unwrap()
+        let leftovers: Vec<_> = std::fs::read_dir(&temp)
+            .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.path() != target)
             .collect();
-        assert!(leftovers.is_empty(),
+        assert!(
+            leftovers.is_empty(),
             "every staged temp (200 racers) must be consumed by its own rename, found {:?}",
-            leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>());
+            leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>()
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -7749,12 +9059,18 @@ pub(crate) mod tests {
         let target = DurablePath::loose_object("abcdef").unwrap();
 
         assert!(batch.reserve_final_path(&target), "the first reservation must win");
-        assert!(!batch.reserve_final_path(&target), "a second reservation for the same path must lose");
+        assert!(
+            !batch.reserve_final_path(&target),
+            "a second reservation for the same path must lose"
+        );
         assert!(!batch.reserve_final_path(&target), "losing is permanent, not just once");
 
         // An unrelated path is entirely unaffected.
         let other = DurablePath::loose_object("ab0000").unwrap();
-        assert!(batch.reserve_final_path(&other), "a different path must still win its own reservation");
+        assert!(
+            batch.reserve_final_path(&other),
+            "a different path must still win its own reservation"
+        );
     }
 
     #[test]
@@ -7775,8 +9091,11 @@ pub(crate) mod tests {
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
 
-        assert_eq!(wins.iter().filter(|w| **w).count(), 1,
-            "exactly one of 200 concurrent reservations for the same path must win");
+        assert_eq!(
+            wins.iter().filter(|w| **w).count(),
+            1,
+            "exactly one of 200 concurrent reservations for the same path must win"
+        );
     }
 
     #[test]
@@ -7784,7 +9103,8 @@ pub(crate) mod tests {
         // `stage` populate the same reservation set `reserve_final_path`
         // checks — a caller that stages a path directly (not through `reserve_final_path` first)
         // still blocks a later reservation attempt for that same path.
-        let temp = std::env::temp_dir().join(format!("forklift-writebatch-reserve-stage-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-writebatch-reserve-stage-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -7792,8 +9112,10 @@ pub(crate) mod tests {
         let batch = WriteBatch::new();
         batch.stage(&scratch_file(&target), b"content").unwrap();
 
-        assert!(!batch.reserve_final_path(&scratch_file(&target)),
-            "a path already staged directly must read as already reserved");
+        assert!(
+            !batch.reserve_final_path(&scratch_file(&target)),
+            "a path already staged directly must read as already reserved"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -7804,7 +9126,8 @@ pub(crate) mod tests {
         // reused for a second round after a successful `finish` must not have the first round's
         // reservations linger and block the second round's otherwise-unrelated write to the same
         // path (e.g. a rewrite of the same file in a later, independent batch).
-        let temp = std::env::temp_dir().join(format!("forklift-writebatch-reserve-reuse-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-writebatch-reserve-reuse-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -7817,8 +9140,10 @@ pub(crate) mod tests {
 
         // A fresh reservation for the same path in the *same* batch instance, after `finish`,
         // must win again — the first round is over and published.
-        assert!(batch.reserve_final_path(&scratch_file(&target)),
-            "a path must be reservable again after the batch that staged it has finished");
+        assert!(
+            batch.reserve_final_path(&scratch_file(&target)),
+            "a path must be reservable again after the batch that staged it has finished"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -7830,7 +9155,8 @@ pub(crate) mod tests {
         // producer for that path already stood down. Publishing the rest anyway would let a
         // downstream caller durably name a blob that was never written — `finish` must refuse
         // the whole batch instead, and (like every failed finish) discard what was staged.
-        let temp = std::env::temp_dir().join(format!("forklift-writebatch-leak-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-writebatch-leak-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -7841,15 +9167,21 @@ pub(crate) mod tests {
         batch.stage(&scratch_file(&staged), b"complete content").unwrap();
 
         let error = batch.finish().unwrap_err();
-        assert!(error.contains("promised-but-never-staged"),
-            "the error must name the leaked path, got: {}", error);
+        assert!(
+            error.contains("promised-but-never-staged"),
+            "the error must name the leaked path, got: {}",
+            error
+        );
 
         // The leak is caught before the barrier: nothing was renamed, and the staged temp is
         // gone — the batch is discarded wholesale, not held for selective publishing.
         assert!(!staged.exists(), "a leaked reservation must keep the whole batch unpublished");
         let leftovers: Vec<_> = std::fs::read_dir(&temp).unwrap().filter_map(|e| e.ok()).collect();
-        assert!(leftovers.is_empty(), "a failed finish must remove every staged temp, found {:?}",
-            leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>());
+        assert!(
+            leftovers.is_empty(),
+            "a failed finish must remove every staged temp, found {:?}",
+            leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>()
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -7866,7 +9198,8 @@ pub(crate) mod tests {
         // would still produce a message in the "right" order about half the time. Enough entries
         // make that false pass negligible: about 1 in 8! (~1/40320) even under a uniform-random
         // order, and `HashSet` iteration order is not adversarial.
-        let temp = std::env::temp_dir().join(format!("forklift-writebatch-leak-detail-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-writebatch-leak-detail-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -7885,15 +9218,24 @@ pub(crate) mod tests {
         let mut expected_order: Vec<String> =
             leaked.iter().map(|p| p.to_string_lossy().to_string()).collect();
         expected_order.sort();
-        let positions: Vec<usize> = expected_order.iter()
-            .map(|p| error.find(p.as_str())
-                .unwrap_or_else(|| panic!("the error must name every leaked path, missing {}: {}", p, error)))
+        let positions: Vec<usize> = expected_order
+            .iter()
+            .map(|p| {
+                error.find(p.as_str()).unwrap_or_else(|| {
+                    panic!("the error must name every leaked path, missing {}: {}", p, error)
+                })
+            })
             .collect();
-        assert!(positions.windows(2).all(|w| w[0] < w[1]),
-            "leaked paths must appear in the message in sorted order, got: {}", error);
+        assert!(
+            positions.windows(2).all(|w| w[0] < w[1]),
+            "leaked paths must appear in the message in sorted order, got: {}",
+            error
+        );
 
-        assert!(!error.contains("mmm-staged"),
-            "a path that was actually staged must not be reported as missing");
+        assert!(
+            !error.contains("mmm-staged"),
+            "a path that was actually staged must not be reported as missing"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -7905,8 +9247,10 @@ pub(crate) mod tests {
         let batch = WriteBatch::new();
         assert!(batch.reserve_final_path(&DurablePath::loose_object("abcdef").unwrap()));
 
-        assert!(batch.finish().is_err(),
-            "a reservation with nothing staged at all must still refuse to finish");
+        assert!(
+            batch.finish().is_err(),
+            "a reservation with nothing staged at all must still refuse to finish"
+        );
 
         // The failure drained the reservation set with everything else, so the batch is clean
         // for a full retry: a second finish (with nothing re-staged) is an ordinary empty Ok.
@@ -7919,7 +9263,8 @@ pub(crate) mod tests {
         // survives, so a retry re-stages *everything* from source — which requires the failure
         // to have drained the reservation set too, or the retry's own `reserve_final_path`
         // would read the dead round's reservations as "already handled" and stand down again.
-        let temp = std::env::temp_dir().join(format!("forklift-writebatch-retry-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-writebatch-retry-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -7930,8 +9275,10 @@ pub(crate) mod tests {
         batch.stage(&scratch_file(&steady), b"round one").unwrap();
         batch.finish().unwrap_err();
 
-        assert!(batch.reserve_final_path(&scratch_file(&flaky)),
-            "a retry must be able to win the reservation the failed round left behind");
+        assert!(
+            batch.reserve_final_path(&scratch_file(&flaky)),
+            "a retry must be able to win the reservation the failed round left behind"
+        );
         batch.stage(&scratch_file(&flaky), b"second round, staged this time").unwrap();
         batch.stage(&scratch_file(&steady), b"round two").unwrap();
         batch.finish().unwrap();
@@ -7951,7 +9298,8 @@ pub(crate) mod tests {
         // `run_write_barrier`'s fix for the data-loss window this closes) the directory of every
         // entry renamed before the failure is best-effort fsynced before this call returns —
         // not just visible, but no less durable than the same crash point would leave it.
-        let temp = std::env::temp_dir().join(format!("forklift-writebatch-partway-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-writebatch-partway-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -7966,21 +9314,31 @@ pub(crate) mod tests {
         std::fs::create_dir_all(blocked.join("occupant")).unwrap();
 
         let error = batch.finish().unwrap_err();
-        assert!(error.contains("rename-target-blocked"),
-            "the error must name the failing rename, got: {}", error);
+        assert!(
+            error.contains("rename-target-blocked"),
+            "the error must name the failing rename, got: {}",
+            error
+        );
 
-        assert_eq!(std::fs::read(&first).unwrap(), b"landed",
-            "an entry renamed before the failure stays visible — the set is not atomic");
+        assert_eq!(
+            std::fs::read(&first).unwrap(),
+            b"landed",
+            "an entry renamed before the failure stays visible — the set is not atomic"
+        );
         assert!(blocked.is_dir(), "the blocked entry must not have been published");
 
         // Every temp is gone: the visible-first entry's was consumed by its rename, the blocked
         // entry's was removed by the failure path.
-        let temps: Vec<_> = std::fs::read_dir(&temp).unwrap()
+        let temps: Vec<_> = std::fs::read_dir(&temp)
+            .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
             .collect();
-        assert!(temps.is_empty(), "a failed finish must remove every remaining temp, found {:?}",
-            temps.iter().map(|e| e.file_name()).collect::<Vec<_>>());
+        assert!(
+            temps.is_empty(),
+            "a failed finish must remove every remaining temp, found {:?}",
+            temps.iter().map(|e| e.file_name()).collect::<Vec<_>>()
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -7996,7 +9354,8 @@ pub(crate) mod tests {
         // file state either way), so on Unix (where `fsync_dir_data` exists — see its own doc
         // comment) this also asserts against its attempt log and `DIR_SYNC_COUNT` that every
         // directory was actually handed to the kernel, not just renamed into.
-        let temp = std::env::temp_dir().join(format!("forklift-writebatch-multidir-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-writebatch-multidir-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -8006,7 +9365,9 @@ pub(crate) mod tests {
         }
 
         let batch = WriteBatch::new();
-        let targets: Vec<_> = dirs.iter().enumerate()
+        let targets: Vec<_> = dirs
+            .iter()
+            .enumerate()
             .map(|(i, dir)| {
                 let target = dir.join("object");
                 let content = format!("content for directory {}", i);
@@ -8035,12 +9396,17 @@ pub(crate) mod tests {
         {
             let attempts = dir_sync_attempts();
             for dir in &dirs {
-                assert!(attempts.contains(dir),
+                assert!(
+                    attempts.contains(dir),
                     "every touched directory must actually be fsynced, missing {:?} from attempts {:?}",
-                    dir, attempts);
+                    dir,
+                    attempts
+                );
             }
-            assert!(dir_sync_count() >= count_before + dirs.len() as u64,
-                "the directory-fsync counter must advance by at least one per distinct directory");
+            assert!(
+                dir_sync_count() >= count_before + dirs.len() as u64,
+                "the directory-fsync counter must advance by at least one per distinct directory"
+            );
         }
 
         remove_dir_all(&temp).ok();
@@ -8066,7 +9432,8 @@ pub(crate) mod tests {
         // multi-entry shape the early sync actually has to handle in practice — the proof that the
         // sync itself ran (rather than the file just happening to already be on disk) is the
         // attempt log below, not the directory layout.
-        let temp = std::env::temp_dir().join(format!("forklift-writebatch-earlysync-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-writebatch-earlysync-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -8089,16 +9456,23 @@ pub(crate) mod tests {
         let _guard = DirSyncFaultGuard::recording();
 
         let error = batch.finish().unwrap_err();
-        assert!(error.contains("blocked"), "the error must name the failing rename, got: {}", error);
+        assert!(
+            error.contains("blocked"),
+            "the error must name the failing rename, got: {}",
+            error
+        );
 
         // The attempt log is thread-local and per-guard, so — unlike `dir_sync_count`, a
         // process-global counter any concurrently running test could also advance — this proves
         // specifically that *this* test's `dir_a` was fsynced, not just that some fsync happened
         // somewhere in the process.
         let attempts = dir_sync_attempts();
-        assert!(attempts.contains(&dir_a),
+        assert!(
+            attempts.contains(&dir_a),
             "the directory of the entry already renamed before the failure must be fsynced \
-            before finish returns, attempts: {:?}", attempts);
+            before finish returns, attempts: {:?}",
+            attempts
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -8111,7 +9485,8 @@ pub(crate) mod tests {
         // not stop the others from being attempted. Three directories with the middle one armed
         // to fail proves the loop does not stop at the first failure — a `?`-short-circuit would
         // leave the last directory never attempted at all.
-        let temp = std::env::temp_dir().join(format!("forklift-writebatch-besteffort-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-writebatch-besteffort-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -8131,21 +9506,31 @@ pub(crate) mod tests {
         let _guard = DirSyncFaultGuard::failing("beta");
 
         let error = batch.finish().unwrap_err();
-        assert!(error.contains("injected directory-sync failure"),
-            "the error must surface the injected fsync failure, got: {}", error);
+        assert!(
+            error.contains("injected directory-sync failure"),
+            "the error must surface the injected fsync failure, got: {}",
+            error
+        );
 
         let attempts = dir_sync_attempts();
         for dir in &dirs {
-            assert!(attempts.contains(dir),
+            assert!(
+                attempts.contains(dir),
                 "every touched directory must be attempted even after another one failed, \
-                missing {:?} from attempts {:?}", dir, attempts);
+                missing {:?} from attempts {:?}",
+                dir,
+                attempts
+            );
         }
 
         // The renames themselves already succeeded (only the directory fsync was sabotaged), so
         // every entry is visible despite the failed `finish` — matching `finish`'s `# Returns`
         // for the trailing-sync-failure case.
         for target in &targets {
-            assert!(target.exists(), "a trailing directory-sync failure must not un-rename anything");
+            assert!(
+                target.exists(),
+                "a trailing directory-sync failure must not un-rename anything"
+            );
         }
 
         remove_dir_all(&temp).ok();
@@ -8159,7 +9544,8 @@ pub(crate) mod tests {
         // the other way around — `run_write_barrier`'s format string bakes this in
         // (`rename_error` first, `sync_error` parenthetically after), and a caller matching on
         // error text must see the rename failure it actually needs to react to up front.
-        let temp = std::env::temp_dir().join(format!("forklift-writebatch-precedence-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-writebatch-precedence-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
 
@@ -8181,13 +9567,22 @@ pub(crate) mod tests {
 
         let error = batch.finish().unwrap_err();
 
-        let rename_pos = error.find("Error while moving file into place")
+        let rename_pos = error
+            .find("Error while moving file into place")
             .unwrap_or_else(|| panic!("the rename error must be present, got: {}", error));
-        let sync_pos = error.find("injected directory-sync failure")
+        let sync_pos = error
+            .find("injected directory-sync failure")
             .unwrap_or_else(|| panic!("the appended sync error must be present, got: {}", error));
-        assert!(rename_pos < sync_pos,
-            "the rename error must lead the message, with the sync error appended after it, got: {}", error);
-        assert_eq!(rename_pos, 0, "the rename error must be at the very start of the message, got: {}", error);
+        assert!(
+            rename_pos < sync_pos,
+            "the rename error must lead the message, with the sync error appended after it, got: {}",
+            error
+        );
+        assert_eq!(
+            rename_pos, 0,
+            "the rename error must be at the very start of the message, got: {}",
+            error
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -8209,7 +9604,8 @@ pub(crate) mod tests {
     /// A fresh, empty storage root for the folder-chain tests below.
     #[cfg(unix)]
     fn chain_test_root(name: &str) -> PathBuf {
-        let temp = std::env::temp_dir().join(format!("forklift-chain-{}-{}", name, std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-chain-{}-{}", name, std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         temp
@@ -8235,11 +9631,19 @@ pub(crate) mod tests {
 
         let attempts = dir_sync_attempts();
         for folder in [shard.clone(), forklift.join("objects"), forklift.clone()] {
-            assert_eq!(attempts.iter().filter(|attempt| **attempt == folder).count(), 1,
-                "{:?} must be synced exactly once, attempts {:?}", folder, attempts);
+            assert_eq!(
+                attempts.iter().filter(|attempt| **attempt == folder).count(),
+                1,
+                "{:?} must be synced exactly once, attempts {:?}",
+                folder,
+                attempts
+            );
         }
-        assert!(attempts.iter().all(|attempt| attempt.starts_with(&forklift)),
-            "nothing above the storage root may be synced, attempts {:?}", attempts);
+        assert!(
+            attempts.iter().all(|attempt| attempt.starts_with(&forklift)),
+            "nothing above the storage root may be synced, attempts {:?}",
+            attempts
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -8259,12 +9663,16 @@ pub(crate) mod tests {
         let _guard = SyncDirFaultGuard::recording();
         sync_dir(&folder).unwrap();
 
-        assert_eq!(sync_dir_attempts(), vec![
-            forklift.join("pallets").join("team"),
-            forklift.join("pallets"),
-            forklift.clone(),
-            folder.clone(),
-        ], "every folder up to the root, then the folder itself last");
+        assert_eq!(
+            sync_dir_attempts(),
+            vec![
+                forklift.join("pallets").join("team"),
+                forklift.join("pallets"),
+                forklift.clone(),
+                folder.clone(),
+            ],
+            "every folder up to the root, then the folder itself last"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -8296,7 +9704,11 @@ pub(crate) mod tests {
         let _guard = SyncDirFaultGuard::recording();
         sync_dir(&forklift).unwrap();
 
-        assert_eq!(sync_dir_attempts(), vec![forklift.clone()], "the warehouse folder above is outside the root");
+        assert_eq!(
+            sync_dir_attempts(),
+            vec![forklift.clone()],
+            "the warehouse folder above is outside the root"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -8307,9 +9719,14 @@ pub(crate) mod tests {
         // A clone's resume sweep spells its folders from the target it was given, which need
         // not match the CLI's relative storage root; it passes that root as the bound. Nothing
         // is created: each folder is recorded, then fails to open.
-        let root = std::env::temp_dir().join(format!("forklift-chain-own-{}", std::process::id())).join(".forklift");
+        let root = std::env::temp_dir()
+            .join(format!("forklift-chain-own-{}", std::process::id()))
+            .join(".forklift");
         let folder = root.join("objects").join("44");
-        assert!(ancestors_to_storage_root(&folder).is_empty(), "this test needs the bound to come from the caller");
+        assert!(
+            ancestors_to_storage_root(&folder).is_empty(),
+            "this test needs the bound to come from the caller"
+        );
 
         let _guard = SyncDirFaultGuard::recording();
         let _ = sync_dir_within(&folder, &root);
@@ -8330,7 +9747,11 @@ pub(crate) mod tests {
         let error = sync_dir(&folder).unwrap_err();
 
         assert!(error.contains("pallets"), "got: {}", error);
-        assert_eq!(sync_dir_attempts().last(), Some(&folder), "the folder itself must still be attempted");
+        assert_eq!(
+            sync_dir_attempts().last(),
+            Some(&folder),
+            "the folder itself must still be attempted"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -8348,7 +9769,10 @@ pub(crate) mod tests {
         sync_folders_before_flushed_write(&BTreeSet::from([folder.clone()])).unwrap();
 
         let attempts: BTreeSet<PathBuf> = dir_sync_attempts().into_iter().collect();
-        assert_eq!(attempts, BTreeSet::from([folder, forklift.join("inventory"), forklift.clone()]));
+        assert_eq!(
+            attempts,
+            BTreeSet::from([folder, forklift.join("inventory"), forklift.clone()])
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -8394,7 +9818,8 @@ pub(crate) mod tests {
         batch.finish().unwrap_err();
 
         let state = taint_utils::read_taints(&forklift).unwrap();
-        let expected: BTreeSet<PathBuf> = [PathBuf::from("objects/44/441a2e45")].into_iter().collect();
+        let expected: BTreeSet<PathBuf> =
+            [PathBuf::from("objects/44/441a2e45")].into_iter().collect();
         assert_eq!(state.recorded, expected);
 
         remove_dir_all(&temp).ok();
@@ -8424,7 +9849,8 @@ pub(crate) mod tests {
         assert!(error.contains("objects"), "got: {}", error);
 
         let state = taint_utils::read_taints(&forklift).unwrap();
-        let expected: BTreeSet<PathBuf> = [PathBuf::from("objects/44/441a2e45")].into_iter().collect();
+        let expected: BTreeSet<PathBuf> =
+            [PathBuf::from("objects/44/441a2e45")].into_iter().collect();
         assert_eq!(state.recorded, expected);
 
         remove_dir_all(&temp).ok();
@@ -8440,7 +9866,8 @@ pub(crate) mod tests {
         let _serial = lock_taint_activation();
         taint_utils::activate();
 
-        let temp = std::env::temp_dir().join(format!("forklift-taint-trailing-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-taint-trailing-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -8465,12 +9892,14 @@ pub(crate) mod tests {
 
         let state = taint_utils::read_taints(&forklift).unwrap();
         assert!(!state.torn, "a freshly recorded taint must not read as torn");
-        let expected: BTreeSet<PathBuf> = [
-            PathBuf::from("objects/aa/a1fa"),
-            PathBuf::from("objects/bb/be7a"),
-        ].into_iter().collect();
-        assert_eq!(state.recorded, expected,
-            "the taint must record exactly the batch's final paths, root-relative");
+        let expected: BTreeSet<PathBuf> =
+            [PathBuf::from("objects/aa/a1fa"), PathBuf::from("objects/bb/be7a")]
+                .into_iter()
+                .collect();
+        assert_eq!(
+            state.recorded, expected,
+            "the taint must record exactly the batch's final paths, root-relative"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -8495,7 +9924,8 @@ pub(crate) mod tests {
         let _serial = lock_taint_activation();
         taint_utils::activate();
 
-        let temp = std::env::temp_dir().join(format!("forklift-heal-batched-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-heal-batched-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -8520,8 +9950,10 @@ pub(crate) mod tests {
 
         let inode_alpha_before = std::fs::metadata(&alpha).map(|m| m.ino()).ok();
         let inode_beta_before = std::fs::metadata(&beta).map(|m| m.ino()).ok();
-        assert!(inode_alpha_before.is_none() && inode_beta_before.is_none(),
-            "neither final path may exist before the batch runs");
+        assert!(
+            inode_alpha_before.is_none() && inode_beta_before.is_none(),
+            "neither final path may exist before the batch runs"
+        );
 
         {
             // The needle is beta's own real shard prefix (derived from its real hash, not a
@@ -8531,7 +9963,10 @@ pub(crate) mod tests {
             batch.finish().unwrap_err();
         }
 
-        assert!(alpha.exists() && beta.exists(), "both renames landed before the trailing sync failed");
+        assert!(
+            alpha.exists() && beta.exists(),
+            "both renames landed before the trailing sync failed"
+        );
         assert!(!taint_utils::read_taints(&forklift).unwrap().recorded.is_empty());
 
         let inode_alpha_before = std::fs::metadata(&alpha).unwrap().ino();
@@ -8540,13 +9975,21 @@ pub(crate) mod tests {
 
         crate::util::heal_utils::heal_if_tainted().expect("a clean batched restage must heal");
 
-        assert!(dir_sync_count() >= dir_syncs_before + 2,
-            "both distinct parent directories must be fsynced by the heal");
+        assert!(
+            dir_sync_count() >= dir_syncs_before + 2,
+            "both distinct parent directories must be fsynced by the heal"
+        );
 
-        assert_ne!(std::fs::metadata(&alpha).unwrap().ino(), inode_alpha_before,
-            "mutation check: alpha's dentry must actually be rewritten, not just fsynced");
-        assert_ne!(std::fs::metadata(&beta).unwrap().ino(), inode_beta_before,
-            "mutation check: beta's dentry must actually be rewritten, not just fsynced");
+        assert_ne!(
+            std::fs::metadata(&alpha).unwrap().ino(),
+            inode_alpha_before,
+            "mutation check: alpha's dentry must actually be rewritten, not just fsynced"
+        );
+        assert_ne!(
+            std::fs::metadata(&beta).unwrap().ino(),
+            inode_beta_before,
+            "mutation check: beta's dentry must actually be rewritten, not just fsynced"
+        );
 
         let restaged_alpha = std::fs::read(&alpha).unwrap();
         // Trusted bytes: this test's own fixture content, read back to check the restage.
@@ -8558,14 +10001,18 @@ pub(crate) mod tests {
         let beta_decoded = zstd::stream::decode_all(restaged_beta.as_slice()).unwrap();
         assert_eq!(beta_decoded, beta_content);
 
-        assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
-            "the taint files must be gone once every recorded path healed");
+        assert!(
+            taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+            "the taint files must be gone once every recorded path healed"
+        );
         assert!(taint_utils::gate_check(&forklift).is_ok(), "the gate must be cleared");
 
         // The command proceeds: a fresh write under the now-healed root succeeds cleanly.
         let after_heal_dir = forklift.join("objects").join("cc");
         std::fs::create_dir_all(&after_heal_dir).unwrap();
-        assert!(write_file_atomically(&DurablePath::loose_object("ccaf7e").unwrap(), b"ok").is_ok());
+        assert!(
+            write_file_atomically(&DurablePath::loose_object("ccaf7e").unwrap(), b"ok").is_ok()
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -8582,7 +10029,8 @@ pub(crate) mod tests {
         let _serial = lock_taint_activation();
         taint_utils::activate();
 
-        let temp = std::env::temp_dir().join(format!("forklift-taint-earlysync-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-taint-earlysync-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -8611,8 +10059,10 @@ pub(crate) mod tests {
 
         let state = taint_utils::read_taints(&forklift).unwrap();
         let expected: BTreeSet<PathBuf> = [PathBuf::from("objects/aa/1a4d")].into_iter().collect();
-        assert_eq!(state.recorded, expected,
-            "only the visible prefix may be tainted, never an entry that was never renamed");
+        assert_eq!(
+            state.recorded, expected,
+            "only the visible prefix may be tainted, never an entry that was never renamed"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -8625,7 +10075,8 @@ pub(crate) mod tests {
         let _serial = lock_taint_activation();
         taint_utils::activate();
 
-        let temp = std::env::temp_dir().join(format!("forklift-taint-immediate-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-taint-immediate-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -8643,8 +10094,10 @@ pub(crate) mod tests {
 
         let state = taint_utils::read_taints(&forklift).unwrap();
         let expected: BTreeSet<PathBuf> = [PathBuf::from("objects/cc/1eed")].into_iter().collect();
-        assert_eq!(state.recorded, expected,
-            "the taint must record exactly the single final path, root-relative");
+        assert_eq!(
+            state.recorded, expected,
+            "the taint must record exactly the single final path, root-relative"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -8663,7 +10116,8 @@ pub(crate) mod tests {
 
         for (row, real) in [("fsync off", false), ("fsync on", true)] {
             let _syncs = real.then(real_syncs);
-            let temp = std::env::temp_dir().join(format!("forklift-taint-recheck-batch-{}", std::process::id()));
+            let temp = std::env::temp_dir()
+                .join(format!("forklift-taint-recheck-batch-{}", std::process::id()));
             let _ = remove_dir_all(&temp);
             std::fs::create_dir_all(&temp).unwrap();
             let _scope = StorageRootScope::enter(&temp);
@@ -8673,7 +10127,11 @@ pub(crate) mod tests {
             // format (a taint neither this batch nor this process caused).
             let taint_dir = forklift.join("taint");
             std::fs::create_dir_all(&taint_dir).unwrap();
-            std::fs::write(taint_dir.join("taint-99999-0"), crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
+            std::fs::write(
+                taint_dir.join("taint-99999-0"),
+                crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"]),
+            )
+            .unwrap();
 
             let target_path = DurablePath::loose_object("ddf5e5").unwrap();
             let target = target_path.as_path();
@@ -8681,13 +10139,27 @@ pub(crate) mod tests {
 
             let batch = WriteBatch::new();
             batch.stage(&target_path, b"content").unwrap();
-            assert_eq!(std::fs::read_dir(target.parent().unwrap()).unwrap().count(), 1, "{}: sanity: the write is staged", row);
+            assert_eq!(
+                std::fs::read_dir(target.parent().unwrap()).unwrap().count(),
+                1,
+                "{}: sanity: the write is staged",
+                row
+            );
 
             let error = batch.finish().unwrap_err();
-            assert!(error.contains(taint_utils::GATE_TAINT_MARKER),
-                "{}: the refusal must be machine-recognizable, got: {}", row, error);
+            assert!(
+                error.contains(taint_utils::GATE_TAINT_MARKER),
+                "{}: the refusal must be machine-recognizable, got: {}",
+                row,
+                error
+            );
             assert!(!target.exists(), "{}: a refused batch renames nothing", row);
-            assert_eq!(std::fs::read_dir(target.parent().unwrap()).unwrap().count(), 0, "{}: no staged temp is left", row);
+            assert_eq!(
+                std::fs::read_dir(target.parent().unwrap()).unwrap().count(),
+                0,
+                "{}: no staged temp is left",
+                row
+            );
 
             remove_dir_all(&temp).ok();
         }
@@ -8702,7 +10174,8 @@ pub(crate) mod tests {
         let _syncs = real_syncs();
         taint_utils::activate();
 
-        let temp = std::env::temp_dir().join(format!("forklift-taint-recheck-batch-in-flight-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-taint-recheck-batch-in-flight-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -8744,12 +10217,21 @@ pub(crate) mod tests {
 
         let taint_dir = forklift.join("taint");
         std::fs::create_dir_all(&taint_dir).unwrap();
-        std::fs::write(taint_dir.join("taint-99999-0"), crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
+        std::fs::write(
+            taint_dir.join("taint-99999-0"),
+            crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"]),
+        )
+        .unwrap();
 
         let error = write_file_atomically(&target_path, b"new bytes").unwrap_err();
         assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "got: {}", error);
-        assert_eq!(std::fs::read(&target).unwrap(), b"old bytes", "a refused write leaves the final path as it was");
-        let left: Vec<_> = std::fs::read_dir(target.parent().unwrap()).unwrap()
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"old bytes",
+            "a refused write leaves the final path as it was"
+        );
+        let left: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(left, vec![std::ffi::OsString::from("57a4")], "no temp file is left");
@@ -8784,7 +10266,10 @@ pub(crate) mod tests {
         assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "got: {}", error);
         assert_eq!(std::fs::read(&target).unwrap(), b"new bytes", "the refused write has landed");
 
-        assert!(!taint_utils::read_taints(&forklift).unwrap().standing(), "the seam's taint is cleared");
+        assert!(
+            !taint_utils::read_taints(&forklift).unwrap().standing(),
+            "the seam's taint is cleared"
+        );
         write_file_atomically(&target_path, b"later bytes").expect("the seam fires once");
         assert_eq!(std::fs::read(&target).unwrap(), b"later bytes");
 
@@ -8818,14 +10303,19 @@ pub(crate) mod tests {
 
         let taint_dir = forklift.join("taint");
         std::fs::create_dir_all(&taint_dir).unwrap();
-        std::fs::write(taint_dir.join("taint-99999-0"), taint_utils::taint_file_bytes(["objects/zz/left-by-the-failure"])).unwrap();
+        std::fs::write(
+            taint_dir.join("taint-99999-0"),
+            taint_utils::taint_file_bytes(["objects/zz/left-by-the-failure"]),
+        )
+        .unwrap();
 
         let put_back = write_file_compensating(&target_path, b"before the command");
 
         assert_eq!(std::fs::read(&target).unwrap(), b"before the command", "the put-back landed");
         assert_eq!(put_back, Ok(()), "a put-back that landed with its folder synced reports Ok");
 
-        let ordinary = write_file_atomically(&target_path, b"an ordinary write").expect_err("an ordinary write keeps the check");
+        let ordinary = write_file_atomically(&target_path, b"an ordinary write")
+            .expect_err("an ordinary write keeps the check");
         assert!(ordinary.contains(taint_utils::GATE_TAINT_MARKER), "got: {}", ordinary);
         assert_eq!(std::fs::read(&target).unwrap(), b"before the command");
 
@@ -8834,9 +10324,21 @@ pub(crate) mod tests {
         // Ok, and the session's batch holds it → red.
         let session = BulkStoreSession::open().unwrap();
         let put_back = write_file_compensating(&target_path, b"put back inside a session");
-        assert!(put_back.as_ref().is_err_and(|e| e.contains("admits forward writes only")), "got: {:?}", put_back);
-        assert_eq!(std::fs::read(target).unwrap(), b"before the command", "a refused put-back writes nothing");
-        assert_eq!(std::fs::read_dir(target.parent().unwrap()).unwrap().count(), 1, "and leaves no temp");
+        assert!(
+            put_back.as_ref().is_err_and(|e| e.contains("admits forward writes only")),
+            "got: {:?}",
+            put_back
+        );
+        assert_eq!(
+            std::fs::read(target).unwrap(),
+            b"before the command",
+            "a refused put-back writes nothing"
+        );
+        assert_eq!(
+            std::fs::read_dir(target.parent().unwrap()).unwrap().count(),
+            1,
+            "and leaves no temp"
+        );
         session.finish().unwrap();
 
         remove_dir_all(&temp).ok();
@@ -8852,8 +10354,8 @@ pub(crate) mod tests {
         let _serial = lock_taint_activation();
         taint_utils::activate();
 
-        let temp = std::env::temp_dir()
-            .join(format!("forklift-compensating-sync-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-compensating-sync-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -8871,7 +10373,10 @@ pub(crate) mod tests {
 
         assert!(failed.is_err(), "a failed folder sync is reported");
         assert_eq!(std::fs::read(&target).unwrap(), b"put back", "the put-back landed");
-        assert!(taint_utils::read_taints(&forklift).unwrap().standing(), "the failed sync is recorded");
+        assert!(
+            taint_utils::read_taints(&forklift).unwrap().standing(),
+            "the failed sync is recorded"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -8885,7 +10390,8 @@ pub(crate) mod tests {
         let _serial = lock_taint_activation();
         taint_utils::activate();
 
-        let temp = std::env::temp_dir().join(format!("forklift-taint-exemption-nested-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-taint-exemption-nested-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -8893,7 +10399,11 @@ pub(crate) mod tests {
 
         let taint_dir = forklift.join("taint");
         std::fs::create_dir_all(&taint_dir).unwrap();
-        std::fs::write(taint_dir.join("taint-99999-0"), crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
+        std::fs::write(
+            taint_dir.join("taint-99999-0"),
+            crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"]),
+        )
+        .unwrap();
 
         let target_path = DurablePath::loose_object("9b4e57").unwrap();
         let target = target_path.as_path();
@@ -8928,7 +10438,8 @@ pub(crate) mod tests {
         let _serial = lock_taint_activation();
         taint_utils::activate();
 
-        let temp = std::env::temp_dir().join(format!("forklift-taint-exemption-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-taint-exemption-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -8936,7 +10447,11 @@ pub(crate) mod tests {
 
         let taint_dir = forklift.join("taint");
         std::fs::create_dir_all(&taint_dir).unwrap();
-        std::fs::write(taint_dir.join("taint-99999-0"), crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
+        std::fs::write(
+            taint_dir.join("taint-99999-0"),
+            crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"]),
+        )
+        .unwrap();
 
         let target_path = DurablePath::loose_object("9af5e5").unwrap();
         let target = target_path.as_path();
@@ -8944,8 +10459,11 @@ pub(crate) mod tests {
 
         // (a) Unguarded: refuses.
         let error = write_file_atomically(&target_path, b"content").unwrap_err();
-        assert!(error.contains(taint_utils::GATE_TAINT_MARKER),
-            "an unguarded write must refuse while a taint stands, got: {}", error);
+        assert!(
+            error.contains(taint_utils::GATE_TAINT_MARKER),
+            "an unguarded write must refuse while a taint stands, got: {}",
+            error
+        );
 
         // (b) Guarded: succeeds.
         {
@@ -8956,8 +10474,11 @@ pub(crate) mod tests {
 
         // (c) Guard dropped: refuses again — not a permanent bypass.
         let error = write_file_atomically(&target_path, b"content").unwrap_err();
-        assert!(error.contains(taint_utils::GATE_TAINT_MARKER),
-            "once the guard drops, the identical write must refuse again, got: {}", error);
+        assert!(
+            error.contains(taint_utils::GATE_TAINT_MARKER),
+            "once the guard drops, the identical write must refuse again, got: {}",
+            error
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -8985,7 +10506,8 @@ pub(crate) mod tests {
         let _serial = lock_taint_activation();
         taint_utils::activate();
 
-        let temp = std::env::temp_dir().join(format!("forklift-taint-exemption-cross-thread-{}", std::process::id()));
+        let temp = std::env::temp_dir()
+            .join(format!("forklift-taint-exemption-cross-thread-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -8993,7 +10515,11 @@ pub(crate) mod tests {
 
         let taint_dir = forklift.join("taint");
         std::fs::create_dir_all(&taint_dir).unwrap();
-        std::fs::write(taint_dir.join("taint-99999-0"), crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
+        std::fs::write(
+            taint_dir.join("taint-99999-0"),
+            crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"]),
+        )
+        .unwrap();
 
         let target_path = DurablePath::loose_object("9cf5e5").unwrap();
         let target = target_path.as_path();
@@ -9017,10 +10543,8 @@ pub(crate) mod tests {
             // exact call shape production uses (a sync store call driven from inside a polled
             // async task on a worker thread), on a runtime this test constructs and controls
             // rather than one whose scheduling could vary.
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(async { write_file_atomically(&child_target, b"content") })
         })
         .join()
@@ -9028,7 +10552,8 @@ pub(crate) mod tests {
 
         child_result.expect(
             "a write from a different OS thread must still be exempted while the guard \
-             armed on the main thread is held — the exemption counter must be process-global");
+             armed on the main thread is held — the exemption counter must be process-global",
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -9053,8 +10578,15 @@ pub(crate) mod tests {
         let packed_content = vec![0x22u8; 500];
         let packed_hash = blake3::hash(&packed_content).to_hex().to_string();
         let compressed = zstd::encode_all(packed_content.as_slice(), 0).unwrap();
-        write_object_to_file(&DurablePath::loose_object(&packed_hash).unwrap(), compressed).unwrap();
-        crate::util::pack_utils::compact(false, false, false, &crate::util::progress_utils::Progress::NONE).unwrap();
+        write_object_to_file(&DurablePath::loose_object(&packed_hash).unwrap(), compressed)
+            .unwrap();
+        crate::util::pack_utils::compact(
+            false,
+            false,
+            false,
+            &crate::util::progress_utils::Progress::NONE,
+        )
+        .unwrap();
 
         // A loose object, written *after* compaction so it stays loose.
         let loose_content = vec![0x33u8; 500];
@@ -9062,24 +10594,35 @@ pub(crate) mod tests {
         let compressed = zstd::encode_all(loose_content.as_slice(), 0).unwrap();
         write_object_to_file(&DurablePath::loose_object(&loose_hash).unwrap(), compressed).unwrap();
 
-        assert!(does_object_exist(&loose_hash).unwrap(), "sanity: unblocked, the loose object answers true");
+        assert!(
+            does_object_exist(&loose_hash).unwrap(),
+            "sanity: unblocked, the loose object answers true"
+        );
 
         // Trip the in-memory gate for this root the same way a failing write would.
         let unrelated = forklift.join("objects").join("ff").join("unrelated");
         taint_utils::record_taint(&[unrelated.as_path()]).unwrap();
 
         let error = does_object_exist(&loose_hash).unwrap_err();
-        assert!(error.contains(taint_utils::GATE_TAINT_MARKER),
-            "a loose-path check must refuse while the gate is standing, got: {}", error);
+        assert!(
+            error.contains(taint_utils::GATE_TAINT_MARKER),
+            "a loose-path check must refuse while the gate is standing, got: {}",
+            error
+        );
 
-        assert!(does_object_exist(&packed_hash).unwrap(),
-            "a pack-registry hit must still answer `true` regardless of the gate");
+        assert!(
+            does_object_exist(&packed_hash).unwrap(),
+            "a pack-registry hit must still answer `true` regardless of the gate"
+        );
 
         // `test_clear_gate`, not the production `resolve_taints`, deliberately: this isolates
         // `does_object_exist`'s gate consultation from taint-file state — the taint file the
         // `record_taint` call above wrote for `unrelated` is left standing on disk on purpose.
         taint_utils::test_clear_gate(&forklift);
-        assert!(does_object_exist(&loose_hash).unwrap(), "clearing the gate must restore a normal answer");
+        assert!(
+            does_object_exist(&loose_hash).unwrap(),
+            "clearing the gate must restore a normal answer"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -9099,7 +10642,8 @@ pub(crate) mod tests {
         let _serial = lock_taint_activation();
         taint_utils::reset_activation_for_test();
 
-        let temp = std::env::temp_dir().join(format!("forklift-taint-baseline-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-taint-baseline-{}", std::process::id()));
         let _ = remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -9122,9 +10666,11 @@ pub(crate) mod tests {
             assert!(error.contains("injected directory-sync failure"), "got: {}", error);
         }
 
-        assert!(!forklift.join("taint").exists(),
+        assert!(
+            !forklift.join("taint").exists(),
             "an unactivated process must never create a taint directory, even after a real \
-            directory-sync failure");
+            directory-sync failure"
+        );
 
         // The existence gate must never trip.
         let content = vec![0x44u8; 500];
@@ -9136,7 +10682,11 @@ pub(crate) mod tests {
         // And a hand-written (pre-existing) taint file must not be honored by the re-check either.
         let taint_dir = forklift.join("taint");
         std::fs::create_dir_all(&taint_dir).unwrap();
-        std::fs::write(taint_dir.join("taint-1-0"), crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
+        std::fs::write(
+            taint_dir.join("taint-1-0"),
+            crate::util::taint_utils::taint_file_bytes(["objects/zz/preexisting"]),
+        )
+        .unwrap();
 
         let target_path = DurablePath::loose_object("ccf5e5").unwrap();
         let target = target_path.as_path();
@@ -9152,7 +10702,9 @@ pub(crate) mod tests {
     /// a test's point of view; `load_pack_pair` validates magic/version/record structure, never
     /// the stem, so any stem is safe to give it.
     fn rename_pack_stem(
-        artifacts: &[crate::util::pack_utils::TransportPackArtifact], pack_folder: &Path, new_stem: &str,
+        artifacts: &[crate::util::pack_utils::TransportPackArtifact],
+        pack_folder: &Path,
+        new_stem: &str,
     ) {
         assert_eq!(artifacts.len(), 1, "test fixture expects exactly one pack artifact pair");
         for artifact_path in [&artifacts[0].data_path, &artifacts[0].index_path] {
@@ -9193,20 +10745,25 @@ pub(crate) mod tests {
         let _scope = StorageRootScope::enter(&temp);
         let folder = crate::util::pack_utils::pack_folder();
 
-        let content = b"a good copy written by an external compact after this registry was cached".to_vec();
+        let content =
+            b"a good copy written by an external compact after this registry was cached".to_vec();
         let hash = blake3::hash(&content).to_hex().to_string();
 
         // X's only pack record at cache time: a delta against a base that was never stored —
         // located, but unresolvable.
         let never_stored_base = "5".repeat(64);
         let mut broken_builder = TransportPackBuilder::new(&folder).unwrap();
-        broken_builder.append_delta(&hash, &never_stored_base, 10, b"not a real delta payload").unwrap();
+        broken_builder
+            .append_delta(&hash, &never_stored_base, 10, b"not a real delta payload")
+            .unwrap();
         broken_builder.finish().unwrap();
 
         // Force the registry to cache now, with only the broken pack present — mirrors a live
         // process whose pack set predates an external `compact`.
-        assert!(crate::util::pack_utils::is_in_packs(&hash).unwrap(),
-            "sanity: the registry is now cached with only the broken pack present");
+        assert!(
+            crate::util::pack_utils::is_in_packs(&hash).unwrap(),
+            "sanity: the registry is now cached with only the broken pack present"
+        );
 
         // A second, genuine pack — written directly into the pack folder with no
         // `invalidate_cache()` call, so this is a real on-disk pack sitting behind a still-stale,
@@ -9216,14 +10773,15 @@ pub(crate) mod tests {
         good_builder.finish().unwrap();
 
         match read_object_classified(&hash).unwrap() {
-            StoreReadOutcome::Verified(bytes) => assert_eq!(bytes, content,
-                "the good copy's bytes must be the ones served"),
-            StoreReadOutcome::Unverifiable(e, _) => panic!(
-                "expected Verified via the Failed-path reload, got Unverifiable: {}", e
-            ),
-            StoreReadOutcome::Absent => panic!(
-                "expected Verified via the Failed-path reload, got Absent"
-            ),
+            StoreReadOutcome::Verified(bytes) => {
+                assert_eq!(bytes, content, "the good copy's bytes must be the ones served")
+            }
+            StoreReadOutcome::Unverifiable(e, _) => {
+                panic!("expected Verified via the Failed-path reload, got Unverifiable: {}", e)
+            }
+            StoreReadOutcome::Absent => {
+                panic!("expected Verified via the Failed-path reload, got Absent")
+            }
         }
 
         remove_dir_all(&temp).ok();
@@ -9244,12 +10802,16 @@ pub(crate) mod tests {
         let _scope = StorageRootScope::enter(&temp);
         let folder = crate::util::pack_utils::pack_folder();
 
-        let content = b"an object compacted by another process after this registry was cached".to_vec();
+        let content =
+            b"an object compacted by another process after this registry was cached".to_vec();
         let hash = blake3::hash(&content).to_hex().to_string();
         let other_content = b"a second object, published after the first one was seen".to_vec();
         let other_hash = blake3::hash(&other_content).to_hex().to_string();
 
-        assert!(!does_object_exist(&hash).unwrap(), "sanity: X is absent, and the registry is now cached");
+        assert!(
+            !does_object_exist(&hash).unwrap(),
+            "sanity: X is absent, and the registry is now cached"
+        );
 
         let mut builder = TransportPackBuilder::new(&folder).unwrap();
         builder.append_full(&hash, content.as_slice()).unwrap();
@@ -9263,7 +10825,10 @@ pub(crate) mod tests {
         builder.append_full(&other_hash, other_content.as_slice()).unwrap();
         builder.finish().unwrap();
 
-        assert!(raw_object_present(&other_hash).unwrap(), "the gate-free presence check must see it too");
+        assert!(
+            raw_object_present(&other_hash).unwrap(),
+            "the gate-free presence check must see it too"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -9294,8 +10859,11 @@ pub(crate) mod tests {
         let content = b"a loose object another process packs while this one reads it".to_vec();
         let hash = blake3::hash(&content).to_hex().to_string();
         let (loose_folder, file_name) = get_path_for_object(&hash).unwrap();
-        write_object_to_file(&DurablePath::loose_object(&hash).unwrap(), zstd::encode_all(content.as_slice(), 0).unwrap())
-            .unwrap();
+        write_object_to_file(
+            &DurablePath::loose_object(&hash).unwrap(),
+            zstd::encode_all(content.as_slice(), 0).unwrap(),
+        )
+        .unwrap();
         let loose_path = Path::new(&loose_folder).join(&file_name);
 
         // The server's existence check: it finds the loose file, and caches a pack set without
@@ -9304,7 +10872,8 @@ pub(crate) mod tests {
 
         let compacted = std::rc::Rc::new(std::cell::Cell::new(false));
         let ran = std::rc::Rc::clone(&compacted);
-        let (step_hash, step_content, step_folder, step_loose) = (hash.clone(), content.clone(), folder.clone(), loose_path.clone());
+        let (step_hash, step_content, step_folder, step_loose) =
+            (hash.clone(), content.clone(), folder.clone(), loose_path.clone());
         let _step = before_next_loose_read(move || {
             // The other process's compact: publish the pack, then sweep the loose file. Nothing
             // here touches this process's cached pack set.
@@ -9318,7 +10887,11 @@ pub(crate) mod tests {
         let read = retrieve_object_by_hash(&hash);
         assert!(compacted.get(), "the compact ran between the pack lookup and the loose read");
         assert!(!loose_path.exists(), "the compact swept the loose file");
-        assert_eq!(read.as_deref(), Ok(content.as_slice()), "the read must serve the object the compact packed");
+        assert_eq!(
+            read.as_deref(),
+            Ok(content.as_slice()),
+            "the read must serve the object the compact packed"
+        );
 
         remove_dir_all(&temp).ok();
     }
@@ -9339,11 +10912,17 @@ pub(crate) mod tests {
         use crate::util::pack_utils::TransportPackBuilder;
 
         #[derive(Debug, Clone, Copy)]
-        enum LooseCopy { Correct, WrongContent }
+        enum LooseCopy {
+            Correct,
+            WrongContent,
+        }
 
         for case in [LooseCopy::Correct, LooseCopy::WrongContent] {
-            let temp = std::env::temp_dir()
-                .join(format!("forklift-classified-failed-loose-{:?}-{}", case, std::process::id()));
+            let temp = std::env::temp_dir().join(format!(
+                "forklift-classified-failed-loose-{:?}-{}",
+                case,
+                std::process::id()
+            ));
             let _ = remove_dir_all(&temp);
             std::fs::create_dir_all(&temp).unwrap();
             let _scope = StorageRootScope::enter(&temp);
@@ -9354,8 +10933,11 @@ pub(crate) mod tests {
             // X's only pack record: a delta against a base that was never stored — located, but
             // unresolvable.
             let never_stored_base = "6".repeat(64);
-            let mut builder = TransportPackBuilder::new(&crate::util::pack_utils::pack_folder()).unwrap();
-            builder.append_delta(&hash, &never_stored_base, 10, b"not a real delta payload").unwrap();
+            let mut builder =
+                TransportPackBuilder::new(&crate::util::pack_utils::pack_folder()).unwrap();
+            builder
+                .append_delta(&hash, &never_stored_base, 10, b"not a real delta payload")
+                .unwrap();
             builder.finish().unwrap();
 
             // A loose file at X's own fan-out path: either the genuine bytes, or an unrelated
@@ -9364,24 +10946,32 @@ pub(crate) mod tests {
             std::fs::create_dir_all(&folder).unwrap();
             let loose_bytes = match case {
                 LooseCopy::Correct => content.clone(),
-                LooseCopy::WrongContent => b"unrelated bytes that do not hash to X's address".to_vec(),
+                LooseCopy::WrongContent => {
+                    b"unrelated bytes that do not hash to X's address".to_vec()
+                }
             };
             let compressed = zstd::encode_all(loose_bytes.as_slice(), 0).unwrap();
             write_object_to_file(&DurablePath::loose_object(&hash).unwrap(), compressed).unwrap();
 
             match read_object_classified(&hash).unwrap() {
                 StoreReadOutcome::Verified(bytes) => {
-                    assert!(matches!(case, LooseCopy::Correct),
-                        "[{:?}] a wrong-content loose file must never verify", case);
+                    assert!(
+                        matches!(case, LooseCopy::Correct),
+                        "[{:?}] a wrong-content loose file must never verify",
+                        case
+                    );
                     assert_eq!(bytes, content, "[{:?}] the verified loose copy's bytes", case);
                 }
                 StoreReadOutcome::Unverifiable(..) => {
-                    assert!(matches!(case, LooseCopy::WrongContent),
-                        "[{:?}] a correct loose copy must be served, not left Unverifiable", case);
+                    assert!(
+                        matches!(case, LooseCopy::WrongContent),
+                        "[{:?}] a correct loose copy must be served, not left Unverifiable",
+                        case
+                    );
                 }
-                StoreReadOutcome::Absent => panic!(
-                    "[{:?}] a pack-located hash must never classify Absent", case
-                ),
+                StoreReadOutcome::Absent => {
+                    panic!("[{:?}] a pack-located hash must never classify Absent", case)
+                }
             }
 
             remove_dir_all(&temp).ok();
@@ -9406,19 +10996,31 @@ pub(crate) mod tests {
 
         #[derive(Debug, Clone, Copy)]
         enum Shape {
-            VerifiedLoose, CorruptLoose, PackedGood, PackedUnreconstructable, Absent,
+            VerifiedLoose,
+            CorruptLoose,
+            PackedGood,
+            PackedUnreconstructable,
+            Absent,
             // (I5/I6, PR 1) A located pack record that fails to resolve must not be the terminal
             // verdict when a verifiable copy is reachable some other way.
-            PackedBrokenThenGoodCopy, PackedBrokenThenVerifiedLoose,
+            PackedBrokenThenGoodCopy,
+            PackedBrokenThenVerifiedLoose,
         }
 
         for shape in [
-            Shape::VerifiedLoose, Shape::CorruptLoose, Shape::PackedGood,
-            Shape::PackedUnreconstructable, Shape::Absent,
-            Shape::PackedBrokenThenGoodCopy, Shape::PackedBrokenThenVerifiedLoose,
+            Shape::VerifiedLoose,
+            Shape::CorruptLoose,
+            Shape::PackedGood,
+            Shape::PackedUnreconstructable,
+            Shape::Absent,
+            Shape::PackedBrokenThenGoodCopy,
+            Shape::PackedBrokenThenVerifiedLoose,
         ] {
-            let temp = std::env::temp_dir()
-                .join(format!("forklift-classified-agreement-{:?}-{}", shape, std::process::id()));
+            let temp = std::env::temp_dir().join(format!(
+                "forklift-classified-agreement-{:?}-{}",
+                shape,
+                std::process::id()
+            ));
             let _ = remove_dir_all(&temp);
             std::fs::create_dir_all(&temp).unwrap();
             let _scope = StorageRootScope::enter(&temp);
@@ -9430,21 +11032,26 @@ pub(crate) mod tests {
                     let (folder, _) = get_path_for_object(&hash).unwrap();
                     std::fs::create_dir_all(&folder).unwrap();
                     let compressed = zstd::encode_all(content.as_slice(), 0).unwrap();
-                    write_object_to_file(&DurablePath::loose_object(&hash).unwrap(), compressed).unwrap();
+                    write_object_to_file(&DurablePath::loose_object(&hash).unwrap(), compressed)
+                        .unwrap();
                     hash
                 }
                 Shape::CorruptLoose => {
                     let hash = "1".repeat(64);
                     let mismatched = zstd::encode_all(
-                        b"these bytes do not hash to the claimed address".as_slice(), 0,
-                    ).unwrap();
-                    write_object_to_file(&DurablePath::loose_object(&hash).unwrap(), mismatched).unwrap();
+                        b"these bytes do not hash to the claimed address".as_slice(),
+                        0,
+                    )
+                    .unwrap();
+                    write_object_to_file(&DurablePath::loose_object(&hash).unwrap(), mismatched)
+                        .unwrap();
                     hash
                 }
                 Shape::PackedGood => {
                     let content = b"a genuinely verified packed object";
                     let hash = blake3::hash(content).to_hex().to_string();
-                    let mut builder = TransportPackBuilder::new(&crate::util::pack_utils::pack_folder()).unwrap();
+                    let mut builder =
+                        TransportPackBuilder::new(&crate::util::pack_utils::pack_folder()).unwrap();
                     builder.append_full(&hash, content.as_slice()).unwrap();
                     builder.finish().unwrap();
                     hash
@@ -9452,14 +11059,18 @@ pub(crate) mod tests {
                 Shape::PackedUnreconstructable => {
                     let hash = "2".repeat(64);
                     let never_stored_base = "3".repeat(64);
-                    let mut builder = TransportPackBuilder::new(&crate::util::pack_utils::pack_folder()).unwrap();
-                    builder.append_delta(&hash, &never_stored_base, 10, b"not a real delta payload").unwrap();
+                    let mut builder =
+                        TransportPackBuilder::new(&crate::util::pack_utils::pack_folder()).unwrap();
+                    builder
+                        .append_delta(&hash, &never_stored_base, 10, b"not a real delta payload")
+                        .unwrap();
                     builder.finish().unwrap();
                     hash
                 }
                 Shape::Absent => "4".repeat(64),
                 Shape::PackedBrokenThenGoodCopy => {
-                    let content = b"a genuinely verified packed object found only after a broken copy";
+                    let content =
+                        b"a genuinely verified packed object found only after a broken copy";
                     let hash = blake3::hash(content).to_hex().to_string();
                     let folder = crate::util::pack_utils::pack_folder();
 
@@ -9467,7 +11078,9 @@ pub(crate) mod tests {
                     // but unresolvable.
                     let never_stored_base = "7".repeat(64);
                     let mut broken_builder = TransportPackBuilder::new(&folder).unwrap();
-                    broken_builder.append_delta(&hash, &never_stored_base, 10, b"not a real delta payload").unwrap();
+                    broken_builder
+                        .append_delta(&hash, &never_stored_base, 10, b"not a real delta payload")
+                        .unwrap();
                     let broken_artifacts = broken_builder.finish().unwrap();
                     rename_pack_stem(&broken_artifacts, &folder, "0000-broken-first");
 
@@ -9480,46 +11093,73 @@ pub(crate) mod tests {
                     hash
                 }
                 Shape::PackedBrokenThenVerifiedLoose => {
-                    let content = b"a genuinely verified loose object found after a broken pack record";
+                    let content =
+                        b"a genuinely verified loose object found after a broken pack record";
                     let hash = blake3::hash(content).to_hex().to_string();
 
                     let never_stored_base = "8".repeat(64);
-                    let mut builder = TransportPackBuilder::new(&crate::util::pack_utils::pack_folder()).unwrap();
-                    builder.append_delta(&hash, &never_stored_base, 10, b"not a real delta payload").unwrap();
+                    let mut builder =
+                        TransportPackBuilder::new(&crate::util::pack_utils::pack_folder()).unwrap();
+                    builder
+                        .append_delta(&hash, &never_stored_base, 10, b"not a real delta payload")
+                        .unwrap();
                     builder.finish().unwrap();
 
                     let (folder, _) = get_path_for_object(&hash).unwrap();
                     std::fs::create_dir_all(&folder).unwrap();
                     let compressed = zstd::encode_all(content.as_slice(), 0).unwrap();
-                    write_object_to_file(&DurablePath::loose_object(&hash).unwrap(), compressed).unwrap();
+                    write_object_to_file(&DurablePath::loose_object(&hash).unwrap(), compressed)
+                        .unwrap();
 
                     hash
                 }
             };
 
-            let classified = read_object_classified(&hash)
-                .unwrap_or_else(|e| panic!("[{:?}] the store itself must be consultable: {}", shape, e));
+            let classified = read_object_classified(&hash).unwrap_or_else(|e| {
+                panic!("[{:?}] the store itself must be consultable: {}", shape, e)
+            });
             let ordinary = retrieve_object_by_hash_uncached(&hash);
 
             match shape {
-                Shape::VerifiedLoose | Shape::PackedGood
-                | Shape::PackedBrokenThenGoodCopy | Shape::PackedBrokenThenVerifiedLoose => {
-                    assert!(matches!(classified, StoreReadOutcome::Verified(_)),
-                        "[{:?}] expected Verified", shape);
-                    assert!(ordinary.is_ok(),
-                        "[{:?}] classified Verified but the ordinary read failed: {:?}", shape, ordinary);
+                Shape::VerifiedLoose
+                | Shape::PackedGood
+                | Shape::PackedBrokenThenGoodCopy
+                | Shape::PackedBrokenThenVerifiedLoose => {
+                    assert!(
+                        matches!(classified, StoreReadOutcome::Verified(_)),
+                        "[{:?}] expected Verified",
+                        shape
+                    );
+                    assert!(
+                        ordinary.is_ok(),
+                        "[{:?}] classified Verified but the ordinary read failed: {:?}",
+                        shape,
+                        ordinary
+                    );
                 }
                 Shape::CorruptLoose | Shape::PackedUnreconstructable => {
-                    assert!(matches!(classified, StoreReadOutcome::Unverifiable(..)),
-                        "[{:?}] expected Unverifiable, got a different classification", shape);
-                    assert!(ordinary.is_err(),
-                        "[{:?}] classified Unverifiable but the ordinary read succeeded", shape);
+                    assert!(
+                        matches!(classified, StoreReadOutcome::Unverifiable(..)),
+                        "[{:?}] expected Unverifiable, got a different classification",
+                        shape
+                    );
+                    assert!(
+                        ordinary.is_err(),
+                        "[{:?}] classified Unverifiable but the ordinary read succeeded",
+                        shape
+                    );
                 }
                 Shape::Absent => {
-                    assert!(matches!(classified, StoreReadOutcome::Absent),
-                        "[{:?}] expected Absent, got a different classification", shape);
-                    assert!(ordinary.is_err(),
-                        "[{:?}] classified Absent but the ordinary read succeeded", shape);
+                    assert!(
+                        matches!(classified, StoreReadOutcome::Absent),
+                        "[{:?}] expected Absent, got a different classification",
+                        shape
+                    );
+                    assert!(
+                        ordinary.is_err(),
+                        "[{:?}] classified Absent but the ordinary read succeeded",
+                        shape
+                    );
                 }
             }
 
@@ -9555,7 +11195,9 @@ pub(crate) mod tests {
 
         fn scratch(name: &str) -> (PathBuf, StorageRootScope) {
             let root = std::env::temp_dir().join(format!(
-                "forklift-spike-presence-{}-{}", name, std::process::id()
+                "forklift-spike-presence-{}-{}",
+                name,
+                std::process::id()
             ));
             let _ = remove_dir_all(&root);
             std::fs::create_dir_all(&root).unwrap();
@@ -9567,7 +11209,10 @@ pub(crate) mod tests {
             "\nSPIKE FORK-92 S1 — PRESENCE_RATE (does_object_exist), release={}",
             !cfg!(debug_assertions)
         );
-        println!("{:>8} | {:>14} | {:>14} | {:>14}", "n", "loose-present", "packed-present", "packed-absent");
+        println!(
+            "{:>8} | {:>14} | {:>14} | {:>14}",
+            "n", "loose-present", "packed-present", "packed-absent"
+        );
 
         for &n in &[10usize, 100, 1_000, 10_000] {
             let (root, scope) = scratch(&format!("n{}", n));
@@ -9583,7 +11228,11 @@ pub(crate) mod tests {
                     content: format!("spike-fork92-presence-{}-{}", n, i).into_bytes(),
                 });
                 blob.store().unwrap();
-                tree.add_child(TreeItem::new(format!("f{}", i), blob.hash.clone(), DirEntryType::Normal));
+                tree.add_child(TreeItem::new(
+                    format!("f{}", i),
+                    blob.hash.clone(),
+                    DirEntryType::Normal,
+                ));
                 hashes.push(blob.hash);
             }
 
@@ -9597,7 +11246,9 @@ pub(crate) mod tests {
             assert!(
                 loose_present_ms_per_op < PRESENCE_ALLOWANCE_MS_PER_OP,
                 "loose-present at n={}: {:.4}ms/op exceeds the production {}ms/op ceiling",
-                n, loose_present_ms_per_op, PRESENCE_ALLOWANCE_MS_PER_OP,
+                n,
+                loose_present_ms_per_op,
+                PRESENCE_ALLOWANCE_MS_PER_OP,
             );
 
             // Pack everything, so the packed (index-probe) path is what the rest measures — the
@@ -9618,8 +11269,15 @@ pub(crate) mod tests {
                 crate::util::pallet_utils::get_pallet_head("main").unwrap().as_deref(),
                 &parcel_object.hash,
                 &crate::util::pallet_utils::RefPreconditions::NONE,
-            ).unwrap();
-            crate::util::pack_utils::compact(false, false, false, &crate::util::progress_utils::Progress::NONE).unwrap();
+            )
+            .unwrap();
+            crate::util::pack_utils::compact(
+                false,
+                false,
+                false,
+                &crate::util::progress_utils::Progress::NONE,
+            )
+            .unwrap();
 
             let start = Instant::now();
             for hash in &hashes {
@@ -9630,15 +11288,19 @@ pub(crate) mod tests {
             assert!(
                 packed_present_ms_per_op < PRESENCE_ALLOWANCE_MS_PER_OP,
                 "packed-present at n={}: {:.4}ms/op exceeds the production {}ms/op ceiling",
-                n, packed_present_ms_per_op, PRESENCE_ALLOWANCE_MS_PER_OP,
+                n,
+                packed_present_ms_per_op,
+                PRESENCE_ALLOWANCE_MS_PER_OP,
             );
 
             // n hashes that name no real object at all — the "still missing" case
             // missing_objects's own loop spends most of its time on for a first negotiation.
             let absent_hashes: Vec<String> = (0..n)
-                .map(|i| crate::util::object_utils::hash_object_bytes(
-                    format!("spike-fork92-absent-{}-{}", n, i).as_bytes()
-                ))
+                .map(|i| {
+                    crate::util::object_utils::hash_object_bytes(
+                        format!("spike-fork92-absent-{}-{}", n, i).as_bytes(),
+                    )
+                })
                 .collect();
 
             let start = Instant::now();
@@ -9650,7 +11312,9 @@ pub(crate) mod tests {
             assert!(
                 packed_absent_ms_per_op < PRESENCE_ALLOWANCE_MS_PER_OP,
                 "packed-absent at n={}: {:.4}ms/op exceeds the production {}ms/op ceiling",
-                n, packed_absent_ms_per_op, PRESENCE_ALLOWANCE_MS_PER_OP,
+                n,
+                packed_absent_ms_per_op,
+                PRESENCE_ALLOWANCE_MS_PER_OP,
             );
 
             println!(
@@ -9659,7 +11323,9 @@ pub(crate) mod tests {
                 loose_present.as_secs_f64() * 1000.0 / n as f64,
                 packed_present.as_secs_f64() * 1000.0 / n as f64,
                 packed_absent.as_secs_f64() * 1000.0 / n as f64,
-                loose_present, packed_present, packed_absent,
+                loose_present,
+                packed_present,
+                packed_absent,
             );
 
             drop(scope);
@@ -9673,8 +11339,15 @@ pub(crate) mod tests {
     /// `taint_after_sync_failure` and `run_write_barrier` take bare paths and are private, so
     /// this census is what pins their callers.
     const TAINT_FAMILY: [&str; 9] = [
-        "record_taint", "resolve_taints", "taint_after_sync_failure", "sync_result_or_taint", "sync_dir_or_taint",
-        "sync_dir_again_or_taint", "sync_pack_folder_or_taint", "sync_pack_folder_again_or_taint", "run_write_barrier",
+        "record_taint",
+        "resolve_taints",
+        "taint_after_sync_failure",
+        "sync_result_or_taint",
+        "sync_dir_or_taint",
+        "sync_dir_again_or_taint",
+        "sync_pack_folder_or_taint",
+        "sync_pack_folder_again_or_taint",
+        "run_write_barrier",
     ];
 
     /// Every mention of one of `names` in non-test source, as (file under `crates/`, the function
@@ -9695,7 +11368,9 @@ pub(crate) mod tests {
         match meta {
             syn::Meta::Path(path) => path.is_ident("test"),
             syn::Meta::List(list) if list.path.is_ident("all") => list
-                .parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )
                 .is_ok_and(|predicates| predicates.iter().any(cfg_requires_test)),
             _ => false,
         }
@@ -9703,7 +11378,8 @@ pub(crate) mod tests {
 
     pub(crate) fn is_test_only(attributes: &[syn::Attribute]) -> bool {
         attributes.iter().any(|attribute| {
-            attribute.path().is_ident("cfg") && attribute.parse_args::<syn::Meta>().is_ok_and(|meta| cfg_requires_test(&meta))
+            attribute.path().is_ident("cfg")
+                && attribute.parse_args::<syn::Meta>().is_ok_and(|meta| cfg_requires_test(&meta))
         })
     }
 
@@ -9714,10 +11390,19 @@ pub(crate) mod tests {
             Some(stem) => file.parent().unwrap().join(stem),
             None => return Vec::new(),
         };
-        parsed.items.iter().filter_map(|item| match item {
-            syn::Item::Mod(module) if module.content.is_none() && is_test_only(&module.attrs) => Some(module.ident.to_string()),
-            _ => None,
-        }).flat_map(|name| [folder.join(format!("{}.rs", name)), folder.join(name)]).collect()
+        parsed
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Mod(module)
+                    if module.content.is_none() && is_test_only(&module.attrs) =>
+                {
+                    Some(module.ident.to_string())
+                }
+                _ => None,
+            })
+            .flat_map(|name| [folder.join(format!("{}.rs", name)), folder.join(name)])
+            .collect()
     }
 
     impl TaintCallers {
@@ -9818,25 +11503,49 @@ pub(crate) mod tests {
         let census_of = |names: &'static [&'static str], source: &str| {
             let mut callers = TaintCallers { file: "f.rs".to_string(), ..TaintCallers::new(names) };
             syn::visit::Visit::visit_file(&mut callers, &syn::parse_file(source).unwrap());
-            callers.found.into_iter().map(|(_, within, name)| format!("{} {}", within, name)).collect::<Vec<_>>()
+            callers
+                .found
+                .into_iter()
+                .map(|(_, within, name)| format!("{} {}", within, name))
+                .collect::<Vec<_>>()
         };
         let census = |source: &str| census_of(&TAINT_FAMILY, source);
 
-        assert_eq!(census_of(&["outside_warehouse"], "fn f() { DurablePath::outside_warehouse(p); record_taint(); }"),
-            vec!["f outside_warehouse"]);
+        assert_eq!(
+            census_of(
+                &["outside_warehouse"],
+                "fn f() { DurablePath::outside_warehouse(p); record_taint(); }"
+            ),
+            vec!["f outside_warehouse"]
+        );
 
-        assert_eq!(census("use crate::util::taint_utils::record_taint as note;\nfn f() { note(); }"),
-            vec!["<item> record_taint"]);
+        assert_eq!(
+            census("use crate::util::taint_utils::record_taint as note;\nfn f() { note(); }"),
+            vec!["<item> record_taint"]
+        );
         assert_eq!(census("trait T { fn f() { resolve_taints(); } }"), vec!["f resolve_taints"]);
-        assert_eq!(census("#[cfg(any(test, feature = \"docgen\"))]\nfn f() { record_taint(); }"), vec!["f record_taint"]);
-        assert_eq!(census("#[cfg(all(test, unix))]\nmod m { fn f() { record_taint(); } }"), Vec::<String>::new());
-        assert_eq!(census("#[cfg(all(unix, not(test)))]\nfn f() { record_taint(); }"), vec!["f record_taint"]);
+        assert_eq!(
+            census("#[cfg(any(test, feature = \"docgen\"))]\nfn f() { record_taint(); }"),
+            vec!["f record_taint"]
+        );
+        assert_eq!(
+            census("#[cfg(all(test, unix))]\nmod m { fn f() { record_taint(); } }"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            census("#[cfg(all(unix, not(test)))]\nfn f() { record_taint(); }"),
+            vec!["f record_taint"]
+        );
 
         let module = syn::parse_file("#[cfg(test)]\nmod helper;\nmod kept;").unwrap();
-        assert_eq!(test_only_module_paths(Path::new("/c/src/util.rs"), &module),
-            vec![PathBuf::from("/c/src/util/helper.rs"), PathBuf::from("/c/src/util/helper")]);
-        assert_eq!(test_only_module_paths(Path::new("/c/src/main.rs"), &module),
-            vec![PathBuf::from("/c/src/helper.rs"), PathBuf::from("/c/src/helper")]);
+        assert_eq!(
+            test_only_module_paths(Path::new("/c/src/util.rs"), &module),
+            vec![PathBuf::from("/c/src/util/helper.rs"), PathBuf::from("/c/src/util/helper")]
+        );
+        assert_eq!(
+            test_only_module_paths(Path::new("/c/src/main.rs"), &module),
+            vec![PathBuf::from("/c/src/helper.rs"), PathBuf::from("/c/src/helper")]
+        );
     }
 
     fn rust_files_under(folder: &Path, out: &mut Vec<PathBuf>) {
@@ -9852,7 +11561,9 @@ pub(crate) mod tests {
 
     /// Every mention of one of `names` in non-test source under every crate's `src/`, sorted,
     /// as [`TaintCallers`] counts them.
-    fn census_of_non_test_mentions(names: &'static [&'static str]) -> Vec<(String, String, String)> {
+    fn census_of_non_test_mentions(
+        names: &'static [&'static str],
+    ) -> Vec<(String, String, String)> {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let mut files = Vec::new();
         for entry in std::fs::read_dir(crates).unwrap() {
@@ -9862,24 +11573,43 @@ pub(crate) mod tests {
             }
         }
         files.sort();
-        assert!(files.iter().any(|file| file.ends_with("forklift-server/src/server.rs")),
-            "sanity: the scan reads every crate, not only this one: {:?}", files.len());
+        assert!(
+            files.iter().any(|file| file.ends_with("forklift-server/src/server.rs")),
+            "sanity: the scan reads every crate, not only this one: {:?}",
+            files.len()
+        );
 
-        let parsed: Vec<(&PathBuf, syn::File)> = files.iter().map(|file| {
-            let source = std::fs::read_to_string(file).unwrap();
-            (file, syn::parse_file(&source).unwrap_or_else(|e| panic!("parse {}: {}", file.display(), e)))
-        }).collect();
-        let test_only: Vec<PathBuf> = parsed.iter().flat_map(|(file, syntax)| test_only_module_paths(file, syntax)).collect();
-        assert!(test_only.iter().any(|path| path.ends_with("forklift/src/test_support.rs")),
-            "sanity: an out-of-line test module is found: {:?}", test_only);
+        let parsed: Vec<(&PathBuf, syn::File)> = files
+            .iter()
+            .map(|file| {
+                let source = std::fs::read_to_string(file).unwrap();
+                (
+                    file,
+                    syn::parse_file(&source)
+                        .unwrap_or_else(|e| panic!("parse {}: {}", file.display(), e)),
+                )
+            })
+            .collect();
+        let test_only: Vec<PathBuf> =
+            parsed.iter().flat_map(|(file, syntax)| test_only_module_paths(file, syntax)).collect();
+        assert!(
+            test_only.iter().any(|path| path.ends_with("forklift/src/test_support.rs")),
+            "sanity: an out-of-line test module is found: {:?}",
+            test_only
+        );
 
         let mut callers = TaintCallers::new(names);
         for (file, syntax) in &parsed {
             if test_only.iter().any(|path| file.starts_with(path)) {
                 continue;
             }
-            callers.file = file.strip_prefix(crates).unwrap().components()
-                .map(|component| component.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+            callers.file = file
+                .strip_prefix(crates)
+                .unwrap()
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
             syn::visit::Visit::visit_file(&mut callers, syntax);
         }
         let mut found = callers.found;
@@ -9910,9 +11640,21 @@ pub(crate) mod tests {
             ("forklift-core/src/util/recovery_utils.rs", "rescan_torn_taint", "resolve_taints"),
             // Inside the funnel: its two untyped steps, from the typed folder syncs and from the
             // batch barrier.
-            ("forklift-core/src/util/file_utils.rs", "sync_result_or_taint", "taint_after_sync_failure"),
-            ("forklift-core/src/util/file_utils.rs", "sync_dir_again_or_taint", "taint_after_sync_failure"),
-            ("forklift-core/src/util/file_utils.rs", "run_write_barrier", "taint_after_sync_failure"),
+            (
+                "forklift-core/src/util/file_utils.rs",
+                "sync_result_or_taint",
+                "taint_after_sync_failure",
+            ),
+            (
+                "forklift-core/src/util/file_utils.rs",
+                "sync_dir_again_or_taint",
+                "taint_after_sync_failure",
+            ),
+            (
+                "forklift-core/src/util/file_utils.rs",
+                "run_write_barrier",
+                "taint_after_sync_failure",
+            ),
             ("forklift-core/src/util/file_utils.rs", "sync_dir_or_taint", "sync_result_or_taint"),
             // The barrier's trailing folder sync and its re-check.
             ("forklift-core/src/util/file_utils.rs", "barrier_sync", "sync_result_or_taint"),
@@ -9922,29 +11664,76 @@ pub(crate) mod tests {
             ("forklift-core/src/util/file_utils.rs", "run_barrier", "run_write_barrier"),
             ("forklift-core/src/util/file_utils.rs", "finish", "run_write_barrier"),
             // The funnel's callers.
-            ("forklift-core/src/util/file_utils.rs", "write_file_atomically_as", "sync_dir_again_or_taint"),
-            ("forklift-core/src/util/file_utils.rs", "write_file_atomically_as", "sync_dir_or_taint"),
+            (
+                "forklift-core/src/util/file_utils.rs",
+                "write_file_atomically_as",
+                "sync_dir_again_or_taint",
+            ),
+            (
+                "forklift-core/src/util/file_utils.rs",
+                "write_file_atomically_as",
+                "sync_dir_or_taint",
+            ),
             ("forklift-core/src/util/object_utils.rs", "store_object_stream", "sync_dir_or_taint"),
             ("forklift-core/src/util/bay_utils.rs", "write_bay_redirect", "sync_dir_or_taint"),
             // The pack folder's syncs, through the one helper that types their paths.
-            ("forklift-core/src/util/pack_utils.rs", "sync_pack_folder_or_taint", "sync_dir_or_taint"),
-            ("forklift-core/src/util/pack_utils.rs", "import_transport_packs", "sync_pack_folder_or_taint"),
+            (
+                "forklift-core/src/util/pack_utils.rs",
+                "sync_pack_folder_or_taint",
+                "sync_dir_or_taint",
+            ),
+            (
+                "forklift-core/src/util/pack_utils.rs",
+                "import_transport_packs",
+                "sync_pack_folder_or_taint",
+            ),
             ("forklift-core/src/util/pack_utils.rs", "compact_held", "sync_pack_folder_or_taint"),
-            ("forklift-core/src/util/pack_utils.rs", "adopt_index_less_pack", "sync_pack_folder_or_taint"),
-            ("forklift-core/src/util/pack_utils.rs", "sync_after_failed_publish", "sync_pack_folder_or_taint"),
-            ("forklift-core/src/util/pack_utils.rs", "write_signature_tables", "sync_pack_folder_or_taint"),
+            (
+                "forklift-core/src/util/pack_utils.rs",
+                "adopt_index_less_pack",
+                "sync_pack_folder_or_taint",
+            ),
+            (
+                "forklift-core/src/util/pack_utils.rs",
+                "sync_after_failed_publish",
+                "sync_pack_folder_or_taint",
+            ),
+            (
+                "forklift-core/src/util/pack_utils.rs",
+                "write_signature_tables",
+                "sync_pack_folder_or_taint",
+            ),
             ("forklift-core/src/util/pack_utils.rs", "finish", "sync_pack_folder_or_taint"),
             // Heal's index rebuild, through the pack folder's form with no standing-taint re-check.
-            ("forklift-core/src/util/pack_utils.rs", "sync_pack_folder_again_or_taint", "sync_dir_again_or_taint"),
-            ("forklift-core/src/util/pack_utils.rs", "publish_rebuilt_index", "sync_pack_folder_again_or_taint"),
-            ("forklift-core/src/util/pack_utils.rs", "rebuild_index", "sync_pack_folder_again_or_taint"),
+            (
+                "forklift-core/src/util/pack_utils.rs",
+                "sync_pack_folder_again_or_taint",
+                "sync_dir_again_or_taint",
+            ),
+            (
+                "forklift-core/src/util/pack_utils.rs",
+                "publish_rebuilt_index",
+                "sync_pack_folder_again_or_taint",
+            ),
+            (
+                "forklift-core/src/util/pack_utils.rs",
+                "rebuild_index",
+                "sync_pack_folder_again_or_taint",
+            ),
             ("forklift-core/src/util/pallet_utils.rs", "restore_copy", "sync_dir_again_or_taint"),
             // The removal of an empty folder chain at a copy path, compensating or not.
-            ("forklift-core/src/util/pallet_utils.rs", "clear_copy_path", "sync_dir_again_or_taint"),
+            (
+                "forklift-core/src/util/pallet_utils.rs",
+                "clear_copy_path",
+                "sync_dir_again_or_taint",
+            ),
             ("forklift-core/src/util/pallet_utils.rs", "clear_copy_path", "sync_dir_or_taint"),
             ("forklift-core/src/util/pallet_utils.rs", "unlink_ref", "sync_dir_or_taint"),
             ("forklift-core/src/util/ref_heal.rs", "sync_files_again", "sync_dir_again_or_taint"),
-        ].into_iter().map(|(file, within, name)| (file.to_string(), within.to_string(), name.to_string())).collect();
+        ]
+        .into_iter()
+        .map(|(file, within, name)| (file.to_string(), within.to_string(), name.to_string()))
+        .collect();
         expected.sort();
 
         assert_eq!(found, expected);
@@ -9966,7 +11755,10 @@ pub(crate) mod tests {
             ("forklift-core/src/util/bay_utils.rs", "write_bay_redirect", "outside_warehouse"),
             // The key-owner manifest, in the keys folder, which no warehouse root contains.
             ("forklift-core/src/util/sign_utils.rs", "record_key_owner", "outside_warehouse"),
-        ].into_iter().map(|(file, within, name)| (file.to_string(), within.to_string(), name.to_string())).collect();
+        ]
+        .into_iter()
+        .map(|(file, within, name)| (file.to_string(), within.to_string(), name.to_string()))
+        .collect();
         assert_eq!(found, expected);
     }
 }

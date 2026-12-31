@@ -30,10 +30,14 @@ pub fn parse_compact_parcel(offset: usize, content: &[u8]) -> Result<Parcel, Str
     // rather than trusted by every reader.
     // Debug-quoted, so the refusal shows the bad value with any hidden character escaped.
     if !object_utils::is_object_hash(&parcel.tree_hash) {
-        return Err(format!("The parcel's tree hash {:?} is not an object hash.", parcel.tree_hash));
+        return Err(format!(
+            "The parcel's tree hash {:?} is not an object hash.",
+            parcel.tree_hash
+        ));
     }
 
-    if let Some(parent) = parcel.parents.iter().find(|parent| !object_utils::is_object_hash(parent)) {
+    if let Some(parent) = parcel.parents.iter().find(|parent| !object_utils::is_object_hash(parent))
+    {
         return Err(format!("The parcel's parent {:?} is not an object hash.", parent));
     }
 
@@ -44,17 +48,15 @@ pub fn parse_compact_parcel(offset: usize, content: &[u8]) -> Result<Parcel, Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use crate::builder::object::parcel::parcel_object_builder::ParcelObjectBuilder;
     use crate::enums::parcel_action_type::ParcelActionType;
     use crate::model::operator::Operator;
     use crate::model::parcel_action::ParcelAction;
+    use chrono::TimeZone;
 
     fn action(description: Option<&str>) -> ParcelAction {
         ParcelAction {
-            operator: Operator {
-                identifier: "1a2b3c4d-0000-4000-8000-1234567890ab".to_string(),
-            },
+            operator: Operator { identifier: "1a2b3c4d-0000-4000-8000-1234567890ab".to_string() },
             action: ParcelActionType::Author,
             description: description.map(|d| d.to_string()),
             timestamp: chrono::Utc.with_ymd_and_hms(2026, 7, 2, 12, 0, 0).unwrap(),
@@ -69,7 +71,8 @@ mod tests {
     #[test]
     fn round_trip_preserves_all_fields() {
         let parcel = Parcel {
-            tree_hash: "9028a15ad613bcd9853a3e780cfe3c78361b56ce95a2430484ba75ade5198cdc".to_string(),
+            tree_hash: "9028a15ad613bcd9853a3e780cfe3c78361b56ce95a2430484ba75ade5198cdc"
+                .to_string(),
             parents: vec!["aa11".repeat(16), "bb22".repeat(16)],
             actions: vec![action(Some("added the thing"))],
             description: Some("A parcel description.".to_string()),
@@ -89,7 +92,8 @@ mod tests {
     #[test]
     fn round_trip_preserves_missing_descriptions_as_none() {
         let parcel = Parcel {
-            tree_hash: "9028a15ad613bcd9853a3e780cfe3c78361b56ce95a2430484ba75ade5198cdc".to_string(),
+            tree_hash: "9028a15ad613bcd9853a3e780cfe3c78361b56ce95a2430484ba75ade5198cdc"
+                .to_string(),
             parents: vec![],
             actions: vec![action(None)],
             description: None,
@@ -106,7 +110,8 @@ mod tests {
         // Action descriptions may contain new lines and EOT bytes; parcel descriptions
         // routinely contain new lines (multi-paragraph messages).
         let parcel = Parcel {
-            tree_hash: "9028a15ad613bcd9853a3e780cfe3c78361b56ce95a2430484ba75ade5198cdc".to_string(),
+            tree_hash: "9028a15ad613bcd9853a3e780cfe3c78361b56ce95a2430484ba75ade5198cdc"
+                .to_string(),
             parents: vec![],
             actions: vec![action(Some("line one\nline two\u{3}with EOT"))],
             description: Some("Title\n\nBody paragraph.".to_string()),
@@ -114,7 +119,10 @@ mod tests {
 
         let parsed = round_trip(&parcel);
 
-        assert_eq!(parsed.actions[0].description.as_deref(), Some("line one\nline two\u{3}with EOT"));
+        assert_eq!(
+            parsed.actions[0].description.as_deref(),
+            Some("line one\nline two\u{3}with EOT")
+        );
         assert_eq!(parsed.description.as_deref(), Some("Title\n\nBody paragraph."));
     }
 
@@ -124,14 +132,22 @@ mod tests {
         let bad = format!("{}\x1b[2J", &good[..60]);
 
         let parse = |tree_hash: String, parents: Vec<String>| {
-            let parcel = Parcel { tree_hash, parents, actions: vec![action(None)], description: None };
+            let parcel =
+                Parcel { tree_hash, parents, actions: vec![action(None)], description: None };
             parse_compact_parcel(0, &ParcelObjectBuilder::build_compact(&parcel).content)
         };
 
         assert!(parse(good.clone(), vec![good.clone()]).is_ok());
         assert!(parse(bad.clone(), vec![]).err().unwrap().contains("tree hash"));
         let refused = parse(good.clone(), vec![good.clone(), bad]).err().unwrap();
-        assert!(refused.contains("parent") && refused.contains("\\u{1b}[2J"), "names the bad value: {}", refused);
-        assert!(parse(good.to_uppercase(), vec![]).is_err(), "only the canonical spelling is a hash");
+        assert!(
+            refused.contains("parent") && refused.contains("\\u{1b}[2J"),
+            "names the bad value: {}",
+            refused
+        );
+        assert!(
+            parse(good.to_uppercase(), vec![]).is_err(),
+            "only the canonical spelling is a hash"
+        );
     }
 }

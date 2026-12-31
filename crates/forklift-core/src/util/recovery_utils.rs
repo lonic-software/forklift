@@ -248,19 +248,21 @@
 //! `forklift heal`) — only this locked verb rescans; doing so lock-free would be exactly the
 //! unsound, non-content-addressed restage I1/I2 exist to forbid, at store-wide scale.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
 use crate::enums::dir_entry_type::DirEntryType;
 use crate::error::{CoreError, RefusalCode};
-use crate::globals::{forklift_root, FOLDER_NAME_INVENTORY_ROOT};
-use crate::util::{
-    audit_utils, bay_utils, checkout_scope_heal, cherry_pick_utils, fanout_utils, file_utils, haul_utils, heal_utils, inventory_utils, load_guard_utils, merge_state_heal, merge_utils, mirror_utils, object_utils,
-    office_utils, operation_utils, pack_utils, pallet_utils, park_utils, record_utils, remote_utils, scope_utils, sealed_utils, sign_utils, tag_utils,
-    signature_table, taint_utils, tombstone_utils,
-};
-use crate::util::sealed_utils::{At, Held, Tolerated};
+use crate::globals::{FOLDER_NAME_INVENTORY_ROOT, forklift_root};
 use crate::util::progress_utils::Progress;
 use crate::util::scope_utils::{PathScope, ScopeClass};
+use crate::util::sealed_utils::{At, Held, Tolerated};
+use crate::util::{
+    audit_utils, bay_utils, checkout_scope_heal, cherry_pick_utils, fanout_utils, file_utils,
+    haul_utils, heal_utils, inventory_utils, load_guard_utils, merge_state_heal, merge_utils,
+    mirror_utils, object_utils, office_utils, operation_utils, pack_utils, pallet_utils,
+    park_utils, record_utils, remote_utils, scope_utils, sealed_utils, sign_utils, signature_table,
+    tag_utils, taint_utils, tombstone_utils,
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 
 /// How many dangling references a refusal message names individually before summarizing the
 /// rest as "(and N more)" — mirrors `audit_utils::MAX_NAMED_MISSING_CHUNKS`'s reasoning: a pack
@@ -375,7 +377,11 @@ impl std::fmt::Display for RunRefused {
 impl HealOutcome {
     fn nothing() -> HealOutcome {
         HealOutcome {
-            was_tainted: false, restaged: Vec::new(), resolved: Vec::new(), notes: Vec::new(), index_rebuild: IndexRebuildRun::Ran,
+            was_tainted: false,
+            restaged: Vec::new(),
+            resolved: Vec::new(),
+            notes: Vec::new(),
+            index_rebuild: IndexRebuildRun::Ran,
         }
     }
 }
@@ -441,7 +447,9 @@ pub async fn run(progress: Option<&dyn Fn(&str)>) -> Result<HealOutcome, RunRefu
     pack_warnings.extend(index_rebuild_lines(&rebuild));
     match pack_health_warning_lines(&rebuild, &rebuild_run) {
         Ok(lines) => pack_warnings.extend(lines),
-        Err(e) => pack_warnings.push(format!("pack health could not be determined this run: {}", e)),
+        Err(e) => {
+            pack_warnings.push(format!("pack health could not be determined this run: {}", e))
+        }
     }
 
     match run_pass(&root, progress).await {
@@ -450,7 +458,9 @@ pub async fn run(progress: Option<&dyn Fn(&str)>) -> Result<HealOutcome, RunRefu
             outcome.index_rebuild = rebuild_run;
             Ok(outcome)
         }
-        Err(refused) => Err(RunRefused { error: with_pack_warnings(refused.error, &pack_warnings), ..refused }),
+        Err(refused) => {
+            Err(RunRefused { error: with_pack_warnings(refused.error, &pack_warnings), ..refused })
+        }
     }
 }
 
@@ -504,7 +514,9 @@ async fn run_pass(root: &Path, progress: Option<&dyn Fn(&str)>) -> Result<HealOu
     // Lock in whatever DID restage cleanly this attempt, independent of how the rest resolves —
     // a successfully-restaged path's durability must never wait on the deeper analysis below.
     if !attempt.restaged.is_empty() {
-        let parents: BTreeSet<PathBuf> = attempt.restaged.iter()
+        let parents: BTreeSet<PathBuf> = attempt
+            .restaged
+            .iter()
             .filter_map(|relative| root.join(relative).parent().map(Path::to_path_buf))
             .collect();
         heal_utils::sync_restaged_parents(&parents).map_err(|e| sync_failure_refusal(root, &e))?;
@@ -525,12 +537,19 @@ fn index_rebuild_lines(rebuild: &pack_utils::IndexRebuild) -> Vec<String> {
         ),
         None => format!("pack index \"{}\" was rebuilt from its data file", index_path.to_string_lossy()),
     }).collect();
-    lines.extend(rebuild.unsynced.iter().map(|(index_path, error)| format!(
-        "pack index \"{}\" is in place, but its folder could not be synced after it: {}{}",
-        index_path.to_string_lossy(), error,
-        // Past tense: the taint pass after the rebuild may already have settled it.
-        if file_utils::is_taint_unrecorded(error) { "" } else { "; a durability taint recorded it" }
-    )));
+    lines.extend(rebuild.unsynced.iter().map(|(index_path, error)| {
+        format!(
+            "pack index \"{}\" is in place, but its folder could not be synced after it: {}{}",
+            index_path.to_string_lossy(),
+            error,
+            // Past tense: the taint pass after the rebuild may already have settled it.
+            if file_utils::is_taint_unrecorded(error) {
+                ""
+            } else {
+                "; a durability taint recorded it"
+            }
+        )
+    }));
     if let Some(reason) = &rebuild.skipped {
         lines.push(format!(
             "pack indexes were not rebuilt this run because the object store is busy ({}); \
@@ -548,11 +567,17 @@ fn index_rebuild_lines(rebuild: &pack_utils::IndexRebuild) -> Vec<String> {
 /// its own remedy: a damaged pack still serves its sound parts, a foreign-version index means
 /// re-creating the warehouse (moving it aside would hide its objects), and an unparseable index or
 /// a data file without one says why the rebuild could not recover it.
-fn pack_health_warning_lines(rebuild: &pack_utils::IndexRebuild, run: &IndexRebuildRun) -> Result<Vec<String>, String> {
+fn pack_health_warning_lines(
+    rebuild: &pack_utils::IndexRebuild,
+    run: &IndexRebuildRun,
+) -> Result<Vec<String>, String> {
     let snapshot = pack_utils::pack_health_snapshot()?;
     let mut lines = Vec::with_capacity(
-        snapshot.quarantined.len() + snapshot.unenumerable.len() + snapshot.damaged.len() + snapshot.foreign.len()
-            + snapshot.orphans.len()
+        snapshot.quarantined.len()
+            + snapshot.unenumerable.len()
+            + snapshot.damaged.len()
+            + snapshot.foreign.len()
+            + snapshot.orphans.len(),
     );
     // Why the rebuild left the pack whose data file is `data_path`, worded to follow a semicolon.
     let not_rebuilt = |data_path: &Path| -> String {
@@ -571,7 +596,8 @@ fn pack_health_warning_lines(rebuild: &pack_utils::IndexRebuild, run: &IndexRebu
             false => "it has no data file to rebuild it from".to_string(),
         }
     };
-    let data_of = |index_path: &Path| index_path.with_extension(pack_utils::FILE_EXTENSION_PACK_DATA);
+    let data_of =
+        |index_path: &Path| index_path.with_extension(pack_utils::FILE_EXTENSION_PACK_DATA);
 
     for (index_path, error) in &snapshot.quarantined {
         lines.push(format!(
@@ -605,13 +631,17 @@ fn pack_health_warning_lines(rebuild: &pack_utils::IndexRebuild, run: &IndexRebu
         lines.push(format!(
             "pack index \"{}\" could not be parsed ({}); {}; objects it may have named cannot be \
             distinguished from vanished ones",
-            index_path.to_string_lossy(), error, not_rebuilt(&data_of(index_path))
+            index_path.to_string_lossy(),
+            error,
+            not_rebuilt(&data_of(index_path))
         ));
     }
     for data_path in &snapshot.orphans {
         lines.push(format!(
             "pack data file \"{}\" has no index, so no read reaches the objects it holds; {}",
-            data_path.to_string_lossy(), not_rebuilt(data_path).replacen("it could not be rebuilt", "an index could not be rebuilt", 1)
+            data_path.to_string_lossy(),
+            not_rebuilt(data_path)
+                .replacen("it could not be rebuilt", "an index could not be rebuilt", 1)
                 .replacen("it was not rebuilt", "an index was not rebuilt", 1)
         ));
     }
@@ -709,7 +739,8 @@ async fn resolve_the_rest(
             _ => {
                 remainder.insert(relative.clone());
                 dangling_lines.push(format!(
-                    "corrupt (content does not match its own hash): \"{}\"", relative.to_string_lossy()
+                    "corrupt (content does not match its own hash): \"{}\"",
+                    relative.to_string_lossy()
                 ));
             }
         }
@@ -717,7 +748,11 @@ async fn resolve_the_rest(
 
     for (relative, error) in &attempt.restage_failed {
         remainder.insert(relative.clone());
-        dangling_lines.push(format!("could not be restaged: \"{}\" ({})", relative.to_string_lossy(), error));
+        dangling_lines.push(format!(
+            "could not be restaged: \"{}\" ({})",
+            relative.to_string_lossy(),
+            error
+        ));
     }
 
     let mut shard_vanished: Vec<PathBuf> = Vec::new();
@@ -728,7 +763,9 @@ async fn resolve_the_rest(
 
     for relative in &attempt.vanished {
         match classify_vanished(relative) {
-            VanishedClass::Loose(hash) => { loose_candidates.insert(hash, relative.clone()); }
+            VanishedClass::Loose(hash) => {
+                loose_candidates.insert(hash, relative.clone());
+            }
             // A removed ref, or a removed user ref's copy: the absence is the visible state, so it
             // is made durable, never undone.
             VanishedClass::Ref => match sync_nearest_ancestor(root, relative) {
@@ -751,7 +788,10 @@ async fn resolve_the_rest(
             // stays: nothing else would say the copy is lost.
             VanishedClass::MetaCopy(name) => {
                 let reference = format!("{}/{}", pallet_utils::FOLDER_NAME_META_ROOT, name);
-                let state = pallet_utils::read_file_state(&pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::Meta, name));
+                let state = pallet_utils::read_file_state(&pallet_utils::get_pallet_ref_path(
+                    pallet_utils::PalletNamespace::Meta,
+                    name,
+                ));
                 let settled = match state {
                     Ok(pallet_utils::MetaCopyState::Absent) => lost_meta_pair(name)
                         .map(Some)
@@ -783,7 +823,9 @@ async fn resolve_the_rest(
                         remainder.insert(relative.clone());
                         dangling_lines.push(format!(
                             "a lost meta pallet ref copy whose ref (\"{}\") {}: \"{}\"",
-                            reference, why, relative.to_string_lossy()
+                            reference,
+                            why,
+                            relative.to_string_lossy()
                         ));
                     }
                 }
@@ -798,21 +840,24 @@ async fn resolve_the_rest(
             // stands and holds no head, the record stays.
             VanishedClass::MetaRef(name) => {
                 let copy = format!("{}/{}", pallet_utils::FOLDER_NAME_META_COPY_ROOT, name);
-                let settled = match pallet_utils::read_file_state(&pallet_utils::get_meta_copy_path(name)) {
-                    Ok(pallet_utils::MetaCopyState::Absent) => lost_meta_pair(name)
-                        .map(Some)
-                        .map_err(|reason| format!("is lost too, {}", reason)),
-                    state => match meta_partner_lacks_head(state) {
-                        None => Ok(None),
-                        Some(why) => Err(why),
-                    },
-                };
+                let settled =
+                    match pallet_utils::read_file_state(&pallet_utils::get_meta_copy_path(name)) {
+                        Ok(pallet_utils::MetaCopyState::Absent) => lost_meta_pair(name)
+                            .map(Some)
+                            .map_err(|reason| format!("is lost too, {}", reason)),
+                        state => match meta_partner_lacks_head(state) {
+                            None => Ok(None),
+                            Some(why) => Err(why),
+                        },
+                    };
                 match settled {
                     Err(why) => {
                         remainder.insert(relative.clone());
                         dangling_lines.push(format!(
                             "a lost meta pallet ref whose copy (\"{}\") {}: \"{}\"",
-                            copy, why, relative.to_string_lossy()
+                            copy,
+                            why,
+                            relative.to_string_lossy()
                         ));
                     }
                     Ok(note) => match sync_nearest_ancestor(root, relative) {
@@ -851,7 +896,8 @@ async fn resolve_the_rest(
                     ));
                     let way_out = format!(
                         "For the link at \"{}\": {}",
-                        link.to_string_lossy(), pallet_utils::link_step(&link, "run \"forklift heal\" again")
+                        link.to_string_lossy(),
+                        pallet_utils::link_step(&link, "run \"forklift heal\" again")
                     );
                     if !ways_out.contains(&way_out) {
                         ways_out.push(way_out);
@@ -886,7 +932,8 @@ async fn resolve_the_rest(
                     remainder.insert(relative.clone());
                     dangling_lines.push(format!(
                         "a lost keepsake of a pallet's ref, whose ref cannot be read: \"{}\" ({})",
-                        relative.to_string_lossy(), error
+                        relative.to_string_lossy(),
+                        error
                     ));
                 }
             },
@@ -913,7 +960,10 @@ async fn resolve_the_rest(
             // `VanishedClass::Position` and `VanishedClass::Scope`), and a lost copy costs nothing
             // a reader relies on: each absence is made durable and the record resolved, with a note
             // naming the ways out, which nothing else will say once it is.
-            VanishedClass::Position | VanishedClass::PositionCopy | VanishedClass::Scope | VanishedClass::ScopeCopy => {
+            VanishedClass::Position
+            | VanishedClass::PositionCopy
+            | VanishedClass::Scope
+            | VanishedClass::ScopeCopy => {
                 let lost = LostCheckoutRecord::of(relative);
                 match sync_nearest_ancestor(root, relative) {
                     Ok(()) => {
@@ -943,7 +993,9 @@ async fn resolve_the_rest(
                         remainder.insert(relative.clone());
                         dangling_lines.push(format!(
                             "a lost {} or copy whose loss could not be made durable: \"{}\" ({})",
-                            lost.record.what(), relative.to_string_lossy(), error
+                            lost.record.what(),
+                            relative.to_string_lossy(),
+                            error
                         ));
                     }
                 }
@@ -963,7 +1015,8 @@ async fn resolve_the_rest(
                     remainder.insert(relative.clone());
                     dangling_lines.push(format!(
                         "a lost undo journal whose loss could not be made durable: \"{}\" ({})",
-                        relative.to_string_lossy(), error
+                        relative.to_string_lossy(),
+                        error
                     ));
                 }
             },
@@ -979,7 +1032,8 @@ async fn resolve_the_rest(
                     remainder.insert(relative.clone());
                     dangling_lines.push(format!(
                         "a lost bay path record whose loss could not be made durable: \"{}\" ({})",
-                        relative.to_string_lossy().replace('\\', "/"), error
+                        relative.to_string_lossy().replace('\\', "/"),
+                        error
                     ));
                 }
             },
@@ -995,7 +1049,8 @@ async fn resolve_the_rest(
                     remainder.insert(relative.clone());
                     dangling_lines.push(format!(
                         "a lost fetch scope whose loss could not be made durable: \"{}\" ({})",
-                        relative.to_string_lossy().replace('\\', "/"), error
+                        relative.to_string_lossy().replace('\\', "/"),
+                        error
                     ));
                 }
             },
@@ -1011,7 +1066,8 @@ async fn resolve_the_rest(
                     remainder.insert(relative.clone());
                     dangling_lines.push(format!(
                         "a lost fetch ledger whose loss could not be made durable: \"{}\" ({})",
-                        relative.to_string_lossy().replace('\\', "/"), error
+                        relative.to_string_lossy().replace('\\', "/"),
+                        error
                     ));
                 }
             },
@@ -1032,7 +1088,9 @@ async fn resolve_the_rest(
                 }
             },
             VanishedClass::Shard => shard_vanished.push(relative.clone()),
-            VanishedClass::PackData(stem) | VanishedClass::PackIndex(stem) => { pack_stems.insert(stem); }
+            VanishedClass::PackData(stem) | VanishedClass::PackIndex(stem) => {
+                pack_stems.insert(stem);
+            }
             // A signature is never an object reference, so losing one can only lose that
             // signature: resolved with a note naming the loss, never left to gate the store.
             VanishedClass::SignatureTable => {
@@ -1059,7 +1117,8 @@ async fn resolve_the_rest(
                 remainder.insert(relative.clone());
                 dangling_lines.push(format!(
                     "\"{}\" ({}) is gone, and heal has no recovery for it",
-                    relative.to_string_lossy(), description
+                    relative.to_string_lossy(),
+                    description
                 ));
             }
             VanishedClass::Unrecognized => {
@@ -1115,10 +1174,8 @@ async fn resolve_the_rest(
     // (`corrupt_candidates`' own keys): they must never enter `candidate_hashes` and travel
     // `fetch_missing_objects` — see the module doc comment for why that path is the wrong one for
     // an object that is present but wrong.
-    let candidate_hashes: Vec<String> = loose_candidates.keys()
-        .chain(pack_candidates.keys())
-        .cloned()
-        .collect();
+    let candidate_hashes: Vec<String> =
+        loose_candidates.keys().chain(pack_candidates.keys()).cloned().collect();
     let corrupt_hashes: Vec<String> = corrupt_candidates.keys().cloned().collect();
 
     let HealRefetch { consultation, corrupt_failures, withheld } = match remote {
@@ -1130,11 +1187,17 @@ async fn resolve_the_rest(
         // first steers a user with a real, merely broken remote toward the heavyweight remedies
         // (clone / reproduce / accept the loss) for an object that remote may still actually
         // have, once whatever is wrong with its config is fixed.
-        Err(why) => HealRefetch { consultation: unconsulted(why), corrupt_failures: BTreeMap::new(), withheld: BTreeMap::new() },
+        Err(why) => HealRefetch {
+            consultation: unconsulted(why),
+            corrupt_failures: BTreeMap::new(),
+            withheld: BTreeMap::new(),
+        },
         // Nothing a fetch could help with this round (e.g. every remaining recorded path is
         // `unreadable`/`restage_failed`, never object-shaped) — skip the network entirely.
         Ok(_) if candidate_hashes.is_empty() && corrupt_hashes.is_empty() => HealRefetch {
-            consultation: RemoteConsultation::ConsultedCleanly, corrupt_failures: BTreeMap::new(), withheld: BTreeMap::new(),
+            consultation: RemoteConsultation::ConsultedCleanly,
+            corrupt_failures: BTreeMap::new(),
+            withheld: BTreeMap::new(),
         },
         Ok(client) => attempt_heal_driven_refetch(client, &candidate_hashes, &corrupt_hashes).await,
     };
@@ -1154,7 +1217,8 @@ async fn resolve_the_rest(
     // threaded into the dangling line below if the hash ends up in the remainder, so the refusal
     // never falls back to the generic "vanished" wording for a hash that is not actually vanished
     // at all, just unreadable where it sits.
-    let mut unverifiable_reasons: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut unverifiable_reasons: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     // I4: a pack-recovered path was never rewritten and never entered `attempt.vanished` in the
     // first place (`restage_object` resolved it directly) — it belongs in `resolved` alongside
     // the vanished-and-unreferenced hashes this loop finds below, not in `remainder`.
@@ -1164,7 +1228,9 @@ async fn resolve_the_rest(
     for hash in loose_candidates.keys().chain(pack_candidates.keys()) {
         match file_utils::read_object_classified(hash) {
             Ok(file_utils::StoreReadOutcome::Verified(_)) => resolved.push(hash.clone()),
-            Ok(file_utils::StoreReadOutcome::Absent) => { truly_missing.insert(hash.clone()); }
+            Ok(file_utils::StoreReadOutcome::Absent) => {
+                truly_missing.insert(hash.clone());
+            }
             Ok(file_utils::StoreReadOutcome::Unverifiable(reason, _)) => {
                 // Present, but an ordinary read of it would fail — never a false "recovered"
                 // (never `resolved`), but also not distinguishable from a genuine vanish for the
@@ -1185,15 +1251,20 @@ async fn resolve_the_rest(
             // could not be determined this run, so neither branch of that walk is entitled to clear
             // it) — and the loop moves on to the next candidate instead of returning.
             Err(e) => {
-                mark_still_dangling(hash, &loose_candidates, &pack_candidates, recorded, &mut remainder);
-                dangling_lines.push(format!(
-                    "could not be checked this run: \"{}\" ({})", hash, e
-                ));
+                mark_still_dangling(
+                    hash,
+                    &loose_candidates,
+                    &pack_candidates,
+                    recorded,
+                    &mut remainder,
+                );
+                dangling_lines.push(format!("could not be checked this run: \"{}\" ({})", hash, e));
             }
         }
     }
 
-    let walk = closure_references_any(&truly_missing).map_err(|e| walk_failure_refusal(root, &e))?;
+    let walk =
+        closure_references_any(&truly_missing).map_err(|e| walk_failure_refusal(root, &e))?;
     let referenced = &walk.hashes;
     // A degraded source — a bay, or the office record backing the revoked-key distrust-boundary
     // pins (see `collect_walk_roots`'s own doc comment) — makes this walk's root set narrower
@@ -1205,25 +1276,43 @@ async fn resolve_the_rest(
     // than resolved.
     // An unwalked node (FORK-217) narrows the walk the same way: whatever it references is
     // unknown, so a target the walk did not find may be referenced beneath it.
-    let incomplete_reasons: Vec<String> = walk.degraded_sources.iter().chain(&walk.unwalked).cloned().collect();
+    let incomplete_reasons: Vec<String> =
+        walk.degraded_sources.iter().chain(&walk.unwalked).cloned().collect();
     let roots_incomplete = !incomplete_reasons.is_empty();
     let mut kept_for_an_incomplete_walk = false;
 
     for hash in &truly_missing {
         if referenced.contains(hash) {
-            mark_still_dangling(hash, &loose_candidates, &pack_candidates, recorded, &mut remainder);
+            mark_still_dangling(
+                hash,
+                &loose_candidates,
+                &pack_candidates,
+                recorded,
+                &mut remainder,
+            );
             dangling_lines.push(match unverifiable_reasons.get(hash) {
                 // Present, but an ordinary read fails on it — quote the mechanical failure, never
                 // the "vanished" wording (see the module doc comment's message-honesty rule).
                 Some(reason) => format!(
-                    "cannot be read back verified: \"{}\" ({}; {})", hash, reason, remedy_for(&consultation, &withheld, hash)
+                    "cannot be read back verified: \"{}\" ({}; {})",
+                    hash,
+                    reason,
+                    remedy_for(&consultation, &withheld, hash)
                 ),
                 None => format!(
-                    "vanished and still referenced: \"{}\" ({})", hash, remedy_for(&consultation, &withheld, hash)
+                    "vanished and still referenced: \"{}\" ({})",
+                    hash,
+                    remedy_for(&consultation, &withheld, hash)
                 ),
             });
         } else if roots_incomplete {
-            mark_still_dangling(hash, &loose_candidates, &pack_candidates, recorded, &mut remainder);
+            mark_still_dangling(
+                hash,
+                &loose_candidates,
+                &pack_candidates,
+                recorded,
+                &mut remainder,
+            );
             kept_for_an_incomplete_walk = true;
             dangling_lines.push(match unverifiable_reasons.get(hash) {
                 Some(reason) => format!(
@@ -1281,11 +1370,16 @@ async fn resolve_the_rest(
                     Some(fetch_error) => format!(
                         "cannot be read back verified: \"{}\" ({}; {}; the automatic refetch of \
                         this object failed: {})",
-                        relative.to_string_lossy(), reason, remedy_for(&consultation, &withheld, hash), fetch_error
+                        relative.to_string_lossy(),
+                        reason,
+                        remedy_for(&consultation, &withheld, hash),
+                        fetch_error
                     ),
                     None => format!(
                         "cannot be read back verified: \"{}\" ({}; {})",
-                        relative.to_string_lossy(), reason, remedy_for(&consultation, &withheld, hash)
+                        relative.to_string_lossy(),
+                        reason,
+                        remedy_for(&consultation, &withheld, hash)
                     ),
                 });
             }
@@ -1299,12 +1393,15 @@ async fn resolve_the_rest(
                         "no longer present at its recorded address, and this run's refetch did not \
                         land a verified copy: \"{}\" ({}; the automatic refetch of this object \
                         failed: {})",
-                        relative.to_string_lossy(), remedy_for(&consultation, &withheld, hash), fetch_error
+                        relative.to_string_lossy(),
+                        remedy_for(&consultation, &withheld, hash),
+                        fetch_error
                     ),
                     None => format!(
                         "no longer present at its recorded address, and this run's refetch did not \
                         land a verified copy: \"{}\" ({})",
-                        relative.to_string_lossy(), remedy_for(&consultation, &withheld, hash)
+                        relative.to_string_lossy(),
+                        remedy_for(&consultation, &withheld, hash)
                     ),
                 });
             }
@@ -1318,7 +1415,9 @@ async fn resolve_the_rest(
             Err(e) => {
                 remainder.insert(relative.clone());
                 dangling_lines.push(format!(
-                    "could not be checked this run: \"{}\" ({})", relative.to_string_lossy(), e
+                    "could not be checked this run: \"{}\" ({})",
+                    relative.to_string_lossy(),
+                    e
                 ));
             }
         }
@@ -1334,7 +1433,8 @@ async fn resolve_the_rest(
             ShardOwner::Registered(key) => format!(
                 "the staged inventory of folder \"{}\" (shard \"{}\") is gone; if that staging state \
                 mattered, re-run the load that produced it",
-                load_guard_utils::display_path(&key), relative.to_string_lossy()
+                load_guard_utils::display_path(&key),
+                relative.to_string_lossy()
             ),
             ShardOwner::Unregistered => format!(
                 "the staged inventory shard \"{}\" is gone; it matches no registered directory",
@@ -1383,7 +1483,11 @@ async fn resolve_the_rest(
     // A failure here can come after the rewrite removed the records the notes speak of, so that
     // refusal carries them too.
     if let Err(error) = taint_utils::resolve_taints(root, &remainder, taint_files) {
-        return Err(RunRefused { error: sync_failure_refusal(root, &error), kept_by_unread_refs: Vec::new(), notes });
+        return Err(RunRefused {
+            error: sync_failure_refusal(root, &error),
+            kept_by_unread_refs: Vec::new(),
+            notes,
+        });
     }
 
     if remainder.is_empty() {
@@ -1395,8 +1499,13 @@ async fn resolve_the_rest(
             index_rebuild: IndexRebuildRun::Ran,
         })
     } else {
-        let kept_by_unread_refs = if kept_for_an_incomplete_walk { walk.unread_refs } else { Vec::new() };
-        Err(RunRefused { error: dangling_refusal(root, &dangling_lines, &incomplete_reasons, &ways_out, covered), kept_by_unread_refs, notes })
+        let kept_by_unread_refs =
+            if kept_for_an_incomplete_walk { walk.unread_refs } else { Vec::new() };
+        Err(RunRefused {
+            error: dangling_refusal(root, &dangling_lines, &incomplete_reasons, &ways_out, covered),
+            kept_by_unread_refs,
+            notes,
+        })
     }
 }
 
@@ -1452,9 +1561,11 @@ fn tags_unread_note(error: &str) -> String {
 fn never_held_tag_note(name: &str, subject: &str, gap: &TagGap) -> String {
     let why = match gap {
         TagGap::Absent => "which this store does not hold: it was never fetched here, or was \
-            collected after its history was undone".to_string(),
+            collected after its history was undone"
+            .to_string(),
         TagGap::Unchecked(error) => format!(
-            "whose presence could not be checked this run ({})", crate::error::sanitize(error)
+            "whose presence could not be checked this run ({})",
+            crate::error::sanitize(error)
         ),
     };
     format!("tag \"{}\" names \"{}\", {}. It does not block this heal.", name, subject, why)
@@ -1509,21 +1620,33 @@ fn rescan_torn_taint(
     old_files: &[PathBuf],
     progress: Option<&dyn Fn(&str)>,
 ) -> Result<HealOutcome, RunRefused> {
-    let report = |line: String| { if let Some(f) = progress { f(&line); } };
+    let report = |line: String| {
+        if let Some(f) = progress {
+            f(&line);
+        }
+    };
 
-    let candidates = enumerate_store_wide_paths(root).map_err(|e| rescan_failure_refusal(root, &e))?;
+    let candidates =
+        enumerate_store_wide_paths(root).map_err(|e| rescan_failure_refusal(root, &e))?;
     let (loose_count, packs_count, shards_count) =
         (candidates.loose.len(), candidates.packs.len(), candidates.shards.len());
-    let listed: BTreeSet<PathBuf> = candidates.packs.iter().chain(&candidates.shards).cloned().collect();
-    let carried: BTreeSet<PathBuf> =
-        recorded.iter().filter(|relative| !rescan_walks_cover(relative, &listed)).cloned().collect();
+    let listed: BTreeSet<PathBuf> =
+        candidates.packs.iter().chain(&candidates.shards).cloned().collect();
+    let carried: BTreeSet<PathBuf> = recorded
+        .iter()
+        .filter(|relative| !rescan_walks_cover(relative, &listed))
+        .cloned()
+        .collect();
 
     report(format!(
         "torn durability taint: restaging {} loose object(s), {} pack file(s), and {} staged \
         inventory shard file(s) across the whole object store, and {} other path(s) the torn \
         record still names — every present loose object is hash-verified, so this can take a \
         while on a large or uncompacted store",
-        loose_count, packs_count, shards_count, carried.len(),
+        loose_count,
+        packs_count,
+        shards_count,
+        carried.len(),
     ));
 
     // The loose-object pass is the one that actually pays the hash-verify cost (see the module
@@ -1544,12 +1667,16 @@ fn rescan_torn_taint(
     let ps_attempt = heal_utils::attempt_restage_all(root, &pack_and_shard);
     let carried_attempt = heal_utils::attempt_restage_all(root, &carried);
 
-    let restaged: BTreeSet<PathBuf> = loose_attempt.restaged.iter()
+    let restaged: BTreeSet<PathBuf> = loose_attempt
+        .restaged
+        .iter()
         .chain(ps_attempt.restaged.iter())
         .chain(carried_attempt.restaged.iter())
-        .cloned().collect();
+        .cloned()
+        .collect();
     if !restaged.is_empty() {
-        let parents: BTreeSet<PathBuf> = restaged.iter()
+        let parents: BTreeSet<PathBuf> = restaged
+            .iter()
             .filter_map(|relative| root.join(relative).parent().map(Path::to_path_buf))
             .collect();
         heal_utils::sync_restaged_parents(&parents).map_err(|e| sync_failure_refusal(root, &e))?;
@@ -1562,13 +1689,27 @@ fn rescan_torn_taint(
     // failing) go straight to the remainder, unconditionally — the same rule the ordinary
     // (non-torn) `resolve_the_rest` already applies to these same two categories above, just at
     // store-wide scope here rather than the recorded set's.
-    for (relative, error) in loose_attempt.unreadable.iter().chain(&ps_attempt.unreadable).chain(&carried_attempt.unreadable) {
+    for (relative, error) in loose_attempt
+        .unreadable
+        .iter()
+        .chain(&ps_attempt.unreadable)
+        .chain(&carried_attempt.unreadable)
+    {
         remainder.insert(relative.clone());
         dangling_lines.push(format!("unreadable: \"{}\" ({})", relative.to_string_lossy(), error));
     }
-    for (relative, error) in loose_attempt.restage_failed.iter().chain(&ps_attempt.restage_failed).chain(&carried_attempt.restage_failed) {
+    for (relative, error) in loose_attempt
+        .restage_failed
+        .iter()
+        .chain(&ps_attempt.restage_failed)
+        .chain(&carried_attempt.restage_failed)
+    {
         remainder.insert(relative.clone());
-        dangling_lines.push(format!("could not be restaged: \"{}\" ({})", relative.to_string_lossy(), error));
+        dangling_lines.push(format!(
+            "could not be restaged: \"{}\" ({})",
+            relative.to_string_lossy(),
+            error
+        ));
     }
 
     // A carried path that was not restaged is kept as recorded, and the next, ordinary heal
@@ -1577,11 +1718,17 @@ fn rescan_torn_taint(
     // arise for it; were one to, the path is kept rather than trusted.
     for relative in carried_attempt.vanished.iter().chain(&carried_attempt.recovered_packed) {
         remainder.insert(relative.clone());
-        dangling_lines.push(format!("named by the taint record and no longer present: \"{}\"", relative.to_string_lossy()));
+        dangling_lines.push(format!(
+            "named by the taint record and no longer present: \"{}\"",
+            relative.to_string_lossy()
+        ));
     }
     for relative in &carried_attempt.hash_mismatch {
         remainder.insert(relative.clone());
-        dangling_lines.push(format!("named by the taint record and could not be verified: \"{}\"", relative.to_string_lossy()));
+        dangling_lines.push(format!(
+            "named by the taint record and could not be verified: \"{}\"",
+            relative.to_string_lossy()
+        ));
     }
 
     // Corrupt-present (loose only — a pack/shard restage is verbatim, never hash-verified, so it
@@ -1593,7 +1740,8 @@ fn rescan_torn_taint(
     for relative in &loose_attempt.hash_mismatch {
         remainder.insert(relative.clone());
         dangling_lines.push(format!(
-            "corrupt (content does not match its own hash): \"{}\"", relative.to_string_lossy()
+            "corrupt (content does not match its own hash): \"{}\"",
+            relative.to_string_lossy()
         ));
         if let Some(hash) = file_utils::hash_from_object_path(relative) {
             corrupt_hashes.insert(hash);
@@ -1604,11 +1752,17 @@ fn rescan_torn_taint(
         "torn durability taint: step 1 done ({} restaged, {} corrupt-present, {} unreadable or \
         failed to restage, {} named by the taint record and kept); walking every durable ref \
         source for anything still referenced but genuinely absent...",
-        restaged.len(), loose_attempt.hash_mismatch.len(),
-        loose_attempt.unreadable.len() + loose_attempt.restage_failed.len()
-            + ps_attempt.unreadable.len() + ps_attempt.restage_failed.len()
-            + carried_attempt.unreadable.len() + carried_attempt.restage_failed.len(),
-        carried_attempt.vanished.len() + carried_attempt.recovered_packed.len() + carried_attempt.hash_mismatch.len(),
+        restaged.len(),
+        loose_attempt.hash_mismatch.len(),
+        loose_attempt.unreadable.len()
+            + loose_attempt.restage_failed.len()
+            + ps_attempt.unreadable.len()
+            + ps_attempt.restage_failed.len()
+            + carried_attempt.unreadable.len()
+            + carried_attempt.restage_failed.len(),
+        carried_attempt.vanished.len()
+            + carried_attempt.recovered_packed.len()
+            + carried_attempt.hash_mismatch.len(),
     ));
 
     // Step 2: the targetless enumerator (§8.1's shared walk core, collecting mode) — every hash
@@ -1639,12 +1793,14 @@ fn rescan_torn_taint(
     // the taint record's own scope decision waits for a clean rescan.
     // An unwalked node (FORK-217) hides what lies beneath it just as a skipped source does, so
     // it refuses the same way.
-    let incomplete_reasons: Vec<String> = walk.degraded_sources.iter().chain(&walk.unwalked).cloned().collect();
+    let incomplete_reasons: Vec<String> =
+        walk.degraded_sources.iter().chain(&walk.unwalked).cloned().collect();
     if !incomplete_reasons.is_empty() {
         report(
             "torn durability taint: the rescan could not finish verifying every reference \
             because a source of durable references, or an object they reach, could not be read; \
-            the torn record is left standing.".to_string()
+            the torn record is left standing."
+                .to_string(),
         );
         // A ref whose head cannot be read refuses every rescan on its own, whatever else is named.
         return Err(RunRefused {
@@ -1657,7 +1813,8 @@ fn rescan_torn_taint(
 
     // A corrupt object the walk reached is recorded as a boundary; step 1 already listed it.
     for hash in referenced_absent.iter().filter(|hash| !corrupt_hashes.contains(*hash)) {
-        let relative = loose_remainder_path(root, hash).map_err(|e| rescan_failure_refusal(root, &e))?;
+        let relative =
+            loose_remainder_path(root, hash).map_err(|e| rescan_failure_refusal(root, &e))?;
         remainder.insert(relative);
         dangling_lines.push(format!("vanished and still referenced: \"{}\"", hash));
     }
@@ -1691,11 +1848,17 @@ fn rescan_torn_taint(
         walk_notes.push(unavailable_absent_note(walk.unavailable_absent));
     }
     if let Err(error) = taint_utils::resolve_taints(root, &remainder, old_files) {
-        return Err(RunRefused { error: sync_failure_refusal(root, &error), kept_by_unread_refs: Vec::new(), notes: walk_notes });
+        return Err(RunRefused {
+            error: sync_failure_refusal(root, &error),
+            kept_by_unread_refs: Vec::new(),
+            notes: walk_notes,
+        });
     }
 
     if remainder.is_empty() {
-        report("torn durability taint: rescan complete, nothing left dangling — cleared.".to_string());
+        report(
+            "torn durability taint: rescan complete, nothing left dangling — cleared.".to_string(),
+        );
         // A store-wide rescan can touch every object in the warehouse — listing each one
         // individually (as the ordinary, small-scale restage/resolved lists do) would make this
         // report itself unusably large. The counts are reported via `progress` above; this
@@ -1708,7 +1871,11 @@ fn rescan_torn_taint(
             pack file(s), {} inventory shard file(s) and {} other path(s) the torn record still \
             named were candidates, of which {} were (re)restaged; individual paths are not \
             listed here to keep this report readable",
-            loose_count, packs_count, shards_count, carried.len(), restaged.len(),
+            loose_count,
+            packs_count,
+            shards_count,
+            carried.len(),
+            restaged.len(),
         )];
         notes.extend(walk_notes);
 
@@ -1724,7 +1891,11 @@ fn rescan_torn_taint(
             "torn durability taint: rescan complete — {} reference(s) remain dangling.",
             dangling_lines.len()
         ));
-        Err(RunRefused { error: torn_rescan_dangling_refusal(root, &dangling_lines), kept_by_unread_refs: Vec::new(), notes: walk_notes })
+        Err(RunRefused {
+            error: torn_rescan_dangling_refusal(root, &dangling_lines),
+            kept_by_unread_refs: Vec::new(),
+            notes: walk_notes,
+        })
     }
 }
 
@@ -1748,11 +1919,26 @@ fn rescan_walks_cover(relative: &Path, listed: &BTreeSet<PathBuf>) -> bool {
         Some(Disposition::Loose | Disposition::PackData | Disposition::PackIndex) => true,
         Some(Disposition::SignatureTable | Disposition::Shard) => listed.contains(relative),
         // A loose signature sidecar is skipped by the loose walk (`walk_loose_object_paths`).
-        Some(Disposition::Signature | Disposition::Ref | Disposition::MetaRef | Disposition::MetaCopy | Disposition::Keepsake
-            | Disposition::LoadMarker | Disposition::Position | Disposition::PositionCopy | Disposition::Scope
-            | Disposition::ScopeCopy | Disposition::MergeRecord | Disposition::MergeRecordCopy | Disposition::Journal
-            | Disposition::BayPath | Disposition::FetchScope | Disposition::FetchLedger | Disposition::MirrorRoots)
-            | None => false,
+        Some(
+            Disposition::Signature
+            | Disposition::Ref
+            | Disposition::MetaRef
+            | Disposition::MetaCopy
+            | Disposition::Keepsake
+            | Disposition::LoadMarker
+            | Disposition::Position
+            | Disposition::PositionCopy
+            | Disposition::Scope
+            | Disposition::ScopeCopy
+            | Disposition::MergeRecord
+            | Disposition::MergeRecordCopy
+            | Disposition::Journal
+            | Disposition::BayPath
+            | Disposition::FetchScope
+            | Disposition::FetchLedger
+            | Disposition::MirrorRoots,
+        )
+        | None => false,
     }
 }
 
@@ -1765,7 +1951,8 @@ fn rescan_walks_cover(relative: &Path, listed: &BTreeSet<PathBuf>) -> bool {
 fn loose_remainder_path(root: &Path, hash: &str) -> Result<PathBuf, String> {
     let (folder, file_name) = file_utils::get_path_for_object(hash)?;
     let absolute = PathBuf::from(folder).join(file_name);
-    absolute.strip_prefix(root)
+    absolute
+        .strip_prefix(root)
         .map(Path::to_path_buf)
         .map_err(|_| format!("The object path for \"{}\" is not under the storage root.", hash))
 }
@@ -1823,7 +2010,9 @@ fn walk_loose_object_paths(root: &Path, out: &mut Vec<PathBuf>) -> Result<(), St
     }
 
     for folder in file_utils::read_directory(&objects_root)? {
-        let folder = folder.map_err(|e| format!("Error while listing the objects folder {}: {}", objects_root.display(), e))?;
+        let folder = folder.map_err(|e| {
+            format!("Error while listing the objects folder {}: {}", objects_root.display(), e)
+        })?;
         if !folder.path().is_dir() {
             continue;
         }
@@ -1836,7 +2025,9 @@ fn walk_loose_object_paths(root: &Path, out: &mut Vec<PathBuf>) -> Result<(), St
         }
 
         for file in file_utils::read_directory(&folder.path())? {
-            let file = file.map_err(|e| format!("Error while listing the objects folder {}: {}", folder.path().display(), e))?;
+            let file = file.map_err(|e| {
+                format!("Error while listing the objects folder {}: {}", folder.path().display(), e)
+            })?;
             let name = file.file_name().to_string_lossy().to_string();
 
             // Signature sidecars are not restaged on their own (they ride along with their
@@ -1848,7 +2039,8 @@ fn walk_loose_object_paths(root: &Path, out: &mut Vec<PathBuf>) -> Result<(), St
 
             // Listed under the path builder's spelling, which `restage_object` reads the hash to
             // verify from, and only where that spelling reaches the entry.
-            let Some((prefix, name)) = file_utils::canonical_loose_entry(&folder.path(), &name) else {
+            let Some((prefix, name)) = file_utils::canonical_loose_entry(&folder.path(), &name)
+            else {
                 continue;
             };
             let path = folder.path().with_file_name(prefix).join(name);
@@ -2079,7 +2271,8 @@ fn classify_vanished(relative: &Path) -> VanishedClass {
     // keeping the path is the direction that fails loudly.
     let class = match disposition {
         Disposition::Loose => file_utils::hash_from_object_path(relative).map(VanishedClass::Loose),
-        Disposition::Signature => file_utils::hash_from_object_path(&relative.with_extension("")).map(VanishedClass::Signature),
+        Disposition::Signature => file_utils::hash_from_object_path(&relative.with_extension(""))
+            .map(VanishedClass::Signature),
         Disposition::PackData => Some(VanishedClass::PackData(relative.with_extension(""))),
         Disposition::PackIndex => Some(VanishedClass::PackIndex(relative.with_extension(""))),
         Disposition::SignatureTable => Some(VanishedClass::SignatureTable),
@@ -2096,7 +2289,10 @@ fn classify_vanished(relative: &Path) -> VanishedClass {
         Disposition::MergeRecord => Some(VanishedClass::MergeRecord),
         Disposition::MergeRecordCopy => Some(VanishedClass::MergeRecordCopy),
         Disposition::Journal => Some(VanishedClass::Journal),
-        Disposition::BayPath => relative.parent().and_then(Path::file_name).and_then(|name| name.to_str())
+        Disposition::BayPath => relative
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
             .map(|name| VanishedClass::BayPath(name.to_string())),
         Disposition::FetchScope => Some(VanishedClass::FetchScope),
         Disposition::FetchLedger => Some(VanishedClass::FetchLedger),
@@ -2138,17 +2334,23 @@ struct LostCheckoutRecord {
 
 impl LostCheckoutRecord {
     fn of(relative: &Path) -> LostCheckoutRecord {
-        let names: Vec<String> = relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+        let names: Vec<String> = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
         let bay = match names.as_slice() {
             [bays, name, _] if bays == crate::globals::FOLDER_NAME_BAYS_ROOT => Some(name.clone()),
             _ => None,
         };
         let last = names.last().map(String::as_str);
-        let record = match last == Some(scope_utils::FILE_NAME_BAY_SCOPE) || last == Some(scope_utils::FILE_NAME_SCOPE_COPY) {
+        let record = match last == Some(scope_utils::FILE_NAME_BAY_SCOPE)
+            || last == Some(scope_utils::FILE_NAME_SCOPE_COPY)
+        {
             true => CheckoutRecord::Scope,
             false => CheckoutRecord::Position,
         };
-        let copy = last == Some(pallet_utils::FILE_NAME_POSITION_COPY) || last == Some(scope_utils::FILE_NAME_SCOPE_COPY);
+        let copy = last == Some(pallet_utils::FILE_NAME_POSITION_COPY)
+            || last == Some(scope_utils::FILE_NAME_SCOPE_COPY);
 
         LostCheckoutRecord { record, copy, bay, path: names.join("/") }
     }
@@ -2170,7 +2372,8 @@ fn lost_checkout_record_note(lost: &LostCheckoutRecord) -> String {
         false => format!("the {} of {} (\"{}\")", record, which, path),
     };
 
-    let scope_path = forklift_root().join(Path::new(path).with_file_name(scope_utils::FILE_NAME_BAY_SCOPE));
+    let scope_path =
+        forklift_root().join(Path::new(path).with_file_name(scope_utils::FILE_NAME_BAY_SCOPE));
 
     // The main tree's scope follows the warehouse's mode (`scope_utils::read_main_tree_scope`).
     let mut mode_unread = None;
@@ -2178,22 +2381,36 @@ fn lost_checkout_record_note(lost: &LostCheckoutRecord) -> String {
         match crate::util::warehouse_utils::warehouse_mode() {
             Ok(crate::util::warehouse_utils::WarehouseMode::Sparse) => {}
             Ok(_) => {
-                let records_none = format!("{} is gone; in a warehouse that is not sparse, that working tree records no scope", subject);
+                let records_none = format!(
+                    "{} is gone; in a warehouse that is not sparse, that working tree records no scope",
+                    subject
+                );
                 // A lost copy can stand beside a scope file, which that working tree's reader
                 // refuses whatever it holds.
                 return match scope_utils::scope_file_is_present(&scope_path) {
                     Ok(false) => records_none,
                     Ok(true) => format!(
                         "{}, but a scope file stands beside it (\"{}\"), which its reader refuses; the way out is \
-                        deleting that file", records_none, Path::new(path).with_file_name(scope_utils::FILE_NAME_BAY_SCOPE)
-                            .to_string_lossy().replace('\\', "/")
+                        deleting that file",
+                        records_none,
+                        Path::new(path)
+                            .with_file_name(scope_utils::FILE_NAME_BAY_SCOPE)
+                            .to_string_lossy()
+                            .replace('\\', "/")
                     ),
                     Err(error) => format!(
-                        "{}, and whether a scope file stands beside it does not read ({})", records_none, error.trim_end_matches('.')
+                        "{}, and whether a scope file stands beside it does not read ({})",
+                        records_none,
+                        error.trim_end_matches('.')
                     ),
                 };
             }
-            Err(error) => mode_unread = Some(format!(", and the warehouse's mode does not read ({})", error.trim_end_matches('.'))),
+            Err(error) => {
+                mode_unread = Some(format!(
+                    ", and the warehouse's mode does not read ({})",
+                    error.trim_end_matches('.')
+                ))
+            }
         }
     }
     let mode_unread = mode_unread.unwrap_or_default();
@@ -2201,7 +2418,8 @@ fn lost_checkout_record_note(lost: &LostCheckoutRecord) -> String {
     // The checkout heal runs in had its scope mended before the taint recovery
     // (`checkout_scope_heal::repair`), so a record of its scope found gone here is one that pass
     // left gone: heal run there again is not named as a way out.
-    let active = lost.record == CheckoutRecord::Scope && checkout_scope_heal::active_scope_path() == scope_path;
+    let active = lost.record == CheckoutRecord::Scope
+        && checkout_scope_heal::active_scope_path() == scope_path;
 
     // A scope's copy is what heal restores a lost scope from, so its note says what the scope file
     // beside it reads, judged as heal judges it. Beside one that can be used, heal run in that
@@ -2210,35 +2428,52 @@ fn lost_checkout_record_note(lost: &LostCheckoutRecord) -> String {
     // note names the ways out a lost scope's does.
     let lost_what = match (lost.copy, lost.record) {
         (true, CheckoutRecord::Position) => {
-            return format!("{} is gone{}; the next write of that {} writes it again", subject, mode_unread, record);
+            return format!(
+                "{} is gone{}; the next write of that {} writes it again",
+                subject, mode_unread, record
+            );
         }
         (true, CheckoutRecord::Scope) => {
             let beside = match scope_utils::read_scope_raw(&scope_path) {
-                Ok(scope_utils::RawScope::Read(scope)) => match checkout_scope_heal::unusable_scope(&scope) {
-                    Ok(None) if active => return format!(
-                        "{} is gone{}, and the scope file beside it can be used, but this heal, which runs in that \
+                Ok(scope_utils::RawScope::Read(scope)) => {
+                    match checkout_scope_heal::unusable_scope(&scope) {
+                        Ok(None) if active => {
+                            return format!(
+                                "{} is gone{}, and the scope file beside it can be used, but this heal, which runs in that \
                         checkout, left no copy of it; the next write of that scope writes the copy again",
-                        subject, mode_unread
-                    ),
-                    Ok(None) => {
-                        let heal_there = match lost.bay {
-                            Some(_) => "the bay's working directory",
-                            None => "that working tree",
-                        };
-                        return format!(
-                            "{} is gone{}, and the scope file beside it can be used; the way out is \"forklift heal\" \
-                            run in {}", subject, mode_unread, heal_there
-                        );
+                                subject, mode_unread
+                            );
+                        }
+                        Ok(None) => {
+                            let heal_there = match lost.bay {
+                                Some(_) => "the bay's working directory",
+                                None => "that working tree",
+                            };
+                            return format!(
+                                "{} is gone{}, and the scope file beside it can be used; the way out is \"forklift heal\" \
+                            run in {}",
+                                subject, mode_unread, heal_there
+                            );
+                        }
+                        Ok(Some(reason)) => format!("parses but {}", reason.trim_end_matches('.')),
+                        Err(error) => format!(
+                            "parses, but whether it can be used does not read ({})",
+                            error.trim_end_matches('.')
+                        ),
                     }
-                    Ok(Some(reason)) => format!("parses but {}", reason.trim_end_matches('.')),
-                    Err(error) => format!("parses, but whether it can be used does not read ({})", error.trim_end_matches('.')),
-                },
-                Ok(scope_utils::RawScope::Newer(reason)) => return format!(
-                    "{} is gone{}, and the scope file beside it {}; the way out is the Forklift that wrote it",
-                    subject, mode_unread, reason.trim_end_matches('.')
-                ),
+                }
+                Ok(scope_utils::RawScope::Newer(reason)) => {
+                    return format!(
+                        "{} is gone{}, and the scope file beside it {}; the way out is the Forklift that wrote it",
+                        subject,
+                        mode_unread,
+                        reason.trim_end_matches('.')
+                    );
+                }
                 Ok(scope_utils::RawScope::Missing) => "is gone too".to_string(),
-                Ok(scope_utils::RawScope::Damaged(reason)) => reason.trim_end_matches('.').to_string(),
+                Ok(scope_utils::RawScope::Damaged(reason)) => {
+                    reason.trim_end_matches('.').to_string()
+                }
                 Err(error) => format!("does not read ({})", error.trim_end_matches('.')),
             };
             format!("{} is gone{}, and the scope file beside it {}", subject, mode_unread, beside)
@@ -2263,9 +2498,14 @@ fn lost_checkout_record_note(lost: &LostCheckoutRecord) -> String {
     // here, whether `bay remove` lists the bay or keeps it).
     let directory = bay_utils::read_bay_path(name);
     let recorded = match &directory {
-        Ok(Some(directory)) => format!("the bay records its directory as \"{}\"", directory.to_string_lossy()),
+        Ok(Some(directory)) => {
+            format!("the bay records its directory as \"{}\"", directory.to_string_lossy())
+        }
         Ok(None) => "the bay records no directory".to_string(),
-        Err(error) => format!("the bay's record of its directory does not read ({})", error.trim_end_matches('.')),
+        Err(error) => format!(
+            "the bay's record of its directory does not read ({})",
+            error.trim_end_matches('.')
+        ),
     };
     let remove = match bay_utils::remove_command(name) {
         Some(command) => format!("\"{}\"", command),
@@ -2289,28 +2529,43 @@ fn lost_checkout_record_note(lost: &LostCheckoutRecord) -> String {
 /// it refuses names ending in "." or a space whose folders stand, and those are removed by hand.
 fn lost_bay_path_note(name: &str, relative: &Path) -> String {
     let lost = format!(
-        "the path record of bay \"{}\" (\"{}\") is gone", name, relative.to_string_lossy().replace('\\', "/")
+        "the path record of bay \"{}\" (\"{}\") is gone",
+        name,
+        relative.to_string_lossy().replace('\\', "/")
     );
     let state = bay_utils::bay_state_dir(name);
     let shown = std::path::absolute(&state).unwrap_or_else(|_| state.clone());
 
     match bay_state_entry(name) {
         Ok(None) => {
-            format!("{}, and so is the bay's state folder: no bay of that name stands, as it would with no taint", lost)
+            format!(
+                "{}, and so is the bay's state folder: no bay of that name stands, as it would with no taint",
+                lost
+            )
         }
         Ok(Some(false)) => format!(
             "{}, and \"{}\" is a link or a file, not a bay's state folder, so no bay of that name stands; delete it by \
             hand to drop it",
-            lost, shown.to_string_lossy()
+            lost,
+            shown.to_string_lossy()
         ),
         Err(error) => format!(
-            "{}, and whether the bay's state folder stands does not read ({})", lost, error.trim_end_matches('.')
+            "{}, and whether the bay's state folder stands does not read ({})",
+            lost,
+            error.trim_end_matches('.')
         ),
         Ok(Some(true)) => {
-            let reads = format!("{}; the bay reads as one that records no directory, as it would with no taint", lost);
+            let reads = format!(
+                "{}; the bay reads as one that records no directory, as it would with no taint",
+                lost
+            );
             match bay_utils::remove_command(name) {
                 Some(command) => format!("{}; the way out is \"{}\"", reads, command),
-                None => format!("{}; the way out is by hand: {}", reads, bay_utils::manual_removal_steps(name, &Ok(None))),
+                None => format!(
+                    "{}; the way out is by hand: {}",
+                    reads,
+                    bay_utils::manual_removal_steps(name, &Ok(None))
+                ),
             }
         }
     }
@@ -2321,7 +2576,8 @@ fn lost_bay_path_note(name: &str, relative: &Path) -> String {
 fn lost_fetch_scope_note(relative: &Path) -> String {
     use crate::util::warehouse_utils::{self, WarehouseMode};
 
-    let lost = format!("the fetch scope \"{}\" is gone", relative.to_string_lossy().replace('\\', "/"));
+    let lost =
+        format!("the fetch scope \"{}\" is gone", relative.to_string_lossy().replace('\\', "/"));
 
     match warehouse_utils::warehouse_mode() {
         Ok(WarehouseMode::Sparse) => format!(
@@ -2330,11 +2586,16 @@ fn lost_fetch_scope_note(relative: &Path) -> String {
             scopes or says what stops it",
             lost
         ),
-        Ok(WarehouseMode::Full) => format!("{}; the warehouse is recorded as full, which keeps no fetch scope", lost),
-        Ok(WarehouseMode::Cache) => format!("{}; the warehouse is recorded as a cache, which keeps no fetch scope", lost),
+        Ok(WarehouseMode::Full) => {
+            format!("{}; the warehouse is recorded as full, which keeps no fetch scope", lost)
+        }
+        Ok(WarehouseMode::Cache) => {
+            format!("{}; the warehouse is recorded as a cache, which keeps no fetch scope", lost)
+        }
         Err(error) => format!(
             "{}, and the warehouse's mode, which says whether it needs one, does not read ({})",
-            lost, error.trim_end_matches('.')
+            lost,
+            error.trim_end_matches('.')
         ),
     }
 }
@@ -2344,7 +2605,8 @@ fn lost_fetch_scope_note(relative: &Path) -> String {
 fn lost_fetch_ledger_note(relative: &Path) -> String {
     use crate::util::warehouse_utils::{self, WarehouseMode};
 
-    let lost = format!("the fetch ledger \"{}\" is gone", relative.to_string_lossy().replace('\\', "/"));
+    let lost =
+        format!("the fetch ledger \"{}\" is gone", relative.to_string_lossy().replace('\\', "/"));
 
     match warehouse_utils::warehouse_mode() {
         Ok(WarehouseMode::Sparse) => format!(
@@ -2354,11 +2616,16 @@ fn lost_fetch_ledger_note(relative: &Path) -> String {
             pallet's move or removal, may be refused as incomplete",
             lost
         ),
-        Ok(WarehouseMode::Full) => format!("{}; the warehouse is recorded as full, which keeps no fetch ledger", lost),
-        Ok(WarehouseMode::Cache) => format!("{}; the warehouse is recorded as a cache, which keeps no fetch ledger", lost),
+        Ok(WarehouseMode::Full) => {
+            format!("{}; the warehouse is recorded as full, which keeps no fetch ledger", lost)
+        }
+        Ok(WarehouseMode::Cache) => {
+            format!("{}; the warehouse is recorded as a cache, which keeps no fetch ledger", lost)
+        }
         Err(error) => format!(
             "{}, and the warehouse's mode, which says whether it keeps one, does not read ({})",
-            lost, error.trim_end_matches('.')
+            lost,
+            error.trim_end_matches('.')
         ),
     }
 }
@@ -2436,7 +2703,10 @@ struct LostMergeRecord {
 
 impl LostMergeRecord {
     fn of(relative: &Path) -> LostMergeRecord {
-        let names: Vec<String> = relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+        let names: Vec<String> = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
         let bay = match names.as_slice() {
             [bays, name, _] if bays == crate::globals::FOLDER_NAME_BAYS_ROOT => Some(name.clone()),
             _ => None,
@@ -2466,8 +2736,14 @@ fn lost_merge_record_note(lost: &LostMergeRecord) -> String {
     let record = lost.record.what();
     let path = &lost.path;
     let (which, dir, there) = match &lost.bay {
-        Some(name) => (format!("bay \"{}\"", name), bay_utils::bay_state_dir(name), "the bay's working directory"),
-        None => ("the warehouse's own working tree".to_string(), forklift_root(), "that working tree"),
+        Some(name) => (
+            format!("bay \"{}\"", name),
+            bay_utils::bay_state_dir(name),
+            "the bay's working directory",
+        ),
+        None => {
+            ("the warehouse's own working tree".to_string(), forklift_root(), "that working tree")
+        }
     };
 
     if lost.copy {
@@ -2503,11 +2779,22 @@ fn lost_merge_record_note(lost: &LostMergeRecord) -> String {
         InProgressRecord::State => {
             // `merge_utils::state_present` counts a skeleton alone as a consolidation in progress. The
             // note says what stands as heal reads it here; a marker's recovery may change it after.
-            let reads = match std::fs::symlink_metadata(dir.join(merge_utils::FILE_NAME_SKELETON)).is_ok() {
+            let reads = match std::fs::symlink_metadata(dir.join(merge_utils::FILE_NAME_SKELETON))
+                .is_ok()
+            {
                 true => "a consolidation skeleton still stands beside it",
-                false => "that checkout reads as having no consolidation in progress, as it would with no taint",
+                false => {
+                    "that checkout reads as having no consolidation in progress, as it would with no taint"
+                }
             };
-            format!("the {} of {} (\"{}\") is gone; {}{}", record, which, path, reads, state_tail(marker, None))
+            format!(
+                "the {} of {} (\"{}\") is gone; {}{}",
+                record,
+                which,
+                path,
+                reads,
+                state_tail(marker, None)
+            )
         }
         // A missing pick state reads as no pick in progress (`cherry_pick_utils::read_state_in`). Where
         // no marker stands, the one command whose failed write of one can be left is an undo putting a
@@ -2517,7 +2804,10 @@ fn lost_merge_record_note(lost: &LostMergeRecord) -> String {
         InProgressRecord::Pick => format!(
             "the {} of {} (\"{}\") is gone; that checkout reads as having no pick in progress, as it would with no \
             taint{}",
-            record, which, path, state_tail(marker, Some("a \"forklift undo\" putting a pick back"))
+            record,
+            which,
+            path,
+            state_tail(marker, Some("a \"forklift undo\" putting a pick back"))
         ),
         InProgressRecord::Skeleton => {
             // The way out where no marker stands: the step for the record the refusal over this
@@ -2528,29 +2818,54 @@ fn lost_merge_record_note(lost: &LostMergeRecord) -> String {
                 Ok(Some(bytes)) => match merge_utils::parse_consolidation_state(&bytes) {
                     Ok(state) => (
                         "a consolidation state that reads stands beside it".to_string(),
-                        Step::Run(merge_state_heal::damaged_step_in(&dir, merge_state_heal::MergeRecord::Skeleton,
-                            Some(&state.skeleton_digest))),
+                        Step::Run(merge_state_heal::damaged_step_in(
+                            &dir,
+                            merge_state_heal::MergeRecord::Skeleton,
+                            Some(&state.skeleton_digest),
+                        )),
                     ),
                     Err(merge_utils::Unusable::Newer(reason)) => (
-                        format!("the consolidation state beside it {}", reason.trim_end_matches('.')),
+                        format!(
+                            "the consolidation state beside it {}",
+                            reason.trim_end_matches('.')
+                        ),
                         Step::Newer,
                     ),
                     Err(merge_utils::Unusable::Damaged(reason)) => (
-                        format!("the consolidation state beside it {}", reason.trim_end_matches('.')),
-                        Step::Run(merge_state_heal::damaged_step_in(&dir, merge_state_heal::MergeRecord::State, None)),
+                        format!(
+                            "the consolidation state beside it {}",
+                            reason.trim_end_matches('.')
+                        ),
+                        Step::Run(merge_state_heal::damaged_step_in(
+                            &dir,
+                            merge_state_heal::MergeRecord::State,
+                            None,
+                        )),
                     ),
                 },
                 Err(Ok(reason)) => (
                     format!("the consolidation state beside it {}", reason.trim_end_matches('.')),
-                    Step::Run(merge_state_heal::damaged_step_in(&dir, merge_state_heal::MergeRecord::State, None)),
+                    Step::Run(merge_state_heal::damaged_step_in(
+                        &dir,
+                        merge_state_heal::MergeRecord::State,
+                        None,
+                    )),
                 ),
-                Err(Err(error)) => (format!("the consolidation state beside it does not read ({})", error.trim_end_matches('.')), Step::Nothing),
+                Err(Err(error)) => (
+                    format!(
+                        "the consolidation state beside it does not read ({})",
+                        error.trim_end_matches('.')
+                    ),
+                    Step::Nothing,
+                ),
             };
             let tail = match (marker, step) {
                 (Some(marker), _) => format!("; {}", marker),
                 // A newer state's way out is the same from every checkout.
                 (None, Step::Newer) => "; the way out is the Forklift that wrote it".to_string(),
-                (None, Step::Run(step)) if !active => format!("; the way out is \"{}\" run in {}", step, there),
+                (None, Step::Run(step)) if !active => {
+                    format!("; the way out is \"{}\" run in {}", step, there)
+                }
                 (None, _) => String::new(),
             };
             format!("the {} of {} (\"{}\") is gone, and {}{}", record, which, path, beside, tail)
@@ -2563,7 +2878,10 @@ fn lost_merge_record_note(lost: &LostMergeRecord) -> String {
 /// [`META_PALLET_NAMES`]: crate::util::meta_tree::META_PALLET_NAMES
 fn meta_pallet_name(relative: &Path) -> Option<&'static str> {
     let name = relative.file_name()?;
-    crate::util::meta_tree::META_PALLET_NAMES.iter().copied().find(|known| std::ffi::OsStr::new(known) == name)
+    crate::util::meta_tree::META_PALLET_NAMES
+        .iter()
+        .copied()
+        .find(|known| std::ffi::OsStr::new(known) == name)
 }
 
 /// How a meta pallet's ref settles when it and its copy are both gone.
@@ -2605,21 +2923,32 @@ fn meta_lost_pair(name: &str) -> Option<LostPair> {
 /// both read alike.
 fn lost_meta_pair(name: &str) -> Result<String, String> {
     let reference = format!("{}/{}", pallet_utils::FOLDER_NAME_META_ROOT, name);
-    let gone = format!("the ref of meta pallet \"{}\" (\"{}\") and its copy are both gone", name, reference);
-    let never_written = || format!(
-        "{}, so the pallet reads as never written, as it would with no taint. If a write to it just failed, run that \
-        write again. Any history it had is not reachable from here",
-        gone
+    let gone = format!(
+        "the ref of meta pallet \"{}\" (\"{}\") and its copy are both gone",
+        name, reference
     );
+    let never_written = || {
+        format!(
+            "{}, so the pallet reads as never written, as it would with no taint. If a write to it just failed, run that \
+        write again. Any history it had is not reachable from here",
+            gone
+        )
+    };
     match meta_lost_pair(name) {
         Some(LostPair::Resolve) => Ok(never_written()),
-        Some(LostPair::OfficeStep) => match crate::util::office_utils::read_trust_anchor_in(crate::util::office_utils::TrustReadMode::Checked) {
+        Some(LostPair::OfficeStep) => match crate::util::office_utils::read_trust_anchor_in(
+            crate::util::office_utils::TrustReadMode::Checked,
+        ) {
             Ok(Some(_)) => Ok(format!(
                 "{}, beside the trust file's anchor, so the office pallet reads as unborn. {}",
-                gone, crate::util::office_utils::office_unborn_step()
+                gone,
+                crate::util::office_utils::office_unborn_step()
             )),
             Ok(None) => Ok(never_written()),
-            Err(error) => Err(format!("beside trust state heal does not accept ({})", error.trim_end_matches('.'))),
+            Err(error) => Err(format!(
+                "beside trust state heal does not accept ({})",
+                error.trim_end_matches('.')
+            )),
         },
         Some(LostPair::Keep) => Err("a loss heal does not settle for this pallet".to_string()),
         None => Err("a name that is no meta pallet's".to_string()),
@@ -2630,10 +2959,12 @@ fn lost_meta_pair(name: &str) -> Result<String, String> {
 /// through a link), does not stand in for the lost one: `None` when it is a file holding a head.
 fn meta_partner_lacks_head(state: Result<pallet_utils::MetaCopyState, String>) -> Option<String> {
     match state {
-        Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => match pallet_utils::parse_ref_bytes(&bytes) {
-            Some(_) => None,
-            None => Some("does not hold a head either".to_string()),
-        },
+        Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => {
+            match pallet_utils::parse_ref_bytes(&bytes) {
+                Some(_) => None,
+                None => Some("does not hold a head either".to_string()),
+            }
+        }
         Ok(pallet_utils::MetaCopyState::Absent) => Some("is lost too".to_string()),
         Ok(pallet_utils::MetaCopyState::Other) => Some("is not a file".to_string()),
         Err(error) => Some(format!("cannot be read ({})", error)),
@@ -2661,7 +2992,9 @@ enum KeepsakeRef {
 /// at the ref, is [`KeepsakeRef::NoRef`]. A state that cannot be read, the way to the ref included,
 /// is an error, never taken for an answer.
 fn keepsake_ref_standing(relative: &Path) -> Result<KeepsakeRef, String> {
-    let names: Vec<String> = relative.components().skip(1)
+    let names: Vec<String> = relative
+        .components()
+        .skip(1)
         .map(|component| component.as_os_str().to_string_lossy().into_owned())
         .collect();
     let [name] = names.as_slice() else {
@@ -2680,8 +3013,16 @@ fn keepsake_ref_standing(relative: &Path) -> Result<KeepsakeRef, String> {
         Ok(_) => Ok(KeepsakeRef::NoRef),
         // As `pallet_utils::does_pallet_exist` reads them: a ref under a parent that is a file,
         // or at a name the host cannot hold, is not there.
-        Err(error) if matches!(error.kind(),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory | std::io::ErrorKind::InvalidFilename) => Ok(KeepsakeRef::NoRef),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::NotADirectory
+                    | std::io::ErrorKind::InvalidFilename
+            ) =>
+        {
+            Ok(KeepsakeRef::NoRef)
+        }
         Err(error) => Err(format!("\"{}\": {}", path.to_string_lossy(), error)),
     }
 }
@@ -2703,10 +3044,14 @@ fn sync_nearest_ancestor(root: &Path, relative: &Path) -> Result<(), String> {
 /// one of those: a name a volume opens under another spelling (case, Unicode normalization), or a
 /// link, is synced as the folder it opens, and the folder listing it exactly as one above it.
 fn sync_nearest_ancestor_when(syncs: bool, root: &Path, relative: &Path) -> Result<(), String> {
-    if let Some(odd) = relative.components().find(|component| !matches!(component, std::path::Component::Normal(_))) {
+    if let Some(odd) = relative
+        .components()
+        .find(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
         return Err(format!(
             "the recorded path \"{}\" holds \"{}\", which is not a plain name",
-            relative.to_string_lossy(), odd.as_os_str().to_string_lossy()
+            relative.to_string_lossy(),
+            odd.as_os_str().to_string_lossy()
         ));
     }
 
@@ -2740,7 +3085,11 @@ fn nearest_opened_ancestor(root: &Path, relative: &Path) -> Result<PathBuf, Stri
         match std::fs::metadata(&absolute) {
             Ok(metadata) if metadata.is_dir() => return Ok(absolute),
             Ok(_) => {}
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
             Err(error) => return Err(format!("\"{}\": {}", absolute.to_string_lossy(), error)),
         }
 
@@ -2853,13 +3202,19 @@ pub(crate) enum NotedIn {
 ///   meta pallet heads with their copies' heads.
 /// * `Err(String)` - A ref or copy that cannot be read, where that fails the read.
 fn pallet_ref_heads(
-    bay_policy: &bay_utils::BayReadPolicy, users: UserRefs, noted_in: NotedIn, degraded: &mut Vec<String>, unread: &mut Vec<String>,
+    bay_policy: &bay_utils::BayReadPolicy,
+    users: UserRefs,
+    noted_in: NotedIn,
+    degraded: &mut Vec<String>,
+    unread: &mut Vec<String>,
 ) -> Result<RefHeads, String> {
     let mut parcels: Vec<String> = Vec::new();
     let mut meta_heads: Vec<String> = Vec::new();
 
     let namespaces: &[pallet_utils::PalletNamespace] = match users {
-        UserRefs::AndCopies | UserRefs::Only => &[pallet_utils::PalletNamespace::User, pallet_utils::PalletNamespace::Meta],
+        UserRefs::AndCopies | UserRefs::Only => {
+            &[pallet_utils::PalletNamespace::User, pallet_utils::PalletNamespace::Meta]
+        }
         UserRefs::Skip => &[pallet_utils::PalletNamespace::Meta],
     };
 
@@ -2872,10 +3227,15 @@ fn pallet_ref_heads(
                 Err(e) => match bay_policy {
                     bay_utils::BayReadPolicy::FailClosed => return Err(e),
                     bay_utils::BayReadPolicy::Tolerate => {
-                        let wire = pallet_utils::PalletRef { namespace, name: name.clone() }.to_wire();
+                        let wire =
+                            pallet_utils::PalletRef { namespace, name: name.clone() }.to_wire();
                         let said = match crate::error::deframe(&e) {
                             Some((_, message, next_step))
-                                if noted_in == NotedIn::Heal && next_step == pallet_utils::HEAL_STEP => message.into_owned(),
+                                if noted_in == NotedIn::Heal
+                                    && next_step == pallet_utils::HEAL_STEP =>
+                            {
+                                message.into_owned()
+                            }
                             _ => crate::error::CoreError::from(e).to_string(),
                         };
                         degraded.push(format!(
@@ -2893,7 +3253,9 @@ fn pallet_ref_heads(
                 (pallet_utils::PalletNamespace::User, Some(head)) => parcels.push(head),
                 (pallet_utils::PalletNamespace::Meta, Some(head)) => {
                     let copy = match pallet_utils::read_meta_copy_state(&name) {
-                        Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => pallet_utils::parse_ref_bytes(&bytes),
+                        Ok(pallet_utils::MetaCopyState::Bytes(bytes)) => {
+                            pallet_utils::parse_ref_bytes(&bytes)
+                        }
                         Ok(_) => None,
                         Err(e) => match bay_policy {
                             bay_utils::BayReadPolicy::FailClosed => return Err(e),
@@ -2947,11 +3309,18 @@ enum UserRefs {
 pub(crate) fn meta_root_heads() -> Result<Vec<String>, String> {
     let (mut degraded, mut unread_refs) = (Vec::new(), Vec::new());
     let (_, _, mut heads) = pallet_ref_heads(
-        &bay_utils::BayReadPolicy::FailClosed, UserRefs::Skip, NotedIn::Other, &mut degraded, &mut unread_refs,
+        &bay_utils::BayReadPolicy::FailClosed,
+        UserRefs::Skip,
+        NotedIn::Other,
+        &mut degraded,
+        &mut unread_refs,
     )?;
-    let trust_pins = office_utils::collect_trust_pin_roots(office_utils::TrustPinReadPolicy::FailClosed)?;
+    let trust_pins =
+        office_utils::collect_trust_pin_roots(office_utils::TrustPinReadPolicy::FailClosed)?;
     heads.extend(
-        trust_pins.roots.into_iter()
+        trust_pins
+            .roots
+            .into_iter()
             .filter(|(_, policy)| *policy == office_utils::PinAbsencePolicy::Loss)
             .map(|(hash, _)| hash),
     );
@@ -2985,11 +3354,21 @@ fn user_copy_heads(ref_heads: &[String]) -> Result<Vec<String>, String> {
     let mut heads: Vec<String> = Vec::new();
     for name in names {
         let path = pallet_utils::copy_durable_path(pallet_utils::PalletNamespace::User, &name);
-        let ref_path = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, &name);
+        let ref_path =
+            pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, &name);
         match pallet_utils::read_file_state(&ref_path) {
             Ok(pallet_utils::MetaCopyState::Absent) => {}
-            Ok(pallet_utils::MetaCopyState::Bytes(_) | pallet_utils::MetaCopyState::Other) => continue,
-            Err(error) => return Err(pallet_utils::unread_copy_ref_path(&name, path.as_path(), &ref_path, &error)),
+            Ok(pallet_utils::MetaCopyState::Bytes(_) | pallet_utils::MetaCopyState::Other) => {
+                continue;
+            }
+            Err(error) => {
+                return Err(pallet_utils::unread_copy_ref_path(
+                    &name,
+                    path.as_path(),
+                    &ref_path,
+                    &error,
+                ));
+            }
         }
 
         let state = pallet_utils::read_file_state(path.as_path())
@@ -3017,9 +3396,14 @@ pub(crate) fn durable_root_sources(tombstone_heads: Vec<String>) -> Result<GcRoo
     let mut degraded: Vec<String> = Vec::new();
     let mut unread_refs: Vec<String> = Vec::new();
     let (parcels, copy_heads, meta_heads) = pallet_ref_heads(
-        &bay_utils::BayReadPolicy::Tolerate, UserRefs::Only, NotedIn::Other, &mut degraded, &mut unread_refs,
+        &bay_utils::BayReadPolicy::Tolerate,
+        UserRefs::Only,
+        NotedIn::Other,
+        &mut degraded,
+        &mut unread_refs,
     )?;
-    let trust_pins = office_utils::collect_trust_pin_roots(office_utils::TrustPinReadPolicy::FailClosed)?;
+    let trust_pins =
+        office_utils::collect_trust_pin_roots(office_utils::TrustPinReadPolicy::FailClosed)?;
 
     Ok(GcRootSources {
         parcels,
@@ -3086,9 +3470,17 @@ impl GcRootSources {
     pub fn heads(&self) -> Vec<String> {
         // Taken apart in full, so a root field added later is placed here before this compiles.
         let Self {
-            parcels, copy_heads, meta_heads, haul_heads, tombstone_heads, mirror_roots, pin_parcels,
+            parcels,
+            copy_heads,
+            meta_heads,
+            haul_heads,
+            tombstone_heads,
+            mirror_roots,
+            pin_parcels,
             // Not parcels: leaves a walk takes by type, and notes.
-            shard_leaves: _, degraded: _, unread_refs: _,
+            shard_leaves: _,
+            degraded: _,
+            unread_refs: _,
         } = self;
         let mut heads = parcels.clone();
         heads.extend(copy_heads.iter().cloned());
@@ -3103,7 +3495,8 @@ impl GcRootSources {
     /// The office heads the trust anchor's re-geneses adopted, the only pins of meta history: they
     /// alone are held under [`office_utils::PinAbsencePolicy::Loss`].
     pub fn adopted_heads(&self) -> Vec<String> {
-        self.pin_parcels.iter()
+        self.pin_parcels
+            .iter()
             .filter(|(_, policy)| *policy == office_utils::PinAbsencePolicy::Loss)
             .map(|(hash, _)| hash.clone())
             .collect()
@@ -3175,7 +3568,8 @@ pub(crate) fn gc_root_sources(
         bay_utils::BayReadPolicy::FailClosed => UserRefs::AndCopies,
         bay_utils::BayReadPolicy::Tolerate => UserRefs::Only,
     };
-    let (mut parcels, copy_heads, meta_heads) = pallet_ref_heads(&bay_policy, users, noted_in, &mut degraded, &mut unread_refs)?;
+    let (mut parcels, copy_heads, meta_heads) =
+        pallet_ref_heads(&bay_policy, users, noted_in, &mut degraded, &mut unread_refs)?;
 
     // A haul's proposed head is merged from the recorded hash, whatever its source pallet holds
     // now. Read under `bay_policy`: like a bay's state, it is a record outside the pallet refs
@@ -3261,7 +3655,16 @@ pub(crate) fn gc_root_sources(
     }
 
     Ok(GcRootSources {
-        parcels, copy_heads, meta_heads, haul_heads, tombstone_heads, mirror_roots, pin_parcels: trust_pins.roots, shard_leaves, degraded, unread_refs,
+        parcels,
+        copy_heads,
+        meta_heads,
+        haul_heads,
+        tombstone_heads,
+        mirror_roots,
+        pin_parcels: trust_pins.roots,
+        shard_leaves,
+        degraded,
+        unread_refs,
     })
 }
 
@@ -3335,12 +3738,17 @@ fn collect_walk_roots() -> Result<WalkRoots, String> {
     // not brick on a single unreadable bay or office record.
     let bay_dirs = bay_utils::all_bay_state_dirs()?;
     let sources = gc_root_sources(
-        &bay_dirs, bay_utils::BayReadPolicy::Tolerate, office_utils::TrustPinReadPolicy::Tolerate, NotedIn::Heal,
+        &bay_dirs,
+        bay_utils::BayReadPolicy::Tolerate,
+        office_utils::TrustPinReadPolicy::Tolerate,
+        NotedIn::Heal,
     )?;
 
     // Tags are read for notes only, never walked — see `WalkRoots::tag_subjects`.
     let (tag_subjects, tags_unread) = match tag_utils::read_tags() {
-        Ok(read) => (read.tags.into_iter().map(|tag| (tag.tag.name, tag.tag.subject)).collect(), None),
+        Ok(read) => {
+            (read.tags.into_iter().map(|tag| (tag.tag.name, tag.tag.subject)).collect(), None)
+        }
         Err(error) => (Vec::new(), Some(error)),
     };
 
@@ -3359,7 +3767,10 @@ fn collect_walk_roots() -> Result<WalkRoots, String> {
     })
 }
 
-pub(crate) fn walk_shard_files(folder: &Path, hashes: &mut Vec<(String, DirEntryType)>) -> Result<(), String> {
+pub(crate) fn walk_shard_files(
+    folder: &Path,
+    hashes: &mut Vec<(String, DirEntryType)>,
+) -> Result<(), String> {
     let mut data_files = Vec::new();
     walk_shard_data_files(folder, &mut data_files)?;
 
@@ -3408,14 +3819,17 @@ impl ShardOwners {
     /// # Arguments
     /// * `shard_path` - The shard's data file, at `<inventory root>/inv_/<2 hex>/<62 hex>/data`.
     fn owner(&mut self, shard_path: &Path) -> ShardOwner {
-        let name = |path: Option<&Path>| path.and_then(|path| path.file_name()).and_then(|name| name.to_str()).map(String::from);
+        let name = |path: Option<&Path>| {
+            path.and_then(|path| path.file_name()).and_then(|name| name.to_str()).map(String::from)
+        };
 
         let shard_folder = shard_path.parent();
         let fan_out = shard_folder.and_then(Path::parent);
         let store = fan_out.and_then(Path::parent);
 
         let (Some(shard), Some(fan_out_name), Some(store_name), Some(inventory_root)) =
-            (name(shard_folder), name(fan_out), name(store), store.and_then(Path::parent)) else {
+            (name(shard_folder), name(fan_out), name(store), store.and_then(Path::parent))
+        else {
             return ShardOwner::Unknown;
         };
 
@@ -3424,20 +3838,29 @@ impl ShardOwners {
         }
 
         let registered = self.roots.entry(inventory_root.to_path_buf()).or_insert_with(|| {
-            let bytes = std::fs::read(inventory_root.join(file_utils::FILE_NAME_INVENTORY_METADATA)).ok()?;
+            let bytes =
+                std::fs::read(inventory_root.join(file_utils::FILE_NAME_INVENTORY_METADATA))
+                    .ok()?;
             let entries = record_utils::from_bytes(
-                &bytes, file_utils::INVENTORY_METADATA_RECORD, file_utils::INVENTORY_METADATA_VERSION
-            ).ok()?;
+                &bytes,
+                file_utils::INVENTORY_METADATA_RECORD,
+                file_utils::INVENTORY_METADATA_VERSION,
+            )
+            .ok()?;
 
-            Some(entries.iter()
-                .map(|entry| inventory_utils::metadata_entry_to_key(entry))
-                .map(|key| (file_utils::shard_address(key), key.to_string()))
-                .collect())
+            Some(
+                entries
+                    .iter()
+                    .map(|entry| inventory_utils::metadata_entry_to_key(entry))
+                    .map(|key| (file_utils::shard_address(key), key.to_string()))
+                    .collect(),
+            )
         });
 
         match registered {
             None => ShardOwner::Unknown,
-            Some(registered) => registered.get(&(fan_out_name, shard))
+            Some(registered) => registered
+                .get(&(fan_out_name, shard))
                 .map_or(ShardOwner::Unregistered, |key| ShardOwner::Registered(key.clone())),
         }
     }
@@ -3448,10 +3871,12 @@ fn describe_shard(shard_path: &Path) -> String {
     match ShardOwners::default().owner(shard_path) {
         ShardOwner::Registered(key) => format!(
             "the inventory of folder \"{}\" (shard \"{}\")",
-            load_guard_utils::display_path(&key), shard_path.to_string_lossy()
+            load_guard_utils::display_path(&key),
+            shard_path.to_string_lossy()
         ),
         ShardOwner::Unregistered => format!(
-            "the inventory shard \"{}\", which matches no registered directory", shard_path.to_string_lossy()
+            "the inventory shard \"{}\", which matches no registered directory",
+            shard_path.to_string_lossy()
         ),
         ShardOwner::Unknown => format!("the inventory shard \"{}\"", shard_path.to_string_lossy()),
     }
@@ -3478,13 +3903,16 @@ fn staging_area_owner(inventory_root: &Path) -> String {
     let checkout = if state == absolute(&forklift_root()) {
         state.parent().map(Path::to_path_buf)
     } else {
-        state.file_name().and_then(|name| name.to_str())
+        state
+            .file_name()
+            .and_then(|name| name.to_str())
             .and_then(|name| bay_utils::read_bay_path(name).ok().flatten())
     };
 
     match checkout {
         Some(dir) => format!(
-            "This staging area belongs to the checkout \"{}\": run the command there.", dir.to_string_lossy()
+            "This staging area belongs to the checkout \"{}\": run the command there.",
+            dir.to_string_lossy()
         ),
         None => format!(
             "This staging area belongs to the bay whose state is \"{}\": run the command in that bay's checkout.",
@@ -3493,7 +3921,11 @@ fn staging_area_owner(inventory_root: &Path) -> String {
     }
 }
 
-fn walk_shard_data_files_below(inventory_root: &Path, folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
+fn walk_shard_data_files_below(
+    inventory_root: &Path,
+    folder: &Path,
+    found: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     // A folder absent from the start, or removed while the walk descends (its last shard
     // unstaged concurrently), holds no shards. An inventory root that is a link to a folder out of
     // reach is not absent: what it stages is unknown, so it cannot count as nothing.
@@ -3502,29 +3934,41 @@ fn walk_shard_data_files_below(inventory_root: &Path, folder: &Path, found: &mut
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if std::fs::symlink_metadata(folder).is_ok() {
                 return Err(format!(
-                    "{} {}", file_utils::unresolved_inventory_root(folder), staging_area_owner(inventory_root)
+                    "{} {}",
+                    file_utils::unresolved_inventory_root(folder),
+                    staging_area_owner(inventory_root)
                 ));
             }
             return Ok(());
         }
-        Err(e) => return Err(format!("Error while reading directory \"{}\": {}", folder.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!(
+                "Error while reading directory \"{}\": {}",
+                folder.to_string_lossy(),
+                e
+            ));
+        }
     };
 
     for entry_result in entries {
-        let entry = entry_result.map_err(|e| format!("Error while reading directory entry: {}", e))?;
+        let entry =
+            entry_result.map_err(|e| format!("Error while reading directory entry: {}", e))?;
         let path = entry.path();
 
         // `DirEntry::file_type` does not follow a link. Forklift makes none below an inventory
         // root, so one is damage: entering it would count another folder's files as staged
         // shards, and passing over it would drop whatever the link stands in for from a walk that
         // must see every shard, so the walk stops.
-        let kind = entry.file_type()
+        let kind = entry
+            .file_type()
             .map_err(|e| format!("Error while reading \"{}\": {}", path.to_string_lossy(), e))?;
 
         if kind.is_symlink() {
             return Err(format!(
                 "\"{}\" in the staging area is a link, which Forklift never makes there, so it is not followed. {} {}",
-                path.to_string_lossy(), file_utils::STAGING_DAMAGE_REMEDY, staging_area_owner(inventory_root)
+                path.to_string_lossy(),
+                file_utils::STAGING_DAMAGE_REMEDY,
+                staging_area_owner(inventory_root)
             ));
         }
 
@@ -3533,7 +3977,9 @@ fn walk_shard_data_files_below(inventory_root: &Path, folder: &Path, found: &mut
             continue;
         }
 
-        if path.file_name().and_then(|name| name.to_str()) == Some(file_utils::FILE_NAME_INVENTORY_DATA) {
+        if path.file_name().and_then(|name| name.to_str())
+            == Some(file_utils::FILE_NAME_INVENTORY_DATA)
+        {
             found.push(path);
         }
     }
@@ -3608,11 +4054,19 @@ pub(crate) struct ClosureWalkResult {
 /// ever cares whether a target is referenced, never which hashes the walk found absent along the
 /// way, and the `None` also gates off the terminal-leaf/chunk presence stats this call has no use
 /// for (the descent guards — parcel, subtree, chunked-leaf's recipe — still run regardless).
-pub(crate) fn closure_references_any(targets: &BTreeSet<String>) -> Result<ClosureWalkResult, String> {
+pub(crate) fn closure_references_any(
+    targets: &BTreeSet<String>,
+) -> Result<ClosureWalkResult, String> {
     if targets.is_empty() {
         return Ok(ClosureWalkResult {
-            hashes: BTreeSet::new(), degraded_sources: Vec::new(), unread_refs: Vec::new(), unwalked: Vec::new(),
-            unwalked_hashes: BTreeMap::new(), never_held_pins: BTreeSet::new(), never_held_tags: Vec::new(), tags_unread: None,
+            hashes: BTreeSet::new(),
+            degraded_sources: Vec::new(),
+            unread_refs: Vec::new(),
+            unwalked: Vec::new(),
+            unwalked_hashes: BTreeMap::new(),
+            never_held_pins: BTreeSet::new(),
+            never_held_tags: Vec::new(),
+            tags_unread: None,
             redacted_absent: 0,
             unavailable_absent: 0,
             held_corrupt: BTreeSet::new(),
@@ -3686,7 +4140,9 @@ pub(crate) fn closure_references_any(targets: &BTreeSet<String>) -> Result<Closu
 ///                            fails loud on that, exactly as before the carve-out existed (I5: an
 ///                            anomalous corruption the caller could not pre-classify, above all
 ///                            one discovered only inside a pack).
-pub(crate) fn enumerate_absent_reachable(corrupt: &BTreeSet<String>) -> Result<ClosureWalkResult, String> {
+pub(crate) fn enumerate_absent_reachable(
+    corrupt: &BTreeSet<String>,
+) -> Result<ClosureWalkResult, String> {
     let mut roots = collect_walk_roots()?;
     // An unreadable scope leaves the walk unable to tell a sealed object from a lost one. Walking
     // in full then over-reports, and the degraded note keeps the caller from acting on it.
@@ -3717,7 +4173,14 @@ pub(crate) fn enumerate_absent_reachable(corrupt: &BTreeSet<String>) -> Result<C
                 files.insert(hash.to_string());
             }
         };
-        walk_closure_for(&empty_targets, &roots, corrupt, &scope, Some(&sealed), Some(&mut collecting_sink))?
+        walk_closure_for(
+            &empty_targets,
+            &roots,
+            corrupt,
+            &scope,
+            Some(&sealed),
+            Some(&mut collecting_sink),
+        )?
     };
     // Only a note reads these counts, so a presence check that fails counts nothing rather than
     // failing the rescan the walk itself completed.
@@ -3726,13 +4189,18 @@ pub(crate) fn enumerate_absent_reachable(corrupt: &BTreeSet<String>) -> Result<C
     };
     let redacted_absent = absent_count(&mut sealed.applied.hashes());
     // A hash both lists is counted as redacted only, as the walk holds it.
-    let unavailable_absent = absent_count(&mut sealed.unavailable.entries()
-        .map(|(hash, _)| hash)
-        .filter(|hash| !sealed.applied.contains(hash) && !sealed.withheld.contains(hash)));
+    let unavailable_absent = absent_count(
+        &mut sealed
+            .unavailable
+            .entries()
+            .map(|(hash, _)| hash)
+            .filter(|hash| !sealed.applied.contains(hash) && !sealed.withheld.contains(hash)),
+    );
     // Read against the same record the walk held by, so the two never disagree. `At::File` asks
     // every set: the sealed one holds a hash met anywhere, and a hash the others name is file
     // content, since a hash names its content, so no tree or chunk can share it.
-    let held_corrupt = absent.iter()
+    let held_corrupt = absent
+        .iter()
         .filter(|hash| corrupt.contains(*hash))
         .filter(|hash| sealed.held(hash, At::File).is_some())
         .cloned()
@@ -3823,7 +4291,8 @@ pub fn find_lost_objects() -> Result<LostObjects, String> {
     let foreign_index = !pack_utils::pack_health_snapshot()?.foreign.is_empty();
     let loose = corrupt_loose_objects()?;
     let packed = corrupt_packed_objects()?;
-    let boundaries: BTreeSet<String> = loose.corrupt.keys().chain(packed.corrupt.keys()).cloned().collect();
+    let boundaries: BTreeSet<String> =
+        loose.corrupt.keys().chain(packed.corrupt.keys()).cloned().collect();
     let walk = enumerate_absent_reachable(&boundaries)?;
 
     let (reached, absent): (BTreeSet<String>, BTreeSet<String>) =
@@ -3835,7 +4304,9 @@ pub fn find_lost_objects() -> Result<LostObjects, String> {
         let (mut unreached, mut held) = (0, 0);
         for (hash, why) in &scan.corrupt {
             match (reached.contains(hash), walk.held_corrupt.contains(hash)) {
-                (true, false) => { corrupt.entry(hash.clone()).or_insert_with(|| why.clone()); }
+                (true, false) => {
+                    corrupt.entry(hash.clone()).or_insert_with(|| why.clone());
+                }
                 (true, true) => held += 1,
                 (false, _) => unreached += 1,
             }
@@ -3896,12 +4367,16 @@ pub(crate) struct StoreScan {
 /// * `Ok(StoreScan)` - What was found, possibly nothing.
 /// * `Err(String)`   - The loose store could not be listed.
 pub(crate) fn corrupt_loose_objects() -> Result<StoreScan, String> {
-    enum Judged { Corrupt(String), Unchecked(String) }
+    enum Judged {
+        Corrupt(String),
+        Unchecked(String),
+    }
 
     let root = forklift_root();
     let mut paths = Vec::new();
     walk_loose_object_paths(&root, &mut paths)?;
-    let hashes: Vec<String> = paths.iter().filter_map(|path| file_utils::hash_from_object_path(path)).collect();
+    let hashes: Vec<String> =
+        paths.iter().filter_map(|path| file_utils::hash_from_object_path(path)).collect();
 
     let judge = |hash: &String| -> Option<(String, Judged)> {
         let judged = |judged: Judged| Some((hash.clone(), judged));
@@ -3909,8 +4384,10 @@ pub(crate) fn corrupt_loose_objects() -> Result<StoreScan, String> {
             Ok((folder, name)) => Path::new(&folder).join(name),
             Err(error) => return judged(Judged::Unchecked(error)),
         };
-        let unreadable = |error: std::io::Error| format!("its loose file could not be read: {}", error);
-        let verdict = std::fs::File::open(&path).and_then(|file| file_utils::verify_loose(hash, file));
+        let unreadable =
+            |error: std::io::Error| format!("its loose file could not be read: {}", error);
+        let verdict =
+            std::fs::File::open(&path).and_then(|file| file_utils::verify_loose(hash, file));
         let why = match verdict {
             Ok(Ok(())) => return None,
             Ok(Err(why)) => why,
@@ -3918,9 +4395,14 @@ pub(crate) fn corrupt_loose_objects() -> Result<StoreScan, String> {
             Err(error) => return judged(Judged::Unchecked(unreadable(error))),
         };
         match file_utils::read_object_classified(hash) {
-            Ok(file_utils::StoreReadOutcome::Verified(_) | file_utils::StoreReadOutcome::Absent) => None,
+            Ok(
+                file_utils::StoreReadOutcome::Verified(_) | file_utils::StoreReadOutcome::Absent,
+            ) => None,
             Ok(file_utils::StoreReadOutcome::Unverifiable(..)) => judged(Judged::Corrupt(why)),
-            Err(error) => judged(Judged::Unchecked(format!("its loose file is corrupt, but its other copies could not be consulted: {}", error))),
+            Err(error) => judged(Judged::Unchecked(format!(
+                "its loose file is corrupt, but its other copies could not be consulted: {}",
+                error
+            ))),
         }
     };
 
@@ -3931,7 +4413,9 @@ pub(crate) fn corrupt_loose_objects() -> Result<StoreScan, String> {
     let mut scan = StoreScan::default();
     for (hash, judged) in judged.into_iter().flatten() {
         match judged {
-            Judged::Corrupt(why) => { scan.corrupt.insert(hash, why); }
+            Judged::Corrupt(why) => {
+                scan.corrupt.insert(hash, why);
+            }
             Judged::Unchecked(why) => scan.unchecked.push((hash, why)),
         }
     }
@@ -4006,7 +4490,9 @@ pub fn pallets_reaching(hashes: &BTreeSet<String>) -> Result<PalletsReaching, St
                 Ok(Some(head)) => head,
                 Ok(None) => continue,
                 Err(error) => {
-                    found.unread.push((pallet_utils::PalletRef { namespace, name }.to_wire(), error));
+                    found
+                        .unread
+                        .push((pallet_utils::PalletRef { namespace, name }.to_wire(), error));
                     continue;
                 }
             };
@@ -4015,11 +4501,20 @@ pub fn pallets_reaching(hashes: &BTreeSet<String>) -> Result<PalletsReaching, St
                 _ => (Vec::new(), vec![head]),
             };
             let roots = WalkRoots {
-                parcels, meta_heads, tag_subjects: Vec::new(), tags_unread: None, pin_parcels: Vec::new(),
-                haul_heads: Vec::new(), tombstone_heads: Vec::new(), mirror_roots: Vec::new(),
-                shard_referenced: Vec::new(), degraded_sources: Vec::new(), unread_refs: Vec::new(),
+                parcels,
+                meta_heads,
+                tag_subjects: Vec::new(),
+                tags_unread: None,
+                pin_parcels: Vec::new(),
+                haul_heads: Vec::new(),
+                tombstone_heads: Vec::new(),
+                mirror_roots: Vec::new(),
+                shard_referenced: Vec::new(),
+                degraded_sources: Vec::new(),
+                unread_refs: Vec::new(),
             };
-            let outcome = walk_closure_for(hashes, &roots, &BTreeSet::new(), &scope, Some(&sealed), None)?;
+            let outcome =
+                walk_closure_for(hashes, &roots, &BTreeSet::new(), &scope, Some(&sealed), None)?;
             if !outcome.referenced.is_empty() {
                 found.reaching.push(pallet_utils::PalletRef { namespace, name }.to_wire());
             }
@@ -4060,14 +4555,19 @@ pub struct WorkingTreeRestore {
 /// # Returns
 /// * `Ok(WorkingTreeRestore)` - What was stored again, and what matched but could not be.
 /// * `Err(String)`            - The checkout's staged entries could not be read.
-pub fn restore_from_working_tree(absent: &BTreeSet<String>, redacted: &BTreeSet<String>) -> Result<WorkingTreeRestore, String> {
+pub fn restore_from_working_tree(
+    absent: &BTreeSet<String>,
+    redacted: &BTreeSet<String>,
+) -> Result<WorkingTreeRestore, String> {
     let mut outcome = WorkingTreeRestore::default();
     if absent.is_empty() {
         return Ok(outcome);
     }
 
     for (path, hash, item_type) in staged_entries_reaching(absent)? {
-        if redacted.contains(&hash) || reached_by(&hash, item_type, absent).iter().any(|lost| redacted.contains(lost)) {
+        if redacted.contains(&hash)
+            || reached_by(&hash, item_type, absent).iter().any(|lost| redacted.contains(lost))
+        {
             continue;
         }
         match restore_entry(&path, &hash, item_type) {
@@ -4092,7 +4592,14 @@ fn restore_entry(path: &str, hash: &str, item_type: DirEntryType) -> Result<bool
     let metadata = match std::fs::symlink_metadata(file) {
         Ok(metadata) => metadata,
         // A parent replaced by a file reads as the path gone, as it is.
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(false),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(false);
+        }
         Err(e) => return Err(format!("Error while reading the metadata of \"{}\": {}", path, e)),
     };
     let symlink = item_type == DirEntryType::SymbolicLink;
@@ -4101,16 +4608,20 @@ fn restore_entry(path: &str, hash: &str, item_type: DirEntryType) -> Result<bool
     }
 
     let kind = item_type.on_disk_kind();
-    let computed = object_utils::ingest_file(path, file, kind, object_utils::IngestMode::ComputeOnly)?;
+    let computed =
+        object_utils::ingest_file(path, file, kind, object_utils::IngestMode::ComputeOnly)?;
     if computed.hash != hash {
         return Ok(false);
     }
     match computed.deferred {
-        Some(mut object) => { object.store()?; }
+        Some(mut object) => {
+            object.store()?;
+        }
         // A chunked file is read again, storing its chunks and recipe this time; content that
         // changed between the reads is not the entry's, so it is not counted stored.
         None => {
-            let stored = object_utils::ingest_file(path, file, kind, object_utils::IngestMode::Store)?;
+            let stored =
+                object_utils::ingest_file(path, file, kind, object_utils::IngestMode::Store)?;
             if stored.hash != hash {
                 return Err("the file changed while it was read".to_string());
             }
@@ -4122,7 +4633,9 @@ fn restore_entry(path: &str, hash: &str, item_type: DirEntryType) -> Result<bool
 
 /// Every staged entry of this checkout whose content reaches any of `hashes`, as its path, hash
 /// and type: the entry's own hash, or a chunk of its recipe when the store holds the recipe.
-fn staged_entries_reaching(hashes: &BTreeSet<String>) -> Result<Vec<(String, String, DirEntryType)>, String> {
+fn staged_entries_reaching(
+    hashes: &BTreeSet<String>,
+) -> Result<Vec<(String, String, DirEntryType)>, String> {
     let ledger = inventory_utils::ShardLedger::read()?;
     let mut found = Vec::new();
 
@@ -4149,7 +4662,8 @@ fn staged_entries_reaching(hashes: &BTreeSet<String>) -> Result<Vec<(String, Str
 fn entry_reaches(hash: &str, item_type: DirEntryType, hashes: &BTreeSet<String>) -> bool {
     hashes.contains(hash)
         || (item_type.is_chunked()
-            && object_utils::recipe_chunk_hashes(hash).is_ok_and(|chunks| chunks.iter().any(|chunk| hashes.contains(chunk))))
+            && object_utils::recipe_chunk_hashes(hash)
+                .is_ok_and(|chunks| chunks.iter().any(|chunk| hashes.contains(chunk))))
 }
 
 /// Where the lost objects that only staged content reaches are staged ([`staged_only_losses`]).
@@ -4179,7 +4693,10 @@ pub struct StagedLosses {
 /// * `Ok(StagedLosses)` - Where they are staged; empty unless all of them are staged content only.
 /// * `Err(String)`      - A source the walk needs could not be read, or the walk or an inventory
 ///                        could not be: which losses are staged only is not known.
-pub fn staged_only_losses(lost: &BTreeSet<String>, corrupt: &BTreeSet<String>) -> Result<StagedLosses, String> {
+pub fn staged_only_losses(
+    lost: &BTreeSet<String>,
+    corrupt: &BTreeSet<String>,
+) -> Result<StagedLosses, String> {
     let mut roots = collect_walk_roots()?;
     if let Some(source) = roots.degraded_sources.first() {
         return Err(source.clone());
@@ -4188,7 +4705,11 @@ pub fn staged_only_losses(lost: &BTreeSet<String>, corrupt: &BTreeSet<String>) -
     let sealed = sealed_utils::read_tolerated()?;
     let outcome = walk_closure_for(lost, &roots, corrupt, &PathScope::full(), Some(&sealed), None)?;
     if let Some((node, why)) = outcome.unwalked.iter().next() {
-        return Err(format!("what lies beneath {} could not be walked: {}", node, why.trim_end_matches('.')));
+        return Err(format!(
+            "what lies beneath {} could not be walked: {}",
+            node,
+            why.trim_end_matches('.')
+        ));
     }
     let staged_only: BTreeSet<String> = lost.difference(&outcome.referenced).cloned().collect();
     if staged_only.is_empty() {
@@ -4273,7 +4794,9 @@ type AbsenceSink<'a> = dyn FnMut(&str, bool) + 'a;
 /// the generic `Option::as_deref_mut` does not shrink a `&mut &mut dyn Trait`'s lifetime down to
 /// just the one call the way this concrete, non-generic match does (a known reborrowing gap for
 /// generic `DerefMut` blanket impls over nested mutable references).
-fn reborrow_sink<'a>(sink: &'a mut Option<&mut AbsenceSink<'_>>) -> Option<&'a mut AbsenceSink<'a>> {
+fn reborrow_sink<'a>(
+    sink: &'a mut Option<&mut AbsenceSink<'_>>,
+) -> Option<&'a mut AbsenceSink<'a>> {
     match sink {
         Some(s) => Some(&mut **s),
         None => None,
@@ -4384,25 +4907,60 @@ fn walk_closure_for(
             continue;
         }
 
-        check_leaf(hash, *item_type, true, targets, corrupt, None, &mut referenced, &mut unwalked, reborrow_sink(&mut sink))?;
+        check_leaf(
+            hash,
+            *item_type,
+            true,
+            targets,
+            corrupt,
+            None,
+            &mut referenced,
+            &mut unwalked,
+            reborrow_sink(&mut sink),
+        )?;
     }
 
     // One combined queue, ordinary and pin roots alike — see this function's own doc comment for
     // why seeding them together (rather than the previous two-pass, two-drain shape) is both
     // simpler and what actually fixes F1.
-    let mut queue: VecDeque<(String, AbsencePolicy, WalkClass)> = roots.meta_heads.iter()
+    let mut queue: VecDeque<(String, AbsencePolicy, WalkClass)> = roots
+        .meta_heads
+        .iter()
         .map(|hash| (hash.clone(), AbsencePolicy::Report, WalkClass::Meta))
-        .chain(roots.parcels.iter().map(|hash| (hash.clone(), AbsencePolicy::Report, WalkClass::User)))
+        .chain(
+            roots.parcels.iter().map(|hash| (hash.clone(), AbsencePolicy::Report, WalkClass::User)),
+        )
         // A tombstone head was a ref of this warehouse, whose history it held whole (a served root
         // is never sparse), so a parcel missing under it is lost, as under a pallet head.
-        .chain(roots.tombstone_heads.iter().map(|hash| (hash.clone(), AbsencePolicy::Report, WalkClass::User)))
-        .chain(roots.pin_parcels.iter().map(|(hash, policy)| (hash.clone(), AbsencePolicy::from(*policy), WalkClass::of_pin(*policy))))
-        .chain(roots.haul_heads.iter().chain(&roots.mirror_roots).map(|hash| (hash.clone(), AbsencePolicy::Gap, WalkClass::User)))
+        .chain(
+            roots
+                .tombstone_heads
+                .iter()
+                .map(|hash| (hash.clone(), AbsencePolicy::Report, WalkClass::User)),
+        )
+        .chain(roots.pin_parcels.iter().map(|(hash, policy)| {
+            (hash.clone(), AbsencePolicy::from(*policy), WalkClass::of_pin(*policy))
+        }))
+        .chain(
+            roots
+                .haul_heads
+                .iter()
+                .chain(&roots.mirror_roots)
+                .map(|hash| (hash.clone(), AbsencePolicy::Gap, WalkClass::User)),
+        )
         .collect();
 
     drain_parcel_queue(
-        &mut queue, targets, corrupt, &mut referenced, &mut unwalked, &mut visited_parcels, &mut visited_trees,
-        scope, sealed, sink,
+        &mut queue,
+        targets,
+        corrupt,
+        &mut referenced,
+        &mut unwalked,
+        &mut visited_parcels,
+        &mut visited_trees,
+        scope,
+        sealed,
+        sink,
     )?;
 
     // F6: every declared pin root this run can positively confirm is genuinely never held — see
@@ -4413,7 +4971,9 @@ fn walk_closure_for(
     // hunted `targets` member never touches `visited_parcels` at all (the targets-check in
     // `drain_parcel_queue` returns before reaching it), so it would otherwise show up here despite
     // already being surfaced, more specifically, via `referenced`.
-    let never_held_pins: BTreeSet<String> = roots.pin_parcels.iter()
+    let never_held_pins: BTreeSet<String> = roots
+        .pin_parcels
+        .iter()
         .map(|(hash, _)| hash.clone())
         .filter(|hash| !visited_parcels.reached(hash) && !referenced.contains(hash))
         .collect();
@@ -4421,7 +4981,9 @@ fn walk_closure_for(
     // reported) by the drain above and is never noted; the content check guarantees every
     // subject is a full parcel hash. A failed probe is a note too: it is diagnostic only, so it
     // must never abort a heal.
-    let never_held_tags: Vec<(String, String, TagGap)> = roots.tag_subjects.iter()
+    let never_held_tags: Vec<(String, String, TagGap)> = roots
+        .tag_subjects
+        .iter()
         .filter_map(|(name, subject)| {
             if visited_parcels.reached(subject) || referenced.contains(subject) {
                 return None;
@@ -4458,9 +5020,14 @@ fn unwalked_notes(unwalked: &BTreeMap<String, String>) -> Vec<String> {
         by_reason.entry(reason.as_str()).or_default().push(hash.as_str());
     }
 
-    by_reason.into_iter()
+    by_reason
+        .into_iter()
         .map(|(reason, hashes)| {
-            let named: Vec<String> = hashes.iter().take(MAX_NAMED_DANGLING).map(|hash| format!("\"{}\"", hash)).collect();
+            let named: Vec<String> = hashes
+                .iter()
+                .take(MAX_NAMED_DANGLING)
+                .map(|hash| format!("\"{}\"", hash))
+                .collect();
             let more = match hashes.len().saturating_sub(MAX_NAMED_DANGLING) {
                 0 => String::new(),
                 rest => format!(" and {} more", rest),
@@ -4468,7 +5035,10 @@ fn unwalked_notes(unwalked: &BTreeMap<String, String>) -> Vec<String> {
             format!(
                 "{} object(s) may be in the store but cannot be read ({}), so the objects they \
                 reference could not be checked: {}{}.",
-                hashes.len(), reason, named.join(", "), more
+                hashes.len(),
+                reason,
+                named.join(", "),
+                more
             )
         })
         .collect()
@@ -4597,7 +5167,9 @@ fn drain_parcel_queue(
         // never tolerated as a gap.
         if corrupt.contains(&hash) {
             visited_parcels.settle(&hash);
-            if let Some(s) = reborrow_sink(&mut sink) { s(&hash, false); }
+            if let Some(s) = reborrow_sink(&mut sink) {
+                s(&hash, false);
+            }
             continue;
         }
         match descent_presence(&hash)? {
@@ -4606,7 +5178,9 @@ fn drain_parcel_queue(
                 match policy {
                     AbsencePolicy::Report => {
                         visited_parcels.settle(&hash);
-                        if let Some(s) = reborrow_sink(&mut sink) { s(&hash, false); }
+                        if let Some(s) = reborrow_sink(&mut sink) {
+                            s(&hash, false);
+                        }
                     }
                     // Deliberately does NOT mark `hash` visited — see `AbsencePolicy::Gap`'s own
                     // doc comment for why leaving it open is exactly what lets a genuine ancestry
@@ -4629,7 +5203,16 @@ fn drain_parcel_queue(
         visited_parcels.mark(&hash, class);
         let parcel = object_utils::load_parcel(&hash)?;
         walk_tree(
-            &parcel.tree_hash, class, targets, corrupt, referenced, unwalked, visited_trees, scope, sealed, reborrow_sink(&mut sink),
+            &parcel.tree_hash,
+            class,
+            targets,
+            corrupt,
+            referenced,
+            unwalked,
+            visited_trees,
+            scope,
+            sealed,
+            reborrow_sink(&mut sink),
         )?;
 
         for parent in parcel.parents {
@@ -4672,7 +5255,8 @@ fn walk_tree(
     // the walk is in full: inside an in-scope subtree, under a full scope from the start, or in
     // meta history, which the scope never selects from.
     let mut tree_queue: VecDeque<(String, Option<String>)> = VecDeque::new();
-    let root_path = (class == WalkClass::User && scope.classify("") == ScopeClass::Spine).then(String::new);
+    let root_path =
+        (class == WalkClass::User && scope.classify("") == ScopeClass::Spine).then(String::new);
     tree_queue.push_back((tree_hash.to_string(), root_path));
 
     while let Some((tree_hash, spine_path)) = tree_queue.pop_front() {
@@ -4698,12 +5282,18 @@ fn walk_tree(
         // the corrupt half of this check, a corrupt reachable tree would instead hit
         // `load_tree`'s bare `?` below and abort the whole rescan (I5) — see
         // [`tests::a_corrupt_reachable_tree_is_a_recorded_boundary_not_a_walk_abort`].
-        let descent = if corrupt.contains(&tree_hash) { Descent::Absent } else { descent_presence(&tree_hash)? };
+        let descent = if corrupt.contains(&tree_hash) {
+            Descent::Absent
+        } else {
+            descent_presence(&tree_hash)?
+        };
         match descent {
             Descent::Present => {}
             Descent::Absent => {
                 if !held_by_hash(sealed, corrupt, &tree_hash, At::Tree) {
-                    if let Some(s) = reborrow_sink(&mut sink) { s(&tree_hash, false); }
+                    if let Some(s) = reborrow_sink(&mut sink) {
+                        s(&tree_hash, false);
+                    }
                 }
                 continue;
             }
@@ -4735,7 +5325,14 @@ fn walk_tree(
         for (_, file) in tree.get_files() {
             if in_scope(&file.name).is_some() {
                 check_leaf(
-                    &file.hash, file.item_type, class == WalkClass::User, targets, corrupt, sealed, referenced, unwalked,
+                    &file.hash,
+                    file.item_type,
+                    class == WalkClass::User,
+                    targets,
+                    corrupt,
+                    sealed,
+                    referenced,
+                    unwalked,
                     reborrow_sink(&mut sink),
                 )?;
             }
@@ -4790,10 +5387,11 @@ struct ParcelVisits {
 impl ParcelVisits {
     /// Whether a visit in `class` has nothing left to do at `hash`.
     fn covers(&self, hash: &str, class: WalkClass) -> bool {
-        self.settled.contains(hash) || match class {
-            WalkClass::User => self.user.contains(hash),
-            WalkClass::Meta => self.meta.contains(hash),
-        }
+        self.settled.contains(hash)
+            || match class {
+                WalkClass::User => self.user.contains(hash),
+                WalkClass::Meta => self.meta.contains(hash),
+            }
     }
 
     /// Record a walk of a present parcel in `class`.
@@ -4837,7 +5435,10 @@ impl TreeVisits {
         let full = (tree_hash.to_string(), class);
         match spine_path {
             None => self.full.insert(full),
-            Some(path) => !self.full.contains(&full) && self.spine.insert((tree_hash.to_string(), path.to_string())),
+            Some(path) => {
+                !self.full.contains(&full)
+                    && self.spine.insert((tree_hash.to_string(), path.to_string()))
+            }
         }
     }
 }
@@ -4884,12 +5485,15 @@ fn check_leaf(
         // parcel/subtree guards above): a recipe already known corrupt is never loaded either,
         // since `recipe_chunk_hashes` below would otherwise fail loud on it exactly like
         // `load_tree`/`load_parcel` would.
-        let descent = if corrupt.contains(hash) { Descent::Absent } else { descent_presence(hash)? };
+        let descent =
+            if corrupt.contains(hash) { Descent::Absent } else { descent_presence(hash)? };
         match descent {
             Descent::Present => {}
             Descent::Absent => {
                 if !held_by_hash(sealed, corrupt, hash, At::File) {
-                    if let Some(s) = reborrow_sink(&mut sink) { s(hash, user); }
+                    if let Some(s) = reborrow_sink(&mut sink) {
+                        s(hash, user);
+                    }
                 }
                 return Ok(());
             }
@@ -4933,15 +5537,26 @@ fn check_leaf(
 /// only for an object the walk found absent, or for a terminal leaf or chunk, which has nothing
 /// beneath it, so a present one is never reported either way. A corrupt object is present but
 /// wrong, so it stays a loss.
-fn held_by_hash(sealed: Option<&Tolerated>, corrupt: &BTreeSet<String>, hash: &str, at: At) -> bool {
+fn held_by_hash(
+    sealed: Option<&Tolerated>,
+    corrupt: &BTreeSet<String>,
+    hash: &str,
+    at: At,
+) -> bool {
     !corrupt.contains(hash) && sealed.is_some_and(|sealed| sealed.held(hash, at).is_some())
 }
 
 /// Whether a staged file's content is held by the unavailable record, and is not a corrupt
 /// boundary: an entry not checked out stages content the remote's host withholds. Nothing else
 /// holds a staged object's absence, the sealed record least of all (see [`walk_closure_for`]).
-fn is_recorded_boundary(sealed: Option<&Tolerated>, corrupt: &BTreeSet<String>, hash: &str) -> bool {
-    !corrupt.contains(hash) && sealed.is_some_and(|sealed| matches!(sealed.held(hash, At::File), Some(Held::Unavailable)))
+fn is_recorded_boundary(
+    sealed: Option<&Tolerated>,
+    corrupt: &BTreeSet<String>,
+    hash: &str,
+) -> bool {
+    !corrupt.contains(hash)
+        && sealed
+            .is_some_and(|sealed| matches!(sealed.held(hash, At::File), Some(Held::Unavailable)))
 }
 
 /// Whether, and how cleanly, [`attempt_heal_driven_refetch`] actually consulted a configured
@@ -4983,8 +5598,9 @@ enum RemoteConsultation {
 /// reached; `consultation` says only how much weight that attempt's silence carries.
 fn remedy_text(consultation: &RemoteConsultation) -> String {
     match consultation {
-        RemoteConsultation::NotConfigured =>
-            format!("no remote is configured for this warehouse; {}", REPRODUCE_REMEDY),
+        RemoteConsultation::NotConfigured => {
+            format!("no remote is configured for this warehouse; {}", REPRODUCE_REMEDY)
+        }
         RemoteConsultation::ConsultedCleanly => format!(
             "this heal already checked the configured remote automatically and it does not have \
             this object either; {}",
@@ -5023,13 +5639,16 @@ const REPRODUCE_REMEDY: &str = "reproduce it by re-running the operation that cr
 
 /// [`remedy_text`] for `hash`, unless the handshake listed it withheld by the remote's host
 /// (`withheld`, mapped to the host's statement): then heal did not ask for it, and no re-run will.
-fn remedy_for(consultation: &RemoteConsultation, withheld: &BTreeMap<String, String>, hash: &str) -> String {
+fn remedy_for(
+    consultation: &RemoteConsultation,
+    withheld: &BTreeMap<String, String>,
+    hash: &str,
+) -> String {
     match withheld.get(hash) {
         Some(statement) => format!(
             "the configured remote's host withholds this content (\"{}\"), so this heal did not ask \
             the remote for it and a re-run will not either; {}",
-            statement,
-            REPRODUCE_REMEDY
+            statement, REPRODUCE_REMEDY
         ),
         None => remedy_text(consultation),
     }
@@ -5042,8 +5661,9 @@ fn remedy_for(consultation: &RemoteConsultation, withheld: &BTreeMap<String, Str
 fn unconsulted(why: CoreError) -> RemoteConsultation {
     match why {
         CoreError::Refusal { message, .. } => RemoteConsultation::NotAsked { reason: message },
-        error if remote_utils::RemoteClient::is_configured() =>
-            RemoteConsultation::NotAsked { reason: String::from(error) },
+        error if remote_utils::RemoteClient::is_configured() => {
+            RemoteConsultation::NotAsked { reason: String::from(error) }
+        }
         _ => RemoteConsultation::NotConfigured,
     }
 }
@@ -5137,9 +5757,21 @@ async fn attempt_heal_driven_refetch(
             let fetch_scope = scope_utils::read_fetch_scope();
 
             for (wire, remote_head) in &info.pallets {
-                let fetched = match (wire.strip_prefix(pallet_utils::META_QUALIFIER), &fetch_scope) {
-                    (Some(_), _) => remote_utils::fetch_meta_history(&client, remote_head, &Progress::NONE).await,
-                    (None, Ok(_)) => remote_utils::fetch_history_scoped(&client, remote_head, wire, &Progress::NONE).await,
+                let fetched = match (wire.strip_prefix(pallet_utils::META_QUALIFIER), &fetch_scope)
+                {
+                    (Some(_), _) => {
+                        remote_utils::fetch_meta_history(&client, remote_head, &Progress::NONE)
+                            .await
+                    }
+                    (None, Ok(_)) => {
+                        remote_utils::fetch_history_scoped(
+                            &client,
+                            remote_head,
+                            wire,
+                            &Progress::NONE,
+                        )
+                        .await
+                    }
                     (None, Err(reason)) => {
                         scope_failure = Some(reason.clone());
                         continue;
@@ -5162,13 +5794,17 @@ async fn attempt_heal_driven_refetch(
     // Its host's statement goes back to the caller, whose remedy for it names the withholding.
     let mut withheld: BTreeMap<String, String> = BTreeMap::new();
     let mut askable = |hashes: &[String]| -> Vec<String> {
-        hashes.iter().filter(|hash| match client.withheld_statement(hash) {
-            Some(statement) => {
-                withheld.insert((*hash).clone(), statement);
-                false
-            }
-            None => true,
-        }).cloned().collect()
+        hashes
+            .iter()
+            .filter(|hash| match client.withheld_statement(hash) {
+                Some(statement) => {
+                    withheld.insert((*hash).clone(), statement);
+                    false
+                }
+                None => true,
+            })
+            .cloned()
+            .collect()
     };
     let (candidate_hashes, corrupt_hashes) = (askable(candidate_hashes), askable(corrupt_hashes));
 
@@ -5191,7 +5827,9 @@ async fn attempt_heal_driven_refetch(
     // A skipped history fetch is not a transient failure, so it is reported apart from one:
     // re-running cannot fix it, but a transient failure alongside it may still clear on a re-run.
     let consultation = match (scope_failure, clean) {
-        (Some(reason), clean) => RemoteConsultation::ScopeUnreadable { reason, other_errors: !clean },
+        (Some(reason), clean) => {
+            RemoteConsultation::ScopeUnreadable { reason, other_errors: !clean }
+        }
         (None, true) => RemoteConsultation::ConsultedCleanly,
         (None, false) => RemoteConsultation::ConsultedWithErrors,
     };
@@ -5229,7 +5867,9 @@ fn rescan_failure_refusal(root: &Path, error: &str) -> CoreError {
             "{} under \"{}\": its record is torn, and the store-wide rescan that would resolve \
             it into a known remainder could not complete ({}). The torn record is left standing \
             so nothing is trusted prematurely.",
-            taint_utils::GATE_TAINT_MARKER, root.to_string_lossy(), error
+            taint_utils::GATE_TAINT_MARKER,
+            root.to_string_lossy(),
+            error
         ),
         "Check that the object store and every bay's inventory folder are readable, then run \
         \"forklift heal\" again — the rescan is idempotent and simply starts over.",
@@ -5245,7 +5885,11 @@ fn rescan_failure_refusal(root: &Path, error: &str) -> CoreError {
 /// operational failure of the rescan's own machinery) even though both leave the record standing
 /// the same way: this one is not a failure to *run* the rescan, it is a deliberate refusal to
 /// *trust* what it found.
-fn torn_rescan_degraded_refusal(root: &Path, restaged_count: usize, degraded: &[String]) -> CoreError {
+fn torn_rescan_degraded_refusal(
+    root: &Path,
+    restaged_count: usize,
+    degraded: &[String],
+) -> CoreError {
     CoreError::refusal(
         RefusalCode::DurabilityTaint,
         format!(
@@ -5253,7 +5897,9 @@ fn torn_rescan_degraded_refusal(root: &Path, restaged_count: usize, degraded: &[
             file(s) but could not finish checking every reference, because: {} The torn record \
             is left standing rather than replaced with a scan this run already knows is \
             incomplete.",
-            taint_utils::GATE_TAINT_MARKER, root.to_string_lossy(), restaged_count,
+            taint_utils::GATE_TAINT_MARKER,
+            root.to_string_lossy(),
+            restaged_count,
             degraded.join(" "),
         ),
         "Fix what is named above (for a pack index, for example: restore its pack files from a \
@@ -5281,7 +5927,9 @@ fn torn_rescan_dangling_refusal(root: &Path, lines: &[String]) -> CoreError {
         named every affected path); a full store-wide rescan, with a check of every other path the \
         record still names, has replaced that unknown scope with a known one, \
         and {} path(s) are still unresolved: {}",
-        taint_utils::GATE_TAINT_MARKER, root.to_string_lossy(), lines.len(),
+        taint_utils::GATE_TAINT_MARKER,
+        root.to_string_lossy(),
+        lines.len(),
         named.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("; "),
     );
     if overflow > 0 {
@@ -5313,13 +5961,21 @@ fn torn_rescan_dangling_refusal(root: &Path, lines: &[String]) -> CoreError {
 /// the heavyweight one alone. With some, it opens with them, and what follows depends on the rest:
 /// with a degraded source, the degraded text, unchanged; with none, the heavyweight text speaking
 /// of "every other" reference, unless the ways out cover every line, when nothing follows.
-fn dangling_refusal(root: &Path, lines: &[String], degraded: &[String], ways_out: &[String], covered: usize) -> CoreError {
+fn dangling_refusal(
+    root: &Path,
+    lines: &[String],
+    degraded: &[String],
+    ways_out: &[String],
+    covered: usize,
+) -> CoreError {
     let named: Vec<&String> = lines.iter().take(MAX_NAMED_DANGLING).collect();
     let overflow = lines.len().saturating_sub(named.len());
 
     let mut message = format!(
         "{} under \"{}\": {} reference(s) remain dangling after recovery: {}",
-        taint_utils::GATE_TAINT_MARKER, root.to_string_lossy(), lines.len(),
+        taint_utils::GATE_TAINT_MARKER,
+        root.to_string_lossy(),
+        lines.len(),
         named.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("; "),
     );
     if overflow > 0 {
@@ -5339,7 +5995,8 @@ fn dangling_refusal(root: &Path, lines: &[String], degraded: &[String], ways_out
             Some(format!(
                 "{} dangling reference needs a heavyweight resolution: {} Re-run \"forklift heal\" \
                 once you have resolved what you can; it reports exactly what is left.",
-                if ways_out.is_empty() { "Every" } else { "Every other" }, HEAVYWEIGHT_EXITS
+                if ways_out.is_empty() { "Every" } else { "Every other" },
+                HEAVYWEIGHT_EXITS
             ))
         }
     } else {
@@ -5367,7 +6024,9 @@ fn read_failure_refusal(root: &Path, error: &str) -> CoreError {
         format!(
             "{} under \"{}\", but its record could not be read ({}); treating this warehouse as \
             unhealed rather than risk trusting unproven state.",
-            taint_utils::GATE_TAINT_MARKER, root.to_string_lossy(), error
+            taint_utils::GATE_TAINT_MARKER,
+            root.to_string_lossy(),
+            error
         ),
         "Check the taint directory's permissions and disk health, then run \"forklift heal\" again.",
     )
@@ -5380,7 +6039,9 @@ fn sync_failure_refusal(root: &Path, error: &str) -> CoreError {
             "{} under \"{}\": recovery made progress, but making it durable (or recording the \
             remainder) failed ({}). The taint is left standing so nothing is trusted \
             prematurely.",
-            taint_utils::GATE_TAINT_MARKER, root.to_string_lossy(), error
+            taint_utils::GATE_TAINT_MARKER,
+            root.to_string_lossy(),
+            error
         ),
         "Check disk health and run \"forklift heal\" again.",
     )
@@ -5393,7 +6054,9 @@ fn walk_failure_refusal(root: &Path, error: &str) -> CoreError {
             "{} under \"{}\": the recovery walk over this warehouse's durable references could \
             not complete ({}), so whether the remaining recorded paths are safe to drop could \
             not be determined.",
-            taint_utils::GATE_TAINT_MARKER, root.to_string_lossy(), error
+            taint_utils::GATE_TAINT_MARKER,
+            root.to_string_lossy(),
+            error
         ),
         "Check that every pallet head, parked parcel and staged inventory shard is itself \
         readable, then run \"forklift heal\" again.",
@@ -5419,15 +6082,22 @@ mod tests {
     fn the_store_wide_walk_lists_a_respelled_object_under_its_canonical_path() {
         use crate::globals::StorageRootScope;
 
-        let dir = std::env::temp_dir().join(format!("forklift-recovery-respelled-{}", std::process::id()));
+        let dir = std::env::temp_dir()
+            .join(format!("forklift-recovery-respelled-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let hash = "ab".to_string() + &"cd".repeat(31);
         let (folder, file_name) = file_utils::get_path_for_object(&hash).unwrap();
-        file_utils::write_object_to_file(&crate::util::taint_utils::DurablePath::loose_object(&hash).unwrap(), b"bytes".to_vec()).unwrap();
+        file_utils::write_object_to_file(
+            &crate::util::taint_utils::DurablePath::loose_object(&hash).unwrap(),
+            b"bytes".to_vec(),
+        )
+        .unwrap();
         let upper = Path::new(&folder).with_file_name("AB");
         file_utils::rename(&folder, &upper).unwrap();
         let canonical = Path::new(&folder).join(&file_name);
@@ -5444,7 +6114,11 @@ mod tests {
         };
         assert_eq!(listed, expected, "folds: {}", folds);
         if let Some(path) = listed.first() {
-            assert_eq!(file_utils::hash_from_object_path(path), Some(hash.clone()), "the listing carries the hash");
+            assert_eq!(
+                file_utils::hash_from_object_path(path),
+                Some(hash.clone()),
+                "the listing carries the hash"
+            );
         }
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
@@ -5474,7 +6148,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         let mut tree_object = LooseObjectBuilder::build_tree(&tree);
@@ -5493,7 +6169,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // Thread-local sync recorders, NOT the process-wide `barrier_count()`/`dir_sync_count()`:
         // those are global atomics a test on another thread bumps mid-walk, which made this test
@@ -5515,12 +6192,16 @@ mod tests {
             .hashes;
         assert!(referenced.is_empty(), "neither target hash is actually referenced");
 
-        assert!(file_utils::sync_dir_attempts().is_empty(),
+        assert!(
+            file_utils::sync_dir_attempts().is_empty(),
             "the closure walk must never fsync a directory (immediate write path): {:?}",
-            file_utils::sync_dir_attempts());
-        assert!(file_utils::dir_sync_attempts().is_empty(),
+            file_utils::sync_dir_attempts()
+        );
+        assert!(
+            file_utils::dir_sync_attempts().is_empty(),
             "the closure walk must never run a durability barrier (caught via its trailing dir sync): {:?}",
-            file_utils::dir_sync_attempts());
+            file_utils::dir_sync_attempts()
+        );
 
         // The enumerating mode (`enumerate_absent_reachable`, the §8.3 hook) shares the exact same
         // descent — pin that it is equally read-only, not just the no-op-sink mode above. Same
@@ -5530,14 +6211,20 @@ mod tests {
             .hashes;
         assert!(absent.is_empty(), "nothing in this fixture is raw-absent");
 
-        assert!(file_utils::sync_dir_attempts().is_empty(),
+        assert!(
+            file_utils::sync_dir_attempts().is_empty(),
             "the enumerating walk must never fsync a directory either: {:?}",
-            file_utils::sync_dir_attempts());
-        assert!(file_utils::dir_sync_attempts().is_empty(),
+            file_utils::sync_dir_attempts()
+        );
+        assert!(
+            file_utils::dir_sync_attempts().is_empty(),
             "the enumerating walk must never run a durability barrier either: {:?}",
-            file_utils::dir_sync_attempts());
-        assert!(!graph_root.exists(),
-            "neither walk may self-heal a commit-graph shard (an unsynced write, invisible to the recorders)");
+            file_utils::dir_sync_attempts()
+        );
+        assert!(
+            !graph_root.exists(),
+            "neither walk may self-heal a commit-graph shard (an unsynced write, invisible to the recorders)"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -5557,7 +6244,9 @@ mod tests {
 
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root_tree.add_child(TreeItem::new(
-            "sub".to_string(), absent_subtree_hash.clone(), DirEntryType::Tree,
+            "sub".to_string(),
+            absent_subtree_hash.clone(),
+            DirEntryType::Tree,
         ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
         tree_object.store().unwrap();
@@ -5575,7 +6264,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         absent_subtree_hash
     }
@@ -5598,7 +6288,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         plant_present_parent_with_absent_subtree_boundary();
 
@@ -5608,8 +6300,10 @@ mod tests {
         let referenced = closure_references_any(&targets)
             .expect("a sealed/absent subtree boundary must be skipped, not fail the whole walk")
             .hashes;
-        assert!(!referenced.contains(&target_hash),
-            "T is not actually reachable — its only theoretical path runs through the absent subtree");
+        assert!(
+            !referenced.contains(&target_hash),
+            "T is not actually reachable — its only theoretical path runs through the absent subtree"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -5629,7 +6323,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
         plant_present_parent_with_absent_subtree_boundary();
@@ -5640,10 +6336,12 @@ mod tests {
         assert!(!referenced.contains(&target_hash));
 
         let live = crate::util::gc_utils::collect_live_set().unwrap();
-        assert!(!live.contains(&target_hash),
+        assert!(
+            !live.contains(&target_hash),
             "gc's own live set must also exclude a target only reachable through an absent \
             subtree boundary — heal's root set is gc's own, so anything heal's tolerant walk \
-            calls unreferenced must be unreferenced under gc's live set too");
+            calls unreferenced must be unreferenced under gc's live set too"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -5659,12 +6357,16 @@ mod tests {
     fn a_vanished_pallet_head_that_is_itself_the_target_is_still_reported_referenced() {
         use crate::globals::StorageRootScope;
 
-        let dir = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-i3-targets-before-presence-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-i3-targets-before-presence-{}",
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let vanished_head_hash = "e".repeat(64);
         pallet_utils::tests::update_pallet_head_unverified(
@@ -5672,13 +6374,16 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &vanished_head_hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let targets: BTreeSet<String> = [vanished_head_hash.clone()].into_iter().collect();
         let referenced = closure_references_any(&targets).unwrap().hashes;
 
-        assert!(referenced.contains(&vanished_head_hash),
-            "a vanished pallet head that is itself a hunted target must still be reported referenced");
+        assert!(
+            referenced.contains(&vanished_head_hash),
+            "a vanished pallet head that is itself a hunted target must still be reported referenced"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -5699,12 +6404,14 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let corrupt_hash = "f".repeat(64);
-        let mismatched_bytes = zstd::encode_all(
-            b"these bytes do not correspond to corrupt_hash".as_slice(), 0,
-        ).unwrap();
+        let mismatched_bytes =
+            zstd::encode_all(b"these bytes do not correspond to corrupt_hash".as_slice(), 0)
+                .unwrap();
         let (folder, file_name) = file_utils::get_path_for_object(&corrupt_hash).unwrap();
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(PathBuf::from(&folder).join(&file_name), &mismatched_bytes).unwrap();
@@ -5714,14 +6421,17 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &corrupt_hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // Unrelated, non-empty (an empty `targets` set short-circuits before the walk ever runs).
         let targets: BTreeSet<String> = ["1".repeat(64)].into_iter().collect();
         let result = closure_references_any(&targets);
 
-        assert!(result.is_err(),
-            "a present-but-corrupt object must fail the walk loudly, never be silently skipped");
+        assert!(
+            result.is_err(),
+            "a present-but-corrupt object must fail the walk loudly, never be silently skipped"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -5743,7 +6453,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let absent_subtree_hash = plant_present_parent_with_absent_subtree_boundary();
 
@@ -5751,18 +6463,28 @@ mod tests {
             .expect("the enumerator must not error on a sealed/absent subtree boundary")
             .hashes;
 
-        assert!(absent.contains(&absent_subtree_hash),
-            "the absent subtree boundary itself must be recorded by the collecting sink");
-        assert_eq!(absent.len(), 1,
+        assert!(
+            absent.contains(&absent_subtree_hash),
+            "the absent subtree boundary itself must be recorded by the collecting sink"
+        );
+        assert_eq!(
+            absent.len(),
+            1,
             "nothing beneath the absent boundary may be recorded — it must never be descended \
-            into: {:?}", absent);
+            into: {:?}",
+            absent
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
 
     /// Store `tree` and a root parcel over it, and point the `namespace` pallet `name` at the parcel.
     /// Must be called after a `StorageRootScope` is entered. Returns the tree's hash.
-    fn plant_head_over_tree(namespace: pallet_utils::PalletNamespace, name: &str, tree: &crate::model::tree_item::TreeItem) -> String {
+    fn plant_head_over_tree(
+        namespace: pallet_utils::PalletNamespace,
+        name: &str,
+        tree: &crate::model::tree_item::TreeItem,
+    ) -> String {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::model::parcel::Parcel;
 
@@ -5777,8 +6499,13 @@ mod tests {
         let mut parcel_object = LooseObjectBuilder::build_parcel(&parcel);
         parcel_object.store().unwrap();
         pallet_utils::tests::update_pallet_head_in_unverified(
-            namespace, name, None, &parcel_object.hash, &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+            namespace,
+            name,
+            None,
+            &parcel_object.hash,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         tree_object.hash.clone()
     }
@@ -5812,8 +6539,8 @@ mod tests {
     /// red.
     #[test]
     fn find_lost_objects_names_reachable_corrupt_loose_objects_only() {
-        use crate::model::tree_item::TreeItem;
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
+        use crate::model::tree_item::TreeItem;
 
         let (dir, _scope) = enter_temp_root("fork447-corrupt-loose");
         let loose_path = |hash: &str| {
@@ -5824,22 +6551,35 @@ mod tests {
         let store_blob = |content: &str| {
             let bytes = object_utils::blob_bytes(content.as_bytes());
             let hash = object_utils::hash_object_bytes(&bytes);
-            std::fs::write(loose_path(&hash), zstd::encode_all(bytes.as_slice(), 0).unwrap()).unwrap();
+            std::fs::write(loose_path(&hash), zstd::encode_all(bytes.as_slice(), 0).unwrap())
+                .unwrap();
             hash
         };
 
-        let (leaf, beneath, unreached) = (store_blob("a reachable leaf"), store_blob("beneath the tree"), store_blob("unreached"));
+        let (leaf, beneath, unreached) = (
+            store_blob("a reachable leaf"),
+            store_blob("beneath the tree"),
+            store_blob("unreached"),
+        );
         let mut sub = TreeItem::new("sub".to_string(), String::new(), DirEntryType::Tree);
         sub.add_child(TreeItem::new("b.txt".to_string(), beneath.clone(), DirEntryType::Normal));
         let mut sub_object = LooseObjectBuilder::build_tree(&sub);
         sub_object.store().unwrap();
         let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root.add_child(TreeItem::new("a.txt".to_string(), leaf.clone(), DirEntryType::Normal));
-        root.add_child(TreeItem::new("sub".to_string(), sub_object.hash.clone(), DirEntryType::Tree));
+        root.add_child(TreeItem::new(
+            "sub".to_string(),
+            sub_object.hash.clone(),
+            DirEntryType::Tree,
+        ));
         plant_head_over_tree(pallet_utils::PalletNamespace::User, "main", &root);
 
         std::fs::write(loose_path(&leaf), b"not zstd").unwrap();
-        std::fs::write(loose_path(&sub_object.hash), zstd::encode_all(&b"other bytes"[..], 0).unwrap()).unwrap();
+        std::fs::write(
+            loose_path(&sub_object.hash),
+            zstd::encode_all(&b"other bytes"[..], 0).unwrap(),
+        )
+        .unwrap();
         std::fs::write(loose_path(&unreached), b"not zstd").unwrap();
         file_utils::forget_cached_objects();
 
@@ -5867,8 +6607,8 @@ mod tests {
     /// listed.
     #[test]
     fn find_lost_objects_tells_absent_file_content_from_an_absent_tree() {
-        use crate::model::tree_item::TreeItem;
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
+        use crate::model::tree_item::TreeItem;
 
         let (dir, _scope) = enter_temp_root("absent-files");
         let leaf = object_utils::hash_object_bytes(&object_utils::blob_bytes(b"an absent leaf"));
@@ -5877,23 +6617,47 @@ mod tests {
         let sub_object = LooseObjectBuilder::build_tree(&sub);
         let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root.add_child(TreeItem::new("a.txt".to_string(), leaf.clone(), DirEntryType::Normal));
-        root.add_child(TreeItem::new("sub".to_string(), sub_object.hash.clone(), DirEntryType::Tree));
-        let cell = object_utils::hash_object_bytes(&object_utils::blob_bytes(b"an absent meta cell"));
-        let both = object_utils::hash_object_bytes(&object_utils::blob_bytes(b"an absent shared leaf"));
+        root.add_child(TreeItem::new(
+            "sub".to_string(),
+            sub_object.hash.clone(),
+            DirEntryType::Tree,
+        ));
+        let cell =
+            object_utils::hash_object_bytes(&object_utils::blob_bytes(b"an absent meta cell"));
+        let both =
+            object_utils::hash_object_bytes(&object_utils::blob_bytes(b"an absent shared leaf"));
         let mut shared = TreeItem::new("shared".to_string(), String::new(), DirEntryType::Tree);
         shared.add_child(TreeItem::new("c.txt".to_string(), both.clone(), DirEntryType::Normal));
         let mut shared_object = LooseObjectBuilder::build_tree(&shared);
         shared_object.store().unwrap();
         let mut meta = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         meta.add_child(TreeItem::new("cell".to_string(), cell.clone(), DirEntryType::Normal));
-        meta.add_child(TreeItem::new("shared".to_string(), shared_object.hash.clone(), DirEntryType::Tree));
-        plant_head_over_tree(pallet_utils::PalletNamespace::Meta, crate::util::kv_utils::KV_PALLET_NAME, &meta);
-        root.add_child(TreeItem::new("shared".to_string(), shared_object.hash.clone(), DirEntryType::Tree));
+        meta.add_child(TreeItem::new(
+            "shared".to_string(),
+            shared_object.hash.clone(),
+            DirEntryType::Tree,
+        ));
+        plant_head_over_tree(
+            pallet_utils::PalletNamespace::Meta,
+            crate::util::kv_utils::KV_PALLET_NAME,
+            &meta,
+        );
+        root.add_child(TreeItem::new(
+            "shared".to_string(),
+            shared_object.hash.clone(),
+            DirEntryType::Tree,
+        ));
         plant_head_over_tree(pallet_utils::PalletNamespace::User, "main", &root);
         // One parcel both a meta head and a user head name: same tree, same description.
-        let parcel_leaf = object_utils::hash_object_bytes(&object_utils::blob_bytes(b"an absent leaf of a shared parcel"));
+        let parcel_leaf = object_utils::hash_object_bytes(&object_utils::blob_bytes(
+            b"an absent leaf of a shared parcel",
+        ));
         let mut one = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        one.add_child(TreeItem::new("d.txt".to_string(), parcel_leaf.clone(), DirEntryType::Normal));
+        one.add_child(TreeItem::new(
+            "d.txt".to_string(),
+            parcel_leaf.clone(),
+            DirEntryType::Normal,
+        ));
         // The user pallet shares the meta pallet's name, so their parcels share a description.
         let shared_name = crate::util::tag_utils::TAGS_PALLET_NAME;
         plant_head_over_tree(pallet_utils::PalletNamespace::Meta, shared_name, &one);
@@ -5901,7 +6665,8 @@ mod tests {
         file_utils::forget_cached_objects();
 
         let lost = find_lost_objects().unwrap();
-        let mut absent = vec![leaf.clone(), sub_object.hash.clone(), cell, both.clone(), parcel_leaf.clone()];
+        let mut absent =
+            vec![leaf.clone(), sub_object.hash.clone(), cell, both.clone(), parcel_leaf.clone()];
         absent.sort();
         assert_eq!(lost.absent.iter().cloned().collect::<Vec<_>>(), absent, "{:?}", lost);
         let mut files = vec![leaf, both, parcel_leaf];
@@ -5919,9 +6684,11 @@ mod tests {
     /// fails on the tree), or drop its other-copy check → red.
     #[test]
     fn find_lost_objects_names_reachable_damaged_pack_records() {
-        use crate::model::tree_item::TreeItem;
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
-        use crate::util::pack_utils::tests::{delta_record, full_record, garbled_full_record, write_named_pack};
+        use crate::model::tree_item::TreeItem;
+        use crate::util::pack_utils::tests::{
+            delta_record, full_record, garbled_full_record, write_named_pack,
+        };
 
         let (dir, _scope) = enter_temp_root("fork495-damaged-records");
         let blob = |content: &str| {
@@ -5935,7 +6702,8 @@ mod tests {
         let garbage = garbled_full_record();
 
         let (leaf, leaf_bytes) = blob("a reachable packed leaf, padded to be a fit delta base");
-        let (delta, delta_bytes) = blob("a reachable packed delta, padded to be a fit delta target");
+        let (delta, delta_bytes) =
+            blob("a reachable packed delta, padded to be a fit delta target");
         let (covered, covered_bytes) = blob("a damaged record a loose copy stands in for");
         let (twin, twin_bytes) = blob("a damaged record another pack stands in for");
         let (unreached, _) = blob("a damaged record nothing reaches");
@@ -5950,12 +6718,20 @@ mod tests {
         root.add_child(TreeItem::new("c.txt".to_string(), covered.clone(), DirEntryType::Normal));
         root.add_child(TreeItem::new("d.txt".to_string(), delta.clone(), DirEntryType::Normal));
         root.add_child(TreeItem::new("e.txt".to_string(), twin.clone(), DirEntryType::Normal));
-        root.add_child(TreeItem::new("sub".to_string(), sub_object.hash.clone(), DirEntryType::Tree));
+        root.add_child(TreeItem::new(
+            "sub".to_string(),
+            sub_object.hash.clone(),
+            DirEntryType::Tree,
+        ));
         plant_head_over_tree(pallet_utils::PalletNamespace::User, "main", &root);
 
         let (folder, file) = file_utils::get_path_for_object(&covered).unwrap();
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(Path::new(&folder).join(file), zstd::encode_all(covered_bytes.as_slice(), 0).unwrap()).unwrap();
+        std::fs::write(
+            Path::new(&folder).join(file),
+            zstd::encode_all(covered_bytes.as_slice(), 0).unwrap(),
+        )
+        .unwrap();
         let (damaged, _) = write_named_pack(&[
             (leaf.clone(), garbage.clone()),
             (delta.clone(), delta_record(&leaf, &leaf_bytes, &delta_bytes)),
@@ -5967,13 +6743,19 @@ mod tests {
         let (sound, _) = write_named_pack(&[(twin.clone(), full_record(&twin_bytes))]);
         file_utils::forget_cached_objects();
 
-        let lost = find_lost_objects().expect("a damaged packed tree is a boundary, not a walk failure");
+        let lost =
+            find_lost_objects().expect("a damaged packed tree is a boundary, not a walk failure");
         let mut expected = vec![&leaf, &delta, &sub_object.hash];
         expected.sort();
         assert_eq!(lost.corrupt.keys().collect::<Vec<_>>(), expected, "{:?}", lost);
         assert!(lost.absent.is_empty() && lost.unreadable.is_empty(), "{:?}", lost);
         assert!(lost.unchecked.is_empty(), "{:?}", lost);
-        assert_eq!((lost.damaged_records_unreached, lost.damaged_records_held), (1, 0), "{:?}", lost);
+        assert_eq!(
+            (lost.damaged_records_unreached, lost.damaged_records_held),
+            (1, 0),
+            "{:?}",
+            lost
+        );
         assert_eq!((lost.damaged_unreached, lost.damaged_held), (0, 0), "{:?}", lost);
         assert!(damaged.is_file() && sound.is_file(), "every pack is kept");
 
@@ -5998,11 +6780,13 @@ mod tests {
         let store_blob = |content: &str| {
             let bytes = object_utils::blob_bytes(content.as_bytes());
             let hash = object_utils::hash_object_bytes(&bytes);
-            std::fs::write(loose_path(&hash), zstd::encode_all(bytes.as_slice(), 0).unwrap()).unwrap();
+            std::fs::write(loose_path(&hash), zstd::encode_all(bytes.as_slice(), 0).unwrap())
+                .unwrap();
             hash
         };
 
-        let (reached, sealed, unreached) = (store_blob("reached"), store_blob("sealed"), store_blob("unreached"));
+        let (reached, sealed, unreached) =
+            (store_blob("reached"), store_blob("sealed"), store_blob("unreached"));
         let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root.add_child(TreeItem::new("a.txt".to_string(), reached.clone(), DirEntryType::Normal));
         root.add_child(TreeItem::new("s.txt".to_string(), sealed.clone(), DirEntryType::Normal));
@@ -6019,8 +6803,14 @@ mod tests {
 
         let lost = find_lost_objects().expect("an unreadable loose file never fails the walk");
         assert!(lost.is_empty(), "an unreadable file is not judged lost: {:?}", lost);
-        assert_eq!((lost.damaged_unreached, lost.damaged_held), (0, 1), "the sealed file is held: {:?}", lost);
-        let unchecked = lost.unchecked.first().map(String::as_str).expect("the unreadable files are named");
+        assert_eq!(
+            (lost.damaged_unreached, lost.damaged_held),
+            (0, 1),
+            "the sealed file is held: {:?}",
+            lost
+        );
+        let unchecked =
+            lost.unchecked.first().map(String::as_str).expect("the unreadable files are named");
         assert_eq!(lost.unchecked.len(), 1, "only the loose store is unchecked: {:?}", lost);
         assert!(unchecked.starts_with("2 loose object file(s) could not be read"), "{}", unchecked);
         assert!(lost.degraded_sources.iter().any(|source| source == unchecked), "{:?}", lost);
@@ -6039,11 +6829,17 @@ mod tests {
 
     /// A temp storage root for one test, entered for the returned guard's lifetime.
     fn enter_temp_root(label: &str) -> (PathBuf, crate::globals::StorageRootScope) {
-        let dir = std::env::temp_dir().join(format!("forklift-recovery-utils-{}-{}", label, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-{}-{}",
+            label,
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let scope = crate::globals::StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         (dir, scope)
     }
 
@@ -6061,21 +6857,35 @@ mod tests {
 
         let mut src = TreeItem::new("src".to_string(), String::new(), DirEntryType::Tree);
         src.add_child(TreeItem::new("a.txt".to_string(), lost.clone(), DirEntryType::Normal));
-        let mut src_object = crate::builder::object::loose_object_builder::LooseObjectBuilder::build_tree(&src);
+        let mut src_object =
+            crate::builder::object::loose_object_builder::LooseObjectBuilder::build_tree(&src);
         src_object.store().unwrap();
 
         let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root.add_child(TreeItem::new("README".to_string(), readme, DirEntryType::Normal));
         root.add_child(TreeItem::new("docs".to_string(), docs, DirEntryType::Tree));
-        root.add_child(TreeItem::new("src".to_string(), src_object.hash.clone(), DirEntryType::Tree));
+        root.add_child(TreeItem::new(
+            "src".to_string(),
+            src_object.hash.clone(),
+            DirEntryType::Tree,
+        ));
         plant_head_over_tree(pallet_utils::PalletNamespace::User, "main", &root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Sparse,
+        );
         scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
 
         let walk = enumerate_absent_reachable(&BTreeSet::new()).unwrap();
-        assert_eq!(walk.hashes, [lost].into_iter().collect::<BTreeSet<String>>(),
-            "only the in-scope loss may be recorded, never a sealed object outside the scope");
-        assert!(!walk.degraded_sources.iter().any(|note| note.contains("fetch scope")), "{:?}", walk.degraded_sources);
+        assert_eq!(
+            walk.hashes,
+            [lost].into_iter().collect::<BTreeSet<String>>(),
+            "only the in-scope loss may be recorded, never a sealed object outside the scope"
+        );
+        assert!(
+            !walk.degraded_sources.iter().any(|note| note.contains("fetch scope")),
+            "{:?}",
+            walk.degraded_sources
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -6095,21 +6905,36 @@ mod tests {
 
         let mut shared = TreeItem::new("t".to_string(), String::new(), DirEntryType::Tree);
         shared.add_child(TreeItem::new("lost".to_string(), lost.clone(), DirEntryType::Normal));
-        let mut shared_object = crate::builder::object::loose_object_builder::LooseObjectBuilder::build_tree(&shared);
+        let mut shared_object =
+            crate::builder::object::loose_object_builder::LooseObjectBuilder::build_tree(&shared);
         shared_object.store().unwrap();
 
         let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        root.add_child(TreeItem::new("a".to_string(), shared_object.hash.clone(), DirEntryType::Tree));
-        root.add_child(TreeItem::new("b".to_string(), shared_object.hash.clone(), DirEntryType::Tree));
+        root.add_child(TreeItem::new(
+            "a".to_string(),
+            shared_object.hash.clone(),
+            DirEntryType::Tree,
+        ));
+        root.add_child(TreeItem::new(
+            "b".to_string(),
+            shared_object.hash.clone(),
+            DirEntryType::Tree,
+        ));
         plant_head_over_tree(pallet_utils::PalletNamespace::User, "main", &root);
 
         // `b` in scope whole (spine, then full), and `b` itself on the spine (spine, then spine).
         for prefixes in [vec!["a/x", "b"], vec!["a/x", "b/lost"]] {
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Sparse,
+            );
             scope_utils::set_fetch_scope(&PathScope::from_prefixes(prefixes.clone())).unwrap();
             let walk = enumerate_absent_reachable(&BTreeSet::new()).unwrap();
-            assert_eq!(walk.hashes, [lost.clone()].into_iter().collect::<BTreeSet<String>>(),
-                "under scope {:?}, the loss at b/lost must be recorded", prefixes);
+            assert_eq!(
+                walk.hashes,
+                [lost.clone()].into_iter().collect::<BTreeSet<String>>(),
+                "under scope {:?}, the loss at b/lost must be recorded",
+                prefixes
+            );
         }
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
@@ -6126,16 +6951,29 @@ mod tests {
         let mut cells_object = LooseObjectBuilder::build_tree(&cells);
         cells_object.store().unwrap();
         let mut tracked = TreeItem::new("tracked".to_string(), String::new(), DirEntryType::Tree);
-        tracked.add_child(TreeItem::new("cells".to_string(), cells_object.hash.clone(), DirEntryType::Tree));
+        tracked.add_child(TreeItem::new(
+            "cells".to_string(),
+            cells_object.hash.clone(),
+            DirEntryType::Tree,
+        ));
         let mut tracked_object = LooseObjectBuilder::build_tree(&tracked);
         tracked_object.store().unwrap();
-        let mut forklift = TreeItem::new(".forklift".to_string(), String::new(), DirEntryType::Tree);
-        forklift.add_child(TreeItem::new("tracked".to_string(), tracked_object.hash.clone(), DirEntryType::Tree));
+        let mut forklift =
+            TreeItem::new(".forklift".to_string(), String::new(), DirEntryType::Tree);
+        forklift.add_child(TreeItem::new(
+            "tracked".to_string(),
+            tracked_object.hash.clone(),
+            DirEntryType::Tree,
+        ));
         let mut forklift_object = LooseObjectBuilder::build_tree(&forklift);
         forklift_object.store().unwrap();
 
         let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        root.add_child(TreeItem::new(".forklift".to_string(), forklift_object.hash.clone(), DirEntryType::Tree));
+        root.add_child(TreeItem::new(
+            ".forklift".to_string(),
+            forklift_object.hash.clone(),
+            DirEntryType::Tree,
+        ));
         root
     }
 
@@ -6148,13 +6986,22 @@ mod tests {
         let lost = "5".repeat(64);
 
         let root = metadata_tree_with_a_lost_cell(&lost);
-        plant_head_over_tree(pallet_utils::PalletNamespace::Meta, crate::util::kv_utils::KV_PALLET_NAME, &root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+        plant_head_over_tree(
+            pallet_utils::PalletNamespace::Meta,
+            crate::util::kv_utils::KV_PALLET_NAME,
+            &root,
+        );
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Sparse,
+        );
         scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
 
         let walk = enumerate_absent_reachable(&BTreeSet::new()).unwrap();
-        assert_eq!(walk.hashes, [lost].into_iter().collect::<BTreeSet<String>>(),
-            "a meta pallet's lost object must be recorded whatever the fetch scope");
+        assert_eq!(
+            walk.hashes,
+            [lost].into_iter().collect::<BTreeSet<String>>(),
+            "a meta pallet's lost object must be recorded whatever the fetch scope"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -6178,11 +7025,18 @@ mod tests {
         src_object.store().unwrap();
         let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root.add_child(TreeItem::new("README".to_string(), sealed, DirEntryType::Normal));
-        root.add_child(TreeItem::new("src".to_string(), src_object.hash.clone(), DirEntryType::Tree));
+        root.add_child(TreeItem::new(
+            "src".to_string(),
+            src_object.hash.clone(),
+            DirEntryType::Tree,
+        ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root);
         tree_object.store().unwrap();
         let mut pinned = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: tree_object.hash.clone(), parents: Vec::new(), actions: Vec::new(), description: None,
+            tree_hash: tree_object.hash.clone(),
+            parents: Vec::new(),
+            actions: Vec::new(),
+            description: None,
         });
         pinned.store().unwrap();
 
@@ -6196,17 +7050,29 @@ mod tests {
             tombstone_heads: Vec::new(),
             mirror_roots: Vec::new(),
             shard_referenced: Vec::new(),
-            degraded_sources: Vec::new(), unread_refs: Vec::new(),
+            degraded_sources: Vec::new(),
+            unread_refs: Vec::new(),
         };
         let mut reported: BTreeSet<String> = BTreeSet::new();
         {
-            let mut sink = |hash: &str, _: bool| { reported.insert(hash.to_string()); };
+            let mut sink = |hash: &str, _: bool| {
+                reported.insert(hash.to_string());
+            };
             walk_closure_for(
-                &BTreeSet::new(), &roots, &BTreeSet::new(), &PathScope::from_prefixes(["src"]), None, Some(&mut sink),
-            ).unwrap();
+                &BTreeSet::new(),
+                &roots,
+                &BTreeSet::new(),
+                &PathScope::from_prefixes(["src"]),
+                None,
+                Some(&mut sink),
+            )
+            .unwrap();
         }
-        assert_eq!(reported, [lost].into_iter().collect::<BTreeSet<String>>(),
-            "a pinned parcel's in-scope loss is recorded, and nothing outside the scope");
+        assert_eq!(
+            reported,
+            [lost].into_iter().collect::<BTreeSet<String>>(),
+            "a pinned parcel's in-scope loss is recorded, and nothing outside the scope"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -6226,7 +7092,10 @@ mod tests {
         let mut tree_object = LooseObjectBuilder::build_tree(&root);
         tree_object.store().unwrap();
         let mut adopted = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: tree_object.hash.clone(), parents: Vec::new(), actions: Vec::new(), description: None,
+            tree_hash: tree_object.hash.clone(),
+            parents: Vec::new(),
+            actions: Vec::new(),
+            description: None,
         });
         adopted.store().unwrap();
 
@@ -6240,17 +7109,29 @@ mod tests {
             tombstone_heads: Vec::new(),
             mirror_roots: Vec::new(),
             shard_referenced: Vec::new(),
-            degraded_sources: Vec::new(), unread_refs: Vec::new(),
+            degraded_sources: Vec::new(),
+            unread_refs: Vec::new(),
         };
         let mut reported: BTreeSet<String> = BTreeSet::new();
         {
-            let mut sink = |hash: &str, _: bool| { reported.insert(hash.to_string()); };
+            let mut sink = |hash: &str, _: bool| {
+                reported.insert(hash.to_string());
+            };
             walk_closure_for(
-                &BTreeSet::new(), &roots, &BTreeSet::new(), &PathScope::from_prefixes(["src"]), None, Some(&mut sink),
-            ).unwrap();
+                &BTreeSet::new(),
+                &roots,
+                &BTreeSet::new(),
+                &PathScope::from_prefixes(["src"]),
+                None,
+                Some(&mut sink),
+            )
+            .unwrap();
         }
-        assert_eq!(reported, [lost].into_iter().collect::<BTreeSet<String>>(),
-            "the adopted office history's lost cell must be recorded whatever the fetch scope");
+        assert_eq!(
+            reported,
+            [lost].into_iter().collect::<BTreeSet<String>>(),
+            "the adopted office history's lost cell must be recorded whatever the fetch scope"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -6263,7 +7144,10 @@ mod tests {
         let mut tree_object = LooseObjectBuilder::build_tree(root);
         tree_object.store().unwrap();
         let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: tree_object.hash.clone(), parents, actions: Vec::new(), description: None,
+            tree_hash: tree_object.hash.clone(),
+            parents,
+            actions: Vec::new(),
+            description: None,
         });
         parcel.store().unwrap();
         parcel.hash.clone()
@@ -6281,7 +7165,8 @@ mod tests {
             tombstone_heads: Vec::new(),
             mirror_roots: Vec::new(),
             shard_referenced: Vec::new(),
-            degraded_sources: Vec::new(), unread_refs: Vec::new(),
+            degraded_sources: Vec::new(),
+            unread_refs: Vec::new(),
         }
     }
 
@@ -6289,10 +7174,18 @@ mod tests {
     fn walk_reports(roots: &WalkRoots) -> BTreeSet<String> {
         let mut reported: BTreeSet<String> = BTreeSet::new();
         {
-            let mut sink = |hash: &str, _: bool| { reported.insert(hash.to_string()); };
+            let mut sink = |hash: &str, _: bool| {
+                reported.insert(hash.to_string());
+            };
             walk_closure_for(
-                &BTreeSet::new(), roots, &BTreeSet::new(), &PathScope::from_prefixes(["src"]), None, Some(&mut sink),
-            ).unwrap();
+                &BTreeSet::new(),
+                roots,
+                &BTreeSet::new(),
+                &PathScope::from_prefixes(["src"]),
+                None,
+                Some(&mut sink),
+            )
+            .unwrap();
         }
         reported
     }
@@ -6303,20 +7196,44 @@ mod tests {
     #[test]
     fn a_crafted_head_on_a_user_route_is_walked_within_the_scope() {
         let (dir, _scope) = enter_temp_root("sparse-crafted-routes");
-        let crafted = store_parcel_over(&metadata_tree_with_a_lost_cell(&"5".repeat(64)), Vec::new());
-        let child = store_parcel_over(&crate::model::tree_item::TreeItem::new(String::new(), String::new(), DirEntryType::Tree), vec![crafted.clone()]);
+        let crafted =
+            store_parcel_over(&metadata_tree_with_a_lost_cell(&"5".repeat(64)), Vec::new());
+        let child = store_parcel_over(
+            &crate::model::tree_item::TreeItem::new(
+                String::new(),
+                String::new(),
+                DirEntryType::Tree,
+            ),
+            vec![crafted.clone()],
+        );
 
         let routes: Vec<(&str, WalkRoots)> = vec![
             ("a user ref", WalkRoots { parcels: vec![crafted.clone()], ..no_walk_roots() }),
             ("behind a user ref", WalkRoots { parcels: vec![child], ..no_walk_roots() }),
-            ("a haul's proposed head", WalkRoots { haul_heads: vec![crafted.clone()], ..no_walk_roots() }),
+            (
+                "a haul's proposed head",
+                WalkRoots { haul_heads: vec![crafted.clone()], ..no_walk_roots() },
+            ),
             ("a mirror root", WalkRoots { mirror_roots: vec![crafted.clone()], ..no_walk_roots() }),
-            ("a tombstone", WalkRoots { tombstone_heads: vec![crafted.clone()], ..no_walk_roots() }),
-            ("a boundary pin", WalkRoots { pin_parcels: vec![(crafted.clone(), office_utils::PinAbsencePolicy::Gap)], ..no_walk_roots() }),
+            (
+                "a tombstone",
+                WalkRoots { tombstone_heads: vec![crafted.clone()], ..no_walk_roots() },
+            ),
+            (
+                "a boundary pin",
+                WalkRoots {
+                    pin_parcels: vec![(crafted.clone(), office_utils::PinAbsencePolicy::Gap)],
+                    ..no_walk_roots()
+                },
+            ),
         ];
 
         for (route, roots) in &routes {
-            assert!(walk_reports(roots).is_empty(), "{}: nothing outside the scope may be recorded", route);
+            assert!(
+                walk_reports(roots).is_empty(),
+                "{}: nothing outside the scope may be recorded",
+                route
+            );
         }
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
@@ -6333,11 +7250,25 @@ mod tests {
         let (dir, _scope) = enter_temp_root("sparse-ref-classes");
         let (out_of_scope, under_meta) = ("5".repeat(64), "6".repeat(64));
 
-        plant_head_over_tree(pallet_utils::PalletNamespace::User, "side", &metadata_tree_with_a_lost_cell(&out_of_scope));
+        plant_head_over_tree(
+            pallet_utils::PalletNamespace::User,
+            "side",
+            &metadata_tree_with_a_lost_cell(&out_of_scope),
+        );
         let mut plain = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        plain.add_child(TreeItem::new("README".to_string(), under_meta.clone(), DirEntryType::Normal));
-        plant_head_over_tree(pallet_utils::PalletNamespace::Meta, crate::util::kv_utils::KV_PALLET_NAME, &plain);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+        plain.add_child(TreeItem::new(
+            "README".to_string(),
+            under_meta.clone(),
+            DirEntryType::Normal,
+        ));
+        plant_head_over_tree(
+            pallet_utils::PalletNamespace::Meta,
+            crate::util::kv_utils::KV_PALLET_NAME,
+            &plain,
+        );
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Sparse,
+        );
         scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
 
         let walk = enumerate_absent_reachable(&BTreeSet::new()).unwrap();
@@ -6364,7 +7295,11 @@ mod tests {
         let user_head = store_parcel_over(&empty, vec![shared]);
 
         let expected: BTreeSet<String> = [lost].into_iter().collect();
-        let under_ref = WalkRoots { meta_heads: vec![meta_head.clone()], parcels: vec![user_head.clone()], ..no_walk_roots() };
+        let under_ref = WalkRoots {
+            meta_heads: vec![meta_head.clone()],
+            parcels: vec![user_head.clone()],
+            ..no_walk_roots()
+        };
         assert_eq!(walk_reports(&under_ref), expected, "under a meta ref");
         let under_adopts = WalkRoots {
             pin_parcels: vec![(meta_head, office_utils::PinAbsencePolicy::Loss)],
@@ -6390,13 +7325,18 @@ mod tests {
         let mut root = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root.add_child(TreeItem::new("README".to_string(), sealed.clone(), DirEntryType::Normal));
         plant_head_over_tree(pallet_utils::PalletNamespace::User, "main", &root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Sparse,
+        );
         scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
         std::fs::write(scope_utils::fetch_scope_path(), b"not a scope file").unwrap();
 
         let walk = enumerate_absent_reachable(&BTreeSet::new()).unwrap();
-        assert!(walk.degraded_sources.iter().any(|note| note.contains("fetch scope could not be read")),
-            "{:?}", walk.degraded_sources);
+        assert!(
+            walk.degraded_sources.iter().any(|note| note.contains("fetch scope could not be read")),
+            "{:?}",
+            walk.degraded_sources
+        );
         assert_eq!(walk.hashes, [sealed].into_iter().collect::<BTreeSet<String>>());
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
@@ -6436,10 +7376,15 @@ mod tests {
         let (held_blob, lost_blob) = ("3".repeat(64), "4".repeat(64));
         let (held_recipe, lost_recipe) = ("5".repeat(64), "6".repeat(64));
         let (held_chunk, lost_chunk) = ("7".repeat(64), "8".repeat(64));
-        let (kept_child, held_parent, corrupt_tree) = ("9".repeat(64), "a".repeat(64), "b".repeat(64));
+        let (kept_child, held_parent, corrupt_tree) =
+            ("9".repeat(64), "a".repeat(64), "b".repeat(64));
 
         let present_chunk = store_chunk(b"a chunk that is present");
-        let recipe = store_recipe(&[(present_chunk, 23), (held_chunk.clone(), 23), (lost_chunk.clone(), 23)]);
+        let recipe = store_recipe(&[
+            (present_chunk, 23),
+            (held_chunk.clone(), 23),
+            (lost_chunk.clone(), 23),
+        ]);
         let kept = store_tree(&[("gone.txt", &kept_child, DirEntryType::Normal)]);
         let root = store_tree(&[
             ("held", &held_tree, DirEntryType::Tree),
@@ -6453,15 +7398,32 @@ mod tests {
             ("corrupt", &corrupt_tree, DirEntryType::Tree),
         ]);
         let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: root, parents: vec![held_parent.clone()], actions: Vec::new(), description: None,
+            tree_hash: root,
+            parents: vec![held_parent.clone()],
+            actions: Vec::new(),
+            description: None,
         });
         parcel.store().unwrap();
-        pallet_utils::tests::update_pallet_head_unverified("main", None, &parcel.hash, &pallet_utils::RefPreconditions::NONE)
-            .unwrap();
+        pallet_utils::tests::update_pallet_head_unverified(
+            "main",
+            None,
+            &parcel.hash,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
-        seal(&[&held_tree, &held_blob, &held_recipe, &held_chunk, &kept, &held_parent, &corrupt_tree]);
+        seal(&[
+            &held_tree,
+            &held_blob,
+            &held_recipe,
+            &held_chunk,
+            &kept,
+            &held_parent,
+            &corrupt_tree,
+        ]);
 
-        let walk = enumerate_absent_reachable(&[corrupt_tree.clone()].into_iter().collect()).unwrap();
+        let walk =
+            enumerate_absent_reachable(&[corrupt_tree.clone()].into_iter().collect()).unwrap();
         assert!(walk.degraded_sources.is_empty(), "{:?}", walk.degraded_sources);
         let absent = &walk.hashes;
 
@@ -6470,11 +7432,17 @@ mod tests {
         assert!(!absent.contains(&held_chunk), "a recorded absent chunk is held: {:?}", absent);
         assert!(!absent.contains(&held_blob), "a recorded absent blob is held: {:?}", absent);
         assert!(absent.contains(&kept_child), "a present recorded tree is walked: {:?}", absent);
-        assert!(absent.contains(&corrupt_tree), "a corrupt recorded tree stays a loss: {:?}", absent);
+        assert!(
+            absent.contains(&corrupt_tree),
+            "a corrupt recorded tree stays a loss: {:?}",
+            absent
+        );
         assert!(absent.contains(&held_parent), "a recorded parcel stays a loss: {:?}", absent);
         assert_eq!(
             absent,
-            &[lost_tree, lost_blob, lost_recipe, lost_chunk, kept_child, corrupt_tree, held_parent].into_iter().collect(),
+            &[lost_tree, lost_blob, lost_recipe, lost_chunk, kept_child, corrupt_tree, held_parent]
+                .into_iter()
+                .collect(),
             "every unrecorded absence is still recorded"
         );
 
@@ -6494,18 +7462,27 @@ mod tests {
         use crate::util::gc_utils::tests::store_tree;
 
         let (dir, _scope) = enter_temp_root("applied-enumerate");
-        let (redacted_blob, redacted_recipe, lost_blob) = ("1".repeat(64), "2".repeat(64), "3".repeat(64));
+        let (redacted_blob, redacted_recipe, lost_blob) =
+            ("1".repeat(64), "2".repeat(64), "3".repeat(64));
         let root = store_tree(&[
             ("leak.env", &redacted_blob, DirEntryType::Normal),
             ("leak.bin", &redacted_recipe, DirEntryType::NormalChunked),
             ("lost.txt", &lost_blob, DirEntryType::Normal),
         ]);
         let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: root, parents: Vec::new(), actions: Vec::new(), description: None,
+            tree_hash: root,
+            parents: Vec::new(),
+            actions: Vec::new(),
+            description: None,
         });
         parcel.store().unwrap();
-        pallet_utils::tests::update_pallet_head_unverified("main", None, &parcel.hash, &pallet_utils::RefPreconditions::NONE)
-            .unwrap();
+        pallet_utils::tests::update_pallet_head_unverified(
+            "main",
+            None,
+            &parcel.hash,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         pallet_utils::write_position(&pallet_utils::BayPosition::new("main", None)).unwrap();
         crate::util::applied_redactions::apply_for_test(&[&redacted_blob, &redacted_recipe]);
 
@@ -6535,14 +7512,23 @@ mod tests {
             tombstone_heads: Vec::new(),
             mirror_roots: Vec::new(),
             shard_referenced: vec![(staged.clone(), DirEntryType::Normal)],
-            degraded_sources: Vec::new(), unread_refs: Vec::new(),
+            degraded_sources: Vec::new(),
+            unread_refs: Vec::new(),
         };
         let mut reported: BTreeSet<String> = BTreeSet::new();
         {
-            let mut sink = |hash: &str, _: bool| { reported.insert(hash.to_string()); };
+            let mut sink = |hash: &str, _: bool| {
+                reported.insert(hash.to_string());
+            };
             walk_closure_for(
-                &BTreeSet::new(), &roots, &BTreeSet::new(), &PathScope::full(), Some(&record), Some(&mut sink),
-            ).unwrap();
+                &BTreeSet::new(),
+                &roots,
+                &BTreeSet::new(),
+                &PathScope::full(),
+                Some(&record),
+                Some(&mut sink),
+            )
+            .unwrap();
         }
         assert_eq!(reported, [staged].into_iter().collect::<BTreeSet<String>>());
 
@@ -6559,7 +7545,11 @@ mod tests {
         let (sealed, withheld, redacted) = ("c".repeat(64), "e".repeat(64), "f".repeat(64));
         seal(&[&sealed]);
         crate::util::applied_redactions::apply_for_test(&[&redacted]);
-        crate::util::unavailable::record([(withheld.clone(), "Withheld by the remote's host.".to_string())]).unwrap();
+        crate::util::unavailable::record([(
+            withheld.clone(),
+            "Withheld by the remote's host.".to_string(),
+        )])
+        .unwrap();
         let record = sealed_utils::read_tolerated().unwrap();
 
         let roots = WalkRoots {
@@ -6572,16 +7562,27 @@ mod tests {
             tombstone_heads: Vec::new(),
             mirror_roots: Vec::new(),
             shard_referenced: vec![
-                (sealed.clone(), DirEntryType::Normal), (withheld, DirEntryType::Normal), (redacted.clone(), DirEntryType::Normal),
+                (sealed.clone(), DirEntryType::Normal),
+                (withheld, DirEntryType::Normal),
+                (redacted.clone(), DirEntryType::Normal),
             ],
-            degraded_sources: Vec::new(), unread_refs: Vec::new(),
+            degraded_sources: Vec::new(),
+            unread_refs: Vec::new(),
         };
         let mut reported: BTreeSet<String> = BTreeSet::new();
         {
-            let mut sink = |hash: &str, _: bool| { reported.insert(hash.to_string()); };
+            let mut sink = |hash: &str, _: bool| {
+                reported.insert(hash.to_string());
+            };
             walk_closure_for(
-                &BTreeSet::new(), &roots, &BTreeSet::new(), &PathScope::full(), Some(&record), Some(&mut sink),
-            ).unwrap();
+                &BTreeSet::new(),
+                &roots,
+                &BTreeSet::new(),
+                &PathScope::full(),
+                Some(&record),
+                Some(&mut sink),
+            )
+            .unwrap();
         }
         assert_eq!(reported, [sealed, redacted].into_iter().collect::<BTreeSet<String>>());
 
@@ -6603,8 +7604,13 @@ mod tests {
         std::fs::write(sealed_utils::sealed_path(), b"not a sealed record").unwrap();
 
         let walk = enumerate_absent_reachable(&BTreeSet::new()).unwrap();
-        assert!(walk.degraded_sources.iter().any(|note| note.contains("objects held by hash alone, redacted or unavailable could not be told apart")),
-            "{:?}", walk.degraded_sources);
+        assert!(
+            walk.degraded_sources.iter().any(|note| note.contains(
+                "objects held by hash alone, redacted or unavailable could not be told apart"
+            )),
+            "{:?}",
+            walk.degraded_sources
+        );
         assert_eq!(walk.hashes, [held].into_iter().collect::<BTreeSet<String>>());
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
@@ -6636,7 +7642,9 @@ mod tests {
 
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root_tree.add_child(TreeItem::new(
-            "big.bin".to_string(), recipe_object.hash.clone(), DirEntryType::NormalChunked,
+            "big.bin".to_string(),
+            recipe_object.hash.clone(),
+            DirEntryType::NormalChunked,
         ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
         tree_object.store().unwrap();
@@ -6654,7 +7662,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         chunk_hash
     }
@@ -6671,12 +7680,16 @@ mod tests {
     fn enumerate_absent_reachable_records_an_absent_chunk_under_a_present_recipe() {
         use crate::globals::StorageRootScope;
 
-        let dir = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-i3-enumerate-absent-chunk-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-i3-enumerate-absent-chunk-{}",
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let chunk_hash = plant_present_recipe_with_one_chunk();
 
@@ -6684,9 +7697,11 @@ mod tests {
             .expect("the enumerator must not error on a present recipe with an absent chunk")
             .hashes;
 
-        assert!(absent.contains(&chunk_hash),
+        assert!(
+            absent.contains(&chunk_hash),
             "a raw-absent chunk under a present recipe must be recorded by the collecting sink: {:?}",
-            absent);
+            absent
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -6701,20 +7716,26 @@ mod tests {
     fn closure_references_any_still_finds_a_target_chunk_under_a_present_recipe() {
         use crate::globals::StorageRootScope;
 
-        let dir = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-i3-target-chunk-noregress-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-i3-target-chunk-noregress-{}",
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let chunk_hash = plant_present_recipe_with_one_chunk();
 
         let targets: BTreeSet<String> = [chunk_hash.clone()].into_iter().collect();
         let referenced = closure_references_any(&targets).unwrap().hashes;
 
-        assert!(referenced.contains(&chunk_hash),
-            "a target chunk hash under a present recipe must still be found by the targeted walk");
+        assert!(
+            referenced.contains(&chunk_hash),
+            "a target chunk hash under a present recipe must still be found by the targeted walk"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -6774,19 +7795,24 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         const DEPTH: usize = 2_000;
         const STACK: usize = 256 * 1024;
         // Innermost tree: a single file entry naming the target blob. The walk only checks an
         // entry's own hash against `targets`; the blob is stored because the ref write below
         // verifies the parcel's closure.
-        let mut target = LooseObjectBuilder::build_blob(&crate::model::blob::Blob { content: b"deep".to_vec() });
+        let mut target =
+            LooseObjectBuilder::build_blob(&crate::model::blob::Blob { content: b"deep".to_vec() });
         target.store().unwrap();
         let target_hash = target.hash.clone();
         let mut innermost = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         innermost.add_child(TreeItem::new(
-            "file.txt".to_string(), target_hash.clone(), DirEntryType::Normal,
+            "file.txt".to_string(),
+            target_hash.clone(),
+            DirEntryType::Normal,
         ));
         let mut current_hash = write_tree_object_fast(&innermost);
 
@@ -6795,7 +7821,9 @@ mod tests {
         for i in 0..DEPTH {
             let mut tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
             tree.add_child(TreeItem::new(
-                format!("child-{}", i), current_hash.clone(), DirEntryType::Tree,
+                format!("child-{}", i),
+                current_hash.clone(),
+                DirEntryType::Tree,
             ));
             current_hash = write_tree_object_fast(&tree);
         }
@@ -6813,7 +7841,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let targets: BTreeSet<String> = [target_hash.clone()].into_iter().collect();
         let walk_dir = dir.clone();
@@ -6831,8 +7860,10 @@ mod tests {
             .expect("the closure walk must complete without crashing on a deeply nested tree")
             .hashes;
 
-        assert!(referenced.contains(&target_hash),
-            "the deeply nested leaf's target hash must still be found by the closure walk");
+        assert!(
+            referenced.contains(&target_hash),
+            "the deeply nested leaf's target hash must still be found by the closure walk"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -6855,7 +7886,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let target_hash = "d".repeat(64);
 
@@ -6884,14 +7917,20 @@ mod tests {
             .join(file_utils::shard_folder_relative(""))
             .join(file_utils::FILE_NAME_INVENTORY_DATA);
         std::fs::create_dir_all(shard_path.parent().unwrap()).unwrap();
-        crate::util::pallet_utils::write_position_for(&Checkout::Bay("b".to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &Checkout::Bay("b".to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         std::fs::write(&shard_path, bytes).unwrap();
 
         let targets: BTreeSet<String> = [target_hash.clone()].into_iter().collect();
         let referenced = closure_references_any(&targets).unwrap().hashes;
 
-        assert!(referenced.contains(&target_hash),
-            "a shard staged in a non-active bay must still be found by the closure walk");
+        assert!(
+            referenced.contains(&target_hash),
+            "a shard staged in a non-active bay must still be found by the closure walk"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -6907,20 +7946,29 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
         let target_hash = "e".repeat(64);
 
         let bay_b_dir = bay_utils::bay_state_dir("b");
         std::fs::create_dir_all(&bay_b_dir).unwrap();
-        crate::util::pallet_utils::write_position_for(&Checkout::Bay("b".to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &Checkout::Bay("b".to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         crate::util::park_utils::park_for_test(&[&target_hash]);
 
         let targets: BTreeSet<String> = [target_hash.clone()].into_iter().collect();
         let referenced = closure_references_any(&targets).unwrap().hashes;
 
-        assert!(referenced.contains(&target_hash), "a parked hash must be found by the closure walk");
+        assert!(
+            referenced.contains(&target_hash),
+            "a parked hash must be found by the closure walk"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -6944,23 +7992,43 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
         let bay_b_dir = bay_utils::bay_state_dir("b");
         std::fs::create_dir_all(&bay_b_dir).unwrap();
-        crate::util::pallet_utils::write_position_for(&Checkout::Bay("b".to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &Checkout::Bay("b".to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         std::fs::write(bay_b_dir.join("consolidation"), b"not a consolidation record\n").unwrap();
 
         let targets: BTreeSet<String> = ["a".repeat(64)].into_iter().collect();
         let walk = closure_references_any(&targets)
             .expect("an unreadable bay must be skipped, never abort heal's closure walk");
 
-        assert!(walk.hashes.is_empty(), "the unresolvable target is not (falsely) reported referenced");
-        assert_eq!(walk.degraded_sources.len(), 1, "exactly the one corrupt bay must be reported degraded");
-        assert!(walk.degraded_sources[0].contains("\"b\""), "the note must name the bay: {}", walk.degraded_sources[0]);
-        assert!(walk.degraded_sources[0].contains("forklift bay remove"),
-            "the note must name the in-tool cleanup route: {}", walk.degraded_sources[0]);
+        assert!(
+            walk.hashes.is_empty(),
+            "the unresolvable target is not (falsely) reported referenced"
+        );
+        assert_eq!(
+            walk.degraded_sources.len(),
+            1,
+            "exactly the one corrupt bay must be reported degraded"
+        );
+        assert!(
+            walk.degraded_sources[0].contains("\"b\""),
+            "the note must name the bay: {}",
+            walk.degraded_sources[0]
+        );
+        assert!(
+            walk.degraded_sources[0].contains("forklift bay remove"),
+            "the note must name the in-tool cleanup route: {}",
+            walk.degraded_sources[0]
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -6978,25 +8046,40 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
         let target_hash = "f".repeat(64);
 
         let bay_b_dir = bay_utils::bay_state_dir("b");
         std::fs::create_dir_all(&bay_b_dir).unwrap();
-        crate::util::pallet_utils::write_position_for(&Checkout::Bay("b".to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &Checkout::Bay("b".to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         let state = crate::util::merge_utils::ConsolidationState {
-            their_head: target_hash.clone(), their_pallet: "their-pallet".to_string(), our_head: "e".repeat(64), our_pallet: "main".to_string(),
+            their_head: target_hash.clone(),
+            their_pallet: "their-pallet".to_string(),
+            our_head: "e".repeat(64),
+            our_pallet: "main".to_string(),
             skeleton_digest: "0".repeat(64),
         };
-        std::fs::write(bay_b_dir.join("consolidation"), crate::util::merge_utils::consolidation_state_bytes(&state)).unwrap();
+        std::fs::write(
+            bay_b_dir.join("consolidation"),
+            crate::util::merge_utils::consolidation_state_bytes(&state),
+        )
+        .unwrap();
 
         let targets: BTreeSet<String> = [target_hash.clone()].into_iter().collect();
         let referenced = closure_references_any(&targets).unwrap().hashes;
 
-        assert!(referenced.contains(&target_hash),
-            "a consolidation their_head in a non-active bay must still be found by the closure walk");
+        assert!(
+            referenced.contains(&target_hash),
+            "a consolidation their_head in a non-active bay must still be found by the closure walk"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -7014,7 +8097,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let target_hash = "1".repeat(64);
 
@@ -7025,13 +8110,16 @@ mod tests {
             prior_genesis: None,
             adopts: Some(target_hash.clone()),
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         let targets: BTreeSet<String> = [target_hash.clone()].into_iter().collect();
         let referenced = closure_references_any(&targets).unwrap().hashes;
 
-        assert!(referenced.contains(&target_hash),
-            "a trust-anchor adopts hash must be found by the closure walk (a re-genesis GC root)");
+        assert!(
+            referenced.contains(&target_hash),
+            "a trust-anchor adopts hash must be found by the closure walk (a re-genesis GC root)"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -7050,7 +8138,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let target_hash = "2".repeat(64);
 
@@ -7061,14 +8151,17 @@ mod tests {
             prior_genesis: None,
             adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         let targets: BTreeSet<String> = [target_hash.clone()].into_iter().collect();
         let referenced = closure_references_any(&targets).unwrap().hashes;
 
-        assert!(referenced.contains(&target_hash),
+        assert!(
+            referenced.contains(&target_hash),
             "a trust-anchor boundary hash must be found by the closure walk (the enrollment \
-             pre-trust-history root)");
+             pre-trust-history root)"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -7102,20 +8195,26 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         // Q: parentless, a trivial empty tree — the ancestry target.
         let q_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         let mut q_tree_object = LooseObjectBuilder::build_tree(&q_tree);
         q_tree_object.store().unwrap();
         let mut q_object = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: q_tree_object.hash, parents: Vec::new(), actions: Vec::new(), description: None,
+            tree_hash: q_tree_object.hash,
+            parents: Vec::new(),
+            actions: Vec::new(),
+            description: None,
         });
         q_object.store().unwrap();
         let q_hash = q_object.hash;
 
         // B: a blob, referenced by P's own tree — the tree-descent target.
-        let mut blob_object = LooseObjectBuilder::build_blob(&Blob { content: b"B's content".to_vec() });
+        let mut blob_object =
+            LooseObjectBuilder::build_blob(&Blob { content: b"B's content".to_vec() });
         blob_object.store().unwrap();
         let b_hash = blob_object.hash;
 
@@ -7126,7 +8225,10 @@ mod tests {
         let mut p_tree_object = LooseObjectBuilder::build_tree(&p_tree);
         p_tree_object.store().unwrap();
         let mut p_object = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: p_tree_object.hash, parents: vec![q_hash.clone()], actions: Vec::new(), description: None,
+            tree_hash: p_tree_object.hash,
+            parents: vec![q_hash.clone()],
+            actions: Vec::new(),
+            description: None,
         });
         p_object.store().unwrap();
         let p_hash = p_object.hash;
@@ -7138,17 +8240,22 @@ mod tests {
             prior_genesis: None,
             adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         let b_targets: BTreeSet<String> = [b_hash.clone()].into_iter().collect();
-        assert!(closure_references_any(&b_targets).unwrap().hashes.contains(&b_hash),
+        assert!(
+            closure_references_any(&b_targets).unwrap().hashes.contains(&b_hash),
             "a blob under a present pin root's own tree must be found by descending that tree, \
-             not merely by the pin root's own hash matching `targets`");
+             not merely by the pin root's own hash matching `targets`"
+        );
 
         let q_targets: BTreeSet<String> = [q_hash.clone()].into_iter().collect();
-        assert!(closure_references_any(&q_targets).unwrap().hashes.contains(&q_hash),
+        assert!(
+            closure_references_any(&q_targets).unwrap().hashes.contains(&q_hash),
             "a present pin root's own parent must be found by ordinary ancestry descent, not \
-             merely by the pin root's own hash matching `targets`");
+             merely by the pin root's own hash matching `targets`"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -7182,7 +8289,11 @@ mod tests {
         key_blob.store().unwrap();
 
         let mut keys_tree = TreeItem::new("keys".to_string(), String::new(), DirEntryType::Tree);
-        keys_tree.add_child(TreeItem::new("key1.toml".to_string(), key_blob.hash, DirEntryType::Normal));
+        keys_tree.add_child(TreeItem::new(
+            "key1.toml".to_string(),
+            key_blob.hash,
+            DirEntryType::Normal,
+        ));
         let mut keys_object = LooseObjectBuilder::build_tree(&keys_tree);
         keys_object.store().unwrap();
         keys_tree.hash = keys_object.hash;
@@ -7192,14 +8303,16 @@ mod tests {
         users_object.store().unwrap();
         users_tree.hash = users_object.hash;
 
-        let mut tracked_tree = TreeItem::new("tracked".to_string(), String::new(), DirEntryType::Tree);
+        let mut tracked_tree =
+            TreeItem::new("tracked".to_string(), String::new(), DirEntryType::Tree);
         tracked_tree.add_child(users_tree);
         tracked_tree.add_child(keys_tree);
         let mut tracked_object = LooseObjectBuilder::build_tree(&tracked_tree);
         tracked_object.store().unwrap();
         tracked_tree.hash = tracked_object.hash;
 
-        let mut forklift_tree = TreeItem::new(".forklift".to_string(), String::new(), DirEntryType::Tree);
+        let mut forklift_tree =
+            TreeItem::new(".forklift".to_string(), String::new(), DirEntryType::Tree);
         forklift_tree.add_child(tracked_tree);
         let mut forklift_object = LooseObjectBuilder::build_tree(&forklift_tree);
         forklift_object.store().unwrap();
@@ -7214,9 +8327,7 @@ mod tests {
             tree_hash: root_object.hash,
             parents: Vec::new(),
             actions: vec![crate::model::parcel_action::ParcelAction {
-                operator: crate::model::operator::Operator {
-                    identifier: "op@x".to_string(),
-                },
+                operator: crate::model::operator::Operator { identifier: "op@x".to_string() },
                 action: ParcelActionType::Stack,
                 description: None,
                 timestamp: chrono::Utc::now(),
@@ -7228,10 +8339,13 @@ mod tests {
 
         pallet_utils::update_meta_pallet_head(
             office_utils::OFFICE_PALLET_NAME,
-            pallet_utils::get_meta_pallet_head(office_utils::OFFICE_PALLET_NAME).unwrap().as_deref(),
+            pallet_utils::get_meta_pallet_head(office_utils::OFFICE_PALLET_NAME)
+                .unwrap()
+                .as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
     }
 
     /// (iv-c) Finding 4 (round 1, PR #120): the `walk_finds_a_trust_anchor_adopts_hash` sibling
@@ -7249,7 +8363,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let target_hash = "3".repeat(64);
 
@@ -7262,16 +8378,19 @@ mod tests {
             prior_genesis: None,
             adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         plant_minimal_office_pallet_with_distrust_boundary(&target_hash);
 
         let targets: BTreeSet<String> = [target_hash.clone()].into_iter().collect();
         let referenced = closure_references_any(&targets).unwrap().hashes;
 
-        assert!(referenced.contains(&target_hash),
+        assert!(
+            referenced.contains(&target_hash),
             "a revoked key's distrust_boundary hash must be found by the closure walk (the \
-             revocation's vouched-for history root)");
+             revocation's vouched-for history root)"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -7303,7 +8422,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
         let forklift = forklift_root();
 
@@ -7318,7 +8439,8 @@ mod tests {
             prior_genesis: None,
             adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         // Every object this plants (parcel, trees, key blob) is loose — never packed — matching
         // the exact shape `does_object_exist`'s gate check consults.
@@ -7331,21 +8453,25 @@ mod tests {
         // its root (`forklift_root()`) matters to `resolve_root_for`.
         let fabricated_path = forklift.join("objects").join("ab").join("gate-fixture-path");
         taint_utils::record_taint(&[fabricated_path.as_path()]).unwrap();
-        assert!(taint_utils::gate_check(&forklift).is_err(),
-            "sanity: the gate must actually be standing for this root before the walk runs");
-
-        let walk = collect_walk_roots().expect(
-            "collect_walk_roots itself must not error even if a source degrades"
+        assert!(
+            taint_utils::gate_check(&forklift).is_err(),
+            "sanity: the gate must actually be standing for this root before the walk runs"
         );
 
-        assert!(walk.degraded_sources.is_empty(),
+        let walk = collect_walk_roots()
+            .expect("collect_walk_roots itself must not error even if a source degrades");
+
+        assert!(
+            walk.degraded_sources.is_empty(),
             "a standing taint gate must never degrade the office-record read — the office record \
              is fully intact and loose objects need no gate check to be read back verified: {:?}",
             walk.degraded_sources
         );
-        assert!(walk.pin_parcels.iter().any(|(hash, _)| hash == &target_hash),
+        assert!(
+            walk.pin_parcels.iter().any(|(hash, _)| hash == &target_hash),
             "the key's distrust_boundary hash must still be collected as a pin root past a \
-             standing gate: {:?}", walk.pin_parcels
+             standing gate: {:?}",
+            walk.pin_parcels
         );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
@@ -7378,7 +8504,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         let never_held_hash = "5".repeat(64);
@@ -7390,7 +8518,8 @@ mod tests {
             prior_genesis: None,
             adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         // A genuine Gap-policy pin this store never held: the key's `distrust_boundary` names a
         // hash that is never stored anywhere in this fixture.
@@ -7402,13 +8531,14 @@ mod tests {
         // `closure_references_any` on its empty-targets fast path.
         plant_complete_taint(&forklift, &["bays/main/inventory/staged/data"]);
 
-        let outcome = run_heal().expect(
-            "a vanished shard with nothing else recorded must clear cleanly"
-        );
+        let outcome =
+            run_heal().expect("a vanished shard with nothing else recorded must clear cleanly");
         assert!(outcome.was_tainted);
-        assert!(outcome.resolved.iter().any(|p| p.contains("data")),
+        assert!(
+            outcome.resolved.iter().any(|p| p.contains("data")),
             "sanity: the vanished shard must actually resolve, confirming this run took the \
-             shard-only path rather than some other one: {:?}", outcome.resolved
+             shard-only path rather than some other one: {:?}",
+            outcome.resolved
         );
 
         // POSITIVE CONTROL for the assertion below. Without it, a fixture that silently stopped
@@ -7416,15 +8546,19 @@ mod tests {
         // the negative assertion passing while the claim under test evaporated — the test would
         // be asserting "no note" about a warehouse that has no pin to report in the first place.
         let pins = collect_walk_roots().unwrap().pin_parcels;
-        assert!(pins.iter().any(|(hash, _)| hash == &never_held_hash),
+        assert!(
+            pins.iter().any(|(hash, _)| hash == &never_held_hash),
             "sanity: the fixture must actually hold a never-held pin for the negative assertion \
-             below to mean anything: {:?}", pins
+             below to mean anything: {:?}",
+            pins
         );
 
-        assert!(outcome.notes.iter().all(|note| !note.contains("trust pin")),
+        assert!(
+            outcome.notes.iter().all(|note| !note.contains("trust pin")),
             "with nothing to drive the closure walk this run, no pin note can be produced — even \
              though a genuinely never-held pin exists in the office record — matching \
-             `HealReport::notes`'s narrowed doc comment: {:?}", outcome.notes
+             `HealReport::notes`'s narrowed doc comment: {:?}",
+            outcome.notes
         );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
@@ -7449,7 +8583,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
 
         office_utils::write_trust_anchor(&TrustAnchor {
@@ -7459,37 +8595,52 @@ mod tests {
             prior_genesis: None,
             adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         let never_stored_office_head = "f".repeat(64);
         pallet_utils::update_meta_pallet_head(
             office_utils::OFFICE_PALLET_NAME,
-            pallet_utils::get_meta_pallet_head(office_utils::OFFICE_PALLET_NAME).unwrap().as_deref(),
+            pallet_utils::get_meta_pallet_head(office_utils::OFFICE_PALLET_NAME)
+                .unwrap()
+                .as_deref(),
             &never_stored_office_head,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let walk = collect_walk_roots().expect(
             "an unreadable office record must not abort heal's root collection — it must be \
              tolerated and recorded, matching this function's own \"Tolerant, unlike \
-             collect_live_set\" doc comment"
+             collect_live_set\" doc comment",
         );
-        assert!(!walk.degraded_sources.is_empty(),
+        assert!(
+            !walk.degraded_sources.is_empty(),
             "the unreadable office record must be recorded as a degraded source, not silently \
-             yield fewer roots");
-        assert!(walk.degraded_sources.iter().any(|note| note.contains("office record")),
-            "the degraded-source note must name the office record: {:?}", walk.degraded_sources);
+             yield fewer roots"
+        );
+        assert!(
+            walk.degraded_sources.iter().any(|note| note.contains("office record")),
+            "the degraded-source note must name the office record: {:?}",
+            walk.degraded_sources
+        );
         // Finding 4 (round 2, PR #120): a never-durable object gets the "roll @office back / \
         // fetch" remedy, never the old "restage" wording (restaging cannot repair an absence —
         // there is nothing present to rewrite).
         assert!(
-            walk.degraded_sources.iter().any(|note| note.contains("@office") && note.contains("fetch")),
+            walk.degraded_sources
+                .iter()
+                .any(|note| note.contains("@office") && note.contains("fetch")),
             "an absent-object office read failure must word the \"roll @office back, or fetch\" \
-             remedy, never the old blanket \"restaged\" wording: {:?}", walk.degraded_sources
+             remedy, never the old blanket \"restaged\" wording: {:?}",
+            walk.degraded_sources
         );
-        assert!(walk.degraded_sources.iter().all(|note| !note.contains("rather than blocking")),
+        assert!(
+            walk.degraded_sources.iter().all(|note| !note.contains("rather than blocking")),
             "the misleading \"rather than blocking\" clause must be gone — every consumer of a \
-             non-empty degraded_sources actually refuses: {:?}", walk.degraded_sources);
+             non-empty degraded_sources actually refuses: {:?}",
+            walk.degraded_sources
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -7512,18 +8663,25 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         // A key record missing its required "operator" field — present and verified as a blob,
         // but does not parse as a key record.
-        let malformed_key_toml =
-            "public_key = \"deadbeef\"\nissued_at = 1\n\
+        let malformed_key_toml = "public_key = \"deadbeef\"\nissued_at = 1\n\
              authorized_by = \"k\"\nendorsement = \"ee\"\nproof_of_possession = \"pp\"\n";
-        let mut key_blob = LooseObjectBuilder::build_blob(&Blob { content: malformed_key_toml.as_bytes().to_vec() });
+        let mut key_blob = LooseObjectBuilder::build_blob(&Blob {
+            content: malformed_key_toml.as_bytes().to_vec(),
+        });
         key_blob.store().unwrap();
 
         let mut keys_tree = TreeItem::new("keys".to_string(), String::new(), DirEntryType::Tree);
-        keys_tree.add_child(TreeItem::new("broken.toml".to_string(), key_blob.hash, DirEntryType::Normal));
+        keys_tree.add_child(TreeItem::new(
+            "broken.toml".to_string(),
+            key_blob.hash,
+            DirEntryType::Normal,
+        ));
         let mut keys_object = LooseObjectBuilder::build_tree(&keys_tree);
         keys_object.store().unwrap();
         keys_tree.hash = keys_object.hash;
@@ -7533,14 +8691,16 @@ mod tests {
         users_object.store().unwrap();
         users_tree.hash = users_object.hash;
 
-        let mut tracked_tree = TreeItem::new("tracked".to_string(), String::new(), DirEntryType::Tree);
+        let mut tracked_tree =
+            TreeItem::new("tracked".to_string(), String::new(), DirEntryType::Tree);
         tracked_tree.add_child(users_tree);
         tracked_tree.add_child(keys_tree);
         let mut tracked_object = LooseObjectBuilder::build_tree(&tracked_tree);
         tracked_object.store().unwrap();
         tracked_tree.hash = tracked_object.hash;
 
-        let mut forklift_tree = TreeItem::new(".forklift".to_string(), String::new(), DirEntryType::Tree);
+        let mut forklift_tree =
+            TreeItem::new(".forklift".to_string(), String::new(), DirEntryType::Tree);
         forklift_tree.add_child(tracked_tree);
         let mut forklift_object = LooseObjectBuilder::build_tree(&forklift_tree);
         forklift_object.store().unwrap();
@@ -7552,17 +8712,22 @@ mod tests {
         root_object.store().unwrap();
 
         let parcel = Parcel {
-            tree_hash: root_object.hash, parents: Vec::new(), actions: Vec::new(),
+            tree_hash: root_object.hash,
+            parents: Vec::new(),
+            actions: Vec::new(),
             description: Some("office with an unparseable key record".to_string()),
         };
         let mut parcel_object = LooseObjectBuilder::build_parcel(&parcel);
         parcel_object.store().unwrap();
         pallet_utils::update_meta_pallet_head(
             office_utils::OFFICE_PALLET_NAME,
-            pallet_utils::get_meta_pallet_head(office_utils::OFFICE_PALLET_NAME).unwrap().as_deref(),
+            pallet_utils::get_meta_pallet_head(office_utils::OFFICE_PALLET_NAME)
+                .unwrap()
+                .as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         office_utils::write_trust_anchor(&TrustAnchor {
             genesis: "0".repeat(64),
@@ -7571,21 +8736,26 @@ mod tests {
             prior_genesis: None,
             adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         let walk = collect_walk_roots().expect(
             "an unparseable key record must not abort heal's root collection either — tolerated \
-             and recorded, exactly like an absent object"
+             and recorded, exactly like an absent object",
         );
         assert!(
-            walk.degraded_sources.iter().any(|note| note.contains("fix") && note.contains("record")),
+            walk.degraded_sources
+                .iter()
+                .any(|note| note.contains("fix") && note.contains("record")),
             "an unparseable-record office read failure must word the \"fix the record\" remedy, \
              never the \"roll @office back\" one (there is nothing absent to roll back to): {:?}",
             walk.degraded_sources
         );
-        assert!(walk.degraded_sources.iter().all(|note| !note.contains("@office\" back")),
+        assert!(
+            walk.degraded_sources.iter().all(|note| !note.contains("@office\" back")),
             "the absent-object remedy must not be worded for a present-but-malformed record: {:?}",
-            walk.degraded_sources);
+            walk.degraded_sources
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -7624,7 +8794,8 @@ mod tests {
     /// undeclared paths that stay unrecognized: each classifies as written here.
     #[test]
     fn classify_vanished_classifies_each_declared_shape() {
-        let shard = Path::new("inventory").join(file_utils::shard_folder_relative("src")).join("data");
+        let shard =
+            Path::new("inventory").join(file_utils::shard_folder_relative("src")).join("data");
         let cases: Vec<(PathBuf, &str)> = vec![
             // The shapes heal has a disposition for.
             ("objects/ab/cdef1234567890".into(), "loose abcdef1234567890"),
@@ -7706,7 +8877,12 @@ mod tests {
         ];
 
         for (path, expected) in cases {
-            assert_eq!(class_text(classify_vanished(&path)), expected, "{}", path.to_string_lossy());
+            assert_eq!(
+                class_text(classify_vanished(&path)),
+                expected,
+                "{}",
+                path.to_string_lossy()
+            );
         }
     }
 
@@ -7718,12 +8894,17 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let root = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-{}-{}", name, std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         plant_complete_taint(&forklift, &[relative]);
@@ -7742,9 +8923,10 @@ mod tests {
     fn heal_names_a_lost_record_it_has_no_recovery_for() {
         let (error, recorded) = heal_over_one_vanished_path("lost-held-heads", "held-heads");
 
-        assert_durability_taint(&error, &[
-            "\"held-heads\" (the held-heads record) is gone, and heal has no recovery for it",
-        ]);
+        assert_durability_taint(
+            &error,
+            &["\"held-heads\" (the held-heads record) is gone, and heal has no recovery for it"],
+        );
         assert!(!error.to_string().contains("cannot auto-classify"), "{}", error);
         assert_eq!(recorded, [PathBuf::from("held-heads")].into_iter().collect());
     }
@@ -7753,11 +8935,15 @@ mod tests {
     /// sink takes an undeclared remainder.
     #[test]
     fn heal_refuses_a_lost_path_of_an_undeclared_shape() {
-        let (error, recorded) = heal_over_one_vanished_path("lost-undeclared", "something/unexpected.txt");
+        let (error, recorded) =
+            heal_over_one_vanished_path("lost-undeclared", "something/unexpected.txt");
 
-        assert_durability_taint(&error, &[
-            "of a shape the recovery walk does not recognize and cannot auto-classify: \"something/unexpected.txt\"",
-        ]);
+        assert_durability_taint(
+            &error,
+            &[
+                "of a shape the recovery walk does not recognize and cannot auto-classify: \"something/unexpected.txt\"",
+            ],
+        );
         assert_eq!(recorded, [PathBuf::from("something/unexpected.txt")].into_iter().collect());
     }
 
@@ -7777,39 +8963,66 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-lost-keepsake-{}-{}", std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-lost-keepsake-{}-{}",
+            std::process::id(),
+            nanos
+        ));
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         let unreadable = vec![0u8; 16];
-        let reference = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "side");
+        let reference =
+            pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "side");
         std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
         std::fs::write(&reference, &unreadable).unwrap();
 
         let keepsake = forklift.join("removed-refs").join("side");
         {
             let _fault = SyncDirFaultGuard::failing_exactly(&forklift.join("removed-refs"));
-            pallet_utils::remove_damaged_ref("side", &unreadable, &pallet_utils::MetaCopyState::Absent, &taint_utils::DurablePath::keepsake("side"))
-                .expect_err("a keepsake whose folder sync fails fails the removal");
+            pallet_utils::remove_damaged_ref(
+                "side",
+                &unreadable,
+                &pallet_utils::MetaCopyState::Absent,
+                &taint_utils::DurablePath::keepsake("side"),
+            )
+            .expect_err("a keepsake whose folder sync fails fails the removal");
         }
-        assert_eq!(std::fs::read(&reference).unwrap(), unreadable, "the removal stopped before the ref");
-        assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-            [PathBuf::from("removed-refs/side")].into_iter().collect(), "the keepsake alone is recorded");
+        assert_eq!(
+            std::fs::read(&reference).unwrap(),
+            unreadable,
+            "the removal stopped before the ref"
+        );
+        assert_eq!(
+            taint_utils::read_taints(&forklift).unwrap().recorded,
+            [PathBuf::from("removed-refs/side")].into_iter().collect(),
+            "the keepsake alone is recorded"
+        );
 
         crate::util::file_utils::remove_file(&keepsake).unwrap();
 
         let outcome = run_heal().expect("a lost keepsake is resolved, so heal clears");
-        let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+        let resolved: Vec<String> =
+            outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
         assert_eq!(resolved, ["removed-refs/side".to_string()], "{:?}", outcome);
         assert!(outcome.notes.contains(&"the keepsake \"removed-refs/side\" of pallet \"side\"'s ref is gone; the removal \
             that was keeping the ref's bytes in it stopped before it removed the ref, which still stands".to_string()),
             "{:?}", outcome.notes);
-        assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing may remain recorded");
-        assert_eq!(std::fs::read(&reference).unwrap(), unreadable, "heal leaves the ref as it stands");
+        assert!(
+            taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+            "nothing may remain recorded"
+        );
+        assert_eq!(
+            std::fs::read(&reference).unwrap(),
+            unreadable,
+            "heal leaves the ref as it stands"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -7831,12 +9044,20 @@ mod tests {
             let _serial = lock_activation();
             taint_utils::activate();
 
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-load-marker-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-load-marker-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
             let marker = load_guard_utils::marker_path();
@@ -7847,30 +9068,43 @@ mod tests {
                 let _fault = DirSyncFaultGuard::failing_exactly(&folder);
                 batch.finish().expect_err("a barrier whose folder sync fails fails");
             }
-            assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                [PathBuf::from("inventory/incomplete-load")].into_iter().collect(), "the marker alone is recorded");
+            assert_eq!(
+                taint_utils::read_taints(&forklift).unwrap().recorded,
+                [PathBuf::from("inventory/incomplete-load")].into_iter().collect(),
+                "the marker alone is recorded"
+            );
 
             crate::util::file_utils::remove_file(marker.as_path()).unwrap();
 
             if !durable {
                 let _fault = SyncDirFaultGuard::failing_exactly(&folder);
                 let error = run_heal().expect_err("an absence that cannot be made durable is kept");
-                assert_durability_taint(&error, &[
-                    "a lost incomplete-load marker whose loss could not be made durable: \"inventory/incomplete-load\"",
-                ]);
-                assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                    [PathBuf::from("inventory/incomplete-load")].into_iter().collect(), "the record stays");
+                assert_durability_taint(
+                    &error,
+                    &[
+                        "a lost incomplete-load marker whose loss could not be made durable: \"inventory/incomplete-load\"",
+                    ],
+                );
+                assert_eq!(
+                    taint_utils::read_taints(&forklift).unwrap().recorded,
+                    [PathBuf::from("inventory/incomplete-load")].into_iter().collect(),
+                    "the record stays"
+                );
                 crate::util::file_utils::remove_dir_all(&root).ok();
                 continue;
             }
 
             let outcome = run_heal().expect("a lost load marker is resolved, so heal clears");
-            let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+            let resolved: Vec<String> =
+                outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
             assert_eq!(resolved, ["inventory/incomplete-load".to_string()], "{:?}", outcome);
             assert!(outcome.notes.contains(&"the incomplete-load marker \"inventory/incomplete-load\" is gone; it reads \
                 as recording no unfinished load, as it would with no taint; if a load failed before this heal, run it again"
                 .to_string()), "{:?}", outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing may remain recorded");
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "nothing may remain recorded"
+            );
             load_guard_utils::check_no_incomplete_load().expect("no unfinished load is recorded");
 
             crate::util::file_utils::remove_dir_all(&root).ok();
@@ -7888,21 +9122,34 @@ mod tests {
             let _serial = lock_activation();
             taint_utils::activate();
 
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-marker-shape-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-marker-shape-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
             plant_complete_taint(&forklift, &[relative]);
             assert!(!forklift.join(relative).exists(), "sanity: the recorded path is gone");
 
             let outcome = run_heal().unwrap_or_else(|error| panic!("{}: {}", relative, error));
-            let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+            let resolved: Vec<String> =
+                outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
             assert_eq!(resolved, [relative.to_string()], "{:?}", outcome);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "{}: nothing may remain recorded", relative);
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "{}: nothing may remain recorded",
+                relative
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -7925,40 +9172,69 @@ mod tests {
         // (the path recorded, whether heal can make its absence durable, the note, or the
         // refusal's line where it cannot)
         let cases: &[(&str, bool, &str)] = &[
-            ("journal.json", true, "the undo journal \"journal.json\" is gone; it reads as an empty journal, as it \
-                would with no taint: undo finds nothing to undo there, and it keeps no deleted pallet's head"),
-            ("journal.json", false, "a lost undo journal whose loss could not be made durable: \"journal.json\""),
-            ("bays/b/journal.json", true, "the undo journal \"bays/b/journal.json\" is gone; it reads as an empty \
+            (
+                "journal.json",
+                true,
+                "the undo journal \"journal.json\" is gone; it reads as an empty journal, as it \
+                would with no taint: undo finds nothing to undo there, and it keeps no deleted pallet's head",
+            ),
+            (
+                "journal.json",
+                false,
+                "a lost undo journal whose loss could not be made durable: \"journal.json\"",
+            ),
+            (
+                "bays/b/journal.json",
+                true,
+                "the undo journal \"bays/b/journal.json\" is gone; it reads as an empty \
                 journal, as it would with no taint: undo finds nothing to undo there, and it keeps no deleted \
-                pallet's head"),
-            ("bays/b/journal.json", false, "a lost undo journal whose loss could not be made durable: \
-                \"bays/b/journal.json\""),
+                pallet's head",
+            ),
+            (
+                "bays/b/journal.json",
+                false,
+                "a lost undo journal whose loss could not be made durable: \
+                \"bays/b/journal.json\"",
+            ),
         ];
 
         for (relative, durable, note) in cases {
             let _serial = lock_activation();
             taint_utils::activate();
 
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-journal-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-journal-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
             let folder = forklift.join(relative).parent().unwrap().to_path_buf();
             if *relative == "journal.json" {
                 pallet_utils::create_position_if_not_exists().unwrap();
                 let lock = crate::util::lock_utils::RefLock::acquire().unwrap();
-                let entry = crate::util::journal_utils::delete_entry_for_test("side", &"1".repeat(64));
+                let entry =
+                    crate::util::journal_utils::delete_entry_for_test("side", &"1".repeat(64));
                 {
                     let _fault = SyncDirFaultGuard::failing_exactly(&folder);
-                    crate::util::journal_utils::append_in_hold(&lock, &entry).expect_err("an append whose folder sync fails fails");
+                    crate::util::journal_utils::append_in_hold(&lock, &entry)
+                        .expect_err("an append whose folder sync fails fails");
                 }
                 drop(lock);
-                assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                    [PathBuf::from(relative)].into_iter().collect(), "the journal alone is recorded");
+                assert_eq!(
+                    taint_utils::read_taints(&forklift).unwrap().recorded,
+                    [PathBuf::from(relative)].into_iter().collect(),
+                    "the journal alone is recorded"
+                );
             } else {
                 std::fs::create_dir_all(&folder).unwrap();
                 plant_complete_taint(&forklift, &[relative]);
@@ -7973,18 +9249,31 @@ mod tests {
                 let _fault = SyncDirFaultGuard::failing_exactly_once(&folder);
                 let error = run_heal().expect_err("an absence that cannot be made durable is kept");
                 assert_durability_taint(&error, &[*note]);
-                assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                    [PathBuf::from(relative)].into_iter().collect(), "the record stays");
+                assert_eq!(
+                    taint_utils::read_taints(&forklift).unwrap().recorded,
+                    [PathBuf::from(relative)].into_iter().collect(),
+                    "the record stays"
+                );
                 crate::util::file_utils::remove_dir_all(&root).ok();
                 continue;
             }
 
-            let outcome = run_heal().unwrap_or_else(|error| panic!("{}: a lost journal is resolved: {}", relative, error));
-            let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+            let outcome = run_heal().unwrap_or_else(|error| {
+                panic!("{}: a lost journal is resolved: {}", relative, error)
+            });
+            let resolved: Vec<String> =
+                outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
             assert_eq!(resolved, [relative.to_string()], "{:?}", outcome);
             assert!(outcome.notes.contains(&note.to_string()), "{}: {:?}", relative, outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing may remain recorded");
-            assert!(crate::util::journal_utils::read_in(&folder).unwrap().is_empty(), "{}: the journal reads as empty", relative);
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "nothing may remain recorded"
+            );
+            assert!(
+                crate::util::journal_utils::read_in(&folder).unwrap().is_empty(),
+                "{}: the journal reads as empty",
+                relative
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -8004,11 +9293,14 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let root = std::env::temp_dir().join(format!("forklift-recovery-utils-lost-ref-copy-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .join(format!("forklift-recovery-utils-lost-ref-copy-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         let relative = "pallets-copy/team/main";
@@ -8023,10 +9315,16 @@ mod tests {
             run_heal().expect_err("an absence that cannot be made durable is kept")
         };
 
-        assert_durability_taint(&error, &["a removed pallet ref or ref copy whose removal could not be made durable: \
-            \"pallets-copy/team/main\""]);
-        assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-            [PathBuf::from(relative)].into_iter().collect(), "the record stays");
+        assert_durability_taint(
+            &error,
+            &["a removed pallet ref or ref copy whose removal could not be made durable: \
+            \"pallets-copy/team/main\""],
+        );
+        assert_eq!(
+            taint_utils::read_taints(&forklift).unwrap().recorded,
+            [PathBuf::from(relative)].into_iter().collect(),
+            "the record stays"
+        );
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
 
@@ -8049,39 +9347,76 @@ mod tests {
         use crate::util::file_utils::SyncDirFaultGuard;
 
         #[derive(Clone, Copy, PartialEq)]
-        enum Row { Listed, FolderGone, CaseSibling, Undurable }
+        enum Row {
+            Listed,
+            FolderGone,
+            CaseSibling,
+            Undurable,
+        }
 
         // (the bay, the row, the note, or the refusal's line where heal cannot make the absence
         // durable); `{state}` stands for the bay's state folder, absolute.
         let cases: &[(&str, Row, &str)] = &[
-            ("b", Row::Listed, "the path record of bay \"b\" (\"bays/b/path\") is gone; the bay reads as one that \
-                records no directory, as it would with no taint; the way out is \"forklift bay remove b\""),
-            ("it's", Row::Listed, "the path record of bay \"it's\" (\"bays/it's/path\") is gone; the bay reads as one \
+            (
+                "b",
+                Row::Listed,
+                "the path record of bay \"b\" (\"bays/b/path\") is gone; the bay reads as one that \
+                records no directory, as it would with no taint; the way out is \"forklift bay remove b\"",
+            ),
+            (
+                "it's",
+                Row::Listed,
+                "the path record of bay \"it's\" (\"bays/it's/path\") is gone; the bay reads as one \
                 that records no directory, as it would with no taint; the way out is by hand: delete the folder \
-                \"{state}\""),
+                \"{state}\"",
+            ),
             // A name `bay_utils::is_listed_bay` refuses, whose folder stands: removed by hand too.
-            ("x.", Row::Listed, "the path record of bay \"x.\" (\"bays/x./path\") is gone; the bay reads as one \
+            (
+                "x.",
+                Row::Listed,
+                "the path record of bay \"x.\" (\"bays/x./path\") is gone; the bay reads as one \
                 that records no directory, as it would with no taint; the way out is by hand: delete the folder \
-                \"{state}\""),
-            ("b", Row::FolderGone, "the path record of bay \"b\" (\"bays/b/path\") is gone, and so is the bay's state \
-                folder: no bay of that name stands, as it would with no taint"),
+                \"{state}\"",
+            ),
+            (
+                "b",
+                Row::FolderGone,
+                "the path record of bay \"b\" (\"bays/b/path\") is gone, and so is the bay's state \
+                folder: no bay of that name stands, as it would with no taint",
+            ),
             // The folder went, and "B" stands beside it: on a volume that folds case a path read
             // of "bays/b" finds "B", which is another bay's.
-            ("b", Row::CaseSibling, "the path record of bay \"b\" (\"bays/b/path\") is gone, and so is the bay's \
-                state folder: no bay of that name stands, as it would with no taint"),
-            ("b", Row::Undurable, "a lost bay path record whose loss could not be made durable: \"bays/b/path\""),
+            (
+                "b",
+                Row::CaseSibling,
+                "the path record of bay \"b\" (\"bays/b/path\") is gone, and so is the bay's \
+                state folder: no bay of that name stands, as it would with no taint",
+            ),
+            (
+                "b",
+                Row::Undurable,
+                "a lost bay path record whose loss could not be made durable: \"bays/b/path\"",
+            ),
         ];
 
         for (name, row, note) in cases {
             let _serial = lock_activation();
             taint_utils::activate();
 
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-bay-path-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-bay-path-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
             let relative = format!("bays/{}/path", name);
@@ -8091,8 +9426,11 @@ mod tests {
                 let _fault = SyncDirFaultGuard::failing_exactly(&folder);
                 bay_utils::write_bay_path(name, Path::new("/elsewhere/b-dir"))
                     .expect_err("a path write whose folder sync fails fails");
-                assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                    [PathBuf::from(&relative)].into_iter().collect(), "the path record alone is recorded");
+                assert_eq!(
+                    taint_utils::read_taints(&forklift).unwrap().recorded,
+                    [PathBuf::from(&relative)].into_iter().collect(),
+                    "the path record alone is recorded"
+                );
             } else {
                 plant_complete_taint(&forklift, &[&relative]);
             }
@@ -8103,7 +9441,9 @@ mod tests {
                     crate::util::file_utils::remove_dir_all(&folder).unwrap();
                     std::fs::create_dir_all(bay_utils::bay_state_dir("B")).unwrap();
                 }
-                _ => { let _ = crate::util::file_utils::remove_file(&forklift.join(&relative)); }
+                _ => {
+                    let _ = crate::util::file_utils::remove_file(&forklift.join(&relative));
+                }
             }
             assert!(!forklift.join(&relative).exists(), "sanity: the recorded path is gone");
 
@@ -8111,20 +9451,34 @@ mod tests {
                 let _fault = SyncDirFaultGuard::failing_exactly(&folder);
                 let error = run_heal().expect_err("an absence that cannot be made durable is kept");
                 assert_durability_taint(&error, &[*note]);
-                assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                    [PathBuf::from(&relative)].into_iter().collect(), "the record stays");
+                assert_eq!(
+                    taint_utils::read_taints(&forklift).unwrap().recorded,
+                    [PathBuf::from(&relative)].into_iter().collect(),
+                    "the record stays"
+                );
                 crate::util::file_utils::remove_dir_all(&root).ok();
                 continue;
             }
 
-            let outcome = run_heal().unwrap_or_else(|error| panic!("{}: a lost bay path record is resolved: {}", relative, error));
-            let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+            let outcome = run_heal().unwrap_or_else(|error| {
+                panic!("{}: a lost bay path record is resolved: {}", relative, error)
+            });
+            let resolved: Vec<String> =
+                outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
             assert_eq!(resolved, [relative.clone()], "{:?}", outcome);
             let state = std::path::absolute(&folder).unwrap();
             let note = note.replace("{state}", &state.to_string_lossy());
             assert!(outcome.notes.contains(&note), "{}: {:?}", relative, outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing may remain recorded");
-            assert_eq!(bay_utils::read_bay_path(name).unwrap(), None, "{}: the bay records no directory", relative);
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "nothing may remain recorded"
+            );
+            assert_eq!(
+                bay_utils::read_bay_path(name).unwrap(),
+                None,
+                "{}: the bay records no directory",
+                relative
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -8141,10 +9495,19 @@ mod tests {
         use crate::globals::StorageRootScope;
 
         for link in [true, false] {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-bay-path-entry-{}-{}", std::process::id(), nanos));
-            std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT).join("bays")).unwrap();
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-bay-path-entry-{}-{}",
+                std::process::id(),
+                nanos
+            ));
+            std::fs::create_dir_all(
+                root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT).join("bays"),
+            )
+            .unwrap();
             let _scope = StorageRootScope::enter(&root);
             let folder = bay_utils::bay_state_dir("b");
             match link {
@@ -8156,11 +9519,16 @@ mod tests {
             }
 
             let state = std::path::absolute(&folder).unwrap();
-            assert_eq!(lost_bay_path_note("b", Path::new("bays/b/path")), format!(
-                "the path record of bay \"b\" (\"bays/b/path\") is gone, and \"{}\" is a link or a file, not a bay's \
+            assert_eq!(
+                lost_bay_path_note("b", Path::new("bays/b/path")),
+                format!(
+                    "the path record of bay \"b\" (\"bays/b/path\") is gone, and \"{}\" is a link or a file, not a bay's \
                 state folder, so no bay of that name stands; delete it by hand to drop it",
-                state.to_string_lossy()
-            ), "link: {}", link);
+                    state.to_string_lossy()
+                ),
+                "link: {}",
+                link
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -8185,26 +9553,52 @@ mod tests {
         // (the mode the marker records, or none; whether the absence can be made durable; the note,
         // or the refusal's line where it cannot)
         let cases: &[(Option<WarehouseMode>, bool, &str)] = &[
-            (Some(WarehouseMode::Sparse), true, "the fetch scope \"config/fetch-scope\" is gone; the warehouse is \
+            (
+                Some(WarehouseMode::Sparse),
+                true,
+                "the fetch scope \"config/fetch-scope\" is gone; the warehouse is \
                 recorded as sparse, so Forklift refuses to use it until the fetch scope is rebuilt, as it would with \
-                no taint: run \"forklift heal\" again, which rebuilds it from the checkouts' scopes or says what stops it"),
-            (Some(WarehouseMode::Full), true, "the fetch scope \"config/fetch-scope\" is gone; the warehouse is \
-                recorded as full, which keeps no fetch scope"),
-            (Some(WarehouseMode::Cache), true, "the fetch scope \"config/fetch-scope\" is gone; the warehouse is \
-                recorded as a cache, which keeps no fetch scope"),
-            (None, true, "the fetch scope \"config/fetch-scope\" is gone, and the warehouse's mode, which says \
-                whether it needs one, does not read ("),
-            (Some(WarehouseMode::Sparse), false, "a lost fetch scope whose loss could not be made durable: \
-                \"config/fetch-scope\""),
+                no taint: run \"forklift heal\" again, which rebuilds it from the checkouts' scopes or says what stops it",
+            ),
+            (
+                Some(WarehouseMode::Full),
+                true,
+                "the fetch scope \"config/fetch-scope\" is gone; the warehouse is \
+                recorded as full, which keeps no fetch scope",
+            ),
+            (
+                Some(WarehouseMode::Cache),
+                true,
+                "the fetch scope \"config/fetch-scope\" is gone; the warehouse is \
+                recorded as a cache, which keeps no fetch scope",
+            ),
+            (
+                None,
+                true,
+                "the fetch scope \"config/fetch-scope\" is gone, and the warehouse's mode, which says \
+                whether it needs one, does not read (",
+            ),
+            (
+                Some(WarehouseMode::Sparse),
+                false,
+                "a lost fetch scope whose loss could not be made durable: \
+                \"config/fetch-scope\"",
+            ),
         ];
 
         for (mode, durable, note) in cases {
             let _serial = lock_activation();
             taint_utils::activate();
 
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-fetch-scope-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-fetch-scope-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
             if let Some(mode) = mode {
@@ -8219,8 +9613,11 @@ mod tests {
                 let _fault = SyncDirFaultGuard::failing_exactly(&config);
                 scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"]))
                     .expect_err("a fetch scope write whose folder sync fails fails");
-                assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                    [PathBuf::from(relative)].into_iter().collect(), "the fetch scope alone is recorded");
+                assert_eq!(
+                    taint_utils::read_taints(&forklift).unwrap().recorded,
+                    [PathBuf::from(relative)].into_iter().collect(),
+                    "the fetch scope alone is recorded"
+                );
             } else {
                 plant_complete_taint(&forklift, &[relative]);
             }
@@ -8231,19 +9628,39 @@ mod tests {
                 let _fault = SyncDirFaultGuard::failing_exactly(&config);
                 let error = run_heal().expect_err("an absence that cannot be made durable is kept");
                 assert_durability_taint(&error, &[*note]);
-                assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                    [PathBuf::from(relative)].into_iter().collect(), "the record stays");
+                assert_eq!(
+                    taint_utils::read_taints(&forklift).unwrap().recorded,
+                    [PathBuf::from(relative)].into_iter().collect(),
+                    "the record stays"
+                );
                 crate::util::file_utils::remove_dir_all(&root).ok();
                 continue;
             }
 
-            let outcome = run_heal().unwrap_or_else(|error| panic!("{:?}: a lost fetch scope is resolved: {}", mode, error));
-            let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+            let outcome = run_heal().unwrap_or_else(|error| {
+                panic!("{:?}: a lost fetch scope is resolved: {}", mode, error)
+            });
+            let resolved: Vec<String> =
+                outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
             assert_eq!(resolved, [relative], "{:?}: {:?}", mode, outcome);
-            assert!(outcome.notes.iter().any(|said| said.starts_with(note) && (mode.is_none() || said == note)),
-                "{:?}: {:?}", mode, outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing may remain recorded");
-            assert!(!forklift.join(relative).exists(), "{:?}: heal writes no fetch scope back", mode);
+            assert!(
+                outcome
+                    .notes
+                    .iter()
+                    .any(|said| said.starts_with(note) && (mode.is_none() || said == note)),
+                "{:?}: {:?}",
+                mode,
+                outcome.notes
+            );
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "nothing may remain recorded"
+            );
+            assert!(
+                !forklift.join(relative).exists(),
+                "{:?}: heal writes no fetch scope back",
+                mode
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -8268,28 +9685,54 @@ mod tests {
         // (the mode the marker records, or none; whether the absence can be made durable; the note,
         // or the refusal's line where it cannot)
         let cases: &[(Option<WarehouseMode>, bool, &str)] = &[
-            (Some(WarehouseMode::Sparse), true, "the fetch ledger \"fetched-heads\" is gone; the warehouse is \
+            (
+                Some(WarehouseMode::Sparse),
+                true,
+                "the fetch ledger \"fetched-heads\" is gone; the warehouse is \
                 recorded as sparse, and Forklift reads a missing fetch ledger as an empty one, as it would with no \
                 taint, so \"forklift scope fetch\" widens only what the base of the bay it runs in and the pallets' \
                 heads reach; after that, a head no pallet holds, whether fetched earlier or left by a pallet's move or \
-                removal, may be refused as incomplete"),
-            (Some(WarehouseMode::Full), true, "the fetch ledger \"fetched-heads\" is gone; the warehouse is \
-                recorded as full, which keeps no fetch ledger"),
-            (Some(WarehouseMode::Cache), true, "the fetch ledger \"fetched-heads\" is gone; the warehouse is \
-                recorded as a cache, which keeps no fetch ledger"),
-            (None, true, "the fetch ledger \"fetched-heads\" is gone, and the warehouse's mode, which says \
-                whether it keeps one, does not read ("),
-            (Some(WarehouseMode::Sparse), false, "a lost fetch ledger whose loss could not be made durable: \
-                \"fetched-heads\""),
+                removal, may be refused as incomplete",
+            ),
+            (
+                Some(WarehouseMode::Full),
+                true,
+                "the fetch ledger \"fetched-heads\" is gone; the warehouse is \
+                recorded as full, which keeps no fetch ledger",
+            ),
+            (
+                Some(WarehouseMode::Cache),
+                true,
+                "the fetch ledger \"fetched-heads\" is gone; the warehouse is \
+                recorded as a cache, which keeps no fetch ledger",
+            ),
+            (
+                None,
+                true,
+                "the fetch ledger \"fetched-heads\" is gone, and the warehouse's mode, which says \
+                whether it keeps one, does not read (",
+            ),
+            (
+                Some(WarehouseMode::Sparse),
+                false,
+                "a lost fetch ledger whose loss could not be made durable: \
+                \"fetched-heads\"",
+            ),
         ];
 
         for (mode, durable, note) in cases {
             let _serial = lock_activation();
             taint_utils::activate();
 
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-fetch-ledger-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-fetch-ledger-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
             if let Some(mode) = mode {
@@ -8305,8 +9748,11 @@ mod tests {
                     .expect_err("a ledger write whose folder sync fails fails");
                 drop(_fault);
                 drop(lock);
-                assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                    [PathBuf::from(relative)].into_iter().collect(), "the ledger alone is recorded");
+                assert_eq!(
+                    taint_utils::read_taints(&forklift).unwrap().recorded,
+                    [PathBuf::from(relative)].into_iter().collect(),
+                    "the ledger alone is recorded"
+                );
             } else {
                 plant_complete_taint(&forklift, &[relative]);
             }
@@ -8318,19 +9764,39 @@ mod tests {
                 let _fault = SyncDirFaultGuard::failing_exactly_once(&forklift);
                 let error = run_heal().expect_err("an absence that cannot be made durable is kept");
                 assert_durability_taint(&error, &[*note]);
-                assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                    [PathBuf::from(relative)].into_iter().collect(), "the record stays");
+                assert_eq!(
+                    taint_utils::read_taints(&forklift).unwrap().recorded,
+                    [PathBuf::from(relative)].into_iter().collect(),
+                    "the record stays"
+                );
                 crate::util::file_utils::remove_dir_all(&root).ok();
                 continue;
             }
 
-            let outcome = run_heal().unwrap_or_else(|error| panic!("{:?}: a lost fetch ledger is resolved: {}", mode, error));
-            let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+            let outcome = run_heal().unwrap_or_else(|error| {
+                panic!("{:?}: a lost fetch ledger is resolved: {}", mode, error)
+            });
+            let resolved: Vec<String> =
+                outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
             assert_eq!(resolved, [relative], "{:?}: {:?}", mode, outcome);
-            assert!(outcome.notes.iter().any(|said| said.starts_with(note) && (mode.is_none() || said == note)),
-                "{:?}: {:?}", mode, outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing may remain recorded");
-            assert!(!forklift.join(relative).exists(), "{:?}: heal writes no fetch ledger back", mode);
+            assert!(
+                outcome
+                    .notes
+                    .iter()
+                    .any(|said| said.starts_with(note) && (mode.is_none() || said == note)),
+                "{:?}: {:?}",
+                mode,
+                outcome.notes
+            );
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "nothing may remain recorded"
+            );
+            assert!(
+                !forklift.join(relative).exists(),
+                "{:?}: heal writes no fetch ledger back",
+                mode
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -8350,22 +9816,36 @@ mod tests {
 
         // (whether the absence can be made durable; the note, or the refusal's line where it cannot)
         let cases: &[(bool, &str)] = &[
-            (true, "the git mirror's roots record \"mirror-roots\" is gone; Forklift reads a missing one as an \
+            (
+                true,
+                "the git mirror's roots record \"mirror-roots\" is gone; Forklift reads a missing one as an \
                 empty one, as it would with no taint, so the record no longer keeps the history it named from gc, \
-                and a later mirror run records a root again only for a pallet it exports"),
-            (false, "a lost mirror roots record whose loss could not be made durable: \"mirror-roots\""),
+                and a later mirror run records a root again only for a pallet it exports",
+            ),
+            (
+                false,
+                "a lost mirror roots record whose loss could not be made durable: \"mirror-roots\"",
+            ),
         ];
 
         for (durable, note) in cases {
             let _serial = lock_activation();
             taint_utils::activate();
 
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-mirror-roots-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-mirror-roots-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
             let relative = mirror_utils::FILE_NAME_MIRROR_ROOTS;
 
@@ -8374,8 +9854,11 @@ mod tests {
                 mirror_utils::write_mirror_roots(&[("main".to_string(), "a".repeat(64))].into())
                     .expect_err("a record write whose folder sync fails fails");
             }
-            assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                [PathBuf::from(relative)].into_iter().collect(), "the record alone is recorded");
+            assert_eq!(
+                taint_utils::read_taints(&forklift).unwrap().recorded,
+                [PathBuf::from(relative)].into_iter().collect(),
+                "the record alone is recorded"
+            );
             let _ = crate::util::file_utils::remove_file(&forklift.join(relative));
             assert!(!forklift.join(relative).exists(), "sanity: the recorded path is gone");
 
@@ -8384,19 +9867,31 @@ mod tests {
                 let _fault = SyncDirFaultGuard::failing_exactly_once(&forklift);
                 let error = run_heal().expect_err("an absence that cannot be made durable is kept");
                 assert_durability_taint(&error, &[*note]);
-                assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                    [PathBuf::from(relative)].into_iter().collect(), "the record stays");
+                assert_eq!(
+                    taint_utils::read_taints(&forklift).unwrap().recorded,
+                    [PathBuf::from(relative)].into_iter().collect(),
+                    "the record stays"
+                );
                 crate::util::file_utils::remove_dir_all(&root).ok();
                 continue;
             }
 
-            let outcome = run_heal().unwrap_or_else(|error| panic!("a lost mirror roots record is resolved: {}", error));
-            let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+            let outcome = run_heal().unwrap_or_else(|error| {
+                panic!("a lost mirror roots record is resolved: {}", error)
+            });
+            let resolved: Vec<String> =
+                outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
             assert_eq!(resolved, [relative], "{:?}", outcome);
             assert!(outcome.notes.iter().any(|said| said == note), "{:?}", outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing may remain recorded");
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "nothing may remain recorded"
+            );
             assert!(!forklift.join(relative).exists(), "heal writes no mirror roots record back");
-            assert!(mirror_utils::read_mirror_roots().unwrap().is_empty(), "the record reads as an empty one");
+            assert!(
+                mirror_utils::read_mirror_roots().unwrap().is_empty(),
+                "the record reads as an empty one"
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -8419,46 +9914,72 @@ mod tests {
             let _serial = lock_activation();
             taint_utils::activate();
 
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-position-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-position-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
             let folder = bay_utils::bay_state_dir("b");
             std::fs::create_dir_all(&folder).unwrap();
             {
                 let _fault = SyncDirFaultGuard::failing_exactly(&folder);
-                pallet_utils::write_position_for(&Checkout::Bay("b".to_string()), &pallet_utils::BayPosition::new("b", None))
-                    .expect_err("a position write whose folder sync fails fails");
+                pallet_utils::write_position_for(
+                    &Checkout::Bay("b".to_string()),
+                    &pallet_utils::BayPosition::new("b", None),
+                )
+                .expect_err("a position write whose folder sync fails fails");
             }
-            assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                [PathBuf::from("bays/b/position")].into_iter().collect(), "the position alone is recorded");
+            assert_eq!(
+                taint_utils::read_taints(&forklift).unwrap().recorded,
+                [PathBuf::from("bays/b/position")].into_iter().collect(),
+                "the position alone is recorded"
+            );
 
-            crate::util::file_utils::remove_file(folder.join(pallet_utils::FILE_NAME_POSITION)).unwrap();
+            crate::util::file_utils::remove_file(folder.join(pallet_utils::FILE_NAME_POSITION))
+                .unwrap();
 
             if !durable {
                 let _fault = SyncDirFaultGuard::failing_exactly(&folder);
                 let error = run_heal().expect_err("an absence that cannot be made durable is kept");
-                assert_durability_taint(&error, &[
-                    "a lost checkout position or copy whose loss could not be made durable: \"bays/b/position\"",
-                ]);
-                assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                    [PathBuf::from("bays/b/position")].into_iter().collect(), "the record stays");
+                assert_durability_taint(
+                    &error,
+                    &[
+                        "a lost checkout position or copy whose loss could not be made durable: \"bays/b/position\"",
+                    ],
+                );
+                assert_eq!(
+                    taint_utils::read_taints(&forklift).unwrap().recorded,
+                    [PathBuf::from("bays/b/position")].into_iter().collect(),
+                    "the record stays"
+                );
                 crate::util::file_utils::remove_dir_all(&root).ok();
                 continue;
             }
 
             let outcome = run_heal().expect("a lost position is resolved, so heal clears");
-            let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+            let resolved: Vec<String> =
+                outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
             assert_eq!(resolved, ["bays/b/position".to_string()], "{:?}", outcome);
             assert!(outcome.notes.contains(&"the position of bay \"b\" (\"bays/b/position\") is lost, and the bay records no \
                 directory; the ways out are \"forklift heal\" run in the bay's working directory, or \"forklift bay remove b\""
                 .to_string()), "{:?}", outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing may remain recorded");
-            pallet_utils::read_position_in(&folder).expect_err("the lost position is still refused by its readers");
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "nothing may remain recorded"
+            );
+            pallet_utils::read_position_in(&folder)
+                .expect_err("the lost position is still refused by its readers");
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -8478,49 +9999,98 @@ mod tests {
         use crate::globals::StorageRootScope;
 
         #[derive(Clone, Copy)]
-        enum Bay { Absent, NoPath, Path, Unreadable }
+        enum Bay {
+            Absent,
+            NoPath,
+            Path,
+            Unreadable,
+        }
 
         // `{state}` stands for the bay's state folder under the fixture's root, absolute.
         let cases: &[(&str, Bay, &str)] = &[
-            ("position", Bay::Absent, "the position of the warehouse's own working tree (\"position\") is lost; the way \
-                out is \"forklift heal\" run in that working tree"),
-            ("position-copy", Bay::Absent, "the copy of the position of the warehouse's own working tree \
-                (\"position-copy\") is gone; the next write of that position writes it again"),
-            ("bays/b/position-copy", Bay::Path, "the copy of the position of bay \"b\" (\"bays/b/position-copy\") is gone; \
-                the next write of that position writes it again"),
-            ("bays/b/position", Bay::NoPath, "the position of bay \"b\" (\"bays/b/position\") is lost, and the bay records \
+            (
+                "position",
+                Bay::Absent,
+                "the position of the warehouse's own working tree (\"position\") is lost; the way \
+                out is \"forklift heal\" run in that working tree",
+            ),
+            (
+                "position-copy",
+                Bay::Absent,
+                "the copy of the position of the warehouse's own working tree \
+                (\"position-copy\") is gone; the next write of that position writes it again",
+            ),
+            (
+                "bays/b/position-copy",
+                Bay::Path,
+                "the copy of the position of bay \"b\" (\"bays/b/position-copy\") is gone; \
+                the next write of that position writes it again",
+            ),
+            (
+                "bays/b/position",
+                Bay::NoPath,
+                "the position of bay \"b\" (\"bays/b/position\") is lost, and the bay records \
                 no directory; the ways out are \"forklift heal\" run in the bay's working directory, or \"forklift bay \
-                remove b\""),
-            ("bays/b/position", Bay::Path, "the position of bay \"b\" (\"bays/b/position\") is lost, and the bay records \
+                remove b\"",
+            ),
+            (
+                "bays/b/position",
+                Bay::Path,
+                "the position of bay \"b\" (\"bays/b/position\") is lost, and the bay records \
                 its directory as \"/elsewhere/b-dir\"; the ways out are \"forklift heal\" run in the bay's working \
-                directory, or \"forklift bay remove b\""),
-            ("bays/b/position", Bay::Unreadable, "the position of bay \"b\" (\"bays/b/position\") is lost, and the bay's \
+                directory, or \"forklift bay remove b\"",
+            ),
+            (
+                "bays/b/position",
+                Bay::Unreadable,
+                "the position of bay \"b\" (\"bays/b/position\") is lost, and the bay's \
                 record of its directory does not read (The bay path file \"{record}\" has no format header; an older version of Forklift wrote it); the ways out are \
-                \"forklift heal\" run in the bay's working directory, or \"forklift bay remove b\""),
+                \"forklift heal\" run in the bay's working directory, or \"forklift bay remove b\"",
+            ),
             // A name no command line can spell names the deletions `bay remove` would make, by hand.
-            ("bays/it's/position", Bay::NoPath, "the position of bay \"it's\" (\"bays/it's/position\") is lost, and the \
+            (
+                "bays/it's/position",
+                Bay::NoPath,
+                "the position of bay \"it's\" (\"bays/it's/position\") is lost, and the \
                 bay records no directory; the ways out are \"forklift heal\" run in the bay's working directory, or by \
-                hand: delete the folder \"{state}\""),
-            ("bays/it's/position", Bay::Unreadable, "the position of bay \"it's\" (\"bays/it's/position\") is lost, and \
+                hand: delete the folder \"{state}\"",
+            ),
+            (
+                "bays/it's/position",
+                Bay::Unreadable,
+                "the position of bay \"it's\" (\"bays/it's/position\") is lost, and \
                 the bay's record of its directory does not read (The bay path file \"{record}\" has no format header; an older version of Forklift wrote it); the ways \
                 out are \"forklift heal\" run in the bay's working directory, or by hand: delete the \".forklift\" entry \
-                in the bay's working directory if it still redirects to this bay, then the folder \"{state}\""),
-            ("bays/it's/position", Bay::Path, "the position of bay \"it's\" (\"bays/it's/position\") is lost, and the \
+                in the bay's working directory if it still redirects to this bay, then the folder \"{state}\"",
+            ),
+            (
+                "bays/it's/position",
+                Bay::Path,
+                "the position of bay \"it's\" (\"bays/it's/position\") is lost, and the \
                 bay records its directory as \"/elsewhere/b-dir\"; the ways out are \"forklift heal\" run in the bay's \
                 working directory, or by hand: delete the \".forklift\" entry in \"/elsewhere/b-dir\" if it still \
-                redirects to this bay, then the folder \"{state}\""),
+                redirects to this bay, then the folder \"{state}\"",
+            ),
         ];
 
         for (relative, bay, note) in cases {
             let _serial = lock_activation();
             taint_utils::activate();
 
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-position-shape-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-position-shape-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
             // The bay's state is set up before the taint, which refuses the writes.
@@ -8528,23 +10098,34 @@ mod tests {
             match bay {
                 Bay::Absent => {}
                 Bay::NoPath => std::fs::create_dir_all(bay_utils::bay_state_dir(name)).unwrap(),
-                Bay::Path => bay_utils::write_bay_path(name, Path::new("/elsewhere/b-dir")).unwrap(),
+                Bay::Path => {
+                    bay_utils::write_bay_path(name, Path::new("/elsewhere/b-dir")).unwrap()
+                }
                 Bay::Unreadable => {
                     std::fs::create_dir_all(bay_utils::bay_state_dir(name)).unwrap();
-                    std::fs::write(bay_utils::bay_state_dir(name).join("path"), b"not a record").unwrap();
+                    std::fs::write(bay_utils::bay_state_dir(name).join("path"), b"not a record")
+                        .unwrap();
                 }
             }
             plant_complete_taint(&forklift, &[relative]);
             assert!(!forklift.join(relative).exists(), "sanity: the recorded path is gone");
 
             let outcome = run_heal().unwrap_or_else(|error| panic!("{}: {}", relative, error));
-            let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+            let resolved: Vec<String> =
+                outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
             assert_eq!(resolved, [relative.to_string()], "{:?}", outcome);
-            let state = std::path::absolute(root.join(".forklift").join("bays").join(name)).unwrap();
+            let state =
+                std::path::absolute(root.join(".forklift").join("bays").join(name)).unwrap();
             let record = root.join(".forklift").join("bays").join(name).join("path");
-            let note = note.replace("{state}", &state.to_string_lossy()).replace("{record}", &record.to_string_lossy());
+            let note = note
+                .replace("{state}", &state.to_string_lossy())
+                .replace("{record}", &record.to_string_lossy());
             assert!(outcome.notes.contains(&note), "{}: {:?}", relative, outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "{}: nothing may remain recorded", relative);
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "{}: nothing may remain recorded",
+                relative
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -8567,12 +10148,22 @@ mod tests {
         // (the syncs of the state folder that pass before the one that fails, the path recorded,
         // whether heal can make its absence durable, the note)
         let cases: &[(usize, &str, bool, &str)] = &[
-            (0, "bays/b/scope-copy", true, "the copy of the scope of bay \"b\" (\"bays/b/scope-copy\") is gone, and the \
+            (
+                0,
+                "bays/b/scope-copy",
+                true,
+                "the copy of the scope of bay \"b\" (\"bays/b/scope-copy\") is gone, and the \
                 scope file beside it is gone too, and the bay records no directory; the ways out are \"forklift heal\" \
-                run in the bay's working directory, or \"forklift bay remove b\""),
-            (1, "bays/b/scope", true, "the scope of bay \"b\" (\"bays/b/scope\") is lost, and the bay records no \
+                run in the bay's working directory, or \"forklift bay remove b\"",
+            ),
+            (
+                1,
+                "bays/b/scope",
+                true,
+                "the scope of bay \"b\" (\"bays/b/scope\") is lost, and the bay records no \
                 directory; the ways out are \"forklift heal\" run in the bay's working directory, or \"forklift bay \
-                remove b\""),
+                remove b\"",
+            ),
             (1, "bays/b/scope", false, ""),
         ];
 
@@ -8580,12 +10171,20 @@ mod tests {
             let _serial = lock_activation();
             taint_utils::activate();
 
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-scope-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-scope-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
             let folder = bay_utils::bay_state_dir("b");
@@ -8595,29 +10194,46 @@ mod tests {
                 scope_utils::set_bay_scope_for(&Checkout::Bay("b".to_string()), &PathScope::full())
                     .expect_err("a scope write whose folder sync fails fails");
             }
-            assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                [PathBuf::from(relative)].into_iter().collect(), "{}: the record written alone is recorded", relative);
+            assert_eq!(
+                taint_utils::read_taints(&forklift).unwrap().recorded,
+                [PathBuf::from(relative)].into_iter().collect(),
+                "{}: the record written alone is recorded",
+                relative
+            );
 
             crate::util::file_utils::remove_file(&forklift.join(relative)).unwrap();
 
             if !durable {
                 let _fault = SyncDirFaultGuard::failing_exactly(&folder);
                 let error = run_heal().expect_err("an absence that cannot be made durable is kept");
-                assert_durability_taint(&error, &[
-                    "a lost checkout scope or copy whose loss could not be made durable: \"bays/b/scope\"",
-                ]);
-                assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                    [PathBuf::from(relative)].into_iter().collect(), "the record stays");
+                assert_durability_taint(
+                    &error,
+                    &[
+                        "a lost checkout scope or copy whose loss could not be made durable: \"bays/b/scope\"",
+                    ],
+                );
+                assert_eq!(
+                    taint_utils::read_taints(&forklift).unwrap().recorded,
+                    [PathBuf::from(relative)].into_iter().collect(),
+                    "the record stays"
+                );
                 crate::util::file_utils::remove_dir_all(&root).ok();
                 continue;
             }
 
-            let outcome = run_heal().unwrap_or_else(|error| panic!("{}: a lost scope record is resolved: {}", relative, error));
-            let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+            let outcome = run_heal().unwrap_or_else(|error| {
+                panic!("{}: a lost scope record is resolved: {}", relative, error)
+            });
+            let resolved: Vec<String> =
+                outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
             assert_eq!(resolved, [relative.to_string()], "{:?}", outcome);
             assert!(outcome.notes.contains(&note.to_string()), "{}: {:?}", relative, outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing may remain recorded");
-            scope_utils::read_bay_scope("b").expect_err("the lost scope is still refused by its readers");
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "nothing may remain recorded"
+            );
+            scope_utils::read_bay_scope("b")
+                .expect_err("the lost scope is still refused by its readers");
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -8705,9 +10321,15 @@ mod tests {
             let _serial = lock_activation();
             taint_utils::activate();
 
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-scope-shape-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-scope-shape-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
             if let Some(mode) = mode {
@@ -8718,15 +10340,18 @@ mod tests {
                 scope_utils::set_fetch_scope(&PathScope::from_prefixes(["a"])).unwrap();
             }
             let forklift = forklift_root();
-            let mode_error = crate::util::warehouse_utils::warehouse_mode().err().unwrap_or_default();
+            let mode_error =
+                crate::util::warehouse_utils::warehouse_mode().err().unwrap_or_default();
 
             // What stands beside the record is set up before the taint, which refuses the writes.
-            let scope_file = forklift.join(Path::new(relative).with_file_name(scope_utils::FILE_NAME_BAY_SCOPE));
+            let scope_file =
+                forklift.join(Path::new(relative).with_file_name(scope_utils::FILE_NAME_BAY_SCOPE));
             std::fs::create_dir_all(scope_file.parent().unwrap()).unwrap();
-            let checkout = match relative.strip_prefix("bays/").and_then(|rest| rest.split_once('/')) {
-                Some((bay, _)) => Checkout::Bay(bay.to_string()),
-                None => Checkout::Main,
-            };
+            let checkout =
+                match relative.strip_prefix("bays/").and_then(|rest| rest.split_once('/')) {
+                    Some((bay, _)) => Checkout::Bay(bay.to_string()),
+                    None => Checkout::Main,
+                };
             match beside {
                 Beside::Nothing => {}
                 Beside::Scope(prefixes) => {
@@ -8739,26 +10364,46 @@ mod tests {
                 }
                 Beside::Damaged => std::fs::write(&scope_file, b"").unwrap(),
                 Beside::Newer => {
-                    scope_utils::write_checkout_scope(&checkout, &PathScope::from_prefixes(["a"])).unwrap();
+                    scope_utils::write_checkout_scope(&checkout, &PathScope::from_prefixes(["a"]))
+                        .unwrap();
                     crate::util::file_utils::remove_file(&forklift.join(relative)).unwrap();
                     let text = String::from_utf8(std::fs::read(&scope_file).unwrap()).unwrap();
                     // The record's own kind, read from the header it was written with, at a version past this build's.
                     let header = text.lines().next().unwrap();
-                    let kind = header.strip_prefix("/forklift-").unwrap().rsplit_once(' ').unwrap().0;
+                    let kind =
+                        header.strip_prefix("/forklift-").unwrap().rsplit_once(' ').unwrap().0;
                     std::fs::write(&scope_file, record_utils::to_bytes(kind, 99, ["a"])).unwrap();
-                    assert!(matches!(scope_utils::read_scope_raw(&scope_file), Ok(scope_utils::RawScope::Newer(_))),
-                        "sanity: the scope file beside the copy reads as newer");
+                    assert!(
+                        matches!(
+                            scope_utils::read_scope_raw(&scope_file),
+                            Ok(scope_utils::RawScope::Newer(_))
+                        ),
+                        "sanity: the scope file beside the copy reads as newer"
+                    );
                 }
             }
             plant_complete_taint(&forklift, &[relative]);
             assert!(!forklift.join(relative).exists(), "sanity: the recorded path is gone");
 
             let outcome = run_heal().unwrap_or_else(|error| panic!("{}: {}", relative, error));
-            let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+            let resolved: Vec<String> =
+                outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
             assert_eq!(resolved, [relative.to_string()], "{:?}", outcome);
-            let note = note.replace("{mode}", mode_error.trim_end_matches('.')).replace("{scope}", scope_utils::FILE_NAME_BAY_SCOPE);
-            assert!(outcome.notes.contains(&note), "{}:\n  want {}\n  got  {:?}", relative, note, outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "{}: nothing may remain recorded", relative);
+            let note = note
+                .replace("{mode}", mode_error.trim_end_matches('.'))
+                .replace("{scope}", scope_utils::FILE_NAME_BAY_SCOPE);
+            assert!(
+                outcome.notes.contains(&note),
+                "{}:\n  want {}\n  got  {:?}",
+                relative,
+                note,
+                outcome.notes
+            );
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "{}: nothing may remain recorded",
+                relative
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -8784,34 +10429,84 @@ mod tests {
         // recorded, whether heal can make its absence durable, the note, or the refusal's line where
         // it cannot)
         let cases: &[(MergeRecord, usize, &str, bool, &str)] = &[
-            (MergeRecord::Pick, 0, "bays/b/cherry-pick-copy", true, "the copy of the pick state of bay \"b\" \
-                (\"bays/b/cherry-pick-copy\") is gone; only heal reads a copy, to write a damaged record back"),
-            (MergeRecord::Pick, 1, "bays/b/cherry-pick", true, "the pick state of bay \"b\" (\"bays/b/cherry-pick\") is \
+            (
+                MergeRecord::Pick,
+                0,
+                "bays/b/cherry-pick-copy",
+                true,
+                "the copy of the pick state of bay \"b\" \
+                (\"bays/b/cherry-pick-copy\") is gone; only heal reads a copy, to write a damaged record back",
+            ),
+            (
+                MergeRecord::Pick,
+                1,
+                "bays/b/cherry-pick",
+                true,
+                "the pick state of bay \"b\" (\"bays/b/cherry-pick\") is \
                 gone; that checkout reads as having no pick in progress, as it would with no taint; if a \"forklift \
-                undo\" putting a pick back failed there before this heal, run it again"),
-            (MergeRecord::Pick, 1, "bays/b/cherry-pick", false, "a lost pick state or copy whose loss could not be made \
-                durable: \"bays/b/cherry-pick\""),
-            (MergeRecord::State, 0, "bays/b/consolidation-copy", true, "the copy of the consolidation state of bay \"b\" \
-                (\"bays/b/consolidation-copy\") is gone; only heal reads a copy, to write a damaged record back"),
-            (MergeRecord::State, 1, "bays/b/consolidation", true, "the consolidation state of bay \"b\" \
+                undo\" putting a pick back failed there before this heal, run it again",
+            ),
+            (
+                MergeRecord::Pick,
+                1,
+                "bays/b/cherry-pick",
+                false,
+                "a lost pick state or copy whose loss could not be made \
+                durable: \"bays/b/cherry-pick\"",
+            ),
+            (
+                MergeRecord::State,
+                0,
+                "bays/b/consolidation-copy",
+                true,
+                "the copy of the consolidation state of bay \"b\" \
+                (\"bays/b/consolidation-copy\") is gone; only heal reads a copy, to write a damaged record back",
+            ),
+            (
+                MergeRecord::State,
+                1,
+                "bays/b/consolidation",
+                true,
+                "the consolidation state of bay \"b\" \
                 (\"bays/b/consolidation\") is gone; that checkout reads as having no consolidation in progress, as it \
-                would with no taint; if a command that records one failed there before this heal, run it again"),
-            (MergeRecord::Skeleton, 1, "bays/b/consolidation-skeleton", true, "the consolidation skeleton of bay \
-                \"b\" (\"bays/b/consolidation-skeleton\") is gone, and no consolidation state stands beside it"),
-            (MergeRecord::State, 1, "bays/b/consolidation", false, "a lost consolidation state or copy whose loss could \
-                not be made durable: \"bays/b/consolidation\""),
+                would with no taint; if a command that records one failed there before this heal, run it again",
+            ),
+            (
+                MergeRecord::Skeleton,
+                1,
+                "bays/b/consolidation-skeleton",
+                true,
+                "the consolidation skeleton of bay \
+                \"b\" (\"bays/b/consolidation-skeleton\") is gone, and no consolidation state stands beside it",
+            ),
+            (
+                MergeRecord::State,
+                1,
+                "bays/b/consolidation",
+                false,
+                "a lost consolidation state or copy whose loss could \
+                not be made durable: \"bays/b/consolidation\"",
+            ),
         ];
 
         for (record, passed, relative, durable, note) in cases {
             let _serial = lock_activation();
             taint_utils::activate();
 
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-merge-record-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-merge-record-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
             let folder = bay_utils::bay_state_dir("b");
@@ -8819,11 +10514,19 @@ mod tests {
             {
                 let _fault = SyncDirFaultGuard::failing_exactly_after(&folder, *passed);
                 let bay = Checkout::Bay("b".to_string());
-                merge_utils::write_record_and_copy(&record.durable(&bay), &record.durable_copy(&bay), b"bytes")
-                    .expect_err("a record write whose folder sync fails fails");
+                merge_utils::write_record_and_copy(
+                    &record.durable(&bay),
+                    &record.durable_copy(&bay),
+                    b"bytes",
+                )
+                .expect_err("a record write whose folder sync fails fails");
             }
-            assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                [PathBuf::from(relative)].into_iter().collect(), "{}: the file written alone is recorded", relative);
+            assert_eq!(
+                taint_utils::read_taints(&forklift).unwrap().recorded,
+                [PathBuf::from(relative)].into_iter().collect(),
+                "{}: the file written alone is recorded",
+                relative
+            );
 
             crate::util::file_utils::remove_file(&forklift.join(relative)).unwrap();
 
@@ -8831,17 +10534,26 @@ mod tests {
                 let _fault = SyncDirFaultGuard::failing_exactly(&folder);
                 let error = run_heal().expect_err("an absence that cannot be made durable is kept");
                 assert_durability_taint(&error, &[*note]);
-                assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                    [PathBuf::from(relative)].into_iter().collect(), "the record stays");
+                assert_eq!(
+                    taint_utils::read_taints(&forklift).unwrap().recorded,
+                    [PathBuf::from(relative)].into_iter().collect(),
+                    "the record stays"
+                );
                 crate::util::file_utils::remove_dir_all(&root).ok();
                 continue;
             }
 
-            let outcome = run_heal().unwrap_or_else(|error| panic!("{}: a lost merge record is resolved: {}", relative, error));
-            let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+            let outcome = run_heal().unwrap_or_else(|error| {
+                panic!("{}: a lost merge record is resolved: {}", relative, error)
+            });
+            let resolved: Vec<String> =
+                outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
             assert_eq!(resolved, [relative.to_string()], "{:?}", outcome);
             assert!(outcome.notes.contains(&note.to_string()), "{}: {:?}", relative, outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing may remain recorded");
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "nothing may remain recorded"
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -8892,14 +10604,20 @@ mod tests {
             Marker,
         }
 
-        const RUN_AGAIN: &str = "if a command that records one failed there before this heal, run it again";
-        const NO_TAINT: &str = "that checkout reads as having no consolidation in progress, as it would with no taint";
-        const NO_PICK: &str = "that checkout reads as having no pick in progress, as it would with no taint";
+        const RUN_AGAIN: &str =
+            "if a command that records one failed there before this heal, run it again";
+        const NO_TAINT: &str =
+            "that checkout reads as having no consolidation in progress, as it would with no taint";
+        const NO_PICK: &str =
+            "that checkout reads as having no pick in progress, as it would with no taint";
         const RUN_PICK_AGAIN: &str = "if a \"forklift undo\" putting a pick back failed there before this heal, run it \
             again";
-        const BAY_HEAL: &str = "the way out is \"forklift heal\" run in the bay's working directory";
-        const BAY_ABORT: &str = "the way out is \"forklift abort\" run in the bay's working directory";
-        const BAY_ABORT_KEEPING: &str = "the way out is \"forklift abort --keep-files\" run in the bay's working directory";
+        const BAY_HEAL: &str =
+            "the way out is \"forklift heal\" run in the bay's working directory";
+        const BAY_ABORT: &str =
+            "the way out is \"forklift abort\" run in the bay's working directory";
+        const BAY_ABORT_KEEPING: &str =
+            "the way out is \"forklift abort --keep-files\" run in the bay's working directory";
 
         // (the path, what stands beside it in its checkout, the note)
         let cases: &[(&str, Beside, String)] = &[
@@ -8976,12 +10694,20 @@ mod tests {
             let _serial = lock_activation();
             taint_utils::activate();
 
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-merge-record-shape-{}-{}", std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-merge-record-shape-{}-{}",
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
             // What stands beside the record is set up before the taint, which refuses the writes.
@@ -8990,35 +10716,68 @@ mod tests {
             let state = dir.join(merge_utils::FILE_NAME_CONSOLIDATION);
             let skeleton = merge_utils::OutOfScopeSkeleton::default().to_bytes();
             // Stored parcels, since the closure walk roots both heads a state records.
-            let head = store_parcel_over(&TreeItem::new(String::new(), String::new(), DirEntryType::Tree), Vec::new());
-            let state_of = |skeleton_digest: String| merge_utils::consolidation_state_bytes(&merge_utils::ConsolidationState {
-                their_head: head.clone(), their_pallet: "side".to_string(), our_head: head.clone(),
-                our_pallet: "main".to_string(), skeleton_digest,
-            });
+            let head = store_parcel_over(
+                &TreeItem::new(String::new(), String::new(), DirEntryType::Tree),
+                Vec::new(),
+            );
+            let state_of = |skeleton_digest: String| {
+                merge_utils::consolidation_state_bytes(&merge_utils::ConsolidationState {
+                    their_head: head.clone(),
+                    their_pallet: "side".to_string(),
+                    our_head: head.clone(),
+                    our_pallet: "main".to_string(),
+                    skeleton_digest,
+                })
+            };
             match beside {
                 Beside::Nothing => {}
                 Beside::State => std::fs::write(&state, state_of("0".repeat(64))).unwrap(),
                 Beside::StateAndSkeletonCopy => {
-                    std::fs::write(&state, state_of(merge_utils::skeleton_digest(&skeleton))).unwrap();
-                    std::fs::write(dir.join(merge_utils::FILE_NAME_SKELETON_COPY), &skeleton).unwrap();
+                    std::fs::write(&state, state_of(merge_utils::skeleton_digest(&skeleton)))
+                        .unwrap();
+                    std::fs::write(dir.join(merge_utils::FILE_NAME_SKELETON_COPY), &skeleton)
+                        .unwrap();
                 }
-                Beside::NewerState => std::fs::write(&state, record_utils::to_bytes(
-                    merge_utils::FILE_NAME_CONSOLIDATION, 99, [head.as_str(), "side", head.as_str(), "main", "0"],
-                )).unwrap(),
+                Beside::NewerState => std::fs::write(
+                    &state,
+                    record_utils::to_bytes(
+                        merge_utils::FILE_NAME_CONSOLIDATION,
+                        99,
+                        [head.as_str(), "side", head.as_str(), "main", "0"],
+                    ),
+                )
+                .unwrap(),
                 Beside::Damaged => std::fs::write(&state, b"not a state\n").unwrap(),
                 Beside::DamagedWithStateCopy => {
                     std::fs::write(&state, b"not a state\n").unwrap();
-                    std::fs::write(dir.join(merge_utils::FILE_NAME_CONSOLIDATION_COPY), state_of("0".repeat(64))).unwrap();
-                    let checkout = match relative.strip_prefix("bays/").and_then(|rest| rest.split_once('/')) {
+                    std::fs::write(
+                        dir.join(merge_utils::FILE_NAME_CONSOLIDATION_COPY),
+                        state_of("0".repeat(64)),
+                    )
+                    .unwrap();
+                    let checkout = match relative
+                        .strip_prefix("bays/")
+                        .and_then(|rest| rest.split_once('/'))
+                    {
                         Some((bay, _)) => Checkout::Bay(bay.to_string()),
                         None => Checkout::Main,
                     };
-                    crate::util::pallet_utils::write_position_for(&checkout, &crate::util::pallet_utils::BayPosition::new("main", Some(head.clone()))).unwrap();
+                    crate::util::pallet_utils::write_position_for(
+                        &checkout,
+                        &crate::util::pallet_utils::BayPosition::new("main", Some(head.clone())),
+                    )
+                    .unwrap();
                 }
                 Beside::NewerStateAndMarker => {
-                    std::fs::write(&state, record_utils::to_bytes(
-                        merge_utils::FILE_NAME_CONSOLIDATION, 99, [head.as_str(), "side", head.as_str(), "main", "0"],
-                    )).unwrap();
+                    std::fs::write(
+                        &state,
+                        record_utils::to_bytes(
+                            merge_utils::FILE_NAME_CONSOLIDATION,
+                            99,
+                            [head.as_str(), "side", head.as_str(), "main", "0"],
+                        ),
+                    )
+                    .unwrap();
                     std::fs::write(dir.join(operation_utils::FILE_NAME_OPERATION), b"").unwrap();
                 }
                 Beside::SkeletonAndMarker => {
@@ -9026,17 +10785,32 @@ mod tests {
                     std::fs::write(dir.join(operation_utils::FILE_NAME_OPERATION), b"").unwrap();
                 }
                 Beside::Folder => std::fs::create_dir_all(&state).unwrap(),
-                Beside::Skeleton => std::fs::write(dir.join(merge_utils::FILE_NAME_SKELETON), &skeleton).unwrap(),
-                Beside::Marker => std::fs::write(dir.join(operation_utils::FILE_NAME_OPERATION), b"").unwrap(),
+                Beside::Skeleton => {
+                    std::fs::write(dir.join(merge_utils::FILE_NAME_SKELETON), &skeleton).unwrap()
+                }
+                Beside::Marker => {
+                    std::fs::write(dir.join(operation_utils::FILE_NAME_OPERATION), b"").unwrap()
+                }
             }
             plant_complete_taint(&forklift, &[relative]);
             assert!(!forklift.join(relative).exists(), "sanity: the recorded path is gone");
 
             let outcome = run_heal().unwrap_or_else(|error| panic!("{}: {}", relative, error));
-            let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+            let resolved: Vec<String> =
+                outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
             assert_eq!(resolved, [relative.to_string()], "{:?}", outcome);
-            assert!(outcome.notes.contains(note), "{}:\n  want {}\n  got  {:?}", relative, note, outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "{}: nothing may remain recorded", relative);
+            assert!(
+                outcome.notes.contains(note),
+                "{}:\n  want {}\n  got  {:?}",
+                relative,
+                note,
+                outcome.notes
+            );
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "{}: nothing may remain recorded",
+                relative
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -9055,7 +10829,11 @@ mod tests {
     fn heal_resolves_a_lost_keepsake_only_beside_a_standing_ref_it_names() {
         use crate::globals::StorageRootScope;
 
-        enum Stands { File, Folder, Link }
+        enum Stands {
+            File,
+            Folder,
+            Link,
+        }
         use Stands::{File, Folder, Link};
 
         // (keepsake, the pallet's ref and what stands there, the pallet the note names; None:
@@ -9094,16 +10872,26 @@ mod tests {
             if matches!(standing, Some((_, Link))) {
                 continue;
             }
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-keepsake-{}-{}-{}", n, std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-keepsake-{}-{}-{}",
+                n,
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
             if let Some((pallet, stands)) = standing {
-                let reference = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, pallet);
+                let reference =
+                    pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, pallet);
                 std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
                 match stands {
                     File => std::fs::write(&reference, [0u8; 16]).unwrap(),
@@ -9120,21 +10908,45 @@ mod tests {
 
             let recorded = match (run_heal(), named) {
                 (Ok(outcome), Some(pallet)) => {
-                    let expected = format!("the keepsake \"{}\" of pallet \"{}\"'s ref is gone; ", keepsake, pallet);
-                    assert!(outcome.notes.iter().any(|note| note.starts_with(&expected)), "{}: {:?}", keepsake, outcome.notes);
+                    let expected = format!(
+                        "the keepsake \"{}\" of pallet \"{}\"'s ref is gone; ",
+                        keepsake, pallet
+                    );
+                    assert!(
+                        outcome.notes.iter().any(|note| note.starts_with(&expected)),
+                        "{}: {:?}",
+                        keepsake,
+                        outcome.notes
+                    );
                     taint_utils::read_taints(&forklift).unwrap().recorded
                 }
                 (Err(error), None) => {
-                    assert_durability_taint(&error, &[&format!(
-                        "a lost keepsake of a pallet's ref, beside no ref file of a pallet whose slot it is: \"{}\"", keepsake
-                    )]);
+                    assert_durability_taint(
+                        &error,
+                        &[&format!(
+                            "a lost keepsake of a pallet's ref, beside no ref file of a pallet whose slot it is: \"{}\"",
+                            keepsake
+                        )],
+                    );
                     let recorded = taint_utils::read_taints(&forklift).unwrap().recorded;
-                    assert_eq!(recorded, [PathBuf::from(keepsake)].into_iter().collect(), "{}: the record stays", keepsake);
+                    assert_eq!(
+                        recorded,
+                        [PathBuf::from(keepsake)].into_iter().collect(),
+                        "{}: the record stays",
+                        keepsake
+                    );
                     BTreeSet::new()
                 }
-                (result, _) => panic!("row {} ({}): {:?}", n, keepsake, result.map(|outcome| outcome.notes)),
+                (result, _) => {
+                    panic!("row {} ({}): {:?}", n, keepsake, result.map(|outcome| outcome.notes))
+                }
             };
-            assert!(recorded.is_empty(), "{}: nothing else may remain recorded: {:?}", keepsake, recorded);
+            assert!(
+                recorded.is_empty(),
+                "{}: nothing else may remain recorded: {:?}",
+                keepsake,
+                recorded
+            );
 
             drop(_scope);
             crate::util::file_utils::remove_dir_all(&root).ok();
@@ -9146,10 +10958,20 @@ mod tests {
     #[test]
     fn every_meta_pallet_names_how_a_lost_pair_settles() {
         for name in crate::util::meta_tree::META_PALLET_NAMES {
-            assert!(meta_lost_pair(name).is_some(), "meta pallet \"{}\" names no settling of a lost pair", name);
+            assert!(
+                meta_lost_pair(name).is_some(),
+                "meta pallet \"{}\" names no settling of a lost pair",
+                name
+            );
         }
-        assert_eq!(meta_lost_pair(crate::util::office_utils::OFFICE_PALLET_NAME), Some(LostPair::OfficeStep));
-        assert_eq!(meta_lost_pair(crate::util::redaction_utils::REDACTIONS_PALLET_NAME), Some(LostPair::Keep));
+        assert_eq!(
+            meta_lost_pair(crate::util::office_utils::OFFICE_PALLET_NAME),
+            Some(LostPair::OfficeStep)
+        );
+        assert_eq!(
+            meta_lost_pair(crate::util::redaction_utils::REDACTIONS_PALLET_NAME),
+            Some(LostPair::Keep)
+        );
         assert_eq!(meta_lost_pair("main"), None);
     }
 
@@ -9179,51 +11001,191 @@ mod tests {
         use crate::util::office_utils::OFFICE_PALLET_NAME as OFFICE;
         use crate::util::redaction_utils::REDACTIONS_PALLET_NAME as REDACTIONS;
 
-        enum CopyIs { Head, Absent, NoHead, Folder, Unreadable }
+        enum CopyIs {
+            Head,
+            Absent,
+            NoHead,
+            Folder,
+            Unreadable,
+        }
         use CopyIs::{Absent, Folder, Head, NoHead, Unreadable};
-        enum Beside { Nothing, Anchor, DamagedTrust }
+        enum Beside {
+            Nothing,
+            Anchor,
+            DamagedTrust,
+        }
         use Beside::{Anchor, DamagedTrust, Nothing};
-        enum Expect { Rebuilt, Note(&'static str), Kept(&'static str) }
+        enum Expect {
+            Rebuilt,
+            Note(&'static str),
+            Kept(&'static str),
+        }
         use Expect::{Kept, Note, Rebuilt};
 
-        const ANCHOR: &str = "version = 2\ngenesis = \"genesis-hash\"\nenabled_at = 1\nboundary = []\n";
+        const ANCHOR: &str =
+            "version = 2\ngenesis = \"genesis-hash\"\nenabled_at = 1\nboundary = []\n";
         let head = "c".repeat(64);
         const NEVER: &str = "the ref of meta pallet \"tags\" (\"meta/tags\") and its copy are both gone, so the pallet reads as never written, as it would with no taint. If a write to it just failed, run that write again. Any history it had is not reachable from here";
         // (pallet, recorded path, what stands at its partner, the record beside it, what heal does)
         let cases: &[(&str, &str, CopyIs, Beside, Expect)] = &[
             ("tags", "meta/tags", Head, Nothing, Rebuilt),
             ("tags", "meta/tags", Absent, Nothing, Note(NEVER)),
-            ("tags", "meta/tags", NoHead, Nothing, Kept("a lost meta pallet ref whose copy (\"meta-copy/tags\") does not hold a head either: \"meta/tags\"")),
-            ("tags", "meta/tags", Folder, Nothing, Kept("a lost meta pallet ref whose copy (\"meta-copy/tags\") is not a file: \"meta/tags\"")),
-            (OFFICE, "meta/office", Absent, Nothing, Note("(\"meta/office\") and its copy are both gone, so the pallet reads as never written")),
-            (OFFICE, "meta/office", Absent, Anchor, Note("(\"meta/office\") and its copy are both gone, beside the trust file's anchor, so the office pallet reads as unborn. ")),
-            (OFFICE, "meta/office", Absent, DamagedTrust, Kept("a lost meta pallet ref whose copy (\"meta-copy/office\") is lost too, beside trust state heal does not accept (")),
-            (REDACTIONS, "meta/redactions", Absent, Nothing, Kept("a lost meta pallet ref whose copy (\"meta-copy/redactions\") is lost too, a loss heal does not settle for this pallet: \"meta/redactions\"")),
-            ("tags", "meta/data", Head, Nothing, Kept("\"meta/data\" (a ref in the meta folder that is no meta pallet's) is gone, and heal has no recovery for it")),
+            (
+                "tags",
+                "meta/tags",
+                NoHead,
+                Nothing,
+                Kept(
+                    "a lost meta pallet ref whose copy (\"meta-copy/tags\") does not hold a head either: \"meta/tags\"",
+                ),
+            ),
+            (
+                "tags",
+                "meta/tags",
+                Folder,
+                Nothing,
+                Kept(
+                    "a lost meta pallet ref whose copy (\"meta-copy/tags\") is not a file: \"meta/tags\"",
+                ),
+            ),
+            (
+                OFFICE,
+                "meta/office",
+                Absent,
+                Nothing,
+                Note(
+                    "(\"meta/office\") and its copy are both gone, so the pallet reads as never written",
+                ),
+            ),
+            (
+                OFFICE,
+                "meta/office",
+                Absent,
+                Anchor,
+                Note(
+                    "(\"meta/office\") and its copy are both gone, beside the trust file's anchor, so the office pallet reads as unborn. ",
+                ),
+            ),
+            (
+                OFFICE,
+                "meta/office",
+                Absent,
+                DamagedTrust,
+                Kept(
+                    "a lost meta pallet ref whose copy (\"meta-copy/office\") is lost too, beside trust state heal does not accept (",
+                ),
+            ),
+            (
+                REDACTIONS,
+                "meta/redactions",
+                Absent,
+                Nothing,
+                Kept(
+                    "a lost meta pallet ref whose copy (\"meta-copy/redactions\") is lost too, a loss heal does not settle for this pallet: \"meta/redactions\"",
+                ),
+            ),
+            (
+                "tags",
+                "meta/data",
+                Head,
+                Nothing,
+                Kept(
+                    "\"meta/data\" (a ref in the meta folder that is no meta pallet's) is gone, and heal has no recovery for it",
+                ),
+            ),
             // Only the copy recorded: its partner is the ref.
             ("tags", "meta-copy/tags", Head, Nothing, Rebuilt),
             ("tags", "meta-copy/tags", Absent, Nothing, Note(NEVER)),
-            ("tags", "meta-copy/tags", NoHead, Nothing, Kept("a lost meta pallet ref copy whose ref (\"meta/tags\") does not hold a head either: \"meta-copy/tags\"")),
-            ("tags", "meta-copy/tags", Folder, Nothing, Kept("a lost meta pallet ref copy whose ref (\"meta/tags\") is not a file: \"meta-copy/tags\"")),
-            (OFFICE, "meta-copy/office", Absent, Nothing, Note("(\"meta/office\") and its copy are both gone, so the pallet reads as never written")),
-            (OFFICE, "meta-copy/office", Absent, Anchor, Note("(\"meta/office\") and its copy are both gone, beside the trust file's anchor, so the office pallet reads as unborn. ")),
-            (OFFICE, "meta-copy/office", Absent, DamagedTrust, Kept("a lost meta pallet ref copy whose ref (\"meta/office\") is lost too, beside trust state heal does not accept (")),
-            (REDACTIONS, "meta-copy/redactions", Absent, Nothing, Kept("a lost meta pallet ref copy whose ref (\"meta/redactions\") is lost too, a loss heal does not settle for this pallet: \"meta-copy/redactions\"")),
+            (
+                "tags",
+                "meta-copy/tags",
+                NoHead,
+                Nothing,
+                Kept(
+                    "a lost meta pallet ref copy whose ref (\"meta/tags\") does not hold a head either: \"meta-copy/tags\"",
+                ),
+            ),
+            (
+                "tags",
+                "meta-copy/tags",
+                Folder,
+                Nothing,
+                Kept(
+                    "a lost meta pallet ref copy whose ref (\"meta/tags\") is not a file: \"meta-copy/tags\"",
+                ),
+            ),
+            (
+                OFFICE,
+                "meta-copy/office",
+                Absent,
+                Nothing,
+                Note(
+                    "(\"meta/office\") and its copy are both gone, so the pallet reads as never written",
+                ),
+            ),
+            (
+                OFFICE,
+                "meta-copy/office",
+                Absent,
+                Anchor,
+                Note(
+                    "(\"meta/office\") and its copy are both gone, beside the trust file's anchor, so the office pallet reads as unborn. ",
+                ),
+            ),
+            (
+                OFFICE,
+                "meta-copy/office",
+                Absent,
+                DamagedTrust,
+                Kept(
+                    "a lost meta pallet ref copy whose ref (\"meta/office\") is lost too, beside trust state heal does not accept (",
+                ),
+            ),
+            (
+                REDACTIONS,
+                "meta-copy/redactions",
+                Absent,
+                Nothing,
+                Kept(
+                    "a lost meta pallet ref copy whose ref (\"meta/redactions\") is lost too, a loss heal does not settle for this pallet: \"meta-copy/redactions\"",
+                ),
+            ),
             // A partner holding a head that cannot be read is no head heal may stand on.
-            ("tags", "meta/tags", Unreadable, Nothing, Kept("a lost meta pallet ref whose copy (\"meta-copy/tags\") cannot be read (")),
-            ("tags", "meta-copy/tags", Unreadable, Nothing, Kept("a lost meta pallet ref copy whose ref (\"meta/tags\") cannot be read (")),
+            (
+                "tags",
+                "meta/tags",
+                Unreadable,
+                Nothing,
+                Kept("a lost meta pallet ref whose copy (\"meta-copy/tags\") cannot be read ("),
+            ),
+            (
+                "tags",
+                "meta-copy/tags",
+                Unreadable,
+                Nothing,
+                Kept("a lost meta pallet ref copy whose ref (\"meta/tags\") cannot be read ("),
+            ),
         ];
 
         let _serial = lock_activation();
         taint_utils::activate();
 
         for (n, (pallet, recorded, copy, beside, expect)) in cases.iter().enumerate() {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-meta-ref-{}-{}-{}", n, std::process::id(), nanos));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-meta-ref-{}-{}-{}",
+                n,
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
             let ref_recorded = !recorded.starts_with(pallet_utils::FOLDER_NAME_META_COPY_ROOT);
@@ -9241,7 +11203,11 @@ mod tests {
                 Unreadable => {
                     std::fs::write(&partner, format!("{}\n", head)).unwrap();
                     #[cfg(unix)]
-                    std::fs::set_permissions(&partner, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+                    std::fs::set_permissions(
+                        &partner,
+                        std::os::unix::fs::PermissionsExt::from_mode(0o000),
+                    )
+                    .unwrap();
                     if !cfg!(unix) || std::fs::read(&partner).is_ok() {
                         eprintln!("row {}: skipped, no unreadable file can be made here", n);
                         continue;
@@ -9250,41 +11216,93 @@ mod tests {
             }
             match beside {
                 Nothing => {}
-                Anchor => std::fs::write(forklift.join(crate::util::office_utils::FILE_NAME_TRUST), ANCHOR).unwrap(),
-                DamagedTrust => std::fs::write(forklift.join(crate::util::office_utils::FILE_NAME_TRUST), "not a trust file").unwrap(),
+                Anchor => std::fs::write(
+                    forklift.join(crate::util::office_utils::FILE_NAME_TRUST),
+                    ANCHOR,
+                )
+                .unwrap(),
+                DamagedTrust => std::fs::write(
+                    forklift.join(crate::util::office_utils::FILE_NAME_TRUST),
+                    "not a trust file",
+                )
+                .unwrap(),
             }
             plant_complete_taint(&forklift, &[recorded]);
 
             match (run_heal(), expect) {
                 (Ok(outcome), Rebuilt | Note(_)) => {
-                    let resolved: Vec<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+                    let resolved: Vec<String> =
+                        outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
                     assert_eq!(resolved, [recorded.to_string()], "row {}: {:?}", n, outcome);
-                    assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "row {}: nothing may remain recorded", n);
+                    assert!(
+                        taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                        "row {}: nothing may remain recorded",
+                        n
+                    );
                     let reference = format!("{}/{}", pallet_utils::FOLDER_NAME_META_ROOT, pallet);
-                    let named: Vec<&String> = outcome.notes.iter().filter(|note| note.contains(&reference)).collect();
+                    let named: Vec<&String> =
+                        outcome.notes.iter().filter(|note| note.contains(&reference)).collect();
                     match expect {
                         Note(note) => {
-                            assert_eq!(named.len(), 1, "row {}: one note names the lost write: {:?}", n, outcome.notes);
-                            assert!(named[0].replace('\\', "/").contains(note), "row {}: {}", n, named[0]);
-                            assert_eq!(pallet_utils::get_pallet_head_in(pallet_utils::PalletNamespace::Meta, pallet), Ok(None), "row {}: unborn", n);
+                            assert_eq!(
+                                named.len(),
+                                1,
+                                "row {}: one note names the lost write: {:?}",
+                                n,
+                                outcome.notes
+                            );
+                            assert!(
+                                named[0].replace('\\', "/").contains(note),
+                                "row {}: {}",
+                                n,
+                                named[0]
+                            );
+                            assert_eq!(
+                                pallet_utils::get_pallet_head_in(
+                                    pallet_utils::PalletNamespace::Meta,
+                                    pallet
+                                ),
+                                Ok(None),
+                                "row {}: unborn",
+                                n
+                            );
                         }
                         _ => {
                             assert!(named.is_empty(), "row {}: no note: {:?}", n, outcome.notes);
                             if ref_recorded {
-                                let read = pallet_utils::get_pallet_head_in(pallet_utils::PalletNamespace::Meta, pallet)
-                                    .expect_err("the ref still reads as lost");
-                                assert!(read.contains("is lost") && read.contains("its copy (\""), "row {}: {}", n, read);
+                                let read = pallet_utils::get_pallet_head_in(
+                                    pallet_utils::PalletNamespace::Meta,
+                                    pallet,
+                                )
+                                .expect_err("the ref still reads as lost");
+                                assert!(
+                                    read.contains("is lost") && read.contains("its copy (\""),
+                                    "row {}: {}",
+                                    n,
+                                    read
+                                );
                             }
-                            assert_eq!(std::fs::read(&partner).unwrap(), format!("{}\n", head).into_bytes(), "row {}: the partner is left", n);
+                            assert_eq!(
+                                std::fs::read(&partner).unwrap(),
+                                format!("{}\n", head).into_bytes(),
+                                "row {}: the partner is left",
+                                n
+                            );
                         }
                     }
                 }
                 (Err(error), Kept(line)) => {
                     assert_durability_taint(&error, &[line]);
-                    assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded,
-                        [PathBuf::from(recorded)].into_iter().collect(), "row {}: the record stays", n);
+                    assert_eq!(
+                        taint_utils::read_taints(&forklift).unwrap().recorded,
+                        [PathBuf::from(recorded)].into_iter().collect(),
+                        "row {}: the record stays",
+                        n
+                    );
                 }
-                (result, _) => panic!("row {} ({}): {:?}", n, recorded, result.map(|outcome| outcome.notes)),
+                (result, _) => {
+                    panic!("row {} ({}): {:?}", n, recorded, result.map(|outcome| outcome.notes))
+                }
             }
 
             drop(_scope);
@@ -9309,7 +11327,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let target_hash = "c".repeat(64);
 
@@ -9336,13 +11356,18 @@ mod tests {
 
         // The registration ledger was never written at all — proving there is nothing there
         // for a ledger-based enumeration to have read (a read of it is refused as damage).
-        assert!(!file_utils::get_inventory_metadata_path().exists(), "the registration ledger must stay untouched by this test");
+        assert!(
+            !file_utils::get_inventory_metadata_path().exists(),
+            "the registration ledger must stay untouched by this test"
+        );
 
         let targets: BTreeSet<String> = [target_hash.clone()].into_iter().collect();
         let referenced = closure_references_any(&targets).unwrap().hashes;
 
-        assert!(referenced.contains(&target_hash),
-            "a shard-only reference (absent from the ledger) must still be found by the walk");
+        assert!(
+            referenced.contains(&target_hash),
+            "a shard-only reference (absent from the ledger) must still be found by the walk"
+        );
     }
 
     /// The lost-objects report's source names every listed ref whose head could not be read, user
@@ -9350,12 +11375,20 @@ mod tests {
     /// one. Revert: skip a ref whose read errors → the unread list is empty → red.
     #[test]
     fn pallets_reaching_names_every_ref_it_could_not_read() {
-        use crate::util::pallet_utils::{self, PalletNamespace, tests::{scratch, stub_parcel, update_pallet_head_unverified}};
+        use crate::util::pallet_utils::{
+            self, PalletNamespace,
+            tests::{scratch, stub_parcel, update_pallet_head_unverified},
+        };
 
         let (root, _scope) = scratch("recovery-reaching-unread");
-        pallet_utils::write_position_for(&Checkout::Main, &pallet_utils::BayPosition::new("main", None)).unwrap();
+        pallet_utils::write_position_for(
+            &Checkout::Main,
+            &pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         let p = stub_parcel("p");
-        update_pallet_head_unverified("p", None, &p, &pallet_utils::RefPreconditions::NONE).unwrap();
+        update_pallet_head_unverified("p", None, &p, &pallet_utils::RefPreconditions::NONE)
+            .unwrap();
         // X: the tree p's head names, gone from the store.
         let x = object_utils::load_parcel(&p).unwrap().tree_hash;
         let (folder, file) = file_utils::get_path_for_object(&x).unwrap();
@@ -9363,7 +11396,11 @@ mod tests {
 
         // q: a user ref that does not parse; @tags: a meta ref that does not parse; @kv: a meta ref
         // lost beside its copy; @haul: unborn.
-        std::fs::write(pallet_utils::get_pallet_ref_path(PalletNamespace::User, "q"), "not a hash\n").unwrap();
+        std::fs::write(
+            pallet_utils::get_pallet_ref_path(PalletNamespace::User, "q"),
+            "not a hash\n",
+        )
+        .unwrap();
         let tags = pallet_utils::get_pallet_ref_path(PalletNamespace::Meta, "tags");
         std::fs::create_dir_all(tags.parent().unwrap()).unwrap();
         std::fs::write(&tags, "not a hash\n").unwrap();
@@ -9385,27 +11422,52 @@ mod tests {
     /// Revert: yield only the ref's own head → H2 is not among the meta heads → red.
     #[test]
     fn a_copy_left_ahead_of_its_ref_roots_its_head() {
-        use crate::util::pallet_utils::{self, tests::{scratch, stub_parcel}};
+        use crate::util::pallet_utils::{
+            self,
+            tests::{scratch, stub_parcel},
+        };
 
         let (_root, _scope) = scratch("recovery-copy-ahead");
-        pallet_utils::write_position_for(&Checkout::Main, &pallet_utils::BayPosition::new("main", None)).unwrap();
+        pallet_utils::write_position_for(
+            &Checkout::Main,
+            &pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
-        pallet_utils::update_meta_pallet_head("tags", None, &h1, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_meta_pallet_head(
+            "tags",
+            None,
+            &h1,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         std::fs::write(pallet_utils::get_meta_copy_path("tags"), format!("{}\n", h2)).unwrap();
 
         let bay_dirs = bay_utils::all_bay_state_dirs().unwrap();
         let sources = gc_root_sources(
-            &bay_dirs, bay_utils::BayReadPolicy::FailClosed, office_utils::TrustPinReadPolicy::FailClosed, NotedIn::Other,
-        ).unwrap();
+            &bay_dirs,
+            bay_utils::BayReadPolicy::FailClosed,
+            office_utils::TrustPinReadPolicy::FailClosed,
+            NotedIn::Other,
+        )
+        .unwrap();
 
         assert!(sources.meta_heads.contains(&h1), "{:?}", sources.meta_heads);
-        assert!(sources.meta_heads.contains(&h2), "the copy's head must be rooted: {:?}", sources.meta_heads);
+        assert!(
+            sources.meta_heads.contains(&h2),
+            "the copy's head must be rooted: {:?}",
+            sources.meta_heads
+        );
 
         // A copy that does not parse adds nothing and fails nothing.
         std::fs::write(pallet_utils::get_meta_copy_path("tags"), "not a hash\n").unwrap();
         let sources = gc_root_sources(
-            &bay_dirs, bay_utils::BayReadPolicy::FailClosed, office_utils::TrustPinReadPolicy::FailClosed, NotedIn::Other,
-        ).unwrap();
+            &bay_dirs,
+            bay_utils::BayReadPolicy::FailClosed,
+            office_utils::TrustPinReadPolicy::FailClosed,
+            NotedIn::Other,
+        )
+        .unwrap();
         assert_eq!(sources.meta_heads, vec![h1.clone()]);
 
         // A copy that cannot be read (here its file's mode lets nobody read it) fails GC closed,
@@ -9414,22 +11476,40 @@ mod tests {
         // Revert: read an unreadable copy as absent → GC's read succeeds → red.
         #[cfg(unix)]
         {
-        use std::os::unix::fs::PermissionsExt;
-        let copy = pallet_utils::get_meta_copy_path("tags");
-        std::fs::write(&copy, format!("{}\n", h2)).unwrap();
-        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::read(&copy).is_err() {
-            let closed = gc_root_sources(
-                &bay_dirs, bay_utils::BayReadPolicy::FailClosed, office_utils::TrustPinReadPolicy::FailClosed, NotedIn::Other,
-            );
-            assert!(closed.is_err(), "an unreadable copy must fail GC closed: {:?}", closed.map(|s| s.meta_heads));
-            let tolerated = gc_root_sources(
-                &bay_dirs, bay_utils::BayReadPolicy::Tolerate, office_utils::TrustPinReadPolicy::FailClosed, NotedIn::Heal,
-            ).unwrap();
-            assert_eq!(tolerated.meta_heads, vec![h1.clone()]);
-            assert!(tolerated.degraded.iter().any(|note| note.contains("the copy of pallet \"@tags\"")), "{:?}", tolerated.degraded);
-        }
-        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            let copy = pallet_utils::get_meta_copy_path("tags");
+            std::fs::write(&copy, format!("{}\n", h2)).unwrap();
+            std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(&copy).is_err() {
+                let closed = gc_root_sources(
+                    &bay_dirs,
+                    bay_utils::BayReadPolicy::FailClosed,
+                    office_utils::TrustPinReadPolicy::FailClosed,
+                    NotedIn::Other,
+                );
+                assert!(
+                    closed.is_err(),
+                    "an unreadable copy must fail GC closed: {:?}",
+                    closed.map(|s| s.meta_heads)
+                );
+                let tolerated = gc_root_sources(
+                    &bay_dirs,
+                    bay_utils::BayReadPolicy::Tolerate,
+                    office_utils::TrustPinReadPolicy::FailClosed,
+                    NotedIn::Heal,
+                )
+                .unwrap();
+                assert_eq!(tolerated.meta_heads, vec![h1.clone()]);
+                assert!(
+                    tolerated
+                        .degraded
+                        .iter()
+                        .any(|note| note.contains("the copy of pallet \"@tags\"")),
+                    "{:?}",
+                    tolerated.degraded
+                );
+            }
+            std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
     }
 
@@ -9442,10 +11522,17 @@ mod tests {
     // reads with the heal step).
     #[test]
     fn a_note_about_an_unread_ref_names_heal_only_outside_heal() {
-        use crate::util::pallet_utils::{self, tests::{scratch, stub_parcel}, PalletNamespace};
+        use crate::util::pallet_utils::{
+            self, PalletNamespace,
+            tests::{scratch, stub_parcel},
+        };
 
         let (_root, _scope) = scratch("recovery-unread-ref-step");
-        for (namespace, name) in [(PalletNamespace::User, "side"), (PalletNamespace::Meta, "tags"), (PalletNamespace::Meta, "kv")] {
+        for (namespace, name) in [
+            (PalletNamespace::User, "side"),
+            (PalletNamespace::Meta, "tags"),
+            (PalletNamespace::Meta, "kv"),
+        ] {
             let path = pallet_utils::get_pallet_ref_path(namespace, name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "not a hash\n").unwrap();
@@ -9454,20 +11541,52 @@ mod tests {
         std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
         std::fs::write(&copy, format!("{}\n", stub_parcel("kv"))).unwrap();
 
-        let heal_step = "does not hold a parcel hash. Nothing was changed. (Next step: forklift heal))";
+        let heal_step =
+            "does not hold a parcel hash. Nothing was changed. (Next step: forklift heal))";
         let backup_step = "does not hold a parcel hash. Nothing was changed. (Next step: Restore the ref of @tags and \
             its copy from a backup, then run the command again.))";
         for (noted_in, heal_named) in [(NotedIn::Heal, false), (NotedIn::Other, true)] {
             let (mut degraded, mut unread) = (Vec::new(), Vec::new());
-            pallet_ref_heads(&bay_utils::BayReadPolicy::Tolerate, UserRefs::Only, noted_in, &mut degraded, &mut unread).unwrap();
-            assert_eq!(unread, vec!["side".to_string(), "@kv".to_string(), "@tags".to_string()], "{:?}", degraded);
-            let side = degraded.iter().find(|note| note.contains("the ref of pallet \"side\"")).expect("side is noted");
-            assert!(side.contains("does not hold a parcel hash. Nothing was changed."), "{:?}: {}", noted_in, side);
+            pallet_ref_heads(
+                &bay_utils::BayReadPolicy::Tolerate,
+                UserRefs::Only,
+                noted_in,
+                &mut degraded,
+                &mut unread,
+            )
+            .unwrap();
+            assert_eq!(
+                unread,
+                vec!["side".to_string(), "@kv".to_string(), "@tags".to_string()],
+                "{:?}",
+                degraded
+            );
+            let side = degraded
+                .iter()
+                .find(|note| note.contains("the ref of pallet \"side\""))
+                .expect("side is noted");
+            assert!(
+                side.contains("does not hold a parcel hash. Nothing was changed."),
+                "{:?}: {}",
+                noted_in,
+                side
+            );
             assert_eq!(side.contains(heal_step), heal_named, "{:?}: {}", noted_in, side);
-            let tags = degraded.iter().find(|note| note.contains("the ref of pallet \"@tags\"")).expect("@tags is noted");
+            let tags = degraded
+                .iter()
+                .find(|note| note.contains("the ref of pallet \"@tags\""))
+                .expect("@tags is noted");
             assert!(tags.contains(backup_step), "{:?}: {}", noted_in, tags);
-            let kv = degraded.iter().find(|note| note.contains("the ref of pallet \"@kv\" could not be read")).expect("@kv is noted");
-            assert!(kv.contains("does not hold a parcel hash. Nothing was changed."), "{:?}: {}", noted_in, kv);
+            let kv = degraded
+                .iter()
+                .find(|note| note.contains("the ref of pallet \"@kv\" could not be read"))
+                .expect("@kv is noted");
+            assert!(
+                kv.contains("does not hold a parcel hash. Nothing was changed."),
+                "{:?}: {}",
+                noted_in,
+                kv
+            );
             assert_eq!(kv.contains(heal_step), heal_named, "{:?}: {}", noted_in, kv);
         }
     }
@@ -9504,8 +11623,12 @@ mod tests {
                     // original, un-normalized strings so a real failure stays readable.
                     let normalized_message = message.replace('\\', "/");
                     let normalized_needle = needle.replace('\\', "/");
-                    assert!(normalized_message.contains(&normalized_needle),
-                        "expected {:?} in message: {}", needle, message);
+                    assert!(
+                        normalized_message.contains(&normalized_needle),
+                        "expected {:?} in message: {}",
+                        needle,
+                        message
+                    );
                 }
             }
             other => panic!("expected a DurabilityTaint refusal, got {:?}", other),
@@ -9519,7 +11642,10 @@ mod tests {
     fn plant_torn_taint(forklift_root: &Path, surviving_lines: &[&str]) {
         let taint_dir = forklift_root.join("taint");
         std::fs::create_dir_all(&taint_dir).unwrap();
-        let mut content = format!("{}\n", record_utils::header(taint_utils::TAINT_RECORD, taint_utils::TAINT_VERSION));
+        let mut content = format!(
+            "{}\n",
+            record_utils::header(taint_utils::TAINT_RECORD, taint_utils::TAINT_VERSION)
+        );
         for line in surviving_lines {
             content.push_str(line);
             content.push('\n');
@@ -9532,9 +11658,9 @@ mod tests {
     /// `tests::a_present_but_corrupt_pallet_head_fails_the_walk_loudly` already uses, reused here
     /// for the §8.3 corrupt-present fixtures. Returns the root-relative path.
     fn write_corrupt_loose_object(forklift_root: &Path, hash: &str) -> PathBuf {
-        let mismatched_bytes = zstd::encode_all(
-            b"these bytes do not correspond to this hash at all".as_slice(), 0,
-        ).unwrap();
+        let mismatched_bytes =
+            zstd::encode_all(b"these bytes do not correspond to this hash at all".as_slice(), 0)
+                .unwrap();
         let (folder, file_name) = file_utils::get_path_for_object(hash).unwrap();
         std::fs::create_dir_all(&folder).unwrap();
         let absolute = PathBuf::from(&folder).join(&file_name);
@@ -9558,7 +11684,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
         let forklift = forklift_root();
 
@@ -9567,7 +11695,9 @@ mod tests {
         // bait for a future write), and it must not, by itself, cause any dangling report.
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::model::blob::Blob;
-        let mut blob_object = LooseObjectBuilder::build_blob(&Blob { content: b"an intact, unreferenced object".to_vec() });
+        let mut blob_object = LooseObjectBuilder::build_blob(&Blob {
+            content: b"an intact, unreferenced object".to_vec(),
+        });
         blob_object.store().unwrap();
 
         // Torn: no terminator at all (an empty file, or any content missing "END\n" as its exact
@@ -9575,7 +11705,8 @@ mod tests {
         plant_torn_taint(&forklift, &[]);
         assert!(taint_utils::read_taints(&forklift).unwrap().torn, "sanity: the fixture is torn");
 
-        let outcome = run_heal().expect("a torn taint over a fully intact store must clear, not refuse");
+        let outcome =
+            run_heal().expect("a torn taint over a fully intact store must clear, not refuse");
         assert!(outcome.was_tainted);
 
         let state = taint_utils::read_taints(&forklift).unwrap();
@@ -9588,12 +11719,17 @@ mod tests {
 
     /// Enter a fresh Full warehouse with a position, for the torn-rescan fixtures below.
     fn enter_torn_root(name: &str) -> (PathBuf, crate::globals::StorageRootScope) {
-        let root = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-{}-{}", name, std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let scope = crate::globals::StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
         (root, scope)
     }
@@ -9618,18 +11754,29 @@ mod tests {
         plant_complete_taint(&forklift, &["mirror-roots"]);
         assert!(taint_utils::read_taints(&forklift).unwrap().torn, "sanity: the fixture is torn");
 
-        let error = run_heal().expect_err("a torn rescan must not clear over recorded paths it cannot account for");
-        assert_durability_taint(&error, &[
-            "named by the taint record and no longer present: \"held-heads\"",
-            "named by the taint record and no longer present: \"pallets/gone\"",
-            "named by the taint record and no longer present: \"mirror-roots\"",
-            "named by the taint record and no longer present: \"objects/pack/gone.sigs\"",
-        ]);
+        let error = run_heal()
+            .expect_err("a torn rescan must not clear over recorded paths it cannot account for");
+        assert_durability_taint(
+            &error,
+            &[
+                "named by the taint record and no longer present: \"held-heads\"",
+                "named by the taint record and no longer present: \"pallets/gone\"",
+                "named by the taint record and no longer present: \"mirror-roots\"",
+                "named by the taint record and no longer present: \"objects/pack/gone.sigs\"",
+            ],
+        );
 
         let state = taint_utils::read_taints(&forklift).unwrap();
         assert!(!state.torn, "the replaced record is complete");
-        let expected: BTreeSet<PathBuf> = ["held-heads", "pallets/gone", "mirror-roots", "objects/pack/gone.sigs"].iter().map(PathBuf::from).collect();
-        assert_eq!(state.recorded, expected, "the replaced record keeps exactly the uncovered paths");
+        let expected: BTreeSet<PathBuf> =
+            ["held-heads", "pallets/gone", "mirror-roots", "objects/pack/gone.sigs"]
+                .iter()
+                .map(PathBuf::from)
+                .collect();
+        assert_eq!(
+            state.recorded, expected,
+            "the replaced record keeps exactly the uncovered paths"
+        );
         assert!(taint_utils::gate_check(&forklift).is_err(), "the gate must stand");
 
         // A second heal reads the replaced record as it reads any complete one. With the two
@@ -9640,10 +11787,21 @@ mod tests {
         let outcome = run_heal().expect("a complete record whose every path has a verdict clears");
         let restaged: BTreeSet<&str> = outcome.restaged.iter().map(String::as_str).collect();
         assert_eq!(restaged, BTreeSet::from(["held-heads", "mirror-roots"]), "{:?}", outcome);
-        let resolved: BTreeSet<String> = outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
-        assert_eq!(resolved, BTreeSet::from(["pallets/gone".to_string(), "objects/pack/gone.sigs".to_string()]), "{:?}", outcome);
-        assert!(outcome.notes.iter().any(|note| note.replace('\\', "/").starts_with("the signature table \"objects/pack/gone.sigs\" is gone")),
-            "the lost signature table must be noted: {:?}", outcome.notes);
+        let resolved: BTreeSet<String> =
+            outcome.resolved.iter().map(|path| path.replace('\\', "/")).collect();
+        assert_eq!(
+            resolved,
+            BTreeSet::from(["pallets/gone".to_string(), "objects/pack/gone.sigs".to_string()]),
+            "{:?}",
+            outcome
+        );
+        assert!(
+            outcome.notes.iter().any(|note| note
+                .replace('\\', "/")
+                .starts_with("the signature table \"objects/pack/gone.sigs\" is gone")),
+            "the lost signature table must be noted: {:?}",
+            outcome.notes
+        );
         let state = taint_utils::read_taints(&forklift).unwrap();
         assert!(!state.torn && state.recorded.is_empty(), "nothing may remain recorded");
 
@@ -9667,11 +11825,20 @@ mod tests {
 
         let outcome = run_heal().expect("a present uncovered path restages, so the rescan clears");
 
-        assert!(outcome.notes.iter().any(|note| note.contains("1 other path(s)") && note.contains("of which 1 were")),
-            "the rescan must restage the recorded path: {:?}", outcome.notes);
+        assert!(
+            outcome
+                .notes
+                .iter()
+                .any(|note| note.contains("1 other path(s)") && note.contains("of which 1 were")),
+            "the rescan must restage the recorded path: {:?}",
+            outcome.notes
+        );
         let state = taint_utils::read_taints(&forklift).unwrap();
         assert!(!state.torn && state.recorded.is_empty(), "nothing may remain recorded");
-        assert_eq!(std::fs::read(forklift.join("held-heads")).unwrap(), b"held heads, still present");
+        assert_eq!(
+            std::fs::read(forklift.join("held-heads")).unwrap(),
+            b"held heads, still present"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -9695,18 +11862,28 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
         let forklift = forklift_root();
 
         let redacted = "1".repeat(64);
         let tree = store_tree(&[("leak.env", &redacted, DirEntryType::Normal)]);
         let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: tree, parents: Vec::new(), actions: Vec::new(), description: None,
+            tree_hash: tree,
+            parents: Vec::new(),
+            actions: Vec::new(),
+            description: None,
         });
         parcel.store().unwrap();
-        pallet_utils::tests::update_pallet_head_unverified("main", None, &parcel.hash, &pallet_utils::RefPreconditions::NONE)
-            .unwrap();
+        pallet_utils::tests::update_pallet_head_unverified(
+            "main",
+            None,
+            &parcel.hash,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         crate::util::applied_redactions::apply_for_test(&[&redacted]);
 
         plant_torn_taint(&forklift, &[]);
@@ -9716,7 +11893,8 @@ mod tests {
             outcome.notes.iter().any(|note| note.starts_with(
                 "1 object(s) that redactions applied in this warehouse name are absent"
             )),
-            "{:?}", outcome.notes
+            "{:?}",
+            outcome.notes
         );
         assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty());
 
@@ -9732,7 +11910,11 @@ mod tests {
     /// red; drop them from its replacement-failure refusal → the second case is red.
     #[test]
     fn a_refusing_torn_rescan_carries_its_walk_notes() {
-        let cases: &[(&str, bool)] = &[("dangling", false), #[cfg(unix)] ("sync-fails", true)];
+        let cases: &[(&str, bool)] = &[
+            ("dangling", false),
+            #[cfg(unix)]
+            ("sync-fails", true),
+        ];
         for &(case, sync_fails) in cases {
             a_refusing_torn_rescan_carries_its_walk_notes_case(case, sync_fails);
         }
@@ -9747,23 +11929,36 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let root = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-torn-refusal-notes-{}-{}", case, std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-torn-refusal-notes-{}-{}",
+            case,
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
         let forklift = forklift_root();
 
         let redacted = "2".repeat(64);
         let tree = store_tree(&[("leak.env", &redacted, DirEntryType::Normal)]);
         let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: tree, parents: Vec::new(), actions: Vec::new(), description: None,
+            tree_hash: tree,
+            parents: Vec::new(),
+            actions: Vec::new(),
+            description: None,
         });
         parcel.store().unwrap();
-        pallet_utils::tests::update_pallet_head_unverified("main", None, &parcel.hash, &pallet_utils::RefPreconditions::NONE)
-            .unwrap();
+        pallet_utils::tests::update_pallet_head_unverified(
+            "main",
+            None,
+            &parcel.hash,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         crate::util::applied_redactions::apply_for_test(&[&redacted]);
 
         // The torn record still names a held-heads record that is gone: the rescan keeps it.
@@ -9772,7 +11967,9 @@ mod tests {
         let refused = {
             // The first sync of the taint folder is the remainder's own; the second is the one
             // after the torn record's removal.
-            let _fault = sync_fails.then(|| file_utils::SyncDirFaultGuard::failing_exactly_after(&forklift.join("taint"), 1));
+            let _fault = sync_fails.then(|| {
+                file_utils::SyncDirFaultGuard::failing_exactly_after(&forklift.join("taint"), 1)
+            });
             runtime.block_on(run(None)).expect_err("the rescan refuses")
         };
 
@@ -9784,7 +11981,9 @@ mod tests {
             refused.notes.iter().any(|note| note.starts_with(
                 "1 object(s) that redactions applied in this warehouse name are absent"
             )),
-            "{}: the refusal must carry the walk's redaction note: {:?}", case, refused.notes
+            "{}: the refusal must carry the walk's redaction note: {:?}",
+            case,
+            refused.notes
         );
         let state = taint_utils::read_taints(&forklift).unwrap();
         assert!(!state.torn, "{}: the torn record is replaced by the remainder", case);
@@ -9817,7 +12016,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
         let forklift = forklift_root();
 
@@ -9832,7 +12033,8 @@ mod tests {
             prior_genesis: None,
             adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         // Torn: no terminator at all — the store-wide rescan runs regardless of the (untrusted)
         // recorded set.
@@ -9841,14 +12043,16 @@ mod tests {
 
         let outcome = run_heal().expect(
             "a torn taint must clear when the only trust-pin root is a hash this store never \
-             held — a never-held pin is a gap, not a dangling reference"
+             held — a never-held pin is a gap, not a dangling reference",
         );
         assert!(outcome.was_tainted);
 
         let state = taint_utils::read_taints(&forklift).unwrap();
         assert!(!state.torn, "the taint must no longer be torn after a clean rescan");
-        assert!(state.recorded.is_empty(),
-            "the never-held pin must not be folded into the remainder as a dangling reference");
+        assert!(
+            state.recorded.is_empty(),
+            "the never-held pin must not be folded into the remainder as a dangling reference"
+        );
 
         // THE POSITIVE SIDE of `HealReport::notes`'s narrowed promise. Its sibling
         // `heal_reports_no_pin_note_when_nothing_this_run_needed_the_closure_walk` asserts only
@@ -9857,9 +12061,11 @@ mod tests {
         // suite would stay green, leaving the doc comment — and the committed JSON schema that
         // mirrors it — with no falsifier at all. This is that fixture: a Gap pin the store never
         // held, on the rescan path, which is exactly when the note must be produced.
-        assert!(outcome.notes.iter().any(|note| note.contains(&never_held)),
+        assert!(
+            outcome.notes.iter().any(|note| note.contains(&never_held)),
             "the run must NAME the never-held pin it tolerated, or clearing silently hides the \
-             very state the next `forklift audit` will refuse over: {:?}", outcome.notes
+             very state the next `forklift audit` will refuse over: {:?}",
+            outcome.notes
         );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
@@ -9880,7 +12086,10 @@ mod tests {
             haul_heads: vec![hash(4)],
             tombstone_heads: vec![hash(5)],
             mirror_roots: vec![hash(6)],
-            pin_parcels: vec![(hash(7), office_utils::PinAbsencePolicy::Loss), (hash(8), office_utils::PinAbsencePolicy::Gap)],
+            pin_parcels: vec![
+                (hash(7), office_utils::PinAbsencePolicy::Loss),
+                (hash(8), office_utils::PinAbsencePolicy::Gap),
+            ],
             shard_leaves: vec![(hash(9), DirEntryType::Normal)],
             degraded: vec!["a note".to_string()],
             unread_refs: vec!["side".to_string()],
@@ -9907,12 +12116,24 @@ mod tests {
         let (root, _scope) = enter_torn_root("copy-heads-tolerate");
         let forklift = forklift_root();
 
-        let tree = store_tree(&[("a.txt", &store_blob("only a lost tree holds me\n"), DirEntryType::Normal)]);
-        let mut orphan = crate::builder::object::loose_object_builder::LooseObjectBuilder::build_parcel(&crate::model::parcel::Parcel {
-            tree_hash: tree.clone(), parents: Vec::new(), actions: Vec::new(), description: Some("orphan".to_string()),
-        });
+        let tree = store_tree(&[(
+            "a.txt",
+            &store_blob("only a lost tree holds me\n"),
+            DirEntryType::Normal,
+        )]);
+        let mut orphan =
+            crate::builder::object::loose_object_builder::LooseObjectBuilder::build_parcel(
+                &crate::model::parcel::Parcel {
+                    tree_hash: tree.clone(),
+                    parents: Vec::new(),
+                    actions: Vec::new(),
+                    description: Some("orphan".to_string()),
+                },
+            );
         orphan.store().unwrap();
-        let copy = pallet_utils::copy_durable_path(pallet_utils::PalletNamespace::User, "lost").as_path().to_path_buf();
+        let copy = pallet_utils::copy_durable_path(pallet_utils::PalletNamespace::User, "lost")
+            .as_path()
+            .to_path_buf();
         std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
         std::fs::write(&copy, format!("{}\n", orphan.hash)).unwrap();
 
@@ -9929,9 +12150,15 @@ mod tests {
         plant_complete_taint(&forklift, &[relative.to_string_lossy().as_ref()]);
 
         match run_heal() {
-            Ok(outcome) if outcome.was_tainted && taint_utils::read_taints(&forklift).unwrap().recorded.is_empty() => {}
-            Ok(outcome) => failures.push(format!("heal kept the taint on the copy's lost tree: {:?}", outcome)),
-            Err(error) => failures.push(format!("heal refused over the copy's lost tree: {}", error)),
+            Ok(outcome)
+                if outcome.was_tainted
+                    && taint_utils::read_taints(&forklift).unwrap().recorded.is_empty() => {}
+            Ok(outcome) => {
+                failures.push(format!("heal kept the taint on the copy's lost tree: {:?}", outcome))
+            }
+            Err(error) => {
+                failures.push(format!("heal refused over the copy's lost tree: {}", error))
+            }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
 
@@ -9957,16 +12184,22 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
-
-        let mut tree_object = LooseObjectBuilder::build_tree(
-            &TreeItem::new(String::new(), String::new(), DirEntryType::Tree),
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
         );
+
+        let mut tree_object = LooseObjectBuilder::build_tree(&TreeItem::new(
+            String::new(),
+            String::new(),
+            DirEntryType::Tree,
+        ));
         tree_object.store().unwrap();
         let lost_parent = "b".repeat(64);
         let mut proposed = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: tree_object.hash.clone(), parents: vec![lost_parent.clone()],
-            actions: Vec::new(), description: None,
+            tree_hash: tree_object.hash.clone(),
+            parents: vec![lost_parent.clone()],
+            actions: Vec::new(),
+            description: None,
         });
         proposed.store().unwrap();
 
@@ -9981,12 +12214,21 @@ mod tests {
             tombstone_heads: Vec::new(),
             mirror_roots: Vec::new(),
             shard_referenced: Vec::new(),
-            degraded_sources: Vec::new(), unread_refs: Vec::new(),
+            degraded_sources: Vec::new(),
+            unread_refs: Vec::new(),
         };
         let mut reported: Vec<String> = Vec::new();
         {
             let mut sink = |hash: &str, _: bool| reported.push(hash.to_string());
-            walk_closure_for(&BTreeSet::new(), &roots, &BTreeSet::new(), &PathScope::full(), None, Some(&mut sink)).unwrap();
+            walk_closure_for(
+                &BTreeSet::new(),
+                &roots,
+                &BTreeSet::new(),
+                &PathScope::full(),
+                None,
+                Some(&mut sink),
+            )
+            .unwrap();
         }
         assert_eq!(reported, vec![lost_parent.clone()]);
 
@@ -10008,7 +12250,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         let lost = "c".repeat(64);
         let roots = WalkRoots {
@@ -10021,12 +12265,21 @@ mod tests {
             tombstone_heads: vec![lost.clone()],
             mirror_roots: Vec::new(),
             shard_referenced: Vec::new(),
-            degraded_sources: Vec::new(), unread_refs: Vec::new(),
+            degraded_sources: Vec::new(),
+            unread_refs: Vec::new(),
         };
         let mut reported: Vec<String> = Vec::new();
         {
             let mut sink = |hash: &str, _: bool| reported.push(hash.to_string());
-            walk_closure_for(&BTreeSet::new(), &roots, &BTreeSet::new(), &PathScope::full(), None, Some(&mut sink)).unwrap();
+            walk_closure_for(
+                &BTreeSet::new(),
+                &roots,
+                &BTreeSet::new(),
+                &PathScope::full(),
+                None,
+                Some(&mut sink),
+            )
+            .unwrap();
         }
         assert_eq!(reported, vec![lost]);
 
@@ -10056,18 +12309,24 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
-
-        let mut tree_object = LooseObjectBuilder::build_tree(
-            &TreeItem::new(String::new(), String::new(), DirEntryType::Tree),
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
         );
+
+        let mut tree_object = LooseObjectBuilder::build_tree(&TreeItem::new(
+            String::new(),
+            String::new(),
+            DirEntryType::Tree,
+        ));
         tree_object.store().unwrap();
 
         // A present parcel only a tag names, whose parent was never held.
         let lost_parent = "b".repeat(64);
         let mut tagged_object = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: tree_object.hash.clone(), parents: vec![lost_parent.clone()],
-            actions: Vec::new(), description: None,
+            tree_hash: tree_object.hash.clone(),
+            parents: vec![lost_parent.clone()],
+            actions: Vec::new(),
+            description: None,
         });
         tagged_object.store().unwrap();
         let tagged = tagged_object.hash.clone();
@@ -10086,35 +12345,59 @@ mod tests {
             tombstone_heads: Vec::new(),
             mirror_roots: Vec::new(),
             shard_referenced: Vec::new(),
-            degraded_sources: Vec::new(), unread_refs: Vec::new(),
+            degraded_sources: Vec::new(),
+            unread_refs: Vec::new(),
         };
         let mut reported: Vec<String> = Vec::new();
         let outcome = {
             let mut sink = |hash: &str, _: bool| reported.push(hash.to_string());
-            walk_closure_for(&BTreeSet::new(), &roots, &BTreeSet::new(), &PathScope::full(), None, Some(&mut sink))
-                .expect("tag subjects must never abort the walk")
+            walk_closure_for(
+                &BTreeSet::new(),
+                &roots,
+                &BTreeSet::new(),
+                &PathScope::full(),
+                None,
+                Some(&mut sink),
+            )
+            .expect("tag subjects must never abort the walk")
         };
 
-        assert!(reported.is_empty(), "nothing only a tag reaches may be reported; got {:?}", reported);
+        assert!(
+            reported.is_empty(),
+            "nothing only a tag reaches may be reported; got {:?}",
+            reported
+        );
         assert_eq!(
             outcome.never_held_tags,
-            vec![
-                ("v1.0".to_string(), absent.clone(), TagGap::Absent),
-            ],
+            vec![("v1.0".to_string(), absent.clone(), TagGap::Absent),],
         );
 
         let targets: BTreeSet<String> = [absent.clone(), lost_parent.clone()].into_iter().collect();
-        let targeted = walk_closure_for(&targets, &roots, &BTreeSet::new(), &PathScope::full(), None, None)
-            .expect("the targeted walk runs");
+        let targeted =
+            walk_closure_for(&targets, &roots, &BTreeSet::new(), &PathScope::full(), None, None)
+                .expect("the targeted walk runs");
         assert!(
             targeted.referenced.is_empty(),
-            "a target only a tag reaches must not be referenced; got {:?}", targeted.referenced
+            "a target only a tag reaches must not be referenced; got {:?}",
+            targeted.referenced
         );
 
-        let note = never_held_tag_note("v1.0", &absent, &TagGap::Unchecked("bad \x1b[2K disk".to_string()));
-        assert!(!note.chars().any(|c| c.is_control()), "a probe error must be sanitized: {:?}", note);
+        let note = never_held_tag_note(
+            "v1.0",
+            &absent,
+            &TagGap::Unchecked("bad \x1b[2K disk".to_string()),
+        );
+        assert!(
+            !note.chars().any(|c| c.is_control()),
+            "a probe error must be sanitized: {:?}",
+            note
+        );
         let note = tags_unread_note("bad \x1b[2K record");
-        assert!(!note.chars().any(|c| c.is_control()), "a quoted record must be sanitized: {:?}", note);
+        assert!(
+            !note.chars().any(|c| c.is_control()),
+            "a quoted record must be sanitized: {:?}",
+            note
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -10141,7 +12424,8 @@ mod tests {
     /// returns `Ok` with `recorded: []` instead of refusing → both assertions below go red
     /// (confirmed by hand: reverting produces exactly that, for both boundary orderings).
     #[test]
-    fn a_lost_parcel_reachable_both_as_its_own_boundary_pin_and_as_a_present_sibling_pins_parent_is_still_reported() {
+    fn a_lost_parcel_reachable_both_as_its_own_boundary_pin_and_as_a_present_sibling_pins_parent_is_still_reported()
+     {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::globals::StorageRootScope;
         use crate::model::parcel::Parcel;
@@ -10156,7 +12440,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
         let forklift = forklift_root();
 
@@ -10171,7 +12457,10 @@ mod tests {
         // and lost", never a pallet ref, reachable only through the boundary and P1's own parent
         // list.
         let mut p2_object = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash: tree_hash.clone(), parents: Vec::new(), actions: Vec::new(), description: None,
+            tree_hash: tree_hash.clone(),
+            parents: Vec::new(),
+            actions: Vec::new(),
+            description: None,
         });
         p2_object.store().unwrap();
         let p2_hash = p2_object.hash.clone();
@@ -10183,7 +12472,10 @@ mod tests {
         // P1: present, and its own parent IS P2 — a genuine ancestry edge to the same hash the
         // boundary also declares.
         let mut p1_object = LooseObjectBuilder::build_parcel(&Parcel {
-            tree_hash, parents: vec![p2_hash.clone()], actions: Vec::new(), description: None,
+            tree_hash,
+            parents: vec![p2_hash.clone()],
+            actions: Vec::new(),
+            description: None,
         });
         p1_object.store().unwrap();
         let p1_hash = p1_object.hash;
@@ -10198,7 +12490,8 @@ mod tests {
             prior_genesis: None,
             adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         plant_torn_taint(&forklift, &[]);
         assert!(taint_utils::read_taints(&forklift).unwrap().torn, "sanity: the fixture is torn");
@@ -10207,17 +12500,19 @@ mod tests {
             "a lost parcel reachable both as its own boundary pin AND as a present sibling \
              pin's genuine parent must still be reported dangling — the ancestry edge is a real \
              local reference, and the gap rule must never suppress it just because the SAME hash \
-             also happens to be independently declared as a boundary pin"
+             also happens to be independently declared as a boundary pin",
         );
         assert_durability_taint(&error, &[p2_hash.as_str()]);
 
         let state = taint_utils::read_taints(&forklift).unwrap();
         assert!(!state.torn, "the taint must no longer be torn — the rescan resolved its scope");
         let expected: BTreeSet<PathBuf> = [p2_relative].into_iter().collect();
-        assert_eq!(state.recorded, expected,
+        assert_eq!(
+            state.recorded, expected,
             "the remainder must name exactly P2's loose path — reached via P1's genuine \
              ancestry, never silently swallowed by the gap rule for P2's OWN boundary \
-             declaration");
+             declaration"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -10248,12 +12543,17 @@ mod tests {
         taint_utils::activate();
 
         for named_in in ["adopts", "replaced"] {
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-lost-{}-{}", named_in, std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-lost-{}-{}",
+                named_in,
+                std::process::id()
+            ));
             let _ = crate::util::file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             crate::util::pallet_utils::create_position_if_not_exists().unwrap();
             let forklift = forklift_root();
 
@@ -10264,7 +12564,10 @@ mod tests {
             // The adopted office head: stored once (a real, content-addressed hash — this warehouse
             // genuinely held it, matching `adopts`'s own re-genesis provenance), then lost.
             let mut adopted_object = LooseObjectBuilder::build_parcel(&Parcel {
-                tree_hash: tree_object.hash, parents: Vec::new(), actions: Vec::new(), description: None,
+                tree_hash: tree_object.hash,
+                parents: Vec::new(),
+                actions: Vec::new(),
+                description: None,
             });
             adopted_object.store().unwrap();
             let adopted_hash = adopted_object.hash.clone();
@@ -10280,26 +12583,39 @@ mod tests {
                 prior_genesis: None,
                 adopts: (named_in == "adopts").then(|| adopted_hash.clone()),
                 replaced: (named_in == "replaced")
-                    .then(|| office_utils::ReplacedAnchor { genesis: "1".repeat(64), adopted: adopted_hash.clone() })
+                    .then(|| office_utils::ReplacedAnchor {
+                        genesis: "1".repeat(64),
+                        adopted: adopted_hash.clone(),
+                    })
                     .into_iter()
                     .collect(),
-            }).unwrap();
+            })
+            .unwrap();
 
             plant_torn_taint(&forklift, &[]);
-            assert!(taint_utils::read_taints(&forklift).unwrap().torn, "sanity: the fixture is torn");
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().torn,
+                "sanity: the fixture is torn"
+            );
 
             let error = run_heal().expect_err(
                 "a lost `adopts` target must be reported dangling — this warehouse's own commands \
                  set it, so its absence is genuine local loss, not a legitimately-never-fetched \
-                 boundary snapshot"
+                 boundary snapshot",
             );
             assert_durability_taint(&error, &[adopted_hash.as_str()]);
 
             let state = taint_utils::read_taints(&forklift).unwrap();
-            assert!(!state.torn, "the taint must no longer be torn — the rescan resolved its scope");
+            assert!(
+                !state.torn,
+                "the taint must no longer be torn — the rescan resolved its scope"
+            );
             let expected: BTreeSet<PathBuf> = [adopted_relative].into_iter().collect();
-            assert_eq!(state.recorded, expected,
-                "{}: the remainder must name exactly the lost head's loose path", named_in);
+            assert_eq!(
+                state.recorded, expected,
+                "{}: the remainder must name exactly the lost head's loose path",
+                named_in
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -10325,16 +12641,21 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let root = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-torn-dangling-remainder-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-torn-dangling-remainder-{}",
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
         let forklift = forklift_root();
 
-        let mut blob_object = LooseObjectBuilder::build_blob(&Blob { content: b"blob B's content".to_vec() });
+        let mut blob_object =
+            LooseObjectBuilder::build_blob(&Blob { content: b"blob B's content".to_vec() });
         blob_object.store().unwrap();
         let b_hash = blob_object.hash.clone();
         let (folder, file_name) = file_utils::get_path_for_object(&b_hash).unwrap();
@@ -10342,7 +12663,11 @@ mod tests {
         let b_relative = b_absolute.strip_prefix(&forklift).unwrap().to_path_buf();
 
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        root_tree.add_child(TreeItem::new("b.txt".to_string(), b_hash.clone(), DirEntryType::Normal));
+        root_tree.add_child(TreeItem::new(
+            "b.txt".to_string(),
+            b_hash.clone(),
+            DirEntryType::Normal,
+        ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
         tree_object.store().unwrap();
 
@@ -10359,7 +12684,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // B vanishes — the crash-lost dentry this whole mechanism exists for.
         crate::util::file_utils::remove_file(&b_absolute).unwrap();
@@ -10370,8 +12696,9 @@ mod tests {
         plant_torn_taint(&forklift, &[&unrelated]);
         assert!(taint_utils::read_taints(&forklift).unwrap().torn, "sanity: the fixture is torn");
 
-        let error = run_heal()
-            .expect_err("a torn taint over a store with a genuinely dangling reference must not clear");
+        let error = run_heal().expect_err(
+            "a torn taint over a store with a genuinely dangling reference must not clear",
+        );
         // The refusal message names the dangling *hash* (matching `resolve_the_rest`'s own
         // "vanished and still referenced" wording); the exact-path assertion below (on the
         // on-disk remainder itself, which the taint schema records as paths) is the stronger,
@@ -10381,8 +12708,10 @@ mod tests {
         let state = taint_utils::read_taints(&forklift).unwrap();
         assert!(!state.torn, "the taint must no longer be torn — the rescan resolved its scope");
         let expected: BTreeSet<PathBuf> = [b_relative].into_iter().collect();
-        assert_eq!(state.recorded, expected,
-            "the remainder must name exactly B's loose path — not empty, and not the whole store");
+        assert_eq!(
+            state.recorded, expected,
+            "the remainder must name exactly B's loose path — not empty, and not the whole store"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -10402,7 +12731,8 @@ mod tests {
     ///    `torn_rescan_dangling_refusal` — the `"still unresolved"` substring assertion below
     ///    (unique to the latter) goes red.
     #[test]
-    fn torn_taint_corrupt_present_is_unconditional_remainder_and_never_aborts_on_a_corrupt_reachable_tree() {
+    fn torn_taint_corrupt_present_is_unconditional_remainder_and_never_aborts_on_a_corrupt_reachable_tree()
+     {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::globals::StorageRootScope;
         use crate::model::parcel::Parcel;
@@ -10416,7 +12746,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
         let forklift = forklift_root();
 
@@ -10432,7 +12764,9 @@ mod tests {
 
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root_tree.add_child(TreeItem::new(
-            "corrupt-sub".to_string(), corrupt_tree_hash.clone(), DirEntryType::Tree,
+            "corrupt-sub".to_string(),
+            corrupt_tree_hash.clone(),
+            DirEntryType::Tree,
         ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
         tree_object.store().unwrap();
@@ -10450,27 +12784,34 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // Torn; the surviving prefix is irrelevant here (empty) — directory-driven step 1 finds
         // both corrupt objects regardless of what the torn record itself happens to name.
         plant_torn_taint(&forklift, &[]);
         assert!(taint_utils::read_taints(&forklift).unwrap().torn, "sanity: the fixture is torn");
 
-        let error = run_heal()
-            .expect_err("a corrupt-present object must never let a torn taint clear");
-        assert_durability_taint(&error, &[
-            "still unresolved",
-            orphan_relative.to_string_lossy().as_ref(),
-            corrupt_tree_relative.to_string_lossy().as_ref(),
-        ]);
+        let error =
+            run_heal().expect_err("a corrupt-present object must never let a torn taint clear");
+        assert_durability_taint(
+            &error,
+            &[
+                "still unresolved",
+                orphan_relative.to_string_lossy().as_ref(),
+                corrupt_tree_relative.to_string_lossy().as_ref(),
+            ],
+        );
 
         let state = taint_utils::read_taints(&forklift).unwrap();
         assert!(!state.torn);
-        let expected: BTreeSet<PathBuf> = [orphan_relative, corrupt_tree_relative].into_iter().collect();
-        assert_eq!(state.recorded, expected,
+        let expected: BTreeSet<PathBuf> =
+            [orphan_relative, corrupt_tree_relative].into_iter().collect();
+        assert_eq!(
+            state.recorded, expected,
             "the remainder must name exactly the two corrupt objects — nothing more (never the \
-            whole store — the walk must not have aborted), nothing less (never empty)");
+            whole store — the walk must not have aborted), nothing less (never empty)"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -10540,12 +12881,15 @@ mod tests {
         /// this test forever.
         fn wait(&self) {
             let seen = self.unserved_seen.lock().unwrap_or_else(|p| p.into_inner());
-            let (_guard, result) = self.condvar
+            let (_guard, result) = self
+                .condvar
                 .wait_timeout_while(seen, std::time::Duration::from_secs(5), |seen| !*seen)
                 .unwrap_or_else(|p| p.into_inner());
-            assert!(!result.timed_out(),
+            assert!(
+                !result.timed_out(),
                 "the gate's paired request never arrived within the 5s bound — the fake remote \
-                would otherwise hang this test forever");
+                would otherwise hang this test forever"
+            );
         }
     }
 
@@ -10634,7 +12978,10 @@ mod tests {
                 let _ = stream.write_all(bytes);
             }
             None => {
-                let _ = write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
             }
         }
         let _ = stream.flush();
@@ -10660,7 +13007,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         let hash = "a".repeat(64);
@@ -10673,22 +13022,28 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse).unwrap();
+        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse)
+            .unwrap();
 
         plant_complete_taint(&forklift, &[relative.to_string_lossy().as_ref()]);
 
-        let error = run_heal()
-            .expect_err("an unrecovered corrupt object must never let the taint clear");
-        assert_durability_taint(&error, &[
-            "cannot be read back verified",
-            "content-addressing violated",
-            relative.to_string_lossy().as_ref(),
-        ]);
+        let error =
+            run_heal().expect_err("an unrecovered corrupt object must never let the taint clear");
+        assert_durability_taint(
+            &error,
+            &[
+                "cannot be read back verified",
+                "content-addressing violated",
+                relative.to_string_lossy().as_ref(),
+            ],
+        );
 
         let after = std::fs::read(forklift.join(&relative)).unwrap();
-        assert_eq!(before, after,
+        assert_eq!(
+            before, after,
             "the corrupt object's bytes must be byte-for-byte untouched when the fetch that was \
-            supposed to replace them never even connected");
+            supposed to replace them never even connected"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -10711,7 +13066,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         let hash_a = "a".repeat(64);
@@ -10724,24 +13081,31 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse).unwrap();
+        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse)
+            .unwrap();
 
-        plant_complete_taint(&forklift, &[
-            relative_a.to_string_lossy().as_ref(),
-            relative_b.to_string_lossy().as_ref(),
-        ]);
+        plant_complete_taint(
+            &forklift,
+            &[relative_a.to_string_lossy().as_ref(), relative_b.to_string_lossy().as_ref()],
+        );
 
-        let error = run_heal()
-            .expect_err("neither unrecovered corrupt object may let the taint clear");
-        assert_durability_taint(&error, &[
-            relative_a.to_string_lossy().as_ref(),
-            relative_b.to_string_lossy().as_ref(),
-        ]);
+        let error =
+            run_heal().expect_err("neither unrecovered corrupt object may let the taint clear");
+        assert_durability_taint(
+            &error,
+            &[relative_a.to_string_lossy().as_ref(), relative_b.to_string_lossy().as_ref()],
+        );
 
-        assert_eq!(before_a, std::fs::read(forklift.join(&relative_a)).unwrap(),
-            "the first corrupt object's bytes must be untouched");
-        assert_eq!(before_b, std::fs::read(forklift.join(&relative_b)).unwrap(),
-            "the second corrupt object's bytes must be untouched");
+        assert_eq!(
+            before_a,
+            std::fs::read(forklift.join(&relative_a)).unwrap(),
+            "the first corrupt object's bytes must be untouched"
+        );
+        assert_eq!(
+            before_b,
+            std::fs::read(forklift.join(&relative_b)).unwrap(),
+            "the second corrupt object's bytes must be untouched"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -10765,25 +13129,32 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
-        let good_content = crate::util::object_utils::blob_bytes(b"the genuinely correct content for this object");
+        let good_content =
+            crate::util::object_utils::blob_bytes(b"the genuinely correct content for this object");
         let hash = object_utils::hash_object_bytes(&good_content);
         let relative = write_corrupt_loose_object(&forklift, &hash);
 
         let mut objects = HashMap::new();
         objects.insert(hash.clone(), good_content.clone());
         let url = start_object_remote(objects);
-        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse).unwrap();
+        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse)
+            .unwrap();
 
         plant_complete_taint(&forklift, &[relative.to_string_lossy().as_ref()]);
 
-        let outcome = run_heal()
-            .expect("a corrupt object a reachable remote actually has must be recovered");
+        let outcome =
+            run_heal().expect("a corrupt object a reachable remote actually has must be recovered");
         let relative_display = relative.to_string_lossy().into_owned();
-        assert!(outcome.resolved.iter().any(|r| r == &relative_display),
-            "the recovered object's path must be named in `resolved`: {:?}", outcome.resolved);
+        assert!(
+            outcome.resolved.iter().any(|r| r == &relative_display),
+            "the recovered object's path must be named in `resolved`: {:?}",
+            outcome.resolved
+        );
 
         let stored = std::fs::read(forklift.join(&relative)).unwrap();
         // Trusted bytes: this test's own fixture content, read back to check the recovery.
@@ -10816,11 +13187,15 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
-        let good_a = crate::util::object_utils::blob_bytes(b"the first genuinely correct object's content");
-        let good_b = crate::util::object_utils::blob_bytes(b"the second genuinely correct object's content");
+        let good_a =
+            crate::util::object_utils::blob_bytes(b"the first genuinely correct object's content");
+        let good_b =
+            crate::util::object_utils::blob_bytes(b"the second genuinely correct object's content");
         let hash_a = object_utils::hash_object_bytes(&good_a);
         let hash_b = object_utils::hash_object_bytes(&good_b);
         let relative_a = write_corrupt_loose_object(&forklift, &hash_a);
@@ -10830,12 +13205,13 @@ mod tests {
         objects.insert(hash_a.clone(), good_a.clone());
         objects.insert(hash_b.clone(), good_b.clone());
         let url = start_object_remote(objects);
-        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse).unwrap();
+        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse)
+            .unwrap();
 
-        plant_complete_taint(&forklift, &[
-            relative_a.to_string_lossy().as_ref(),
-            relative_b.to_string_lossy().as_ref(),
-        ]);
+        plant_complete_taint(
+            &forklift,
+            &[relative_a.to_string_lossy().as_ref(), relative_b.to_string_lossy().as_ref()],
+        );
 
         let outcome = run_heal()
             .expect("both corrupt objects a reachable remote actually has must be recovered");
@@ -10844,10 +13220,9 @@ mod tests {
         assert!(outcome.resolved.iter().any(|r| r == &display_a), "{:?}", outcome.resolved);
         assert!(outcome.resolved.iter().any(|r| r == &display_b), "{:?}", outcome.resolved);
 
-        for (relative, hash, good) in [
-            (&relative_a, &hash_a, &good_a),
-            (&relative_b, &hash_b, &good_b),
-        ] {
+        for (relative, hash, good) in
+            [(&relative_a, &hash_a, &good_a), (&relative_b, &hash_b, &good_b)]
+        {
             let stored = std::fs::read(forklift.join(relative)).unwrap();
             // Trusted bytes: this test's own fixture content, read back to check the recovery.
             #[allow(clippy::disallowed_methods)]
@@ -10885,10 +13260,13 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
-        let good_served = crate::util::object_utils::blob_bytes(b"the object the remote actually has");
+        let good_served =
+            crate::util::object_utils::blob_bytes(b"the object the remote actually has");
         let hash_served = object_utils::hash_object_bytes(&good_served);
         let relative_served = write_corrupt_loose_object(&forklift, &hash_served);
 
@@ -10905,17 +13283,24 @@ mod tests {
         // the exact window a pre-fix, abort-on-first-error `join_all` would use to cancel it
         // before it force-stores. See `ResponseGate`'s own doc for why this is not a fully
         // deterministic wait and what residual race remains even with it.
-        let url = start_object_remote_with_gate(objects, Some(GatedResponse {
-            served_hash: hash_served.clone(),
-            signal_hash: hash_unserved.clone(),
-            gate: ResponseGate::new(),
-        }));
-        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse).unwrap();
+        let url = start_object_remote_with_gate(
+            objects,
+            Some(GatedResponse {
+                served_hash: hash_served.clone(),
+                signal_hash: hash_unserved.clone(),
+                gate: ResponseGate::new(),
+            }),
+        );
+        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse)
+            .unwrap();
 
-        plant_complete_taint(&forklift, &[
-            relative_served.to_string_lossy().as_ref(),
-            relative_unserved.to_string_lossy().as_ref(),
-        ]);
+        plant_complete_taint(
+            &forklift,
+            &[
+                relative_served.to_string_lossy().as_ref(),
+                relative_unserved.to_string_lossy().as_ref(),
+            ],
+        );
 
         let error = run_heal()
             .expect_err("the unserved object's persisting corruption must keep the run refusing");
@@ -10923,17 +13308,17 @@ mod tests {
         // The unserved object's own dangling line must carry its own fetch failure, not just the
         // generic remote-consultation wording — pins `fetch_corrupt_replacements`'s per-hash
         // failure map actually reaching the refusal text.
-        assert_durability_taint(&error, &[
-            "the automatic refetch of this object failed",
-            "404",
-        ]);
+        assert_durability_taint(&error, &["the automatic refetch of this object failed", "404"]);
 
         // The served object must be genuinely recovered on disk...
         let stored = std::fs::read(forklift.join(&relative_served)).unwrap();
         // Trusted bytes: this test's own fixture content, read back to check the recovery.
         #[allow(clippy::disallowed_methods)]
         let decompressed = zstd::stream::decode_all(stored.as_slice()).unwrap();
-        assert_eq!(decompressed, good_served, "the served object's stored bytes must now be the real content");
+        assert_eq!(
+            decompressed, good_served,
+            "the served object's stored bytes must now be the real content"
+        );
         object_utils::verify_object_bytes(&hash_served, &decompressed)
             .expect("the served object's on-disk bytes must content-verify");
 
@@ -10942,13 +13327,18 @@ mod tests {
         let state = taint_utils::read_taints(&forklift).unwrap();
         assert!(!state.torn);
         let expected: BTreeSet<PathBuf> = [relative_unserved.clone()].into_iter().collect();
-        assert_eq!(state.recorded, expected,
-            "the served object must be cleared from the taint while the unserved one remains");
+        assert_eq!(
+            state.recorded, expected,
+            "the served object must be cleared from the taint while the unserved one remains"
+        );
 
         // The unserved object's bytes are untouched — never partially overwritten by a cancelled
         // or otherwise incomplete fetch.
-        assert_eq!(before_unserved, std::fs::read(forklift.join(&relative_unserved)).unwrap(),
-            "the unserved object's bytes must be untouched");
+        assert_eq!(
+            before_unserved,
+            std::fs::read(forklift.join(&relative_unserved)).unwrap(),
+            "the unserved object's bytes must be untouched"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -10980,7 +13370,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         let hash = "e".repeat(64);
@@ -10998,22 +13390,27 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse).unwrap();
+        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse)
+            .unwrap();
 
         plant_complete_taint(&forklift, &[relative.to_string_lossy().as_ref()]);
 
-        let error = run_heal()
-            .expect_err("a pack hit whose record cannot be reconstructed must never be reported recovered");
-        assert_durability_taint(&error, &[
-            "cannot be read back verified",
-            relative.to_string_lossy().as_ref(),
-        ]);
+        let error = run_heal().expect_err(
+            "a pack hit whose record cannot be reconstructed must never be reported recovered",
+        );
+        assert_durability_taint(
+            &error,
+            &["cannot be read back verified", relative.to_string_lossy().as_ref()],
+        );
         // The failure never actually reached a hash-compare on this hash's own bytes — the delta
         // base itself could not be read — so the refusal must never claim the fixed "corrupt
         // (content does not match its own hash)" wording (message honesty, DESIGN.html §3.1.1).
         if let CoreError::Refusal { message, .. } = &error {
-            assert!(!message.contains("corrupt (content does not match its own hash)"),
-                "must not claim a hash-compare that never happened: {}", message);
+            assert!(
+                !message.contains("corrupt (content does not match its own hash)"),
+                "must not claim a hash-compare that never happened: {}",
+                message
+            );
         }
 
         let after = std::fs::read(forklift.join(&relative)).unwrap();
@@ -11038,7 +13435,8 @@ mod tests {
     /// back to `file_utils::raw_object_present` → this test goes red again (the taint incorrectly
     /// clears, `run_heal()` returns `Ok`).
     #[test]
-    fn a_vanished_loose_path_whose_only_pack_record_cannot_reconstruct_is_never_reported_recovered() {
+    fn a_vanished_loose_path_whose_only_pack_record_cannot_reconstruct_is_never_reported_recovered()
+    {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::globals::StorageRootScope;
         use crate::model::parcel::Parcel;
@@ -11048,12 +13446,16 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let root = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-514-vanished-unreconstructable-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-514-vanished-unreconstructable-{}",
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         let h_hash = "c".repeat(64);
@@ -11075,11 +13477,20 @@ mod tests {
         builder.append_delta(&h_hash, &never_stored_base, 10, b"not a real delta payload").unwrap();
         builder.finish().unwrap();
         assert!(pack_utils::is_in_packs(&h_hash).unwrap(), "sanity: H is a pack membership hit");
-        assert!(matches!(pack_utils::retrieve_from_packs(&h_hash).unwrap(), pack_utils::PackRetrieval::Failed(..)),
-            "sanity: H's record cannot actually be reconstructed");
+        assert!(
+            matches!(
+                pack_utils::retrieve_from_packs(&h_hash).unwrap(),
+                pack_utils::PackRetrieval::Failed(..)
+            ),
+            "sanity: H's record cannot actually be reconstructed"
+        );
 
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        root_tree.add_child(TreeItem::new("h.txt".to_string(), h_hash.clone(), DirEntryType::Normal));
+        root_tree.add_child(TreeItem::new(
+            "h.txt".to_string(),
+            h_hash.clone(),
+            DirEntryType::Normal,
+        ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
         tree_object.store().unwrap();
 
@@ -11096,7 +13507,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         plant_complete_taint(&forklift, &[h_relative.to_string_lossy().as_ref()]);
 
@@ -11106,7 +13518,10 @@ mod tests {
         assert_durability_taint(&error, &["cannot be read back verified", h_hash.as_str()]);
 
         let state = taint_utils::read_taints(&forklift).unwrap();
-        assert!(!state.recorded.is_empty(), "the taint must survive — H was never actually recovered");
+        assert!(
+            !state.recorded.is_empty(),
+            "the taint must survive — H was never actually recovered"
+        );
         assert!(state.recorded.contains(&h_relative));
 
         crate::util::file_utils::remove_dir_all(&root).ok();
@@ -11146,12 +13561,16 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let root = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-pack-failed-loose-fallthrough-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-pack-failed-loose-fallthrough-{}",
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         let good_content = b"a perfectly good copy of H, sitting right where the fan-out path says";
@@ -11171,20 +13590,29 @@ mod tests {
         builder.append_delta(&h_hash, &never_stored_base, 10, b"not a real delta payload").unwrap();
         builder.finish().unwrap();
         assert!(pack_utils::is_in_packs(&h_hash).unwrap(), "sanity: H is a pack membership hit");
-        assert!(matches!(pack_utils::retrieve_from_packs(&h_hash).unwrap(), pack_utils::PackRetrieval::Failed(..)),
-            "sanity: H's pack record cannot actually be reconstructed");
+        assert!(
+            matches!(
+                pack_utils::retrieve_from_packs(&h_hash).unwrap(),
+                pack_utils::PackRetrieval::Failed(..)
+            ),
+            "sanity: H's pack record cannot actually be reconstructed"
+        );
 
         // Read-path witness: the ordinary read now succeeds, served by the verified loose copy
         // once the pack record has failed to resolve — `read_object_classified` must agree with
         // it exactly (that agreement is the whole point).
         let ordinary_read = file_utils::retrieve_object_by_hash_uncached(&h_hash).unwrap();
-        assert_eq!(ordinary_read, good_content, "the ordinary read must serve the verified loose \
-            copy once the pack record has failed to resolve");
+        assert_eq!(
+            ordinary_read, good_content,
+            "the ordinary read must serve the verified loose \
+            copy once the pack record has failed to resolve"
+        );
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse).unwrap();
+        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse)
+            .unwrap();
 
         let mut attempt = heal_utils::RestageAttempt::default();
         attempt.hash_mismatch.insert(h_relative.clone());
@@ -11195,15 +13623,22 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let outcome = runtime
             .block_on(resolve_the_rest(&forklift, &state.recorded, &attempt, &state.files))
-            .expect("H must be recovered — its verified loose copy is a genuine, servable \
-                substitute for its broken pack record");
+            .expect(
+                "H must be recovered — its verified loose copy is a genuine, servable \
+                substitute for its broken pack record",
+            );
 
-        assert!(outcome.resolved.iter().any(|entry| entry == &h_relative.to_string_lossy()),
-            "H's own path must be reported resolved: {:?}", outcome.resolved);
+        assert!(
+            outcome.resolved.iter().any(|entry| entry == &h_relative.to_string_lossy()),
+            "H's own path must be reported resolved: {:?}",
+            outcome.resolved
+        );
 
         let after_state = taint_utils::read_taints(&forklift).unwrap();
-        assert!(!after_state.recorded.contains(&h_relative),
-            "the taint over H must clear — a genuinely verified copy was found");
+        assert!(
+            !after_state.recorded.contains(&h_relative),
+            "the taint over H must clear — a genuinely verified copy was found"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -11239,12 +13674,15 @@ mod tests {
         taint_utils::activate();
 
         let root = std::env::temp_dir().join(format!(
-            "forklift-recovery-utils-unreadable-candidate-sibling-independence-{}", std::process::id()
+            "forklift-recovery-utils-unreadable-candidate-sibling-independence-{}",
+            std::process::id()
         ));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
         let forklift = forklift_root();
 
@@ -11269,10 +13707,10 @@ mod tests {
         attempt.vanished.insert(relative_a.clone());
         attempt.vanished.insert(relative_b.clone());
 
-        plant_complete_taint(&forklift, &[
-            relative_a.to_string_lossy().as_ref(),
-            relative_b.to_string_lossy().as_ref(),
-        ]);
+        plant_complete_taint(
+            &forklift,
+            &[relative_a.to_string_lossy().as_ref(), relative_b.to_string_lossy().as_ref()],
+        );
         let state = taint_utils::read_taints(&forklift).unwrap();
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -11286,17 +13724,24 @@ mod tests {
         // wording only belongs to a failure of the closure walk itself, not one candidate's read).
         assert_durability_taint(&error, &["could not be checked this run", hash_b.as_str()]);
         if let CoreError::Refusal { message, .. } = &error {
-            assert!(!message.contains("the recovery walk over this warehouse's durable references"),
-                "B's own read failure must never be reported as a whole-walk abort: {}", message);
+            assert!(
+                !message.contains("the recovery walk over this warehouse's durable references"),
+                "B's own read failure must never be reported as a whole-walk abort: {}",
+                message
+            );
         }
 
         let after_state = taint_utils::read_taints(&forklift).unwrap();
-        assert!(!after_state.recorded.contains(&relative_a),
+        assert!(
+            !after_state.recorded.contains(&relative_a),
             "A must be resolved and dropped from the taint — its sibling's read failure must not \
-            block its own, independent recovery");
-        assert!(after_state.recorded.contains(&relative_b),
+            block its own, independent recovery"
+        );
+        assert!(
+            after_state.recorded.contains(&relative_b),
             "B must stay dangling — its read outcome genuinely could not be determined this run, \
-            which must never read as \"recovered\"");
+            which must never read as \"recovered\""
+        );
 
         std::fs::set_permissions(&absolute_b, std::fs::Permissions::from_mode(0o644)).unwrap();
         crate::util::file_utils::remove_dir_all(&root).ok();
@@ -11336,7 +13781,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         // Candidate C: a real file sits at its own canonical fan-out path, but with its read
@@ -11363,16 +13810,17 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse).unwrap();
+        config_utils::set_value(config_utils::KEY_REMOTE_URL, &url, ConfigScope::Warehouse)
+            .unwrap();
 
         let mut attempt = heal_utils::RestageAttempt::default();
         attempt.hash_mismatch.insert(relative_c.clone());
         attempt.hash_mismatch.insert(relative_d.clone());
 
-        plant_complete_taint(&forklift, &[
-            relative_c.to_string_lossy().as_ref(),
-            relative_d.to_string_lossy().as_ref(),
-        ]);
+        plant_complete_taint(
+            &forklift,
+            &[relative_c.to_string_lossy().as_ref(), relative_d.to_string_lossy().as_ref()],
+        );
         let state = taint_utils::read_taints(&forklift).unwrap();
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -11385,21 +13833,29 @@ mod tests {
         // introduces — never the generic, whole-walk-aborted wording `walk_failure_refusal`
         // produces (that wording only belongs to a failure of the closure walk itself, not one
         // corrupt candidate's recheck).
-        assert_durability_taint(&error, &[
-            "could not be checked this run", relative_c.to_string_lossy().as_ref(),
-        ]);
+        assert_durability_taint(
+            &error,
+            &["could not be checked this run", relative_c.to_string_lossy().as_ref()],
+        );
         if let CoreError::Refusal { message, .. } = &error {
-            assert!(!message.contains("the recovery walk over this warehouse's durable references"),
-                "C's own read failure must never be reported as a whole-walk abort: {}", message);
+            assert!(
+                !message.contains("the recovery walk over this warehouse's durable references"),
+                "C's own read failure must never be reported as a whole-walk abort: {}",
+                message
+            );
         }
 
         let after_state = taint_utils::read_taints(&forklift).unwrap();
-        assert!(after_state.recorded.contains(&relative_c),
+        assert!(
+            after_state.recorded.contains(&relative_c),
             "C must stay dangling — its read outcome genuinely could not be determined this \
-            run, which must never read as \"recovered\"");
-        assert!(!after_state.recorded.contains(&relative_d),
+            run, which must never read as \"recovered\""
+        );
+        assert!(
+            !after_state.recorded.contains(&relative_d),
             "D must be resolved and dropped from the taint — its sibling's read failure must \
-            not block its own, independent recovery");
+            not block its own, independent recovery"
+        );
 
         std::fs::set_permissions(&absolute_c, std::fs::Permissions::from_mode(0o644)).unwrap();
         crate::util::file_utils::remove_dir_all(&root).ok();
@@ -11417,12 +13873,16 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let root = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-entry-heal-still-refuses-torn-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-entry-heal-still-refuses-torn-{}",
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         plant_torn_taint(&forklift, &["objects/ab/cdef"]);
@@ -11430,8 +13890,10 @@ mod tests {
         let error = heal_utils::heal_if_tainted()
             .expect_err("entry-heal must still refuse a torn taint immediately, lock-free");
         assert_durability_taint(&error, &["record is itself incomplete"]);
-        assert!(taint_utils::read_taints(&forklift).unwrap().torn,
-            "entry-heal must never attempt the store-wide rescan itself — the taint stays torn");
+        assert!(
+            taint_utils::read_taints(&forklift).unwrap().torn,
+            "entry-heal must never attempt the store-wide rescan itself — the taint stays torn"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -11452,7 +13914,8 @@ mod tests {
     fn plant_complete_taint(forklift_root: &Path, paths: &[&str]) {
         let taint_dir = forklift_root.join("taint");
         std::fs::create_dir_all(&taint_dir).unwrap();
-        std::fs::write(taint_dir.join("taint-77777-0"), taint_utils::taint_file_bytes(paths)).unwrap();
+        std::fs::write(taint_dir.join("taint-77777-0"), taint_utils::taint_file_bytes(paths))
+            .unwrap();
     }
 
     /// (§10.3, mechanism check 1 — the literal claim) Taint a pallet ref pointer while it holds
@@ -11485,12 +13948,16 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let root = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-ref-resurrection-overwrite-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-ref-resurrection-overwrite-{}",
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         let v0 = pallet_utils::tests::stub_parcel("0");
@@ -11503,7 +13970,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &v0,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // The taint records the ref's *path* only ("pallets/main") — see this test's own doc
         // comment on why that already rules out a stored-snapshot mechanism.
@@ -11519,22 +13987,33 @@ mod tests {
                 pallet_utils::get_pallet_head("main").unwrap().as_deref(),
                 &v1,
                 &pallet_utils::RefPreconditions::NONE,
-            ).expect("an exempted head move lands under the taint");
+            )
+            .expect("an exempted head move lands under the taint");
         }
-        assert_eq!(pallet_utils::get_pallet_head("main").unwrap().unwrap(), v1, "sanity: the head moved to V1");
+        assert_eq!(
+            pallet_utils::get_pallet_head("main").unwrap().unwrap(),
+            v1,
+            "sanity: the head moved to V1"
+        );
 
-        let outcome = run_heal().expect("a present, readable, non-content-addressed path restages cleanly");
+        let outcome =
+            run_heal().expect("a present, readable, non-content-addressed path restages cleanly");
         assert!(outcome.was_tainted);
-        assert!(outcome.restaged.iter().any(|p| p == "pallets/main"),
-            "the ref path must actually go through the restage path this test is auditing: {:?}", outcome.restaged);
+        assert!(
+            outcome.restaged.iter().any(|p| p == "pallets/main"),
+            "the ref path must actually go through the restage path this test is auditing: {:?}",
+            outcome.restaged
+        );
 
         let head_after = pallet_utils::get_pallet_head("main").unwrap().unwrap();
-        assert_eq!(head_after, v1,
+        assert_eq!(
+            head_after, v1,
             "heal must never revert a ref pointer to a stale recorded value: restage_object \
             rewrites whatever bytes it reads back from the CURRENT file at heal time, and the \
             taint schema records only the path, never a byte snapshot — so V1 (written after the \
             taint, before heal ran) survives untouched, exactly like restaging any other file \
-            that was legitimately overwritten in place after it was tainted");
+            that was legitimately overwritten in place after it was tainted"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -11552,7 +14031,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_removal_is_synced_in_every_folder_that_could_hold_it() {
-        let root = std::env::temp_dir().join(format!("forklift-recovery-utils-nearest-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .join(format!("forklift-recovery-utils-nearest-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         let pallets = root.join("pallets");
         std::fs::create_dir_all(pallets.join("real").join("deep")).unwrap();
@@ -11570,16 +14050,21 @@ mod tests {
         std::fs::create_dir_all(root.join("probe-e\u{301}")).unwrap();
         let folds_case = root.join("PROBE-CASE").is_dir();
         let folds_normalization = root.join("probe-\u{e9}").is_dir();
-        let opened_when = |opens: bool, name: &str| if opens {
-            vec![pallets.clone(), root.clone(), pallets.join(name)]
-        } else {
-            vec![root.clone(), pallets.clone()]
+        let opened_when = |opens: bool, name: &str| {
+            if opens {
+                vec![pallets.clone(), root.clone(), pallets.join(name)]
+            } else {
+                vec![root.clone(), pallets.clone()]
+            }
         };
 
         let real = pallets.join("real");
         let exact = [
             ("pallets/real/x", vec![pallets.clone(), root.clone(), real.clone()]),
-            ("pallets/real/deep/x", vec![real.clone(), pallets.clone(), root.clone(), real.join("deep")]),
+            (
+                "pallets/real/deep/x",
+                vec![real.clone(), pallets.clone(), root.clone(), real.join("deep")],
+            ),
             ("pallets/real/gone/x", vec![pallets.clone(), root.clone(), real.clone()]),
             ("pallets/gone/x", vec![root.clone(), pallets.clone()]),
             ("x", vec![root.clone()]),
@@ -11594,9 +14079,16 @@ mod tests {
 
         for (relative, expected) in exact {
             let _syncs = file_utils::SyncDirFaultGuard::recording();
-            sync_nearest_ancestor_when(true, &root, Path::new(relative)).unwrap_or_else(|e| panic!("{}: {}", relative, e));
-            assert_eq!(file_utils::sync_dir_attempts(), expected,
-                "{} (folds case: {}, normalization: {})", relative, folds_case, folds_normalization);
+            sync_nearest_ancestor_when(true, &root, Path::new(relative))
+                .unwrap_or_else(|e| panic!("{}: {}", relative, e));
+            assert_eq!(
+                file_utils::sync_dir_attempts(),
+                expected,
+                "{} (folds case: {}, normalization: {})",
+                relative,
+                folds_case,
+                folds_normalization
+            );
         }
 
         file_utils::remove_dir_all(&root).ok();
@@ -11608,14 +14100,25 @@ mod tests {
     /// Mutation: the check dropped → the arm without syncs returns `Ok` → red.
     #[test]
     fn a_recorded_path_that_is_not_plain_names_is_refused() {
-        let root = std::env::temp_dir().join(format!("forklift-recovery-utils-plain-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .join(format!("forklift-recovery-utils-plain-{}", std::process::id()));
         let absolute = root.join("pallets").join("x");
 
-        for relative in [Path::new("./pallets/x"), Path::new("pallets/../x"), Path::new("pallets/.."), absolute.as_path()] {
+        for relative in [
+            Path::new("./pallets/x"),
+            Path::new("pallets/../x"),
+            Path::new("pallets/.."),
+            absolute.as_path(),
+        ] {
             for syncs in [true, false] {
                 let error = sync_nearest_ancestor_when(syncs, &root, relative)
                     .expect_err(&format!("{} (syncs: {})", relative.to_string_lossy(), syncs));
-                assert!(error.contains("which is not a plain name"), "{}: {}", relative.to_string_lossy(), error);
+                assert!(
+                    error.contains("which is not a plain name"),
+                    "{}: {}",
+                    relative.to_string_lossy(),
+                    error
+                );
             }
         }
     }
@@ -11633,7 +14136,8 @@ mod tests {
     fn a_folder_that_cannot_be_examined_fails_the_sync() {
         use std::os::unix::fs::PermissionsExt;
 
-        let root = std::env::temp_dir().join(format!("forklift-recovery-utils-nearest-unsearchable-{}", std::process::id()));
+        let root = std::env::temp_dir()
+            .join(format!("forklift-recovery-utils-nearest-unsearchable-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&root);
         let pallets = root.join("pallets");
         std::fs::create_dir_all(pallets.join("real")).unwrap();
@@ -11648,10 +14152,17 @@ mod tests {
             (PathBuf::from("pallets/loop/deeper/x"), pallets.join("loop").join("deeper")),
         ] {
             let _syncs = file_utils::SyncDirFaultGuard::recording();
-            let error = sync_nearest_ancestor_when(true, &root, &relative)
-                .expect_err(&format!("{}: a host limit must fail the sync", relative.to_string_lossy()));
+            let error = sync_nearest_ancestor_when(true, &root, &relative).expect_err(&format!(
+                "{}: a host limit must fail the sync",
+                relative.to_string_lossy()
+            ));
             assert!(error.contains(&format!("\"{}\"", examined.to_string_lossy())), "{}", error);
-            assert_eq!(file_utils::sync_dir_attempts(), Vec::<PathBuf>::new(), "{}", relative.to_string_lossy());
+            assert_eq!(
+                file_utils::sync_dir_attempts(),
+                Vec::<PathBuf>::new(),
+                "{}",
+                relative.to_string_lossy()
+            );
         }
 
         // The way out: with the chain removed, the same path is absent and its parent syncs.
@@ -11682,7 +14193,11 @@ mod tests {
 
         assert_eq!(without_syncs, Ok(()), "where a sync does nothing, nothing may be examined");
         let error = outcome.expect_err("a folder that cannot be examined must fail the sync");
-        assert!(error.contains(&format!("\"{}\"", pallets.join("real").to_string_lossy())), "{}", error);
+        assert!(
+            error.contains(&format!("\"{}\"", pallets.join("real").to_string_lossy())),
+            "{}",
+            error
+        );
         assert_eq!(attempts, Vec::<PathBuf>::new());
 
         file_utils::remove_dir_all(&root).ok();
@@ -11709,28 +14224,43 @@ mod tests {
             let _ = crate::util::file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
-            pallet_utils::tests::update_pallet_head_unverified(pallet, None, &"0".repeat(64), &pallet_utils::RefPreconditions::NONE)
-                .unwrap();
+            pallet_utils::tests::update_pallet_head_unverified(
+                pallet,
+                None,
+                &"0".repeat(64),
+                &pallet_utils::RefPreconditions::NONE,
+            )
+            .unwrap();
             let recorded = format!("pallets/{}", pallet);
             plant_complete_taint(&forklift, &[recorded.as_str()]);
 
             // The ref file vanishes entirely, with a nested name's emptied folder, before heal runs.
-            let ref_path = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, pallet);
+            let ref_path =
+                pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, pallet);
             crate::util::file_utils::remove_file(&ref_path).unwrap();
             if let Some(folder) = emptied {
                 crate::util::file_utils::remove_dir(forklift.join("pallets").join(folder)).unwrap();
             }
 
-            run_heal().unwrap_or_else(|error| panic!("{}: a removed ref must heal, got {}", pallet, error));
+            run_heal().unwrap_or_else(|error| {
+                panic!("{}: a removed ref must heal, got {}", pallet, error)
+            });
 
             assert!(!ref_path.exists(), "{}: heal must never recreate a removed ref", pallet);
             assert_eq!(pallet_utils::get_pallet_head(pallet).unwrap(), None, "{}", pallet);
 
             let state = taint_utils::read_taints(&forklift).unwrap();
-            assert!(state.recorded.is_empty(), "{}: the removed ref's taint must clear: {:?}", pallet, state.recorded);
+            assert!(
+                state.recorded.is_empty(),
+                "{}: the removed ref's taint must clear: {:?}",
+                pallet,
+                state.recorded
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -11760,19 +14290,37 @@ mod tests {
         let head = "1".repeat(64);
 
         for gone in [false, true] {
-            let root = std::env::temp_dir()
-                .join(format!("forklift-recovery-utils-ref-named-like-object-{}-{}", gone, std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "forklift-recovery-utils-ref-named-like-object-{}-{}",
+                gone,
+                std::process::id()
+            ));
             let _ = crate::util::file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
-            assert!(object_utils::store_object_bytes(&hash, &content).unwrap(), "sanity: the object is stored");
-            pallet_utils::tests::update_pallet_head_unverified(&pallet, None, &head, &pallet_utils::RefPreconditions::NONE)
-                .unwrap();
-            let ref_path = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, &pallet);
-            assert_eq!(ref_path, forklift.join(&recorded), "sanity: the record names the ref's own file");
+            assert!(
+                object_utils::store_object_bytes(&hash, &content).unwrap(),
+                "sanity: the object is stored"
+            );
+            pallet_utils::tests::update_pallet_head_unverified(
+                &pallet,
+                None,
+                &head,
+                &pallet_utils::RefPreconditions::NONE,
+            )
+            .unwrap();
+            let ref_path =
+                pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, &pallet);
+            assert_eq!(
+                ref_path,
+                forklift.join(&recorded),
+                "sanity: the record names the ref's own file"
+            );
             plant_complete_taint(&forklift, &[recorded.as_str()]);
 
             if gone {
@@ -11781,22 +14329,35 @@ mod tests {
                 let folder = forklift.join("pallets").join(fan);
                 let _syncs = crate::util::file_utils::SyncDirFaultGuard::recording();
 
-                let outcome = run_heal().unwrap_or_else(|error| panic!("a removed ref must heal, got {}", error));
+                let outcome = run_heal()
+                    .unwrap_or_else(|error| panic!("a removed ref must heal, got {}", error));
                 assert!(outcome.resolved.contains(&recorded), "{:?}", outcome.resolved);
                 // Folder syncs, and so their recording, happen on unix only; elsewhere this half
                 // cannot tell the two readings apart.
                 #[cfg(unix)]
-                assert!(crate::util::file_utils::sync_dir_attempts().contains(&folder),
-                    "the removal is made durable through the ref's folder: {:?}", crate::util::file_utils::sync_dir_attempts());
+                assert!(
+                    crate::util::file_utils::sync_dir_attempts().contains(&folder),
+                    "the removal is made durable through the ref's folder: {:?}",
+                    crate::util::file_utils::sync_dir_attempts()
+                );
                 assert!(!ref_path.exists(), "heal must never recreate a removed ref");
             } else {
-                let outcome = run_heal().unwrap_or_else(|error| panic!("a healthy ref must heal, got {}", error));
+                let outcome = run_heal()
+                    .unwrap_or_else(|error| panic!("a healthy ref must heal, got {}", error));
                 assert!(outcome.restaged.contains(&recorded), "{:?}", outcome.restaged);
-                assert_eq!(pallet_utils::get_pallet_head(&pallet).unwrap().as_deref(), Some(head.as_str()));
+                assert_eq!(
+                    pallet_utils::get_pallet_head(&pallet).unwrap().as_deref(),
+                    Some(head.as_str())
+                );
             }
 
             let state = taint_utils::read_taints(&forklift).unwrap();
-            assert!(state.recorded.is_empty(), "gone={}: the ref's taint must clear: {:?}", gone, state.recorded);
+            assert!(
+                state.recorded.is_empty(),
+                "gone={}: the ref's taint must clear: {:?}",
+                gone,
+                state.recorded
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -11836,19 +14397,27 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let dir = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-heal-tolerates-gc-refuses-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-heal-tolerates-gc-refuses-{}",
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         // Bay "b"'s `consolidation` file is malformed — the exact same corrupt-file shape both
         // halves of this fix are about.
         let bay_b_dir = bay_utils::bay_state_dir("b");
         std::fs::create_dir_all(&bay_b_dir).unwrap();
-        crate::util::pallet_utils::write_position_for(&Checkout::Bay("b".to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &Checkout::Bay("b".to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         std::fs::write(bay_b_dir.join("consolidation"), b"not a consolidation record\n").unwrap();
 
         // A genuinely vanished object recorded as tainted, unrelated to bay "b"'s own state — so
@@ -11861,7 +14430,7 @@ mod tests {
         let error = run_heal().expect_err(
             "with any bay's state unreadable this run, heal must never clear a taint on the \
             strength of a narrowed root set — even for an object this specific bay has nothing to \
-            do with, since heal cannot tell that in general"
+            do with, since heal cannot tell that in general",
         );
         assert_durability_taint(&error, &[vanished_hash.as_str(), "\"b\"", "forklift bay remove"]);
 
@@ -11872,8 +14441,11 @@ mod tests {
         // the object — a well-formed remainder, not a wedge.
         let state = taint_utils::read_taints(&forklift).unwrap();
         assert!(!state.torn, "heal's own rewrite must leave a complete, non-torn remainder");
-        assert!(state.recorded.contains(&vanished_path),
-            "the unproven object must still be named in the remainder: {:?}", state.recorded);
+        assert!(
+            state.recorded.contains(&vanished_path),
+            "the unproven object must still be named in the remainder: {:?}",
+            state.recorded
+        );
 
         // The other half: gc and compact must still refuse outright on the exact same corrupt
         // file — never weakened by this fix.
@@ -11885,8 +14457,10 @@ mod tests {
         // never repacks against the live set at all, so it would not exercise this fail-closed
         // path). This is `compact --all`'s own fail-closed check, unweakened by this fix.
         let compact_all_result = pack_utils::compact(true, false, true, &Progress::NONE);
-        assert!(compact_all_result.is_err(),
-            "compact --all must still fail closed on an unreadable bay file");
+        assert!(
+            compact_all_result.is_err(),
+            "compact --all must still fail closed on an unreadable bay file"
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -11917,7 +14491,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         let vanished_hash = "9".repeat(64);
@@ -11926,7 +14502,11 @@ mod tests {
         // corrupt, so that one reference is unreadable along with the rest of the file.
         let bay_b_dir = bay_utils::bay_state_dir("b");
         std::fs::create_dir_all(&bay_b_dir).unwrap();
-        crate::util::pallet_utils::write_position_for(&Checkout::Bay("b".to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &Checkout::Bay("b".to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         std::fs::write(bay_b_dir.join("consolidation"), b"not a consolidation record\n").unwrap();
 
         let vanished_path = loose_remainder_path(&forklift, &vanished_hash).unwrap();
@@ -11934,13 +14514,16 @@ mod tests {
 
         let error = run_heal().expect_err(
             "a degraded bay must never authorize clearing a taint — a narrower root set can only \
-            make the walk's negative answer less trustworthy, never more"
+            make the walk's negative answer less trustworthy, never more",
         );
         assert_durability_taint(&error, &[vanished_hash.as_str(), "\"b\"", "forklift bay remove"]);
 
         let state = taint_utils::read_taints(&forklift).unwrap();
-        assert!(state.recorded.contains(&vanished_path),
-            "the object must still be named in the remainder after this run: {:?}", state.recorded);
+        assert!(
+            state.recorded.contains(&vanished_path),
+            "the object must still be named in the remainder after this run: {:?}",
+            state.recorded
+        );
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
     }
@@ -11958,17 +14541,25 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let dir = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-unreadable-mirror-record-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-unreadable-mirror-record-{}",
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         let record = mirror_utils::mirror_roots_path();
         std::fs::create_dir_all(forklift.join(crate::globals::FOLDER_NAME_OBJECTS_ROOT)).unwrap();
-        crate::util::pallet_utils::write_position_for(&Checkout::Main, &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &Checkout::Main,
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         std::fs::write(&record, b"/forklift-mirror-roots 99\n").unwrap();
         let record_name = record.display().to_string();
 
@@ -11976,26 +14567,41 @@ mod tests {
         let vanished_path = loose_remainder_path(&forklift, &vanished_hash).unwrap();
         plant_complete_taint(&forklift, &[vanished_path.to_str().unwrap()]);
 
-        let gc_error = crate::util::gc_utils::collect_garbage(0).err()
+        let gc_error = crate::util::gc_utils::collect_garbage(0)
+            .err()
             .expect("gc must fail closed on an unreadable mirror roots record");
         assert!(gc_error.contains(&record_name) && gc_error.contains("delete it"), "{}", gc_error);
 
         // Prune reads its roots through the same call under the same policy.
         let bay_dirs = bay_utils::all_bay_state_dirs().unwrap();
         let prune_error = gc_root_sources(
-            &bay_dirs, bay_utils::BayReadPolicy::FailClosed, office_utils::TrustPinReadPolicy::FailClosed, NotedIn::Other,
-        ).err().expect("prune's root read must fail closed on an unreadable mirror roots record");
-        assert!(prune_error.contains(&record_name) && prune_error.contains("delete it"), "{}", prune_error);
+            &bay_dirs,
+            bay_utils::BayReadPolicy::FailClosed,
+            office_utils::TrustPinReadPolicy::FailClosed,
+            NotedIn::Other,
+        )
+        .err()
+        .expect("prune's root read must fail closed on an unreadable mirror roots record");
+        assert!(
+            prune_error.contains(&record_name) && prune_error.contains("delete it"),
+            "{}",
+            prune_error
+        );
 
         let error = run_heal().expect_err(
             "a degraded mirror record must never authorize clearing a taint, since its parcels \
-            may be the only reference to the object"
+            may be the only reference to the object",
         );
-        assert_durability_taint(&error, &[vanished_hash.as_str(), record_name.as_str(), "delete it"]);
+        assert_durability_taint(
+            &error,
+            &[vanished_hash.as_str(), record_name.as_str(), "delete it"],
+        );
         assert!(taint_utils::read_taints(&forklift).unwrap().recorded.contains(&vanished_path));
 
         crate::util::file_utils::remove_file(&record).unwrap();
-        run_heal().expect("with the record deleted, nothing references the object and heal clears the taint");
+        run_heal().expect(
+            "with the record deleted, nothing references the object and heal clears the taint",
+        );
         assert!(!taint_utils::read_taints(&forklift).unwrap().recorded.contains(&vanished_path));
 
         crate::util::file_utils::remove_dir_all(&dir).ok();
@@ -12017,24 +14623,32 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let dir = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-torn-rescan-degraded-bay-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-torn-rescan-degraded-bay-{}",
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let _scope = StorageRootScope::enter(&dir);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         let bay_b_dir = bay_utils::bay_state_dir("b");
         std::fs::create_dir_all(&bay_b_dir).unwrap();
-        crate::util::pallet_utils::write_position_for(&Checkout::Bay("b".to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &Checkout::Bay("b".to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         std::fs::write(bay_b_dir.join("consolidation"), b"not a consolidation record\n").unwrap();
 
         plant_torn_taint(&forklift, &[]);
 
         let error = run_heal().expect_err(
             "a torn taint's rescan must refuse rather than downgrade to a known-but-possibly-\
-            incomplete remainder while a bay's state is unreadable"
+            incomplete remainder while a bay's state is unreadable",
         );
         assert_durability_taint(&error, &["\"b\"", "forklift bay remove", "torn"]);
 
@@ -12076,14 +14690,17 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         // A real, still-referenced object that vanishes — the ordinary "dangling, remote-refetch-
         // eligible" shape needed to actually reach the `consultation`/`remedy_text` code path
         // this fix touches (mirrors `torn_taint_dangling_remainder_names_exactly_the_
         // referenced_absent_object`'s fixture, complete rather than torn).
-        let mut blob_object = LooseObjectBuilder::build_blob(&Blob { content: b"referenced content".to_vec() });
+        let mut blob_object =
+            LooseObjectBuilder::build_blob(&Blob { content: b"referenced content".to_vec() });
         blob_object.store().unwrap();
         let b_hash = blob_object.hash.clone();
         let (folder, file_name) = file_utils::get_path_for_object(&b_hash).unwrap();
@@ -12091,7 +14708,11 @@ mod tests {
         let b_relative = b_absolute.strip_prefix(&forklift).unwrap().to_path_buf();
 
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        root_tree.add_child(TreeItem::new("b.txt".to_string(), b_hash.clone(), DirEntryType::Normal));
+        root_tree.add_child(TreeItem::new(
+            "b.txt".to_string(),
+            b_hash.clone(),
+            DirEntryType::Normal,
+        ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
         tree_object.store().unwrap();
 
@@ -12108,7 +14729,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         crate::util::file_utils::remove_file(&b_absolute).unwrap();
         plant_complete_taint(&forklift, &[b_relative.to_str().unwrap()]);
@@ -12128,12 +14750,19 @@ mod tests {
             CoreError::Refusal { message, .. } => message.clone(),
             other => panic!("expected a DurabilityTaint refusal, got {:?}", other),
         };
-        assert!(!message.contains("no remote is configured"),
+        assert!(
+            !message.contains("no remote is configured"),
             "a broken (but real) remote config must never be reported as though nothing were \
-            configured: {}", message);
-        assert!(message.contains("did not ask the configured remote") && message.contains("warehouse.toml")
-            && !message.contains("connectivity"),
-            "a broken remote config must be reported as configured but not asked, naming the file: {}", message);
+            configured: {}",
+            message
+        );
+        assert!(
+            message.contains("did not ask the configured remote")
+                && message.contains("warehouse.toml")
+                && !message.contains("connectivity"),
+            "a broken remote config must be reported as configured but not asked, naming the file: {}",
+            message
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -12160,7 +14789,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Cache);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Cache,
+        );
         let forklift = forklift_root();
 
         let content = b"referenced content".to_vec();
@@ -12172,7 +14803,11 @@ mod tests {
         let b_relative = b_absolute.strip_prefix(&forklift).unwrap().to_path_buf();
 
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        root_tree.add_child(TreeItem::new("b.txt".to_string(), b_hash.clone(), DirEntryType::Normal));
+        root_tree.add_child(TreeItem::new(
+            "b.txt".to_string(),
+            b_hash.clone(),
+            DirEntryType::Normal,
+        ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
         tree_object.store().unwrap();
 
@@ -12184,7 +14819,13 @@ mod tests {
         };
         let mut parcel_object = LooseObjectBuilder::build_parcel(&parcel);
         parcel_object.store().unwrap();
-        pallet_utils::update_pallet_head("main", None, &parcel_object.hash, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &parcel_object.hash,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         crate::util::file_utils::remove_file(&b_absolute).unwrap();
         plant_complete_taint(&forklift, &[b_relative.to_str().unwrap()]);
@@ -12192,16 +14833,26 @@ mod tests {
         let mut objects = HashMap::new();
         objects.insert(b_hash.clone(), content);
         let other = start_object_remote(objects);
-        config_utils::set_value(config_utils::KEY_REMOTE_URL, &other, crate::enums::config_scope::ConfigScope::Warehouse).unwrap();
+        config_utils::set_value(
+            config_utils::KEY_REMOTE_URL,
+            &other,
+            crate::enums::config_scope::ConfigScope::Warehouse,
+        )
+        .unwrap();
 
-        let error = run_heal().expect_err("the object is not fetched from a remote other than the origin");
+        let error =
+            run_heal().expect_err("the object is not fetched from a remote other than the origin");
         assert_durability_taint(&error, &[b_hash.as_str()]);
         let message = match &error {
             CoreError::Refusal { message, .. } => message.clone(),
             other => panic!("expected a DurabilityTaint refusal, got {:?}", other),
         };
         assert!(message.contains("did not ask the configured remote"), "{}", message);
-        assert!(message.contains(crate::util::warehouse_utils::TEST_ORIGIN) && message.contains(&other), "{}", message);
+        assert!(
+            message.contains(crate::util::warehouse_utils::TEST_ORIGIN) && message.contains(&other),
+            "{}",
+            message
+        );
         assert!(!b_absolute.exists(), "nothing was fetched from the other remote");
 
         crate::util::file_utils::remove_dir_all(&root).ok();
@@ -12233,7 +14884,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         // A stray, unparseable index: no corresponding `.pack`, garbage where the magic belongs.
@@ -12243,9 +14896,14 @@ mod tests {
         std::fs::write(&stray_index, b"not a pack index, just garbage bytes").unwrap();
         let stray_name = stray_index.file_name().unwrap().to_str().unwrap().to_string();
 
-        assert!(pack_utils::store_status().unwrap().unenumerable_indexes
-            .iter().any(|issue| issue.index_path.contains(&stray_name)),
-            "sanity: store_status must list the stray index as unenumerable before heal ever runs");
+        assert!(
+            pack_utils::store_status()
+                .unwrap()
+                .unenumerable_indexes
+                .iter()
+                .any(|issue| issue.index_path.contains(&stray_name)),
+            "sanity: store_status must list the stray index as unenumerable before heal ever runs"
+        );
 
         // An ordinary, unrelated, cleanly-resolvable taint (mirrors
         // `heal_restaging_a_tainted_pallet_ref_never_reverts_a_later_legitimate_head_move`'s
@@ -12256,13 +14914,16 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &"0".repeat(64),
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
         plant_complete_taint(&forklift, &["pallets/main"]);
 
         let outcome = run_heal().expect("an ordinary, present, readable taint must clear cleanly");
-        assert!(outcome.notes.iter().any(|note| note.contains(&stray_name)),
+        assert!(
+            outcome.notes.iter().any(|note| note.contains(&stray_name)),
             "a clean heal run must still warn about the unrelated unenumerable index by name: {:?}",
-            outcome.notes);
+            outcome.notes
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -12302,7 +14963,9 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         // Pack B holds Y — a lone full record in its own pack pair. Orphaned *immediately*,
@@ -12319,16 +14982,23 @@ mod tests {
         let artifacts = builder.finish().unwrap();
         assert_eq!(artifacts.len(), 1, "test fixture expects exactly one pack pair for B");
         let b_data_relative = artifacts[0].data_path.strip_prefix(&forklift).unwrap().to_path_buf();
-        let b_index_name = artifacts[0].index_path.file_name().unwrap().to_str().unwrap().to_string();
+        let b_index_name =
+            artifacts[0].index_path.file_name().unwrap().to_str().unwrap().to_string();
         crate::util::file_utils::remove_file(&artifacts[0].data_path).unwrap();
 
-        assert!(!pack_utils::is_in_packs(&y_hash).unwrap(),
-            "sanity: the very first registry load must already see B as quarantined, not loaded");
+        assert!(
+            !pack_utils::is_in_packs(&y_hash).unwrap(),
+            "sanity: the very first registry load must already see B as quarantined, not loaded"
+        );
 
         // Y is referenced from a real pallet head's tree — the "still referenced" shape that makes
         // it land in the dangling remainder rather than clear as unreferenced.
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-        root_tree.add_child(TreeItem::new("y.bin".to_string(), y_hash.clone(), DirEntryType::Normal));
+        root_tree.add_child(TreeItem::new(
+            "y.bin".to_string(),
+            y_hash.clone(),
+            DirEntryType::Normal,
+        ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
         tree_object.store().unwrap();
         let parcel = Parcel {
@@ -12344,20 +15014,25 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // The sibling: a genuinely present, intact loose object H — unrelated to Y, tainted
         // alongside B's pack path so both are recorded in the same taint file.
-        let mut h_blob = LooseObjectBuilder::build_blob(&Blob { content: b"H, present and intact".to_vec() });
+        let mut h_blob =
+            LooseObjectBuilder::build_blob(&Blob { content: b"H, present and intact".to_vec() });
         h_blob.store().unwrap();
         let (h_folder, h_file_name) = file_utils::get_path_for_object(&h_blob.hash).unwrap();
-        let h_relative = PathBuf::from(&h_folder).join(&h_file_name)
-            .strip_prefix(&forklift).unwrap().to_path_buf();
+        let h_relative = PathBuf::from(&h_folder)
+            .join(&h_file_name)
+            .strip_prefix(&forklift)
+            .unwrap()
+            .to_path_buf();
 
-        plant_complete_taint(&forklift, &[
-            b_data_relative.to_str().unwrap(),
-            h_relative.to_str().unwrap(),
-        ]);
+        plant_complete_taint(
+            &forklift,
+            &[b_data_relative.to_str().unwrap(), h_relative.to_str().unwrap()],
+        );
 
         let error = run_heal().expect_err(
             "Y is still referenced through B's now-orphaned pack, so the taint must not fully clear"
@@ -12368,17 +15043,27 @@ mod tests {
             other => panic!("expected a DurabilityTaint refusal, got {:?}", other),
         };
         assert!(message.contains(&y_hash), "the refusal must name Y: {}", message);
-        assert!(message.contains(&b_index_name),
-            "Y's dangling line must name B's surviving index, the quarantine wording (I2): {}", message);
-        assert!(!message.contains("could not be checked this run"),
-            "Y must never degrade to the generic could-not-be-checked wording once quarantined: {}", message);
+        assert!(
+            message.contains(&b_index_name),
+            "Y's dangling line must name B's surviving index, the quarantine wording (I2): {}",
+            message
+        );
+        assert!(
+            !message.contains("could not be checked this run"),
+            "Y must never degrade to the generic could-not-be-checked wording once quarantined: {}",
+            message
+        );
 
         // The sibling H actually resolved: the taint record left standing no longer names it.
         let state = taint_utils::read_taints(&forklift).unwrap();
-        assert!(!state.recorded.contains(&h_relative),
-            "H (present, intact, unrelated to B) must have restaged cleanly and left the remainder");
-        assert!(state.recorded.contains(&b_data_relative),
-            "B's pack data path must remain the unresolved remainder");
+        assert!(
+            !state.recorded.contains(&h_relative),
+            "H (present, intact, unrelated to B) must have restaged cleanly and left the remainder"
+        );
+        assert!(
+            state.recorded.contains(&b_data_relative),
+            "B's pack data path must remain the unresolved remainder"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -12409,30 +15094,36 @@ mod tests {
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
         let forklift = forklift_root();
 
         // A stray, unparseable index — unrelated to (and incapable of naming) the candidate below.
         let pack_folder = pack_utils::pack_folder();
         std::fs::create_dir_all(&pack_folder).unwrap();
-        std::fs::write(pack_folder.join("stray-corrupt.idx"), b"garbage, not a real index").unwrap();
+        std::fs::write(pack_folder.join("stray-corrupt.idx"), b"garbage, not a real index")
+            .unwrap();
 
         // A candidate that is genuinely vanished (never written) and unreferenced by anything
         // durable — the taint records its loose fan-out path directly, with nothing ever written
         // there and no pallet/tree/tag/park/consolidation pointing at its hash.
         let candidate_hash = "f".repeat(64);
         let (folder, file_name) = file_utils::get_path_for_object(&candidate_hash).unwrap();
-        let candidate_relative = PathBuf::from(&folder).join(&file_name)
-            .strip_prefix(&forklift).unwrap().to_path_buf();
+        let candidate_relative =
+            PathBuf::from(&folder).join(&file_name).strip_prefix(&forklift).unwrap().to_path_buf();
         plant_complete_taint(&forklift, &[candidate_relative.to_str().unwrap()]);
 
         let outcome = run_heal().expect(
             "a vanished-and-unreferenced candidate must clear despite an unrelated unenumerable \
-            index — an unparseable index must never poison the Absent gate"
+            index — an unparseable index must never poison the Absent gate",
         );
-        assert!(outcome.resolved.iter().any(|h| h == &candidate_hash),
-            "the candidate must resolve as vanished-and-unreferenced: {:?}", outcome.resolved);
+        assert!(
+            outcome.resolved.iter().any(|h| h == &candidate_hash),
+            "the candidate must resolve as vanished-and-unreferenced: {:?}",
+            outcome.resolved
+        );
 
         let state = taint_utils::read_taints(&forklift).unwrap();
         assert!(state.recorded.is_empty(), "the taint must be fully cleared");
@@ -12467,21 +15158,31 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let root = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-warnings-survive-refusal-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-warnings-survive-refusal-{}",
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         // A stray, unparseable index — unrelated to (and incapable of naming) anything below.
         let pack_folder = pack_utils::pack_folder();
         std::fs::create_dir_all(&pack_folder).unwrap();
-        std::fs::write(pack_folder.join("stray-corrupt.idx"), b"garbage, not a real index").unwrap();
-        assert!(pack_utils::store_status().unwrap().unenumerable_indexes
-            .iter().any(|issue| issue.index_path.contains("stray-corrupt.idx")),
-            "sanity: store_status must already list the stray index as unenumerable");
+        std::fs::write(pack_folder.join("stray-corrupt.idx"), b"garbage, not a real index")
+            .unwrap();
+        assert!(
+            pack_utils::store_status()
+                .unwrap()
+                .unenumerable_indexes
+                .iter()
+                .any(|issue| issue.index_path.contains("stray-corrupt.idx")),
+            "sanity: store_status must already list the stray index as unenumerable"
+        );
 
         // A candidate that is genuinely vanished (never written) but still *referenced* from a
         // real pallet head's tree — the shape that makes the taint stay dangling rather than
@@ -12489,7 +15190,9 @@ mod tests {
         let candidate_hash = "b".repeat(64);
         let mut root_tree = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         root_tree.add_child(TreeItem::new(
-            "vanished.bin".to_string(), candidate_hash.clone(), DirEntryType::Normal,
+            "vanished.bin".to_string(),
+            candidate_hash.clone(),
+            DirEntryType::Normal,
         ));
         let mut tree_object = LooseObjectBuilder::build_tree(&root_tree);
         tree_object.store().unwrap();
@@ -12506,29 +15209,39 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &parcel_object.hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let (folder, file_name) = file_utils::get_path_for_object(&candidate_hash).unwrap();
-        let candidate_relative = PathBuf::from(&folder).join(&file_name)
-            .strip_prefix(&forklift).unwrap().to_path_buf();
+        let candidate_relative =
+            PathBuf::from(&folder).join(&file_name).strip_prefix(&forklift).unwrap().to_path_buf();
         plant_complete_taint(&forklift, &[candidate_relative.to_str().unwrap()]);
 
         let error = run_heal().expect_err(
-            "a vanished-and-referenced candidate must not clear — this fixture needs a refusal"
+            "a vanished-and-referenced candidate must not clear — this fixture needs a refusal",
         );
 
         let message = match &error {
             CoreError::Refusal { message, .. } => message.clone(),
             other => panic!("expected a DurabilityTaint refusal, got {:?}", other),
         };
-        assert!(message.contains(&candidate_hash),
-            "sanity: the refusal must still name the actual dangling candidate: {}", message);
-        assert!(message.contains("stray-corrupt.idx"),
+        assert!(
+            message.contains(&candidate_hash),
+            "sanity: the refusal must still name the actual dangling candidate: {}",
+            message
+        );
+        assert!(
+            message.contains("stray-corrupt.idx"),
             "the refusal must also name the unrelated stray index — pack-health warnings must \
-            survive a refusal, not only a clean Ok: {}", message);
-        assert!(message.contains("Pack index problems in this store (clear each as its line says): "),
+            survive a refusal, not only a clean Ok: {}",
+            message
+        );
+        assert!(
+            message.contains("Pack index problems in this store (clear each as its line says): "),
             "the pack-health warning must be in a clearly-separated section, never read as the \
-            refusal's own cause: {}", message);
+            refusal's own cause: {}",
+            message
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -12554,12 +15267,16 @@ mod tests {
         let _serial = lock_activation();
         taint_utils::activate();
 
-        let root = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-pack-folder-read-failure-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-pack-folder-read-failure-{}",
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let _scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let forklift = forklift_root();
 
         // The pack folder path is a regular file, not a directory — `read_dir` on it fails with a
@@ -12576,15 +15293,20 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             &"0".repeat(64),
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
         plant_complete_taint(&forklift, &["pallets/main"]);
 
         let outcome = run_heal().expect(
-            "a broken pack folder is advisory-only; it must never refuse the recovery verb itself"
+            "a broken pack folder is advisory-only; it must never refuse the recovery verb itself",
         );
         assert!(
-            outcome.notes.iter().any(|note| note.contains("pack health could not be determined this run")),
-            "the degrade fallback line must be reported, not silently dropped: {:?}", outcome.notes
+            outcome
+                .notes
+                .iter()
+                .any(|note| note.contains("pack health could not be determined this run")),
+            "the degrade fallback line must be reported, not silently dropped: {:?}",
+            outcome.notes
         );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
@@ -12592,31 +15314,39 @@ mod tests {
 
     /// A fresh warehouse whose staging registers `keys`, each with a one-entry shard.
     fn staged_warehouse(name: &str, keys: &[&str]) -> (PathBuf, crate::globals::StorageRootScope) {
-        let root = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-{}-{}", name, std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let scope = crate::globals::StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
-        let shards = keys.iter().map(|key| {
-            let mut inventory = crate::model::inventory::Inventory::new();
-            inventory.add_item(crate::model::inventory::InventoryItem {
-                metadata_change_timestamp: 0,
-                content_change_timestamp: 0,
-                device: 0,
-                inode: 0,
-                item_type: DirEntryType::Normal,
-                user_id: 0,
-                group_id: 0,
-                file_size: 0,
-                hash: "a".repeat(64),
-                file_name_length: "file.txt".len() as u64,
-                state: crate::enums::inventory_item_state::InventoryItemState::Normal,
-                name: "file.txt".to_string(),
-            });
-            (key.to_string(), inventory)
-        }).collect();
+        let shards = keys
+            .iter()
+            .map(|key| {
+                let mut inventory = crate::model::inventory::Inventory::new();
+                inventory.add_item(crate::model::inventory::InventoryItem {
+                    metadata_change_timestamp: 0,
+                    content_change_timestamp: 0,
+                    device: 0,
+                    inode: 0,
+                    item_type: DirEntryType::Normal,
+                    user_id: 0,
+                    group_id: 0,
+                    file_size: 0,
+                    hash: "a".repeat(64),
+                    file_name_length: "file.txt".len() as u64,
+                    state: crate::enums::inventory_item_state::InventoryItemState::Normal,
+                    name: "file.txt".to_string(),
+                });
+                (key.to_string(), inventory)
+            })
+            .collect();
         crate::util::operation_utils::raise_for_fixture();
         inventory_utils::replace_all_inventories(&shards).unwrap();
 
@@ -12662,9 +15392,13 @@ mod tests {
         #[cfg(windows)]
         std::os::windows::fs::symlink_dir(root.join("unmounted"), &inventory_root).unwrap();
 
-        let error = walk_shard_files(&inventory_root, &mut Vec::new()).expect_err("an unreachable root");
+        let error =
+            walk_shard_files(&inventory_root, &mut Vec::new()).expect_err("an unreachable root");
         assert!(error.contains("does not resolve to a folder"), "{error}");
-        assert!(error.contains(&format!("belongs to the checkout \"{}\"", root.to_string_lossy())), "{error}");
+        assert!(
+            error.contains(&format!("belongs to the checkout \"{}\"", root.to_string_lossy())),
+            "{error}"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -12676,7 +15410,10 @@ mod tests {
         let owner = staging_area_owner(&forklift_root().join(FOLDER_NAME_INVENTORY_ROOT));
 
         let checkout = std::env::current_dir().unwrap();
-        assert!(owner.contains(&format!("belongs to the checkout \"{}\"", checkout.to_string_lossy())), "{owner}");
+        assert!(
+            owner.contains(&format!("belongs to the checkout \"{}\"", checkout.to_string_lossy())),
+            "{owner}"
+        );
     }
 
     /// A link in the store stops a walk rather than be followed, whether it stands in for a shard's
@@ -12686,7 +15423,8 @@ mod tests {
         for level in ["slot", "data"] {
             let (root, _scope) = staged_warehouse(&format!("walker-link-{level}"), &["", "docs"]);
             let data = shard_data_path("docs");
-            let linked = if level == "slot" { data.parent().unwrap().to_path_buf() } else { data.clone() };
+            let linked =
+                if level == "slot" { data.parent().unwrap().to_path_buf() } else { data.clone() };
 
             let outside = root.join("outside");
             file_utils::rename(&linked, &outside).unwrap();
@@ -12704,7 +15442,10 @@ mod tests {
 
             let error = walked.expect_err(level);
             assert!(error.contains("is a link") && error.contains("unload ."), "{level}: {error}");
-            assert!(error.contains(&format!("belongs to the checkout \"{}\"", root.to_string_lossy())), "{level}: {error}");
+            assert!(
+                error.contains(&format!("belongs to the checkout \"{}\"", root.to_string_lossy())),
+                "{level}: {error}"
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -12742,17 +15483,33 @@ mod tests {
         inventory_utils::remove_inventories_under("old").unwrap();
         crate::util::file_utils::remove_file(shard_data_path("docs")).unwrap();
 
-        let relative = |key: &str| shard_data_path(key).strip_prefix(forklift_root()).unwrap().to_string_lossy().into_owned();
+        let relative = |key: &str| {
+            shard_data_path(key)
+                .strip_prefix(forklift_root())
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
         let (docs, never, old) = (relative("docs"), relative("never"), relative("old"));
         plant_complete_taint(&forklift_root(), &[&docs, &never, &old]);
 
         let outcome = run_heal().expect("vanished shards never block clearing a taint");
-        let note_for = |path: &str| outcome.notes.iter().find(|note| note.contains(path)).cloned()
-            .unwrap_or_else(|| panic!("no note for {}: {:?}", path, outcome.notes));
+        let note_for = |path: &str| {
+            outcome
+                .notes
+                .iter()
+                .find(|note| note.contains(path))
+                .cloned()
+                .unwrap_or_else(|| panic!("no note for {}: {:?}", path, outcome.notes))
+        };
 
         assert!(note_for(&docs).contains("inventory of folder \"docs\""), "{}", note_for(&docs));
         for path in [&never, &old] {
-            assert!(note_for(path).contains("it matches no registered directory"), "{}", note_for(path));
+            assert!(
+                note_for(path).contains("it matches no registered directory"),
+                "{}",
+                note_for(path)
+            );
         }
 
         crate::util::file_utils::remove_dir_all(&root).ok();
@@ -12762,8 +15519,12 @@ mod tests {
 
     /// A fresh, empty scratch root for one arm of an unreadable-index test.
     fn unreadable_scratch(name: &str, how: pack_utils::tests::Unreadable) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("forklift-recovery-utils-{}-{:?}-{}", name, how, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-{}-{:?}-{}",
+            name,
+            how,
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -12772,15 +15533,25 @@ mod tests {
     /// What is wrong with a targeted walk over a node only an unreadable index holds, if anything:
     /// the target beneath it must not read referenced (the walk cannot see it), and the node must
     /// be named in `unwalked`, which is what keeps heal from calling the target unreferenced.
-    fn unwalked_outcome(how: pack_utils::tests::Unreadable, unreadable: &str, target: &str) -> Option<String> {
+    fn unwalked_outcome(
+        how: pack_utils::tests::Unreadable,
+        unreadable: &str,
+        target: &str,
+    ) -> Option<String> {
         let targets: BTreeSet<String> = [target.to_string()].into_iter().collect();
         match closure_references_any(&targets) {
-            Err(error) => Some(format!("{:?}: the walk must not fail on an unreadable node: {}", how, error)),
-            Ok(walk) if walk.hashes.contains(target) => {
-                Some(format!("{:?}: sanity: the target is beneath the unreadable node, out of sight", how))
+            Err(error) => {
+                Some(format!("{:?}: the walk must not fail on an unreadable node: {}", how, error))
             }
+            Ok(walk) if walk.hashes.contains(target) => Some(format!(
+                "{:?}: sanity: the target is beneath the unreadable node, out of sight",
+                how
+            )),
             Ok(walk) if !walk.unwalked.iter().any(|note| note.contains(unreadable)) => {
-                Some(format!("{:?}: the walk must name {} as unwalked, got {:?}", how, unreadable, walk.unwalked))
+                Some(format!(
+                    "{:?}: the walk must name {} as unwalked, got {:?}",
+                    how, unreadable, walk.unwalked
+                ))
             }
             Ok(_) => None,
         }
@@ -12794,17 +15565,31 @@ mod tests {
     fn unwalked_notes_are_one_per_reason_and_capped() {
         let mut unwalked = BTreeMap::new();
         for n in 0..20 {
-            unwalked.insert(format!("{:064x}", n), "possibly held by pack index \"a.idx\"".to_string());
+            unwalked
+                .insert(format!("{:064x}", n), "possibly held by pack index \"a.idx\"".to_string());
         }
         unwalked.insert("f".repeat(64), "named by pack index \"b.idx\"".to_string());
 
         let notes = unwalked_notes(&unwalked);
         assert_eq!(notes.len(), 2, "{:?}", notes);
         let a = notes.iter().find(|note| note.contains("a.idx")).unwrap();
-        assert!(a.starts_with("20 object(s)") && a.contains(&format!("{:064x}", MAX_NAMED_DANGLING - 1)), "{}", a);
-        assert!(!a.contains(&format!("{:064x}", MAX_NAMED_DANGLING)) && a.ends_with(" and 4 more."), "{}", a);
+        assert!(
+            a.starts_with("20 object(s)")
+                && a.contains(&format!("{:064x}", MAX_NAMED_DANGLING - 1)),
+            "{}",
+            a
+        );
+        assert!(
+            !a.contains(&format!("{:064x}", MAX_NAMED_DANGLING)) && a.ends_with(" and 4 more."),
+            "{}",
+            a
+        );
         let b = notes.iter().find(|note| note.contains("b.idx")).unwrap();
-        assert!(b.starts_with("1 object(s)") && b.ends_with(&format!("\"{}\".", "f".repeat(64))), "{}", b);
+        assert!(
+            b.starts_with("1 object(s)") && b.ends_with(&format!("\"{}\".", "f".repeat(64))),
+            "{}",
+            b
+        );
     }
 
     /// (FORK-194) The warning for a damaged pack names `forklift store compact --all` as the repack that
@@ -12815,22 +15600,35 @@ mod tests {
     fn the_damaged_pack_warning_names_the_salvaging_repack() {
         use crate::globals::StorageRootScope;
         use crate::util::gc_utils::tests::store_chunk;
-        use crate::util::pack_utils::tests::{pack_as_unreadable, Unreadable};
+        use crate::util::pack_utils::tests::{Unreadable, pack_as_unreadable};
 
         let dir = unreadable_scratch("damaged-pack-warning", Unreadable::CorruptBucket);
         let lines = {
             let _scope = StorageRootScope::enter(&dir);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let chunk = store_chunk(b"a chunk in a damaged pack");
             pack_as_unreadable(&chunk, Unreadable::CorruptBucket);
-            pack_health_warning_lines(&pack_utils::IndexRebuild::default(), &IndexRebuildRun::Ran).unwrap()
+            pack_health_warning_lines(&pack_utils::IndexRebuild::default(), &IndexRebuildRun::Ran)
+                .unwrap()
         };
         crate::util::file_utils::remove_dir_all(&dir).ok();
 
         assert_eq!(lines.len(), 1, "{:?}", lines);
         assert!(lines[0].contains("is damaged"), "{}", lines[0]);
-        assert!(lines[0].contains("\"forklift store compact --all\" salvages what the pack's data file still holds"), "{}", lines[0]);
-        assert!(lines[0].contains("refuses because the pack could not be completely salvaged"), "{}", lines[0]);
+        assert!(
+            lines[0].contains(
+                "\"forklift store compact --all\" salvages what the pack's data file still holds"
+            ),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("refuses because the pack could not be completely salvaged"),
+            "{}",
+            lines[0]
+        );
         assert!(lines[0].contains("cannot be recovered from this store"), "{}", lines[0]);
     }
 
@@ -12846,7 +15644,9 @@ mod tests {
             let dir = unreadable_scratch("walk-unreadable-parcel", how);
             let failure = {
                 let _scope = StorageRootScope::enter(&dir);
-                crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+                crate::util::warehouse_utils::mark_for_test(
+                    crate::util::warehouse_utils::WarehouseMode::Full,
+                );
                 let target = "9".repeat(64);
                 let root_tree = store_tree(&[("x.bin", &target, DirEntryType::Normal)]);
                 let parcel = store_root_parcel(&root_tree);
@@ -12864,14 +15664,18 @@ mod tests {
     #[test]
     fn the_walk_names_a_recipe_only_an_unreadable_index_holds_as_unwalked() {
         use crate::globals::StorageRootScope;
-        use crate::util::gc_utils::tests::{store_chunk, store_recipe, store_root_parcel, store_tree};
+        use crate::util::gc_utils::tests::{
+            store_chunk, store_recipe, store_root_parcel, store_tree,
+        };
         use crate::util::pack_utils::tests::{for_each_unreadable, pack_as_unreadable};
 
         for_each_unreadable(|how| {
             let dir = unreadable_scratch("walk-unreadable-recipe", how);
             let failure = {
                 let _scope = StorageRootScope::enter(&dir);
-                crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+                crate::util::warehouse_utils::mark_for_test(
+                    crate::util::warehouse_utils::WarehouseMode::Full,
+                );
                 let chunk = store_chunk(b"chunk under an unreadable recipe");
                 let recipe = store_recipe(&[(chunk.clone(), 32)]);
                 let root_tree = store_tree(&[("big.bin", &recipe, DirEntryType::NormalChunked)]);
@@ -12888,13 +15692,19 @@ mod tests {
     /// Store `main` → root tree → `web` subtree → `x.bin` = `target`, and leave the subtree held
     /// only by an unreadable index. Returns the subtree's hash. The bay gets a position file, so
     /// its saved state reads cleanly and the unreadable subtree is the only gap in the walk.
-    fn plant_target_beneath_an_unreadable_tree(how: pack_utils::tests::Unreadable, target: &str) -> String {
+    fn plant_target_beneath_an_unreadable_tree(
+        how: pack_utils::tests::Unreadable,
+        target: &str,
+    ) -> String {
         use crate::util::gc_utils::tests::{store_root_parcel, store_tree};
 
         let web_tree = store_tree(&[("x.bin", target, DirEntryType::Normal)]);
         let root_tree = store_tree(&[("web", &web_tree, DirEntryType::Tree)]);
         store_root_parcel(&root_tree);
-        crate::util::pallet_utils::write_position(&crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position(&crate::util::pallet_utils::BayPosition::new(
+            "main", None,
+        ))
+        .unwrap();
         pack_utils::tests::pack_as_unreadable(&web_tree, how);
         web_tree
     }
@@ -12948,7 +15758,9 @@ mod tests {
             let dir = unreadable_scratch("heal-unreadable-tree", how);
             let failure = {
                 let _scope = StorageRootScope::enter(&dir);
-                crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+                crate::util::warehouse_utils::mark_for_test(
+                    crate::util::warehouse_utils::WarehouseMode::Full,
+                );
                 let forklift = forklift_root();
                 let vanished_hash = "9".repeat(64);
                 let web_tree = plant_target_beneath_an_unreadable_tree(how, &vanished_hash);
@@ -12959,13 +15771,22 @@ mod tests {
                 let result = run_heal();
                 let state = taint_utils::read_taints(&forklift).unwrap();
                 if !state.recorded.contains(&vanished_path) {
-                    Some(format!("{:?}: heal cleared {}, which the unreadable tree references", how, vanished_hash))
+                    Some(format!(
+                        "{:?}: heal cleared {}, which the unreadable tree references",
+                        how, vanished_hash
+                    ))
                 } else {
                     match result {
-                        Ok(_) => Some(format!("{:?}: heal must refuse while the tree is unreadable", how)),
+                        Ok(_) => Some(format!(
+                            "{:?}: heal must refuse while the tree is unreadable",
+                            how
+                        )),
                         Err(CoreError::Refusal { code, message, .. }) => {
                             if message.contains("saved state could not be read") {
-                                Some(format!("{:?}: sanity: the bay's saved state must read cleanly: {}", how, message))
+                                Some(format!(
+                                    "{:?}: sanity: the bay's saved state must read cleanly: {}",
+                                    how, message
+                                ))
                             } else if code != RefusalCode::DurabilityTaint {
                                 Some(format!("{:?}: wrong code {:?}: {}", how, code, message))
                             } else if heal_rebuilds(how) {
@@ -12974,15 +15795,22 @@ mod tests {
                                 (!(message.contains(&vanished_hash) && message.contains("vanished and still referenced")
                                     && message.contains("was rebuilt from its data file")))
                                     .then(|| format!("{:?}: the rebuilt tree must name the object as referenced: {}", how, message))
-                            } else if !(message.contains(&vanished_hash) && message.contains(&web_tree)
-                                && message.contains("could not confirm it is safe to drop")) {
-                                Some(format!("{:?}: the refusal must name the object, the unreadable tree and \
-                                    that it is unconfirmed: {}", how, message))
+                            } else if !(message.contains(&vanished_hash)
+                                && message.contains(&web_tree)
+                                && message.contains("could not confirm it is safe to drop"))
+                            {
+                                Some(format!(
+                                    "{:?}: the refusal must name the object, the unreadable tree and \
+                                    that it is unconfirmed: {}",
+                                    how, message
+                                ))
                             } else {
                                 None
                             }
                         }
-                        Err(other) => Some(format!("{:?}: expected a refusal, got {:?}", how, other)),
+                        Err(other) => {
+                            Some(format!("{:?}: expected a refusal, got {:?}", how, other))
+                        }
                     }
                 }
             };
@@ -13009,7 +15837,9 @@ mod tests {
             let dir = unreadable_scratch("torn-unreadable-tree", how);
             let failure = {
                 let _scope = StorageRootScope::enter(&dir);
-                crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+                crate::util::warehouse_utils::mark_for_test(
+                    crate::util::warehouse_utils::WarehouseMode::Full,
+                );
                 let forklift = forklift_root();
                 let web_tree = plant_target_beneath_an_unreadable_tree(how, &"9".repeat(64));
                 plant_torn_taint(&forklift, &[]);
@@ -13023,15 +15853,31 @@ mod tests {
                     (state.torn || state.recorded.len() != 1 || !state.recorded.iter().any(|path| *path == vanished) || result.is_ok())
                         .then(|| format!("{:?}: the rescan over the rebuilt index must record the vanished object: {:?}", how, state.recorded))
                 } else if !state.torn {
-                    Some(format!("{:?}: the torn record must be left standing, got {:?}", how, state.recorded))
+                    Some(format!(
+                        "{:?}: the torn record must be left standing, got {:?}",
+                        how, state.recorded
+                    ))
                 } else {
                     match result {
-                        Ok(_) => Some(format!("{:?}: the rescan must refuse while the tree is unreadable", how)),
-                        Err(CoreError::Refusal { message, .. }) if message.contains("saved state could not be read") => {
-                            Some(format!("{:?}: sanity: the bay's saved state must read cleanly: {}", how, message))
+                        Ok(_) => Some(format!(
+                            "{:?}: the rescan must refuse while the tree is unreadable",
+                            how
+                        )),
+                        Err(CoreError::Refusal { message, .. })
+                            if message.contains("saved state could not be read") =>
+                        {
+                            Some(format!(
+                                "{:?}: sanity: the bay's saved state must read cleanly: {}",
+                                how, message
+                            ))
                         }
-                        Err(CoreError::Refusal { message, .. }) if !(message.contains(&web_tree) && message.contains("torn")) => {
-                            Some(format!("{:?}: the refusal must name the unreadable tree: {}", how, message))
+                        Err(CoreError::Refusal { message, .. })
+                            if !(message.contains(&web_tree) && message.contains("torn")) =>
+                        {
+                            Some(format!(
+                                "{:?}: the refusal must name the unreadable tree: {}",
+                                how, message
+                            ))
                         }
                         Err(_) => None,
                     }
@@ -13046,11 +15892,17 @@ mod tests {
 
     /// A fresh, activated, full-mode storage root for a signature recovery test, entered.
     fn enter_signature_heal_root(name: &str) -> (PathBuf, crate::globals::StorageRootScope) {
-        let root = std::env::temp_dir().join(format!("forklift-recovery-utils-{}-{}", name, std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-recovery-utils-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = crate::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let scope = crate::globals::StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         crate::util::pallet_utils::create_position_if_not_exists().unwrap();
         std::fs::create_dir_all(pack_utils::pack_folder()).unwrap();
         (root, scope)
@@ -13077,15 +15929,26 @@ mod tests {
 
         let hash = "ab".repeat(32);
         let entries = vec![(pack_utils::hash_to_bytes(&hash).unwrap(), some_signature())];
-        let name = format!("{}.{}", signature_table::table_id(&entries), signature_table::FILE_EXTENSION_SIGNATURE_TABLE);
-        std::fs::write(pack_utils::pack_folder().join(name), signature_table::build(&entries)).unwrap();
+        let name = format!(
+            "{}.{}",
+            signature_table::table_id(&entries),
+            signature_table::FILE_EXTENSION_SIGNATURE_TABLE
+        );
+        std::fs::write(pack_utils::pack_folder().join(name), signature_table::build(&entries))
+            .unwrap();
 
         plant_torn_taint(&forklift, &[]);
         let outcome = run_heal().expect("a torn taint over an intact store must clear");
 
         // The rescan reports counts, not paths: the table is the only pack-folder file here.
-        assert!(outcome.notes.iter().any(|note| note.contains("1 pack file(s)") && note.contains("of which 1 were")),
-            "the torn rescan must restage the table: {:?}", outcome.notes);
+        assert!(
+            outcome
+                .notes
+                .iter()
+                .any(|note| note.contains("1 pack file(s)") && note.contains("of which 1 were")),
+            "the torn rescan must restage the table: {:?}",
+            outcome.notes
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -13110,12 +15973,28 @@ mod tests {
 
         let outcome = run_heal().expect("a vanished signature table must not gate the store");
 
-        assert!(outcome.resolved.iter().any(|path| path.replace('\\', "/") == relative), "{:?}", outcome.resolved);
-        assert!(outcome.notes.iter().any(|note| note.contains("signature table") && note.contains("lost locally")),
-            "{:?}", outcome.notes);
-        assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "no taint may stand");
-        assert_eq!(sign_utils::load_raw_parcel_signature(&hash).unwrap(), Some(some_signature()),
-            "the sidecar the table would have replaced still answers");
+        assert!(
+            outcome.resolved.iter().any(|path| path.replace('\\', "/") == relative),
+            "{:?}",
+            outcome.resolved
+        );
+        assert!(
+            outcome
+                .notes
+                .iter()
+                .any(|note| note.contains("signature table") && note.contains("lost locally")),
+            "{:?}",
+            outcome.notes
+        );
+        assert!(
+            taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+            "no taint may stand"
+        );
+        assert_eq!(
+            sign_utils::load_raw_parcel_signature(&hash).unwrap(),
+            Some(some_signature()),
+            "the sidecar the table would have replaced still answers"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -13137,10 +16016,20 @@ mod tests {
 
         let outcome = run_heal().expect("a vanished signature sidecar must not gate the store");
 
-        assert!(outcome.resolved.iter().any(|path| path.replace('\\', "/") == relative), "{:?}", outcome.resolved);
-        assert!(outcome.notes.iter().any(|note| note.contains(&hash) && note.contains("lost locally")),
-            "{:?}", outcome.notes);
-        assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "no taint may stand");
+        assert!(
+            outcome.resolved.iter().any(|path| path.replace('\\', "/") == relative),
+            "{:?}",
+            outcome.resolved
+        );
+        assert!(
+            outcome.notes.iter().any(|note| note.contains(&hash) && note.contains("lost locally")),
+            "{:?}",
+            outcome.notes
+        );
+        assert!(
+            taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+            "no taint may stand"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -13154,7 +16043,11 @@ mod tests {
     /// red; drop them from its rewrite-failure refusal → the second case is red.
     #[test]
     fn a_refusing_heal_carries_the_notes_of_what_it_resolved() {
-        let cases: &[(&str, bool)] = &[("dangling", false), #[cfg(unix)] ("sync-fails", true)];
+        let cases: &[(&str, bool)] = &[
+            ("dangling", false),
+            #[cfg(unix)]
+            ("sync-fails", true),
+        ];
         for &(case, sync_fails) in cases {
             let _serial = lock_activation();
             taint_utils::activate();
@@ -13166,11 +16059,14 @@ mod tests {
             let kept = "something/unexpected.txt";
             plant_complete_taint(&forklift, &[&sidecar, kept]);
 
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let refused = {
                 // The first sync of the taint folder is the remainder's own; the second is the
                 // one after the old record's removal.
-                let _fault = sync_fails.then(|| file_utils::SyncDirFaultGuard::failing_exactly_after(&forklift.join("taint"), 1));
+                let _fault = sync_fails.then(|| {
+                    file_utils::SyncDirFaultGuard::failing_exactly_after(&forklift.join("taint"), 1)
+                });
                 runtime.block_on(run(None)).expect_err("heal refuses")
             };
 
@@ -13178,10 +16074,22 @@ mod tests {
                 false => assert_durability_taint(&refused.error, &[kept]),
                 true => assert_durability_taint(&refused.error, &["making it durable"]),
             }
-            assert!(refused.notes.iter().any(|note| note.contains(&format!("parcel {}'s signature", hash)) && note.contains("lost locally")),
-                "{}: the refusal must carry the resolved sidecar's note: {:?}", case, refused.notes);
-            assert_eq!(taint_utils::read_taints(&forklift).unwrap().recorded, [PathBuf::from(kept)].into_iter().collect(),
-                "{}: the sidecar's record is resolved and gone; only the unrecognized path stays", case);
+            assert!(
+                refused
+                    .notes
+                    .iter()
+                    .any(|note| note.contains(&format!("parcel {}'s signature", hash))
+                        && note.contains("lost locally")),
+                "{}: the refusal must carry the resolved sidecar's note: {:?}",
+                case,
+                refused.notes
+            );
+            assert_eq!(
+                taint_utils::read_taints(&forklift).unwrap().recorded,
+                [PathBuf::from(kept)].into_iter().collect(),
+                "{}: the sidecar's record is resolved and gone; only the unrecognized path stays",
+                case
+            );
 
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
@@ -13211,12 +16119,22 @@ mod tests {
         assert!(error.to_string().contains(&format!(
             "\"{relative}\" is a link, which is never followed under the storage root, so \"{relative}\" was not read"
         )), "{error}");
-        assert!(!taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "the taint must stand");
+        assert!(
+            !taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+            "the taint must stand"
+        );
 
         crate::util::file_utils::remove_file_or_link(&path).unwrap();
         let outcome = run_heal().expect("with the link removed, the path is a vanished sidecar");
-        assert!(outcome.resolved.iter().any(|resolved| resolved.replace('\\', "/") == relative), "{:?}", outcome.resolved);
-        assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "no taint may stand");
+        assert!(
+            outcome.resolved.iter().any(|resolved| resolved.replace('\\', "/") == relative),
+            "{:?}",
+            outcome.resolved
+        );
+        assert!(
+            taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+            "no taint may stand"
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -13235,11 +16153,13 @@ mod tests {
             dangling reference yet, so an object neither remedy reaches stays lost until one of those two applies.";
         let plain = format!(
             "Every dangling reference needs a heavyweight resolution: {} Re-run \"forklift heal\" once you have resolved \
-            what you can; it reports exactly what is left.", HEAVY
+            what you can; it reports exactly what is left.",
+            HEAVY
         );
         let other = format!(
             "Every other dangling reference needs a heavyweight resolution: {} Re-run \"forklift heal\" once you have \
-            resolved what you can; it reports exactly what is left.", HEAVY
+            resolved what you can; it reports exactly what is left.",
+            HEAVY
         );
         let degraded_step = format!(
             "At least one of these could not be conclusively checked because a source of durable references (a bay's saved \
@@ -13248,7 +16168,8 @@ mod tests {
             of the pack folder only if it holds nothing this warehouse needs, or re-create the warehouse for one of another \
             format version; for a pallet ref: restore it and its copy, with the parcels they name, from a backup of the \
             warehouse), then re-run \"forklift heal\"; it may resolve on its own once everything is readable. Whatever is \
-            still dangling after that needs a heavyweight resolution: {}", HEAVY
+            still dangling after that needs a heavyweight resolution: {}",
+            HEAVY
         );
         let way = "For the link at \"/w/l\": Put a folder there, then run \"forklift heal\" again.";
         let lines = vec!["one".to_string(), "two".to_string()];
@@ -13262,9 +16183,21 @@ mod tests {
             ("no ways, none degraded", &none, 0, &none, plain.clone()),
             ("no ways, degraded", &none, 0, &degraded, degraded_step.clone()),
             ("one way covering all, none degraded", &ways, 2, &none, way.to_string()),
-            ("one way covering all, degraded", &ways, 2, &degraded, format!("{} {}", way, degraded_step)),
+            (
+                "one way covering all, degraded",
+                &ways,
+                2,
+                &degraded,
+                format!("{} {}", way, degraded_step),
+            ),
             ("one way covering some, none degraded", &ways, 1, &none, format!("{} {}", way, other)),
-            ("one way covering some, degraded", &ways, 1, &degraded, format!("{} {}", way, degraded_step)),
+            (
+                "one way covering some, degraded",
+                &ways,
+                1,
+                &degraded,
+                format!("{} {}", way, degraded_step),
+            ),
         ];
         for (row, ways_out, covered, degraded, expected) in rows {
             match dangling_refusal(Path::new("/w"), &lines, degraded, ways_out, covered) {
@@ -13284,9 +16217,17 @@ mod tests {
         use crate::globals::StorageRootScope;
 
         fn scratch(tag: &str) -> PathBuf {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
             let base = std::env::temp_dir().canonicalize().unwrap();
-            let root = base.join(format!("forklift-keepsake-link-{}-{}-{}", tag, std::process::id(), nanos));
+            let root = base.join(format!(
+                "forklift-keepsake-link-{}-{}-{}",
+                tag,
+                std::process::id(),
+                nanos
+            ));
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             root
         }
@@ -13299,7 +16240,9 @@ mod tests {
         fn a_keepsake_ref_behind_any_link_is_named_as_such() {
             let root = scratch("standing");
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
 
             let outside = root.join("outside");
             std::fs::create_dir_all(&outside).unwrap();
@@ -13308,7 +16251,8 @@ mod tests {
             std::fs::write(&file, b"anything\n").unwrap();
             let at = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a");
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            let relative = Path::new("removed-refs").join(crate::util::ref_heal::kept_name("a/b", 0));
+            let relative =
+                Path::new("removed-refs").join(crate::util::ref_heal::kept_name("a/b", 0));
 
             let behind = || KeepsakeRef::BehindLink { pallet: "a/b".to_string(), link: at.clone() };
             let rows: [(&str, &Path); 4] = [
@@ -13338,13 +16282,20 @@ mod tests {
             }
             let root = scratch("unreadable");
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
 
-            let pallets = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a").parent().unwrap().to_path_buf();
+            let pallets =
+                pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a")
+                    .parent()
+                    .unwrap()
+                    .to_path_buf();
             std::fs::create_dir_all(pallets.join("a")).unwrap();
             std::fs::write(pallets.join("a").join("b"), b"anything\n").unwrap();
             std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o000)).unwrap();
-            let relative = Path::new("removed-refs").join(crate::util::ref_heal::kept_name("a/b", 0));
+            let relative =
+                Path::new("removed-refs").join(crate::util::ref_heal::kept_name("a/b", 0));
             let read = keepsake_ref_standing(&relative);
             std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -13363,24 +16314,37 @@ mod tests {
             taint_utils::activate();
             let root = scratch("heal");
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
             let unreadable = vec![0u8; 16];
-            let reference = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a/b");
+            let reference =
+                pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a/b");
             std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
             std::fs::write(&reference, &unreadable).unwrap();
             let kept = crate::util::ref_heal::kept_name("a/b", 0);
             {
                 let _fault = SyncDirFaultGuard::failing_exactly(&forklift.join("removed-refs"));
-                pallet_utils::remove_damaged_ref("a/b", &unreadable, &pallet_utils::MetaCopyState::Absent, &taint_utils::DurablePath::keepsake(&kept))
-                    .expect_err("a keepsake whose folder sync fails fails the removal");
+                pallet_utils::remove_damaged_ref(
+                    "a/b",
+                    &unreadable,
+                    &pallet_utils::MetaCopyState::Absent,
+                    &taint_utils::DurablePath::keepsake(&kept),
+                )
+                .expect_err("a keepsake whose folder sync fails fails the removal");
             }
-            crate::util::file_utils::remove_file(forklift.join("removed-refs").join(&kept)).unwrap();
+            crate::util::file_utils::remove_file(forklift.join("removed-refs").join(&kept))
+                .unwrap();
             // A second lost keepsake, of a/c, whose ref stands beside a/b's: two records lie behind
             // the one link below and share its way out. (The standing taint refuses a second
             // removal, so its record is planted as the first one left its own.)
-            std::fs::write(pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a/c"), &unreadable).unwrap();
+            std::fs::write(
+                pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a/c"),
+                &unreadable,
+            )
+            .unwrap();
             let kept_c = crate::util::ref_heal::kept_name("a/c", 0);
             taint_utils::record_taint(&[&forklift.join("removed-refs").join(&kept_c)]).unwrap();
 
@@ -13390,24 +16354,38 @@ mod tests {
             crate::util::file_utils::rename(&folder, &outside).unwrap();
             std::os::unix::fs::symlink(&outside, &folder).unwrap();
 
-            let refused = run_heal().expect_err("a keepsake whose ref lies behind a link is not resolved");
+            let refused =
+                run_heal().expect_err("a keepsake whose ref lies behind a link is not resolved");
             let recorded = taint_utils::read_taints(&forklift).unwrap().recorded;
             for kept in [&kept, &kept_c] {
                 assert!(
                     recorded.iter().any(|path| path.to_string_lossy().ends_with(kept.as_str())),
-                    "the record of {} stays recorded: {:?}", kept, recorded
+                    "the record of {} stays recorded: {:?}",
+                    kept,
+                    recorded
                 );
             }
             match refused {
                 CoreError::Refusal { code, message, next_step, .. } => {
                     assert_eq!(code, RefusalCode::DurabilityTaint);
-                    assert!(message.contains(": 2 reference(s) remain dangling"), "both records dangle: {}", message);
-                    assert!(message.contains(&format!("\"{}\"", folder.to_string_lossy())), "the message names the link: {}", message);
-                    assert_eq!(next_step, format!(
-                        "For the link at \"{}\": Put a folder where the link stands, moving the link aside (with what it \
+                    assert!(
+                        message.contains(": 2 reference(s) remain dangling"),
+                        "both records dangle: {}",
+                        message
+                    );
+                    assert!(
+                        message.contains(&format!("\"{}\"", folder.to_string_lossy())),
+                        "the message names the link: {}",
+                        message
+                    );
+                    assert_eq!(
+                        next_step,
+                        format!(
+                            "For the link at \"{}\": Put a folder where the link stands, moving the link aside (with what it \
                         points to copied into the folder, if it belongs to this warehouse), then run \"forklift heal\" again.",
-                        folder.to_string_lossy()
-                    ));
+                            folder.to_string_lossy()
+                        )
+                    );
                 }
                 other => panic!("not a refusal: {:?}", other),
             }
@@ -13416,8 +16394,15 @@ mod tests {
             crate::util::file_utils::remove_file_or_link(&folder).unwrap();
             crate::util::file_utils::rename(&outside, &folder).unwrap();
             let outcome = run_heal().expect("with a folder where the link stood, the ref stands");
-            assert!(outcome.notes.iter().any(|note| note.contains("which still stands")), "{:?}", outcome.notes);
-            assert!(taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(), "nothing stays recorded");
+            assert!(
+                outcome.notes.iter().any(|note| note.contains("which still stands")),
+                "{:?}",
+                outcome.notes
+            );
+            assert!(
+                taint_utils::read_taints(&forklift).unwrap().recorded.is_empty(),
+                "nothing stays recorded"
+            );
             crate::util::file_utils::remove_dir_all(&root).ok();
         }
 
@@ -13433,24 +16418,35 @@ mod tests {
             taint_utils::activate();
             let root = scratch("heal-not-folder");
             let _scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Full,
+            );
             let forklift = forklift_root();
 
             let unreadable = vec![0u8; 16];
-            let reference = pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a/b");
+            let reference =
+                pallet_utils::get_pallet_ref_path(pallet_utils::PalletNamespace::User, "a/b");
             std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
             std::fs::write(&reference, &unreadable).unwrap();
             let kept = crate::util::ref_heal::kept_name("a/b", 0);
             {
                 let _fault = SyncDirFaultGuard::failing_exactly(&forklift.join("removed-refs"));
-                pallet_utils::remove_damaged_ref("a/b", &unreadable, &pallet_utils::MetaCopyState::Absent, &taint_utils::DurablePath::keepsake(&kept))
-                    .expect_err("a keepsake whose folder sync fails fails the removal");
+                pallet_utils::remove_damaged_ref(
+                    "a/b",
+                    &unreadable,
+                    &pallet_utils::MetaCopyState::Absent,
+                    &taint_utils::DurablePath::keepsake(&kept),
+                )
+                .expect_err("a keepsake whose folder sync fails fails the removal");
             }
-            crate::util::file_utils::remove_file(forklift.join("removed-refs").join(&kept)).unwrap();
+            crate::util::file_utils::remove_file(forklift.join("removed-refs").join(&kept))
+                .unwrap();
 
             let folder = reference.parent().unwrap().to_path_buf();
             crate::util::file_utils::remove_dir_all(&folder).unwrap();
-            for (row, target) in [("a dangling link", root.join("unmounted")), ("a link loop", folder.clone())] {
+            for (row, target) in
+                [("a dangling link", root.join("unmounted")), ("a link loop", folder.clone())]
+            {
                 std::os::unix::fs::symlink(&target, &folder).unwrap();
                 match run_heal().expect_err("the record stays") {
                     CoreError::Refusal { code, message, next_step, .. } => {
@@ -13458,17 +16454,24 @@ mod tests {
                         assert!(message.contains(&format!(
                             "a lost keepsake of pallet \"a/b\"'s ref, which lies behind a link at \"{}\"", folder.to_string_lossy()
                         )), "{}: the message names the link: {}", row, message);
-                        assert_eq!(next_step, format!(
-                            "For the link at \"{}\": Move the link aside, then run \"forklift heal\" again.",
-                            folder.to_string_lossy()
-                        ), "{}", row);
+                        assert_eq!(
+                            next_step,
+                            format!(
+                                "For the link at \"{}\": Move the link aside, then run \"forklift heal\" again.",
+                                folder.to_string_lossy()
+                            ),
+                            "{}",
+                            row
+                        );
                     }
                     other => panic!("{}: not a refusal: {:?}", row, other),
                 }
                 let recorded = taint_utils::read_taints(&forklift).unwrap().recorded;
                 assert!(
                     recorded.iter().any(|path| path.to_string_lossy().ends_with(kept.as_str())),
-                    "{}: the record stays recorded: {:?}", row, recorded
+                    "{}: the record stays recorded: {:?}",
+                    row,
+                    recorded
                 );
                 crate::util::file_utils::remove_file_or_link(&folder).unwrap();
             }

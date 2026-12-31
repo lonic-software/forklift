@@ -99,8 +99,12 @@ pub enum RoutesError {
 impl fmt::Display for RoutesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RoutesError::Unreadable { path, reason } => write!(f, "cannot read the route table at {}: {}", path.display(), reason),
-            RoutesError::Malformed { path, reason } => write!(f, "the route table at {} cannot be read: {}", path.display(), reason),
+            RoutesError::Unreadable { path, reason } => {
+                write!(f, "cannot read the route table at {}: {}", path.display(), reason)
+            }
+            RoutesError::Malformed { path, reason } => {
+                write!(f, "the route table at {} cannot be read: {}", path.display(), reason)
+            }
         }
     }
 }
@@ -124,11 +128,20 @@ impl Exemption {
 }
 
 /// The rows between `markers`: `Ok(None)` when neither marker is there.
-fn table<'a>(document: &'a str, markers: (&str, &str), header: &str) -> Result<Option<Vec<Vec<&'a str>>>, String> {
+fn table<'a>(
+    document: &'a str,
+    markers: (&str, &str),
+    header: &str,
+) -> Result<Option<Vec<Vec<&'a str>>>, String> {
     let (start, end) = match (document.find(markers.0), document.find(markers.1)) {
         (None, None) => return Ok(None),
         (Some(start), Some(end)) if start < end => (start + markers.0.len(), end),
-        _ => return Err(format!("its {} and {} markers do not enclose a table", markers.0, markers.1)),
+        _ => {
+            return Err(format!(
+                "its {} and {} markers do not enclose a table",
+                markers.0, markers.1
+            ));
+        }
     };
     let mut lines = document[start..end].lines().map(str::trim).filter(|line| !line.is_empty());
     let found = lines.next().ok_or_else(|| format!("the table after {} is empty", markers.0))?;
@@ -136,7 +149,10 @@ fn table<'a>(document: &'a str, markers: (&str, &str), header: &str) -> Result<O
         return Err(format!("unexpected header {:?} after {}", found, markers.0));
     }
     let columns = header.trim_matches('|').split('|').count();
-    lines.next().filter(|line| line.starts_with("|---")).ok_or_else(|| format!("the table after {} has no separator row", markers.0))?;
+    lines
+        .next()
+        .filter(|line| line.starts_with("|---"))
+        .ok_or_else(|| format!("the table after {} has no separator row", markers.0))?;
     let mut rows = Vec::new();
     for line in lines {
         let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
@@ -153,7 +169,9 @@ fn table<'a>(document: &'a str, markers: (&str, &str), header: &str) -> Result<O
 
 /// A cell that is one backticked item.
 fn quoted<'a>(cell: &'a str, line: &[&str]) -> Result<&'a str, String> {
-    cell.strip_prefix('`').and_then(|inner| inner.strip_suffix('`')).filter(|inner| !inner.is_empty() && !inner.contains('`'))
+    cell.strip_prefix('`')
+        .and_then(|inner| inner.strip_suffix('`'))
+        .filter(|inner| !inner.is_empty() && !inner.contains('`'))
         .ok_or_else(|| format!("{:?} is not one backticked item, in: {}", cell, line.join(" | ")))
 }
 
@@ -178,29 +196,46 @@ impl RouteTable {
         let Some(rows) = table(document, ROUTES, ROUTES_HEADER).map_err(malformed)? else {
             return Ok(None);
         };
-        let mounts = table(document, MOUNTS, MOUNTS_HEADER).map_err(malformed)?
+        let mounts = table(document, MOUNTS, MOUNTS_HEADER)
+            .map_err(malformed)?
             .ok_or_else(|| malformed("it has a route table and no mount table".to_string()))?;
 
         let (mut single, mut multi) = (None, None);
         for cells in &mounts {
             if quoted(cells[0], cells).map_err(malformed)? != "protocol" {
-                return Err(malformed(format!("a mount row names a mount other than protocol: {}", cells.join(" | "))));
+                return Err(malformed(format!(
+                    "a mount row names a mount other than protocol: {}",
+                    cells.join(" | ")
+                )));
             }
             let prefix = quoted(cells[2], cells).map_err(malformed)?.to_string();
             if !prefix.starts_with('/') || prefix.ends_with('/') {
-                return Err(malformed(format!("the prefix {:?} does not start with / and end without one", prefix)));
+                return Err(malformed(format!(
+                    "the prefix {:?} does not start with / and end without one",
+                    prefix
+                )));
             }
             let slot = match cells[1] {
                 "single" => &mut single,
                 "multi" => &mut multi,
-                other => return Err(malformed(format!("unknown serving mode {:?} in the mount table", other))),
+                other => {
+                    return Err(malformed(format!(
+                        "unknown serving mode {:?} in the mount table",
+                        other
+                    )));
+                }
             };
             if slot.replace(prefix).is_some() {
-                return Err(malformed(format!("the mount table lists the {} prefix twice", cells[1])));
+                return Err(malformed(format!(
+                    "the mount table lists the {} prefix twice",
+                    cells[1]
+                )));
             }
         }
         let (Some(single), Some(multi)) = (single, multi) else {
-            return Err(malformed("the mount table does not give both a single and a multi prefix".to_string()));
+            return Err(malformed(
+                "the mount table does not give both a single and a multi prefix".to_string(),
+            ));
         };
 
         let mut routes: Vec<Route> = Vec::new();
@@ -221,15 +256,25 @@ impl RouteTable {
             let modes = match cells[3] {
                 "both" => Modes::Both,
                 "multi" => Modes::Multi,
-                other => return Err(malformed(format!("unknown serving mode {:?} in the route table", other))),
+                other => {
+                    return Err(malformed(format!(
+                        "unknown serving mode {:?} in the route table",
+                        other
+                    )));
+                }
             };
             let access = match cells[4] {
                 "authenticated" => Access::Authenticated,
                 "public" => Access::Public,
                 other => return Err(malformed(format!("unknown access {:?}", other))),
             };
-            let route = Route { method: method.to_string(), path: path.to_string(), mount, modes, access };
-            if routes.iter().any(|listed| listed.method == route.method && listed.path == route.path && listed.mount == route.mount) {
+            let route =
+                Route { method: method.to_string(), path: path.to_string(), mount, modes, access };
+            if routes.iter().any(|listed| {
+                listed.method == route.method
+                    && listed.path == route.path
+                    && listed.mount == route.mount
+            }) {
                 return Err(malformed(format!("the route {} is listed twice", route.label())));
             }
             routes.push(route);
@@ -245,7 +290,14 @@ impl RouteTable {
         }
         Some(match route.mount {
             Mount::Root => route.path.clone(),
-            Mount::Protocol => format!("{}{}", match mode { Mode::Single => &self.single, Mode::Multi => &self.multi }, route.path),
+            Mount::Protocol => format!(
+                "{}{}",
+                match mode {
+                    Mode::Single => &self.single,
+                    Mode::Multi => &self.multi,
+                },
+                route.path
+            ),
         })
     }
 
@@ -285,7 +337,8 @@ fn matches(template: &str, path: &str) -> Option<usize> {
     for (at, segment) in wanted.iter().enumerate() {
         if segment.starts_with("{*") && segment.ends_with('}') {
             let rest = given.get(at..)?;
-            return (!rest.is_empty() && !rest.iter().all(|part| part.is_empty())).then_some(literals);
+            return (!rest.is_empty() && !rest.iter().all(|part| part.is_empty()))
+                .then_some(literals);
         }
         let part = given.get(at)?;
         if segment.starts_with('{') && segment.ends_with('}') {
@@ -323,19 +376,30 @@ pub fn captures(template: &str, path: &str) -> Option<std::collections::BTreeMap
 /// exchange was answered with success at and no exemption covers; every exemption that names no
 /// listed route, or a route an exchange was answered at after all; and every exchange that matches
 /// no listed route, or more than one.
-pub fn check(table: &RouteTable, mode: Mode, exchanges: &[Exchange], exemptions: &[Exemption]) -> Vec<String> {
+pub fn check(
+    table: &RouteTable,
+    mode: Mode,
+    exchanges: &[Exchange],
+    exemptions: &[Exemption],
+) -> Vec<String> {
     let mut missing = Vec::new();
     let mut answered: Vec<&Route> = Vec::new();
     for exchange in exchanges {
         match table.resolve(mode, &exchange.method, &exchange.path) {
             Ok(Some(route)) => {
-                if exchange.status.is_some_and(|status| (200..300).contains(&status)) && !answered.contains(&route) {
+                if exchange.status.is_some_and(|status| (200..300).contains(&status))
+                    && !answered.contains(&route)
+                {
                     answered.push(route);
                 }
             }
             Ok(None) => {
-                let status = exchange.status.map_or("no answer".to_string(), |status| status.to_string());
-                let unmatched = format!("{} {} ({}) matches no listed route", exchange.method, exchange.path, status);
+                let status =
+                    exchange.status.map_or("no answer".to_string(), |status| status.to_string());
+                let unmatched = format!(
+                    "{} {} ({}) matches no listed route",
+                    exchange.method, exchange.path, status
+                );
                 if !missing.contains(&unmatched) {
                     missing.push(unmatched);
                 }
@@ -350,15 +414,27 @@ pub fn check(table: &RouteTable, mode: Mode, exchanges: &[Exchange], exemptions:
     for route in &table.routes {
         let exempt = exemptions.iter().find(|exemption| exemption.names(route));
         match (answered.contains(&route), exempt) {
-            (true, Some(_)) => missing.push(format!("stale route exemption: {} was answered with success", route.label())),
-            (false, None) if !route.modes.includes(mode) => missing.push(format!("{}: not served in the mode the scenarios serve, and no exemption names it", route.label())),
-            (false, None) => missing.push(format!("{}: no scenario's request was answered with success", route.label())),
+            (true, Some(_)) => missing.push(format!(
+                "stale route exemption: {} was answered with success",
+                route.label()
+            )),
+            (false, None) if !route.modes.includes(mode) => missing.push(format!(
+                "{}: not served in the mode the scenarios serve, and no exemption names it",
+                route.label()
+            )),
+            (false, None) => missing.push(format!(
+                "{}: no scenario's request was answered with success",
+                route.label()
+            )),
             _ => {}
         }
     }
     for exemption in exemptions {
         if !table.routes.iter().any(|route| exemption.names(route)) {
-            missing.push(format!("stale route exemption: {} {} is not a listed route at that mount", exemption.method, exemption.path));
+            missing.push(format!(
+                "stale route exemption: {} {} is not a listed route at that mount",
+                exemption.method, exemption.path
+            ));
         }
     }
     missing
@@ -385,7 +461,15 @@ mod tests {
     }
 
     fn exchange(method: &str, path: &str, status: u16) -> Exchange {
-        Exchange { index: 0, method: method.to_string(), path: path.to_string(), status: Some(status), fault: None, forwarded: None, answered: None }
+        Exchange {
+            index: 0,
+            method: method.to_string(),
+            path: path.to_string(),
+            status: Some(status),
+            fault: None,
+            forwarded: None,
+            answered: None,
+        }
     }
 
     /// A capture takes its one segment and a final rest capture every segment after it; a path
@@ -394,9 +478,23 @@ mod tests {
     /// Revert: take the rest capture's first segment only → `feature/x` captures as `feature`.
     #[test]
     fn captures_name_what_the_path_gives() {
-        let got = captures("/warehouses/{warehouse}/v1/pallets/{*name}", "/warehouses/w/v1/pallets/feature/x").unwrap();
-        assert_eq!(got, [("warehouse".to_string(), "w".to_string()), ("name".to_string(), "feature/x".to_string())].into());
-        assert_eq!(captures("/v1/objects/{hash}", "/v1/objects/ab").unwrap(), [("hash".to_string(), "ab".to_string())].into());
+        let got = captures(
+            "/warehouses/{warehouse}/v1/pallets/{*name}",
+            "/warehouses/w/v1/pallets/feature/x",
+        )
+        .unwrap();
+        assert_eq!(
+            got,
+            [
+                ("warehouse".to_string(), "w".to_string()),
+                ("name".to_string(), "feature/x".to_string())
+            ]
+            .into()
+        );
+        assert_eq!(
+            captures("/v1/objects/{hash}", "/v1/objects/ab").unwrap(),
+            [("hash".to_string(), "ab".to_string())].into()
+        );
         assert_eq!(captures("/v1/objects/{hash}", "/v1/signatures/ab"), None);
     }
 
@@ -409,8 +507,20 @@ mod tests {
     fn tables_parse_and_malformed_ones_refuse() {
         let table = sample();
         assert_eq!(table.routes.len(), 7);
-        assert_eq!((table.single.as_str(), table.multi.as_str()), ("/v1", "/warehouses/{warehouse}/v1"));
-        assert_eq!(table.routes[5], Route { method: "PUT".into(), path: "/warehouses/{warehouse}".into(), mount: Mount::Root, modes: Modes::Multi, access: Access::Authenticated });
+        assert_eq!(
+            (table.single.as_str(), table.multi.as_str()),
+            ("/v1", "/warehouses/{warehouse}/v1")
+        );
+        assert_eq!(
+            table.routes[5],
+            Route {
+                method: "PUT".into(),
+                path: "/warehouses/{warehouse}".into(),
+                mount: Mount::Root,
+                modes: Modes::Multi,
+                access: Access::Authenticated
+            }
+        );
         assert_eq!(RouteTable::parse("no tables here", PathBuf::from("x")), Ok(None));
 
         for broken in [
@@ -439,18 +549,34 @@ mod tests {
     #[test]
     fn requests_resolve_to_their_route() {
         let table = sample();
-        let resolved = |mode, method, path| table.resolve(mode, method, path).unwrap().map(Route::label);
-        assert_eq!(resolved(Mode::Single, "GET", "/v1/objects/ab12"), Some("GET /objects/{hash}".into()));
-        assert_eq!(resolved(Mode::Single, "GET", "/v1/objects/missing"), Some("GET /objects/missing".into()));
+        let resolved =
+            |mode, method, path| table.resolve(mode, method, path).unwrap().map(Route::label);
+        assert_eq!(
+            resolved(Mode::Single, "GET", "/v1/objects/ab12"),
+            Some("GET /objects/{hash}".into())
+        );
+        assert_eq!(
+            resolved(Mode::Single, "GET", "/v1/objects/missing"),
+            Some("GET /objects/missing".into())
+        );
         assert_eq!(resolved(Mode::Single, "GET", "/v1/objects/"), None);
         assert_eq!(resolved(Mode::Single, "GET", "/v1/objects/a/b"), None);
-        assert_eq!(resolved(Mode::Single, "POST", "/v1/pallets/feature/x"), Some("POST /pallets/{*name}".into()));
+        assert_eq!(
+            resolved(Mode::Single, "POST", "/v1/pallets/feature/x"),
+            Some("POST /pallets/{*name}".into())
+        );
         assert_eq!(resolved(Mode::Single, "POST", "/v1/pallets/"), None);
         assert_eq!(resolved(Mode::Single, "GET", "/healthz"), Some("GET /healthz".into()));
         assert_eq!(resolved(Mode::Single, "GET", "/warehouse"), None);
         assert_eq!(resolved(Mode::Single, "PUT", "/warehouses/alpha"), None);
-        assert_eq!(resolved(Mode::Multi, "PUT", "/warehouses/alpha"), Some("PUT /warehouses/{warehouse}".into()));
-        assert_eq!(resolved(Mode::Multi, "GET", "/warehouses/alpha/v1/warehouse"), Some("GET /warehouse".into()));
+        assert_eq!(
+            resolved(Mode::Multi, "PUT", "/warehouses/alpha"),
+            Some("PUT /warehouses/{warehouse}".into())
+        );
+        assert_eq!(
+            resolved(Mode::Multi, "GET", "/warehouses/alpha/v1/warehouse"),
+            Some("GET /warehouse".into())
+        );
         assert_eq!(resolved(Mode::Multi, "GET", "/v1/warehouse"), None);
     }
 
@@ -464,12 +590,25 @@ mod tests {
     fn every_route_needs_a_success_or_an_exemption() {
         let table = sample();
         let exemptions = [
-            Exemption { method: "PUT", path: "/warehouses/{warehouse}", mount: Mount::Root, reason: "multi mode" },
-            Exemption { method: "GET", path: "/objects/missing", mount: Mount::Protocol, reason: "not sent" },
+            Exemption {
+                method: "PUT",
+                path: "/warehouses/{warehouse}",
+                mount: Mount::Root,
+                reason: "multi mode",
+            },
+            Exemption {
+                method: "GET",
+                path: "/objects/missing",
+                mount: Mount::Protocol,
+                reason: "not sent",
+            },
         ];
         let all = [
-            exchange("GET", "/v1/warehouse", 200), exchange("POST", "/v1/objects/missing", 200),
-            exchange("GET", "/v1/objects/ab", 200), exchange("POST", "/v1/pallets/main", 204), exchange("GET", "/healthz", 200),
+            exchange("GET", "/v1/warehouse", 200),
+            exchange("POST", "/v1/objects/missing", 200),
+            exchange("GET", "/v1/objects/ab", 200),
+            exchange("POST", "/v1/pallets/main", 204),
+            exchange("GET", "/healthz", 200),
         ];
         assert_eq!(check(&table, Mode::Single, &all, &exemptions), Vec::<String>::new());
 
@@ -483,17 +622,45 @@ mod tests {
             "PUT /warehouses/{warehouse}: not served in the mode the scenarios serve, and no exemption names it".to_string(),
             "stale route exemption: GET /gone is not a listed route at that mount".to_string(),
         ]);
-        assert_eq!(check(&table, Mode::Single, &failed[..5], &[exemptions[0], Exemption { method: "GET", path: "/healthz", mount: Mount::Root, reason: "x" }]), vec![
-            "GET /objects/{hash}: no scenario's request was answered with success".to_string(),
-            "GET /objects/missing: no scenario's request was answered with success".to_string(),
-            "stale route exemption: GET /healthz was answered with success".to_string(),
-        ]);
+        assert_eq!(
+            check(
+                &table,
+                Mode::Single,
+                &failed[..5],
+                &[
+                    exemptions[0],
+                    Exemption { method: "GET", path: "/healthz", mount: Mount::Root, reason: "x" }
+                ]
+            ),
+            vec![
+                "GET /objects/{hash}: no scenario's request was answered with success".to_string(),
+                "GET /objects/missing: no scenario's request was answered with success".to_string(),
+                "stale route exemption: GET /healthz was answered with success".to_string(),
+            ]
+        );
         // An exemption names a route at its mount: the same method and path under another mount
         // covers nothing.
-        assert_eq!(check(&table, Mode::Single, &all[..4], &[exemptions[0], Exemption { method: "GET", path: "/healthz", mount: Mount::Protocol, reason: "x" }]), vec![
-            "GET /objects/missing: no scenario's request was answered with success".to_string(),
-            "GET /healthz: no scenario's request was answered with success".to_string(),
-            "stale route exemption: GET /healthz is not a listed route at that mount".to_string(),
-        ]);
+        assert_eq!(
+            check(
+                &table,
+                Mode::Single,
+                &all[..4],
+                &[
+                    exemptions[0],
+                    Exemption {
+                        method: "GET",
+                        path: "/healthz",
+                        mount: Mount::Protocol,
+                        reason: "x"
+                    }
+                ]
+            ),
+            vec![
+                "GET /objects/missing: no scenario's request was answered with success".to_string(),
+                "GET /healthz: no scenario's request was answered with success".to_string(),
+                "stale route exemption: GET /healthz is not a listed route at that mount"
+                    .to_string(),
+            ]
+        );
     }
 }

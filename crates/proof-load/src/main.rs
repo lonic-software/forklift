@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use proof_load::{perf, replay};
 use proof_load::run::{self, Progress, RunOptions};
+use proof_load::{perf, replay};
 
 #[derive(Parser)]
 #[command(name = "proof-load", about = "Fault-injection harness for Forklift")]
@@ -15,7 +15,10 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-#[allow(clippy::large_enum_variant, reason = "parsed once per process, so the size of the larger variant costs nothing")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "parsed once per process, so the size of the larger variant costs nothing"
+)]
 enum Command {
     /// Runs the completeness checks and the scenarios, and writes report.json and report.md.
     Run {
@@ -189,12 +192,46 @@ impl Progress for Stderr {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Run {
-            source, out, seed, only, forklift, git, forklift_server, budget, strace, kill, power, power_variants, jobs,
-            capped_volume, disk_full, read_only, folding_volume, network, history_from,
+            source,
+            out,
+            seed,
+            only,
+            forklift,
+            git,
+            forklift_server,
+            budget,
+            strace,
+            kill,
+            power,
+            power_variants,
+            jobs,
+            capped_volume,
+            disk_full,
+            read_only,
+            folding_volume,
+            network,
+            history_from,
         } => {
             let options = RunOptions {
-                source, out, seed, only, forklift, git, forklift_server, budget, strace, kill, power, power_variants, jobs,
-                capped_volume, disk_full, read_only, folding_volume, network, history_from,
+                source,
+                out,
+                seed,
+                only,
+                forklift,
+                git,
+                forklift_server,
+                budget,
+                strace,
+                kill,
+                power,
+                power_variants,
+                jobs,
+                capped_volume,
+                disk_full,
+                read_only,
+                folding_volume,
+                network,
+                history_from,
             };
             match run::run(&options, &Stderr) {
                 Ok(report) if report.failed() => ExitCode::from(1),
@@ -205,9 +242,35 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::Perf { out, forklift, git, shape, history_from, side_branch, gate, reps, drop_caches, forklift_server, against } => {
-            let gate = gate.map(|gate| perf::Gate::named(&gate).expect("clap admits only the gates perf names"));
-            let options = perf::PerfOptions { out, forklift, git, shape, history_from, side_branch, reps, gate, drop_caches, forklift_server, against };
+        Command::Perf {
+            out,
+            forklift,
+            git,
+            shape,
+            history_from,
+            side_branch,
+            gate,
+            reps,
+            drop_caches,
+            forklift_server,
+            against,
+        } => {
+            let gate = gate.map(|gate| {
+                perf::Gate::named(&gate).expect("clap admits only the gates perf names")
+            });
+            let options = perf::PerfOptions {
+                out,
+                forklift,
+                git,
+                shape,
+                history_from,
+                side_branch,
+                reps,
+                gate,
+                drop_caches,
+                forklift_server,
+                against,
+            };
             match perf::run(&options, &|text| eprintln!("proof-load: {}", text)) {
                 Ok(report) if report.failed() => ExitCode::from(1),
                 Ok(_) => ExitCode::SUCCESS,
@@ -218,7 +281,8 @@ fn main() -> ExitCode {
             }
         }
         Command::Replay { source, reference, out, forklift, git, sample, seed } => {
-            let options = replay::ReplayOptions { source, reference, out, forklift, git, sample, seed };
+            let options =
+                replay::ReplayOptions { source, reference, out, forklift, git, sample, seed };
             match replay::run(&options, &|text| eprintln!("proof-load: {}", text)) {
                 Ok(report) if report.failed() => ExitCode::from(1),
                 Ok(_) => ExitCode::SUCCESS,
@@ -246,26 +310,55 @@ mod tests {
     fn the_guide_names_every_subcommand_flag() {
         let prose = |page: &str| -> String {
             let mut fenced = false;
-            page.lines().filter(|line| {
-                if line.trim_start().starts_with("```") {
-                    fenced = !fenced;
-                    return false;
-                }
-                !fenced
-            }).collect::<Vec<_>>().join("\n")
+            page.lines()
+                .filter(|line| {
+                    if line.trim_start().starts_with("```") {
+                        fenced = !fenced;
+                        return false;
+                    }
+                    !fenced
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         };
-        assert_eq!(prose("one `--seed`\n```sh\nproof-load run --jobs 2\n```\ntwo"), "one `--seed`\ntwo");
-        let guide = prose(&std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/guide/proof-load.md")).unwrap());
+        assert_eq!(
+            prose("one `--seed`\n```sh\nproof-load run --jobs 2\n```\ntwo"),
+            "one `--seed`\ntwo"
+        );
+        let guide = prose(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../docs/guide/proof-load.md"),
+            )
+            .unwrap(),
+        );
         let cli = super::Cli::command();
         let subcommands: Vec<&clap::Command> = cli.get_subcommands().collect();
-        assert_eq!(subcommands.iter().map(|subcommand| subcommand.get_name()).collect::<Vec<_>>(), ["run", "perf", "replay"]);
+        assert_eq!(
+            subcommands.iter().map(|subcommand| subcommand.get_name()).collect::<Vec<_>>(),
+            ["run", "perf", "replay"]
+        );
         // A flag counts where it stands alone: `--forklift` inside `--forklift-server` is not it.
-        let named = |flag: &str| guide.match_indices(flag).any(|(at, _)| !guide[at + flag.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-'));
+        let named = |flag: &str| {
+            guide.match_indices(flag).any(|(at, _)| {
+                !guide[at + flag.len()..]
+                    .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-')
+            })
+        };
         for subcommand in subcommands {
-            let flags: Vec<String> = subcommand.get_arguments().filter_map(|argument| argument.get_long()).map(|long| format!("--{}", long)).collect();
+            let flags: Vec<String> = subcommand
+                .get_arguments()
+                .filter_map(|argument| argument.get_long())
+                .map(|long| format!("--{}", long))
+                .collect();
             assert!(flags.len() >= 5, "{}: {:?}", subcommand.get_name(), flags);
             let missing: Vec<&String> = flags.iter().filter(|flag| !named(flag)).collect();
-            assert_eq!(missing, Vec::<&String>::new(), "docs/guide/proof-load.md does not name these flags of {}", subcommand.get_name());
+            assert_eq!(
+                missing,
+                Vec::<&String>::new(),
+                "docs/guide/proof-load.md does not name these flags of {}",
+                subcommand.get_name()
+            );
         }
     }
 }

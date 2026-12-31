@@ -17,13 +17,13 @@ use std::path::PathBuf;
 use std::process::Output;
 
 use forklift_core::globals::StorageRootScope;
-use forklift_core::util::{
-    audit_utils, file_utils, graph_utils, object_utils, office_utils, pallet_utils, sealed_utils, tree_utils,
-    unavailable, withholding,
-};
-use forklift_core::util::scope_utils::PathScope;
 use forklift_core::util::audit_utils::SealedTolerance;
+use forklift_core::util::scope_utils::PathScope;
 use forklift_core::util::sealed_utils::SealOp;
+use forklift_core::util::{
+    audit_utils, file_utils, graph_utils, object_utils, office_utils, pallet_utils, sealed_utils,
+    tree_utils, unavailable, withholding,
+};
 
 use crate::common;
 use common::forklift_command;
@@ -40,8 +40,11 @@ struct Warehouse {
 
 impl Warehouse {
     fn new(name: &str) -> Warehouse {
-        let base =
-            std::env::temp_dir().join(format!("forklift-audit-bounds-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-audit-bounds-{}-{}",
+            name,
+            std::process::id()
+        ));
         let root = base.join("warehouse");
         let home = base.join("home");
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -130,14 +133,16 @@ impl Warehouse {
     /// Delete an arbitrary object (not a parcel — no signature sidecar) from the store.
     fn delete_object(&self, hash: &str) {
         let objects = self.root.join(".forklift").join("objects").join(&hash[0..2]);
-        forklift_core::util::file_utils::remove_file(objects.join(&hash[2..])).expect("the object existed");
+        forklift_core::util::file_utils::remove_file(objects.join(&hash[2..]))
+            .expect("the object existed");
     }
 
     /// Overwrite an object's on-disk bytes with garbage: the file stays *present* (a presence
     /// check still passes) but its bytes no longer decode/hash to the name, so any read fails.
     fn corrupt_object(&self, hash: &str) {
         let objects = self.root.join(".forklift").join("objects").join(&hash[0..2]);
-        std::fs::write(objects.join(&hash[2..]), b"corrupted-not-valid-zstd").expect("the object existed");
+        std::fs::write(objects.join(&hash[2..]), b"corrupted-not-valid-zstd")
+            .expect("the object existed");
     }
 
     fn current_pallet(&self) -> String {
@@ -165,8 +170,11 @@ impl Warehouse {
     fn delete_parcel(&self, hash: &str) {
         let objects = self.root.join(".forklift").join("objects").join(&hash[0..2]);
 
-        forklift_core::util::file_utils::remove_file(objects.join(&hash[2..])).expect("the parcel object existed");
-        let _ = forklift_core::util::file_utils::remove_file(objects.join(format!("{}.sig", &hash[2..])));
+        forklift_core::util::file_utils::remove_file(objects.join(&hash[2..]))
+            .expect("the parcel object existed");
+        let _ = forklift_core::util::file_utils::remove_file(
+            objects.join(format!("{}.sig", &hash[2..])),
+        );
     }
 
     /// Delete `paths` from the working tree and stack that, so only history reaches their content.
@@ -195,8 +203,13 @@ impl Warehouse {
         let mut sorted = hashes.to_vec();
         sorted.sort();
         let lines: String = sorted.iter().map(|hash| format!("{}\n", hash)).collect();
-        std::fs::write(self.root.join(".forklift").join("redactions-applied"),
-                       forklift_core::util::record_utils::with_digest(format!("/forklift-redactions-applied 2\n{}", lines).into_bytes())).unwrap();
+        std::fs::write(
+            self.root.join(".forklift").join("redactions-applied"),
+            forklift_core::util::record_utils::with_digest(
+                format!("/forklift-redactions-applied 2\n{}", lines).into_bytes(),
+            ),
+        )
+        .unwrap();
     }
 
     /// Run `work` inside this warehouse's storage scope.
@@ -260,7 +273,9 @@ fn the_unbounded_audit_reports_the_newest_missing_object_not_the_oldest() {
         assert!(
             err.contains(&new_blob) && !err.contains(&old_blob),
             "the unbounded audit must name the newest failure ({}), not the oldest ({}): {}",
-            new_blob, old_blob, err
+            new_blob,
+            old_blob,
+            err
         );
     });
 }
@@ -277,7 +292,8 @@ fn a_linear_lift_reads_nothing_behind_the_verified_head() {
     let new_head = warehouse.stack("app.txt", "v4\n", "the new segment");
 
     warehouse.scoped(|| {
-        graph_utils::build_from_heads(std::slice::from_ref(&new_head)).expect("warm the commit-graph");
+        graph_utils::build_from_heads(std::slice::from_ref(&new_head))
+            .expect("warm the commit-graph");
     });
 
     // Behind the verified head, and therefore none of the audit's business.
@@ -324,7 +340,8 @@ fn a_merge_lift_reads_nothing_below_the_fork_point() {
         let parents = graph_utils::parents(&new_head).expect("the merge parcel");
         assert_eq!(parents.len(), 2, "consolidate stacked a real merge parcel");
 
-        graph_utils::build_from_heads(std::slice::from_ref(&new_head)).expect("warm the commit-graph");
+        graph_utils::build_from_heads(std::slice::from_ref(&new_head))
+            .expect("warm the commit-graph");
     });
 
     // `root` and `base` are below the fork. They are ancestors of `old_head`, so an audit of
@@ -416,12 +433,18 @@ fn a_reload_restores_a_missing_chunk_of_an_unchanged_chunked_file() {
 
     // Same content, different mtime: the stat misses and the content is re-proved.
     let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-    std::fs::OpenOptions::new().write(true).open(warehouse.root.join("big.bin")).unwrap()
-        .set_modified(earlier).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(warehouse.root.join("big.bin"))
+        .unwrap()
+        .set_modified(earlier)
+        .unwrap();
     warehouse.run_ok(&["load", "."]);
 
-    assert!(warehouse.scoped(|| file_utils::does_object_exist(&victim).unwrap()),
-        "the reload must store the missing chunk again");
+    assert!(
+        warehouse.scoped(|| file_utils::does_object_exist(&victim).unwrap()),
+        "the reload must store the missing chunk again"
+    );
 }
 
 /// The subtree prune (§9.4b W1): a push that leaves a large chunked file untouched must not
@@ -442,7 +465,8 @@ fn the_prune_skips_an_unchanged_chunked_file_but_a_touching_push_still_catches_a
     let touched_small = warehouse.stack("small.txt", "v2\n", "touch only the small file");
 
     warehouse.scoped(|| {
-        graph_utils::build_from_heads(std::slice::from_ref(&touched_small)).expect("warm the graph");
+        graph_utils::build_from_heads(std::slice::from_ref(&touched_small))
+            .expect("warm the graph");
 
         // Everything is present, so the incremental check passes to begin with.
         audit_utils::verify_parcel_closure(&touched_small, Some(&with_big)).expect("all present");
@@ -471,8 +495,12 @@ fn the_prune_skips_an_unchanged_chunked_file_but_a_touching_push_still_catches_a
 
     // A later push that DOES touch data/big.bin must catch a missing chunk in the changed file —
     // the prune never weakens W4 for content the push actually introduced.
-    let changed_big =
-        warehouse.stack_large("data/big.bin", 0x9999, CHUNK_THRESHOLD + 40_000, "rewrite the giant");
+    let changed_big = warehouse.stack_large(
+        "data/big.bin",
+        0x9999,
+        CHUNK_THRESHOLD + 40_000,
+        "rewrite the giant",
+    );
 
     warehouse.scoped(|| {
         graph_utils::build_from_heads(std::slice::from_ref(&changed_big)).expect("warm the graph");
@@ -531,9 +559,8 @@ fn a_child_cannot_shield_the_parent_that_introduced_a_missing_blob() {
         // y.txt is introduced by P and never changes after. Its blob is what a wrong order
         // lets slip: explained by a parent whose own audit is still pending.
         let p_tree = object_utils::load_parcel(&p).unwrap().tree_hash;
-        let (victim, _) = object_utils::resolve_tree_file(&p_tree, "b/y.txt")
-            .unwrap()
-            .expect("y.txt is tracked");
+        let (victim, _) =
+            object_utils::resolve_tree_file(&p_tree, "b/y.txt").unwrap().expect("y.txt is tracked");
         warehouse.delete_object(&victim);
 
         let err = audit_utils::verify_parcel_closure(&n2, Some(&k))
@@ -617,10 +644,8 @@ fn a_copied_subtree_is_free_once_its_source_has_been_settled_but_not_before() {
     // Explained first: `app/` sorts before `zz-vendor/`, so the source is pruned (and marked)
     // before the walk reaches the copy.
     let settled_first = Warehouse::new("fork94-relocation-after");
-    let k = settled_first.stack_files(
-        &[("app/a.txt", "a\n"), ("app/b.txt", "b\n"), ("other.txt", "v1\n")],
-        "K",
-    );
+    let k = settled_first
+        .stack_files(&[("app/a.txt", "a\n"), ("app/b.txt", "b\n"), ("other.txt", "v1\n")], "K");
     let n = settled_first.stack_files(
         &[("other.txt", "v2\n"), ("zz-vendor/a.txt", "a\n"), ("zz-vendor/b.txt", "b\n")],
         "N copies app/ to zz-vendor/",
@@ -653,10 +678,8 @@ fn a_copied_subtree_is_free_once_its_source_has_been_settled_but_not_before() {
     // Copy first: `aa-vendor/` sorts before `web/`, so the recurrence is reached before anything
     // has settled that hash, and it is descended in full. This is the residual the memo states.
     let copy_first = Warehouse::new("fork94-relocation-before");
-    let k2 = copy_first.stack_files(
-        &[("web/a.txt", "a\n"), ("web/b.txt", "b\n"), ("other.txt", "v1\n")],
-        "K",
-    );
+    let k2 = copy_first
+        .stack_files(&[("web/a.txt", "a\n"), ("web/b.txt", "b\n"), ("other.txt", "v1\n")], "K");
     let n2 = copy_first.stack_files(
         &[("other.txt", "v2\n"), ("aa-vendor/a.txt", "a\n"), ("aa-vendor/b.txt", "b\n")],
         "N copies web/ to aa-vendor/",
@@ -724,16 +747,25 @@ fn full_audit_cli_reports_the_content_level_it_ran() {
     let out = warehouse.run_ok(&["audit", "--full", "--json"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
 
-    assert!(stdout.contains("\"full\":true") || stdout.contains("\"full\": true"),
-        "the --json envelope echoes the --full level: {}", stdout);
-    assert!(stdout.contains("re-read and re-hashed"),
-        "the --json envelope states chunks were re-read under --full: {}", stdout);
+    assert!(
+        stdout.contains("\"full\":true") || stdout.contains("\"full\": true"),
+        "the --json envelope echoes the --full level: {}",
+        stdout
+    );
+    assert!(
+        stdout.contains("re-read and re-hashed"),
+        "the --json envelope states chunks were re-read under --full: {}",
+        stdout
+    );
 
     // A plain audit of the same warehouse must NOT claim the full level.
     let plain = warehouse.run_ok(&["audit", "--json"]);
     let plain_stdout = String::from_utf8_lossy(&plain.stdout);
-    assert!(plain_stdout.contains("\"full\":false") || plain_stdout.contains("\"full\": false"),
-        "a normal audit reports full=false: {}", plain_stdout);
+    assert!(
+        plain_stdout.contains("\"full\":false") || plain_stdout.contains("\"full\": false"),
+        "a normal audit reports full=false: {}",
+        plain_stdout
+    );
 }
 
 /// The office chain is verified once per `(warehouse, anchor, office head)`, not once per
@@ -753,8 +785,7 @@ fn a_verified_office_chain_is_memoized_per_warehouse() {
             .expect("an office head")
     });
 
-    let anchor =
-        warehouse.scoped(|| office_utils::read_trust_anchor().unwrap().expect("trust"));
+    let anchor = warehouse.scoped(|| office_utils::read_trust_anchor().unwrap().expect("trust"));
 
     // First call verifies for real.
     let first = warehouse
@@ -828,7 +859,11 @@ fn audit(head: &str, scope: &PathScope, full: bool) -> Result<usize, String> {
 
 /// [`audit`], returning how many absent objects the record held, how many an applied redaction
 /// did and how many the host's withholding did, apart.
-fn audit_counting(head: &str, scope: &PathScope, full: bool) -> Result<(usize, usize, usize), String> {
+fn audit_counting(
+    head: &str,
+    scope: &PathScope,
+    full: bool,
+) -> Result<(usize, usize, usize), String> {
     let tolerated = sealed_utils::read_tolerated()?;
     let tolerance = SealedTolerance::new(&tolerated);
     audit_utils::verify_parcel_closure_scoped(head, None, scope, full, Some(&tolerance))?;
@@ -846,10 +881,8 @@ fn file_hash(head: &str, path: &str) -> String {
 #[test]
 fn audit_tolerates_a_recorded_absent_tree_and_what_lies_under_it_but_the_push_gate_does_not() {
     let warehouse = Warehouse::new("sealed-tree");
-    let head = warehouse.stack_files(
-        &[("keep/a.txt", "a\n"), ("gone/x/y.txt", "y\n"), ("gone/z.txt", "z\n")],
-        "K",
-    );
+    let head = warehouse
+        .stack_files(&[("keep/a.txt", "a\n"), ("gone/x/y.txt", "y\n"), ("gone/z.txt", "z\n")], "K");
 
     warehouse.scoped(|| {
         let full = PathScope::full();
@@ -858,16 +891,14 @@ fn audit_tolerates_a_recorded_absent_tree_and_what_lies_under_it_but_the_push_ga
         warehouse.delete_object(&gone);
         warehouse.delete_object(&below);
 
-        let err = audit(&head, &full, false)
-            .expect_err("an unrecorded absent tree is a loss");
+        let err = audit(&head, &full, false).expect_err("an unrecorded absent tree is a loss");
         assert!(err.contains(&gone), "{}", err);
 
         warehouse.seal(&[&gone]);
         let held = audit(&head, &full, false)
             .expect("a recorded absent tree is held by hash, and nothing under it is checked");
         assert_eq!(held, 1, "the tree alone is held; nothing beneath it is reached");
-        audit(&head, &full, true)
-            .expect("audit --full tolerates it too");
+        audit(&head, &full, true).expect("audit --full tolerates it too");
 
         let err = audit_utils::verify_parcel_closure(&head, None)
             .expect_err("the push gate tolerates no recorded absence");
@@ -888,7 +919,8 @@ fn audit_tolerates_an_applied_absence_and_counts_it_apart() {
 
     warehouse.scoped(|| {
         let full = PathScope::full();
-        let (a, b, c) = (file_hash(&head, "a.txt"), file_hash(&head, "b.txt"), file_hash(&head, "c.txt"));
+        let (a, b, c) =
+            (file_hash(&head, "a.txt"), file_hash(&head, "b.txt"), file_hash(&head, "c.txt"));
         for hash in [&a, &b, &c] {
             warehouse.delete_object(hash);
         }
@@ -899,8 +931,16 @@ fn audit_tolerates_an_applied_absence_and_counts_it_apart() {
         assert!(err.contains(&c), "{}", err);
 
         warehouse.seal(&[&b, &c]);
-        assert_eq!(audit_counting(&head, &full, false).unwrap(), (1, 2, 0), "c held; a and b redacted");
-        assert_eq!(audit_counting(&head, &full, true).unwrap(), (1, 2, 0), "audit --full tolerates it too");
+        assert_eq!(
+            audit_counting(&head, &full, false).unwrap(),
+            (1, 2, 0),
+            "c held; a and b redacted"
+        );
+        assert_eq!(
+            audit_counting(&head, &full, true).unwrap(),
+            (1, 2, 0),
+            "audit --full tolerates it too"
+        );
     });
 }
 
@@ -913,12 +953,15 @@ fn audit_tolerates_an_applied_absence_and_counts_it_apart() {
 #[test]
 fn audit_tolerates_a_withheld_absence_and_counts_it_apart() {
     let warehouse = Warehouse::new("withheld-blob");
-    let head = warehouse.stack_files(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n"), ("d.txt", "d\n"),
-                                       ("e.txt", "e\n")], "K");
+    let head = warehouse.stack_files(
+        &[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n"), ("d.txt", "d\n"), ("e.txt", "e\n")],
+        "K",
+    );
 
     warehouse.scoped(|| {
         let full = PathScope::full();
-        let [a, b, c, d, e] = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"].map(|path| file_hash(&head, path));
+        let [a, b, c, d, e] =
+            ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"].map(|path| file_hash(&head, path));
         for hash in [&a, &b, &c] {
             withholding::withhold(hash, "Withheld on a court order.").unwrap();
         }
@@ -932,16 +975,27 @@ fn audit_tolerates_a_withheld_absence_and_counts_it_apart() {
         assert!(err.contains(&e), "{}", err);
 
         warehouse.seal(&[&c, &d, &e]);
-        assert_eq!(audit_counting(&head, &full, false).unwrap(), (2, 1, 2),
-            "d and e held; a redacted; b and c withheld");
-        assert_eq!(audit_counting(&head, &full, true).unwrap(), (2, 1, 2), "audit --full tolerates it too");
+        assert_eq!(
+            audit_counting(&head, &full, false).unwrap(),
+            (2, 1, 2),
+            "d and e held; a redacted; b and c withheld"
+        );
+        assert_eq!(
+            audit_counting(&head, &full, true).unwrap(),
+            (2, 1, 2),
+            "audit --full tolerates it too"
+        );
     });
 
     let json = warehouse.run_ok(&["audit", "--full", "--json"]);
     let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     let scope = &report["data"]["scope"];
-    assert_eq!((&scope["held_by_hash"], &scope["redacted"], &scope["withheld"]), (&2.into(), &1.into(), &2.into()),
-        "the --json envelope counts each apart: {}", report);
+    assert_eq!(
+        (&scope["held_by_hash"], &scope["redacted"], &scope["withheld"]),
+        (&2.into(), &1.into(), &2.into()),
+        "the --json envelope counts each apart: {}",
+        report
+    );
 
     let human = warehouse.run_ok(&["audit", "--full"]);
     let human_stdout = String::from_utf8_lossy(&human.stdout);
@@ -959,13 +1013,19 @@ fn audit_tolerates_a_withheld_absence_and_counts_it_apart() {
 #[test]
 fn audit_tolerates_an_unavailable_absence_and_counts_it_apart() {
     let warehouse = Warehouse::new("unavailable-blob");
-    let head = warehouse.stack_files(&[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n"), ("d.txt", "d\n")], "K");
+    let head = warehouse.stack_files(
+        &[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n"), ("d.txt", "d\n")],
+        "K",
+    );
 
     warehouse.scoped(|| {
         let full = PathScope::full();
         let [a, b, c, d] = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|path| file_hash(&head, path));
         withholding::withhold(&a, "Withheld here on a court order.").unwrap();
-        unavailable::record([&a, &b, &c].map(|hash| (hash.clone(), "Withheld by the remote's host.".to_string()))).unwrap();
+        unavailable::record(
+            [&a, &b, &c].map(|hash| (hash.clone(), "Withheld by the remote's host.".to_string())),
+        )
+        .unwrap();
         for hash in [&a, &b, &c, &d] {
             warehouse.delete_object(hash);
         }
@@ -977,16 +1037,24 @@ fn audit_tolerates_an_unavailable_absence_and_counts_it_apart() {
         warehouse.seal(&[&c, &d]);
         let tolerated = sealed_utils::read_tolerated().unwrap();
         let tolerance = SealedTolerance::new(&tolerated);
-        audit_utils::verify_parcel_closure_scoped(&head, None, &full, true, Some(&tolerance)).unwrap();
-        assert_eq!((tolerance.held(), tolerance.redacted(), tolerance.withheld(), tolerance.unavailable()), (1, 0, 1, 2),
-            "d held; a withheld; b and c unavailable");
+        audit_utils::verify_parcel_closure_scoped(&head, None, &full, true, Some(&tolerance))
+            .unwrap();
+        assert_eq!(
+            (tolerance.held(), tolerance.redacted(), tolerance.withheld(), tolerance.unavailable()),
+            (1, 0, 1, 2),
+            "d held; a withheld; b and c unavailable"
+        );
     });
 
     let json = warehouse.run_ok(&["audit", "--full", "--json"]);
     let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     let scope = &report["data"]["scope"];
-    assert_eq!((&scope["held_by_hash"], &scope["withheld"], &scope["unavailable"]), (&1.into(), &1.into(), &2.into()),
-        "the --json envelope counts each apart: {}", report);
+    assert_eq!(
+        (&scope["held_by_hash"], &scope["withheld"], &scope["unavailable"]),
+        (&1.into(), &1.into(), &2.into()),
+        "the --json envelope counts each apart: {}",
+        report
+    );
 
     let human = warehouse.run_ok(&["audit", "--full"]);
     let human_stdout = String::from_utf8_lossy(&human.stdout);
@@ -1015,9 +1083,14 @@ fn a_full_warehouse_writes_a_head_lacking_only_unavailable_content() {
             .expect_err("a head lacking unrecorded content is refused");
         assert!(String::from(refused).contains(&film), "the refusal names the missing file");
 
-        unavailable::record([(film.clone(), "Withheld by the remote's host.".to_string())]).unwrap();
-        pallet_utils::update_pallet_head("other", None, &second, &none).expect("the unavailable file is tolerated");
-        assert_eq!(pallet_utils::get_pallet_head("other").unwrap().as_deref(), Some(second.as_str()));
+        unavailable::record([(film.clone(), "Withheld by the remote's host.".to_string())])
+            .unwrap();
+        pallet_utils::update_pallet_head("other", None, &second, &none)
+            .expect("the unavailable file is tolerated");
+        assert_eq!(
+            pallet_utils::get_pallet_head("other").unwrap().as_deref(),
+            Some(second.as_str())
+        );
     });
 }
 
@@ -1031,20 +1104,32 @@ fn a_full_warehouse_writes_a_head_lacking_only_unavailable_content() {
 fn a_full_repack_prunes_the_unavailable_record_and_never_fails_over_it() {
     let warehouse = Warehouse::new("unavailable-prune");
     let head = warehouse.stack_files(&[("a.txt", "a\n"), ("film.mkv", "the withheld film\n")], "K");
-    let (present, film, unnamed) = warehouse.scoped(|| (file_hash(&head, "a.txt"), file_hash(&head, "film.mkv"), "9".repeat(64)));
+    let (present, film, unnamed) = warehouse
+        .scoped(|| (file_hash(&head, "a.txt"), file_hash(&head, "film.mkv"), "9".repeat(64)));
     warehouse.delete_object(&film);
     let statement = |hash: &String| (hash.clone(), "Withheld by the remote's host.".to_string());
     warehouse.scoped(|| unavailable::record([&present, &film, &unnamed].map(statement)).unwrap());
 
     warehouse.run_ok(&["store", "compact", "--all"]);
     let kept = warehouse.scoped(|| unavailable::read_unavailable().unwrap());
-    assert_eq!(kept.entries().map(|(hash, _)| hash.clone()).collect::<Vec<_>>(), [film.clone()],
-        "only the absent file a head names stays");
+    assert_eq!(
+        kept.entries().map(|(hash, _)| hash.clone()).collect::<Vec<_>>(),
+        [film.clone()],
+        "only the absent file a head names stays"
+    );
 
     let record = warehouse.root.join(".forklift").join("unavailable");
-    std::fs::write(&record, forklift_core::util::record_utils::with_digest(b"/forklift-unavailable 999\n".to_vec())).unwrap();
+    std::fs::write(
+        &record,
+        forklift_core::util::record_utils::with_digest(b"/forklift-unavailable 999\n".to_vec()),
+    )
+    .unwrap();
     warehouse.run_ok(&["store", "compact", "--all"]);
-    assert_eq!(std::fs::read(&record).unwrap(), forklift_core::util::record_utils::with_digest(b"/forklift-unavailable 999\n".to_vec()), "never written over");
+    assert_eq!(
+        std::fs::read(&record).unwrap(),
+        forklift_core::util::record_utils::with_digest(b"/forklift-unavailable 999\n".to_vec()),
+        "never written over"
+    );
 }
 
 /// Heal drops the unavailable record's entry of an object the store holds again and notes it, and
@@ -1062,14 +1147,28 @@ fn heal_drops_a_present_unavailable_entry_and_keeps_an_absent_one() {
 
     let healed = warehouse.run_ok(&["heal", "--json"]);
     let report: serde_json::Value = serde_json::from_slice(&healed.stdout).unwrap();
-    assert!(report["data"]["notes"].to_string().contains("1 object(s) recorded unavailable are in the store again"), "{}", report);
+    assert!(
+        report["data"]["notes"]
+            .to_string()
+            .contains("1 object(s) recorded unavailable are in the store again"),
+        "{}",
+        report
+    );
     let kept = warehouse.scoped(|| unavailable::read_unavailable().unwrap());
     assert_eq!(kept.entries().map(|(hash, _)| hash.clone()).collect::<Vec<_>>(), [unnamed]);
 
-    std::fs::write(warehouse.root.join(".forklift").join("unavailable"), forklift_core::util::record_utils::with_digest(b"/forklift-unavailable 999\n".to_vec())).unwrap();
+    std::fs::write(
+        warehouse.root.join(".forklift").join("unavailable"),
+        forklift_core::util::record_utils::with_digest(b"/forklift-unavailable 999\n".to_vec()),
+    )
+    .unwrap();
     let healed = warehouse.run_ok(&["heal", "--json"]);
     let report: serde_json::Value = serde_json::from_slice(&healed.stdout).unwrap();
-    assert!(report["data"]["notes"].to_string().contains("was not checked against the store"), "{}", report);
+    assert!(
+        report["data"]["notes"].to_string().contains("was not checked against the store"),
+        "{}",
+        report
+    );
 }
 
 /// A recorded object that is present seals nothing: audit walks it as any other tree, so an
@@ -1105,13 +1204,11 @@ fn audit_tolerates_a_recorded_absent_blob_only() {
         warehouse.delete_object(&b);
         warehouse.seal(&[&a]);
 
-        let err = audit(&head, &full, false)
-            .expect_err("the unrecorded blob is still a loss");
+        let err = audit(&head, &full, false).expect_err("the unrecorded blob is still a loss");
         assert!(err.contains(&b) && !err.contains(&a), "{}", err);
 
         warehouse.seal(&[&a, &b]);
-        let held = audit(&head, &full, false)
-            .expect("both blobs are held by hash");
+        let held = audit(&head, &full, false).expect("both blobs are held by hash");
         assert_eq!(held, 2, "the audit reports both held absences");
     });
 }
@@ -1128,19 +1225,24 @@ fn audit_tolerates_a_recorded_absent_recipe_or_chunk() {
     warehouse.scoped(|| {
         let full = PathScope::full();
         let recipe = file_hash(&head, "big.bin");
-        let chunks: Vec<String> = object_utils::load_recipe(&recipe).unwrap().chunks.iter()
+        let chunks: Vec<String> = object_utils::load_recipe(&recipe)
+            .unwrap()
+            .chunks
+            .iter()
             .map(|chunk| chunk.hash.clone())
             .collect();
         assert!(chunks.len() >= 2, "the fixture needs two chunks");
         warehouse.delete_object(&chunks[0]);
 
-        let err = audit(&head, &full, false)
-            .expect_err("an unrecorded absent chunk is a loss");
+        let err = audit(&head, &full, false).expect_err("an unrecorded absent chunk is a loss");
         assert!(err.contains(&chunks[0]), "{}", err);
 
         warehouse.seal(&[&chunks[0]]);
         assert_eq!(audit(&head, &full, false).expect("a recorded absent chunk is held by hash"), 1);
-        assert_eq!(audit(&head, &full, true).expect("audit --full re-reads a file it cannot assemble"), 1);
+        assert_eq!(
+            audit(&head, &full, true).expect("audit --full re-reads a file it cannot assemble"),
+            1
+        );
 
         warehouse.delete_object(&chunks[1]);
         let err = audit(&head, &full, true)
@@ -1149,8 +1251,7 @@ fn audit_tolerates_a_recorded_absent_recipe_or_chunk() {
 
         warehouse.delete_object(&recipe);
         warehouse.seal(&[&recipe]);
-        audit(&head, &full, false)
-            .expect("a recorded absent recipe seals every chunk it names");
+        audit(&head, &full, false).expect("a recorded absent recipe seals every chunk it names");
 
         let err = audit_utils::verify_parcel_closure(&head, None)
             .expect_err("the push gate tolerates no recorded absence");
@@ -1168,7 +1269,10 @@ fn full_audit_re_reads_the_present_chunks_beside_a_recorded_absent_one() {
     warehouse.scoped(|| {
         let full = PathScope::full();
         let recipe = file_hash(&head, "big.bin");
-        let chunks: Vec<String> = object_utils::load_recipe(&recipe).unwrap().chunks.iter()
+        let chunks: Vec<String> = object_utils::load_recipe(&recipe)
+            .unwrap()
+            .chunks
+            .iter()
             .map(|chunk| chunk.hash.clone())
             .collect();
         assert!(chunks.len() >= 2, "the fixture needs two chunks");
@@ -1198,13 +1302,13 @@ fn audit_tolerates_a_recorded_absent_spine_tree() {
         let deep = subtree(&head, "deep");
         warehouse.delete_object(&deep);
 
-        let err = audit(&head, &scope, false)
-            .expect_err("an unrecorded absent spine tree is a loss");
+        let err =
+            audit(&head, &scope, false).expect_err("an unrecorded absent spine tree is a loss");
         assert!(err.contains(&deep), "{}", err);
 
         warehouse.seal(&[&deep]);
-        let held = audit(&head, &scope, false)
-            .expect("a recorded absent spine tree is held by hash");
+        let held =
+            audit(&head, &scope, false).expect("a recorded absent spine tree is held by hash");
         assert_eq!(held, 1);
     });
 }
@@ -1221,13 +1325,13 @@ fn audit_tolerates_a_recorded_absent_blob_on_the_spine() {
         let blob = file_hash(&head, "deep/f.txt");
         warehouse.delete_object(&blob);
 
-        let err = audit(&head, &scope, false)
-            .expect_err("an unrecorded absent in-scope blob is a loss");
+        let err =
+            audit(&head, &scope, false).expect_err("an unrecorded absent in-scope blob is a loss");
         assert!(err.contains(&blob), "{}", err);
 
         warehouse.seal(&[&blob]);
-        let held = audit(&head, &scope, false)
-            .expect("a recorded absent in-scope blob is held by hash");
+        let held =
+            audit(&head, &scope, false).expect("a recorded absent in-scope blob is held by hash");
         assert_eq!(held, 1);
     });
 }
@@ -1241,7 +1345,11 @@ fn audit_cli_reports_what_the_record_held() {
 
     let plain = warehouse.run_ok(&["audit", "--json"]);
     let plain_stdout = String::from_utf8_lossy(&plain.stdout);
-    assert!(!plain_stdout.contains("held_by_hash"), "nothing is held without a record: {}", plain_stdout);
+    assert!(
+        !plain_stdout.contains("held_by_hash"),
+        "nothing is held without a record: {}",
+        plain_stdout
+    );
 
     let a = warehouse.scoped(|| file_hash(&head, "a.txt"));
     warehouse.delete_object(&a);
@@ -1249,13 +1357,19 @@ fn audit_cli_reports_what_the_record_held() {
 
     let signatures_only = warehouse.run_ok(&["audit", "--json"]);
     let signatures_stdout = String::from_utf8_lossy(&signatures_only.stdout);
-    assert!(!signatures_stdout.contains("\"scope\""),
-        "a plain full-clone audit stays signature-only: {}", signatures_stdout);
+    assert!(
+        !signatures_stdout.contains("\"scope\""),
+        "a plain full-clone audit stays signature-only: {}",
+        signatures_stdout
+    );
 
     let json = warehouse.run_ok(&["audit", "--full", "--json"]);
     let stdout = String::from_utf8_lossy(&json.stdout);
-    assert!(stdout.contains("\"held_by_hash\":1") || stdout.contains("\"held_by_hash\": 1"),
-        "the --json envelope counts the held absence: {}", stdout);
+    assert!(
+        stdout.contains("\"held_by_hash\":1") || stdout.contains("\"held_by_hash\": 1"),
+        "the --json envelope counts the held absence: {}",
+        stdout
+    );
     assert!(!stdout.contains("\"withheld\""), "nothing withheld is omitted: {}", stdout);
 
     let human = warehouse.run_ok(&["audit", "--full"]);
@@ -1279,19 +1393,29 @@ fn audit_names_heal_for_a_present_recorded_object_and_heal_clears_it() {
     warehouse.seal(&[&dir, &sub]);
 
     let scope = |output: Output| -> serde_json::Value {
-        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["data"]["scope"].clone()
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["data"]["scope"]
+            .clone()
     };
     let before = scope(warehouse.run_ok(&["audit", "--full", "--json"]));
     assert_eq!(before["present_and_recorded"], 1, "{}", before);
     assert_eq!(before["held_by_hash"], 1, "{}", before);
     let human = warehouse.run_ok(&["audit", "--full"]);
     let human_stdout = String::from_utf8_lossy(&human.stdout);
-    assert!(human_stdout.contains("1 object(s) on disk are still recorded as held by hash alone")
-        && human_stdout.contains("Run \"forklift heal\""), "{}", human_stdout);
+    assert!(
+        human_stdout.contains("1 object(s) on disk are still recorded as held by hash alone")
+            && human_stdout.contains("Run \"forklift heal\""),
+        "{}",
+        human_stdout
+    );
 
-    let healed: serde_json::Value = serde_json::from_slice(&warehouse.run_ok(&["heal", "--json"]).stdout).unwrap();
+    let healed: serde_json::Value =
+        serde_json::from_slice(&warehouse.run_ok(&["heal", "--json"]).stdout).unwrap();
     assert_eq!(healed["data"]["unsealed"], serde_json::json!([dir]), "{}", healed);
-    assert!(healed["data"].get("newly_held_by_hash").is_none(), "the subtree was recorded already: {}", healed);
+    assert!(
+        healed["data"].get("newly_held_by_hash").is_none(),
+        "the subtree was recorded already: {}",
+        healed
+    );
 
     let record = warehouse.scoped(|| sealed_utils::read_sealed().unwrap());
     assert!(!record.contains(&dir) && record.contains(&sub));
@@ -1317,7 +1441,8 @@ fn heal_reports_a_removal_it_could_not_write() {
     permissions.set_readonly(true);
     std::fs::set_permissions(&path, permissions.clone()).unwrap();
 
-    let healed: serde_json::Value = serde_json::from_slice(&warehouse.run_ok(&["heal", "--json"]).stdout).unwrap();
+    let healed: serde_json::Value =
+        serde_json::from_slice(&warehouse.run_ok(&["heal", "--json"]).stdout).unwrap();
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     std::fs::set_permissions(&path, permissions).unwrap();
@@ -1344,9 +1469,18 @@ fn heal_pushes_a_present_recorded_trees_coverage_down() {
 
     let healed = warehouse.run_ok(&["heal"]);
     let stdout = String::from_utf8_lossy(&healed.stdout);
-    assert!(stdout.contains("1 object(s) are on disk again") && stdout.contains(&dir), "{}", stdout);
-    assert!(stdout.contains("1 absent object(s) beneath recorded objects on disk are now held by hash alone") && stdout.contains(&a),
-        "{}", stdout);
+    assert!(
+        stdout.contains("1 object(s) are on disk again") && stdout.contains(&dir),
+        "{}",
+        stdout
+    );
+    assert!(
+        stdout.contains(
+            "1 absent object(s) beneath recorded objects on disk are now held by hash alone"
+        ) && stdout.contains(&a),
+        "{}",
+        stdout
+    );
 
     let record = warehouse.scoped(|| sealed_utils::read_sealed().unwrap());
     assert!(!record.contains(&dir) && record.contains(&a));
@@ -1358,7 +1492,8 @@ fn heal_pushes_a_present_recorded_trees_coverage_down() {
 fn an_unreadable_record_fails_the_audit() {
     let warehouse = Warehouse::new("sealed-unreadable");
     let head = warehouse.stack_files(&[("a.txt", "a\n")], "K");
-    std::fs::write(warehouse.root.join(".forklift").join("sealed"), b"/forklift-sealed 99\n").unwrap();
+    std::fs::write(warehouse.root.join(".forklift").join("sealed"), b"/forklift-sealed 99\n")
+        .unwrap();
 
     warehouse.scoped(|| {
         let err = audit(&head, &PathScope::full(), false)
@@ -1400,26 +1535,50 @@ fn a_damaged_record_names_heal_and_heal_rebuilds_it() {
 
     let failed = warehouse.run(&["audit", "--full"]);
     let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(!failed.status.success() && stderr.contains("damaged") && stderr.contains("Next step: forklift heal"),
-        "{}", stderr);
+    assert!(
+        !failed.status.success()
+            && stderr.contains("damaged")
+            && stderr.contains("Next step: forklift heal"),
+        "{}",
+        stderr
+    );
 
-    let healed: serde_json::Value = serde_json::from_slice(&warehouse.run_ok(&["heal", "--json"]).stdout).unwrap();
-    assert_eq!(healed["data"]["record_rebuilt"], serde_json::json!({ "at": at, "dropped_bytes": bytes.len() - at }),
-        "{}", healed);
-    assert_eq!(std::fs::read(warehouse.root.join(".forklift").join("sealed")).unwrap(), bytes[..at].to_vec());
+    let healed: serde_json::Value =
+        serde_json::from_slice(&warehouse.run_ok(&["heal", "--json"]).stdout).unwrap();
+    assert_eq!(
+        healed["data"]["record_rebuilt"],
+        serde_json::json!({ "at": at, "dropped_bytes": bytes.len() - at }),
+        "{}",
+        healed
+    );
+    assert_eq!(
+        std::fs::read(warehouse.root.join(".forklift").join("sealed")).unwrap(),
+        bytes[..at].to_vec()
+    );
 
-    let scope: serde_json::Value = serde_json::from_slice(&warehouse.run_ok(&["audit", "--full", "--json"]).stdout).unwrap();
+    let scope: serde_json::Value =
+        serde_json::from_slice(&warehouse.run_ok(&["audit", "--full", "--json"]).stdout).unwrap();
     assert_eq!(scope["data"]["scope"]["held_by_hash"], 1, "{}", scope);
 
     // The dropped record held `b` by hash: absent now, it is missing rather than held.
     warehouse.delete_object(&b);
-    assert!(!warehouse.run(&["audit", "--full"]).status.success(), "b's record was dropped with the damage");
+    assert!(
+        !warehouse.run(&["audit", "--full"]).status.success(),
+        "b's record was dropped with the damage"
+    );
 
     // Nothing holds `b` now, so heal names it lost; the sound record is not rebuilt again.
     let human = warehouse.run(&["heal"]);
     assert_eq!(human.status.code(), Some(58), "{}", String::from_utf8_lossy(&human.stderr));
-    assert!(String::from_utf8_lossy(&human.stderr).contains(&b), "{}", String::from_utf8_lossy(&human.stderr));
-    assert!(!String::from_utf8_lossy(&human.stdout).contains("rebuilt"), "a sound record is not rebuilt again");
+    assert!(
+        String::from_utf8_lossy(&human.stderr).contains(&b),
+        "{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&human.stdout).contains("rebuilt"),
+        "a sound record is not rebuilt again"
+    );
 }
 
 /// The rebuild runs before the taint's recovery, and a run that then refuses still says what it
@@ -1436,15 +1595,26 @@ fn a_refusing_heal_still_reports_the_rebuild() {
     let taint = forklift_core::util::taint_utils::taint_dir_path_under(&warehouse.root);
     std::fs::create_dir_all(&taint).unwrap();
     let relative = format!("objects/{}/{}", &c[..2], &c[2..]);
-    std::fs::write(taint.join("taint-1-0"), forklift_core::util::taint_utils::taint_file_bytes(&[&relative])).unwrap();
+    std::fs::write(
+        taint.join("taint-1-0"),
+        forklift_core::util::taint_utils::taint_file_bytes(&[&relative]),
+    )
+    .unwrap();
 
     let refused = warehouse.run(&["heal", "--json"]);
     assert_eq!(refused.status.code(), Some(21));
     let value: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
     let message = value["error"]["message"].as_str().unwrap();
-    assert!(message.contains(&format!("damaged at byte {}", at)) && message.contains("is rebuilt from the part before it"),
-        "{}", message);
-    assert_eq!(std::fs::read(warehouse.root.join(".forklift").join("sealed")).unwrap(), bytes[..at].to_vec());
+    assert!(
+        message.contains(&format!("damaged at byte {}", at))
+            && message.contains("is rebuilt from the part before it"),
+        "{}",
+        message
+    );
+    assert_eq!(
+        std::fs::read(warehouse.root.join(".forklift").join("sealed")).unwrap(),
+        bytes[..at].to_vec()
+    );
 }
 
 /// A record in another version is never rebuilt: heal leaves it byte for byte and notes it, naming
@@ -1456,7 +1626,8 @@ fn heal_never_rebuilds_a_record_in_another_version() {
     let path = warehouse.root.join(".forklift").join("sealed");
     std::fs::write(&path, b"/forklift-sealed 99\n").unwrap();
 
-    let healed: serde_json::Value = serde_json::from_slice(&warehouse.run_ok(&["heal", "--json"]).stdout).unwrap();
+    let healed: serde_json::Value =
+        serde_json::from_slice(&warehouse.run_ok(&["heal", "--json"]).stdout).unwrap();
     assert!(healed["data"].get("record_rebuilt").is_none(), "{}", healed);
     let notes = healed["data"]["notes"].to_string();
     assert!(notes.contains("Use the version of Forklift that wrote it"), "{}", notes);
@@ -1508,7 +1679,12 @@ fn an_unreadable_record_does_not_stop_heal() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     let healed: serde_json::Value = serde_json::from_slice(&healed.stdout).unwrap();
 
-    assert_eq!(healed["data"]["notes"].to_string().matches("sealed-object record").count(), 1, "{}", healed);
+    assert_eq!(
+        healed["data"]["notes"].to_string().matches("sealed-object record").count(),
+        1,
+        "{}",
+        healed
+    );
 }
 
 /// Store `object` in the current scope's store as it is, bypassing every writer's own checks.
@@ -1555,24 +1731,40 @@ fn forge_kinds() -> Kinds {
     use forklift_core::enums::dir_entry_type::DirEntryType;
     use forklift_core::model::recipe::{Recipe, RecipeChunk};
 
-    let blob = forge(LooseObjectBuilder::build_blob(&forklift_core::model::blob::Blob { content: b"a blob".to_vec() }));
-    let mut inner = forklift_core::model::tree_item::TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
-    inner.add_child(forklift_core::model::tree_item::TreeItem::new("y".to_string(), blob.clone(), DirEntryType::Normal));
-    let tree = forge(LooseObjectBuilder::build_tree(&inner));
-    let chunk = forge(LooseObjectBuilder::build_chunk(&forklift_core::model::chunk::Chunk { content: b"a chunk".to_vec() }));
-    let recipe_of = |chunk: &str, size: u64| forge(LooseObjectBuilder::build_recipe(&Recipe {
-        content_hash: "0".repeat(64),
-        total_size: size,
-        chunks: vec![RecipeChunk { hash: chunk.to_string(), size }],
+    let blob = forge(LooseObjectBuilder::build_blob(&forklift_core::model::blob::Blob {
+        content: b"a blob".to_vec(),
     }));
+    let mut inner = forklift_core::model::tree_item::TreeItem::new(
+        String::new(),
+        String::new(),
+        DirEntryType::Tree,
+    );
+    inner.add_child(forklift_core::model::tree_item::TreeItem::new(
+        "y".to_string(),
+        blob.clone(),
+        DirEntryType::Normal,
+    ));
+    let tree = forge(LooseObjectBuilder::build_tree(&inner));
+    let chunk = forge(LooseObjectBuilder::build_chunk(&forklift_core::model::chunk::Chunk {
+        content: b"a chunk".to_vec(),
+    }));
+    let recipe_of = |chunk: &str, size: u64| {
+        forge(LooseObjectBuilder::build_recipe(&Recipe {
+            content_hash: "0".repeat(64),
+            total_size: size,
+            chunks: vec![RecipeChunk { hash: chunk.to_string(), size }],
+        }))
+    };
     let recipe = recipe_of(&chunk, 7);
     let blob_chunked = recipe_of(&blob, 6);
 
     Kinds { blob, tree, chunk, recipe, blob_chunked }
 }
 
-fn entry(hash: &str, item_type: forklift_core::enums::dir_entry_type::DirEntryType)
-         -> forklift_core::model::tree_item::TreeItem {
+fn entry(
+    hash: &str,
+    item_type: forklift_core::enums::dir_entry_type::DirEntryType,
+) -> forklift_core::model::tree_item::TreeItem {
     forklift_core::model::tree_item::TreeItem::new("a.txt".to_string(), hash.to_string(), item_type)
 }
 
@@ -1592,7 +1784,9 @@ fn refusal_code(refusal: audit_utils::ClosureRefusal) -> Option<forklift_core::e
 /// Revert: let the probe report presence alone → every case passes the gates → red.
 #[test]
 fn the_write_gates_refuse_an_entry_naming_an_object_of_another_kind() {
-    use forklift_core::enums::dir_entry_type::DirEntryType::{ExecutableChunked, Normal, NormalChunked};
+    use forklift_core::enums::dir_entry_type::DirEntryType::{
+        ExecutableChunked, Normal, NormalChunked,
+    };
     use forklift_core::enums::object_type::ObjectType;
 
     let warehouse = Warehouse::new("mis-kind");
@@ -1605,12 +1799,31 @@ fn the_write_gates_refuse_an_entry_naming_an_object_of_another_kind() {
         for (entry, expected, found, named, presence_passes) in [
             (entry(&kinds.tree, Normal), ObjectType::Blob, ObjectType::Tree, &kinds.tree, true),
             (entry(&kinds.chunk, Normal), ObjectType::Blob, ObjectType::Chunk, &kinds.chunk, true),
-            (entry(&kinds.recipe, Normal), ObjectType::Blob, ObjectType::Recipe, &kinds.recipe, true),
-            (entry(&kinds.blob, NormalChunked), ObjectType::Recipe, ObjectType::Blob, &kinds.blob, false),
-            (entry(&kinds.blob_chunked, ExecutableChunked), ObjectType::Chunk, ObjectType::Blob, &kinds.blob, true),
+            (
+                entry(&kinds.recipe, Normal),
+                ObjectType::Blob,
+                ObjectType::Recipe,
+                &kinds.recipe,
+                true,
+            ),
+            (
+                entry(&kinds.blob, NormalChunked),
+                ObjectType::Recipe,
+                ObjectType::Blob,
+                &kinds.blob,
+                false,
+            ),
+            (
+                entry(&kinds.blob_chunked, ExecutableChunked),
+                ObjectType::Chunk,
+                ObjectType::Blob,
+                &kinds.blob,
+                true,
+            ),
         ] {
             let head = forged_head(vec![entry]);
-            let refusal = audit_utils::verify_parcel_closure_for_write(&head, None).expect_err("a mis-kind");
+            let refusal =
+                audit_utils::verify_parcel_closure_for_write(&head, None).expect_err("a mis-kind");
 
             match &refusal {
                 audit_utils::ClosureRefusal::MisKinded(mis_kinded) => {
@@ -1619,13 +1832,27 @@ fn the_write_gates_refuse_an_entry_naming_an_object_of_another_kind() {
                 }
                 other => panic!("expected a mis-kind, got {:?}", other),
             }
-            assert_eq!(refusal_code(refusal), Some(forklift_core::error::RefusalCode::ObjectKindMismatch));
+            assert_eq!(
+                refusal_code(refusal),
+                Some(forklift_core::error::RefusalCode::ObjectKindMismatch)
+            );
 
-            let message = audit_utils::verify_parcel_closure(&head, None).expect_err("the adoption gate too");
-            assert!(message.contains(named.as_str()) && message.contains("docs/a.txt"), "{}", message);
+            let message =
+                audit_utils::verify_parcel_closure(&head, None).expect_err("the adoption gate too");
+            assert!(
+                message.contains(named.as_str()) && message.contains("docs/a.txt"),
+                "{}",
+                message
+            );
 
             // The local walks check presence alone: every object is present.
-            let local = audit_utils::verify_parcel_closure_scoped(&head, None, &PathScope::full(), false, None);
+            let local = audit_utils::verify_parcel_closure_scoped(
+                &head,
+                None,
+                &PathScope::full(),
+                false,
+                None,
+            );
             assert_eq!(local.is_ok(), presence_passes, "{:?}", local);
         }
 
@@ -1633,7 +1860,8 @@ fn the_write_gates_refuse_an_entry_naming_an_object_of_another_kind() {
         let clean = forged_head(vec![entry(&kinds.blob, Normal)]);
         audit_utils::verify_parcel_closure_for_write(&clean, None).expect("a blob at a file entry");
         let clean = forged_head(vec![entry(&kinds.recipe, NormalChunked)]);
-        audit_utils::verify_parcel_closure_for_write(&clean, None).expect("a recipe at a chunked entry");
+        audit_utils::verify_parcel_closure_for_write(&clean, None)
+            .expect("a recipe at a chunked entry");
     });
 }
 
@@ -1647,10 +1875,14 @@ fn an_absent_object_is_still_incomplete_history() {
 
     warehouse.scoped(|| {
         let head = forged_head(vec![entry(&"7".repeat(64), Normal)]);
-        let refusal = audit_utils::verify_parcel_closure_for_write(&head, None).expect_err("absent");
+        let refusal =
+            audit_utils::verify_parcel_closure_for_write(&head, None).expect_err("absent");
 
         assert!(matches!(refusal, audit_utils::ClosureRefusal::Incomplete(_)), "{:?}", refusal);
-        assert_eq!(refusal_code(refusal), Some(forklift_core::error::RefusalCode::RemoteHistoryIncomplete));
+        assert_eq!(
+            refusal_code(refusal),
+            Some(forklift_core::error::RefusalCode::RemoteHistoryIncomplete)
+        );
     });
 }
 
@@ -1670,27 +1902,39 @@ fn a_withheld_but_present_blob_at_a_chunked_entry_is_refused() {
     warehouse.scoped(|| {
         let kinds = forge_kinds();
         let head = forged_head(vec![entry(&kinds.blob, NormalChunked)]);
-        let withheld = WithheldSet::of([(kinds.blob.clone(), "taken down".to_string(), ChunkDigest::Unknown)]);
-        let removed = || Ok(sealed_utils::Tolerated::removed_only(Default::default(), withheld.clone()));
-        let walk = |probe: &dyn Fn(&str) -> Result<ObjectProbe, String>| audit_utils::verify_parcel_closure_with(
-            &head,
-            None,
-            probe,
-            &|chunks: &[String]| Ok(ChunkProbe {
-                missing: chunks.iter().filter(|chunk| !file_utils::does_object_exist(chunk).unwrap()).cloned().collect(),
-                mis_kinded: Vec::new(),
-            }),
-            &|hash| object_utils::recipe_chunk_hashes(hash),
-            &|hash| object_utils::load_tree(hash),
-            &removed,
-            &|hash| object_utils::load_parcel(hash),
-        );
+        let withheld =
+            WithheldSet::of([(kinds.blob.clone(), "taken down".to_string(), ChunkDigest::Unknown)]);
+        let removed =
+            || Ok(sealed_utils::Tolerated::removed_only(Default::default(), withheld.clone()));
+        let walk = |probe: &dyn Fn(&str) -> Result<ObjectProbe, String>| {
+            audit_utils::verify_parcel_closure_with(
+                &head,
+                None,
+                probe,
+                &|chunks: &[String]| {
+                    Ok(ChunkProbe {
+                        missing: chunks
+                            .iter()
+                            .filter(|chunk| !file_utils::does_object_exist(chunk).unwrap())
+                            .cloned()
+                            .collect(),
+                        mis_kinded: Vec::new(),
+                    })
+                },
+                &|hash| object_utils::recipe_chunk_hashes(hash),
+                &|hash| object_utils::load_tree(hash),
+                &removed,
+                &|hash| object_utils::load_parcel(hash),
+            )
+        };
 
         // Presence alone: the blob is no recipe, so the first walk fails, and the tolerant walk
         // skips the withheld file's chunks and passes. That is the hole.
-        walk(&|hash| file_utils::does_object_exist(hash).map(ObjectProbe::presence)).expect("presence passes");
+        walk(&|hash| file_utils::does_object_exist(hash).map(ObjectProbe::presence))
+            .expect("presence passes");
 
-        let refusal = walk(&|hash| file_utils::object_type_of(hash).map(ObjectProbe::kind)).expect_err("a mis-kind");
+        let refusal = walk(&|hash| file_utils::object_type_of(hash).map(ObjectProbe::kind))
+            .expect_err("a mis-kind");
         assert!(matches!(refusal, audit_utils::ClosureRefusal::MisKinded(_)), "{:?}", refusal);
     });
 }
@@ -1718,7 +1962,8 @@ fn a_mis_kind_past_a_tolerated_absence_is_refused_as_a_mis_kind() {
             TreeItem::new("b.txt".to_string(), kinds.tree.clone(), Normal),
         ]);
         let withheld = WithheldSet::of([(absent, "taken down".to_string(), ChunkDigest::Unknown)]);
-        let removed = || Ok(sealed_utils::Tolerated::removed_only(Default::default(), withheld.clone()));
+        let removed =
+            || Ok(sealed_utils::Tolerated::removed_only(Default::default(), withheld.clone()));
         let refusal = audit_utils::verify_parcel_closure_with(
             &head,
             None,
@@ -1728,10 +1973,13 @@ fn a_mis_kind_past_a_tolerated_absence_is_refused_as_a_mis_kind() {
             &|hash| object_utils::load_tree(hash),
             &removed,
             &|hash| object_utils::load_parcel(hash),
-        ).expect_err("a mis-kind");
+        )
+        .expect_err("a mis-kind");
 
         match refusal {
-            audit_utils::ClosureRefusal::MisKinded(mis_kinded) => assert_eq!(mis_kinded.path, "docs/b.txt"),
+            audit_utils::ClosureRefusal::MisKinded(mis_kinded) => {
+                assert_eq!(mis_kinded.path, "docs/b.txt")
+            }
             other => panic!("expected a mis-kind, got {:?}", other),
         }
     });
@@ -1750,17 +1998,21 @@ fn a_packed_object_of_another_kind_is_refused() {
     warehouse.stack("small.txt", "a small file\n", "first");
 
     let (tree, head) = warehouse.scoped(|| {
-        let tree = object_utils::load_parcel(&warehouse.head(&warehouse.current_pallet())).unwrap().tree_hash;
+        let tree = object_utils::load_parcel(&warehouse.head(&warehouse.current_pallet()))
+            .unwrap()
+            .tree_hash;
         (tree.clone(), forged_head(vec![entry(&tree, Normal)]))
     });
     warehouse.run_ok(&["store", "compact"]);
 
     warehouse.scoped(|| {
-        let loose = warehouse.root.join(".forklift").join("objects").join(&tree[0..2]).join(&tree[2..]);
+        let loose =
+            warehouse.root.join(".forklift").join("objects").join(&tree[0..2]).join(&tree[2..]);
         assert!(!loose.exists(), "the tree was packed");
         assert_eq!(file_utils::object_type_of(&tree).unwrap(), Some(ObjectType::Tree));
 
-        let refusal = audit_utils::verify_parcel_closure_for_write(&head, None).expect_err("a packed mis-kind");
+        let refusal = audit_utils::verify_parcel_closure_for_write(&head, None)
+            .expect_err("a packed mis-kind");
         assert!(matches!(refusal, audit_utils::ClosureRefusal::MisKinded(_)), "{:?}", refusal);
     });
 }
@@ -1805,18 +2057,26 @@ fn a_damaged_header_is_damage_not_a_mis_kind() {
     let warehouse = Warehouse::new("mis-kind-damaged-header");
 
     warehouse.scoped(|| {
-        let blob = forge(LooseObjectBuilder::build_blob(&forklift_core::model::blob::Blob { content: b"a blob".to_vec() }));
+        let blob = forge(LooseObjectBuilder::build_blob(&forklift_core::model::blob::Blob {
+            content: b"a blob".to_vec(),
+        }));
         let head = forged_head(vec![entry(&blob, Normal)]);
 
         // The blob's loose file now holds a tree's bytes: it decompresses, and peeks as a tree.
-        let tree = forge(LooseObjectBuilder::build_tree(&forklift_core::model::tree_item::TreeItem::new(
-            String::new(), String::new(), forklift_core::enums::dir_entry_type::DirEntryType::Tree,
-        )));
-        let loose = |hash: &str| warehouse.root.join(".forklift").join("objects").join(&hash[0..2]).join(&hash[2..]);
+        let tree =
+            forge(LooseObjectBuilder::build_tree(&forklift_core::model::tree_item::TreeItem::new(
+                String::new(),
+                String::new(),
+                forklift_core::enums::dir_entry_type::DirEntryType::Tree,
+            )));
+        let loose = |hash: &str| {
+            warehouse.root.join(".forklift").join("objects").join(&hash[0..2]).join(&hash[2..])
+        };
         std::fs::copy(loose(&tree), loose(&blob)).unwrap();
         assert_eq!(file_utils::object_type_of(&blob).unwrap(), Some(ObjectType::Tree));
 
-        let refusal = audit_utils::verify_parcel_closure_for_write(&head, None).expect_err("a damaged copy");
+        let refusal =
+            audit_utils::verify_parcel_closure_for_write(&head, None).expect_err("a damaged copy");
         assert!(matches!(refusal, audit_utils::ClosureRefusal::Incomplete(_)), "{:?}", refusal);
     });
 }

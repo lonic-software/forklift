@@ -31,8 +31,11 @@ impl Warehouse {
 
     /// [`Self::new`], running `before_prepare` on the empty working directory first.
     fn new_after(name: &str, before_prepare: impl FnOnce(&std::path::Path)) -> Warehouse {
-        let base = std::env::temp_dir()
-            .join(format!("forklift-tree-names-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-tree-names-{}-{}",
+            name,
+            std::process::id()
+        ));
         let root = base.join("warehouse");
         let home = base.join("home");
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -79,13 +82,19 @@ impl Warehouse {
     }
 
     /// [`Self::craft_pallet`], naming the new pallet and the pallet it builds on.
-    fn craft_pallet_named(&self, name: &str, base: &str, extra: impl FnOnce(&str) -> Vec<TreeItem>) {
+    fn craft_pallet_named(
+        &self,
+        name: &str,
+        base: &str,
+        extra: impl FnOnce(&str) -> Vec<TreeItem>,
+    ) {
         let _scope = StorageRootScope::enter(&self.root);
 
         let head = pallet_utils::get_pallet_head(base).unwrap().unwrap();
         let parcel = object_utils::load_parcel(&head).unwrap();
         let mut tree = object_utils::load_tree(&parcel.tree_hash).unwrap();
-        let blob = tree.get_files()
+        let blob = tree
+            .get_files()
             .find(|(name, _)| name.as_str() == "app.txt")
             .map(|(_, item)| item.hash.clone())
             .unwrap();
@@ -105,7 +114,8 @@ impl Warehouse {
 
         // Straight to the ref file: the check every real ref write runs would refuse a tree it
         // cannot walk, and these trees are crafted to be unwalkable.
-        std::fs::write(pallet_utils::get_pallets_folder().join(name), format!("{}\n", parcel_hash)).unwrap();
+        std::fs::write(pallet_utils::get_pallets_folder().join(name), format!("{}\n", parcel_hash))
+            .unwrap();
     }
 }
 
@@ -147,8 +157,18 @@ fn assert_refused(warehouse: &Warehouse, escape: &PathBuf, quoted: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(!escape.exists(), "the tree wrote outside the working directory: {}", escape.display());
-    assert!(!output.status.success(), "shift accepted the tree with {}; stderr: {}", quoted, stderr);
-    assert!(stderr.contains(quoted), "the refusal must name the entry {}; stderr: {}", quoted, stderr);
+    assert!(
+        !output.status.success(),
+        "shift accepted the tree with {}; stderr: {}",
+        quoted,
+        stderr
+    );
+    assert!(
+        stderr.contains(quoted),
+        "the refusal must name the entry {}; stderr: {}",
+        quoted,
+        stderr
+    );
 }
 
 #[test]
@@ -197,7 +217,11 @@ fn a_root_forklift_entry_is_refused_and_leaves_the_metadata_alone() {
     let warehouse = Warehouse::new("metadata");
     warehouse.craft_pallet(|blob| vec![subtree(".forklift", blob)]);
 
-    assert_refused(&warehouse, &warehouse.root.join(".forklift").join("escaped.txt"), "\".forklift\"");
+    assert_refused(
+        &warehouse,
+        &warehouse.root.join(".forklift").join("escaped.txt"),
+        "\".forklift\"",
+    );
 }
 
 #[test]
@@ -205,20 +229,41 @@ fn a_root_forklift_entry_in_another_case_is_refused() {
     let warehouse = Warehouse::new("metadata-case");
     warehouse.craft_pallet(|blob| vec![subtree(".ForkLift", blob)]);
 
-    assert_refused(&warehouse, &warehouse.root.join(".forklift").join("escaped.txt"), "\".ForkLift\"");
+    assert_refused(
+        &warehouse,
+        &warehouse.root.join(".forklift").join("escaped.txt"),
+        "\".ForkLift\"",
+    );
 }
 
 #[test]
 fn a_root_entry_some_file_system_opens_as_the_metadata_folder_is_refused() {
     // Each is an ordinary name here, but opens `.forklift` somewhere: a data stream of it and an
     // 8.3 short name on NTFS (listed or hashed), a name holding a code point HFS+ ignores.
-    for (index, name) in [".forklift::$INDEX_ALLOCATION", ".forklift:x", ".fork\u{200C}lift", "\u{FEFF}.forklift",
-        "FORKLI~1", "forkli~4.", ".ForkLift\u{206F} ", "FOCBB9~1", "focbb9~7", "Focbb~10", "foc~1234"].into_iter().enumerate()
+    for (index, name) in [
+        ".forklift::$INDEX_ALLOCATION",
+        ".forklift:x",
+        ".fork\u{200C}lift",
+        "\u{FEFF}.forklift",
+        "FORKLI~1",
+        "forkli~4.",
+        ".ForkLift\u{206F} ",
+        "FOCBB9~1",
+        "focbb9~7",
+        "Focbb~10",
+        "foc~1234",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let warehouse = Warehouse::new(&format!("metadata-alias-{}", index));
         warehouse.craft_pallet(|blob| vec![subtree(name, blob)]);
 
-        assert_refused(&warehouse, &warehouse.root.join(".forklift").join("escaped.txt"), &format!("{:?}", name));
+        assert_refused(
+            &warehouse,
+            &warehouse.root.join(".forklift").join("escaped.txt"),
+            &format!("{:?}", name),
+        );
     }
 }
 
@@ -226,18 +271,37 @@ fn a_root_entry_some_file_system_opens_as_the_metadata_folder_is_refused() {
 /// one warehouse and one shift, since a refusal of any of them refuses the whole shift.
 #[test]
 fn a_root_entry_that_only_resembles_a_metadata_alias_still_shifts() {
-    let names: Vec<&str> = ["forkli~5", "forkli~0", "forkli~12", "FORKLIF~1", "forklift", ".forklifts",
-        ".fork-lift", "x:.forklift", "focbb8~1", "focbb9~0", "focbb9~123", "~1", "f~1", "foc~1",
-        "focbb~1"].into_iter()
-        .filter(|name| !cfg!(windows) || !name.contains(':'))
-        .collect();
+    let names: Vec<&str> = [
+        "forkli~5",
+        "forkli~0",
+        "forkli~12",
+        "FORKLIF~1",
+        "forklift",
+        ".forklifts",
+        ".fork-lift",
+        "x:.forklift",
+        "focbb8~1",
+        "focbb9~0",
+        "focbb9~123",
+        "~1",
+        "f~1",
+        "foc~1",
+        "focbb~1",
+    ]
+    .into_iter()
+    .filter(|name| !cfg!(windows) || !name.contains(':'))
+    .collect();
 
     let warehouse = Warehouse::new("metadata-near-alias");
     warehouse.craft_pallet(|blob| names.iter().map(|name| subtree(name, blob)).collect());
 
     warehouse.run_ok(&["shift", "evil"]);
     for name in names {
-        assert!(warehouse.root.join(name).join("escaped.txt").exists(), "{:?} was not written", name);
+        assert!(
+            warehouse.root.join(name).join("escaped.txt").exists(),
+            "{:?} was not written",
+            name
+        );
     }
 }
 
@@ -250,7 +314,9 @@ fn short_name(path: &std::path::Path) -> Option<String> {
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut buffer = vec![0u16; 1024];
     // SAFETY: `wide` is NUL-terminated, and `buffer` is writable for the length passed.
-    let length = unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    let length =
+        unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) }
+            as usize;
     assert!(length > 0 && length < buffer.len(), "GetShortPathNameW failed for {}", path.display());
 
     let short = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length]));
@@ -269,18 +335,28 @@ fn a_hashed_short_name_of_the_metadata_folder_is_refused() {
         }
     });
     let Some(short) = short_name(&warehouse.root.join(".forklift")) else {
-        assert!(std::env::var_os("CI").is_none(), "this volume gives no 8.3 short names, so the test proves nothing");
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "this volume gives no 8.3 short names, so the test proves nothing"
+        );
         return;
     };
     assert!(!short.to_lowercase().starts_with("forkli~"), "{:?} is not a hashed short name", short);
-    assert!(forklift_core::util::office_utils::is_metadata_folder_name(&short),
-        "NTFS hashed `.forklift` to {:?}, which the name rule does not list", short);
+    assert!(
+        forklift_core::util::office_utils::is_metadata_folder_name(&short),
+        "NTFS hashed `.forklift` to {:?}, which the name rule does not list",
+        short
+    );
 
     let loaded = warehouse.run(&["load", &format!("{}/config", short)]);
     assert!(!loaded.status.success(), "the alias {:?} was loaded", short);
 
     warehouse.craft_pallet(|blob| vec![subtree(&short, blob)]);
-    assert_refused(&warehouse, &warehouse.root.join(".forklift").join("escaped.txt"), &format!("{:?}", short));
+    assert_refused(
+        &warehouse,
+        &warehouse.root.join(".forklift").join("escaped.txt"),
+        &format!("{:?}", short),
+    );
 }
 
 #[test]
@@ -291,21 +367,31 @@ fn a_bay_refuses_entries_that_name_its_own_metadata_folder() {
     let bay = warehouse.base.join("bay");
     warehouse.run_ok(&["bay", "add", "linked", bay.to_str().unwrap()]);
     let metadata = bay.join(".forklift");
-    let run = |args: &[&str]| forklift_command()
-        .args(args)
-        .current_dir(&bay)
-        .env("FORKLIFT_GLOBAL_CONFIG", warehouse.home.join("global-config.toml"))
-        .env("FORKLIFT_KEYS_DIR", warehouse.home.join("keys"))
-        .output()
-        .unwrap();
+    let run = |args: &[&str]| {
+        forklift_command()
+            .args(args)
+            .current_dir(&bay)
+            .env("FORKLIFT_GLOBAL_CONFIG", warehouse.home.join("global-config.toml"))
+            .env("FORKLIFT_KEYS_DIR", warehouse.home.join("keys"))
+            .output()
+            .unwrap()
+    };
 
     for name in [".forklift", ".ForkLift"] {
         warehouse.craft_pallet(|blob| vec![subtree(name, blob)]);
         let shifted = run(&["shift", "evil"]);
         let stderr = String::from_utf8_lossy(&shifted.stderr);
-        assert!(!metadata.join("escaped.txt").exists(), "the parcel wrote into the bay's metadata folder");
+        assert!(
+            !metadata.join("escaped.txt").exists(),
+            "the parcel wrote into the bay's metadata folder"
+        );
         assert!(!shifted.status.success(), "shift accepted {:?}; stderr: {}", name, stderr);
-        assert!(stderr.contains(&format!("{:?}", name)), "the refusal must name {:?}; stderr: {}", name, stderr);
+        assert!(
+            stderr.contains(&format!("{:?}", name)),
+            "the refusal must name {:?}; stderr: {}",
+            name,
+            stderr
+        );
     }
 
     let loaded = run(&["load", ".forklift/redirect"]);
@@ -348,14 +434,20 @@ fn a_symlink_replaced_by_a_file_is_not_written_through() {
 
     warehouse.craft_pallet(|_| vec![symlink("link", &target)]);
     warehouse.run_ok(&["shift", "evil"]);
-    assert!(std::fs::symlink_metadata(warehouse.root.join("link")).unwrap().file_type().is_symlink());
+    assert!(
+        std::fs::symlink_metadata(warehouse.root.join("link")).unwrap().file_type().is_symlink()
+    );
 
     warehouse.run_ok(&["shift", "main"]);
     warehouse.run_ok(&["shift", "evil"]);
     warehouse.craft_pallet_named("next", "evil", |blob| vec![file("link", blob)]);
     warehouse.run_ok(&["shift", "next"]);
 
-    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched\n", "the shift wrote through the old symlink");
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap(),
+        "untouched\n",
+        "the shift wrote through the old symlink"
+    );
     assert_eq!(std::fs::read_to_string(warehouse.root.join("link")).unwrap(), "payload\n");
 }
 
@@ -371,7 +463,8 @@ fn a_symlink_at_the_chunked_assembly_temp_path_is_not_written_through() {
         pallet_utils::get_pallet_head("main").unwrap().unwrap()
     };
 
-    let big: Vec<u8> = (0..9 * 1024 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let big: Vec<u8> =
+        (0..9 * 1024 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
     std::fs::write(warehouse.root.join("big.bin"), &big).unwrap();
     warehouse.run_ok(&["load", "big.bin"]);
     warehouse.run_ok(&["stack", "-m", "big"]);
@@ -388,14 +481,18 @@ fn a_symlink_at_the_chunked_assembly_temp_path_is_not_written_through() {
             pallet_utils::get_pallet_head("before").unwrap().as_deref(),
             &first,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
     }
     warehouse.run_ok(&["shift", "before"]);
     assert!(!warehouse.root.join("big.bin").exists());
 
     let _ = warehouse.run(&["shift", "evil"]);
 
-    assert!(std::fs::read(&outside).unwrap() == b"untouched\n", "the assembly wrote through the symlink");
+    assert!(
+        std::fs::read(&outside).unwrap() == b"untouched\n",
+        "the assembly wrote through the symlink"
+    );
 }
 
 #[cfg(unix)]
@@ -412,7 +509,11 @@ fn stacking_a_top_level_alias_of_the_metadata_folder_is_refused() {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(!output.status.success(), "stack accepted the alias; stderr: {}", stderr);
-    assert!(stderr.contains("\".forklift.\""), "the refusal must name the entry; stderr: {}", stderr);
+    assert!(
+        stderr.contains("\".forklift.\""),
+        "the refusal must name the entry; stderr: {}",
+        stderr
+    );
 }
 
 /// A warehouse whose `main` holds a chunked `big` beside `app.txt`, shifted to a pallet `before`
@@ -423,7 +524,8 @@ fn with_chunked_file(warehouse: &Warehouse, big: &str) -> Vec<u8> {
         pallet_utils::get_pallet_head("main").unwrap().unwrap()
     };
 
-    let content: Vec<u8> = (0..9 * 1024 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let content: Vec<u8> =
+        (0..9 * 1024 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
     std::fs::write(warehouse.root.join(big), &content).unwrap();
     warehouse.run_ok(&["load", "."]);
     warehouse.run_ok(&["stack", "-m", "big"]);
@@ -435,7 +537,8 @@ fn with_chunked_file(warehouse: &Warehouse, big: &str) -> Vec<u8> {
             pallet_utils::get_pallet_head("before").unwrap().as_deref(),
             &first,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
     }
     warehouse.run_ok(&["shift", "before"]);
     content
@@ -455,7 +558,8 @@ fn a_leftover_from_an_interrupted_assembly_is_cleared_and_never_reaches_the_work
 
     assert!(std::fs::read(warehouse.root.join("big.bin")).unwrap() == big);
     assert!(!assembly.join("1-0.tmp").exists(), "the leftover was not cleared");
-    let strays: Vec<_> = std::fs::read_dir(&warehouse.root).unwrap()
+    let strays: Vec<_> = std::fs::read_dir(&warehouse.root)
+        .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.contains("assemble"))
         .collect();
@@ -475,7 +579,8 @@ fn assembly_leftovers_are_cleared_by_any_command_that_takes_the_lock() {
         std::fs::write(assembly.join("2-7.tmp"), "another").unwrap();
     };
     let left = || -> Vec<String> {
-        std::fs::read_dir(&assembly).unwrap()
+        std::fs::read_dir(&assembly)
+            .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect()
     };
@@ -514,10 +619,17 @@ fn a_bay_clears_its_own_assembly_leftovers_and_no_other() {
         .env("FORKLIFT_KEYS_DIR", warehouse.home.join("keys"))
         .output()
         .unwrap();
-    assert!(output.status.success(), "load in the bay failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "load in the bay failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     assert!(!bay_assembly.join("2-0.tmp").exists(), "the bay's lock left the bay's leftover");
-    assert!(main_assembly.join("1-0.tmp").exists(), "the bay's lock cleared the main tree's folder");
+    assert!(
+        main_assembly.join("1-0.tmp").exists(),
+        "the bay's lock cleared the main tree's folder"
+    );
 }
 
 #[test]
@@ -543,7 +655,8 @@ fn a_tracked_file_named_like_an_assembly_temp_file_survives_checkout() {
         pallet_utils::get_pallet_head("main").unwrap().unwrap()
     };
 
-    let big: Vec<u8> = (0..9 * 1024 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let big: Vec<u8> =
+        (0..9 * 1024 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
     std::fs::write(warehouse.root.join("big.bin"), &big).unwrap();
     std::fs::write(warehouse.root.join(".big.bin.forklift-assemble.tmp"), "tracked\n").unwrap();
     warehouse.run_ok(&["load", "."]);
@@ -556,7 +669,8 @@ fn a_tracked_file_named_like_an_assembly_temp_file_survives_checkout() {
             pallet_utils::get_pallet_head("before").unwrap().as_deref(),
             &first,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
     }
     warehouse.run_ok(&["shift", "before"]);
     warehouse.run_ok(&["shift", "main"]);

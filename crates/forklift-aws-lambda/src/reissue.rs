@@ -38,7 +38,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use forklift_core::util::config_utils::mint_uuid_v4;
 
-use crate::store::{TransientCause, TRANSACTION_ATTEMPT_TIMEOUT};
+use crate::store::{TRANSACTION_ATTEMPT_TIMEOUT, TransientCause};
 
 /// The most attempts one request makes at its transaction: the first plus three re-issues.
 pub const MAX_ATTEMPTS: u32 = 4;
@@ -98,7 +98,12 @@ fn wait_before(reissue: u32, cause: TransientCause, elapsed: Duration, jitter: f
 /// Whether a re-issue that waits `wait` from now, `elapsed` after the first attempt, can still
 /// finish both within the arm's own limit and before the invocation deadline, with
 /// [`ANSWER_RESERVE`] still left for answering.
-fn affordable(elapsed: Duration, wait: Duration, now: SystemTime, deadline: Option<SystemTime>) -> bool {
+fn affordable(
+    elapsed: Duration,
+    wait: Duration,
+    now: SystemTime,
+    deadline: Option<SystemTime>,
+) -> bool {
     let finish = wait + TRANSACTION_ATTEMPT_TIMEOUT;
 
     if elapsed + finish > ARM_LIMIT {
@@ -264,7 +269,13 @@ mod tests {
                 calls += 1;
                 Ok(calls)
             },
-            |calls| Some(if calls % 2 == 0 { TransientCause::FateUnknown } else { TransientCause::Contended }),
+            |calls| {
+                Some(if calls % 2 == 0 {
+                    TransientCause::FateUnknown
+                } else {
+                    TransientCause::Contended
+                })
+            },
         );
 
         assert_eq!(calls, MAX_ATTEMPTS);

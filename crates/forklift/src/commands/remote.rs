@@ -1,4 +1,5 @@
-use serde::Serialize;
+use crate::events;
+use crate::output::{self, CommandOutput};
 use forklift_core::enums::config_scope::ConfigScope;
 use forklift_core::error::{self, CoreError, RefusalCode};
 use forklift_core::util::lock_utils::{MoveLock, RefLock, StoreAccessLock};
@@ -6,8 +7,7 @@ use forklift_core::util::office_utils::TrustReadMode;
 use forklift_core::util::origin_move::{self, Phase};
 use forklift_core::util::remote_utils::{self, RemoteClient};
 use forklift_core::util::{config_utils, origin_check, origin_utils, scope_utils};
-use crate::events;
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 /// Handle `remote move` (§7.6.1): point a partial warehouse at a new origin, once the new server is
 /// checked to hold everything this warehouse lacks and leans on its origin for, but content its
@@ -34,9 +34,11 @@ use crate::output::{self, CommandOutput};
 /// * `Ok(())`      - The origin is the new server.
 /// * `Err(String)` - The warehouse is full, another move is running, the new server cannot be
 ///   reached, is not trusted or lacks content (`origin_move_incomplete`), or a write failed.
-pub async fn move_origin(url: String,
-                         token: Option<String>,
-                         store_access: &StoreAccessLock) -> Result<(), String> {
+pub async fn move_origin(
+    url: String,
+    token: Option<String>,
+    store_access: &StoreAccessLock,
+) -> Result<(), String> {
     let move_lock = acquire_move_lock()?;
 
     // One spelling for the intent, the origin record and the config alike, as the client dials it.
@@ -52,7 +54,8 @@ pub async fn move_origin(url: String,
         origin_move::begin(&move_lock, &lock, &target)?
     };
 
-    let moved = check_and_rewrite(&target, token, previous.as_deref(), &move_token, store_access).await;
+    let moved =
+        check_and_rewrite(&target, token, previous.as_deref(), &move_token, store_access).await;
 
     let (checked, judged) = match moved {
         Ok(moved) => moved,
@@ -66,7 +69,7 @@ pub async fn move_origin(url: String,
                     why,
                     "The move had started rewriting the origin before this run, so it still stands; \
                     run \"forklift remote move <url>\" again, naming a server that holds this \
-                    warehouse's content."
+                    warehouse's content.",
                 ),
                 Ok(false) => error::append_to_message(
                     why,
@@ -74,11 +77,11 @@ pub async fn move_origin(url: String,
                         "This run had started rewriting the origin, so the move still stands; run \
                         \"forklift remote move {}\" again once that is fixed.",
                         target
-                    )
+                    ),
                 ),
                 Err(stuck) => error::append_to_message(
                     why,
-                    &format!("The move's record could not be cleared either: {}", stuck)
+                    &format!("The move's record could not be cleared either: {}", stuck),
                 ),
             });
         }
@@ -93,7 +96,9 @@ pub async fn move_origin(url: String,
         fetched_signatures: checked.fetched_signatures,
         absent_objects: checked.absent_objects,
         read_objects: checked.read_objects,
-        withheld: checked.withheld.into_iter()
+        withheld: checked
+            .withheld
+            .into_iter()
             .map(|(hash, statement)| MoveWithheld { hash, statement })
             .collect(),
         previous_origin_withheld: judged.as_ref().map(|reason| reason.as_str()),
@@ -111,11 +116,13 @@ type Judged = Option<origin_check::PreviousOrigin>;
 
 /// Steps 2 to 5 of a move: judge the new server, check it, judge what it withholds against the
 /// previous origin, and rewrite the origin to it.
-async fn check_and_rewrite(target: &str,
-                           token: Option<String>,
-                           previous: Option<&str>,
-                           move_token: &origin_move::MoveToken,
-                           store_access: &StoreAccessLock) -> Result<(origin_check::Checked, Judged), String> {
+async fn check_and_rewrite(
+    target: &str,
+    token: Option<String>,
+    previous: Option<&str>,
+    move_token: &origin_move::MoveToken,
+    store_access: &StoreAccessLock,
+) -> Result<(origin_check::Checked, Judged), String> {
     // Its own client: the origin-checked one refuses while the move stands.
     let dial_token = match &token {
         Some(token) => Some(token.clone()),
@@ -126,13 +133,16 @@ async fn check_and_rewrite(target: &str,
 
     remote_utils::check_remote_trust(&client, &info, None, TrustReadMode::Checked)?;
 
-    let checked = origin_check::check_new_origin(&client, &info, store_access, &events::progress()).await?;
+    let checked =
+        origin_check::check_new_origin(&client, &info, store_access, &events::progress()).await?;
 
     // The previous origin is dialed with the token configured for it (remote.token), whatever
     // --token or FORKLIFT_REMOTE_TOKEN gave the new one: the variable is not tied to a server, and
     // a move is the one command that dials two, so it goes only to the server being moved to.
-    let previous_token = config_utils::get_effective_value(config_utils::KEY_REMOTE_TOKEN)?.map(|(value, _)| value);
-    let judged = origin_check::judge_withheld(&checked.withheld, previous, target, previous_token).await?;
+    let previous_token =
+        config_utils::get_effective_value(config_utils::KEY_REMOTE_TOKEN)?.map(|(value, _)| value);
+    let judged =
+        origin_check::judge_withheld(&checked.withheld, previous, target, previous_token).await?;
 
     let lock = RefLock::acquire()?;
     origin_move::set_rewriting(&lock, move_token, target)?;
@@ -155,7 +165,8 @@ async fn check_and_rewrite(target: &str,
 /// * `Ok(())`      - The report was emitted.
 /// * `Err(String)` - The configuration, the fetch state or a move's intent could not be read.
 pub fn show() -> Result<(), String> {
-    let remote = config_utils::get_effective_value(config_utils::KEY_REMOTE_URL)?.map(|(value, _)| value);
+    let remote =
+        config_utils::get_effective_value(config_utils::KEY_REMOTE_URL)?.map(|(value, _)| value);
     let partial = scope_utils::content_may_be_absent()?;
     // A damaged record is reported as the block it is, not as the show's own failure.
     let recorded = if partial { Some(origin_utils::recorded_origin(None)) } else { None };
@@ -187,7 +198,9 @@ pub fn show() -> Result<(), String> {
 /// A refusal as what bare `remote` reports; any other error is the show's own failure.
 fn block_of(error: CoreError) -> Result<RemoteBlock, String> {
     match error {
-        CoreError::Refusal { code, message, next_step, .. } => Ok(RemoteBlock { code: code.as_str(), message, next_step }),
+        CoreError::Refusal { code, message, next_step, .. } => {
+            Ok(RemoteBlock { code: code.as_str(), message, next_step })
+        }
         other => Err(other.into()),
     }
 }
@@ -210,9 +223,7 @@ pub fn abort_move() -> Result<(), String> {
         }
     }
 
-    output::emit(&RemoteAbortReport {
-        abandoned: intent.and_then(|intent| intent.target),
-    });
+    output::emit(&RemoteAbortReport { abandoned: intent.and_then(|intent| intent.target) });
 
     Ok(())
 }
@@ -238,7 +249,8 @@ fn running_refusal() -> String {
         RefusalCode::OriginMovePending,
         "Another move of this warehouse's origin is running; nothing was changed.",
         next_step,
-    ).into()
+    )
+    .into()
 }
 
 /// What bare `remote` reports.
@@ -288,9 +300,14 @@ impl CommandOutput for RemoteReport {
         }
 
         if !self.partial {
-            println!("This warehouse holds its whole history, so it has no origin and may talk to any remote.");
+            println!(
+                "This warehouse holds its whole history, so it has no origin and may talk to any remote."
+            );
         } else if let Some(origin) = &self.origin {
-            println!("Origin: {} (this partial warehouse fetches what it lacks from there alone)", origin);
+            println!(
+                "Origin: {} (this partial warehouse fetches what it lacks from there alone)",
+                origin
+            );
         }
 
         if let Some(blocked) = &self.blocked {
@@ -359,8 +376,14 @@ impl CommandOutput for RemoteMoveReport {
             println!("Finished the move of this warehouse's origin that had stopped.");
         }
 
-        match self.previous_origin.as_ref().filter(|previous| !origin_utils::same_remote(previous, &self.origin)) {
-            Some(previous) => println!("The origin moved from \"{}\" to \"{}\".", previous, self.origin),
+        match self
+            .previous_origin
+            .as_ref()
+            .filter(|previous| !origin_utils::same_remote(previous, &self.origin))
+        {
+            Some(previous) => {
+                println!("The origin moved from \"{}\" to \"{}\".", previous, self.origin)
+            }
             None => println!("The origin is now \"{}\".", self.origin),
         }
 
@@ -379,11 +402,15 @@ impl CommandOutput for RemoteMoveReport {
             println!(
                 "Its host withholds {} object(s) this warehouse lacks, which it will not supply; the move \
                 went ahead because {}:",
-                self.withheld.len(), why
+                self.withheld.len(),
+                why
             );
             for item in &self.withheld {
-                println!("  {}: {}", forklift_core::error::sanitize(&item.hash),
-                         forklift_core::error::sanitize(&item.statement));
+                println!(
+                    "  {}: {}",
+                    forklift_core::error::sanitize(&item.hash),
+                    forklift_core::error::sanitize(&item.statement)
+                );
             }
         }
     }
@@ -404,7 +431,9 @@ impl CommandOutput for RemoteAbortReport {
                 "Abandoned the move of this warehouse's origin to \"{}\"; the origin is where it was.",
                 target
             ),
-            None => println!("No move of this warehouse's origin had stopped; nothing was changed."),
+            None => {
+                println!("No move of this warehouse's origin had stopped; nothing was changed.")
+            }
         }
     }
 }

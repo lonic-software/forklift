@@ -38,8 +38,8 @@ pub fn parse(offset: usize, content: &[u8]) -> Result<Inventory, String> {
 pub fn parse_header(offset: usize, content: &[u8]) -> Result<(Option<String>, usize), String> {
     let mut cursor = 0usize;
 
-    let present = byte_utils::number_from_vlq_bytes(offset + cursor, content)
-        .map(|(flag, bytes_read)| {
+    let present =
+        byte_utils::number_from_vlq_bytes(offset + cursor, content).map(|(flag, bytes_read)| {
             cursor += bytes_read;
             flag
         })?;
@@ -47,9 +47,12 @@ pub fn parse_header(offset: usize, content: &[u8]) -> Result<(Option<String>, us
     match present {
         0 => Ok((None, cursor)),
         1 => {
-            let (hash_bytes, bytes_read) =
-                byte_utils::read_until_byte_value(offset + cursor, content, globals::BYTE_END_OF_TEXT)
-                    .ok_or("Expected inventory rollup hash, but not found.".to_string())?;
+            let (hash_bytes, bytes_read) = byte_utils::read_until_byte_value(
+                offset + cursor,
+                content,
+                globals::BYTE_END_OF_TEXT,
+            )
+            .ok_or("Expected inventory rollup hash, but not found.".to_string())?;
 
             // `read_until_byte_value` also returns a result when it simply runs out of input
             // before ever finding the terminator (see its own doc comment) — that is not a
@@ -61,7 +64,8 @@ pub fn parse_header(offset: usize, content: &[u8]) -> Result<(Option<String>, us
             }
 
             if hash_bytes.is_empty() {
-                return Err("Inventory rollup presence flag is set, but the rollup hash is empty.".to_string());
+                return Err("Inventory rollup presence flag is set, but the rollup hash is empty."
+                    .to_string());
             }
 
             cursor += bytes_read;
@@ -71,9 +75,9 @@ pub fn parse_header(offset: usize, content: &[u8]) -> Result<(Option<String>, us
 
             Ok((Some(hash), cursor))
         }
-        _ => Err(format!(
-            "Unexpected inventory rollup presence flag {} (expected 0 or 1).", present
-        )),
+        _ => {
+            Err(format!("Unexpected inventory rollup presence flag {} (expected 0 or 1).", present))
+        }
     }
 }
 

@@ -6,10 +6,10 @@
 //! does not stop the rest of heal. These
 //! tests damage the file the ways Proof Load does (cut short, zeroed, a byte flipped).
 
-use std::path::{Path, PathBuf};
-use std::process::Output;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Output;
 
 use crate::common;
 use common::forklift_command;
@@ -32,7 +32,11 @@ impl Drop for Area {
 impl Area {
     /// A prepared warehouse with an operator, a mirror setting and a remote with a token.
     fn new(name: &str) -> Area {
-        let base = std::env::temp_dir().join(format!("forklift-config-heal-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-config-heal-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("home")).unwrap();
         std::fs::create_dir_all(base.join("wh")).unwrap();
@@ -68,16 +72,24 @@ impl Area {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        forklift_command().args(args)
+        forklift_command()
+            .args(args)
             .current_dir(self.root())
             .env("FORKLIFT_GLOBAL_CONFIG", self.global())
             .env("FORKLIFT_KEYS_DIR", self.home.join("keys"))
-            .output().unwrap()
+            .output()
+            .unwrap()
     }
 
     fn run_ok(&self, args: &[&str]) -> Output {
         let output = self.run(args);
-        assert!(output.status.success(), "{:?} failed: {}{}", args, text(&output.stdout), text(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{:?} failed: {}{}",
+            args,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         output
     }
 
@@ -91,14 +103,20 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn parsed(output: &Output) -> serde_json::Value {
-    serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|e| panic!("not JSON ({}): {}{}", e, text(&output.stdout), text(&output.stderr)))
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!("not JSON ({}): {}{}", e, text(&output.stdout), text(&output.stderr))
+    })
 }
 
 /// The `--json` refusal of `output`, asserting it is `config_damaged` with exit 65.
 fn config_damaged(output: &Output) -> serde_json::Value {
-    assert_eq!(output.status.code(), Some(CONFIG_DAMAGED_EXIT), "expected config_damaged: {}{}",
-        text(&output.stdout), text(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(CONFIG_DAMAGED_EXIT),
+        "expected config_damaged: {}{}",
+        text(&output.stdout),
+        text(&output.stderr)
+    );
     let value = parsed(output);
     assert_eq!(value["error"]["code"], "config_damaged", "{}", value);
     value
@@ -148,15 +166,34 @@ fn every_damage_is_refused_and_heal_config_mends_it() {
 
         // Plain heal refuses: each damage here may have cost a setting.
         let refused = config_damaged(&area.run(&["--json", "heal"]));
-        assert_eq!(refused["error"]["next_step"], "forklift heal --config", "{:?}: {}", kind, refused);
-        assert_eq!(std::fs::read(area.config()).unwrap(), damaged, "{:?}: nothing was changed", kind);
+        assert_eq!(
+            refused["error"]["next_step"], "forklift heal --config",
+            "{:?}: {}",
+            kind, refused
+        );
+        assert_eq!(
+            std::fs::read(area.config()).unwrap(),
+            damaged,
+            "{:?}: nothing was changed",
+            kind
+        );
         assert!(std::fs::symlink_metadata(area.aside()).is_err(), "{:?}: nothing set aside", kind);
 
         let healed = area.run_ok(&["heal", "--config"]);
         let said = format!("{}{}", text(&healed.stdout), text(&healed.stderr));
         assert!(!said.contains(TOKEN), "{:?}: a value is never printed: {}", kind, said);
-        assert!(said.contains("rewritten with only the entries the damage provably spared"), "{:?}: {}", kind, said);
-        assert_eq!(std::fs::read(area.aside()).unwrap(), damaged, "{:?}: the damaged bytes are set aside", kind);
+        assert!(
+            said.contains("rewritten with only the entries the damage provably spared"),
+            "{:?}: {}",
+            kind,
+            said
+        );
+        assert_eq!(
+            std::fs::read(area.aside()).unwrap(),
+            damaged,
+            "{:?}: the damaged bytes are set aside",
+            kind
+        );
 
         // Every command reads the file again, and the dropped remote is gone, url and token alike.
         area.run_ok(&["stocktake"]);
@@ -175,10 +212,18 @@ fn a_flipped_token_drops_the_whole_remote_and_keeps_the_rest() {
     flip(&area.config(), TOKEN);
 
     let healed = parsed(&area.run_ok(&["--json", "heal", "--config"]));
-    let dropped: Vec<&str> = healed["data"]["config_repaired"]["dropped"].as_array().unwrap().iter()
-        .map(|entry| entry["key"].as_str().unwrap()).collect();
+    let dropped: Vec<&str> = healed["data"]["config_repaired"]["dropped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["key"].as_str().unwrap())
+        .collect();
     assert_eq!(dropped, ["remote.url", "remote.token"], "{}", healed);
-    assert_eq!(healed["data"]["config_repaired"]["dropped"][0]["falls_back_to_global"], false, "{}", healed);
+    assert_eq!(
+        healed["data"]["config_repaired"]["dropped"][0]["falls_back_to_global"], false,
+        "{}",
+        healed
+    );
 
     assert_eq!(area.get("operator.identifier"), "config-heal@forklift");
     assert_eq!(area.get("mirror.pallets"), "main");
@@ -194,8 +239,15 @@ fn damage_in_a_comment_is_mended_by_plain_heal_with_nothing_set_aside() {
     let healed = parsed(&area.run_ok(&["--json", "heal"]));
     assert_eq!(healed["data"]["config_repaired"]["lossless"], true, "{}", healed);
     let healed = area.run_ok(&["heal"]);
-    assert!(!text(&healed.stdout).contains("damaged"), "a second heal finds a sound file: {}", text(&healed.stdout));
-    assert!(std::fs::symlink_metadata(area.aside()).is_err(), "a lossless repair sets nothing aside");
+    assert!(
+        !text(&healed.stdout).contains("damaged"),
+        "a second heal finds a sound file: {}",
+        text(&healed.stdout)
+    );
+    assert!(
+        std::fs::symlink_metadata(area.aside()).is_err(),
+        "a lossless repair sets nothing aside"
+    );
     // The file's own text is kept, comments too, the damaged character read as U+FFFD.
     // Revert: write the template and the kept entries for a lossless salvage too → red.
     let kept = text(&std::fs::read(area.config()).unwrap());
@@ -222,7 +274,11 @@ fn an_earlier_damaged_copy_is_never_written_over() {
     let refused = config_damaged(&area.run(&["--json", "heal", "--config"]));
     assert!(refused["error"].get("next_step").is_none(), "{}", refused);
     let message = refused["error"]["message"].as_str().unwrap();
-    assert!(message.contains("warehouse.toml.damaged") && message.contains("Move that copy elsewhere"), "{}", refused);
+    assert!(
+        message.contains("warehouse.toml.damaged") && message.contains("Move that copy elsewhere"),
+        "{}",
+        refused
+    );
     assert_eq!(std::fs::read(area.aside()).unwrap(), b"earlier");
     assert_eq!(std::fs::read(area.config()).unwrap(), damaged);
 }
@@ -235,15 +291,27 @@ fn an_earlier_damaged_copy_is_never_written_over() {
 fn a_mistake_made_by_hand_keeps_its_by_hand_refusal_and_is_not_written_over() {
     let area = Area::new("hand");
     let sound = std::fs::read(area.config()).unwrap();
-    let open = &b"[extra]\nnote = \"\"\"abc\n[operator2]\nidentifier = \"o\"\n[mirror3]\npallets = \"m\""[..];
-    for (ending, unended) in [(&b"bogus = \n"[..], false), (&b"bogus = \n[mirror2]"[..], true), (open, true)] {
+    let open =
+        &b"[extra]\nnote = \"\"\"abc\n[operator2]\nidentifier = \"o\"\n[mirror3]\npallets = \"m\""
+            [..];
+    for (ending, unended) in
+        [(&b"bogus = \n"[..], false), (&b"bogus = \n[mirror2]"[..], true), (open, true)]
+    {
         let mut bytes = sound.clone();
         bytes.extend_from_slice(ending);
         std::fs::write(area.config(), &bytes).unwrap();
 
         let refused = area.run(&["--json", "config", "get", "mirror.pallets"]);
-        assert_eq!(refused.status.code(), Some(1), "unended {}: {}", unended, text(&refused.stdout));
-        assert!(parsed(&refused)["error"]["message"].as_str().unwrap().contains("Fix the file by hand"));
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "unended {}: {}",
+            unended,
+            text(&refused.stdout)
+        );
+        assert!(
+            parsed(&refused)["error"]["message"].as_str().unwrap().contains("Fix the file by hand")
+        );
 
         // Heal does not mend it and is not stopped by it: the remote read is a note.
         // Revert: return load_scope's error from repair_warehouse_config → heal exits 1 → red.
@@ -263,9 +331,17 @@ fn an_unended_last_line_names_both_readings() {
     std::fs::write(area.config(), &bytes).unwrap();
 
     let refused = config_damaged(&area.run(&["--json", "config", "get", "mirror.pallets"]));
-    assert!(refused["error"]["message"].as_str().unwrap().contains("edited by hand rather than cut"), "{}", refused);
+    assert!(
+        refused["error"]["message"].as_str().unwrap().contains("edited by hand rather than cut"),
+        "{}",
+        refused
+    );
     let refused = config_damaged(&area.run(&["--json", "heal"]));
-    assert!(refused["error"]["message"].as_str().unwrap().contains("edited by hand rather than cut"), "{}", refused);
+    assert!(
+        refused["error"]["message"].as_str().unwrap().contains("edited by hand rather than cut"),
+        "{}",
+        refused
+    );
     assert_eq!(std::fs::read(area.config()).unwrap(), bytes);
 }
 
@@ -336,9 +412,14 @@ fn a_damaged_global_file_is_refused_without_a_next_step_and_does_not_stop_heal()
     area.run_ok(&["config", "unset", "remote.url"]);
     std::fs::write(area.global(), b"[operator]\nidentifier = \"g\0\"\n").unwrap();
 
-    let refused = config_damaged(&area.run(&["--json", "config", "get", "--global", "operator.identifier"]));
+    let refused =
+        config_damaged(&area.run(&["--json", "config", "get", "--global", "operator.identifier"]));
     assert!(refused["error"].get("next_step").is_none(), "{}", refused);
-    assert!(refused["error"]["message"].as_str().unwrap().contains("Fix the file by hand"), "{}", refused);
+    assert!(
+        refused["error"]["message"].as_str().unwrap().contains("Fix the file by hand"),
+        "{}",
+        refused
+    );
 
     let healed = area.run_ok(&["heal"]);
     assert!(text(&healed.stdout).contains("could not be read"), "{}", text(&healed.stdout));
@@ -352,13 +433,18 @@ fn a_cut_inside_a_multi_line_token_is_damage_heal_config_mends() {
     let written = text(&std::fs::read(area.config()).unwrap());
     let quoted = format!("\"{}\"", TOKEN);
     assert!(written.contains(&quoted), "{}", written);
-    let multi = written.replace(&quoted, &format!("\"\"\"\n{}\n{}\"\"\"", &TOKEN[..6], &TOKEN[6..]));
+    let multi =
+        written.replace(&quoted, &format!("\"\"\"\n{}\n{}\"\"\"", &TOKEN[..6], &TOKEN[6..]));
     let at = multi.find(&TOKEN[6..]).unwrap() + 3;
     std::fs::write(area.config(), &multi.as_bytes()[..at]).unwrap();
 
     // Revert: give a cut inside a string the last-line detail → no word of the string → red.
     let refused = config_damaged(&area.run(&["--json", "config", "get", "mirror.pallets"]));
-    assert!(refused["error"]["message"].as_str().unwrap().contains("close it by hand"), "{}", refused);
+    assert!(
+        refused["error"]["message"].as_str().unwrap().contains("close it by hand"),
+        "{}",
+        refused
+    );
     area.run_ok(&["heal", "--config"]);
     assert_eq!(area.get("operator.identifier"), "config-heal@forklift");
     assert!(!area.run(&["config", "get", "remote.token"]).status.success());
@@ -396,8 +482,14 @@ fn a_lossless_salvage_that_does_not_validate_is_refused_for_heal_config() {
     let refused = config_damaged(&area.run(&["--json", "heal"]));
     assert_eq!(refused["error"]["next_step"], "forklift heal --config", "{}", refused);
     // Revert: leave the validation detail out of the summary → `bogus` is named nowhere → red.
-    assert!(refused["error"]["message"].as_str().unwrap().contains("does not hold a valid configuration"),
-            "{}", refused);
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not hold a valid configuration"),
+        "{}",
+        refused
+    );
     assert!(refused["error"]["message"].as_str().unwrap().contains("bogus"), "{}", refused);
     // Its remedy is heal --config, never the by-hand one. Revert: pass parse_config's whole
     // message as the detail → "Fix the file by hand" inside it → red.

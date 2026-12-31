@@ -1,10 +1,10 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const FOLDER_NAME_FORKLIFT_ROOT: &str = ".forklift";
-pub const FOLDER_NAME_OBJECTS_ROOT: &str =  "objects";
+pub const FOLDER_NAME_OBJECTS_ROOT: &str = "objects";
 pub const FOLDER_NAME_INVENTORY_ROOT: &str = "inventory";
 
 /// The folder under the forklift root that holds the commit-graph shards (design note §B):
@@ -46,10 +46,7 @@ fn bump_scope_generation() {
 /// safely recompute the moment it does not. Cheap: a thread-local read and one relaxed atomic
 /// load, versus the `RwLock` read and path allocations `forklift_root` does.
 pub fn scope_fingerprint() -> (u64, u64) {
-    (
-        SCOPE_GENERATION.with(|generation| generation.get()),
-        BAY_GENERATION.load(Ordering::Relaxed),
-    )
+    (SCOPE_GENERATION.with(|generation| generation.get()), BAY_GENERATION.load(Ordering::Relaxed))
 }
 
 /// An entered storage-root scope: while it is alive, `forklift_root()` resolves under
@@ -196,8 +193,11 @@ pub fn set_bay_context(shared_forklift: PathBuf, working_forklift: PathBuf, name
 
 /// The active bay's name (`None` when running in the main working tree).
 pub fn active_bay() -> Option<String> {
-    BAY_CONTEXT.read().expect("the bay context lock is poisoned")
-        .as_ref().map(|context| context.name.clone())
+    BAY_CONTEXT
+        .read()
+        .expect("the bay context lock is poisoned")
+        .as_ref()
+        .map(|context| context.name.clone())
 }
 
 /// The `.forklift` folder of the active warehouse. Shared across bays: objects, refs
@@ -309,9 +309,19 @@ mod tests {
             units
         };
 
-        assert_eq!(strip_verbatim_units(&with_surrogate(r"\\?\C:\wh\")), Some(with_surrogate(r"C:\wh\")));
-        assert_eq!(strip_verbatim_units(&with_surrogate(r"\\?\UNC\server\share\")), Some(with_surrogate(r"\\server\share\")));
-        assert_eq!(strip_verbatim_units(&with_surrogate(r"C:\wh\")), None, "a path that is not verbatim");
+        assert_eq!(
+            strip_verbatim_units(&with_surrogate(r"\\?\C:\wh\")),
+            Some(with_surrogate(r"C:\wh\"))
+        );
+        assert_eq!(
+            strip_verbatim_units(&with_surrogate(r"\\?\UNC\server\share\")),
+            Some(with_surrogate(r"\\server\share\"))
+        );
+        assert_eq!(
+            strip_verbatim_units(&with_surrogate(r"C:\wh\")),
+            None,
+            "a path that is not verbatim"
+        );
     }
 
     #[test]
@@ -346,6 +356,9 @@ mod tests {
         assert_eq!(forklift_root(), PathBuf::from(r"C:\wh").join(FOLDER_NAME_FORKLIFT_ROOT));
 
         let _unc = StorageRootScope::enter(Path::new(r"\\?\UNC\server\share\wh"));
-        assert_eq!(forklift_root(), PathBuf::from(r"\\server\share\wh").join(FOLDER_NAME_FORKLIFT_ROOT));
+        assert_eq!(
+            forklift_root(),
+            PathBuf::from(r"\\server\share\wh").join(FOLDER_NAME_FORKLIFT_ROOT)
+        );
     }
 }

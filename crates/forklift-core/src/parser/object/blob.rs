@@ -1,2 +1,2 @@
-pub mod version;
 pub mod blob_parser;
+pub mod version;

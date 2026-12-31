@@ -39,11 +39,13 @@ pub fn sign_hook_request(secret: &str, timestamp: i64, body: &[u8]) -> String {
 /// * `Err(String)` - If the timestamp is outside the skew window or the MAC does not
 ///                   match (the two cases are deliberately not distinguished for the
 ///                   caller beyond the message).
-pub fn verify_hook_request(secret: &str,
-                           timestamp: i64,
-                           now: i64,
-                           body: &[u8],
-                           signature: &str) -> Result<(), String> {
+pub fn verify_hook_request(
+    secret: &str,
+    timestamp: i64,
+    now: i64,
+    body: &[u8],
+    signature: &str,
+) -> Result<(), String> {
     if (now - timestamp).abs() > MAX_CLOCK_SKEW_SECONDS {
         return Err(format!(
             "The request timestamp {} is outside the {}s replay window.",
@@ -63,10 +65,12 @@ pub fn verify_hook_request(secret: &str,
 }
 
 /// The headers of a signed hook request: `(name, value)` pairs ready to set.
-pub fn hook_request_headers(hook: &str,
-                            secret: &str,
-                            timestamp: i64,
-                            body: &[u8]) -> [(&'static str, String); 4] {
+pub fn hook_request_headers(
+    hook: &str,
+    secret: &str,
+    timestamp: i64,
+    body: &[u8],
+) -> [(&'static str, String); 4] {
     [
         (HEADER_HOOK, hook.to_string()),
         (HEADER_HOOK_VERSION, HOOK_PROTOCOL_VERSION.to_string()),
@@ -118,11 +122,13 @@ mod tests {
         let body = b"x";
         let mac = sign_hook_request("secret", 1000, body);
 
-        let stale = verify_hook_request("secret", 1000, 1000 + MAX_CLOCK_SKEW_SECONDS + 1, body, &mac);
+        let stale =
+            verify_hook_request("secret", 1000, 1000 + MAX_CLOCK_SKEW_SECONDS + 1, body, &mac);
         assert!(stale.is_err());
         assert!(stale.unwrap_err().contains("replay window"));
 
-        let future = verify_hook_request("secret", 1000, 1000 - MAX_CLOCK_SKEW_SECONDS - 1, body, &mac);
+        let future =
+            verify_hook_request("secret", 1000, 1000 - MAX_CLOCK_SKEW_SECONDS - 1, body, &mac);
         assert!(future.is_err());
     }
 }

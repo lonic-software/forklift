@@ -72,7 +72,10 @@ pub fn over_cap_message(what: &str, cap: u64) -> String {
 /// * `Ok(Vec<u8>)`          - The whole body, at most `cap` bytes.
 /// * `Err(BodyReadError)`   - A transport failure, or a body over the cap.
 #[allow(clippy::disallowed_methods)] // this is the capped reader every other read goes through
-pub async fn read_body_capped(mut response: reqwest::Response, cap: u64) -> Result<Vec<u8>, BodyReadError> {
+pub async fn read_body_capped(
+    mut response: reqwest::Response,
+    cap: u64,
+) -> Result<Vec<u8>, BodyReadError> {
     if response.content_length().is_some_and(|declared| declared > cap) {
         return Err(BodyReadError::OverCap { cap });
     }
@@ -99,7 +102,10 @@ pub async fn read_body_capped(mut response: reqwest::Response, cap: u64) -> Resu
 /// # Returns
 /// * `Ok(T)`                - The parsed value.
 /// * `Err(JsonReadError)`   - The body could not be read within the cap, or is not a `T`.
-pub async fn read_json_capped<T: DeserializeOwned>(response: reqwest::Response, cap: u64) -> Result<T, JsonReadError> {
+pub async fn read_json_capped<T: DeserializeOwned>(
+    response: reqwest::Response,
+    cap: u64,
+) -> Result<T, JsonReadError> {
     let body = read_body_capped(response, cap).await.map_err(JsonReadError::Body)?;
 
     serde_json::from_slice(&body).map_err(JsonReadError::Parse)
@@ -150,7 +156,8 @@ mod tests {
     }
 
     const CLOSE_DELIMITED_HEAD: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n";
-    const CHUNKED_HEAD: &str = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+    const CHUNKED_HEAD: &str =
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
 
     fn chunked(body: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -209,8 +216,11 @@ mod tests {
         let started = Instant::now();
 
         assert!(matches!(read(&url, 1000), Err(BodyReadError::OverCap { cap: 1000 })));
-        assert!(started.elapsed() < Duration::from_secs(10),
-            "an over-declared length must be refused without reading: took {:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "an over-declared length must be refused without reading: took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -248,8 +258,11 @@ mod tests {
 
         let _ = runtime().block_on(async { reqwest::Client::new().get(&url).send().await });
         let request = seen.join().unwrap();
-        let accept = request.lines().find(|line| line.starts_with("accept-encoding:"))
-            .expect("the client advertises its encodings").to_string();
+        let accept = request
+            .lines()
+            .find(|line| line.starts_with("accept-encoding:"))
+            .expect("the client advertises its encodings")
+            .to_string();
 
         assert!(accept.contains("gzip"), "gzip stays accepted: {}", accept);
         assert!(!accept.contains("zstd"), "zstd must not be accepted: {}", accept);
@@ -257,11 +270,13 @@ mod tests {
 
     #[test]
     fn json_is_parsed_from_the_capped_bytes_only() {
-        let parsed: serde_json::Value = runtime().block_on(async {
-            let url = serve_once(length_head(13), br#"{"error":"x"}"#.to_vec(), None);
-            let response = reqwest::Client::new().get(&url).send().await.unwrap();
-            read_json_capped(response, 13).await
-        }).unwrap();
+        let parsed: serde_json::Value = runtime()
+            .block_on(async {
+                let url = serve_once(length_head(13), br#"{"error":"x"}"#.to_vec(), None);
+                let response = reqwest::Client::new().get(&url).send().await.unwrap();
+                read_json_capped(response, 13).await
+            })
+            .unwrap();
         assert_eq!(parsed["error"], "x");
 
         let refused = runtime().block_on(async {

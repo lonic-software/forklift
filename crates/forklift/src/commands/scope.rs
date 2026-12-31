@@ -1,10 +1,10 @@
-use serde::Serialize;
+use crate::output::{self, CommandOutput};
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::globals;
-use forklift_core::util::scope_utils::{self, ScopeClass};
 use forklift_core::util::path_utils::WarehousePath;
+use forklift_core::util::scope_utils::{self, ScopeClass};
 use forklift_core::util::{object_utils, pallet_utils};
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 /// Refuse a path argument that is outside the active checkout's scope (§7.6),
 /// with the stable `out_of_scope` code. A no-op in a full (unscoped) bay or the main tree.
@@ -55,7 +55,11 @@ pub fn explain_unfetched(root_tree: &str, path: &str, error: String) -> String {
 /// The `out_of_scope` refusal [`explain_unfetched`] gives; `None` when the path stays inside the
 /// fetch scope or an entry above the boundary is not a directory, and an error when a tree above
 /// the boundary does not load. The caller keeps the read's own error in both of those cases.
-fn unfetched_refusal(fetch: &scope_utils::PathScope, root_tree: &str, path: &str) -> Result<Option<String>, String> {
+fn unfetched_refusal(
+    fetch: &scope_utils::PathScope,
+    root_tree: &str,
+    path: &str,
+) -> Result<Option<String>, String> {
     let key = WarehousePath::from_user_input(path)?.as_key().to_string();
     let components: Vec<&str> = key.split('/').collect();
     let Some(depth) = (1..=components.len())
@@ -239,11 +243,8 @@ impl CommandOutput for ScopeStatus {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<ScopeStatus>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<ScopeStatus>()]
 }

@@ -1,6 +1,6 @@
-use serde::Serialize;
-use forklift_core::util::{upgrade_utils, warehouse_utils};
 use crate::output::{self, CommandOutput};
+use forklift_core::util::{upgrade_utils, warehouse_utils};
+use serde::Serialize;
 
 /// Handle the upgrade command: upgrade the warehouse the current directory is in to the format
 /// this build reads, or resume an upgrade that did not finish.
@@ -15,16 +15,23 @@ pub fn handle_command() -> Result<(), String> {
 
     // Like every command that works in a warehouse, run from its root, so storage resolves there on
     // every thread a migration step uses, not only inside the storage-root scope.
-    std::env::set_current_dir(&root)
-        .map_err(|e| format!("Error while changing into the warehouse at \"{}\": {}", root.to_string_lossy(), e))?;
+    std::env::set_current_dir(&root).map_err(|e| {
+        format!("Error while changing into the warehouse at \"{}\": {}", root.to_string_lossy(), e)
+    })?;
 
-    let report = upgrade_utils::upgrade_warehouse(&root, warehouse_utils::Head::Client, &upgrade_utils::CHAIN)?;
+    let report = upgrade_utils::upgrade_warehouse(
+        &root,
+        warehouse_utils::Head::Client,
+        &upgrade_utils::CHAIN,
+    )?;
 
     output::emit(&Upgraded {
         summary: report.summary(),
         from: report.from,
         to: report.to,
-        resumed: report.resumed.map(|resumed| Resumed { target: resumed.target, steps_done: resumed.step }),
+        resumed: report
+            .resumed
+            .map(|resumed| Resumed { target: resumed.target, steps_done: resumed.step }),
         steps_run: report.steps_run,
     });
 
@@ -69,11 +76,8 @@ impl CommandOutput for Upgraded {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<Upgraded>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<Upgraded>()]
 }

@@ -32,8 +32,11 @@ struct Warehouse {
 impl Warehouse {
     /// A warehouse on `main` with `files` stacked as its first parcel.
     fn new(name: &str, files: &[(&str, &str)]) -> Warehouse {
-        let base = std::env::temp_dir()
-            .join(format!("forklift-case-aliases-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-case-aliases-{}-{}",
+            name,
+            std::process::id()
+        ));
         let root = base.join("warehouse");
         let home = base.join("home");
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -95,9 +98,8 @@ impl Warehouse {
         let _scope = StorageRootScope::enter(&self.root);
 
         let head = pallet_utils::get_pallet_head(base).unwrap().unwrap();
-        let entries: Vec<(String, String)> = files.iter()
-            .map(|(path, content)| (path.to_string(), content.to_string()))
-            .collect();
+        let entries: Vec<(String, String)> =
+            files.iter().map(|(path, content)| (path.to_string(), content.to_string())).collect();
 
         let crafted = Parcel {
             tree_hash: build_tree(&entries),
@@ -112,7 +114,8 @@ impl Warehouse {
             pallet_utils::get_pallet_head(name).unwrap().as_deref(),
             &parcel_hash,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
     }
 
     fn folds_case(&self) -> bool {
@@ -140,7 +143,9 @@ fn build_tree(entries: &[(String, String)]) -> String {
     for (path, content) in entries {
         match path.split_once('/') {
             None => {
-                let hash = store(LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() }));
+                let hash = store(LooseObjectBuilder::build_blob(&Blob {
+                    content: content.as_bytes().to_vec(),
+                }));
                 tree.add_child(TreeItem::new(path.clone(), hash, DirEntryType::Normal));
             }
             Some((directory, rest)) => {
@@ -182,7 +187,8 @@ fn folds_normalization(dir: &Path) -> bool {
 
 /// The names `dir` lists, exactly as spelled on disk.
 fn listed(dir: &Path) -> BTreeSet<String> {
-    std::fs::read_dir(dir).unwrap()
+    std::fs::read_dir(dir)
+        .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect()
 }
@@ -216,8 +222,16 @@ fn assert_clean(warehouse: &Warehouse) {
 #[test]
 fn a_tree_holding_two_spellings_of_one_name_is_refused_or_materialized_whole() {
     let warehouse = Warehouse::new("pair", &[("app.txt", "app\n")]);
-    warehouse.craft("pair", "main", &[("app.txt", "app\n"), ("README", "upper\n"), ("readme", "lower\n")]);
-    warehouse.craft("nested", "main", &[("app.txt", "app\n"), ("Docs/a", "a\n"), ("docs/b", "b\n")]);
+    warehouse.craft(
+        "pair",
+        "main",
+        &[("app.txt", "app\n"), ("README", "upper\n"), ("readme", "lower\n")],
+    );
+    warehouse.craft(
+        "nested",
+        "main",
+        &[("app.txt", "app\n"), ("Docs/a", "a\n"), ("docs/b", "b\n")],
+    );
 
     let pair = warehouse.run(&["shift", "pair"]);
 
@@ -225,8 +239,11 @@ fn a_tree_holding_two_spellings_of_one_name_is_refused_or_materialized_whole() {
         assert_refused_with(&pair, ALIAS_REFUSAL, &["README", "readme"]);
         let nested = warehouse.run(&["shift", "nested"]);
         assert_refused_with(&nested, ALIAS_REFUSAL, &["Docs", "docs"]);
-        assert_eq!(listed(&warehouse.root), BTreeSet::from([".forklift".to_string(), "app.txt".to_string()]),
-                   "a refused shift writes nothing");
+        assert_eq!(
+            listed(&warehouse.root),
+            BTreeSet::from([".forklift".to_string(), "app.txt".to_string()]),
+            "a refused shift writes nothing"
+        );
         assert!(stdout(&warehouse.run_ok(&["stocktake"])).contains("On pallet \"main\""));
     } else {
         assert!(pair.status.success(), "{}", stderr(&pair));
@@ -242,7 +259,11 @@ fn a_tree_holding_two_spellings_of_one_name_is_refused_or_materialized_whole() {
 #[test]
 fn a_bay_of_a_tree_holding_two_spellings_is_refused_or_materialized_whole() {
     let warehouse = Warehouse::new("bay-pair", &[("app.txt", "app\n")]);
-    warehouse.craft("main", "main", &[("app.txt", "app\n"), ("README", "upper\n"), ("readme", "lower\n")]);
+    warehouse.craft(
+        "main",
+        "main",
+        &[("app.txt", "app\n"), ("README", "upper\n"), ("readme", "lower\n")],
+    );
     // A bay branches off the parcel the main tree stands on, so it records the crafted parcel as
     // its base, as stacking it there would have; its files stay as they are.
     {
@@ -258,7 +279,11 @@ fn a_bay_of_a_tree_holding_two_spellings_is_refused_or_materialized_whole() {
         assert_refused_with(&added, ALIAS_REFUSAL, &["README", "readme"]);
         if bay.exists() {
             let names = listed(&bay);
-            assert!(!names.contains("README") && !names.contains("readme"), "bay holds {:?}", names);
+            assert!(
+                !names.contains("README") && !names.contains("readme"),
+                "bay holds {:?}",
+                names
+            );
         }
     } else {
         assert!(added.status.success(), "{}", stderr(&added));
@@ -366,7 +391,9 @@ fn park_refuses_an_untracked_occupant_of_a_path_its_reset_writes() {
 
     if warehouse.folds_case() {
         assert_refused_with(&parked, UNTRACKED_REFUSAL, &["FOO"]);
-        assert!(stdout(&warehouse.run_ok(&["park", "list"])).contains("There are no parked changes"));
+        assert!(
+            stdout(&warehouse.run_ok(&["park", "list"])).contains("There are no parked changes")
+        );
         assert_eq!(warehouse.read("FOO"), "untracked\n");
     } else {
         assert!(parked.status.success(), "{}", stderr(&parked));
@@ -377,11 +404,20 @@ fn park_refuses_an_untracked_occupant_of_a_path_its_reset_writes() {
 
 #[test]
 fn a_merge_adding_a_second_spelling_beside_a_staying_entry_is_refused() {
-    let warehouse = Warehouse::new("merge-alias", &[("app.txt", "app\n"), ("README", "ours\n"), ("Docs/a", "a\n")]);
-    warehouse.craft("file", "main", &[("app.txt", "app\n"), ("README", "ours\n"), ("Docs/a", "a\n"),
-                                      ("readme", "theirs\n")]);
-    warehouse.craft("dir", "main", &[("app.txt", "app\n"), ("README", "ours\n"), ("Docs/a", "a\n"),
-                                     ("docs/c", "theirs\n")]);
+    let warehouse = Warehouse::new(
+        "merge-alias",
+        &[("app.txt", "app\n"), ("README", "ours\n"), ("Docs/a", "a\n")],
+    );
+    warehouse.craft(
+        "file",
+        "main",
+        &[("app.txt", "app\n"), ("README", "ours\n"), ("Docs/a", "a\n"), ("readme", "theirs\n")],
+    );
+    warehouse.craft(
+        "dir",
+        "main",
+        &[("app.txt", "app\n"), ("README", "ours\n"), ("Docs/a", "a\n"), ("docs/c", "theirs\n")],
+    );
     warehouse.write("app.txt", "app, changed on main\n");
     warehouse.run_ok(&["load", "app.txt"]);
     warehouse.run_ok(&["stack", "-m", "diverge"]);
@@ -439,7 +475,11 @@ fn restore_refuses_a_path_that_names_another_spellings_file() {
         return;
     }
 
-    forklift_core::util::file_utils::rename(warehouse.root.join("Docs"), warehouse.root.join("docs")).unwrap();
+    forklift_core::util::file_utils::rename(
+        warehouse.root.join("Docs"),
+        warehouse.root.join("docs"),
+    )
+    .unwrap();
     warehouse.write("docs/a", "changed\n");
     warehouse.run_ok(&["load", "."]);
 
@@ -462,7 +502,11 @@ fn restore_refuses_a_path_that_names_another_spellings_file() {
 #[test]
 fn a_file_where_a_new_path_needs_a_directory_is_judged_as_its_occupant() {
     let warehouse = Warehouse::new("non-directory", &[("app.txt", "app\n"), ("Foo", "tracked\n")]);
-    warehouse.craft("nested", "main", &[("app.txt", "app\n"), ("Foo", "tracked\n"), ("bar/a", "a\n")]);
+    warehouse.craft(
+        "nested",
+        "main",
+        &[("app.txt", "app\n"), ("Foo", "tracked\n"), ("bar/a", "a\n")],
+    );
     warehouse.write("bar", "untracked\n");
 
     let untracked = warehouse.run(&["shift", "nested"]);
@@ -470,7 +514,11 @@ fn a_file_where_a_new_path_needs_a_directory_is_judged_as_its_occupant() {
     assert_eq!(warehouse.read("bar"), "untracked\n");
     forklift_core::util::file_utils::remove_file(warehouse.root.join("bar")).unwrap();
 
-    warehouse.craft("aliased", "main", &[("app.txt", "app\n"), ("Foo", "tracked\n"), ("foo/a", "a\n")]);
+    warehouse.craft(
+        "aliased",
+        "main",
+        &[("app.txt", "app\n"), ("Foo", "tracked\n"), ("foo/a", "a\n")],
+    );
     let aliased = warehouse.run(&["shift", "aliased"]);
 
     if warehouse.folds_case() {
@@ -500,9 +548,20 @@ fn a_new_pair_whose_one_name_is_on_disk_is_reported_once() {
 /// so it is probed like any other rather than left to the per-path check.
 #[test]
 fn a_new_pair_replacing_a_removed_entry_is_refused_or_materialized_whole() {
-    let warehouse = Warehouse::new("pair-replacing", &[("app.txt", "app\n"), ("README", "old\n"), ("Docs/a", "old\n")]);
-    warehouse.craft("files", "main", &[("app.txt", "app\n"), ("Docs/a", "old\n"), ("readme", "lower\n"), ("ReadMe", "mixed\n")]);
-    warehouse.craft("dirs", "main", &[("app.txt", "app\n"), ("README", "old\n"), ("docs/x", "x\n"), ("DOCS/y", "y\n")]);
+    let warehouse = Warehouse::new(
+        "pair-replacing",
+        &[("app.txt", "app\n"), ("README", "old\n"), ("Docs/a", "old\n")],
+    );
+    warehouse.craft(
+        "files",
+        "main",
+        &[("app.txt", "app\n"), ("Docs/a", "old\n"), ("readme", "lower\n"), ("ReadMe", "mixed\n")],
+    );
+    warehouse.craft(
+        "dirs",
+        "main",
+        &[("app.txt", "app\n"), ("README", "old\n"), ("docs/x", "x\n"), ("DOCS/y", "y\n")],
+    );
 
     let files = warehouse.run(&["shift", "files"]);
     if warehouse.folds_case() {
@@ -532,14 +591,21 @@ fn a_new_pair_replacing_a_removed_entry_is_refused_or_materialized_whole() {
 fn a_new_directory_pair_differing_only_in_normalization_is_refused_or_materialized_whole() {
     let (nfc, nfd) = ("caf\u{e9}", "cafe\u{301}");
     let warehouse = Warehouse::new("normalization", &[("app.txt", "app\n")]);
-    warehouse.craft("pair", "main", &[("app.txt", "app\n"), (&format!("{}/a", nfc), "a\n"), (&format!("{}/b", nfd), "b\n")]);
+    warehouse.craft(
+        "pair",
+        "main",
+        &[("app.txt", "app\n"), (&format!("{}/a", nfc), "a\n"), (&format!("{}/b", nfd), "b\n")],
+    );
 
     let shifted = warehouse.run(&["shift", "pair"]);
 
     if folds_normalization(&warehouse.base) {
         assert_refused_with(&shifted, ALIAS_REFUSAL, &[nfc, nfd]);
-        assert_eq!(listed(&warehouse.root), BTreeSet::from([".forklift".to_string(), "app.txt".to_string()]),
-                   "a refused shift writes nothing");
+        assert_eq!(
+            listed(&warehouse.root),
+            BTreeSet::from([".forklift".to_string(), "app.txt".to_string()]),
+            "a refused shift writes nothing"
+        );
     } else {
         assert!(shifted.status.success(), "{}", stderr(&shifted));
         assert_eq!(warehouse.read(&format!("{}/a", nfc)), "a\n");
@@ -551,14 +617,20 @@ fn a_new_directory_pair_differing_only_in_normalization_is_refused_or_materializ
 /// the write.
 #[test]
 fn restore_refuses_a_path_beneath_a_file() {
-    let warehouse = Warehouse::new("restore-non-directory", &[("app.txt", "app\n"), ("foo/a.txt", "a\n")]);
+    let warehouse =
+        Warehouse::new("restore-non-directory", &[("app.txt", "app\n"), ("foo/a.txt", "a\n")]);
     forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("foo")).unwrap();
     warehouse.write("foo", "mine\n");
 
     for target in ["foo/a.txt", "foo"] {
         let restored = warehouse.run(&["restore", "--confirm", target]);
         assert!(!restored.status.success(), "restore {}", target);
-        assert!(stderr(&restored).contains("\"foo\" is not a directory"), "restore {}: {}", target, stderr(&restored));
+        assert!(
+            stderr(&restored).contains("\"foo\" is not a directory"),
+            "restore {}: {}",
+            target,
+            stderr(&restored)
+        );
         assert_eq!(warehouse.read("foo"), "mine\n");
     }
 }
@@ -568,19 +640,30 @@ fn restore_refuses_a_path_beneath_a_file() {
 #[cfg(unix)]
 #[test]
 fn a_new_directory_pair_replacing_a_removed_symlink_is_refused_or_materialized_whole() {
-    let warehouse = Warehouse::new("pair-replacing-link", &[("app.txt", "app\n"), ("real/x", "x\n")]);
+    let warehouse =
+        Warehouse::new("pair-replacing-link", &[("app.txt", "app\n"), ("real/x", "x\n")]);
     std::os::unix::fs::symlink("real", warehouse.root.join("lib")).unwrap();
     warehouse.run_ok(&["load", "."]);
     warehouse.run_ok(&["stack", "-m", "link"]);
-    warehouse.craft("pair", "main", &[("app.txt", "app\n"), ("real/x", "x\n"), ("LIB/a", "a\n"), ("lib/b", "b\n")]);
+    warehouse.craft(
+        "pair",
+        "main",
+        &[("app.txt", "app\n"), ("real/x", "x\n"), ("LIB/a", "a\n"), ("lib/b", "b\n")],
+    );
 
     let shifted = warehouse.run(&["shift", "pair"]);
 
     if warehouse.folds_case() {
         assert_refused_with(&shifted, ALIAS_REFUSAL, &["LIB and lib"]);
-        assert!(std::fs::symlink_metadata(warehouse.root.join("lib")).unwrap().file_type().is_symlink(),
-                "a refused shift removes nothing");
-        assert_eq!(listed(&warehouse.root.join("real")), BTreeSet::from(["x".to_string()]), "nothing written through the link");
+        assert!(
+            std::fs::symlink_metadata(warehouse.root.join("lib")).unwrap().file_type().is_symlink(),
+            "a refused shift removes nothing"
+        );
+        assert_eq!(
+            listed(&warehouse.root.join("real")),
+            BTreeSet::from(["x".to_string()]),
+            "nothing written through the link"
+        );
     } else {
         assert!(shifted.status.success(), "{}", stderr(&shifted));
         assert_eq!(warehouse.read("LIB/a"), "a\n");
@@ -602,13 +685,21 @@ fn a_pair_beneath_a_replaced_symlink_is_probed_in_the_working_directory() {
     std::os::unix::fs::symlink(&outside, warehouse.root.join("lib")).unwrap();
     warehouse.run_ok(&["load", "."]);
     warehouse.run_ok(&["stack", "-m", "link"]);
-    warehouse.craft("pair", "main", &[("app.txt", "app\n"), ("lib/d/x", "x\n"), ("lib/D/y", "y\n")]);
+    warehouse.craft(
+        "pair",
+        "main",
+        &[("app.txt", "app\n"), ("lib/d/x", "x\n"), ("lib/D/y", "y\n")],
+    );
 
     std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o555)).unwrap();
     let shifted = warehouse.run(&["shift", "pair"]);
     std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    assert!(!stderr(&shifted).contains("Could not tell"), "the probe ran in the link's target: {}", stderr(&shifted));
+    assert!(
+        !stderr(&shifted).contains("Could not tell"),
+        "the probe ran in the link's target: {}",
+        stderr(&shifted)
+    );
     assert!(listed(&outside).is_empty(), "nothing is written in the link's target");
     if warehouse.folds_case() {
         assert_refused_with(&shifted, ALIAS_REFUSAL, &["lib/D and lib/d"]);
@@ -652,7 +743,8 @@ impl Warehouse {
         assert!(output.status.success(), "{}", stderr(&output));
         let output = stdout(&output);
         let section = |heading: &str| -> BTreeSet<String> {
-            output.lines()
+            output
+                .lines()
                 .skip_while(|line| !line.starts_with(heading))
                 .skip(1)
                 .take_while(|line| !line.trim().is_empty())
@@ -693,12 +785,15 @@ const STAGES_EVERYTHING: &str = "That stages every change in the working tree, n
 /// stocktake" is a check, not a remedy.
 fn offered_commands(output: &Output) -> Vec<Vec<String>> {
     let stderr = stderr(output);
-    let Some((_, offer)) = stderr.split_once("From the working tree's root, run ")
-        .or_else(|| stderr.split_once("To load it, run ")) else {
+    let Some((_, offer)) = stderr
+        .split_once("From the working tree's root, run ")
+        .or_else(|| stderr.split_once("To load it, run "))
+    else {
         return Vec::new();
     };
 
-    offer.split('"')
+    offer
+        .split('"')
         .skip(1)
         .step_by(2)
         .take_while(|command| command.starts_with("forklift ") && *command != "forklift stocktake")
@@ -734,10 +829,18 @@ fn shell_words(command: &str) -> Vec<String> {
 fn assert_spelling_refused(output: &Output, typed: &str, listed: &str, offered: &[&str]) {
     let stderr = stderr(output);
     assert!(!output.status.success(), "`load {}` was taken: {}", typed, stdout(output));
-    assert!(stderr.contains(&format!("Nothing is listed as \"{}\": this file system opens \"{}\"", typed, listed)),
-        "the refusal must name \"{}\": {}", listed, stderr);
+    assert!(
+        stderr.contains(&format!(
+            "Nothing is listed as \"{}\": this file system opens \"{}\"",
+            typed, listed
+        )),
+        "the refusal must name \"{}\": {}",
+        listed,
+        stderr
+    );
 
-    let offered_now: Vec<String> = offered_commands(output).iter().map(|command| command.join(" ")).collect();
+    let offered_now: Vec<String> =
+        offered_commands(output).iter().map(|command| command.join(" ")).collect();
     assert_eq!(offered_now, offered, "the remedy offered for `load {}`: {}", typed, stderr);
 }
 
@@ -776,10 +879,18 @@ fn a_named_load_of_an_unlisted_spelling_offers_the_pair_scoped_remedy() {
 
         warehouse.run_offered(&offered_commands(&loaded));
         let (staged, unstaged) = warehouse.stocktake();
-        assert_eq!(staged, BTreeSet::from(["moved: README -> readme".to_string(), "modified: other".to_string()]),
-            "{}: only the rename is newly staged", label);
-        assert_eq!(unstaged, BTreeSet::from(["modified: third".to_string(), "untracked: stray".to_string()]),
-            "{}: unrelated work stays as it was", label);
+        assert_eq!(
+            staged,
+            BTreeSet::from(["moved: README -> readme".to_string(), "modified: other".to_string()]),
+            "{}: only the rename is newly staged",
+            label
+        );
+        assert_eq!(
+            unstaged,
+            BTreeSet::from(["modified: third".to_string(), "untracked: stray".to_string()]),
+            "{}: unrelated work stays as it was",
+            label
+        );
 
         warehouse.park_and_pop();
         assert!(listed(&warehouse.root).contains("readme"), "{}: the file survives park", label);
@@ -818,7 +929,8 @@ fn a_named_load_of_an_old_spelling_after_a_staged_move_offers_the_listed_spellin
 #[test]
 fn a_named_load_of_a_case_typo_offers_the_listed_spelling() {
     let nfd = "cafe\u{301}";
-    let warehouse = Warehouse::new("reach-typo", &[("README", "r\n"), ("Docs/a", "a\n"), (nfd, "c\n")]);
+    let warehouse =
+        Warehouse::new("reach-typo", &[("README", "r\n"), ("Docs/a", "a\n"), (nfd, "c\n")]);
     warehouse.write("README", "r2\n");
     warehouse.write("Docs/a", "a2\n");
 
@@ -838,7 +950,10 @@ fn a_named_load_of_a_case_typo_offers_the_listed_spelling() {
 
     if warehouse.folds_case() {
         let (staged, _) = warehouse.stocktake();
-        assert_eq!(staged, BTreeSet::from(["modified: README".to_string(), "modified: Docs/a".to_string()]));
+        assert_eq!(
+            staged,
+            BTreeSet::from(["modified: README".to_string(), "modified: Docs/a".to_string()])
+        );
     }
 
     let nfc = "caf\u{e9}";
@@ -859,11 +974,30 @@ fn a_named_load_of_a_case_typo_offers_the_listed_spelling() {
 #[test]
 fn a_named_load_under_a_case_renamed_directory_offers_loading_the_root() {
     let states: [(&str, &[(&str, &str)], &[(&str, &str)], &str, &str, &str); 3] = [
-        ("depth-one", &[("Docs/a", "a\n")], &[("Docs", "docs")], "DOCS/a", "docs/a", "moved: Docs/a -> docs/a"),
-        ("ancestor", &[("Docs/sub/a", "a\n")], &[("Docs", "docs")], "Docs/sub/a", "docs/sub/a",
-            "moved: Docs/sub/a -> docs/sub/a"),
-        ("alias-under-parent", &[("Docs/README", "a\n")], &[("Docs/README", "Docs/readme"), ("Docs", "docs")],
-            "docs/README", "docs/readme", "moved: Docs/README -> docs/readme"),
+        (
+            "depth-one",
+            &[("Docs/a", "a\n")],
+            &[("Docs", "docs")],
+            "DOCS/a",
+            "docs/a",
+            "moved: Docs/a -> docs/a",
+        ),
+        (
+            "ancestor",
+            &[("Docs/sub/a", "a\n")],
+            &[("Docs", "docs")],
+            "Docs/sub/a",
+            "docs/sub/a",
+            "moved: Docs/sub/a -> docs/sub/a",
+        ),
+        (
+            "alias-under-parent",
+            &[("Docs/README", "a\n")],
+            &[("Docs/README", "Docs/readme"), ("Docs", "docs")],
+            "docs/README",
+            "docs/readme",
+            "moved: Docs/README -> docs/readme",
+        ),
     ];
 
     for (label, files, renames, typed, opened, moved) in states {
@@ -883,8 +1017,11 @@ fn a_named_load_under_a_case_renamed_directory_offers_loading_the_root() {
 
         warehouse.run_offered(&offered_commands(&loaded));
         let (staged, unstaged) = warehouse.stocktake();
-        let expected: BTreeSet<String> = [moved, "modified: other", "modified: third", "added: stray"]
-            .into_iter().map(str::to_string).collect();
+        let expected: BTreeSet<String> =
+            [moved, "modified: other", "modified: third", "added: stray"]
+                .into_iter()
+                .map(str::to_string)
+                .collect();
         assert_eq!(staged, expected, "{}: the root's load stages the unrelated work too", label);
         assert!(unstaged.is_empty(), "{}: {:?}", label, unstaged);
 
@@ -934,13 +1071,20 @@ fn a_named_load_remedy_quotes_each_path_for_the_shell() {
         assert_plain_failure(&loaded);
         return;
     }
-    assert!(stderr(&loaded).contains("run \"forklift remove 'My Notes'\", then \"forklift load 'my notes'\"."),
-        "{}", stderr(&loaded));
+    assert!(
+        stderr(&loaded)
+            .contains("run \"forklift remove 'My Notes'\", then \"forklift load 'my notes'\"."),
+        "{}",
+        stderr(&loaded)
+    );
     assert_spelling_refused(&loaded, "My Notes", "my notes", &["remove My Notes", "load my notes"]);
 
     warehouse.run_offered(&offered_commands(&loaded));
     let (staged, _) = warehouse.stocktake();
-    assert_eq!(staged, BTreeSet::from(["moved: My Notes -> my notes".to_string(), "modified: other".to_string()]));
+    assert_eq!(
+        staged,
+        BTreeSet::from(["moved: My Notes -> my notes".to_string(), "modified: other".to_string()])
+    );
 }
 
 /// A folder that can be entered but not listed cannot say how a name in it is spelled, so a named
@@ -988,7 +1132,10 @@ fn a_pair_remedy_leaves_a_name_the_volume_keeps_apart() {
     assert_spelling_refused(&loaded, "Strasse", "strasse", &["remove Strasse", "load strasse"]);
     warehouse.run_offered(&offered_commands(&loaded));
     let (staged, unstaged) = warehouse.stocktake();
-    assert_eq!(staged, BTreeSet::from(["moved: Strasse -> strasse".to_string(), "modified: other".to_string()]));
+    assert_eq!(
+        staged,
+        BTreeSet::from(["moved: Strasse -> strasse".to_string(), "modified: other".to_string()])
+    );
     assert!(unstaged.contains("removed: straße"), "the deletion stays unstaged: {:?}", unstaged);
 }
 
@@ -1026,8 +1173,14 @@ fn a_named_load_into_a_tracked_folder_turned_working_tree_offers_its_way_out_und
         return;
     }
     assert!(!loaded.status.success(), "{}", stdout(&loaded));
-    assert!(stderr(&loaded).contains("but this warehouse tracks it. To leave it to the other working tree, run \
-        \"forklift remove sub\""), "{}", stderr(&loaded));
+    assert!(
+        stderr(&loaded).contains(
+            "but this warehouse tracks it. To leave it to the other working tree, run \
+        \"forklift remove sub\""
+        ),
+        "{}",
+        stderr(&loaded)
+    );
 
     warehouse.run_ok(&["remove", "sub"]);
     warehouse.run_ok(&["stack", "-m", "leave sub"]);
@@ -1052,7 +1205,13 @@ fn a_named_load_through_a_symlink_is_not_respelled_inside_its_target() {
     assert!(!stderr(&typed).contains(NAMED_SPELLING_REFUSAL), "{}", stderr(&typed));
     // Only a volume that folds case opens the typed spelling at all.
     if warehouse.folds_case() {
-        assert_eq!(typed.status.success(), exact.status.success(), "{} / {}", stderr(&typed), stderr(&exact));
+        assert_eq!(
+            typed.status.success(),
+            exact.status.success(),
+            "{} / {}",
+            stderr(&typed),
+            stderr(&exact)
+        );
     }
 }
 

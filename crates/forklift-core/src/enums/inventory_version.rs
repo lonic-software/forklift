@@ -1,5 +1,5 @@
-use crate::{builder, parser};
 use crate::model::inventory::Inventory;
+use crate::{builder, parser};
 
 const CODE_VERSION_2024_09_04: u64 = 1;
 const CODE_VERSION_2026_07_15: u64 = 2;
@@ -111,7 +111,9 @@ impl InventoryVersion {
     /// # Returns
     /// * `impl Fn(usize, &[u8]) -> Result<(Option<String>, usize), String>` - The header parser
     ///   function: the rollup hash (if any), and the number of bytes read.
-    pub fn get_header_parser(&self) -> impl Fn(usize, &[u8]) -> Result<(Option<String>, usize), String> + '_ {
+    pub fn get_header_parser(
+        &self,
+    ) -> impl Fn(usize, &[u8]) -> Result<(Option<String>, usize), String> + '_ {
         let parser_fn = match self {
             InventoryVersion::V2024_09_04 => parser::inventory::version::v2024_09_04::parse_header,
             InventoryVersion::V2026_07_15 => parser::inventory::version::v2026_07_15::parse_header,

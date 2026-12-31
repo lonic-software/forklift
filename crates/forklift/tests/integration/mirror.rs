@@ -15,7 +15,7 @@ use forklift_core::util::gc_utils;
 const FORKLIFT: &str = env!("CARGO_BIN_EXE_forklift");
 
 use crate::common;
-use common::{forklift_command, server_binary, ServerProcess};
+use common::{ServerProcess, forklift_command, server_binary};
 
 /// The git config file every launch here reads as its global one: none.
 const NO_CONFIG: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
@@ -28,7 +28,8 @@ struct TestArea {
 
 impl TestArea {
     fn new(name: &str) -> TestArea {
-        let root = std::env::temp_dir().join(format!("forklift-mirror-{}-{}", name, std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("forklift-mirror-{}-{}", name, std::process::id()));
 
         let _ = forklift_core::util::file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -107,16 +108,22 @@ impl Server {
         let root = area.path("server-root");
         let root = root.to_str().unwrap();
 
-        let prepared = Command::new(server_binary()).env("FORKLIFT_FSYNC", "0")
-            .args(["prepare", "--root", root]).output().unwrap();
+        let prepared = Command::new(server_binary())
+            .env("FORKLIFT_FSYNC", "0")
+            .args(["prepare", "--root", root])
+            .output()
+            .unwrap();
         assert_success(&prepared);
 
-        let mut process = ServerProcess::new(Command::new(server_binary()).env("FORKLIFT_FSYNC", "0")
-            .args(["serve", "--root", root, "--addr", "127.0.0.1:0", "--open"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap());
+        let mut process = ServerProcess::new(
+            Command::new(server_binary())
+                .env("FORKLIFT_FSYNC", "0")
+                .args(["serve", "--root", root, "--addr", "127.0.0.1:0", "--open"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
 
         let mut line = String::new();
         BufReader::new(process.child().stdout.take().unwrap()).read_line(&mut line).unwrap();
@@ -250,13 +257,19 @@ fn prepare_warehouse(area: &TestArea, name: &str, remote_url: &str) {
     std::fs::create_dir_all(area.path(name)).unwrap();
 
     area.forklift_ok(name, &["prepare"]);
-    area.forklift_ok(name, &["config", "set", "--global", "operator.identifier", "tester@forklift"]);
+    area.forklift_ok(
+        name,
+        &["config", "set", "--global", "operator.identifier", "tester@forklift"],
+    );
     area.forklift_ok(name, &["config", "set", "remote.url", remote_url]);
 }
 
 /// The one outcome of a `--json mirror` run that succeeded, for `pallet`.
 fn outcome<'a>(report: &'a serde_json::Value, pallet: &str) -> &'a serde_json::Value {
-    report["pallets"].as_array().unwrap().iter()
+    report["pallets"]
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|entry| entry["pallet"] == pallet)
         .unwrap_or_else(|| panic!("no outcome for \"{}\": {}", pallet, report))
 }
@@ -264,14 +277,17 @@ fn outcome<'a>(report: &'a serde_json::Value, pallet: &str) -> &'a serde_json::V
 /// The entries of a roots record, pallet to parcel.
 fn record_entries(path: &Path) -> Vec<(String, String)> {
     let bytes = std::fs::read(path).unwrap();
-    let text = std::str::from_utf8(forklift_core::util::record_utils::without_digest_line(&bytes)).unwrap();
+    let text = std::str::from_utf8(forklift_core::util::record_utils::without_digest_line(&bytes))
+        .unwrap();
     let mut lines = text.lines();
     assert_eq!(lines.next(), Some("/forklift-mirror-roots 2"), "{}", text);
 
-    lines.map(|line| {
-        let (pallet, parcel) = line.split_once(' ').unwrap();
-        (pallet.to_string(), parcel.to_string())
-    }).collect()
+    lines
+        .map(|line| {
+            let (pallet, parcel) = line.split_once(' ').unwrap();
+            (pallet.to_string(), parcel.to_string())
+        })
+        .collect()
 }
 
 /// Install an executable hook in a git repository.
@@ -342,7 +358,10 @@ fn a_lift_advances_git_by_one_fast_forward_naming_its_parcel() {
     assert_eq!(lifted["mirror"]["exported"], 1, "{}", lifted);
 
     let after = tip(&fixture.git, "main").unwrap();
-    assert_eq!(git_ok(&fixture.git, &["rev-list", "--count", &format!("{}..{}", before, after)]), "1");
+    assert_eq!(
+        git_ok(&fixture.git, &["rev-list", "--count", &format!("{}..{}", before, after)]),
+        "1"
+    );
     assert_eq!(git_ok(&fixture.git, &["rev-parse", &format!("{}^", after)]), before);
     assert_eq!(last_line(&fixture.git, &after), parcel_line(head));
 }
@@ -426,12 +445,16 @@ fn git_already_ahead_after_a_race_the_mirror_lacks_ends_already_ahead() {
     area.forklift_ok("a", &["git", "mirror"]);
     area.forklift_ok("a", &["config", "set", "mirror.pallets", "main"]);
 
-    install_hook(&fixture.mirror_dir("a"), "reference-transaction", &format!(
-        "[ \"$1\" = committed ] || exit 0\ngrep -q refs/forklift/exported/main || exit 0\n\
+    install_hook(
+        &fixture.mirror_dir("a"),
+        "reference-transaction",
+        &format!(
+            "[ \"$1\" = committed ] || exit 0\ngrep -q refs/forklift/exported/main || exit 0\n\
         [ -e '{marker}' ] && exit 0\ntouch '{marker}'\n{lift}",
-        marker = area.path("raced").display(),
-        lift = forklift_line(area, "b", "lift"),
-    ));
+            marker = area.path("raced").display(),
+            lift = forklift_line(area, "b", "lift"),
+        ),
+    );
 
     let report = area.json("a", &["git", "mirror"]);
     assert!(area.path("raced").exists(), "the race never ran");
@@ -471,21 +494,29 @@ fn a_race_to_a_tip_the_mirror_holds_ends_already_ahead() {
     area.forklift_ok("b", &["lower", "feat"]);
     area.forklift_ok("b", &["consolidate", "feat"]);
 
-    install_hook(&fixture.mirror_dir("a"), "reference-transaction", &format!(
-        "[ \"$1\" = committed ] || exit 0\ngrep -q refs/forklift/exported/main || exit 0\n\
+    install_hook(
+        &fixture.mirror_dir("a"),
+        "reference-transaction",
+        &format!(
+            "[ \"$1\" = committed ] || exit 0\ngrep -q refs/forklift/exported/main || exit 0\n\
         [ -e '{marker}' ] && exit 0\ntouch '{marker}'\n{lift}\
         git --git-dir='{mirror}' push -q '{git}' refs/forklift/exported/feat:refs/heads/main >> '{log}' 2>&1\n",
-        marker = area.path("raced").display(),
-        lift = forklift_line(area, "b", "lift"),
-        mirror = fixture.mirror_dir("a").display(),
-        git = fixture.git.display(),
-        log = area.path("hook.log").display(),
-    ));
+            marker = area.path("raced").display(),
+            lift = forklift_line(area, "b", "lift"),
+            mirror = fixture.mirror_dir("a").display(),
+            git = fixture.git.display(),
+            log = area.path("hook.log").display(),
+        ),
+    );
 
     let report = area.json("a", &["git", "mirror"]);
     assert!(area.path("raced").exists(), "the race never ran");
-    assert_eq!(tip(&fixture.git, "main"), tip(&fixture.git, "feat"),
-        "{}", std::fs::read_to_string(area.path("hook.log")).unwrap_or_default());
+    assert_eq!(
+        tip(&fixture.git, "main"),
+        tip(&fixture.git, "feat"),
+        "{}",
+        std::fs::read_to_string(area.path("hook.log")).unwrap_or_default()
+    );
     assert_eq!(outcome(&report, "main")["status"], "already_ahead", "{}", report);
 }
 
@@ -524,13 +555,22 @@ fn a_foreign_commit_stacked_on_the_tip_is_a_divergence() {
     let mirrored = tip(&fixture.git, "main").unwrap();
     let tree = git_ok(&fixture.git, &["rev-parse", &format!("{}^{{tree}}", mirrored)]);
     let foreign = write_commit(&fixture.git, &tree, &[&mirrored], "Hand-written\n");
-    let labelled = write_commit(&fixture.git, &tree, &[&foreign], &format!("Copied\n\n{}\n", parcel_line(&fixture.first)));
+    let labelled = write_commit(
+        &fixture.git,
+        &tree,
+        &[&foreign],
+        &format!("Copied\n\n{}\n", parcel_line(&fixture.first)),
+    );
     git_ok(&fixture.git, &["update-ref", "refs/heads/main", &labelled, &mirrored]);
 
     let refused = area.forklift("a", &["git", "mirror"]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
     let error = stderr(&refused);
-    assert!(error.contains(&foreign) && error.contains("not part of this warehouse's export"), "{}", error);
+    assert!(
+        error.contains(&foreign) && error.contains("not part of this warehouse's export"),
+        "{}",
+        error
+    );
     assert!(!stdout(&refused).contains("already ahead"), "{}", stdout(&refused));
 }
 
@@ -544,8 +584,12 @@ fn a_branch_in_another_layout_is_layout_skew() {
     let area = &fixture.area;
 
     let empty = git_ok(&fixture.git, &["hash-object", "-t", "tree", "-w", "--stdin"]);
-    let other = write_commit(&fixture.git, &empty, &[],
-        &format!("first\n\nForklift-Parcel: {} export/2\n", fixture.first));
+    let other = write_commit(
+        &fixture.git,
+        &empty,
+        &[],
+        &format!("first\n\nForklift-Parcel: {} export/2\n", fixture.first),
+    );
     git_ok(&fixture.git, &["update-ref", "refs/heads/main", &other]);
 
     let refused = area.forklift("a", &["git", "mirror"]);
@@ -600,8 +644,13 @@ fn a_rewritten_exported_commit_is_refused_with_the_delete_step() {
 
         let refused = area.forklift("a", &["git", "mirror"]);
         assert!(!refused.status.success(), "{}", stdout(&refused));
-        assert!(stderr(&refused).contains("Delete .forklift/mirror.git and run \"forklift git mirror\""),
-            "{}: {}", line, stderr(&refused));
+        assert!(
+            stderr(&refused)
+                .contains("Delete .forklift/mirror.git and run \"forklift git mirror\""),
+            "{}: {}",
+            line,
+            stderr(&refused)
+        );
     }
 }
 
@@ -630,7 +679,10 @@ fn a_repeated_parent_mirrors_on_every_run() {
     git_ok(&source, &["branch", "feat", &a]);
 
     area.forklift_ok("source", &["prepare"]);
-    area.forklift_ok("source", &["config", "set", "--global", "operator.identifier", "tester@forklift"]);
+    area.forklift_ok(
+        "source",
+        &["config", "set", "--global", "operator.identifier", "tester@forklift"],
+    );
     area.forklift_ok("source", &["git", "import", "."]);
     area.forklift_ok("source", &["config", "set", "remote.url", &server.url]);
     let main = area.lift("source")["head"].as_str().unwrap().to_string();
@@ -697,8 +749,11 @@ fn a_failed_push_resumes_without_re_exporting_after_gc() {
     area.stack("b", "feat.txt", "feat\n", "feat only");
     area.lift("b");
 
-    install_hook(&fixture.git, "pre-receive",
-        "while read old new ref; do [ \"$ref\" = refs/heads/feat ] && { echo 'feat is frozen' >&2; exit 1; }; done\nexit 0\n");
+    install_hook(
+        &fixture.git,
+        "pre-receive",
+        "while read old new ref; do [ \"$ref\" = refs/heads/feat ] && { echo 'feat is frozen' >&2; exit 1; }; done\nexit 0\n",
+    );
 
     let refused = area.forklift("a", &["git", "mirror"]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
@@ -710,7 +765,8 @@ fn a_failed_push_resumes_without_re_exporting_after_gc() {
         gc_utils::collect_garbage(0).expect("gc runs");
     }
 
-    forklift_core::util::file_utils::remove_file(fixture.git.join("hooks").join("pre-receive")).unwrap();
+    forklift_core::util::file_utils::remove_file(fixture.git.join("hooks").join("pre-receive"))
+        .unwrap();
     let report = area.json("a", &["git", "mirror"]);
     assert_eq!(outcome(&report, "feat")["status"], "pushed", "{}", report);
     assert_eq!(outcome(&report, "feat")["exported"], 0, "{}", report);
@@ -766,11 +822,18 @@ fn heal_clears_a_taint_naming_a_lost_roots_record_and_the_next_run_records_it_ag
     let first = area.json("a", &["git", "mirror"]);
     assert_eq!(outcome(&first, "feat")["status"], "pushed", "{}", first);
     let record = fixture.roots_record("a");
-    assert!(record_entries(&record).iter().any(|(pallet, _)| pallet == "feat"), "sanity: feat is recorded");
+    assert!(
+        record_entries(&record).iter().any(|(pallet, _)| pallet == "feat"),
+        "sanity: feat is recorded"
+    );
 
     let taints = forklift_core::util::taint_utils::taint_dir_path_under(&area.path("a"));
     std::fs::create_dir_all(&taints).unwrap();
-    std::fs::write(taints.join("taint-1-0"), forklift_core::util::taint_utils::taint_file_bytes(["mirror-roots"])).unwrap();
+    std::fs::write(
+        taints.join("taint-1-0"),
+        forklift_core::util::taint_utils::taint_file_bytes(["mirror-roots"]),
+    )
+    .unwrap();
     forklift_core::util::file_utils::remove_file(&record).unwrap();
 
     let healed = area.forklift("a", &["heal"]);
@@ -778,8 +841,11 @@ fn heal_clears_a_taint_naming_a_lost_roots_record_and_the_next_run_records_it_ag
     assert_success(&healed);
     assert!(said.contains("the git mirror's roots record \"mirror-roots\" is gone; Forklift reads a missing one as \
         an empty one"), "{}", said);
-    assert!(std::fs::read_dir(&taints).map(|entries| entries.count() == 0).unwrap_or(true),
-        "nothing stays recorded: {}", said);
+    assert!(
+        std::fs::read_dir(&taints).map(|entries| entries.count() == 0).unwrap_or(true),
+        "nothing stays recorded: {}",
+        said
+    );
     assert!(!record.exists(), "heal writes no roots record back");
 
     {
@@ -792,7 +858,10 @@ fn heal_clears_a_taint_naming_a_lost_roots_record_and_the_next_run_records_it_ag
 
     let second = area.json("a", &["git", "mirror"]);
     assert_eq!(outcome(&second, "feat")["status"], "pushed", "{}", second);
-    assert!(record_entries(&record).iter().any(|(pallet, _)| pallet == "feat"), "feat is recorded again");
+    assert!(
+        record_entries(&record).iter().any(|(pallet, _)| pallet == "feat"),
+        "feat is recorded again"
+    );
 }
 
 /// Memo test 20: a mirror failure never fails the lift. An unreachable mirror is reported with
@@ -811,7 +880,12 @@ fn a_lift_reports_an_unreachable_mirror_without_failing() {
     let lifted = area.lift("a");
     assert_eq!(lifted["mirror"]["status"], "failed", "{}", lifted);
     let message = lifted["mirror"]["message"].as_str().unwrap();
-    assert!(message.contains("git fetch from the mirror failed") && message.contains("forklift git mirror"), "{}", message);
+    assert!(
+        message.contains("git fetch from the mirror failed")
+            && message.contains("forklift git mirror"),
+        "{}",
+        message
+    );
 
     // A git host that wants credentials for everything.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -821,8 +895,10 @@ fn a_lift_reports_an_unreachable_mirror_without_failing() {
             let Ok(mut stream) = stream else { continue };
             let mut buffer = [0u8; 4096];
             let _ = stream.read(&mut buffer);
-            let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"git\"\r\n\
-                Content-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = stream.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"git\"\r\n\
+                Content-Length: 0\r\nConnection: close\r\n\r\n",
+            );
         }
     });
 
@@ -833,7 +909,11 @@ fn a_lift_reports_an_unreachable_mirror_without_failing() {
     assert!(started.elapsed() < std::time::Duration::from_secs(60));
     assert_eq!(lifted["mirror"]["status"], "failed", "{}", lifted);
     let message = lifted["mirror"]["message"].as_str().unwrap();
-    assert!(message.contains("terminal prompts disabled") && message.contains("forklift git mirror"), "{}", message);
+    assert!(
+        message.contains("terminal prompts disabled") && message.contains("forklift git mirror"),
+        "{}",
+        message
+    );
 }
 
 /// A pass-through HTTP proxy that answers the requests `refuse` picks with a 500.
@@ -879,8 +959,13 @@ impl RefusingProxy {
             .filter(|line| !line.to_ascii_lowercase().starts_with("connection:"))
             .map(str::to_string)
             .collect();
-        let content_length: usize = headers.iter()
-            .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string()))
+        let content_length: usize = headers
+            .iter()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .map(|v| v.trim().to_string())
+            })
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
 
@@ -898,7 +983,9 @@ impl RefusingProxy {
         }
 
         let Ok(mut server) = std::net::TcpStream::connect(upstream) else { return };
-        let mut forwarded = format!("{}\r\n{}\r\nConnection: close\r\n\r\n", request_line, headers.join("\r\n")).into_bytes();
+        let mut forwarded =
+            format!("{}\r\n{}\r\nConnection: close\r\n\r\n", request_line, headers.join("\r\n"))
+                .into_bytes();
         forwarded.extend_from_slice(&body);
         if server.write_all(&forwarded).is_err() {
             return;
@@ -923,14 +1010,20 @@ fn a_failed_meta_pallet_lift_runs_no_mirror() {
     area.stack("a", "code.txt", "v2\n", "second");
 
     let proxy = RefusingProxy::start(&fixture.server.url, |request| {
-        request.starts_with("POST ") && (request.contains("/v1/pallets/@manifest") || request.contains("/v1/pallets/%40manifest"))
+        request.starts_with("POST ")
+            && (request.contains("/v1/pallets/@manifest")
+                || request.contains("/v1/pallets/%40manifest"))
     });
     area.forklift_ok("a", &["config", "set", "remote.url", &proxy.url]);
 
     let lifted = area.forklift("a", &["lift"]);
     assert!(!lifted.status.success(), "{}", stdout(&lifted));
     assert!(stderr(&lifted).contains("@manifest"), "{}", stderr(&lifted));
-    assert!(stdout(&lifted).contains("Lifted pallet \"main\""), "the working pallet must land: {}", stdout(&lifted));
+    assert!(
+        stdout(&lifted).contains("Lifted pallet \"main\""),
+        "the working pallet must land: {}",
+        stdout(&lifted)
+    );
     assert!(!stdout(&lifted).contains("Mirrored"), "{}", stdout(&lifted));
     assert_eq!(tip(&fixture.git, "main"), None);
 }
@@ -982,17 +1075,29 @@ fn a_busy_mirror_is_reported_and_a_killed_holder_releases_it() {
     area.forklift_ok("a", &["bay", "add", "full", bay.to_str().unwrap()]);
 
     // Holds the lock in the exported ref's update, before the push.
-    install_hook(&fixture.mirror_dir("a"), "reference-transaction", &format!(
-        "[ \"$1\" = committed ] || exit 0\ngrep -q refs/forklift/exported/main || exit 0\n\
+    install_hook(
+        &fixture.mirror_dir("a"),
+        "reference-transaction",
+        &format!(
+            "[ \"$1\" = committed ] || exit 0\ngrep -q refs/forklift/exported/main || exit 0\n\
         touch '{}'\nsleep 30\n",
-        area.path("holding").display()
-    ));
+            area.path("holding").display()
+        ),
+    );
 
-    let mut holder = area.forklift_in(&area.path("a")).args(["git", "mirror"])
-        .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let mut holder = area
+        .forklift_in(&area.path("a"))
+        .args(["git", "mirror"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let started = std::time::Instant::now();
     while !area.path("holding").exists() {
-        assert!(started.elapsed() < std::time::Duration::from_secs(60), "the holder never reached its push");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the holder never reached its push"
+        );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 
@@ -1002,7 +1107,10 @@ fn a_busy_mirror_is_reported_and_a_killed_holder_releases_it() {
 
     holder.kill().unwrap();
     holder.wait().unwrap();
-    forklift_core::util::file_utils::remove_file(fixture.mirror_dir("a").join("hooks").join("reference-transaction")).unwrap();
+    forklift_core::util::file_utils::remove_file(
+        fixture.mirror_dir("a").join("hooks").join("reference-transaction"),
+    )
+    .unwrap();
 
     let report = area.json("bay", &["git", "mirror"]);
     assert_eq!(outcome(&report, "main")["status"], "pushed", "{}", report);
@@ -1060,8 +1168,12 @@ fn a_fast_forward_to_another_pallet_is_a_divergence() {
     area.forklift_ok("a", &["config", "set", "mirror.pallets", "main"]);
     let refused = area.forklift("a", &["git", "mirror"]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
-    assert!(stderr(&refused).contains(&feat) && stderr(&refused).contains("not part of this warehouse's export"),
-        "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains(&feat)
+            && stderr(&refused).contains("not part of this warehouse's export"),
+        "{}",
+        stderr(&refused)
+    );
 }
 
 /// Memo test 26, the mirror's half: an unreadable roots record is rebuilt from every exported ref,
@@ -1084,7 +1196,9 @@ fn an_unreadable_roots_record_is_rebuilt_from_the_exported_refs() {
     area.forklift_ok("a", &["shift", "main"]);
     area.forklift_ok("a", &["git", "mirror"]);
 
-    let pallets = |entries: Vec<(String, String)>| entries.into_iter().map(|(pallet, _)| pallet).collect::<Vec<_>>();
+    let pallets = |entries: Vec<(String, String)>| {
+        entries.into_iter().map(|(pallet, _)| pallet).collect::<Vec<_>>()
+    };
 
     std::fs::write(fixture.roots_record("a"), "not a record\n").unwrap();
     area.stack("a", "code.txt", "v2\n", "second");
@@ -1117,7 +1231,10 @@ fn a_taint_recorded_during_the_run_joins_the_report_instead_of_replacing_it() {
     area.forklift_ok("a", &["shift", "main"]);
     area.forklift_ok("a", &["git", "mirror"]);
     let before = record_entries(&fixture.roots_record("a"));
-    assert_eq!(before.iter().map(|(pallet, _)| pallet.as_str()).collect::<Vec<_>>(), ["feat", "main"]);
+    assert_eq!(
+        before.iter().map(|(pallet, _)| pallet.as_str()).collect::<Vec<_>>(),
+        ["feat", "main"]
+    );
 
     area.forklift_ok("a", &["config", "set", "mirror.auto", "off"]);
     area.forklift_ok("a", &["config", "set", "mirror.pallets", "main"]);
@@ -1125,12 +1242,22 @@ fn a_taint_recorded_during_the_run_joins_the_report_instead_of_replacing_it() {
     area.lift("a");
 
     let staged = area.path("taint-staged");
-    std::fs::write(&staged, forklift_core::util::taint_utils::taint_file_bytes(["objects/zz/recorded-during-the-run"])).unwrap();
+    std::fs::write(
+        &staged,
+        forklift_core::util::taint_utils::taint_file_bytes(["objects/zz/recorded-during-the-run"]),
+    )
+    .unwrap();
     let taint_dir = area.path("a/.forklift/taint");
-    install_hook(&fixture.git, "pre-receive", &format!(
-        "mkdir -p '{}' && cp '{}' '{}/taint-99999-0'\n",
-        taint_dir.display(), staged.display(), taint_dir.display()
-    ));
+    install_hook(
+        &fixture.git,
+        "pre-receive",
+        &format!(
+            "mkdir -p '{}' && cp '{}' '{}/taint-99999-0'\n",
+            taint_dir.display(),
+            staged.display(),
+            taint_dir.display()
+        ),
+    );
 
     let run = area.forklift("a", &["--json", "git", "mirror"]);
     assert_eq!(run.status.code(), Some(33), "{}{}", stdout(&run), stderr(&run));
@@ -1139,7 +1266,10 @@ fn a_taint_recorded_during_the_run_joins_the_report_instead_of_replacing_it() {
     assert_eq!(outcome(&document["error"]["details"], "main")["status"], "pushed", "{}", document);
     let message = document["error"]["message"].as_str().unwrap();
     assert!(message.contains("The mirror record could not be written: "), "{}", message);
-    let line = message.lines().find(|line| line.starts_with("The mirror record could not be written: ")).unwrap();
+    let line = message
+        .lines()
+        .find(|line| line.starts_with("The mirror record could not be written: "))
+        .unwrap();
     // The line ends on the taint's own refusal: nothing after it promises what a later run does.
     assert!(line.ends_with("until it is healed."), "{}", line);
     assert!(message.contains(forklift_core::util::taint_utils::GATE_TAINT_MARKER), "{}", message);
@@ -1147,7 +1277,10 @@ fn a_taint_recorded_during_the_run_joins_the_report_instead_of_replacing_it() {
 
     // main's entry went in before its push; the last write, which would drop feat, did not land.
     let after = record_entries(&fixture.roots_record("a"));
-    assert_eq!(after.iter().map(|(pallet, _)| pallet.as_str()).collect::<Vec<_>>(), ["feat", "main"]);
+    assert_eq!(
+        after.iter().map(|(pallet, _)| pallet.as_str()).collect::<Vec<_>>(),
+        ["feat", "main"]
+    );
     assert_ne!(after, before);
 }
 
@@ -1187,9 +1320,11 @@ fn hooks_never_run_on_the_mirror_network_calls() {
     let area = &fixture.area;
 
     area.forklift_ok("a", &["git", "mirror"]);
-    install_hook(&fixture.mirror_dir("a"), "pre-push", &format!(
-        "touch '{}'\nexit 1\n", area.path("hooked").display()
-    ));
+    install_hook(
+        &fixture.mirror_dir("a"),
+        "pre-push",
+        &format!("touch '{}'\nexit 1\n", area.path("hooked").display()),
+    );
 
     area.stack("a", "code.txt", "v2\n", "second");
     let lifted = area.lift("a");
@@ -1224,16 +1359,20 @@ fn a_race_that_ends_at_the_export_is_up_to_date() {
     area.forklift_ok("a", &["config", "set", "mirror.url", fixture.git.to_str().unwrap()]);
 
     // Every push is declined while main moves one step closer, reaching the export on the third.
-    install_hook(&fixture.git, "pre-receive", &format!(
-        "n=$(cat '{count}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{count}'\n\
+    install_hook(
+        &fixture.git,
+        "pre-receive",
+        &format!(
+            "n=$(cat '{count}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{count}'\n\
         case $n in 1) t='{export}~2';; 2) t='{export}~1';; *) t='{export}';; esac\n\
         (unset $(env | sed -n 's/^\\(GIT_[A-Za-z_]*\\)=.*/\\1/p'); \
         git --git-dir='{git}' update-ref refs/heads/main \"$t\") >> '{log}' 2>&1\nexit 1\n",
-        count = area.path("attempts").display(),
-        export = export,
-        git = fixture.git.display(),
-        log = area.path("hook.log").display(),
-    ));
+            count = area.path("attempts").display(),
+            export = export,
+            git = fixture.git.display(),
+            log = area.path("hook.log").display(),
+        ),
+    );
 
     let report = area.json("a", &["git", "mirror"]);
     assert_eq!(std::fs::read_to_string(area.path("attempts")).unwrap().trim(), "3", "{}", report);
@@ -1303,8 +1442,17 @@ fn a_damaged_export_refuses_only_its_own_pallet() {
     let parent = git_ok(&mirror, &["rev-parse", &format!("{}^", exported)]);
     let tree = git_ok(&mirror, &["rev-parse", &format!("{}^{{tree}}", exported)]);
     let feat = git_ok(&mirror, &["log", "-1", "--format=%B", &exported]);
-    let feat_parcel = feat.trim_end().rsplit('\n').next().unwrap()
-        .strip_prefix("Forklift-Parcel: ").unwrap().split(' ').next().unwrap().to_string();
+    let feat_parcel = feat
+        .trim_end()
+        .rsplit('\n')
+        .next()
+        .unwrap()
+        .strip_prefix("Forklift-Parcel: ")
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_string();
 
     // feat's tip names main's first parcel, which has no parent (caught checking its parents);
     // then feat's own parcel in another layout (caught reading its last line).
@@ -1322,9 +1470,19 @@ fn a_damaged_export_refuses_only_its_own_pallet() {
         let details = &document["error"]["details"];
         assert_eq!(outcome(details, "main")["status"], "pushed", "{}: {}", line, document);
         assert_eq!(outcome(details, "feat")["status"], "damaged", "{}: {}", line, document);
-        assert!(outcome(details, "feat")["message"].as_str().unwrap().contains("Delete .forklift/mirror.git"),
-            "{}: {}", line, document);
-        assert_eq!(last_line(&fixture.git, &tip(&fixture.git, "main").unwrap()), parcel_line(&head));
+        assert!(
+            outcome(details, "feat")["message"]
+                .as_str()
+                .unwrap()
+                .contains("Delete .forklift/mirror.git"),
+            "{}: {}",
+            line,
+            document
+        );
+        assert_eq!(
+            last_line(&fixture.git, &tip(&fixture.git, "main").unwrap()),
+            parcel_line(&head)
+        );
     }
 }
 
@@ -1333,7 +1491,11 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.is_dir() { files.extend(files_under(&path)); } else { files.push(path); }
+        if path.is_dir() {
+            files.extend(files_under(&path));
+        } else {
+            files.push(path);
+        }
     }
     files
 }
@@ -1363,13 +1525,20 @@ fn a_head_the_anchor_does_not_vouch_for_is_never_exported() {
 
     let trust = area.path("server-root/.forklift/trust");
     // The office's ref and its copy, both: which of the two a walk meets first is its order.
-    let office: Vec<PathBuf> = files_under(&area.path("server-root/.forklift")).into_iter()
+    let office: Vec<PathBuf> = files_under(&area.path("server-root/.forklift"))
+        .into_iter()
         .filter(|entry| entry.file_name().is_some_and(|name| name == "office"))
         .collect();
     assert_eq!(office.len(), 2, "{:?}", office);
     let copy = area.path("server-root/.forklift/trust-copy");
-    let stripped: Vec<(PathBuf, Vec<u8>)> = [trust, copy].into_iter().chain(office)
-        .map(|path| { let bytes = std::fs::read(&path).unwrap(); forklift_core::util::file_utils::remove_file(&path).unwrap(); (path, bytes) })
+    let stripped: Vec<(PathBuf, Vec<u8>)> = [trust, copy]
+        .into_iter()
+        .chain(office)
+        .map(|path| {
+            let bytes = std::fs::read(&path).unwrap();
+            forklift_core::util::file_utils::remove_file(&path).unwrap();
+            (path, bytes)
+        })
         .collect();
 
     fixture.franchise("c");
@@ -1385,7 +1554,11 @@ fn a_head_the_anchor_does_not_vouch_for_is_never_exported() {
     let main = outcome(&report["error"]["details"], "main");
     assert_eq!(main["status"], "failed", "{}", report);
     let message = main["message"].as_str().unwrap();
-    assert!(message.contains("does not verify against the trust anchor this warehouse holds"), "{}", message);
+    assert!(
+        message.contains("does not verify against the trust anchor this warehouse holds"),
+        "{}",
+        message
+    );
     assert!(message.contains(&forged), "{}", message);
     assert!(message.contains("Run \"forklift audit\""), "the pallet names its step: {}", message);
     assert_eq!(tip(&fixture.git, "main").unwrap(), mirrored);
@@ -1414,7 +1587,10 @@ fn a_tag_on_an_old_parcel_follows_the_lift_as_the_export_tag() {
     assert_eq!(lifted["mirror"]["tags"], serde_json::json!(["v1.0"]), "{}", lifted);
     let object = git_ok(&fixture.git, &["rev-parse", "refs/tags/v1.0"]);
     assert_eq!(git_ok(&fixture.git, &["cat-file", "-t", &object]), "tag");
-    assert_eq!(git_ok(&fixture.git, &["rev-parse", "refs/tags/v1.0^{commit}"]), git_ok(&fixture.git, &["rev-parse", &format!("{}^", main)]));
+    assert_eq!(
+        git_ok(&fixture.git, &["rev-parse", "refs/tags/v1.0^{commit}"]),
+        git_ok(&fixture.git, &["rev-parse", &format!("{}^", main)])
+    );
 
     let exported = area.path("exported");
     area.forklift_ok("a", &["git", "export", exported.to_str().unwrap()]);
@@ -1449,7 +1625,11 @@ fn a_tag_git_holds_differently_is_refused_and_never_forced() {
     assert_eq!(lifted["mirror"]["tags"], serde_json::json!(["v1.1"]), "{}", lifted);
     assert_eq!(lifted["mirror"]["refused_tags"][0]["name"], "v1.0", "{}", lifted);
     assert_eq!(lifted["mirror"]["skipped_tags"][0]["name"], "rc", "{}", lifted);
-    assert!(lifted["mirror"]["skipped_tags"][0]["reason"].as_str().unwrap().contains("only in case"), "{}", lifted);
+    assert!(
+        lifted["mirror"]["skipped_tags"][0]["reason"].as_str().unwrap().contains("only in case"),
+        "{}",
+        lifted
+    );
 
     let refused = area.forklift("a", &["--json", "git", "mirror"]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
@@ -1459,7 +1639,10 @@ fn a_tag_git_holds_differently_is_refused_and_never_forced() {
     assert!(message.contains("tag \"v1.0\"") && message.contains("never forced"), "{}", message);
     assert_eq!(git_ok(&fixture.git, &["rev-parse", "refs/tags/v1.0"]), main);
     // Listed rather than resolved: on a filesystem that folds case, "rc" would resolve to "RC".
-    assert_eq!(git_ok(&fixture.git, &["for-each-ref", "--format=%(refname)", "refs/tags"]), "refs/tags/RC\nrefs/tags/v1.0\nrefs/tags/v1.1");
+    assert_eq!(
+        git_ok(&fixture.git, &["for-each-ref", "--format=%(refname)", "refs/tags"]),
+        "refs/tags/RC\nrefs/tags/v1.0\nrefs/tags/v1.1"
+    );
 }
 
 /// A tag never brings history of its own: one on a parcel of a pallet the mirror does not carry is
@@ -1483,7 +1666,14 @@ fn a_tag_on_a_pallet_not_mirrored_is_left_out() {
     let report = area.json("a", &["git", "mirror"]);
     assert_eq!(report["tags"], serde_json::json!([]), "{}", report);
     assert_eq!(report["skipped_tags"][0]["name"], "f1", "{}", report);
-    assert!(report["skipped_tags"][0]["reason"].as_str().unwrap().contains("on no branch the mirror holds"), "{}", report);
+    assert!(
+        report["skipped_tags"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("on no branch the mirror holds"),
+        "{}",
+        report
+    );
     assert!(!git(&fixture.git, &["rev-parse", "--verify", "-q", "refs/tags/f1"]).status.success());
     assert_eq!(git_ok(&fixture.git, &["rev-list", "--all", "--count"]), "1");
 
@@ -1512,8 +1702,11 @@ fn a_damaged_mirror_under_a_tag_fails_the_tags() {
     area.forklift_ok("a", &["git", "mirror"]);
 
     let mirror = fixture.mirror_dir("a");
-    let commits: Vec<String> = git_ok(&mirror, &["rev-list", "--reverse", "refs/forklift/exported/main"])
-        .lines().map(str::to_string).collect();
+    let commits: Vec<String> =
+        git_ok(&mirror, &["rev-list", "--reverse", "refs/forklift/exported/main"])
+            .lines()
+            .map(str::to_string)
+            .collect();
     assert_eq!(commits.len(), 3);
     let mut parent: Option<String> = None;
     for (index, commit) in commits.iter().enumerate() {
@@ -1527,7 +1720,10 @@ fn a_damaged_mirror_under_a_tag_fails_the_tags() {
     }
     let rewritten = parent.unwrap();
     git_ok(&mirror, &["update-ref", "refs/forklift/exported/main", &rewritten]);
-    git_ok(&mirror, &["push", "-q", fixture.git.to_str().unwrap(), &format!("+{}:refs/heads/main", rewritten)]);
+    git_ok(
+        &mirror,
+        &["push", "-q", fixture.git.to_str().unwrap(), &format!("+{}:refs/heads/main", rewritten)],
+    );
 
     area.forklift_ok("a", &["tag", "create", "v0", &fixture.first]);
     area.lift("a");
@@ -1536,14 +1732,24 @@ fn a_damaged_mirror_under_a_tag_fails_the_tags() {
     let document: serde_json::Value = serde_json::from_str(&stdout(&run)).unwrap();
     let details = &document["error"]["details"];
     assert_eq!(outcome(details, "main")["status"], "up_to_date", "{}", document);
-    assert!(details["tags_error"].as_str().unwrap().contains("Delete .forklift/mirror.git"), "{}", document);
+    assert!(
+        details["tags_error"].as_str().unwrap().contains("Delete .forklift/mirror.git"),
+        "{}",
+        document
+    );
     assert!(!git(&fixture.git, &["rev-parse", "--verify", "-q", "refs/tags/v0"]).status.success());
 }
 
 /// `git export`'s `remote_left_behind`, as `(name, head)` pairs.
 fn left_behind(export: &serde_json::Value) -> Vec<(String, String)> {
-    export["remote_left_behind"].as_array().map(Vec::as_slice).unwrap_or_default().iter()
-        .map(|left| (left["name"].as_str().unwrap().to_string(), left["head"].as_str().unwrap().to_string()))
+    export["remote_left_behind"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|left| {
+            (left["name"].as_str().unwrap().to_string(), left["head"].as_str().unwrap().to_string())
+        })
         .collect()
 }
 
@@ -1562,10 +1768,16 @@ fn an_export_from_a_fresh_clone_names_each_remote_pallet_it_has_no_branch_for() 
     fixture.franchise("b");
     let export = area.json("b", &["git", "export", area.path("out").to_str().unwrap()]);
     assert_eq!(export["branches"], serde_json::json!(["main"]), "{}", export);
-    assert_eq!(left_behind(&export), [("alias".to_string(), alias), ("feature".to_string(), feature.clone())],
-        "{}", export);
+    assert_eq!(
+        left_behind(&export),
+        [("alias".to_string(), alias), ("feature".to_string(), feature.clone())],
+        "{}",
+        export
+    );
 
-    let human = stdout(&area.forklift_ok("b", &["git", "export", area.path("out-human").to_str().unwrap()]));
+    let human = stdout(
+        &area.forklift_ok("b", &["git", "export", area.path("out-human").to_str().unwrap()]),
+    );
     assert!(human.contains("warning: the export has no branch for the remote's pallet \"feature\" as it \
         stands there; \"forklift lower feature\" brings it here.\n  Then export again, into a new path.\n"),
         "{}", human);
@@ -1617,7 +1829,13 @@ fn an_export_names_the_remote_tags_and_meta_pallets_it_lacks() {
     area.forklift_ok("a", &["pallet", "create", "feature"]);
     area.stack("a", "feature.txt", "f\n", "feature work");
     area.lift("a");
-    area.forklift_ok("a", &["haul", "open", "--target", "main", "--source", "feature", "--title", "Add f", "-m", "why"]);
+    area.forklift_ok(
+        "a",
+        &[
+            "haul", "open", "--target", "main", "--source", "feature", "--title", "Add f", "-m",
+            "why",
+        ],
+    );
     area.lift("a");
     assert!(!area.path("b/.forklift/meta/haul").exists());
 
@@ -1627,10 +1845,22 @@ fn an_export_names_the_remote_tags_and_meta_pallets_it_lacks() {
     assert_eq!(export["not_exported"], serde_json::json!(["@haul"]), "{}", export);
     assert_eq!(export["tags"], serde_json::json!(["v0"]), "{}", export);
 
-    let human = stdout(&area.forklift_ok("b", &["git", "export", area.path("out-human").to_str().unwrap()]));
-    assert!(human.contains("warning: the remote's tags include some this export does not; a \
-        \"forklift lower\" of any pallet brings them here."), "{}", human);
-    assert!(human.contains("Not exported, as git has no equivalent: @haul (hauls and their reviews)."), "{}", human);
+    let human = stdout(
+        &area.forklift_ok("b", &["git", "export", area.path("out-human").to_str().unwrap()]),
+    );
+    assert!(
+        human.contains(
+            "warning: the remote's tags include some this export does not; a \
+        \"forklift lower\" of any pallet brings them here."
+        ),
+        "{}",
+        human
+    );
+    assert!(
+        human.contains("Not exported, as git has no equivalent: @haul (hauls and their reviews)."),
+        "{}",
+        human
+    );
 
     // Lowering brings the remote's tags (and its hauls) along with the pallet.
     area.forklift_ok("b", &["lower", "feature"]);
@@ -1652,8 +1882,14 @@ fn an_export_still_succeeds_and_says_so_when_the_remote_cannot_be_asked() {
     assert!(export["remote_unchecked"].as_str().is_some_and(|why| !why.is_empty()), "{}", export);
     assert!(export.get("remote_left_behind").is_none(), "{}", export);
 
-    let human = stdout(&area.forklift_ok("a", &["git", "export", area.path("out-human").to_str().unwrap()]));
-    assert!(human.contains("warning: could not ask the remote which pallets it holds"), "{}", human);
+    let human = stdout(
+        &area.forklift_ok("a", &["git", "export", area.path("out-human").to_str().unwrap()]),
+    );
+    assert!(
+        human.contains("warning: could not ask the remote which pallets it holds"),
+        "{}",
+        human
+    );
     assert!(human.contains("\"forklift pallet list --remote\" lists them."), "{}", human);
 }
 
@@ -1672,7 +1908,9 @@ fn an_export_without_a_remote_asks_nothing_and_counts_parked_work() {
     assert!(export.get("remote_unchecked").is_none(), "{}", export);
     assert_eq!(export["not_exported"], serde_json::json!([]), "{}", export);
 
-    let human = stdout(&area.forklift_ok("a", &["git", "export", area.path("out-human").to_str().unwrap()]));
+    let human = stdout(
+        &area.forklift_ok("a", &["git", "export", area.path("out-human").to_str().unwrap()]),
+    );
     assert!(human.contains("warning: 1 parked parcel(s) were not exported."), "{}", human);
     assert!(!human.contains("Not exported, as git has no equivalent"), "{}", human);
 
@@ -1706,18 +1944,25 @@ fn a_mirror_leaves_out_a_file_whose_redaction_is_applied_even_under_a_reused_fol
     area.stack("a", "other/secret.env", "TOKEN=hunter2\n", "leak");
     let leak = area.lift("a")["head"].as_str().unwrap().to_string();
     let leaked = tip(&fixture.git, "main").unwrap();
-    assert!(git_ok(&fixture.git, &["ls-tree", "-r", "--name-only", &leaked]).contains("other/secret.env"));
+    assert!(
+        git_ok(&fixture.git, &["ls-tree", "-r", "--name-only", &leaked])
+            .contains("other/secret.env")
+    );
 
     // Lifted without mirroring: the change still carries the file, in a folder it did not touch.
     area.forklift_ok("a", &["config", "set", "mirror.auto", "off"]);
     area.stack("a", "code.txt", "v2\n", "change");
-    let change = std::fs::read_to_string(area.path("a/.forklift/pallets/main")).unwrap().trim().to_string();
+    let change =
+        std::fs::read_to_string(area.path("a/.forklift/pallets/main")).unwrap().trim().to_string();
     forklift_core::util::file_utils::remove_file(area.path("a/other/secret.env")).unwrap();
     area.forklift_ok("a", &["load", "."]);
     area.forklift_ok("a", &["stack", "-m", "take the leak out"]);
     area.lift("a");
 
-    let recorded = area.json("a", &["redact", "record", &format!("{}:other/secret.env", leak), "-m", "leaked token"]);
+    let recorded = area.json(
+        "a",
+        &["redact", "record", &format!("{}:other/secret.env", leak), "-m", "leaked token"],
+    );
     let hash = recorded["hash"].as_str().unwrap().to_string();
     area.lift("a");
     // The server settles the apply after it answers the write, so its report may lag the lift.
@@ -1739,9 +1984,14 @@ fn a_mirror_leaves_out_a_file_whose_redaction_is_applied_even_under_a_reused_fol
     let tip_commit = tip(&fixture.git, "main").unwrap();
     let change_commit = git_ok(&fixture.git, &["rev-parse", &format!("{}^", tip_commit)]);
     assert_eq!(last_line(&fixture.git, &change_commit), parcel_line(&change));
-    assert_eq!(main["redacted"], serde_json::json!([
-        { "path": "other/secret.env", "hash": hash, "parcels": [change] }
-    ]), "{}", mirrored);
+    assert_eq!(
+        main["redacted"],
+        serde_json::json!([
+            { "path": "other/secret.env", "hash": hash, "parcels": [change] }
+        ]),
+        "{}",
+        mirrored
+    );
     assert_eq!(git_ok(&fixture.git, &["ls-tree", "-r", "--name-only", &change_commit]), "code.txt");
     assert_eq!(git_ok(&fixture.git, &["rev-parse", &format!("{}^", change_commit)]), leaked);
 }

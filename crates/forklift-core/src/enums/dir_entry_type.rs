@@ -39,11 +39,11 @@ pub enum DirEntryType {
 impl Display for DirEntryType {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let type_str = match self {
-            DirEntryType::Normal            => "Normal",
-            DirEntryType::Executable        => "Executable",
-            DirEntryType::SymbolicLink      => "Symbolic Link",
-            DirEntryType::Tree              => "Tree",
-            DirEntryType::NormalChunked     => "Normal (chunked)",
+            DirEntryType::Normal => "Normal",
+            DirEntryType::Executable => "Executable",
+            DirEntryType::SymbolicLink => "Symbolic Link",
+            DirEntryType::Tree => "Tree",
+            DirEntryType::NormalChunked => "Normal (chunked)",
             DirEntryType::ExecutableChunked => "Executable (chunked)",
         };
 
@@ -90,7 +90,7 @@ impl DirEntryType {
     /// `ExecutableChunked` → `Executable`, everything else unchanged).
     pub fn on_disk_kind(&self) -> DirEntryType {
         match self {
-            DirEntryType::NormalChunked     => DirEntryType::Normal,
+            DirEntryType::NormalChunked => DirEntryType::Normal,
             DirEntryType::ExecutableChunked => DirEntryType::Executable,
             other => *other,
         }
@@ -104,7 +104,7 @@ impl DirEntryType {
     /// The chunked entry type for a plain file, or `self` for anything not chunkable.
     pub fn to_chunked(&self) -> DirEntryType {
         match self {
-            DirEntryType::Normal     => DirEntryType::NormalChunked,
+            DirEntryType::Normal => DirEntryType::NormalChunked,
             DirEntryType::Executable => DirEntryType::ExecutableChunked,
             other => *other,
         }
@@ -116,11 +116,11 @@ impl DirEntryType {
     /// The code of the entry type.
     pub fn get_code(&self) -> u64 {
         match self {
-            DirEntryType::Normal            => CODE_TYPE_NORMAL,
-            DirEntryType::Executable        => CODE_TYPE_EXECUTABLE,
-            DirEntryType::SymbolicLink      => CODE_TYPE_SYMBOLIC_LINK,
-            DirEntryType::Tree              => CODE_TYPE_TREE,
-            DirEntryType::NormalChunked     => CODE_TYPE_NORMAL_CHUNKED,
+            DirEntryType::Normal => CODE_TYPE_NORMAL,
+            DirEntryType::Executable => CODE_TYPE_EXECUTABLE,
+            DirEntryType::SymbolicLink => CODE_TYPE_SYMBOLIC_LINK,
+            DirEntryType::Tree => CODE_TYPE_TREE,
+            DirEntryType::NormalChunked => CODE_TYPE_NORMAL_CHUNKED,
             DirEntryType::ExecutableChunked => CODE_TYPE_EXECUTABLE_CHUNKED,
         }
     }
@@ -135,11 +135,11 @@ impl DirEntryType {
     /// * `Err(String)`      - If the code does not match any entry type.
     pub fn from_code(code: u64) -> Result<Self, String> {
         match code {
-            CODE_TYPE_NORMAL            => Ok(DirEntryType::Normal),
-            CODE_TYPE_EXECUTABLE        => Ok(DirEntryType::Executable),
-            CODE_TYPE_SYMBOLIC_LINK     => Ok(DirEntryType::SymbolicLink),
-            CODE_TYPE_TREE              => Ok(DirEntryType::Tree),
-            CODE_TYPE_NORMAL_CHUNKED    => Ok(DirEntryType::NormalChunked),
+            CODE_TYPE_NORMAL => Ok(DirEntryType::Normal),
+            CODE_TYPE_EXECUTABLE => Ok(DirEntryType::Executable),
+            CODE_TYPE_SYMBOLIC_LINK => Ok(DirEntryType::SymbolicLink),
+            CODE_TYPE_TREE => Ok(DirEntryType::Tree),
+            CODE_TYPE_NORMAL_CHUNKED => Ok(DirEntryType::NormalChunked),
             CODE_TYPE_EXECUTABLE_CHUNKED => Ok(DirEntryType::ExecutableChunked),
             _ => Err(format!("Directory entry type with code \"{}\" not found.", code)),
         }
@@ -152,13 +152,14 @@ impl DirEntryType {
     /// * `String` - The name of the entry type.
     pub fn get_name_for_peek(&self) -> String {
         match self {
-            DirEntryType::Normal            => "normal    ",
-            DirEntryType::Executable        => "executable",
-            DirEntryType::SymbolicLink      => "symlink   ",
-            DirEntryType::Tree              => "tree      ",
-            DirEntryType::NormalChunked     => "chunked   ",
+            DirEntryType::Normal => "normal    ",
+            DirEntryType::Executable => "executable",
+            DirEntryType::SymbolicLink => "symlink   ",
+            DirEntryType::Tree => "tree      ",
+            DirEntryType::NormalChunked => "chunked   ",
             DirEntryType::ExecutableChunked => "chunked-x ",
-        }.to_string()
+        }
+        .to_string()
     }
 }
 

@@ -38,7 +38,11 @@ pub enum FillError {
 impl std::fmt::Display for FillError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            FillError::NotCapped => write!(f, "{} bytes written and the volume is not full: not a capped volume", MAX_BALLAST),
+            FillError::NotCapped => write!(
+                f,
+                "{} bytes written and the volume is not full: not a capped volume",
+                MAX_BALLAST
+            ),
             FillError::Io(error) => write!(f, "{}", error),
         }
     }
@@ -89,7 +93,8 @@ fn fill_file(mut file: std::fs::File, leave: u64, cap: u64) -> Result<u64, Optio
 
 /// Whether a write failed because the volume is full: ENOSPC, or a quota the volume enforces.
 fn is_full(error: &std::io::Error) -> bool {
-    matches!(error.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded) || error.raw_os_error() == Some(28)
+    matches!(error.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded)
+        || error.raw_os_error() == Some(28)
 }
 
 /// The free-space points a disk-full fault runs at, given what the faulted command's lines consume
@@ -124,27 +129,54 @@ pub const NOT_SET: &str = "the condition no longer held once the faulted command
 /// that landed under a condition that did not hold are refused as a fault that never happened.
 #[allow(clippy::too_many_arguments)]
 fn under(
-    scenario: &Scenario, corpus: &Corpus, programs: &Programs, scratch: &Scratch, environment: &Environment, limit: Duration,
-    lift: &str, set: impl FnOnce(&Context) -> Result<Box<dyn FnOnce() -> Result<bool, RunError>>, RunError>,
+    scenario: &Scenario,
+    corpus: &Corpus,
+    programs: &Programs,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+    lift: &str,
+    set: impl FnOnce(&Context) -> Result<Box<dyn FnOnce() -> Result<bool, RunError>>, RunError>,
 ) -> Result<Graded, RunError> {
-    let built = runner::build(scenario, corpus, Tool::Forklift, &programs.forklift, programs.server.as_deref(), scratch, environment, limit, None)?;
+    let built = runner::build(
+        scenario,
+        corpus,
+        Tool::Forklift,
+        &programs.forklift,
+        programs.server.as_deref(),
+        scratch,
+        environment,
+        limit,
+        None,
+    )?;
     let corpus = &scenario.corpus(corpus);
     let (expected, index) = faulted::expected(scenario, corpus, &built, Warehouse::Client)?;
     let context = Context {
-        tool: Tool::Forklift, corpus, programs, scratch, environment, limit, then: &scenario.then, url: built.url(), host: built.host.as_ref(),
-        scope: scenario.scope(), via_host: false, history: None,
+        tool: Tool::Forklift,
+        corpus,
+        programs,
+        scratch,
+        environment,
+        limit,
+        then: &scenario.then,
+        url: built.url(),
+        host: built.host.as_ref(),
+        scope: scenario.scope(),
+        via_host: false,
+        history: None,
     };
-    let mut graded = faulted::grade_after(&context, &expected, index, |context, steps: &mut Vec<Outcome>| {
-        context.write_snapshot(index)?;
-        let lift = set(context)?;
-        let made = context.run_lines(index, steps);
-        let held = lift()?;
-        let made = made?;
-        if made && !held {
-            return Err(RunError::Io(NOT_SET.to_string()));
-        }
-        Ok(())
-    })?;
+    let mut graded =
+        faulted::grade_after(&context, &expected, index, |context, steps: &mut Vec<Outcome>| {
+            context.write_snapshot(index)?;
+            let lift = set(context)?;
+            let made = context.run_lines(index, steps);
+            let held = lift()?;
+            let made = made?;
+            if made && !held {
+                return Err(RunError::Io(NOT_SET.to_string()));
+            }
+            Ok(())
+        })?;
     graded.recoverability.outside_knowledge.insert(0, lift.to_string());
     Ok(graded)
 }
@@ -154,23 +186,57 @@ fn under(
 /// line, the snapshot already written. A repack that frees space by its end has still consumed what
 /// its record took first. Measured between lines only: a peak inside one line, a temporary file
 /// it removes before exiting, is not seen.
-pub fn consumed(scenario: &Scenario, corpus: &Corpus, programs: &Programs, scratch: &Scratch, environment: &Environment, limit: Duration, ballast: &Path) -> Result<u64, String> {
-    let built = runner::build(scenario, corpus, Tool::Forklift, &programs.forklift, programs.server.as_deref(), scratch, environment, limit, None)
-        .map_err(|error| error.to_string())?;
+pub fn consumed(
+    scenario: &Scenario,
+    corpus: &Corpus,
+    programs: &Programs,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+    ballast: &Path,
+) -> Result<u64, String> {
+    let built = runner::build(
+        scenario,
+        corpus,
+        Tool::Forklift,
+        &programs.forklift,
+        programs.server.as_deref(),
+        scratch,
+        environment,
+        limit,
+        None,
+    )
+    .map_err(|error| error.to_string())?;
     let corpus = &scenario.corpus(corpus);
-    let (_, index) = faulted::expected(scenario, corpus, &built, Warehouse::Client).map_err(|error| error.to_string())?;
+    let (_, index) = faulted::expected(scenario, corpus, &built, Warehouse::Client)
+        .map_err(|error| error.to_string())?;
     let context = Context {
-        tool: Tool::Forklift, corpus, programs, scratch, environment, limit, then: &scenario.then, url: built.url(), host: built.host.as_ref(),
-        scope: scenario.scope(), via_host: false, history: None,
+        tool: Tool::Forklift,
+        corpus,
+        programs,
+        scratch,
+        environment,
+        limit,
+        then: &scenario.then,
+        url: built.url(),
+        host: built.host.as_ref(),
+        scope: scenario.scope(),
+        via_host: false,
+        history: None,
     };
     context.write_snapshot(index).map_err(|error| error.to_string())?;
     let free = || free_space(ballast);
     let before = free()?;
     let mut deepest = 0;
     for arguments in context.lines(index).map_err(|error| error.to_string())? {
-        let outcome = context.run(&programs.forklift, arguments, scratch.work()).map_err(|error| error.to_string())?;
+        let outcome = context
+            .run(&programs.forklift, arguments, scratch.work())
+            .map_err(|error| error.to_string())?;
         if !outcome.succeeded() {
-            return Err(format!("the faulted command refused with no fault set: {}", outcome.arguments.join(" ")));
+            return Err(format!(
+                "the faulted command refused with no fault set: {}",
+                outcome.arguments.join(" ")
+            ));
         }
         deepest = deepest.max(before.saturating_sub(free()?));
     }
@@ -213,23 +279,43 @@ fn settled(mut read: impl FnMut() -> Result<u64, String>) -> Result<u64, String>
 /// The disk-full fault: `free` bytes left on the capped volume when the faulted command's lines
 /// start, the ballast removed once they end.
 #[allow(clippy::too_many_arguments)]
-pub fn disk_full(scenario: &Scenario, corpus: &Corpus, programs: &Programs, scratch: &Scratch, environment: &Environment, limit: Duration, ballast: &Path, free: u64) -> Result<Lifted, RunError> {
-    let graded = under(scenario, corpus, programs, scratch, environment, limit, "free space on the volume (the harness removed its ballast)", |_| {
-        // Space an earlier area gave back late would arrive after the fill and leave the point
-        // with room it was not set to have: fill only once the volume has settled.
-        free_space(ballast).map_err(RunError::Io)?;
-        fill(ballast, free, MAX_BALLAST).map_err(|error| RunError::Io(error.to_string()))?;
-        let ballast = ballast.to_path_buf();
-        Ok(Box::new(move || {
-            // Held: the volume still had no more room than the point left, give or take what the
-            // fill's last writes and the volume's allocation leave unaccounted.
-            let probe = ballast.with_extension("held");
-            let room = fill(&probe, 0, MAX_BALLAST).map_err(|error| RunError::Io(format!("checking the fault held: {}", error)));
-            let _ = damage::apply(&probe, Kind::Delete, 0);
-            damage::apply(&ballast, Kind::Delete, 0).map_err(|error| RunError::Io(format!("lifting the fault: {:?}", error)))?;
-            Ok(room? <= free + HELD_SLACK)
-        }))
-    })?;
+pub fn disk_full(
+    scenario: &Scenario,
+    corpus: &Corpus,
+    programs: &Programs,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+    ballast: &Path,
+    free: u64,
+) -> Result<Lifted, RunError> {
+    let graded = under(
+        scenario,
+        corpus,
+        programs,
+        scratch,
+        environment,
+        limit,
+        "free space on the volume (the harness removed its ballast)",
+        |_| {
+            // Space an earlier area gave back late would arrive after the fill and leave the point
+            // with room it was not set to have: fill only once the volume has settled.
+            free_space(ballast).map_err(RunError::Io)?;
+            fill(ballast, free, MAX_BALLAST).map_err(|error| RunError::Io(error.to_string()))?;
+            let ballast = ballast.to_path_buf();
+            Ok(Box::new(move || {
+                // Held: the volume still had no more room than the point left, give or take what the
+                // fill's last writes and the volume's allocation leave unaccounted.
+                let probe = ballast.with_extension("held");
+                let room = fill(&probe, 0, MAX_BALLAST)
+                    .map_err(|error| RunError::Io(format!("checking the fault held: {}", error)));
+                let _ = damage::apply(&probe, Kind::Delete, 0);
+                damage::apply(&ballast, Kind::Delete, 0)
+                    .map_err(|error| RunError::Io(format!("lifting the fault: {:?}", error)))?;
+                Ok(room? <= free + HELD_SLACK)
+            }))
+        },
+    )?;
     Ok(Lifted { scenario: scenario.id.clone(), condition: format!("free {} B", free), graded })
 }
 
@@ -248,27 +334,49 @@ const HELD_SLACK: u64 = 4 << 10;
 pub const STAYS_WRITABLE: &str = "the work folder still takes a write with its write bits cleared (run as root, or folder attributes that refuse nothing)";
 
 /// The read-only fault, or None when clearing the write bits does not refuse a write here.
-pub fn read_only(scenario: &Scenario, corpus: &Corpus, programs: &Programs, scratch: &Scratch, environment: &Environment, limit: Duration) -> Result<Option<Lifted>, RunError> {
+pub fn read_only(
+    scenario: &Scenario,
+    corpus: &Corpus,
+    programs: &Programs,
+    scratch: &Scratch,
+    environment: &Environment,
+    limit: Duration,
+) -> Result<Option<Lifted>, RunError> {
     let mut writable = false;
-    let graded = under(scenario, corpus, programs, scratch, environment, limit, "make the work folder writable again", |context| {
-        let work = context.scratch.work();
-        let saved = freeze(&work).map_err(|error| RunError::Io(format!("{}: {}", work.display(), error)))?;
-        writable = takes_a_write(&work) || takes_a_write(&work.join(".forklift"));
-        if writable {
-            // Not a fault: restore and stop before the faulted command runs.
-            thaw(&saved).map_err(|error| RunError::Io(error.to_string()))?;
-            return Err(RunError::Io(STAYS_WRITABLE.to_string()));
-        }
-        Ok(Box::new(move || {
-            let held = !takes_a_write(&work) && !takes_a_write(&work.join(".forklift"));
-            thaw(&saved).map_err(|error| RunError::Io(format!("lifting the fault: {}", error)))?;
-            Ok(held)
-        }))
-    });
+    let graded = under(
+        scenario,
+        corpus,
+        programs,
+        scratch,
+        environment,
+        limit,
+        "make the work folder writable again",
+        |context| {
+            let work = context.scratch.work();
+            let saved = freeze(&work)
+                .map_err(|error| RunError::Io(format!("{}: {}", work.display(), error)))?;
+            writable = takes_a_write(&work) || takes_a_write(&work.join(".forklift"));
+            if writable {
+                // Not a fault: restore and stop before the faulted command runs.
+                thaw(&saved).map_err(|error| RunError::Io(error.to_string()))?;
+                return Err(RunError::Io(STAYS_WRITABLE.to_string()));
+            }
+            Ok(Box::new(move || {
+                let held = !takes_a_write(&work) && !takes_a_write(&work.join(".forklift"));
+                thaw(&saved)
+                    .map_err(|error| RunError::Io(format!("lifting the fault: {}", error)))?;
+                Ok(held)
+            }))
+        },
+    );
     match graded {
         Err(_) if writable => Ok(None),
         Err(error) => Err(error),
-        Ok(graded) => Ok(Some(Lifted { scenario: scenario.id.clone(), condition: "read-only".to_string(), graded })),
+        Ok(graded) => Ok(Some(Lifted {
+            scenario: scenario.id.clone(),
+            condition: "read-only".to_string(),
+            graded,
+        })),
     }
 }
 
@@ -296,7 +404,10 @@ pub fn freeze(root: &Path) -> std::io::Result<Vec<(PathBuf, std::fs::Permissions
         if let Err(error) = std::fs::set_permissions(path, frozen) {
             // Half frozen is no fault to grade and no state to leave: restore what changed.
             let _ = thaw(&saved[..done]);
-            return Err(std::io::Error::new(error.kind(), format!("{}: {}", path.display(), error)));
+            return Err(std::io::Error::new(
+                error.kind(),
+                format!("{}: {}", path.display(), error),
+            ));
         }
     }
     Ok(saved)
@@ -308,7 +419,10 @@ pub fn thaw(saved: &[(PathBuf, std::fs::Permissions)]) -> std::io::Result<()> {
     for (path, permissions) in saved.iter().rev() {
         if let Err(error) = std::fs::set_permissions(path, permissions.clone()) {
             if first.is_ok() {
-                first = Err(std::io::Error::new(error.kind(), format!("{}: {}", path.display(), error)));
+                first = Err(std::io::Error::new(
+                    error.kind(),
+                    format!("{}: {}", path.display(), error),
+                ));
             }
         }
     }
@@ -333,8 +447,14 @@ mod tests {
     use super::*;
 
     fn fresh(label: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("proof-load-conditions-{}-{}-{}", label, std::process::id(), nanos));
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "proof-load-conditions-{}-{}-{}",
+            label,
+            std::process::id(),
+            nanos
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -347,7 +467,13 @@ mod tests {
         let mut readings = [100, 140, 160, 160, 160].into_iter();
         assert_eq!(settled(|| Ok(readings.next().unwrap())), Ok(160));
         let mut moving = 0;
-        assert!(settled(|| { moving += 1; Ok(moving) }).is_err());
+        assert!(
+            settled(|| {
+                moving += 1;
+                Ok(moving)
+            })
+            .is_err()
+        );
     }
 
     /// The points are none left and three fractions of what the command needs, each once.
@@ -390,10 +516,18 @@ mod tests {
             return;
         }
         assert!(!takes_a_write(&dir.join("w/.forklift/objects")));
-        assert!(std::fs::OpenOptions::new().write(true).open(dir.join("w/.forklift/objects/a")).is_err());
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join("w/.forklift/objects/a"))
+                .is_err()
+        );
         thaw(&saved).unwrap();
         assert!(takes_a_write(&dir.join("w/.forklift/objects")));
-        assert_eq!(std::fs::metadata(dir.join("w/.forklift/objects/a")).unwrap().permissions(), before);
+        assert_eq!(
+            std::fs::metadata(dir.join("w/.forklift/objects/a")).unwrap().permissions(),
+            before
+        );
         std::fs::write(dir.join("w/.forklift/objects/a"), b"b").unwrap();
     }
 }

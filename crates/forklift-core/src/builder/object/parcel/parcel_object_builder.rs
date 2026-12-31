@@ -20,8 +20,6 @@ impl ParcelObjectBuilder {
         let version = CompactParcelVersion::latest();
         let builder_fn = version.get_builder();
 
-        ParcelObject {
-            content: builder_fn(parcel),
-        }
+        ParcelObject { content: builder_fn(parcel) }
     }
 }

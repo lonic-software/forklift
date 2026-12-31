@@ -44,14 +44,15 @@
 //! evicted too is never met by a walk, so its record is dropped, and a whole evicted history leaves
 //! only the records of its root trees and of what a kept tree still names.
 
-use std::collections::HashSet;
 use crate::util::lock_utils::{ServeLock, StoreAccessExclusive, StoreLock};
 use crate::util::progress_utils::Progress;
 use crate::util::sealed_utils::{self, At, SealOp, Tolerated};
 use crate::util::{
-    bay_utils, cache_miss, cherry_pick_utils, file_utils, gc_utils, merge_utils, object_utils, office_utils,
-    pack_utils, pallet_utils, park_utils, prune_utils, recovery_utils, redaction_utils,
+    bay_utils, cache_miss, cherry_pick_utils, file_utils, gc_utils, merge_utils, object_utils,
+    office_utils, pack_utils, pallet_utils, park_utils, prune_utils, recovery_utils,
+    redaction_utils,
 };
+use std::collections::HashSet;
 
 /// What an eviction would do, computed without changing anything (safe for a dry run).
 pub struct EvictPlan {
@@ -143,9 +144,11 @@ pub struct EvictStats {
 /// * `Err(String)`   - If an object the origin's history reaches is absent and the record does not
 ///                     hold it (damage: `heal` repairs the record first), or a local root, the
 ///                     record or the store cannot be read. Nothing is changed.
-pub fn plan_evict(held_heads: &[String],
-                  withheld: &HashSet<String>,
-                  _store_access: &StoreAccessExclusive) -> Result<EvictPlan, String> {
+pub fn plan_evict(
+    held_heads: &[String],
+    withheld: &HashSet<String>,
+    _store_access: &StoreAccessExclusive,
+) -> Result<EvictPlan, String> {
     let _unfetched = cache_miss::Unfetched::enter();
     let tolerated = sealed_utils::read_tolerated()?;
     let sealed = &tolerated.sealed;
@@ -163,7 +166,10 @@ pub fn plan_evict(held_heads: &[String],
 
     let bay_dirs = bay_utils::all_bay_state_dirs()?;
     let sources = recovery_utils::gc_root_sources(
-        &bay_dirs, bay_utils::BayReadPolicy::FailClosed, office_utils::TrustPinReadPolicy::FailClosed, recovery_utils::NotedIn::Other,
+        &bay_dirs,
+        bay_utils::BayReadPolicy::FailClosed,
+        office_utils::TrustPinReadPolicy::FailClosed,
+        recovery_utils::NotedIn::Other,
     )?;
 
     let local_parcels = sorted(gc_utils::collect_reachable_for_sweep(&sources.heads())?);
@@ -242,15 +248,19 @@ pub fn plan_evict(held_heads: &[String],
 
     // A redaction applied here is never recorded as held by the remote: the append drops it, so
     // the plan does not list it.
-    plan.to_record = plan.to_evict.iter()
+    plan.to_record = plan
+        .to_evict
+        .iter()
         .filter(|hash| !sealed.contains(hash) && !tolerated.applied.contains(hash))
-        .cloned().collect();
+        .cloned()
+        .collect();
 
     // A packed delta can stand on a loose-only object: one a read fetched again after a
     // compaction, which a later compaction then used as a path base. A damaged pack refuses the
     // whole run: its deltas cannot be read to say what they stand on, and the repack, which runs
     // without salvage, would leave it as found.
-    let loose_only: HashSet<String> = plan.to_free.iter().filter(|hash| !plan.to_drop.contains(*hash)).cloned().collect();
+    let loose_only: HashSet<String> =
+        plan.to_free.iter().filter(|hash| !plan.to_drop.contains(*hash)).cloned().collect();
     let delta_on_loose = if plan.to_evict.is_empty() {
         false
     } else {
@@ -260,7 +270,11 @@ pub fn plan_evict(held_heads: &[String],
     plan.repack = !plan.to_drop.is_empty() || delta_on_loose;
     plan.to_unseal = sealed_utils::present_recorded(sealed)?
         .into_iter()
-        .filter(|hash| checkout_keep.contains(hash) || local_keep.contains(hash) || held.withheld.contains(hash))
+        .filter(|hash| {
+            checkout_keep.contains(hash)
+                || local_keep.contains(hash)
+                || held.withheld.contains(hash)
+        })
         .collect();
 
     Ok(plan)
@@ -288,11 +302,13 @@ pub fn plan_evict(held_heads: &[String],
 /// * `Ok(EvictStats)` - What was evicted, freed, unsealed and dropped from the record.
 /// * `Err(String)`    - If the record could not be written (nothing was freed), or a free, the
 ///                      repack or the unseal failed. Either way, running `evict` again finishes.
-pub fn carry_out(plan: &EvictPlan,
-                 store_lock: &StoreLock,
-                 serve_lock: &ServeLock,
-                 store_access: &StoreAccessExclusive,
-                 progress: &Progress) -> Result<EvictStats, String> {
+pub fn carry_out(
+    plan: &EvictPlan,
+    store_lock: &StoreLock,
+    serve_lock: &ServeLock,
+    store_access: &StoreAccessExclusive,
+    progress: &Progress,
+) -> Result<EvictStats, String> {
     let _unfetched = cache_miss::Unfetched::enter();
 
     record(plan)?;
@@ -303,8 +319,9 @@ pub fn carry_out(plan: &EvictPlan,
         // Every evicted object, loose ones too: a loose one is present while the repack runs, so
         // it must not become a target or a path base either.
         let evicted: HashSet<String> = plan.to_evict.iter().cloned().collect();
-        bytes_freed += pack_utils::repack_evicting(&evicted, store_lock, serve_lock, store_access, progress)?
-            .pack_bytes_freed;
+        bytes_freed +=
+            pack_utils::repack_evicting(&evicted, store_lock, serve_lock, store_access, progress)?
+                .pack_bytes_freed;
 
         for hash in &plan.to_drop {
             if pack_utils::is_in_packs(hash)? {
@@ -321,8 +338,9 @@ pub fn carry_out(plan: &EvictPlan,
         sealed_utils::unseal(store_access, &plan.to_unseal)?.removed.len()
     };
 
-    let bounded = sealed_utils::bound(store_access, &plan.held_heads)
-        .unwrap_or_else(|error| sealed_utils::Bounded { dropped: Vec::new(), skipped: Some(error) });
+    let bounded = sealed_utils::bound(store_access, &plan.held_heads).unwrap_or_else(|error| {
+        sealed_utils::Bounded { dropped: Vec::new(), skipped: Some(error) }
+    });
 
     Ok(EvictStats {
         evicted: plan.to_evict.len() - still_packed,
@@ -340,7 +358,8 @@ fn record(plan: &EvictPlan) -> Result<(), String> {
         return Ok(());
     }
 
-    let ops: Vec<(SealOp, &str)> = plan.to_record.iter().map(|hash| (SealOp::Record, hash.as_str())).collect();
+    let ops: Vec<(SealOp, &str)> =
+        plan.to_record.iter().map(|hash| (SealOp::Record, hash.as_str())).collect();
     sealed_utils::append(&ops).map(|_| ())
 }
 
@@ -364,7 +383,11 @@ struct HeldClosure {
 ///
 /// Beside it, the walk gathers what stays for `withheld` content ([`HeldClosure::withheld`]): a
 /// tree is judged once every child is, so one naming a kept object is kept too.
-fn walk_held(parcels: &[String], sealed: &Tolerated, withheld: &HashSet<String>) -> Result<HeldClosure, String> {
+fn walk_held(
+    parcels: &[String],
+    sealed: &Tolerated,
+    withheld: &HashSet<String>,
+) -> Result<HeldClosure, String> {
     /// One step of the explicit post-order walk: a tree to expand (with the object that named it,
     /// for the error), or one whose children are all done (with every child it names, when any
     /// content is withheld).
@@ -373,7 +396,8 @@ fn walk_held(parcels: &[String], sealed: &Tolerated, withheld: &HashSet<String>)
         Finalize { hash: String, children: Vec<String> },
     }
 
-    let mut closure = HeldClosure { present: Vec::new(), seen: HashSet::new(), withheld: HashSet::new() };
+    let mut closure =
+        HeldClosure { present: Vec::new(), seen: HashSet::new(), withheld: HashSet::new() };
     let mut stack: Vec<Step> = Vec::new();
 
     for parcel in parcels.iter().rev() {
@@ -387,7 +411,9 @@ fn walk_held(parcels: &[String], sealed: &Tolerated, withheld: &HashSet<String>)
             // child met before through another tree was judged then: trees form no cycle, so it
             // was finalized before this one.
             Step::Finalize { hash, children } => {
-                if withheld.contains(&hash) || children.iter().any(|child| closure.withheld.contains(child)) {
+                if withheld.contains(&hash)
+                    || children.iter().any(|child| closure.withheld.contains(child))
+                {
                     closure.withheld.insert(hash.clone());
                 }
 
@@ -410,14 +436,17 @@ fn walk_held(parcels: &[String], sealed: &Tolerated, withheld: &HashSet<String>)
         let children = if withheld.is_empty() {
             Vec::new()
         } else {
-            tree.get_files().map(|(_, file)| file.hash.clone())
+            tree.get_files()
+                .map(|(_, file)| file.hash.clone())
                 .chain(tree.get_subtrees().map(|(_, subtree)| subtree.hash.clone()))
                 .collect()
         };
         stack.push(Step::Finalize { hash: hash.clone(), children });
 
         for (_, file) in tree.get_files() {
-            if !closure.seen.insert(file.hash.clone()) || !held_present(&file.hash, At::File, &hash, sealed)? {
+            if !closure.seen.insert(file.hash.clone())
+                || !held_present(&file.hash, At::File, &hash, sealed)?
+            {
                 continue;
             }
 
@@ -436,7 +465,9 @@ fn walk_held(parcels: &[String], sealed: &Tolerated, withheld: &HashSet<String>)
                         closure.withheld.insert(chunk.clone());
                     }
 
-                    if closure.seen.insert(chunk.clone()) && held_present(&chunk, At::Chunk, &file.hash, sealed)? {
+                    if closure.seen.insert(chunk.clone())
+                        && held_present(&chunk, At::Chunk, &file.hash, sealed)?
+                    {
                         closure.present.push(chunk);
                     }
                 }
@@ -499,14 +530,20 @@ fn walk_local(parcels: &[String], held: &HashSet<String>) -> Result<usize, Strin
         let tree = object_utils::load_tree(&hash)?;
 
         for (_, file) in tree.get_files() {
-            if held.contains(&file.hash) || !seen.insert(file.hash.clone()) || !file_utils::is_present_for_sweep(&file.hash)? {
+            if held.contains(&file.hash)
+                || !seen.insert(file.hash.clone())
+                || !file_utils::is_present_for_sweep(&file.hash)?
+            {
                 continue;
             }
 
             present += 1;
             if file.item_type.is_chunked() {
                 for chunk in object_utils::recipe_chunk_hashes(&file.hash)? {
-                    if !held.contains(&chunk) && seen.insert(chunk.clone()) && file_utils::is_present_for_sweep(&chunk)? {
+                    if !held.contains(&chunk)
+                        && seen.insert(chunk.clone())
+                        && file_utils::is_present_for_sweep(&chunk)?
+                    {
                         present += 1;
                     }
                 }
@@ -598,7 +635,8 @@ mod tests {
     use std::path::PathBuf;
 
     fn store_access() -> StoreAccessExclusive {
-        crate::util::lock_utils::StoreAccessLock::try_exclusive().expect("no other holder in a test root")
+        crate::util::lock_utils::StoreAccessLock::try_exclusive()
+            .expect("no other holder in a test root")
     }
 
     /// [`carry_out`] under the store and serve locks `evict` takes, acquired here.
@@ -620,12 +658,17 @@ mod tests {
             let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
             let root = std::env::temp_dir().join(format!(
-                "forklift-evict-test-{}-{}-{}", name, std::process::id(), id
+                "forklift-evict-test-{}-{}-{}",
+                name,
+                std::process::id(),
+                id
             ));
             let _ = crate::util::file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Cache);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Cache,
+            );
             pallet_utils::create_position_if_not_exists().unwrap();
 
             Scratch { _scope: scope, root }
@@ -639,7 +682,8 @@ mod tests {
     }
 
     fn store_blob(content: &str) -> String {
-        let mut object = LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
+        let mut object =
+            LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
         object.store().unwrap();
         object.hash
     }
@@ -672,7 +716,8 @@ mod tests {
             pallet_utils::get_pallet_head("main").unwrap().as_deref(),
             parcel,
             &pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
     }
 
     fn present(hash: &str) -> bool {
@@ -700,11 +745,13 @@ mod tests {
         let a = store_blob("a\n");
         let shared = store_blob("shared\n");
         let dir = store_tree(&[("shared.txt", &shared, DirEntryType::Normal)]);
-        let held_root = store_tree(&[("a.txt", &a, DirEntryType::Normal), ("dir", &dir, DirEntryType::Tree)]);
+        let held_root =
+            store_tree(&[("a.txt", &a, DirEntryType::Normal), ("dir", &dir, DirEntryType::Tree)]);
         let held = store_parcel(&held_root, Vec::new());
 
         let b = store_blob("b\n");
-        let local_root = store_tree(&[("b.txt", &b, DirEntryType::Normal), ("dir", &dir, DirEntryType::Tree)]);
+        let local_root =
+            store_tree(&[("b.txt", &b, DirEntryType::Normal), ("dir", &dir, DirEntryType::Tree)]);
         let local = store_parcel(&local_root, vec![held.clone()]);
         set_main(&local);
         position(None);
@@ -723,10 +770,17 @@ mod tests {
         let freed: HashSet<&String> = plan.to_free.iter().collect();
         assert_eq!(freed, [&h.held_root, &h.a, &h.dir, &h.shared].into_iter().collect());
         let at = |hash: &String| plan.to_free.iter().position(|x| x == hash).unwrap();
-        assert!(at(&h.shared) < at(&h.dir) && at(&h.dir) < at(&h.held_root) && at(&h.a) < at(&h.held_root));
+        assert!(
+            at(&h.shared) < at(&h.dir)
+                && at(&h.dir) < at(&h.held_root)
+                && at(&h.a) < at(&h.held_root)
+        );
         assert_eq!(plan.to_record, plan.to_free, "nothing was recorded before");
         assert_eq!(plan.not_held, 2, "the local root tree and b.txt only local history reaches");
-        assert_eq!((plan.kept_for_checkouts, plan.kept_local, plan.to_drop.len(), plan.heads_not_lowered), (0, 0, 0, 0));
+        assert_eq!(
+            (plan.kept_for_checkouts, plan.kept_local, plan.to_drop.len(), plan.heads_not_lowered),
+            (0, 0, 0, 0)
+        );
 
         let stats = carry(&plan, &hold).unwrap();
         assert_eq!(stats.evicted, 4);
@@ -755,7 +809,10 @@ mod tests {
 
         let film = store_blob("film\n");
         let beside = store_blob("beside\n");
-        let inner = store_tree(&[("film.bin", &film, DirEntryType::Normal), ("beside.txt", &beside, DirEntryType::Normal)]);
+        let inner = store_tree(&[
+            ("film.bin", &film, DirEntryType::Normal),
+            ("beside.txt", &beside, DirEntryType::Normal),
+        ]);
         let deep = store_tree(&[("inner", &inner, DirEntryType::Tree)]);
 
         let lone_chunk = store_chunk(b"lone");
@@ -788,8 +845,14 @@ mod tests {
         let plan = plan_evict(&[held.clone()], &withheld, &hold).unwrap();
 
         let evicted: HashSet<&String> = plan.to_evict.iter().collect();
-        assert_eq!(evicted, [&beside, &a, &other_recipe, &other_chunk, &gone_dir].into_iter().collect());
-        assert_eq!(plan.kept_withheld, 7, "film, inner, deep, the recipe, both its chunks and the root tree");
+        assert_eq!(
+            evicted,
+            [&beside, &a, &other_recipe, &other_chunk, &gone_dir].into_iter().collect()
+        );
+        assert_eq!(
+            plan.kept_withheld, 7,
+            "film, inner, deep, the recipe, both its chunks and the root tree"
+        );
         assert_eq!((plan.kept_for_checkouts, plan.kept_local), (0, 0));
 
         carry(&plan, &hold).unwrap();
@@ -801,7 +864,11 @@ mod tests {
         // Without a withholding the same history frees them all.
         let plan = plan_evict(&[held], &HashSet::new(), &hold).unwrap();
         assert_eq!(plan.kept_withheld, 0);
-        assert!(plan.to_evict.contains(&film) && plan.to_evict.contains(&root) && plan.to_evict.contains(&shared_chunk));
+        assert!(
+            plan.to_evict.contains(&film)
+                && plan.to_evict.contains(&root)
+                && plan.to_evict.contains(&shared_chunk)
+        );
     }
 
     #[test]
@@ -814,7 +881,10 @@ mod tests {
 
         let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
 
-        assert_eq!(plan.to_free.iter().collect::<HashSet<_>>(), [&h.held_root, &h.a].into_iter().collect());
+        assert_eq!(
+            plan.to_free.iter().collect::<HashSet<_>>(),
+            [&h.held_root, &h.a].into_iter().collect()
+        );
         assert_eq!(plan.kept_for_checkouts, 2, "dir and shared.txt, which the base tree holds");
         assert_eq!(plan.to_unseal, vec![h.dir.clone()]);
 
@@ -828,7 +898,11 @@ mod tests {
     fn metadata_parcel(content: &str) -> (String, String) {
         let inner = store_blob(content);
         let meta_dir = store_tree(&[("record", &inner, DirEntryType::Normal)]);
-        let root = store_tree(&[(crate::globals::FOLDER_NAME_FORKLIFT_ROOT, &meta_dir, DirEntryType::Tree)]);
+        let root = store_tree(&[(
+            crate::globals::FOLDER_NAME_FORKLIFT_ROOT,
+            &meta_dir,
+            DirEntryType::Tree,
+        )]);
         (store_parcel(&root, Vec::new()), root)
     }
 
@@ -837,7 +911,13 @@ mod tests {
     fn plan_keeps_a_meta_pallets_history_in_full() {
         let _scratch = Scratch::new("meta-ref");
         let (parcel, _) = metadata_parcel("office\n");
-        pallet_utils::update_meta_pallet_head(crate::util::kv_utils::KV_PALLET_NAME, None, &parcel, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_meta_pallet_head(
+            crate::util::kv_utils::KV_PALLET_NAME,
+            None,
+            &parcel,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         let hold = store_access();
 
         let plan = plan_evict(&[parcel], &HashSet::new(), &hold).unwrap();
@@ -853,9 +933,14 @@ mod tests {
         let (old, old_root) = metadata_parcel("old\n");
         let adopted = store_parcel(&store_tree(&[]), vec![old.clone()]);
         office_utils::write_trust_anchor(&office_utils::TrustAnchor {
-            genesis: "c".repeat(64), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: Some(adopted.clone()),
+            genesis: "c".repeat(64),
+            enabled_at: 1,
+            boundary: Vec::new(),
+            prior_genesis: None,
+            adopts: Some(adopted.clone()),
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
         let hold = store_access();
 
         let plan = plan_evict(&[adopted], &HashSet::new(), &hold).unwrap();
@@ -932,7 +1017,9 @@ mod tests {
     /// Text that barely compresses, so a delta between two versions beats a full record, ending in
     /// `tail`.
     fn version(tail: &str) -> String {
-        let lines: String = (0..200).map(|line| format!("{}\n", blake3::hash(format!("line {}", line).as_bytes()).to_hex())).collect();
+        let lines: String = (0..200)
+            .map(|line| format!("{}\n", blake3::hash(format!("line {}", line).as_bytes()).to_hex()))
+            .collect();
         format!("{}{}\n", lines, tail)
     }
 
@@ -940,13 +1027,28 @@ mod tests {
     fn pack_blob(content: &str, base: Option<(&str, &str)>) -> String {
         let object = LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
         let built_base = base.map(|(hash, bytes)| {
-            (hash, LooseObjectBuilder::build_blob(&Blob { content: bytes.as_bytes().to_vec() }).content)
+            (
+                hash,
+                LooseObjectBuilder::build_blob(&Blob { content: bytes.as_bytes().to_vec() })
+                    .content,
+            )
         });
         let mut ingest = pack_utils::StoreIngest::new().unwrap();
-        let stored = ingest.store_with_base(&object, built_base.as_ref().map(|(hash, bytes)| {
-            pack_utils::IngestBase { hash, bytes, depth: 0 }
-        })).unwrap();
-        assert_eq!(matches!(stored, pack_utils::IngestStored::Delta { .. }), base.is_some(), "the fixture's shape");
+        let stored = ingest
+            .store_with_base(
+                &object,
+                built_base.as_ref().map(|(hash, bytes)| pack_utils::IngestBase {
+                    hash,
+                    bytes,
+                    depth: 0,
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            matches!(stored, pack_utils::IngestStored::Delta { .. }),
+            base.is_some(),
+            "the fixture's shape"
+        );
         ingest.finish().unwrap();
         object.hash
     }
@@ -1011,8 +1113,15 @@ mod tests {
         let hold = store_access();
 
         let plan = plan_evict(&[f.held.clone()], &HashSet::new(), &hold).unwrap();
-        assert!(plan.to_drop.contains(&f.v[0]) && plan.to_drop.contains(&f.v[1]), "{:?}", plan.to_drop);
-        assert!(!plan.to_free.contains(&f.v[0]) && !plan.to_free.contains(&f.v[1]), "neither is loose");
+        assert!(
+            plan.to_drop.contains(&f.v[0]) && plan.to_drop.contains(&f.v[1]),
+            "{:?}",
+            plan.to_drop
+        );
+        assert!(
+            !plan.to_free.contains(&f.v[0]) && !plan.to_free.contains(&f.v[1]),
+            "neither is loose"
+        );
 
         let stats = carry(&plan, &hold).unwrap();
         assert_eq!((stats.evicted, stats.still_packed), (plan.to_evict.len(), 0));
@@ -1020,20 +1129,33 @@ mod tests {
 
         let record = sealed_utils::read_sealed().unwrap();
         for evicted in [&f.v[0], &f.v[1]] {
-            assert!(!pack_utils::is_in_packs(evicted).unwrap() && read_fresh(evicted).is_err(), "{} is gone", evicted);
+            assert!(
+                !pack_utils::is_in_packs(evicted).unwrap() && read_fresh(evicted).is_err(),
+                "{} is gone",
+                evicted
+            );
         }
         for root in &f.roots[..2] {
-            assert!(record.contains(root), "the evicted root {} stays recorded under its parcel", root);
+            assert!(
+                record.contains(root),
+                "the evicted root {} stays recorded under its parcel",
+                root
+            );
         }
         for kept in [2, 3] {
             let bytes = read_fresh(&f.v[kept]).unwrap_or_else(|e| panic!("v{} reads: {}", kept, e));
-            let expected = LooseObjectBuilder::build_blob(&Blob { content: f.text[kept].as_bytes().to_vec() }).content;
+            let expected =
+                LooseObjectBuilder::build_blob(&Blob { content: f.text[kept].as_bytes().to_vec() })
+                    .content;
             assert!(bytes == expected, "v{} reads back as written", kept);
             read_fresh(&f.roots[kept]).unwrap_or_else(|e| panic!("root {} reads: {}", kept, e));
         }
 
         let again = plan_evict(&[f.held.clone()], &HashSet::new(), &hold).unwrap();
-        assert!(again.to_evict.is_empty() && again.to_drop.is_empty(), "a second run has nothing to do");
+        assert!(
+            again.to_evict.is_empty() && again.to_drop.is_empty(),
+            "a second run has nothing to do"
+        );
     }
 
     /// A kept packed delta whose base only a loose copy holds survives that copy's eviction: a
@@ -1056,13 +1178,20 @@ mod tests {
         let hold = store_access();
 
         let plan = plan_evict(&[held.clone()], &HashSet::new(), &hold).unwrap();
-        assert!(plan.to_drop.is_empty() && plan.to_free.contains(&held_blob), "sanity: the base is loose only");
+        assert!(
+            plan.to_drop.is_empty() && plan.to_free.contains(&held_blob),
+            "sanity: the base is loose only"
+        );
         assert!(plan.repack, "a packed delta stands on it");
 
         carry(&plan, &hold).unwrap();
         assert!(read_fresh(&held_blob).is_err(), "the base is evicted");
-        let expected = LooseObjectBuilder::build_blob(&Blob { content: text[1].as_bytes().to_vec() }).content;
-        assert!(read_fresh(&local_blob).unwrap() == expected, "the kept delta reads back as written");
+        let expected =
+            LooseObjectBuilder::build_blob(&Blob { content: text[1].as_bytes().to_vec() }).content;
+        assert!(
+            read_fresh(&local_blob).unwrap() == expected,
+            "the kept delta reads back as written"
+        );
     }
 
     /// An evictable object both loose and packed loses both copies: the loose one is freed, the
@@ -1082,7 +1211,10 @@ mod tests {
         let hold = store_access();
 
         let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
-        assert!(plan.to_free.contains(&h.a) && plan.to_drop.contains(&h.a), "both copies are planned");
+        assert!(
+            plan.to_free.contains(&h.a) && plan.to_drop.contains(&h.a),
+            "both copies are planned"
+        );
         assert_eq!(plan.to_free, vec![h.a.clone()], "every other object is packed only");
 
         carry(&plan, &hold).unwrap();
@@ -1099,13 +1231,16 @@ mod tests {
     fn bytes_freed_counts_a_drop_while_the_repack_packs_kept_loose_content() {
         let _scratch = Scratch::new("bytes-freed");
         let held_blob = pack_blob(&version("held"), None);
-        let pack_bytes: u64 = std::fs::read_dir(pack_utils::pack_folder()).unwrap()
+        let pack_bytes: u64 = std::fs::read_dir(pack_utils::pack_folder())
+            .unwrap()
             .map(|entry| entry.unwrap().metadata().unwrap().len())
             .sum();
         let held_root = store_tree(&[("f.txt", &held_blob, DirEntryType::Normal)]);
         let held = store_parcel(&held_root, Vec::new());
         let local_text: String = (0..2000)
-            .map(|line| format!("{}\n", blake3::hash(format!("local {}", line).as_bytes()).to_hex()))
+            .map(|line| {
+                format!("{}\n", blake3::hash(format!("local {}", line).as_bytes()).to_hex())
+            })
             .collect();
         let local_blob = store_blob(&local_text);
         let local_root = store_tree(&[("f.txt", &local_blob, DirEntryType::Normal)]);
@@ -1114,10 +1249,21 @@ mod tests {
         let hold = store_access();
 
         let plan = plan_evict(&[held.clone()], &HashSet::new(), &hold).unwrap();
-        assert!(plan.to_drop.contains(&held_blob) && plan.repack, "sanity: the held blob is dropped");
+        assert!(
+            plan.to_drop.contains(&held_blob) && plan.repack,
+            "sanity: the held blob is dropped"
+        );
         let stats = carry(&plan, &hold).unwrap();
-        assert!(stats.bytes_freed * 2 >= pack_bytes, "{} freed, the dropped pack held {}", stats.bytes_freed, pack_bytes);
-        assert!(present(&local_blob) && !file_utils::loose_dentry_exists(&local_blob).unwrap(), "sanity: packed");
+        assert!(
+            stats.bytes_freed * 2 >= pack_bytes,
+            "{} freed, the dropped pack held {}",
+            stats.bytes_freed,
+            pack_bytes
+        );
+        assert!(
+            present(&local_blob) && !file_utils::loose_dentry_exists(&local_blob).unwrap(),
+            "sanity: packed"
+        );
     }
 
     /// An incremental compaction reports no pack bytes freed, though the pack it writes holds less
@@ -1152,12 +1298,15 @@ mod tests {
     fn an_unreadable_pack_refuses_the_plan() {
         pack_utils::tests::for_each_unreadable(|how| {
             for packed in [false, true] {
-                let _scratch = Scratch::new(if packed { "damaged-packed" } else { "damaged-loose" });
+                let _scratch =
+                    Scratch::new(if packed { "damaged-packed" } else { "damaged-loose" });
                 let held = if packed { versions().held } else { history().held };
                 pack_utils::tests::pack_as_unreadable(&store_blob("stray\n"), how);
                 let hold = store_access();
 
-                let Err(error) = plan_evict(&[held], &HashSet::new(), &hold) else { return Some(format!("{:?} packed {}: must refuse", how, packed)) };
+                let Err(error) = plan_evict(&[held], &HashSet::new(), &hold) else {
+                    return Some(format!("{:?} packed {}: must refuse", how, packed));
+                };
                 if !error.contains("nothing was changed") {
                     return Some(format!("{:?} packed {}: {}", how, packed, error));
                 }
@@ -1199,7 +1348,12 @@ mod tests {
         carry(&plan, &hold).unwrap();
 
         for (parcel, seed) in [(&h.held, 1), (&h.local, 2)] {
-            assert_eq!(crate::util::sign_utils::load_raw_parcel_signature(parcel).unwrap(), Some(signature(seed)), "{}", parcel);
+            assert_eq!(
+                crate::util::sign_utils::load_raw_parcel_signature(parcel).unwrap(),
+                Some(signature(seed)),
+                "{}",
+                parcel
+            );
         }
     }
 
@@ -1231,7 +1385,11 @@ mod tests {
         assert_eq!((stats.record_dropped, stats.record_bound_skipped.as_deref()), (2, None));
         assert_record(&[&h.held_root, &h.dir], "after the bound");
         let bytes = std::fs::read(sealed_utils::sealed_path()).unwrap();
-        assert_eq!(bytes.len(), sealed_utils::header_bytes().len() + sealed_utils::frame_len(2), "one compacted frame of two entries");
+        assert_eq!(
+            bytes.len(),
+            sealed_utils::header_bytes().len() + sealed_utils::frame_len(2),
+            "one compacted frame of two entries"
+        );
     }
 
     /// A bound that cannot run fails nothing the run already did: the bay's position is unreadable
@@ -1263,7 +1421,10 @@ mod tests {
         assert_eq!(stats.record_dropped, 0);
         let skipped = stats.record_bound_skipped.expect("the bound reports why it did not run");
         assert!(skipped.contains("position"), "{}", skipped);
-        assert!(!file_utils::is_present_for_sweep(&h.held_root).unwrap(), "the root tree is still freed");
+        assert!(
+            !file_utils::is_present_for_sweep(&h.held_root).unwrap(),
+            "the root tree is still freed"
+        );
     }
 
     /// A refill of the evicted root tree records its children again before its own record goes:
@@ -1301,7 +1462,8 @@ mod tests {
         crate::util::file_utils::remove_file(PathBuf::from(folder).join(file)).unwrap();
         let hold = store_access();
 
-        let stats = carry(&plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap(), &hold).unwrap();
+        let stats =
+            carry(&plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap(), &hold).unwrap();
 
         let skipped = stats.record_bound_skipped.expect("the bound is skipped");
         assert!(skipped.contains(&h.b) && skipped.contains(&h.local_root), "{}", skipped);
@@ -1327,7 +1489,8 @@ mod tests {
         crate::util::file_utils::remove_file(PathBuf::from(folder).join(file)).unwrap();
         let staged_dir = store_tree(&[("kid.txt", &kid, DirEntryType::Normal)]);
         crate::util::gc_utils::tests::plant_staged_shard(
-            "b", &[("s.txt", &staged, DirEntryType::Normal), ("d", &staged_dir, DirEntryType::Tree)],
+            "b",
+            &[("s.txt", &staged, DirEntryType::Normal), ("d", &staged_dir, DirEntryType::Tree)],
         );
 
         // Named by the caller: a ref refuses a head whose history is incomplete.
@@ -1342,7 +1505,8 @@ mod tests {
             (SealOp::Record, parent.as_str()),
             (SealOp::Record, stray.as_str()),
             (SealOp::Record, gone.as_str()),
-        ]).unwrap();
+        ])
+        .unwrap();
         let hold = store_access();
 
         let bounded = sealed_utils::bound(&hold, &[parcel]).unwrap();
@@ -1370,7 +1534,11 @@ mod tests {
         let hold = store_access();
 
         let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
-        assert!(!plan.to_free.contains(&h.shared) && plan.to_free.contains(&h.dir), "{:?}", plan.to_free);
+        assert!(
+            !plan.to_free.contains(&h.shared) && plan.to_free.contains(&h.dir),
+            "{:?}",
+            plan.to_free
+        );
         assert!(!plan.to_record.contains(&h.shared), "{:?}", plan.to_record);
 
         carry(&plan, &hold).unwrap();
@@ -1390,7 +1558,11 @@ mod tests {
 
         let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
         assert!(plan.to_evict.contains(&h.shared), "{:?}", plan.to_evict);
-        assert!(!plan.to_record.contains(&h.shared) && plan.to_record.contains(&h.dir), "{:?}", plan.to_record);
+        assert!(
+            !plan.to_record.contains(&h.shared) && plan.to_record.contains(&h.dir),
+            "{:?}",
+            plan.to_record
+        );
 
         carry(&plan, &hold).unwrap();
         let record = sealed_utils::read_sealed().unwrap();
@@ -1409,7 +1581,11 @@ mod tests {
         let hold = store_access();
 
         let plan = plan_evict(&[h.held.clone()], &HashSet::new(), &hold).unwrap();
-        assert!(!plan.to_evict.contains(&h.dir) && plan.to_evict.contains(&h.shared), "{:?}", plan.to_evict);
+        assert!(
+            !plan.to_evict.contains(&h.dir) && plan.to_evict.contains(&h.shared),
+            "{:?}",
+            plan.to_evict
+        );
     }
 
     /// The bound walks past an absence an applied redaction names, as it walks past a recorded one,

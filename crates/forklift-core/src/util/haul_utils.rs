@@ -22,18 +22,17 @@
 //! Scope: intra-warehouse (pallet → pallet); reviews are recorded but merging is not gated on
 //! them.
 
-use std::collections::BTreeMap;
-use chrono::Utc;
-use crate::util::cell_value::Table;
 use crate::model::operator::Operator;
+use crate::util::cell_value::Table;
 use crate::util::manifest_utils::operator_leaf;
 use crate::util::meta_tree::{
-    MetaCheckError, broken,
-    self, CellChange, CellEdit, CellEnvelope, CellRead, KeepSide, MetaKind, MetaState, MetaWriter,
-    PalletRules, ParcelChange, Stamp,
+    self, CellChange, CellEdit, CellEnvelope, CellRead, KeepSide, MetaCheckError, MetaKind,
+    MetaState, MetaWriter, PalletRules, ParcelChange, Stamp, broken,
 };
 use crate::util::office_utils::{self, OfficeState};
 use crate::util::{file_utils, merge_utils, object_utils, pallet_utils};
+use chrono::Utc;
+use std::collections::BTreeMap;
 
 /// The name of the haul meta pallet — reached as `@haul` (DESIGN.html §3.3).
 pub const HAUL_PALLET_NAME: &str = "haul";
@@ -84,7 +83,10 @@ impl ReviewVerdict {
             "approve" => Ok(ReviewVerdict::Approve),
             "request-changes" => Ok(ReviewVerdict::RequestChanges),
             "comment" => Ok(ReviewVerdict::Comment),
-            other => Err(format!("\"{}\" is not a review verdict (approve | request-changes | comment).", other)),
+            other => Err(format!(
+                "\"{}\" is not a review verdict (approve | request-changes | comment).",
+                other
+            )),
         }
     }
 }
@@ -267,10 +269,15 @@ enum CellName<'a> {
     State,
 
     /// `review/<op>`.
-    Review { owner: &'a str },
+    Review {
+        owner: &'a str,
+    },
 
     /// `comment/<op>/<id>`.
-    Comment { owner: &'a str, id: &'a str },
+    Comment {
+        owner: &'a str,
+        id: &'a str,
+    },
 
     /// A cell name this build does not know — written by a newer forklift.
     Other,
@@ -302,8 +309,9 @@ fn parse_cell_path(path: &str) -> Result<CellPath<'_>, String> {
         [CELL_STATE] => CellName::State,
         [DIR_REVIEW, owner] if hex(owner) => CellName::Review { owner },
         [DIR_COMMENT, owner, id] if hex(owner) && hex(id) => CellName::Comment { owner, id },
-        [first, ..] if ![CELL_OPENED, CELL_STATE, DIR_REVIEW, DIR_COMMENT].contains(first) =>
-            CellName::Other,
+        [first, ..] if ![CELL_OPENED, CELL_STATE, DIR_REVIEW, DIR_COMMENT].contains(first) => {
+            CellName::Other
+        }
         _ => return Err(format!("{} is not at a shape its cell takes", path)),
     };
 
@@ -345,9 +353,17 @@ pub(crate) fn opened_value(opened: &Opened) -> Table {
 }
 
 fn parse_opened(table: &Table) -> Result<Opened, String> {
-    meta_tree::value_fields_only(table, &[
-        FIELD_SOURCE, FIELD_TARGET, FIELD_TITLE, FIELD_DESCRIPTION, FIELD_OPENER, FIELD_OPENED_AT,
-    ])?;
+    meta_tree::value_fields_only(
+        table,
+        &[
+            FIELD_SOURCE,
+            FIELD_TARGET,
+            FIELD_TITLE,
+            FIELD_DESCRIPTION,
+            FIELD_OPENER,
+            FIELD_OPENED_AT,
+        ],
+    )?;
 
     Ok(Opened {
         source: meta_tree::value_string(table, FIELD_SOURCE)?,
@@ -383,13 +399,23 @@ fn parse_state(table: &Table) -> Result<(HaulStatus, String), String> {
             meta_tree::value_fields_only(table, &[FIELD_STATE, FIELD_HEAD])?;
             if state == "open" { HaulStatus::Open } else { HaulStatus::Closed }
         }
-        other => return Err(format!("has the state \"{}\", which is not open, closed or merged", other)),
+        other => {
+            return Err(format!(
+                "has the state \"{}\", which is not open, closed or merged",
+                other
+            ));
+        }
     };
 
     Ok((status, value_hash(table, FIELD_HEAD)?))
 }
 
-pub(crate) fn review_value(verdict: ReviewVerdict, body: &str, head: &str, reviewed_at: i64) -> Table {
+pub(crate) fn review_value(
+    verdict: ReviewVerdict,
+    body: &str,
+    head: &str,
+    reviewed_at: i64,
+) -> Table {
     let mut table = Table::new();
     table.insert(FIELD_VERDICT, verdict.as_str());
     table.insert(FIELD_BODY, body);
@@ -401,7 +427,10 @@ pub(crate) fn review_value(verdict: ReviewVerdict, body: &str, head: &str, revie
 
 /// Parse a review, with `author` and `signed` filled in by the caller.
 fn parse_review(table: &Table) -> Result<Review, String> {
-    meta_tree::value_fields_only(table, &[FIELD_VERDICT, FIELD_BODY, FIELD_HEAD, FIELD_REVIEWED_AT])?;
+    meta_tree::value_fields_only(
+        table,
+        &[FIELD_VERDICT, FIELD_BODY, FIELD_HEAD, FIELD_REVIEWED_AT],
+    )?;
 
     Ok(Review {
         author: String::new(),
@@ -447,30 +476,50 @@ fn check_value(name: &CellName, table: &Table) -> Result<(), String> {
 
 /// The state of a haul in a `cells/` tree, or `None` when it has none. A state this build cannot
 /// read is an error, since a rule that needs it cannot tell whether it reads merged.
-fn state_in(cells: Option<&str>, dir: &str, rules: &HaulRules) -> Result<Option<(HaulStatus, String)>, MetaCheckError> {
+fn state_in(
+    cells: Option<&str>,
+    dir: &str,
+    rules: &HaulRules,
+) -> Result<Option<(HaulStatus, String)>, MetaCheckError> {
     let path = format!("{}/{}", dir, CELL_STATE);
 
     match meta_tree::read_checked_cell_in(cells, &path, rules)? {
         None => Ok(None),
-        Some(CellRead::Readable(envelope)) if envelope.schema == SCHEMA_STATE =>
-            parse_state(&envelope.value).map(Some).map_err(|why| broken(format!("the state at {} {}", path, why))),
-        Some(read) => Err(newer_or_content(&read, format!(
-            "the state at {} cannot be read by this forklift, so it cannot tell whether the haul \
+        Some(CellRead::Readable(envelope)) if envelope.schema == SCHEMA_STATE => {
+            parse_state(&envelope.value)
+                .map(Some)
+                .map_err(|why| broken(format!("the state at {} {}", path, why)))
+        }
+        Some(read) => Err(newer_or_content(
+            &read,
+            format!(
+                "the state at {} cannot be read by this forklift, so it cannot tell whether the haul \
             was merged",
-            path
-        ))),
+                path
+            ),
+        )),
     }
 }
 
 /// The proposal of a haul in a `cells/` tree, or `None` when it has none.
-fn opened_in(cells: Option<&str>, dir: &str, rules: &HaulRules) -> Result<Option<Opened>, MetaCheckError> {
+fn opened_in(
+    cells: Option<&str>,
+    dir: &str,
+    rules: &HaulRules,
+) -> Result<Option<Opened>, MetaCheckError> {
     let path = format!("{}/{}", dir, CELL_OPENED);
 
     match meta_tree::read_checked_cell_in(cells, &path, rules)? {
         None => Ok(None),
-        Some(CellRead::Readable(envelope)) if envelope.schema == SCHEMA_OPENED =>
-            parse_opened(&envelope.value).map(Some).map_err(|why| broken(format!("the proposal at {} {}", path, why))),
-        Some(read) => Err(newer_or_content(&read, format!("the proposal at {} cannot be read by this forklift", path))),
+        Some(CellRead::Readable(envelope)) if envelope.schema == SCHEMA_OPENED => {
+            parse_opened(&envelope.value)
+                .map(Some)
+                .map_err(|why| broken(format!("the proposal at {} {}", path, why)))
+        }
+        Some(read) => Err(newer_or_content(
+            &read,
+            format!("the proposal at {} cannot be read by this forklift", path),
+        )),
     }
 }
 
@@ -523,23 +572,35 @@ impl PalletRules for HaulRules {
             let dir = haul_dir(path.haul);
 
             match &path.name {
-                CellName::Opened if cell.before.is_some() => return Err(broken(format!(
-                    "{} is the proposal of a haul, which is never changed or removed", cell.path
-                ))),
-                CellName::State if cell.after.is_none() => return Err(broken(format!(
-                    "{} is the state of a haul, which is never removed", cell.path
-                ))),
+                CellName::Opened if cell.before.is_some() => {
+                    return Err(broken(format!(
+                        "{} is the proposal of a haul, which is never changed or removed",
+                        cell.path
+                    )));
+                }
+                CellName::State if cell.after.is_none() => {
+                    return Err(broken(format!(
+                        "{} is the state of a haul, which is never removed",
+                        cell.path
+                    )));
+                }
                 CellName::Review { owner: written } | CellName::Comment { owner: written, .. }
-                    if *written != owner => return Err(broken(format!(
+                    if *written != owner =>
+                {
+                    return Err(broken(format!(
                         "the cell at {} sits under another operator's directory, so only they may \
                         write or remove it",
                         cell.path
-                    ))),
+                    )));
+                }
                 // A cell no rule here covers would be stored unchecked; a newer forklift's cell
                 // waits for a remote that knows its rules.
-                CellName::Other => return Err(MetaCheckError::Newer(format!(
-                    "{} is not a cell this forklift knows a haul to hold", cell.path
-                ))),
+                CellName::Other => {
+                    return Err(MetaCheckError::Newer(format!(
+                        "{} is not a cell this forklift knows a haul to hold",
+                        cell.path
+                    )));
+                }
                 _ => {}
             }
 
@@ -550,7 +611,10 @@ impl PalletRules for HaulRules {
             };
 
             if let Some((HaulStatus::Merged(_), _)) = before {
-                return Err(broken(format!("the haul {} is merged, and a merge is final", path.haul)));
+                return Err(broken(format!(
+                    "the haul {} is merged, and a merge is final",
+                    path.haul
+                )));
             }
 
             let Some(after) = &cell.after else { continue };
@@ -578,27 +642,38 @@ impl PalletRules for HaulRules {
             if envelope.schema != schema {
                 // A review or comment of a newer schema is carried; the cells the rules read
                 // hold exactly their own.
-                let carried = matches!(path.name, CellName::Review { .. } | CellName::Comment { .. });
+                let carried =
+                    matches!(path.name, CellName::Review { .. } | CellName::Comment { .. });
 
                 if self.knows_schema(&envelope.schema) {
-                    return Err(broken(format!("the cell at {} holds a {} value", cell.path, envelope.schema)));
+                    return Err(broken(format!(
+                        "the cell at {} holds a {} value",
+                        cell.path, envelope.schema
+                    )));
                 }
 
                 // A schema this build does not know, where the rules read the cell: a newer
                 // forklift's, which a build that knows it judges.
                 if !carried {
-                    return Err(MetaCheckError::Newer(format!("the cell at {} holds a {} value", cell.path, envelope.schema)));
+                    return Err(MetaCheckError::Newer(format!(
+                        "the cell at {} holds a {} value",
+                        cell.path, envelope.schema
+                    )));
                 }
 
                 continue;
             }
 
-            check_value(&path.name, &envelope.value).map_err(|why| broken(format!("the value at {} {}", cell.path, why)))?;
+            check_value(&path.name, &envelope.value)
+                .map_err(|why| broken(format!("the value at {} {}", cell.path, why)))?;
 
             match &path.name {
                 CellName::Opened => {
                     if opened.id() != path.haul {
-                        return Err(broken(format!("the proposal at {} is not at the id its content derives", cell.path)));
+                        return Err(broken(format!(
+                            "the proposal at {} is not at the id its content derives",
+                            cell.path
+                        )));
                     }
 
                     if &opened.opener != operator {
@@ -610,11 +685,20 @@ impl PalletRules for HaulRules {
 
                     // A haul is opened open: never born closed, or merged without a merge.
                     match state_in(change.cells, &dir, self)? {
-                        None => return Err(broken(format!("the haul {} is opened without a state", path.haul))),
+                        None => {
+                            return Err(broken(format!(
+                                "the haul {} is opened without a state",
+                                path.haul
+                            )));
+                        }
                         Some((HaulStatus::Open, _)) => {}
-                        Some((status, _)) => return Err(broken(format!(
-                            "the haul {} is opened {}, but a haul is opened open", path.haul, status.as_str()
-                        ))),
+                        Some((status, _)) => {
+                            return Err(broken(format!(
+                                "the haul {} is opened {}, but a haul is opened open",
+                                path.haul,
+                                status.as_str()
+                            )));
+                        }
                     }
                 }
                 CellName::State => {
@@ -627,7 +711,10 @@ impl PalletRules for HaulRules {
                                 "the state at {} moves the head, but is written by {}; only the haul's \
                                 opener, {}, moves it. A merge or close that raced the opener's update \
                                 keeps theirs at {} and runs again",
-                                cell.path, operator, opened.opener, self.display_path(&cell.path)
+                                cell.path,
+                                operator,
+                                opened.opener,
+                                self.display_path(&cell.path)
                             )));
                         }
                     }
@@ -642,12 +729,18 @@ impl PalletRules for HaulRules {
                     if let Some(refusal) = refusal {
                         return Err(broken(format!(
                             "the state at {} records a merge into {}, but is signed by {}, who {} it",
-                            cell.path, opened.target, operator, refusal.why()
+                            cell.path,
+                            opened.target,
+                            operator,
+                            refusal.why()
                         )));
                     }
                 }
                 CellName::Comment { id, .. } if comment_id(&envelope.value) != *id => {
-                    return Err(broken(format!("the comment at {} is not at the id its content derives", cell.path)));
+                    return Err(broken(format!(
+                        "the comment at {} is not at the id its content derives",
+                        cell.path
+                    )));
                 }
                 _ => {}
             }
@@ -662,7 +755,8 @@ impl PalletRules for HaulRules {
 
         if !object_utils::is_object_hash(haul) {
             return Err(format!(
-                "\"{}\" does not name a haul by its full id (64 lowercase hex characters).", haul
+                "\"{}\" does not name a haul by its full id (64 lowercase hex characters).",
+                haul
             ));
         }
 
@@ -682,12 +776,15 @@ impl PalletRules for HaulRules {
         let table = &envelope.value;
 
         let shown = match envelope.schema.as_str() {
-            SCHEMA_OPENED => parse_opened(table).map(|opened| format!("\"{}\" ({} → {})", opened.title, opened.source, opened.target)),
+            SCHEMA_OPENED => parse_opened(table).map(|opened| {
+                format!("\"{}\" ({} → {})", opened.title, opened.source, opened.target)
+            }),
             SCHEMA_STATE => parse_state(table).map(|(status, head)| match status {
                 HaulStatus::Merged(parcel) => format!("merged as {} at head {}", parcel, head),
                 status => format!("{} at head {}", status.as_str(), head),
             }),
-            SCHEMA_REVIEW => parse_review(table).map(|review| format!("{} of {}", review.verdict.as_str(), review.head)),
+            SCHEMA_REVIEW => parse_review(table)
+                .map(|review| format!("{} of {}", review.verdict.as_str(), review.head)),
             SCHEMA_COMMENT => parse_comment(table).map(|comment| comment.body),
             _ => Ok(table.to_string()),
         };
@@ -699,7 +796,11 @@ impl PalletRules for HaulRules {
 /// Whether `operator` may record a merge into the pallet `target`: their office record exists
 /// and may write it. A merge records that the target took the haul, so recording one is the
 /// target's writers' to do — the same predicate that authorizes moving the target itself.
-pub fn may_record_merge(office: &OfficeState, operator: &str, target: &str) -> Result<(), MergeRefusal> {
+pub fn may_record_merge(
+    office: &OfficeState,
+    operator: &str,
+    target: &str,
+) -> Result<(), MergeRefusal> {
     match office.find_user(operator) {
         Some(user) if user.may_write_pallet(target) => Ok(()),
         Some(_) => Err(MergeRefusal::NotAWriter),
@@ -831,30 +932,46 @@ pub struct HeldMerge {
 /// `local_cells` is the local `@haul` cells tree, where each changed state's proposal is read;
 /// `remote_cells` the remote's, which says whether the remote holds the haul. (A
 /// replay's changes are judged from the common ancestor, which need not be the remote's head.)
-pub fn held_merges(changes: &[CellChange],
-                   local_cells: Option<&str>,
-                   remote_cells: Option<&str>,
-                   remote_target_head: &dyn Fn(&str) -> Option<String>) -> Result<Vec<HeldMerge>, String> {
+pub fn held_merges(
+    changes: &[CellChange],
+    local_cells: Option<&str>,
+    remote_cells: Option<&str>,
+    remote_target_head: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<HeldMerge>, String> {
     let mut held = Vec::new();
 
     for change in changes {
         let Some(after) = &change.after else { continue };
-        let Ok(CellPath { haul, name: CellName::State }) = parse_cell_path(&change.path) else { continue };
+        let Ok(CellPath { haul, name: CellName::State }) = parse_cell_path(&change.path) else {
+            continue;
+        };
 
-        let CellRead::Readable(state) = meta_tree::read_cell_blob(after, &HaulRules)? else { continue };
+        let CellRead::Readable(state) = meta_tree::read_cell_blob(after, &HaulRules)? else {
+            continue;
+        };
         if state.schema != SCHEMA_STATE {
             continue;
         }
         let Ok((HaulStatus::Merged(parcel), _)) = parse_state(&state.value) else { continue };
 
-        let Some(opened) = opened_in(local_cells, &haul_dir(haul), &HaulRules).map_err(String::from)? else { continue };
+        let Some(opened) =
+            opened_in(local_cells, &haul_dir(haul), &HaulRules).map_err(String::from)?
+        else {
+            continue;
+        };
 
         // A target this warehouse cannot name holds nothing here, so waiting brings nothing.
-        let Ok(Some(local_target)) = pallet_utils::get_pallet_head(&opened.target) else { continue };
-        let unjudged = |why: String| format!(
-            "could not judge whether the merge of haul {} into \"{}\" waits for its parcel: {}",
-            short(haul), opened.target, why
-        );
+        let Ok(Some(local_target)) = pallet_utils::get_pallet_head(&opened.target) else {
+            continue;
+        };
+        let unjudged = |why: String| {
+            format!(
+                "could not judge whether the merge of haul {} into \"{}\" waits for its parcel: {}",
+                short(haul),
+                opened.target,
+                why
+            )
+        };
 
         if !merge_utils::is_ancestor(&parcel, &local_target).map_err(unjudged)? {
             continue;
@@ -869,7 +986,12 @@ pub fn held_merges(changes: &[CellChange],
 
         if !contained {
             let on_remote = meta_tree::holds_entry(remote_cells, &haul_dir(haul))?;
-            held.push(HeldMerge { haul: haul.to_string(), parcel, target: opened.target, on_remote });
+            held.push(HeldMerge {
+                haul: haul.to_string(),
+                parcel,
+                target: opened.target,
+                on_remote,
+            });
         }
     }
 
@@ -880,9 +1002,11 @@ pub fn held_merges(changes: &[CellChange],
 /// `remote_head` holds back ([`held_merges`]). None when the remote's head is not held here, or
 /// is held but not in the local head's history: that lift is a divergence, which the lift itself
 /// refuses (naming "lower") before anything is published.
-pub fn held_by_lift(local_head: &str,
-                    remote_head: Option<&str>,
-                    remote_target_head: &dyn Fn(&str) -> Option<String>) -> Result<Vec<HeldMerge>, String> {
+pub fn held_by_lift(
+    local_head: &str,
+    remote_head: Option<&str>,
+    remote_target_head: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<HeldMerge>, String> {
     let before = match remote_head {
         Some(remote) if !file_utils::does_object_exist(remote)? => return Ok(Vec::new()),
         Some(remote) if !merge_utils::is_ancestor(remote, local_head)? => return Ok(Vec::new()),
@@ -897,13 +1021,22 @@ pub fn held_by_lift(local_head: &str,
 
 /// The fact of held merge records, for a caller to add its way out to.
 pub fn describe_held(held: &[HeldMerge]) -> String {
-    let records: Vec<String> = held.iter().map(|merge| format!(
-        "haul {} merged as {} into \"{}\"", short(&merge.haul), short(&merge.parcel), merge.target
-    )).collect();
+    let records: Vec<String> = held
+        .iter()
+        .map(|merge| {
+            format!(
+                "haul {} merged as {} into \"{}\"",
+                short(&merge.haul),
+                short(&merge.parcel),
+                merge.target
+            )
+        })
+        .collect();
 
     format!(
         "@{} was not lifted: it records a merge whose parcel the remote's target does not hold yet ({})",
-        HAUL_PALLET_NAME, records.join("; ")
+        HAUL_PALLET_NAME,
+        records.join("; ")
     )
 }
 
@@ -933,13 +1066,16 @@ pub fn drop_what(held: &[HeldMerge]) -> &'static str {
 /// What dropping `held` takes beyond the records, for a drop's note ([`meta_tree::drop_note`]):
 /// the hauls the remote does not hold yet, dropped whole. `None` when the remote holds every one.
 pub fn fresh_note(held: &[HeldMerge]) -> Option<String> {
-    let fresh: Vec<String> = held.iter().filter(|merge| !merge.on_remote).map(|merge| short(&merge.haul)).collect();
+    let fresh: Vec<String> =
+        held.iter().filter(|merge| !merge.on_remote).map(|merge| short(&merge.haul)).collect();
 
     match (held.len(), fresh.as_slice()) {
         (_, []) => None,
         (1, _) => Some("drops the haul, not on the remote yet".to_string()),
         (_, [one]) => Some(format!("drops haul {}, not on the remote yet", one)),
-        (_, [rest @ .., last]) => Some(format!("drops hauls {} and {}, not on the remote yet", rest.join(", "), last)),
+        (_, [rest @ .., last]) => {
+            Some(format!("drops hauls {} and {}, not on the remote yet", rest.join(", "), last))
+        }
     }
 }
 
@@ -951,27 +1087,36 @@ pub fn drop_held(held: &[HeldMerge], keep: &BTreeMap<String, KeepSide>) -> Resul
     let keeps = meta_tree::drop_keeps(HAUL_PALLET_NAME, &HaulRules, keep, &drop_paths(held)?);
     let also: Vec<String> = fresh_note(held).into_iter().collect();
 
-    Ok(format!("{} with \"forklift lower {} --confirm\"{}", drop_what(held), keeps.args(), keeps.note(&also)))
+    Ok(format!(
+        "{} with \"forklift lower {} --confirm\"{}",
+        drop_what(held),
+        keeps.args(),
+        keeps.note(&also)
+    ))
 }
 
 /// Stack edits to the local `@haul` head as one parcel by `writer`. `None` when they changed
 /// nothing.
-fn stack(edits: &[CellEdit],
-         writer: &MetaWriter,
-         actor: &Operator,
-         description: &str) -> Result<Option<String>, String> {
+fn stack(
+    edits: &[CellEdit],
+    writer: &MetaWriter,
+    actor: &Operator,
+    description: &str,
+) -> Result<Option<String>, String> {
     meta_tree::stack_meta_edits(HAUL_PALLET_NAME, &HaulRules, writer, edits, actor, description)
 }
 
 /// Open a haul: its proposal and its state — open, at `head` — as one parcel by `writer`. The
 /// caller holds the warehouse lock. Returns the new haul id.
-pub fn open_haul(source: &str,
-                 target: &str,
-                 head: &str,
-                 title: &str,
-                 description: &str,
-                 writer: &MetaWriter,
-                 actor: &Operator) -> Result<String, String> {
+pub fn open_haul(
+    source: &str,
+    target: &str,
+    head: &str,
+    title: &str,
+    description: &str,
+    writer: &MetaWriter,
+    actor: &Operator,
+) -> Result<String, String> {
     let opened = Opened {
         source: source.to_string(),
         target: target.to_string(),
@@ -986,8 +1131,18 @@ pub fn open_haul(source: &str,
 
     let stamp = writer.stamp(actor);
     let edits = [
-        meta_tree::set_cell(&format!("{}/{}", dir, CELL_OPENED), &stamp, SCHEMA_OPENED, &opened_value(&opened))?,
-        meta_tree::set_cell(&format!("{}/{}", dir, CELL_STATE), &stamp, SCHEMA_STATE, &state_value(&HaulStatus::Open, head))?,
+        meta_tree::set_cell(
+            &format!("{}/{}", dir, CELL_OPENED),
+            &stamp,
+            SCHEMA_OPENED,
+            &opened_value(&opened),
+        )?,
+        meta_tree::set_cell(
+            &format!("{}/{}", dir, CELL_STATE),
+            &stamp,
+            SCHEMA_STATE,
+            &state_value(&HaulStatus::Open, head),
+        )?,
     ];
 
     stack(&edits, writer, actor, &format!("Opened haul \"{}\".", title))?
@@ -997,10 +1152,12 @@ pub fn open_haul(source: &str,
 }
 
 /// Record a comment on a haul.
-pub fn record_comment(haul_id: &str,
-                      body: &str,
-                      writer: &MetaWriter,
-                      actor: &Operator) -> Result<Option<String>, String> {
+pub fn record_comment(
+    haul_id: &str,
+    body: &str,
+    writer: &MetaWriter,
+    actor: &Operator,
+) -> Result<Option<String>, String> {
     let comment = comment_value(body, Utc::now().timestamp());
     let path = comment_path(haul_id, &writer.operator(actor)?, &comment);
     let edit = meta_tree::set_cell(&path, &writer.stamp(actor), SCHEMA_COMMENT, &comment)?;
@@ -1009,30 +1166,41 @@ pub fn record_comment(haul_id: &str,
 }
 
 /// Record the writer's review of a haul's `head`, replacing any earlier review of theirs.
-pub fn record_review(haul_id: &str,
-                     verdict: ReviewVerdict,
-                     body: &str,
-                     head: &str,
-                     writer: &MetaWriter,
-                     actor: &Operator) -> Result<Option<String>, String> {
-    let path = format!("{}/{}/{}", haul_dir(haul_id), DIR_REVIEW, operator_leaf(&writer.operator(actor)?));
+pub fn record_review(
+    haul_id: &str,
+    verdict: ReviewVerdict,
+    body: &str,
+    head: &str,
+    writer: &MetaWriter,
+    actor: &Operator,
+) -> Result<Option<String>, String> {
+    let path =
+        format!("{}/{}/{}", haul_dir(haul_id), DIR_REVIEW, operator_leaf(&writer.operator(actor)?));
     let review = review_value(verdict, body, head, Utc::now().timestamp());
     let edit = meta_tree::set_cell(&path, &writer.stamp(actor), SCHEMA_REVIEW, &review)?;
 
-    stack(&[edit], writer, actor, &format!("Reviewed haul {} ({}).", short(haul_id), verdict.as_str()))
+    stack(
+        &[edit],
+        writer,
+        actor,
+        &format!("Reviewed haul {} ({}).", short(haul_id), verdict.as_str()),
+    )
 }
 
 /// Record a haul's state: `status` at `head`, so a move of the head and a change of status are
 /// one cell and race as one. `action` names the change in the parcel's description ("Updated",
 /// "Closed", …). `None` when the state is already that.
-pub fn record_state(haul_id: &str,
-                    status: &HaulStatus,
-                    head: &str,
-                    action: &str,
-                    writer: &MetaWriter,
-                    actor: &Operator) -> Result<Option<String>, String> {
+pub fn record_state(
+    haul_id: &str,
+    status: &HaulStatus,
+    head: &str,
+    action: &str,
+    writer: &MetaWriter,
+    actor: &Operator,
+) -> Result<Option<String>, String> {
     let path = format!("{}/{}", haul_dir(haul_id), CELL_STATE);
-    let edit = meta_tree::set_cell(&path, &writer.stamp(actor), SCHEMA_STATE, &state_value(status, head))?;
+    let edit =
+        meta_tree::set_cell(&path, &writer.stamp(actor), SCHEMA_STATE, &state_value(status, head))?;
 
     stack(&[edit], writer, actor, &format!("{} haul {}.", action, short(haul_id)))
 }
@@ -1073,7 +1241,10 @@ pub fn unmerged_haul_heads_at(head: &str) -> Result<Vec<String>, String> {
         };
 
         let (status, head) = readable(path, cell, SCHEMA_STATE)
-            .and_then(|envelope| parse_state(&envelope.value).map_err(|why| format!("the state of haul {} {}", short(haul), why)))
+            .and_then(|envelope| {
+                parse_state(&envelope.value)
+                    .map_err(|why| format!("the state of haul {} {}", short(haul), why))
+            })
             .map_err(|why| format!("The proposed head of a haul could not be read: {}.", why))?;
 
         if !matches!(status, HaulStatus::Merged(_)) {
@@ -1178,11 +1349,13 @@ pub fn refuse_an_open_haul(pallet: &str, hauls: &HaulsRead) -> Result<Vec<String
         let names = haul.opened.source == pallet || haul.opened.target == pallet;
 
         match haul.status {
-            HaulStatus::Open if names => return Err(format!(
-                "Open haul {} (\"{}\" into \"{}\") names pallet \"{}\"; merge or close the haul \
+            HaulStatus::Open if names => {
+                return Err(format!(
+                    "Open haul {} (\"{}\" into \"{}\") names pallet \"{}\"; merge or close the haul \
                 before deleting the pallet.",
-                haul.id, haul.opened.source, haul.opened.target, pallet
-            )),
+                    haul.id, haul.opened.source, haul.opened.target, pallet
+                ));
+            }
             HaulStatus::Merged(_) if haul.opened.target == pallet => merged.push(haul.id.clone()),
             _ => {}
         }
@@ -1195,20 +1368,29 @@ pub fn refuse_an_open_haul(pallet: &str, hauls: &HaulsRead) -> Result<Vec<String
 fn readable<'c>(path: &str, cell: &'c CellRead, schema: &str) -> Result<&'c CellEnvelope, String> {
     match cell {
         CellRead::Readable(envelope) if envelope.schema == schema => Ok(envelope),
-        CellRead::Readable(envelope) => Err(format!("the cell {} holds a {} value", path, envelope.schema)),
-        CellRead::Unknown { schema, .. } =>
-            Err(format!("the cell {} is written with the schema \"{}\", which this forklift does not know", path, schema)),
+        CellRead::Readable(envelope) => {
+            Err(format!("the cell {} holds a {} value", path, envelope.schema))
+        }
+        CellRead::Unknown { schema, .. } => Err(format!(
+            "the cell {} is written with the schema \"{}\", which this forklift does not know",
+            path, schema
+        )),
         CellRead::Malformed(why) => Err(format!("the cell {} is malformed: {}", path, why)),
     }
 }
 
 /// Read one haul directory. Its proposal and state must both read, or nothing about the
 /// haul does; a review or comment that cannot read is listed beside the rest.
-fn read_haul(id: &str, cells: HaulCells, author: &dyn Fn(&Stamp) -> String) -> Result<Haul, String> {
+fn read_haul(
+    id: &str,
+    cells: HaulCells,
+    author: &dyn Fn(&Stamp) -> String,
+) -> Result<Haul, String> {
     let dir = haul_dir(id);
     let named = |name: &str| format!("{}/{}", id, name);
 
-    let opened = cells.opened.as_ref().ok_or(format!("the haul has cells but no {} cell", CELL_OPENED))?;
+    let opened =
+        cells.opened.as_ref().ok_or(format!("the haul has cells but no {} cell", CELL_OPENED))?;
     let opened = readable(&named(CELL_OPENED), opened, SCHEMA_OPENED)?;
     let opened = parse_opened(&opened.value).map_err(|why| format!("the proposal {}", why))?;
 
@@ -1226,12 +1408,17 @@ fn read_haul(id: &str, cells: HaulCells, author: &dyn Fn(&Stamp) -> String) -> R
         unreadable: Vec::new(),
     };
 
-    let display = |path: &str| path.strip_prefix(&format!("{}/", &dir[..2])).unwrap_or(path).to_string();
+    let display =
+        |path: &str| path.strip_prefix(&format!("{}/", &dir[..2])).unwrap_or(path).to_string();
 
     for (path, cell) in &cells.reviews {
         let parsed = readable(&display(path), cell, SCHEMA_REVIEW).and_then(|envelope| {
             parse_review(&envelope.value)
-                .map(|review| Review { author: author(&envelope.stamp), signed: envelope.stamp.key_id().is_some(), ..review })
+                .map(|review| Review {
+                    author: author(&envelope.stamp),
+                    signed: envelope.stamp.key_id().is_some(),
+                    ..review
+                })
                 .map_err(|why| format!("the review at {} {}", display(path), why))
         });
 
@@ -1244,7 +1431,11 @@ fn read_haul(id: &str, cells: HaulCells, author: &dyn Fn(&Stamp) -> String) -> R
     for (path, cell) in &cells.comments {
         let parsed = readable(&display(path), cell, SCHEMA_COMMENT).and_then(|envelope| {
             parse_comment(&envelope.value)
-                .map(|comment| Comment { author: author(&envelope.stamp), signed: envelope.stamp.key_id().is_some(), ..comment })
+                .map(|comment| Comment {
+                    author: author(&envelope.stamp),
+                    signed: envelope.stamp.key_id().is_some(),
+                    ..comment
+                })
                 .map_err(|why| format!("the comment at {} {}", display(path), why))
         });
 
@@ -1271,14 +1462,18 @@ fn read_haul(id: &str, cells: HaulCells, author: &dyn Fn(&Stamp) -> String) -> R
 pub fn find_haul(id_prefix: &str) -> Result<Haul, String> {
     let read = read_hauls()?;
 
-    let unreadable: Vec<&UnreadableHaul> = read.unreadable.iter().filter(|haul| haul.id.starts_with(id_prefix)).collect();
-    let mut matches: Vec<Haul> = read.hauls.into_iter().filter(|haul| haul.id.starts_with(id_prefix)).collect();
+    let unreadable: Vec<&UnreadableHaul> =
+        read.unreadable.iter().filter(|haul| haul.id.starts_with(id_prefix)).collect();
+    let mut matches: Vec<Haul> =
+        read.hauls.into_iter().filter(|haul| haul.id.starts_with(id_prefix)).collect();
 
     match (matches.len(), unreadable.as_slice()) {
         (0, []) => Err(format!("No haul matches \"{}\".", id_prefix)),
         (1, []) => Ok(matches.remove(0)),
         (0, [haul]) => Err(format!("Haul {} cannot be read: {}.", short(&haul.id), haul.reason)),
-        (n, more) => Err(format!("\"{}\" is ambiguous — it matches {} hauls.", id_prefix, n + more.len())),
+        (n, more) => {
+            Err(format!("\"{}\" is ambiguous — it matches {} hauls.", id_prefix, n + more.len()))
+        }
     }
 }
 
@@ -1294,14 +1489,24 @@ mod tests {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
 
         let (_root, _scope) = crate::util::pallet_utils::tests::scratch("haul-malformed-cell");
-        let mut blob = LooseObjectBuilder::build_blob(&crate::model::blob::Blob { content: b"signer = [".to_vec() });
+        let mut blob = LooseObjectBuilder::build_blob(&crate::model::blob::Blob {
+            content: b"signer = [".to_vec(),
+        });
         blob.store().unwrap();
-        let cells = meta_tree::apply_edits(None, &[CellEdit::Set { path: "h1/opened".to_string(), blob: blob.hash.clone() }]).unwrap();
+        let cells = meta_tree::apply_edits(
+            None,
+            &[CellEdit::Set { path: "h1/opened".to_string(), blob: blob.hash.clone() }],
+        )
+        .unwrap();
 
         match opened_in(cells.as_deref(), "h1", &HaulRules) {
-            Err(MetaCheckError::Verdict(why)) =>
-                assert_eq!(why, "the proposal at h1/opened cannot be read by this forklift"),
-            other => panic!("expected a malformed history, got {:?}", other.map(|_| ()).map_err(String::from)),
+            Err(MetaCheckError::Verdict(why)) => {
+                assert_eq!(why, "the proposal at h1/opened cannot be read by this forklift")
+            }
+            other => panic!(
+                "expected a malformed history, got {:?}",
+                other.map(|_| ()).map_err(String::from)
+            ),
         }
     }
 
@@ -1325,9 +1530,13 @@ mod tests {
             assert_eq!(parse_state(&state_value(&status, &head)).unwrap(), (status, head.clone()));
         }
 
-        let review = parse_review(&review_value(ReviewVerdict::RequestChanges, "not yet", &head, 7)).unwrap();
-        assert_eq!((review.verdict, review.body.as_str(), review.head.as_str(), review.reviewed_at),
-                   (ReviewVerdict::RequestChanges, "not yet", head.as_str(), 7));
+        let review =
+            parse_review(&review_value(ReviewVerdict::RequestChanges, "not yet", &head, 7))
+                .unwrap();
+        assert_eq!(
+            (review.verdict, review.body.as_str(), review.head.as_str(), review.reviewed_at),
+            (ReviewVerdict::RequestChanges, "not yet", head.as_str(), 7)
+        );
 
         let comment = parse_comment(&comment_value("hi", 9)).unwrap();
         assert_eq!((comment.body.as_str(), comment.commented_at), ("hi", 9));
@@ -1340,7 +1549,11 @@ mod tests {
         assert!(parse_opened(&extra).unwrap_err().contains("unexpected field \"recorded_at\""));
 
         let head = "a".repeat(64);
-        assert!(parse_state(&state_value(&HaulStatus::Open, "abc")).unwrap_err().contains("full parcel hash"));
+        assert!(
+            parse_state(&state_value(&HaulStatus::Open, "abc"))
+                .unwrap_err()
+                .contains("full parcel hash")
+        );
 
         let mut headless = state_value(&HaulStatus::Merged("b".repeat(64)), &head);
         headless.remove(FIELD_HEAD);
@@ -1364,7 +1577,10 @@ mod tests {
 
         let mut unpinned = review_value(ReviewVerdict::Approve, "", &"a".repeat(64), 1);
         unpinned.remove(FIELD_HEAD);
-        assert!(parse_review(&unpinned).unwrap_err().contains("head"), "a review names the head it reviewed");
+        assert!(
+            parse_review(&unpinned).unwrap_err().contains("head"),
+            "a review names the head it reviewed"
+        );
     }
 
     #[test]
@@ -1386,7 +1602,10 @@ mod tests {
             variants.push(other.id());
         }
 
-        assert!(variants.iter().all(|id| *id != base), "two hauls against one target never share an id");
+        assert!(
+            variants.iter().all(|id| *id != base),
+            "two hauls against one target never share an id"
+        );
 
         // Length prefixes: moving a character between fields changes the id.
         let mut shifted = opened();
@@ -1402,7 +1621,10 @@ mod tests {
         let hex = "e".repeat(64);
 
         assert_eq!(parse_cell_path(&format!("{}/opened", dir)).unwrap().name, CellName::Opened);
-        assert_eq!(parse_cell_path(&format!("{}/review/{}", dir, hex)).unwrap().name, CellName::Review { owner: &hex });
+        assert_eq!(
+            parse_cell_path(&format!("{}/review/{}", dir, hex)).unwrap().name,
+            CellName::Review { owner: &hex }
+        );
         assert_eq!(
             parse_cell_path(&format!("{}/comment/{}/{}", dir, hex, hex)).unwrap().name,
             CellName::Comment { owner: &hex, id: &hex }

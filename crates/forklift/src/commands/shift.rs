@@ -1,8 +1,11 @@
-use serde::Serialize;
-use forklift_core::util::{alias_utils, cherry_pick_utils, file_utils, inventory_utils, journal_utils, merge_utils, object_utils, operation_utils, pallet_utils, shift_utils, stocktake_utils};
-use forklift_core::util::operation_utils::{Operation, OperationKind};
 use crate::commands::{consolidate, merge_abort};
 use crate::output::{self, CommandOutput};
+use forklift_core::util::operation_utils::{Operation, OperationKind};
+use forklift_core::util::{
+    alias_utils, cherry_pick_utils, file_utils, inventory_utils, journal_utils, merge_utils,
+    object_utils, operation_utils, pallet_utils, shift_utils, stocktake_utils,
+};
+use serde::Serialize;
 
 /// Handle the shift command (git's "checkout"): materialize the head tree of the target
 /// pallet in the working directory, repopulate the inventory from it (the inventory's
@@ -74,9 +77,15 @@ impl CommandOutput for CaughtUp {
         if self.from == self.head {
             println!("Already at the head of pallet \"{}\" (parcel {}).", self.pallet, self.head);
         } else if self.moved_files {
-            println!("Caught up with pallet \"{}\": moved the files from parcel {} to its head, {}.", self.pallet, self.from, self.head);
+            println!(
+                "Caught up with pallet \"{}\": moved the files from parcel {} to its head, {}.",
+                self.pallet, self.from, self.head
+            );
         } else {
-            println!("Caught up with pallet \"{}\" (head {}): the files already matched it.", self.pallet, self.head);
+            println!(
+                "Caught up with pallet \"{}\" (head {}): the files already matched it.",
+                self.pallet, self.head
+            );
         }
     }
 }
@@ -114,7 +123,8 @@ pub async fn catch_up(position: pallet_utils::BayPosition) -> Result<CaughtUp, S
     let Some(head_hash) = &head else {
         return Err(format!(
             "Pallet \"{}\" has no head, but this bay's files stand on parcel {}. Nothing was changed.",
-            pallet, position.base.as_deref().unwrap_or_default()
+            pallet,
+            position.base.as_deref().unwrap_or_default()
         ));
     };
 
@@ -132,7 +142,10 @@ pub async fn catch_up(position: pallet_utils::BayPosition) -> Result<CaughtUp, S
 
     if !unstaged && !has_staged_changes(base_tree.as_deref()).await? {
         move_files(
-            base_tree.as_deref(), &head_tree, &format!("Catching up with \"{}\"", pallet), anchor,
+            base_tree.as_deref(),
+            &head_tree,
+            &format!("Catching up with \"{}\"", pallet),
+            anchor,
             &pallet_utils::BayPosition::new(&pallet, head.clone()),
         )?;
 
@@ -151,13 +164,17 @@ pub async fn catch_up(position: pallet_utils::BayPosition) -> Result<CaughtUp, S
         them (\"forklift park\"), run \"forklift shift {}\" again, then \"forklift park pop\". That \
         brings back only changes to paths the pallet's new parcels left alone; for changes that \
         overlap them, create a new pallet here, stack them on it, and consolidate the two.",
-        pallet, position.base.as_deref().unwrap_or("none"), head_hash, pallet
+        pallet,
+        position.base.as_deref().unwrap_or("none"),
+        head_hash,
+        pallet
     ))
 }
 
 /// Whether a consolidation or a pick is in progress in this bay.
 pub(crate) fn merge_in_progress() -> Result<bool, String> {
-    Ok(merge_utils::read_consolidation_state()?.is_some() || cherry_pick_utils::read_state()?.is_some())
+    Ok(merge_utils::read_consolidation_state()?.is_some()
+        || cherry_pick_utils::read_state()?.is_some())
 }
 
 /// Refuse a switch of the current pallet while a consolidation or cherry-pick is in progress: it
@@ -211,7 +228,9 @@ pub async fn shift_to(target: &str, command: &str) -> Result<String, String> {
     refuse_mid_merge("shifting")?;
 
     let Some(target_head) = pallet_utils::get_pallet_head(target)? else {
-        return Err(pallet_utils::pallet_not_found_refusal(&pallet_utils::PalletRef::user(target)).into());
+        return Err(
+            pallet_utils::pallet_not_found_refusal(&pallet_utils::PalletRef::user(target)).into()
+        );
     };
 
     // The files move from the tree this bay holds, its base, whatever the pallet's ref says now.
@@ -226,12 +245,20 @@ pub async fn shift_to(target: &str, command: &str) -> Result<String, String> {
     // Anchored before the cleanliness check, so a file edited after it is never trusted.
     let anchor = file_utils::take_stat_anchor()?;
 
-    consolidate::ensure_warehouse_is_clean(current_tree_hash.as_deref(), "shifting", command).await?;
+    consolidate::ensure_warehouse_is_clean(current_tree_hash.as_deref(), "shifting", command)
+        .await?;
 
-    shift_utils::refuse_unmaterializable_pallet(target, current_tree_hash.as_deref(), &target_tree_hash)?;
+    shift_utils::refuse_unmaterializable_pallet(
+        target,
+        current_tree_hash.as_deref(),
+        &target_tree_hash,
+    )?;
 
     move_files(
-        current_tree_hash.as_deref(), &target_tree_hash, &format!("Shifting to \"{}\"", target), anchor,
+        current_tree_hash.as_deref(),
+        &target_tree_hash,
+        &format!("Shifting to \"{}\"", target),
+        anchor,
         &pallet_utils::BayPosition::new(target, Some(target_head.clone())),
     )?;
 
@@ -241,11 +268,13 @@ pub async fn shift_to(target: &str, command: &str) -> Result<String, String> {
 /// Move a clean bay's files from `from_tree` (`None` for the empty tree) to `to_tree`, and record
 /// `position` once they stand there. `doing` opens a collision refusal; `anchor` was taken before
 /// the caller's cleanliness check.
-fn move_files(from_tree: Option<&str>,
-              to_tree: &str,
-              doing: &str,
-              anchor: file_utils::StatAnchor,
-              position: &pallet_utils::BayPosition) -> Result<(), String> {
+fn move_files(
+    from_tree: Option<&str>,
+    to_tree: &str,
+    doing: &str,
+    anchor: file_utils::StatAnchor,
+    position: &pallet_utils::BayPosition,
+) -> Result<(), String> {
     let (ops, removed_dirs) = shift_utils::diff_trees(from_tree, to_tree)?;
 
     // New files must never overwrite untracked content, nor land on another entry through a
@@ -258,7 +287,10 @@ fn move_files(from_tree: Option<&str>,
     // a crash anywhere between leaves files and staging at the target under a position still on
     // the source, which nothing may commit.
     let mut operation = Operation::new(
-        OperationKind::Shift, pallet_utils::read_position()?, from_tree.map(str::to_string), position.clone(),
+        OperationKind::Shift,
+        pallet_utils::read_position()?,
+        from_tree.map(str::to_string),
+        position.clone(),
     );
     operation.target_tree = Some(to_tree.to_string());
     operation_utils::raise(&operation)?;
@@ -268,7 +300,11 @@ fn move_files(from_tree: Option<&str>,
     // Repopulate the staging area from the target tree ("repopulate on shift"): entries
     // carry the just-materialized files' stat data and the hashes from the tree, so the
     // whole warehouse is "clean" without reading a single file back.
-    let shards = shift_utils::build_inventories_for_tree(to_tree, shift_utils::TreeProvenance::Written(anchor))?.shards;
+    let shards = shift_utils::build_inventories_for_tree(
+        to_tree,
+        shift_utils::TreeProvenance::Written(anchor),
+    )?
+    .shards;
     inventory_utils::replace_all_inventories(&shards)?;
 
     #[cfg(test)]
@@ -281,7 +317,8 @@ fn move_files(from_tree: Option<&str>,
 /// Whether the bay has staged changes against `tree_hash` (`None` for the empty tree) or unstaged
 /// ones (untracked files do not count).
 pub(crate) async fn has_local_changes(tree_hash: Option<&str>) -> Result<bool, String> {
-    let (staged, unstaged) = tokio::try_join!(has_staged_changes(tree_hash), has_unstaged_changes())?;
+    let (staged, unstaged) =
+        tokio::try_join!(has_staged_changes(tree_hash), has_unstaged_changes())?;
 
     Ok(staged || unstaged)
 }
@@ -326,12 +363,26 @@ mod tests {
 
         let main_tree = test_support::store_files(&[("a.txt", b"one\n"), ("b.txt", b"two\n")]);
         let main_head = test_support::store_parcel(&main_tree, &[]);
-        let feature_tree = test_support::store_files(&[("a.txt", b"one\n"), ("b.txt", b"feature\n")]);
+        let feature_tree =
+            test_support::store_files(&[("a.txt", b"one\n"), ("b.txt", b"feature\n")]);
         let feature_head = test_support::store_parcel(&feature_tree, &[&main_head]);
 
-        pallet_utils::update_pallet_head("main", None, &main_head, &pallet_utils::RefPreconditions::NONE).unwrap();
-        pallet_utils::update_pallet_head("feature", None, &feature_head, &pallet_utils::RefPreconditions::NONE).unwrap();
-        pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(main_head))).unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &main_head,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+        pallet_utils::update_pallet_head(
+            "feature",
+            None,
+            &feature_head,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+        pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(main_head)))
+            .unwrap();
         test_support::check_out(&main_tree);
 
         (feature_head, feature_tree)
@@ -340,8 +391,10 @@ mod tests {
     /// Shift to "feature" and crash after staging is rewritten, before the position is recorded;
     /// then stand in for the next process.
     fn crash_a_shift_before_its_position_write() {
-        BEFORE_SHIFT_POSITION_WRITE.with(|seam| seam.set(Some(Box::new(|| Err("crashed".to_string())))));
-        let error = test_support::block_on(handle_command("feature")).expect_err("the seam crashes the shift");
+        BEFORE_SHIFT_POSITION_WRITE
+            .with(|seam| seam.set(Some(Box::new(|| Err("crashed".to_string())))));
+        let error = test_support::block_on(handle_command("feature"))
+            .expect_err("the seam crashes the shift");
         assert_eq!(error, "crashed");
         operation_utils::forget_raised_for_tests();
     }
@@ -349,10 +402,12 @@ mod tests {
     async fn assert_bay_clean_at(tree: &str) {
         let staged = stocktake_utils::collect_staged_changes(Some(tree)).await.unwrap();
         let unstaged = stocktake_utils::collect_unstaged_changes().await.unwrap();
-        assert!(staged.is_empty() && unstaged.is_empty(),
+        assert!(
+            staged.is_empty() && unstaged.is_empty(),
             "the bay must be clean at the tree: staged {:?}, unstaged {:?}",
             staged.iter().map(|change| &change.path).collect::<Vec<_>>(),
-            unstaged.iter().map(|change| &change.path).collect::<Vec<_>>());
+            unstaged.iter().map(|change| &change.path).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -370,19 +425,33 @@ mod tests {
         // And a kill part-way through the writes before it: b.txt never reached the target.
         std::fs::write(warehouse.root.join("b.txt"), b"two\n").unwrap();
 
-        let error = test_support::block_on(crate::commands::stack::handle_command(Some("after crash".to_string())))
-            .expect_err("a stack over an interrupted rewrite must be refused");
+        let error = test_support::block_on(crate::commands::stack::handle_command(Some(
+            "after crash".to_string(),
+        )))
+        .expect_err("a stack over an interrupted rewrite must be refused");
         assert!(error.contains("forklift heal"), "{}", error);
-        assert_eq!(pallet_utils::get_pallet_head("main").unwrap(), main_head, "nothing may be stacked");
+        assert_eq!(
+            pallet_utils::get_pallet_head("main").unwrap(),
+            main_head,
+            "nothing may be stacked"
+        );
 
         let recovery = operation_utils::recover().unwrap().expect("a marker stands");
-        assert_eq!((recovery.operation, recovery.outcome), (OperationKind::Shift, RecoveryOutcome::RolledForward));
+        assert_eq!(
+            (recovery.operation, recovery.outcome),
+            (OperationKind::Shift, RecoveryOutcome::RolledForward)
+        );
         assert!(recovery.unheld.is_empty(), "{:?}", recovery.unheld);
-        assert_eq!(recovery.position, pallet_utils::BayPosition::new("feature", Some(feature_head)));
+        assert_eq!(
+            recovery.position,
+            pallet_utils::BayPosition::new("feature", Some(feature_head))
+        );
         assert!(operation_utils::read().unwrap().is_none(), "recovery clears the marker");
 
-        assert!(test_support::file_holds(&warehouse.root, "a.txt", b"one\n")
-            && test_support::file_holds(&warehouse.root, "b.txt", b"feature\n"));
+        assert!(
+            test_support::file_holds(&warehouse.root, "a.txt", b"one\n")
+                && test_support::file_holds(&warehouse.root, "b.txt", b"feature\n")
+        );
         test_support::block_on(assert_bay_clean_at(&feature_tree));
     }
 
@@ -396,13 +465,18 @@ mod tests {
         test_support::block_on(crate::commands::load::handle_command(".")).unwrap();
         assert!(operation_utils::read().unwrap().is_some(), "a load must not clear the marker");
 
-        let error = test_support::block_on(crate::commands::stack::handle_command(Some("after load".to_string())))
-            .expect_err("a stack over an interrupted shift must be refused, load or not");
+        let error = test_support::block_on(crate::commands::stack::handle_command(Some(
+            "after load".to_string(),
+        )))
+        .expect_err("a stack over an interrupted shift must be refused, load or not");
         assert!(error.contains("forklift heal"), "{}", error);
 
         let recovery = operation_utils::recover().unwrap().expect("a marker stands");
         assert_eq!(recovery.outcome, RecoveryOutcome::RolledForward);
-        assert_eq!(pallet_utils::read_position().unwrap(), pallet_utils::BayPosition::new("feature", Some(feature_head)));
+        assert_eq!(
+            pallet_utils::read_position().unwrap(),
+            pallet_utils::BayPosition::new("feature", Some(feature_head))
+        );
         test_support::block_on(assert_bay_clean_at(&feature_tree));
     }
 }

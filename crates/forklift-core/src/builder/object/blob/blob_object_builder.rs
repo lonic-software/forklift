@@ -20,8 +20,6 @@ impl BlobObjectBuilder {
         let version = BlobVersion::latest();
         let builder_fn = version.get_builder();
 
-        BlobObject {
-            content: builder_fn(blob),
-        }
+        BlobObject { content: builder_fn(blob) }
     }
 }

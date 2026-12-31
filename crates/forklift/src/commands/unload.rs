@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use crate::commands::restore::{Restored, matching_content, tracked_path};
+use crate::output;
 use forklift_core::enums::dir_entry_type::DirEntryType;
 use forklift_core::enums::inventory_item_state::InventoryItemState;
 use forklift_core::model::inventory::{Inventory, InventoryItem};
@@ -6,10 +7,10 @@ use forklift_core::model::tree_item::TreeItem;
 use forklift_core::util::path_utils::{self, WarehousePath};
 use forklift_core::util::scope_utils::{self, PathScope, ScopeClass};
 use forklift_core::util::{
-    file_utils, inventory_utils, load_guard_utils, object_utils, pallet_utils, shift_utils, tree_utils,
+    file_utils, inventory_utils, load_guard_utils, object_utils, pallet_utils, shift_utils,
+    tree_utils,
 };
-use crate::commands::restore::{matching_content, tracked_path, Restored};
-use crate::output;
+use std::collections::BTreeMap;
 
 /// A resolved entry of the pallet head's tree.
 enum HeadEntry {
@@ -105,7 +106,15 @@ fn unstage(path: &WarehousePath) -> Result<(), String> {
             // written to this bay's working directory.
             let scope = scope_utils::current_scope()?;
 
-            build_unstaged_shards(&ledger, tree, path.as_key(), hash, &mut shards, &scope, &not_checked_out)?;
+            build_unstaged_shards(
+                &ledger,
+                tree,
+                path.as_key(),
+                hash,
+                &mut shards,
+                &scope,
+                &not_checked_out,
+            )?;
         }
 
         ledger.replace_subtree(path.as_key(), &shards)?;
@@ -125,7 +134,14 @@ fn unstage(path: &WarehousePath) -> Result<(), String> {
         Some(HeadEntry::File { hash, item_type }) => {
             // As in `build_unstaged_shards`, an unreadable shard only costs the shortcut.
             let current = ledger.inventory(parent.as_key()).unwrap_or(None);
-            let entry = unstaged_entry(parent.as_key(), &file_name, hash, item_type, current.as_ref(), &not_checked_out)?;
+            let entry = unstaged_entry(
+                parent.as_key(),
+                &file_name,
+                hash,
+                item_type,
+                current.as_ref(),
+                &not_checked_out,
+            )?;
 
             // An entry that already matched the head changes only its stat data, which keeps the
             // rollups (see `ShardMutationBatch`).
@@ -152,14 +168,16 @@ fn unstage(path: &WarehousePath) -> Result<(), String> {
                 let healed = load_guard_utils::clear_recorded_under(path.as_key());
 
                 if !healed.is_empty() {
-                    let roots = healed.iter()
+                    let roots = healed
+                        .iter()
                         .map(|key| format!("\"{}\"", load_guard_utils::display_path(key)))
                         .collect::<Vec<_>>()
                         .join(", ");
 
                     output::message(format!(
                         "Nothing was staged under \"{}\"; cleared the incomplete-load record for {}.",
-                        path.as_key(), roots
+                        path.as_key(),
+                        roots
                     ));
 
                     return Ok(());
@@ -201,7 +219,10 @@ fn unstage(path: &WarehousePath) -> Result<(), String> {
 /// * `Ok(false)`   - A parent-shard file entry, or at least one entry in some covered shard,
 ///                   exists.
 /// * `Err(String)` - A shard could not be read or parsed.
-fn nothing_staged_under(ledger: &inventory_utils::ShardLedger, path: &WarehousePath) -> Result<bool, String> {
+fn nothing_staged_under(
+    ledger: &inventory_utils::ShardLedger,
+    path: &WarehousePath,
+) -> Result<bool, String> {
     if !path.is_root() {
         let (parent, file_name) = path.split_parent()?;
 
@@ -252,13 +273,15 @@ fn nothing_staged_under(ledger: &inventory_utils::ShardLedger, path: &WarehouseP
 /// # Returns
 /// * `Ok(())`      - If the shards were built.
 /// * `Err(String)` - If a subtree object could not be loaded, or a spine path's type changed.
-fn build_unstaged_shards(ledger: &inventory_utils::ShardLedger,
-                         tree: &TreeItem,
-                         key: &str,
-                         tree_hash: &str,
-                         shards: &mut BTreeMap<String, Inventory>,
-                         scope: &PathScope,
-                         not_checked_out: &shift_utils::NotCheckedOut) -> Result<(), String> {
+fn build_unstaged_shards(
+    ledger: &inventory_utils::ShardLedger,
+    tree: &TreeItem,
+    key: &str,
+    tree_hash: &str,
+    shards: &mut BTreeMap<String, Inventory>,
+    scope: &PathScope,
+    not_checked_out: &shift_utils::NotCheckedOut,
+) -> Result<(), String> {
     // Hoisted once per directory (not per entry): a full (unscoped) scope, or a level already
     // fully in scope, never needs the per-entry classify calls below — short-circuit them away
     // entirely on that hot, common path.
@@ -281,7 +304,14 @@ fn build_unstaged_shards(ledger: &inventory_utils::ShardLedger,
             }
         }
 
-        inventory.add_item(unstaged_entry(key, name, item.hash.clone(), item.item_type, current.as_ref(), not_checked_out)?);
+        inventory.add_item(unstaged_entry(
+            key,
+            name,
+            item.hash.clone(),
+            item.item_type,
+            current.as_ref(),
+            not_checked_out,
+        )?);
     }
 
     // `tree_hash` is a byte-for-byte-trustworthy rollup for this shard only when the reset here
@@ -304,7 +334,15 @@ fn build_unstaged_shards(ledger: &inventory_utils::ShardLedger,
         }
 
         let subtree_loaded = object_utils::load_tree(&subtree.hash)?;
-        build_unstaged_shards(ledger, &subtree_loaded, &child_key, &subtree.hash, shards, scope, not_checked_out)?;
+        build_unstaged_shards(
+            ledger,
+            &subtree_loaded,
+            &child_key,
+            &subtree.hash,
+            shards,
+            scope,
+            not_checked_out,
+        )?;
     }
 
     Ok(())
@@ -329,12 +367,14 @@ fn build_unstaged_shards(ledger: &inventory_utils::ShardLedger,
 /// # Returns
 /// * `Ok(InventoryItem)` - The entry to record.
 /// * `Err(String)`       - If the clock probe could not be stamped, or the store not consulted.
-fn unstaged_entry(parent_key: &str,
-                  name: &str,
-                  hash: String,
-                  item_type: DirEntryType,
-                  current: Option<&Inventory>,
-                  not_checked_out: &shift_utils::NotCheckedOut) -> Result<InventoryItem, String> {
+fn unstaged_entry(
+    parent_key: &str,
+    name: &str,
+    hash: String,
+    item_type: DirEntryType,
+    current: Option<&Inventory>,
+    not_checked_out: &shift_utils::NotCheckedOut,
+) -> Result<InventoryItem, String> {
     if not_checked_out.holds(&hash)? {
         return Ok(inventory_utils::build_unavailable_inventory_item(name, hash, item_type));
     }
@@ -352,8 +392,12 @@ fn unstaged_entry(parent_key: &str,
     // The current entry is a cheaper witness than the content: for the head's own content and
     // type it can prove a match, and for any other content it can prove a difference.
     let witness = match current_entry {
-        Some(item) if item.hash == stale.hash && item.item_type == stale.item_type => item.as_ref().clone(),
-        Some(item) if item.hash != stale.hash && proven_by_stat(&file_path, &item) => return Ok(stale),
+        Some(item) if item.hash == stale.hash && item.item_type == stale.item_type => {
+            item.as_ref().clone()
+        }
+        Some(item) if item.hash != stale.hash && proven_by_stat(&file_path, &item) => {
+            return Ok(stale);
+        }
         _ => stale.clone(),
     };
 
@@ -381,11 +425,7 @@ fn proven_by_stat(file_path: &str, item: &InventoryItem) -> bool {
 
 /// Join a directory key and an entry name into the entry's warehouse path.
 fn join_key(key: &str, name: &str) -> String {
-    if key.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", key, name)
-    }
+    if key.is_empty() { name.to_string() } else { format!("{}/{}", key, name) }
 }
 
 /// Resolve a warehouse path inside the head tree.
@@ -420,7 +460,8 @@ fn resolve_head_entry(root_tree_hash: &str, key: &str) -> Result<Option<HeadEntr
             }
         }
 
-        let subtree = current.get_subtrees()
+        let subtree = current
+            .get_subtrees()
             .find(|(name, _)| name == component)
             .map(|(_, item)| item.hash.clone());
 
@@ -451,7 +492,10 @@ mod tests {
     #[test]
     fn an_unload_reads_the_ledger_once_whatever_the_path_names() {
         let warehouse = Warehouse::with_working_tree("unload-ledger-reads");
-        forklift_core::util::pallet_utils::write_position(&forklift_core::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        forklift_core::util::pallet_utils::write_position(
+            &forklift_core::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         std::fs::create_dir_all(warehouse.root.join("dir/sub")).unwrap();
         std::fs::write(warehouse.root.join("dir/a.txt"), b"a\n").unwrap();
         std::fs::write(warehouse.root.join("dir/sub/b.txt"), b"b\n").unwrap();
@@ -461,6 +505,5 @@ mod tests {
         for target in ["dir/sub/b.txt", "dir"] {
             assert_eq!(ledger_reads(|| handle_command(target).unwrap()), 1, "unload {}", target);
         }
-
     }
 }

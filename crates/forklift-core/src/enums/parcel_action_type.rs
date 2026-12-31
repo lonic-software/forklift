@@ -54,8 +54,9 @@ impl ParcelActionType {
     pub fn get_name_for_peek(&self) -> String {
         match self {
             ParcelActionType::Author => "author",
-            ParcelActionType::Stack =>  "stack ",
-            ParcelActionType::Park =>   "park  ",
-        }.to_string()
+            ParcelActionType::Stack => "stack ",
+            ParcelActionType::Park => "park  ",
+        }
+        .to_string()
     }
 }

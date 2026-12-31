@@ -28,7 +28,11 @@ struct Warehouse {
 
 impl Warehouse {
     fn new(name: &str) -> Warehouse {
-        let base = std::env::temp_dir().join(format!("forklift-determinism-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-determinism-{}-{}",
+            name,
+            std::process::id()
+        ));
         let root = base.join("warehouse");
         let home = base.join("home");
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -59,8 +63,12 @@ impl Warehouse {
 
     fn run_ok(&self, args: &[&str]) -> Output {
         let output = self.run(args);
-        assert!(output.status.success(),
-            "`{}` failed: {}", args.join(" "), String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "`{}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
         output
     }
 
@@ -74,8 +82,12 @@ impl Warehouse {
             .env("FORKLIFT_KEYS_DIR", self.home.join("keys"))
             .output()
             .unwrap();
-        assert!(output.status.success(),
-            "`{}` failed: {}", args.join(" "), String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "`{}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
         output
     }
 
@@ -86,7 +98,9 @@ impl Warehouse {
 
     fn head(&self) -> String {
         std::fs::read_to_string(self.root.join(".forklift").join("pallets").join("main"))
-            .unwrap().trim().to_string()
+            .unwrap()
+            .trim()
+            .to_string()
     }
 
     /// The pallet head's tree hash — pure content, no timestamp, so it is deterministic (unlike the
@@ -100,8 +114,11 @@ impl Warehouse {
     /// The root tree hash a named pallet's head parcel commits (a shared ref, read from the
     /// warehouse; deterministic content, no wall clock).
     fn parcel_tree_hash(&self, pallet: &str) -> String {
-        let head = std::fs::read_to_string(self.root.join(".forklift").join("pallets").join(pallet))
-            .unwrap().trim().to_string();
+        let head =
+            std::fs::read_to_string(self.root.join(".forklift").join("pallets").join(pallet))
+                .unwrap()
+                .trim()
+                .to_string();
         let output = self.run_ok(&["--json", "store", "peek", &head]);
         let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         value["data"]["tree"].as_str().unwrap().to_string()
@@ -159,8 +176,10 @@ fn identical_worktrees_produce_identical_tree_hashes() {
         warehouse.run_ok(&["stack", "-m", "layout"]);
         hashes.push(warehouse.head_tree_hash());
     }
-    assert!(hashes.iter().all(|h| *h == hashes[0]),
-        "identical worktrees produced different tree hashes across runs: {hashes:?}");
+    assert!(
+        hashes.iter().all(|h| *h == hashes[0]),
+        "identical worktrees produced different tree hashes across runs: {hashes:?}"
+    );
 }
 
 #[test]
@@ -172,51 +191,69 @@ fn a_scoped_stack_is_byte_reproducible_and_matches_a_full_stack() {
     // The runs are independent, each in a base of its own and about twelve launches long, so they
     // run on threads of their own: one after another they took about 12 s on the Windows CI runner.
     let hashes: Vec<String> = std::thread::scope(|threads| {
-        let runs: Vec<_> = (0..3).map(|run| threads.spawn(move || {
-            let warehouse = Warehouse::new(&format!("scoped-{run}"));
-            warehouse.prepare();
-            populate(&warehouse);
-            warehouse.run_ok(&["load", "."]);
-            warehouse.run_ok(&["stack", "-m", "base"]);
+        let runs: Vec<_> = (0..3)
+            .map(|run| {
+                threads.spawn(move || {
+                    let warehouse = Warehouse::new(&format!("scoped-{run}"));
+                    warehouse.prepare();
+                    populate(&warehouse);
+                    warehouse.run_ok(&["load", "."]);
+                    warehouse.run_ok(&["stack", "-m", "base"]);
 
-            let siblings = warehouse.root.parent().unwrap();
-            let full_dir = siblings.join("full-bay");
-            let scoped_dir = siblings.join("scoped-bay");
-            let _ = forklift_core::util::file_utils::remove_dir_all(&full_dir);
-            let _ = forklift_core::util::file_utils::remove_dir_all(&scoped_dir);
+                    let siblings = warehouse.root.parent().unwrap();
+                    let full_dir = siblings.join("full-bay");
+                    let scoped_dir = siblings.join("scoped-bay");
+                    let _ = forklift_core::util::file_utils::remove_dir_all(&full_dir);
+                    let _ = forklift_core::util::file_utils::remove_dir_all(&scoped_dir);
 
-            warehouse.run_ok(&["bay", "add", "full", full_dir.to_str().unwrap()]);
-            warehouse.run_ok(&["bay", "add", "scoped", scoped_dir.to_str().unwrap(), "--scope", "dir0/sub0"]);
+                    warehouse.run_ok(&["bay", "add", "full", full_dir.to_str().unwrap()]);
+                    warehouse.run_ok(&[
+                        "bay",
+                        "add",
+                        "scoped",
+                        scoped_dir.to_str().unwrap(),
+                        "--scope",
+                        "dir0/sub0",
+                    ]);
 
-            // The same in-scope edit across several files in both bays, so the parallel build fans out.
-            for file in 0..8 {
-                let relative = format!("dir0/sub0/file{file}.txt");
-                let content = format!("scoped edit of file {file}\nshared boilerplate line one\n");
-                if full_dir.join(&relative).exists() {
-                    std::fs::write(full_dir.join(&relative), &content).unwrap();
-                    std::fs::write(scoped_dir.join(&relative), &content).unwrap();
-                }
-            }
+                    // The same in-scope edit across several files in both bays, so the parallel build fans out.
+                    for file in 0..8 {
+                        let relative = format!("dir0/sub0/file{file}.txt");
+                        let content =
+                            format!("scoped edit of file {file}\nshared boilerplate line one\n");
+                        if full_dir.join(&relative).exists() {
+                            std::fs::write(full_dir.join(&relative), &content).unwrap();
+                            std::fs::write(scoped_dir.join(&relative), &content).unwrap();
+                        }
+                    }
 
-            warehouse.run_ok_at(&full_dir, &["load", "."]);
-            warehouse.run_ok_at(&full_dir, &["stack", "-m", "edit in full"]);
-            warehouse.run_ok_at(&scoped_dir, &["load", "."]);
-            warehouse.run_ok_at(&scoped_dir, &["stack", "-m", "edit in scoped"]);
+                    warehouse.run_ok_at(&full_dir, &["load", "."]);
+                    warehouse.run_ok_at(&full_dir, &["stack", "-m", "edit in full"]);
+                    warehouse.run_ok_at(&scoped_dir, &["load", "."]);
+                    warehouse.run_ok_at(&scoped_dir, &["stack", "-m", "edit in scoped"]);
 
-            let full_tree = warehouse.parcel_tree_hash("full");
-            let scoped_tree = warehouse.parcel_tree_hash("scoped");
-            assert_eq!(full_tree, scoped_tree,
-                "a scoped stack must produce a byte-identical root tree to a full stack");
+                    let full_tree = warehouse.parcel_tree_hash("full");
+                    let scoped_tree = warehouse.parcel_tree_hash("scoped");
+                    assert_eq!(
+                        full_tree, scoped_tree,
+                        "a scoped stack must produce a byte-identical root tree to a full stack"
+                    );
 
-            let _ = forklift_core::util::file_utils::remove_dir_all(&full_dir);
-            let _ = forklift_core::util::file_utils::remove_dir_all(&scoped_dir);
-            scoped_tree
-        })).collect();
-        runs.into_iter().map(|run| run.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+                    let _ = forklift_core::util::file_utils::remove_dir_all(&full_dir);
+                    let _ = forklift_core::util::file_utils::remove_dir_all(&scoped_dir);
+                    scoped_tree
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
     });
 
-    assert!(hashes.iter().all(|hash| *hash == hashes[0]),
-        "a scoped stack must be byte-reproducible across independent runs: {hashes:?}");
+    assert!(
+        hashes.iter().all(|hash| *hash == hashes[0]),
+        "a scoped stack must be byte-reproducible across independent runs: {hashes:?}"
+    );
 }
 
 #[test]
@@ -238,8 +275,11 @@ fn stocktake_output_is_stable_across_runs() {
 
     let first = warehouse.run_ok(&["stocktake"]).stdout;
     for _ in 0..6 {
-        assert_eq!(warehouse.run_ok(&["stocktake"]).stdout, first,
-            "stocktake output must be identical across repeated runs");
+        assert_eq!(
+            warehouse.run_ok(&["stocktake"]).stdout,
+            first,
+            "stocktake output must be identical across repeated runs"
+        );
     }
 }
 
@@ -256,7 +296,9 @@ fn repacking_is_byte_reproducible() {
         for file in 0..6 {
             warehouse.write_file(
                 &format!("mod{file}.txt"),
-                &format!("file {file} revision {revision}\nshared line a\nshared line b\nshared line c\n"),
+                &format!(
+                    "file {file} revision {revision}\nshared line a\nshared line b\nshared line c\n"
+                ),
             );
         }
         warehouse.run_ok(&["load", "."]);
@@ -273,8 +315,11 @@ fn repacking_is_byte_reproducible() {
     warehouse.run_ok(&["store", "compact", "--all"]);
     let second = warehouse.pack_snapshot();
 
-    assert_eq!(second.keys().collect::<Vec<_>>(), first.keys().collect::<Vec<_>>(),
-        "a steady-state repack must reuse the same pack filenames, not churn them");
+    assert_eq!(
+        second.keys().collect::<Vec<_>>(),
+        first.keys().collect::<Vec<_>>(),
+        "a steady-state repack must reuse the same pack filenames, not churn them"
+    );
     assert_eq!(second, first, "a steady-state repack must reproduce byte-identical pack files");
 }
 
@@ -289,12 +334,21 @@ fn lift_takes_the_warehouse_lock() {
     warehouse.run_ok(&["stack", "-m", "base"]);
 
     // Another process's live hold on the lock: the kernel lock, taken from this test process.
-    let held = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
-        .open(warehouse.root.join(".forklift").join("lock")).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(warehouse.root.join(".forklift").join("lock"))
+        .unwrap();
     held.try_lock().unwrap();
 
     let refused = warehouse.run(&["lift"]);
-    assert_eq!(refused.status.code(), Some(6), "lift must be refused while the lock is held: {}",
-        String::from_utf8_lossy(&refused.stderr));
+    assert_eq!(
+        refused.status.code(),
+        Some(6),
+        "lift must be refused while the lock is held: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
     drop(held);
 }

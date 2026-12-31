@@ -1,13 +1,13 @@
-use std::collections::{BTreeMap, HashMap};
-use serde::Serialize;
+use crate::color;
+use crate::output::{self, CommandOutput};
+use forklift_core::enums::parcel_action_type::ParcelActionType;
 use forklift_core::error::sanitize;
 use forklift_core::model::parcel::Parcel;
-use forklift_core::enums::parcel_action_type::ParcelActionType;
 use forklift_core::util::office_utils::OfficeState;
 use forklift_core::util::path_utils::WarehousePath;
 use forklift_core::util::{blame_utils, object_utils, office_utils, pallet_utils, remote_utils};
-use crate::color;
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
 
 /// Handle the blame command (git's "blame"/"annotate"): attribute every line of a file to
 /// the parcel that introduced it, and — because authorship is signed and classed (§7.1) —
@@ -36,11 +36,10 @@ pub async fn handle_command(path: &str, revision: Option<String>) -> Result<(), 
         None => {
             let pallet = pallet_utils::read_position()?.pallet;
 
-            pallet_utils::get_pallet_head(&pallet)?
-                .ok_or(format!(
-                    "Pallet \"{}\" has nothing stacked yet; there is nothing to blame.",
-                    pallet
-                ))?
+            pallet_utils::get_pallet_head(&pallet)?.ok_or(format!(
+                "Pallet \"{}\" has nothing stacked yet; there is nothing to blame.",
+                pallet
+            ))?
         }
     };
 
@@ -63,20 +62,18 @@ pub async fn handle_command(path: &str, revision: Option<String>) -> Result<(), 
         }
     }
 
-    let lines = file_blame.lines.iter().enumerate().map(|(index, line)| {
-        BlameLine {
+    let lines = file_blame
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| BlameLine {
             number: index + 1,
             parcel: line.parcel.clone(),
             content: String::from_utf8_lossy(&line.content).trim_end_matches('\n').to_string(),
-        }
-    }).collect();
+        })
+        .collect();
 
-    output::emit(&Blame {
-        path: file_blame.path,
-        revision: file_blame.revision,
-        parcels,
-        lines,
-    });
+    output::emit(&Blame { path: file_blame.path, revision: file_blame.revision, parcels, lines });
 
     Ok(())
 }
@@ -136,9 +133,11 @@ pub(crate) struct BlamedParcel {
 
 impl BlamedParcel {
     /// Resolve a parcel to its primary author and that author's signed identity metadata.
-    fn resolve(hash: &str,
-               names: &BTreeMap<String, String>,
-               office: &OfficeState) -> Result<BlamedParcel, String> {
+    fn resolve(
+        hash: &str,
+        names: &BTreeMap<String, String>,
+        office: &OfficeState,
+    ) -> Result<BlamedParcel, String> {
         let parcel = object_utils::load_parcel(hash)?;
 
         BlamedParcel::of(&parcel, names, office)
@@ -146,8 +145,14 @@ impl BlamedParcel {
 
     /// Build the resolved author from a parcel's actions: its primary (first) author, or —
     /// for a parcel with no author action — its stacker.
-    fn of(parcel: &Parcel, names: &BTreeMap<String, String>, office: &OfficeState) -> Result<BlamedParcel, String> {
-        let author = parcel.actions.iter()
+    fn of(
+        parcel: &Parcel,
+        names: &BTreeMap<String, String>,
+        office: &OfficeState,
+    ) -> Result<BlamedParcel, String> {
+        let author = parcel
+            .actions
+            .iter()
             .find(|action| matches!(action.action, ParcelActionType::Author))
             .or_else(|| parcel.actions.first())
             .ok_or("A parcel has no actions; the warehouse may be corrupt.".to_string())?;
@@ -181,11 +186,15 @@ impl CommandOutput for Blame {
         // Each parcel's label is built once, not once per line it blames. Column widths: the
         // author label (in characters, as `{:<w$}` pads, so its tabs are spaced) and the
         // line-number gutter.
-        let labels: HashMap<&str, String> = self.parcels.iter()
+        let labels: HashMap<&str, String> = self
+            .parcels
+            .iter()
             .map(|(hash, parcel)| (hash.as_str(), parcel.author_label().replace('\t', " ")))
             .collect();
 
-        let author_width = self.lines.iter()
+        let author_width = self
+            .lines
+            .iter()
             .filter_map(|line| labels.get(line.parcel.as_str()))
             .map(|label| label.chars().count())
             .max()
@@ -196,10 +205,11 @@ impl CommandOutput for Blame {
         for line in &self.lines {
             let short = &line.parcel[..line.parcel.len().min(10)];
 
-            let (author, date) = match (labels.get(line.parcel.as_str()), self.parcels.get(&line.parcel)) {
-                (Some(label), Some(parcel)) => (label.as_str(), parcel.short_date()),
-                _ => ("?", String::new()),
-            };
+            let (author, date) =
+                match (labels.get(line.parcel.as_str()), self.parcels.get(&line.parcel)) {
+                    (Some(label), Some(parcel)) => (label.as_str(), parcel.short_date()),
+                    _ => ("?", String::new()),
+                };
 
             // git-blame layout: hash, author, date, line number, then the line.
             println!(
@@ -226,7 +236,9 @@ impl BlamedParcel {
 
         match &self.class {
             Some(class) => {
-                let supervisor = self.supervisor.as_ref()
+                let supervisor = self
+                    .supervisor
+                    .as_ref()
                     .map(|s| format!(", supervised by {}", s))
                     .unwrap_or_default();
 
@@ -245,11 +257,8 @@ impl BlamedParcel {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<Blame>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<Blame>()]
 }

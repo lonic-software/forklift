@@ -386,8 +386,10 @@ mod tests {
         for (i, matched) in matches.iter().enumerate() {
             if let Some(j) = *matched {
                 assert_eq!(a[i], b[j], "a[{i}] is matched with an unequal b[{j}]: {a:?} / {b:?}");
-                assert!(last.map_or(true, |previous| j > previous),
-                    "matches must increase: {matches:?} for {a:?} / {b:?}");
+                assert!(
+                    last.map_or(true, |previous| j > previous),
+                    "matches must increase: {matches:?} for {a:?} / {b:?}"
+                );
                 last = Some(j);
                 length += 1;
             }
@@ -417,9 +419,14 @@ mod tests {
             let fast = common_subsequence_length(&a, &b, &fast_matches);
             let slid = common_subsequence_length(&a, &b, &slide_changes(&a, &b, &fast_matches));
 
-            assert_eq!(fast, exact,
-                "case {case}: myers matched {fast}, the longest is {exact}: {a:?} / {b:?}");
-            assert_eq!(slid, exact, "case {case}: sliding left {slid} of {exact} matches: {a:?} / {b:?}");
+            assert_eq!(
+                fast, exact,
+                "case {case}: myers matched {fast}, the longest is {exact}: {a:?} / {b:?}"
+            );
+            assert_eq!(
+                slid, exact,
+                "case {case}: sliding left {slid} of {exact} matches: {a:?} / {b:?}"
+            );
         }
     }
 

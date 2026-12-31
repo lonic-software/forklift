@@ -4,17 +4,22 @@
 //! verification before committing a ref update, so a remote can never be pushed into a
 //! state a local audit would reject.
 
-use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
-use std::cell::RefCell;
-use std::sync::{Mutex, OnceLock};
 use crate::enums::object_type::ObjectType;
 use crate::model::tree_item::TreeItem;
 use crate::util::office_utils::{KeyRecord, OfficeState, TrustAnchor};
+use crate::util::pallet_utils::{
+    AnchorPrecondition, OfficePrecondition, PalletsPrecondition, RefPreconditions,
+};
 use crate::util::scope_utils::{PathScope, ScopeClass};
-use crate::util::{cache_miss, fanout_utils, file_utils, graph_utils, object_utils, office_utils, pallet_utils, sign_utils};
 use crate::util::sealed_utils::{At, Held, Tolerated};
 use crate::util::withholding::{ChunkDigest, WithheldSet};
-use crate::util::pallet_utils::{AnchorPrecondition, OfficePrecondition, PalletsPrecondition, RefPreconditions};
+use crate::util::{
+    cache_miss, fanout_utils, file_utils, graph_utils, object_utils, office_utils, pallet_utils,
+    sign_utils,
+};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::sync::{Mutex, OnceLock};
 
 /// Why an office chain did not verify. The heads answer the two classes differently: an
 /// inauthentic chain is bad input, while an authentic parcel that oversteps its signer's
@@ -138,7 +143,10 @@ impl From<OfficeChainError> for String {
 ///                                              breaks key permanence, exceeds its signer's
 ///                                              privileges, or adds a key endorsed beyond
 ///                                              its authorizer's authority.
-pub fn verify_office_chain(anchor: &TrustAnchor, office_head: &str) -> Result<OfficeState, OfficeChainError> {
+pub fn verify_office_chain(
+    anchor: &TrustAnchor,
+    office_head: &str,
+) -> Result<OfficeState, OfficeChainError> {
     use OfficeChainError::{Inauthentic, Newer, Unauthorized};
 
     let mut chain: Vec<String> = Vec::new();
@@ -150,12 +158,12 @@ pub fn verify_office_chain(anchor: &TrustAnchor, office_head: &str) -> Result<Of
         // Read before the genesis is recognised, so that a genesis the store cannot give is
         // told as unreadable too. A whole object of another kind is a verdict; bytes this build
         // cannot parse are a newer build's.
-        let parcel = object_utils::load_parcel_judged(&cursor)
-            .map_err(chain_unreadable)?
-            .map_err(|refusal| match refusal {
+        let parcel = object_utils::load_parcel_judged(&cursor).map_err(chain_unreadable)?.map_err(
+            |refusal| match refusal {
                 object_utils::NotAParcel::Other(message) => Inauthentic(message),
                 object_utils::NotAParcel::Newer(message) => Newer(message),
-            })?;
+            },
+        )?;
 
         if cursor == anchor.genesis {
             break;
@@ -163,11 +171,13 @@ pub fn verify_office_chain(anchor: &TrustAnchor, office_head: &str) -> Result<Of
 
         match parcel.parents.first() {
             Some(parent) => cursor = parent.clone(),
-            None => return Err(Inauthentic(format!(
-                "The office chain does not reach the genesis parcel {} (it ends at {}). \
+            None => {
+                return Err(Inauthentic(format!(
+                    "The office chain does not reach the genesis parcel {} (it ends at {}). \
                 The warehouse may have been tampered with.",
-                anchor.genesis, cursor
-            ))),
+                    anchor.genesis, cursor
+                )));
+            }
         }
     }
 
@@ -186,10 +196,15 @@ pub fn verify_office_chain(anchor: &TrustAnchor, office_head: &str) -> Result<Of
             None => None,
         };
 
-        let (shaped, state) = crate::util::office_utils::check_office_parcel_shape_faulted(hash).map_err(|error| match error {
-            crate::util::office_utils::OfficeShapeError::NotOffice(message) => Inauthentic(message),
-            crate::util::office_utils::OfficeShapeError::Unread(message, fault) => chain_unreadable((message, fault)),
-        })?;
+        let (shaped, state) = crate::util::office_utils::check_office_parcel_shape_faulted(hash)
+            .map_err(|error| match error {
+                crate::util::office_utils::OfficeShapeError::NotOffice(message) => {
+                    Inauthentic(message)
+                }
+                crate::util::office_utils::OfficeShapeError::Unread(message, fault) => {
+                    chain_unreadable((message, fault))
+                }
+            })?;
 
         if *hash == anchor.genesis && !shaped.parents.is_empty() {
             return Err(Inauthentic(format!(
@@ -209,9 +224,13 @@ pub fn verify_office_chain(anchor: &TrustAnchor, office_head: &str) -> Result<Of
             message: format!("The office parcel {} {}", hash, reason),
         };
 
-        verify_new_key_endorsements(previous_state.as_ref(), &state).map_err(|refusal| match refusal {
-            KeyRefusal::Proof(reason) => Inauthentic(format!("The office parcel {} {}", hash, reason)),
-            KeyRefusal::Scope(reason) => overstep(reason),
+        verify_new_key_endorsements(previous_state.as_ref(), &state).map_err(|refusal| {
+            match refusal {
+                KeyRefusal::Proof(reason) => {
+                    Inauthentic(format!("The office parcel {} {}", hash, reason))
+                }
+                KeyRefusal::Scope(reason) => overstep(reason),
+            }
         })?;
 
         if let Some(previous) = &previous_state {
@@ -227,11 +246,17 @@ pub fn verify_office_chain(anchor: &TrustAnchor, office_head: &str) -> Result<Of
 
 /// A store read of the office chain that failed, as [`OfficeChainError`] tells it: bytes this
 /// build cannot parse are [`OfficeChainError::Newer`].
-fn chain_unreadable((message, fault): (String, crate::util::file_utils::ReadFault)) -> OfficeChainError {
+fn chain_unreadable(
+    (message, fault): (String, crate::util::file_utils::ReadFault),
+) -> OfficeChainError {
     match fault {
         crate::util::file_utils::ReadFault::Newer => OfficeChainError::Newer(message),
-        crate::util::file_utils::ReadFault::Decided(decided) => OfficeChainError::Unreadable(message, ChainFault::Decided(decided)),
-        crate::util::file_utils::ReadFault::Untold => OfficeChainError::Unreadable(message, ChainFault::Untold),
+        crate::util::file_utils::ReadFault::Decided(decided) => {
+            OfficeChainError::Unreadable(message, ChainFault::Decided(decided))
+        }
+        crate::util::file_utils::ReadFault::Untold => {
+            OfficeChainError::Unreadable(message, ChainFault::Untold)
+        }
     }
 }
 
@@ -244,7 +269,8 @@ fn office_parcel_signer(hash: &str, state: &OfficeState) -> Result<String, Offic
 
     // A signature the store cannot give is unreadable, not a verdict: only what reads is judged
     // below.
-    let raw = sign_utils::load_raw_parcel_signature(hash).map_err(|message| Unreadable(message, ChainFault::Untold))?;
+    let raw = sign_utils::load_raw_parcel_signature(hash)
+        .map_err(|message| Unreadable(message, ChainFault::Untold))?;
     // Nothing the store keeps says a parcel was signed, so a signature lost from it reads as none:
     // the store lacks it, as it holds a damaged one damaged. Its refusal is the coded
     // `signature_missing`, which names the restore.
@@ -252,26 +278,34 @@ fn office_parcel_signer(hash: &str, state: &OfficeState) -> Result<String, Offic
         "The office parcel {} carries no signature in this store, and every office parcel is signed",
         hash
     ))))?;
-    let signature = sign_utils::decode_stored_parcel_signature_classified(&raw, hash).map_err(|refused| match refused {
-        sign_utils::SignatureDecode::Newer(message) => Newer(message),
-        sign_utils::SignatureDecode::Damaged(message) => SignatureDamaged(message),
-    })?;
-    verify_signature_of(hash, &signature, state, "office parcel").map_err(|refused| match refused {
-        SignatureCheckError::Refused(message) => Inauthentic(message),
-        SignatureCheckError::Unchecked(message) => SignatureDamaged(message),
-    })?;
+    let signature =
+        sign_utils::decode_stored_parcel_signature_classified(&raw, hash).map_err(|refused| {
+            match refused {
+                sign_utils::SignatureDecode::Newer(message) => Newer(message),
+                sign_utils::SignatureDecode::Damaged(message) => SignatureDamaged(message),
+            }
+        })?;
+    verify_signature_of(hash, &signature, state, "office parcel").map_err(
+        |refused| match refused {
+            SignatureCheckError::Refused(message) => Inauthentic(message),
+            SignatureCheckError::Unchecked(message) => SignatureDamaged(message),
+        },
+    )?;
 
     // A revoked key must not extend the office chain: the signer has to be active in the state
     // the signature is checked against.
 
-    state.find_key(&signature.key_id)
+    state
+        .find_key(&signature.key_id)
         .filter(|key| key.is_active())
         .map(|key| key.operator.clone())
-        .ok_or_else(|| Inauthentic(format!(
-            "The office parcel {} is signed with key {}, which is revoked at \
+        .ok_or_else(|| {
+            Inauthentic(format!(
+                "The office parcel {} is signed with key {}, which is revoked at \
             that point. The warehouse may have been tampered with.",
-            hash, signature.key_id
-        )))
+                hash, signature.key_id
+            ))
+        })
 }
 
 /// Check that one office parcel stays within its signer's privileges, as of the state
@@ -285,15 +319,18 @@ fn office_parcel_signer(hash: &str, state: &OfficeState) -> Result<String, Offic
 /// # Returns
 /// * `Ok(())`      - If the change is within the signer's privileges.
 /// * `Err(String)` - The reason it is not (phrased to follow "The office parcel X").
-fn verify_parcel_privileges(previous: &OfficeState,
-                            current: &OfficeState,
-                            signer: &str) -> Result<(), String> {
+fn verify_parcel_privileges(
+    previous: &OfficeState,
+    current: &OfficeState,
+    signer: &str,
+) -> Result<(), String> {
     // Chain invariants that bind admins too: keys are retained forever, their records are
     // immutable, and a revocation is append-once, so nobody quietly un-revokes a key or
     // rewrites its boundary.
     verify_key_permanence(previous, current)?;
 
-    let is_admin = previous.find_user(signer)
+    let is_admin = previous
+        .find_user(signer)
         .map(|user| user.role == crate::util::office_utils::Role::Admin)
         .unwrap_or(false);
 
@@ -301,9 +338,8 @@ fn verify_parcel_privileges(previous: &OfficeState,
         return Ok(());
     }
 
-    verify_self_service_change(previous, current, signer).map_err(|reason| format!(
-        "(signed by \"{}\", not an admin) {}", signer, reason
-    ))
+    verify_self_service_change(previous, current, signer)
+        .map_err(|reason| format!("(signed by \"{}\", not an admin) {}", signer, reason))
 }
 
 /// Verify the sigchain endorsements of every key a new office state introduces
@@ -325,8 +361,10 @@ fn verify_parcel_privileges(previous: &OfficeState,
 ///                                authority (in the previous state) does not cover it.
 ///
 /// Both are phrased to follow "The office parcel X".
-fn verify_new_key_endorsements(previous: Option<&OfficeState>,
-                               current: &OfficeState) -> Result<(), KeyRefusal> {
+fn verify_new_key_endorsements(
+    previous: Option<&OfficeState>,
+    current: &OfficeState,
+) -> Result<(), KeyRefusal> {
     use crate::util::office_utils::Role;
 
     // The scope check is the one privilege rule here: every other failure is a proof that
@@ -351,7 +389,8 @@ fn verify_new_key_endorsements(previous: Option<&OfficeState>,
         // key-authorization equals the scope of the authorizer's authority).
         let scope = previous.unwrap_or(current);
 
-        let authorizer_is_admin = scope.find_key(authorized_by)
+        let authorizer_is_admin = scope
+            .find_key(authorized_by)
             .and_then(|admin_key| scope.find_user(&admin_key.operator))
             .map(|admin| admin.role == Role::Admin)
             .unwrap_or(false);
@@ -388,13 +427,16 @@ enum KeyRefusal {
 /// operator's own keys, chains to their identity root. Whose authority covers a
 /// cross-identity endorsement is checked by [`verify_new_key_endorsements`]: a privilege
 /// refusal after the genesis, and a proof refusal at it.
-fn verify_new_key_proofs(previous: Option<&OfficeState>,
-                         current: &OfficeState) -> Result<(), String> {
+fn verify_new_key_proofs(
+    previous: Option<&OfficeState>,
+    current: &OfficeState,
+) -> Result<(), String> {
     use crate::util::office_utils::{key_endorsement_payload, key_pop_payload};
 
     // The identity root pinned in a user record must actually be one of their keys.
     for user in &current.users {
-        let root_ok = current.find_key(&user.identity_root)
+        let root_ok = current
+            .find_key(&user.identity_root)
             .map(|key| key.operator == user.identifier)
             .unwrap_or(false);
 
@@ -424,14 +466,14 @@ fn verify_new_key_proofs(previous: Option<&OfficeState>,
             (&key.authorized_by, &key.endorsement, &key.proof_of_possession);
 
         // The proof-of-possession: the key holder signed for this operator themselves.
-        let pop_signature = sign_utils::from_hex(pop).map_err(|_| format!(
-            "carries a malformed proof-of-possession on key {}.", key.key_id
-        ))?;
+        let pop_signature = sign_utils::from_hex(pop).map_err(|_| {
+            format!("carries a malformed proof-of-possession on key {}.", key.key_id)
+        })?;
 
         let pop_valid = sign_utils::verify_message(
             &key.public_key,
             &key_pop_payload(&key.public_key, &key.operator),
-            &pop_signature
+            &pop_signature,
         )?;
 
         if !pop_valid {
@@ -462,14 +504,13 @@ fn verify_new_key_proofs(previous: Option<&OfficeState>,
             ));
         }
 
-        let endorsement_signature = sign_utils::from_hex(endorsement).map_err(|_| format!(
-            "carries a malformed endorsement on key {}.", key.key_id
-        ))?;
+        let endorsement_signature = sign_utils::from_hex(endorsement)
+            .map_err(|_| format!("carries a malformed endorsement on key {}.", key.key_id))?;
 
         let endorsement_valid = sign_utils::verify_message(
             &authorizer.public_key,
             &key_endorsement_payload(&key.public_key, &key.operator, authorized_by, key.issued_at),
-            &endorsement_signature
+            &endorsement_signature,
         )?;
 
         if !endorsement_valid {
@@ -512,10 +553,12 @@ fn verify_new_key_proofs(previous: Option<&OfficeState>,
 /// already present in the previous state terminates the walk successfully (that key
 /// was verified when it was added); a cross-operator link terminates it too (the
 /// admin-authorization of that key is verified in its own right). Cycle-safe.
-fn chains_to_identity_root(key: &crate::util::office_utils::KeyRecord,
-                           root_id: &str,
-                           previous: Option<&OfficeState>,
-                           current: &OfficeState) -> bool {
+fn chains_to_identity_root(
+    key: &crate::util::office_utils::KeyRecord,
+    root_id: &str,
+    previous: Option<&OfficeState>,
+    current: &OfficeState,
+) -> bool {
     let mut visited: HashSet<&str> = HashSet::new();
     let mut cursor = key;
 
@@ -573,10 +616,12 @@ fn chains_to_identity_root(key: &crate::util::office_utils::KeyRecord,
 /// * `Err(HistoryRefusal)`   - If any parcel fails verification; its `gap` names the boundary
 ///                             parcel this store lacks when that, not the parcel, is why. A walk
 ///                             that could not read what it needed is marked `read_failure`.
-pub fn verify_pallet_history(head: &str,
-                             anchor: &TrustAnchor,
-                             office_state: &OfficeState,
-                             known_verified: &[&str]) -> Result<(usize, usize), HistoryRefusal> {
+pub fn verify_pallet_history(
+    head: &str,
+    anchor: &TrustAnchor,
+    office_state: &OfficeState,
+    known_verified: &[&str],
+) -> Result<(usize, usize), HistoryRefusal> {
     // Phase 1 — discover the parcels to verify: everything reachable from `head` and not
     // from `known_verified`, whose ancestry was verified when it was committed. The walk is
     // bounded by the gap between the two heads, including across a merge (see
@@ -586,7 +631,8 @@ pub fn verify_pallet_history(head: &str,
     // the discovery set is always complete, and on a graph-warm warehouse it is found
     // without decoding a single parcel body. The bodies are proven present in phase 2
     // instead, in parallel.
-    let parcels = new_parcels_with_edges(head, (!known_verified.is_empty()).then_some(known_verified))?.0;
+    let parcels =
+        new_parcels_with_edges(head, (!known_verified.is_empty()).then_some(known_verified))?.0;
 
     // Phase 2 — verify every parcel's signature. Each check is independent: it runs
     // against the immutable `office_state` key registry, not against any neighbour, so the
@@ -660,7 +706,8 @@ pub fn verify_pallet_history(head: &str,
                     // otherwise be thrown away. Keeping it costs nothing extra. Do NOT change
                     // the wrapper itself — `gc_utils` and `prune_utils` call it too, and
                     // neither wants this behaviour.
-                    let (reachable, gaps) = collect_reachable_present_noting_gaps(&anchor.boundary)?;
+                    let (reachable, gaps) =
+                        collect_reachable_present_noting_gaps(&anchor.boundary)?;
 
                     legacy_parcels = Some(reachable);
                     boundary_gap = gaps.into_iter().next();
@@ -682,22 +729,24 @@ pub fn verify_pallet_history(head: &str,
                     // one entry and only the first is ever named here, so an interior
                     // ancestor further back may be missing too — supplying this one object
                     // can simply uncover the next gap on a rerun.
-                    return Err(HistoryRefusal::gap(BoundaryGap::Trust { missing: missing.clone() }, format!(
-                        "Parcel {} {}, and this store cannot resolve the trust boundary \
+                    return Err(HistoryRefusal::gap(
+                        BoundaryGap::Trust { missing: missing.clone() },
+                        format!(
+                            "Parcel {} {}, and this store cannot resolve the trust boundary \
                         (boundary parcel {} is not present locally), so it cannot tell \
                         whether this parcel predates trust or was stacked after it. Verify \
                         against a store with the full history.",
-                        hash,
-                        match &reason {
-                            TrustBoundaryReason::Unsigned =>
-                                "carries no signature".to_string(),
-                            TrustBoundaryReason::UnknownKey(key_id) => format!(
-                                "is signed with key {}, which is not tracked in the office",
-                                key_id
-                            ),
-                        },
-                        missing
-                    )));
+                            hash,
+                            match &reason {
+                                TrustBoundaryReason::Unsigned => "carries no signature".to_string(),
+                                TrustBoundaryReason::UnknownKey(key_id) => format!(
+                                    "is signed with key {}, which is not tracked in the office",
+                                    key_id
+                                ),
+                            },
+                            missing
+                        ),
+                    ));
                 } else {
                     return Err(HistoryRefusal::verdict(match reason {
                         // A lost signature and a stripped one look alike, so the wording keeps both.
@@ -718,7 +767,8 @@ pub fn verify_pallet_history(head: &str,
             // boundary (§8.11): exact ancestry, like the trust boundary — a forged or
             // shifted clock changes nothing.
             Verdict::DistrustBoundary(key_id) => {
-                let key = office_state.find_key(&key_id)
+                let key = office_state
+                    .find_key(&key_id)
                     .expect("phase 2 verified this parcel against this key");
 
                 let vouched = distrust_boundaries.vouched(key, hash)?;
@@ -740,16 +790,22 @@ pub fn verify_pallet_history(head: &str,
                 // pays for a second pass.
                 if !vouched {
                     if let Some(missing) = distrust_boundaries.unresolved_head(key)? {
-                        let gap = BoundaryGap::Distrust { key_id: key_id.clone(), missing: missing.clone() };
+                        let gap = BoundaryGap::Distrust {
+                            key_id: key_id.clone(),
+                            missing: missing.clone(),
+                        };
 
-                        return Err(HistoryRefusal::gap(gap, format!(
-                            "Parcel {} is signed with revoked key {}: this store cannot \
+                        return Err(HistoryRefusal::gap(
+                            gap,
+                            format!(
+                                "Parcel {} is signed with revoked key {}: this store cannot \
                             resolve the revocation's distrust boundary (boundary parcel {} is \
                             not present locally), so it cannot tell whether this parcel \
                             predates the revocation or the key kept signing after it. Verify \
                             against a store with the full history.",
-                            hash, key_id, missing
-                        )));
+                                hash, key_id, missing
+                            ),
+                        ));
                     }
 
                     return Err(HistoryRefusal::verdict(format!(
@@ -856,8 +912,10 @@ enum TrustBoundaryReason {
 /// caller resolves boundary decisions and reports failures in discovery order. A hard
 /// failure (a signature that does not verify, an unreadable sidecar) is the `Err` in that
 /// parcel's slot.
-fn verify_signatures(parcels: &[String],
-                     office_state: &OfficeState) -> Vec<Result<Verdict, String>> {
+fn verify_signatures(
+    parcels: &[String],
+    office_state: &OfficeState,
+) -> Vec<Result<Verdict, String>> {
     // Below this many parcels the ed25519 verifies are cheaper than the threads that would
     // share them; stay on the calling thread.
     const PARALLEL_THRESHOLD: usize = 256;
@@ -913,7 +971,10 @@ pub enum SignatureTrust {
 /// for parcels it just decoded) should use [`classify_signature_trust`] instead: parcels
 /// deliberately bypass the shared read cache, so the presence proof here is a second full
 /// disk read + decode, not a cache hit.
-pub fn classify_parcel_trust(hash: &str, office_state: &OfficeState) -> Result<SignatureTrust, String> {
+pub fn classify_parcel_trust(
+    hash: &str,
+    office_state: &OfficeState,
+) -> Result<SignatureTrust, String> {
     let trust = classify_signature_trust(hash, office_state)?;
 
     // Prove the parcel's body is present and decodable — for the audit, the guarantee
@@ -928,13 +989,20 @@ pub fn classify_parcel_trust(hash: &str, office_state: &OfficeState) -> Result<S
 /// The signature half of [`classify_parcel_trust`]: classify the parcel's signature without
 /// re-reading the parcel body. For callers that already hold (and so already proved) the
 /// body — the presence guarantee is theirs to keep.
-pub fn classify_signature_trust(hash: &str, office_state: &OfficeState) -> Result<SignatureTrust, String> {
+pub fn classify_signature_trust(
+    hash: &str,
+    office_state: &OfficeState,
+) -> Result<SignatureTrust, String> {
     classify_signature_of(hash, sign_utils::load_parcel_signature(hash)?, office_state)
 }
 
 /// [`classify_signature_trust`] of the signature `signature` already read for parcel `hash`
 /// (`None`: it has none).
-pub(crate) fn classify_signature_of(hash: &str, signature: Option<sign_utils::ParcelSignature>, office_state: &OfficeState) -> Result<SignatureTrust, String> {
+pub(crate) fn classify_signature_of(
+    hash: &str,
+    signature: Option<sign_utils::ParcelSignature>,
+    office_state: &OfficeState,
+) -> Result<SignatureTrust, String> {
     let trust = match signature {
         None => SignatureTrust::Unsigned,
 
@@ -945,7 +1013,8 @@ pub(crate) fn classify_signature_of(hash: &str, signature: Option<sign_utils::Pa
         Some(signature) => {
             verify_signature_of(hash, &signature, office_state, "parcel")?;
 
-            let key = office_state.find_key(&signature.key_id)
+            let key = office_state
+                .find_key(&signature.key_id)
                 .expect("verify_signature_of found this key");
 
             if key.is_active() {
@@ -1044,7 +1113,9 @@ impl OfficeChainMemo {
     /// fancier (a heap, an intrusive list) at this size.
     fn insert(&mut self, key: String, state: OfficeState) {
         if self.entries.len() >= MAX_MEMOIZED_OFFICE_CHAINS && !self.entries.contains_key(&key) {
-            let lru_key = self.entries.iter()
+            let lru_key = self
+                .entries
+                .iter()
                 .min_by_key(|(_, entry)| entry.last_used)
                 .map(|(k, _)| k.clone());
 
@@ -1136,7 +1207,9 @@ pub fn verified_local_office() -> Result<VerifiedOffice, String> {
 /// standing alone.
 pub fn office_chain_refusal(refused: OfficeChainError, closing: &str) -> String {
     match refused {
-        OfficeChainError::Unreadable(why, _) | OfficeChainError::SignatureDamaged(why) | OfficeChainError::Newer(why) => why,
+        OfficeChainError::Unreadable(why, _)
+        | OfficeChainError::SignatureDamaged(why)
+        | OfficeChainError::Newer(why) => why,
         refused @ (OfficeChainError::Inauthentic(_) | OfficeChainError::Unauthorized { .. }) => {
             let refused = String::from(refused);
             office_utils::unverified_trust_refusal(&refused, closing, &refused)
@@ -1154,7 +1227,8 @@ pub fn verified_local_trust() -> Result<Option<(TrustAnchor, VerifiedOffice)>, S
     let head = pallet_utils::get_meta_pallet_head(office_utils::OFFICE_PALLET_NAME)?
         .ok_or_else(|| office_utils::office_unborn_refusal("Nothing was changed."))?;
 
-    let state = verify_office_chain_memoized(&anchor, &head).map_err(|refused| office_chain_refusal(refused, "Nothing was changed."))?;
+    let state = verify_office_chain_memoized(&anchor, &head)
+        .map_err(|refused| office_chain_refusal(refused, "Nothing was changed."))?;
 
     let office = VerifiedOffice {
         state,
@@ -1227,7 +1301,10 @@ pub enum OfficeLiftRefusal {
 /// # Arguments
 /// * `error`     - The lifted head's refusal.
 /// * `held_head` - The office head before the lift (`None` for the first office lift).
-pub fn classify_office_lift_refusal(error: OfficeChainError, held_head: Option<&str>) -> OfficeLiftRefusal {
+pub fn classify_office_lift_refusal(
+    error: OfficeChainError,
+    held_head: Option<&str>,
+) -> OfficeLiftRefusal {
     match error {
         // A lift that leaves a parcel of its chain unreadable, or in a version this head does not
         // know, did not bring what it verifies by: the lift is the input at fault, as it is for an
@@ -1295,9 +1372,7 @@ pub(crate) fn office_chain_key(anchor: &TrustAnchor, office_head: &str) -> Strin
 /// because the server had a bug. And there is nothing to protect: this is a cache of results
 /// that can always be recomputed. So the poison is cleared, whatever was in the memo is
 /// dropped, and the next verification simply repopulates it.
-fn lock_memo(
-    memo: &Mutex<OfficeChainMemo>,
-) -> std::sync::MutexGuard<'_, OfficeChainMemo> {
+fn lock_memo(memo: &Mutex<OfficeChainMemo>) -> std::sync::MutexGuard<'_, OfficeChainMemo> {
     match memo.lock() {
         Ok(chains) => chains,
         Err(poisoned) => {
@@ -1361,8 +1436,10 @@ pub fn new_parcels(head: &str, known_verified: Option<&str>) -> Result<Vec<Strin
 /// candidate bases *are* the parents — would otherwise decode every parcel of the segment twice.
 /// Returning them makes the audit's ordering and its candidate bases share one view of who a
 /// parent is, which is the property the ordering's soundness actually rests on.
-fn new_parcels_with_edges(head: &str, known_verified: Option<&[&str]>)
-                          -> Result<(Vec<String>, HashMap<String, Vec<String>>), String> {
+fn new_parcels_with_edges(
+    head: &str,
+    known_verified: Option<&[&str]>,
+) -> Result<(Vec<String>, HashMap<String, Vec<String>>), String> {
     let fresh: Option<HashSet<String>> = match known_verified {
         None => None,
         Some(bounds) if bounds.contains(&head) => return Ok((Vec::new(), HashMap::new())),
@@ -1654,7 +1731,9 @@ pub(crate) fn strike_reached(
         }
         wanted.remove(&hash);
 
-        match is_present(&hash).and_then(|here| if here { parents_of(&hash).map(Some) } else { Ok(None) }) {
+        match is_present(&hash)
+            .and_then(|here| if here { parents_of(&hash).map(Some) } else { Ok(None) })
+        {
             Ok(Some(parents)) => queue.extend(parents),
             Ok(None) => absent = absent.or(Some(Obstacle::Absent(hash))),
             Err(fault) => unreadable = unreadable.or(Some(Obstacle::Unreadable(fault))),
@@ -1820,9 +1899,11 @@ fn verify_key_permanence(previous: &OfficeState, current: &OfficeState) -> Resul
 /// Check that an office change only touches the signer's own keys: the user records
 /// are untouched, no foreign key changes, and added keys belong to the signer.
 /// (The universal key invariants live in `verify_key_permanence`.)
-fn verify_self_service_change(previous: &OfficeState,
-                              current: &OfficeState,
-                              signer: &str) -> Result<(), String> {
+fn verify_self_service_change(
+    previous: &OfficeState,
+    current: &OfficeState,
+    signer: &str,
+) -> Result<(), String> {
     // Compare whole records, not a hand-picked projection of fields: `UserRecord`
     // derives `PartialEq` precisely so a field added there is protected here by
     // default, rather than by remembering to extend a parallel tuple (FORK-76 — a
@@ -1836,10 +1917,13 @@ fn verify_self_service_change(previous: &OfficeState,
     for key in &previous.keys {
         // Permanence (existence, immutability, append-once revocation) already held;
         // self-service adds: you only revoke your own keys.
-        let revocation_changed = current.find_key(&key.key_id)
-            .map(|kept| kept.retired_at != key.retired_at
-                || kept.revocation_reason != key.revocation_reason
-                || kept.distrust_boundary != key.distrust_boundary)
+        let revocation_changed = current
+            .find_key(&key.key_id)
+            .map(|kept| {
+                kept.retired_at != key.retired_at
+                    || kept.revocation_reason != key.revocation_reason
+                    || kept.distrust_boundary != key.distrust_boundary
+            })
             .unwrap_or(true);
 
         if revocation_changed && key.operator != signer {
@@ -1865,27 +1949,28 @@ fn verify_self_service_change(previous: &OfficeState,
 /// Verify the signature `signature`, already read for `parcel_hash`, against the keys of `state`:
 /// `kind` names what is verified, for the refusal. A parcel with none is its caller's to judge:
 /// nothing the store keeps beside it says a parcel was signed.
-pub(crate) fn verify_signature_of(parcel_hash: &str,
-                                  signature: &sign_utils::ParcelSignature,
-                                  state: &OfficeState,
-                                  kind: &str) -> Result<(), SignatureCheckError> {
+pub(crate) fn verify_signature_of(
+    parcel_hash: &str,
+    signature: &sign_utils::ParcelSignature,
+    state: &OfficeState,
+    kind: &str,
+) -> Result<(), SignatureCheckError> {
     use SignatureCheckError::{Refused, Unchecked};
 
-    let key = state.find_key(&signature.key_id)
-        .ok_or(Refused(format!(
-            "The {} {} is signed with key {}, which is not tracked (at that point) in \
+    let key = state.find_key(&signature.key_id).ok_or(Refused(format!(
+        "The {} {} is signed with key {}, which is not tracked (at that point) in \
             the office.",
-            kind, parcel_hash, signature.key_id
-        )))?;
-
-    let is_valid = sign_utils::verify_parcel_signature(
-        &key.public_key,
-        parcel_hash,
-        &signature.signature
-    ).map_err(|why| Unchecked(format!(
-        "The signature of {} {} cannot be checked against key {}: {}",
-        kind, parcel_hash, signature.key_id, why
+        kind, parcel_hash, signature.key_id
     )))?;
+
+    let is_valid =
+        sign_utils::verify_parcel_signature(&key.public_key, parcel_hash, &signature.signature)
+            .map_err(|why| {
+                Unchecked(format!(
+                    "The signature of {} {} cannot be checked against key {}: {}",
+                    kind, parcel_hash, signature.key_id, why
+                ))
+            })?;
 
     if !is_valid {
         return Err(Refused(format!(
@@ -1914,7 +1999,9 @@ pub(crate) enum SignatureCheckError {
 impl From<SignatureCheckError> for String {
     fn from(error: SignatureCheckError) -> String {
         match error {
-            SignatureCheckError::Refused(message) | SignatureCheckError::Unchecked(message) => message,
+            SignatureCheckError::Refused(message) | SignatureCheckError::Unchecked(message) => {
+                message
+            }
         }
     }
 }
@@ -1942,16 +2029,21 @@ pub fn require_adopted_history(
         return Ok(());
     };
 
-    verify_closure(adopts).map_err(|missing| format!(
-        "The trust anchor adopts office head {}, but this warehouse does not hold that history \
+    verify_closure(adopts).map_err(|missing| {
+        format!(
+            "The trust anchor adopts office head {}, but this warehouse does not hold that history \
         completely ({}). Lift that history before the anchor.",
-        adopts, missing
-    ))?;
+            adopts, missing
+        )
+    })?;
 
     // Clients refuse an anchor adopting anything else, and a stored anchor is a one-way door.
-    crate::util::office_utils::check_adopted_office_chain(adopts).map_err(|refusal| format!(
-        "The trust anchor adopts office head {}, which is not office history: {}", adopts, refusal
-    ))
+    crate::util::office_utils::check_adopted_office_chain(adopts).map_err(|refusal| {
+        format!(
+            "The trust anchor adopts office head {}, which is not office history: {}",
+            adopts, refusal
+        )
+    })
 }
 
 /// Verify that the history behind a head is completely present: every parcel from
@@ -1983,7 +2075,8 @@ pub fn require_adopted_history(
 ///                   object of another kind ([`ClosureRefusal::MisKinded`]).
 ///
 pub fn verify_parcel_closure(head: &str, known_complete: Option<&str>) -> Result<(), String> {
-    verify_local_closure_kinded(head, known_complete, &|| Ok(Tolerated::default())).map_err(String::from)
+    verify_local_closure_kinded(head, known_complete, &|| Ok(Tolerated::default()))
+        .map_err(String::from)
 }
 
 /// [`verify_parcel_closure_with`] over the local object store, reading the kind of every object a
@@ -1992,10 +2085,11 @@ pub fn verify_parcel_closure(head: &str, known_complete: Option<&str>) -> Result
 ///
 /// The kinds are memoized for the one walk, so an object named many times is read once, and each
 /// costs a header peek, a delta record a whole read ([`file_utils::object_type_of`]).
-fn verify_local_closure_kinded(head: &str,
-                               known_complete: Option<&str>,
-                               removed: &dyn Fn() -> Result<Tolerated, String>)
-                               -> Result<(), ClosureRefusal> {
+fn verify_local_closure_kinded(
+    head: &str,
+    known_complete: Option<&str>,
+    removed: &dyn Fn() -> Result<Tolerated, String>,
+) -> Result<(), ClosureRefusal> {
     // The hashes whose peeked kind the whole read did not confirm, each beside what that read
     // found: a damaged copy, read whole from then on.
     let mut verified: HashMap<String, Result<Option<ObjectType>, String>> = HashMap::new();
@@ -2036,7 +2130,9 @@ fn verify_local_closure_kinded(head: &str,
     // peeked. Each pass reads one more hash whole, so the passes end.
     loop {
         match walk(&verified) {
-            Err(ClosureRefusal::MisKinded(mis_kinded)) if !verified.contains_key(&mis_kinded.hash) => {
+            Err(ClosureRefusal::MisKinded(mis_kinded))
+                if !verified.contains_key(&mis_kinded.hash) =>
+            {
                 let read = file_utils::verified_object_type_of(&mis_kinded.hash);
                 if read.as_ref().is_ok_and(|found| *found == Some(mis_kinded.found)) {
                     return Err(ClosureRefusal::MisKinded(mis_kinded));
@@ -2068,9 +2164,15 @@ fn verify_local_closure_kinded(head: &str,
 ///                           names it, or the head withholds it, as a file's content.
 /// * `Err(ClosureRefusal)` - If a parcel, tree or blob is missing (or unreadable), or either
 ///                           record cannot be read.
-pub fn verify_parcel_closure_for_write(head: &str,
-                                       known_complete: Option<&str>) -> Result<pallet_utils::VerifiedClosure, ClosureRefusal> {
-    verify_local_closure_kinded(head, known_complete, &crate::util::sealed_utils::read_redacted_and_withheld)?;
+pub fn verify_parcel_closure_for_write(
+    head: &str,
+    known_complete: Option<&str>,
+) -> Result<pallet_utils::VerifiedClosure, ClosureRefusal> {
+    verify_local_closure_kinded(
+        head,
+        known_complete,
+        &crate::util::sealed_utils::read_redacted_and_withheld,
+    )?;
 
     Ok(pallet_utils::VerifiedClosure::new(head, PathScope::full(), known_complete))
 }
@@ -2094,7 +2196,8 @@ pub fn withheld_beyond_files(refusal: String, withheld: &WithheldSet) -> String 
 
 /// The hash of `withheld` that `refusal` names, if any ([`withheld_beyond_files`]).
 fn withheld_named<'a>(refusal: &str, withheld: &'a WithheldSet) -> Option<&'a str> {
-    withheld.entries()
+    withheld
+        .entries()
         .find(|(hash, _)| hash.get(2..).is_some_and(|tail| refusal.contains(tail)))
         .map(|(hash, _)| hash.as_str())
 }
@@ -2145,7 +2248,13 @@ pub struct MisKinded {
 }
 
 impl MisKinded {
-    fn new(hash: &str, path: &str, expected: ObjectType, found: ObjectType, as_chunk: bool) -> MisKinded {
+    fn new(
+        hash: &str,
+        path: &str,
+        expected: ObjectType,
+        found: ObjectType,
+        as_chunk: bool,
+    ) -> MisKinded {
         let named = if as_chunk {
             format!("as a chunk of the file \"{}\"", path)
         } else {
@@ -2321,12 +2430,13 @@ impl From<ClosureRefusal> for String {
 /// * `Ok(Some(path))` - The warehouse path of the first matching entry, walked by name.
 /// * `Ok(None)`       - No entry matches.
 /// * `Err(String)`    - If a parcel or tree could not be read.
-pub fn first_metadata_folder_path(head: &str,
-                                  base: Option<&str>,
-                                  load_parcel: &dyn Fn(&str) -> Result<crate::model::parcel::Parcel, String>,
-                                  load_tree: &dyn Fn(&str) -> Result<TreeItem, String>,
-                                  load_base_tree: &dyn Fn(&str) -> Result<TreeItem, String>)
-                                  -> Result<Option<String>, String> {
+pub fn first_metadata_folder_path(
+    head: &str,
+    base: Option<&str>,
+    load_parcel: &dyn Fn(&str) -> Result<crate::model::parcel::Parcel, String>,
+    load_tree: &dyn Fn(&str) -> Result<TreeItem, String>,
+    load_base_tree: &dyn Fn(&str) -> Result<TreeItem, String>,
+) -> Result<Option<String>, String> {
     let root = load_parcel(head)?.tree_hash;
     let base_root = base.map(load_parcel).transpose()?.map(|parcel| parcel.tree_hash);
 
@@ -2353,16 +2463,25 @@ pub fn first_metadata_folder_path(head: &str,
             None => HashMap::new(),
         };
 
-        let mut names: Vec<&String> = tree.get_files().map(|(name, _)| name).chain(tree.get_subtrees().map(|(name, _)| name)).collect();
+        let mut names: Vec<&String> = tree
+            .get_files()
+            .map(|(name, _)| name)
+            .chain(tree.get_subtrees().map(|(name, _)| name))
+            .collect();
         names.sort();
 
-        if let Some(name) = names.into_iter().find(|name| office_utils::is_metadata_folder_name(name)) {
+        if let Some(name) =
+            names.into_iter().find(|name| office_utils::is_metadata_folder_name(name))
+        {
             return Ok(Some(child_path(&prefix, name)));
         }
 
         // Pushed in reverse so they are walked by name.
-        let children: Vec<_> = tree.get_subtrees()
-            .map(|(name, subtree)| (child_path(&prefix, name), subtree.hash.clone(), base_subtrees.remove(name)))
+        let children: Vec<_> = tree
+            .get_subtrees()
+            .map(|(name, subtree)| {
+                (child_path(&prefix, name), subtree.hash.clone(), base_subtrees.remove(name))
+            })
             .collect();
         pending.extend(children.into_iter().rev());
     }
@@ -2469,10 +2588,16 @@ pub fn verify_parcel_closure_with(
     let bounds = known_complete.as_ref().map(std::slice::from_ref);
     let mis_kinded = RefCell::new(None);
     let seams = ClosureSeams {
-        probe, chunks_probe, load_recipe_chunks, load_base_tree, sealed: None, mis_kinded: &mis_kinded,
+        probe,
+        chunks_probe,
+        load_recipe_chunks,
+        load_base_tree,
+        sealed: None,
+        mis_kinded: &mis_kinded,
     };
 
-    let walked = verify_closure_core(head, bounds, known_complete, &PathScope::full(), false, &seams);
+    let walked =
+        verify_closure_core(head, bounds, known_complete, &PathScope::full(), false, &seams);
 
     // A mis-kind is no absence, so nothing tolerated could account for it: no second walk.
     if let Some(mis_kinded) = mis_kinded.take() {
@@ -2494,7 +2619,8 @@ pub fn verify_parcel_closure_with(
 
     let tolerance = SealedTolerance::new(&tolerated);
     let seams = ClosureSeams { sealed: Some(&tolerance), ..seams };
-    let walked = verify_closure_core(head, bounds, known_complete, &PathScope::full(), false, &seams);
+    let walked =
+        verify_closure_core(head, bounds, known_complete, &PathScope::full(), false, &seams);
 
     // The tolerant walk checks kinds before it consults what is tolerated, so a present object of
     // the wrong kind that the record names is refused here as well.
@@ -2506,7 +2632,13 @@ pub fn verify_parcel_closure_with(
         None => ClosureRefusal::Incomplete(refusal),
     })?;
 
-    refuse_uncomparable(&tolerance, &tolerated.withheld, known_complete, load_parcel, load_base_tree)
+    refuse_uncomparable(
+        &tolerance,
+        &tolerated.withheld,
+        known_complete,
+        load_parcel,
+        load_base_tree,
+    )
 }
 
 /// Refuse a walk that held absent withheld content at a chunked entry while `withheld` records no
@@ -2517,12 +2649,17 @@ pub fn verify_parcel_closure_with(
 ///
 /// The expected head's parcel is read through `load_parcel` and its trees through `load_base_tree`,
 /// and only when such a holding exists.
-fn refuse_uncomparable(tolerance: &SealedTolerance,
-                       withheld: &WithheldSet,
-                       expected: Option<&str>,
-                       load_parcel: &dyn Fn(&str) -> Result<crate::model::parcel::Parcel, String>,
-                       load_base_tree: &dyn Fn(&str) -> Result<TreeItem, String>) -> Result<(), ClosureRefusal> {
-    let uncomparable: Vec<WithheldFile> = tolerance.withheld_files.borrow().iter()
+fn refuse_uncomparable(
+    tolerance: &SealedTolerance,
+    withheld: &WithheldSet,
+    expected: Option<&str>,
+    load_parcel: &dyn Fn(&str) -> Result<crate::model::parcel::Parcel, String>,
+    load_base_tree: &dyn Fn(&str) -> Result<TreeItem, String>,
+) -> Result<(), ClosureRefusal> {
+    let uncomparable: Vec<WithheldFile> = tolerance
+        .withheld_files
+        .borrow()
+        .iter()
         .filter(|file| !matches!(withheld.digest(&file.hash), Some(ChunkDigest::Known(_))))
         .cloned()
         .collect();
@@ -2562,10 +2699,12 @@ fn refuse_uncomparable(tolerance: &SealedTolerance,
 
 /// Which of `wanted` the tree of parcel `head` names at a chunked entry, at any path. Stops reading
 /// once every one is found.
-fn chunked_named(head: &str,
-                 wanted: &HashSet<&str>,
-                 load_parcel: &dyn Fn(&str) -> Result<crate::model::parcel::Parcel, String>,
-                 load_base_tree: &dyn Fn(&str) -> Result<TreeItem, String>) -> Result<HashSet<String>, String> {
+fn chunked_named(
+    head: &str,
+    wanted: &HashSet<&str>,
+    load_parcel: &dyn Fn(&str) -> Result<crate::model::parcel::Parcel, String>,
+    load_base_tree: &dyn Fn(&str) -> Result<TreeItem, String>,
+) -> Result<HashSet<String>, String> {
     let mut found: HashSet<String> = HashSet::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut pending = vec![load_parcel(head)?.tree_hash];
@@ -2614,7 +2753,8 @@ impl ClosureSeams<'_> {
     /// other. Checked before anything tolerated is consulted, as no record tolerates a mis-kind.
     fn probe_file(&self, file: &TreeItem, path: &str) -> Result<ObjectProbe, String> {
         let probed = (self.probe)(&file.hash)?;
-        let expected = if file.item_type.is_chunked() { ObjectType::Recipe } else { ObjectType::Blob };
+        let expected =
+            if file.item_type.is_chunked() { ObjectType::Recipe } else { ObjectType::Blob };
 
         match probed {
             ObjectProbe::Is(found) if found != expected => {
@@ -2742,11 +2882,13 @@ fn holds_absent_file(sealed: Option<&SealedTolerance>, file: &TreeItem, path: &s
         return false;
     }
     // Only a chunked entry is judged further ([`refuse_uncomparable`]).
-    if file.item_type.is_chunked() && sealed.tolerated.held(&file.hash, At::File) == Some(Held::Withheld) {
-        sealed.withheld_files.borrow_mut().push(WithheldFile {
-            hash: file.hash.clone(),
-            path: path.to_string(),
-        });
+    if file.item_type.is_chunked()
+        && sealed.tolerated.held(&file.hash, At::File) == Some(Held::Withheld)
+    {
+        sealed
+            .withheld_files
+            .borrow_mut()
+            .push(WithheldFile { hash: file.hash.clone(), path: path.to_string() });
     }
     true
 }
@@ -2771,7 +2913,6 @@ fn verify_closure_core(
     reverify: bool,
     seams: &ClosureSeams,
 ) -> Result<(), String> {
-
     // The walk reads to learn what the store holds, and a failed read is what it reports: it
     // fetches nothing, or a cache's gate would fetch the history it holds by hash.
     let _unfetched = cache_miss::Unfetched::enter();
@@ -2919,10 +3060,12 @@ fn verify_closure_core(
                     // that fail quietly.
                     // Memoized like an in-segment parent's, so a fork point shared by n children
                     // of this segment is decoded once rather than once per edge naming it.
-                    None => if let Ok(parent_parcel) = object_utils::load_parcel(parent) {
-                        tree_of.insert(parent.clone(), parent_parcel.tree_hash.clone());
-                        bases.push(parent_parcel.tree_hash);
-                    },
+                    None => {
+                        if let Ok(parent_parcel) = object_utils::load_parcel(parent) {
+                            tree_of.insert(parent.clone(), parent_parcel.tree_hash.clone());
+                            bases.push(parent_parcel.tree_hash);
+                        }
+                    }
                 }
             }
         }
@@ -2946,7 +3089,14 @@ fn verify_closure_core(
         // warehouse it stops at each out-of-scope boundary. The commit gate presence-checks;
         // content re-verification is `audit --full` only.
         verify_tree_closure_scoped(
-            &parcel.tree_hash, "", &bases, &mut visited_trees, &mut spine_seen, seams, scope, reverify,
+            &parcel.tree_hash,
+            "",
+            &bases,
+            &mut visited_trees,
+            &mut spine_seen,
+            seams,
+            scope,
+            reverify,
         )?;
     }
 
@@ -2968,8 +3118,10 @@ fn verify_closure_core(
 /// designed away, because the boundary parent is exactly what explains the common case this prune
 /// exists to make cheap; the exposure is the commit graph's correctness, which the audit already
 /// leans on to decide segment membership at all.
-fn parents_first(segment: &[String],
-                 parents_of: &HashMap<String, Vec<String>>) -> Option<Vec<String>> {
+fn parents_first(
+    segment: &[String],
+    parents_of: &HashMap<String, Vec<String>>,
+) -> Option<Vec<String>> {
     let in_segment: HashSet<&str> = segment.iter().map(String::as_str).collect();
     let mut pending: HashMap<&str, usize> = HashMap::new();
     let mut children_of: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -2987,10 +3139,8 @@ fn parents_first(segment: &[String],
         pending.insert(hash.as_str(), count);
     }
 
-    let mut ready: std::collections::BTreeSet<&str> = pending.iter()
-        .filter(|(_, count)| **count == 0)
-        .map(|(hash, _)| *hash)
-        .collect();
+    let mut ready: std::collections::BTreeSet<&str> =
+        pending.iter().filter(|(_, count)| **count == 0).map(|(hash, _)| *hash).collect();
     let mut ordered: Vec<String> = Vec::with_capacity(segment.len());
 
     while let Some(hash) = ready.pop_first() {
@@ -3001,8 +3151,8 @@ fn parents_first(segment: &[String],
             // Every key in `children_of` was inserted from `segment`, which also seeded `pending`,
             // so a miss is a bug here — and reporting it as "the warehouse is corrupt" would send
             // an operator to scrub a warehouse that is fine.
-            let count = pending.get_mut(*child)
-                .expect("every in-segment child has a pending count");
+            let count =
+                pending.get_mut(*child).expect("every in-segment child has a pending count");
             *count -= 1;
             if *count == 0 {
                 ready.insert(child);
@@ -3067,7 +3217,12 @@ pub fn verify_parcel_closure_scoped(
     };
 
     verify_closure_core(
-        head, known_complete.as_ref().map(std::slice::from_ref), known_complete, scope, reverify, &seams,
+        head,
+        known_complete.as_ref().map(std::slice::from_ref),
+        known_complete,
+        scope,
+        reverify,
+        &seams,
     )
 }
 
@@ -3098,11 +3253,13 @@ pub fn verify_parcel_closure_scoped(
 /// # Returns
 /// * `Ok(())`      - Everything within the scope is present or held by the record.
 /// * `Err(String)` - What is missing (or unreadable).
-pub fn verify_ref_head_closure(head: &str,
-                               known_complete: &[String],
-                               base: Option<&str>,
-                               scope: &PathScope,
-                               sealed: Option<&Tolerated>) -> Result<(), String> {
+pub fn verify_ref_head_closure(
+    head: &str,
+    known_complete: &[String],
+    base: Option<&str>,
+    scope: &PathScope,
+    sealed: Option<&Tolerated>,
+) -> Result<(), String> {
     let bounds: Vec<&str> = known_complete.iter().map(String::as_str).collect();
     let tolerance = sealed.map(SealedTolerance::new);
     let seams = ClosureSeams {
@@ -3145,18 +3302,22 @@ pub fn verify_ref_head_closure(head: &str,
 // `reverify` level are each distinct and threaded through the recursion; a parameter object would
 // only obscure them (as in `remote_utils::collect_changed_closure`).
 #[allow(clippy::too_many_arguments)]
-fn verify_tree_closure_scoped(tree_hash: &str,
-                              prefix: &str,
-                              bases: &[String],
-                              verified: &mut HashSet<String>,
-                              spine_seen: &mut HashSet<(String, String)>,
-                              seams: &ClosureSeams,
-                              scope: &PathScope,
-                              reverify: bool) -> Result<(), String> {
+fn verify_tree_closure_scoped(
+    tree_hash: &str,
+    prefix: &str,
+    bases: &[String],
+    verified: &mut HashSet<String>,
+    spine_seen: &mut HashSet<(String, String)>,
+    seams: &ClosureSeams,
+    scope: &PathScope,
+    reverify: bool,
+) -> Result<(), String> {
     let sealed = seams.sealed;
 
     match scope.classify(prefix) {
-        ScopeClass::InScope => return verify_tree_closure(tree_hash, prefix, bases, verified, seams, reverify),
+        ScopeClass::InScope => {
+            return verify_tree_closure(tree_hash, prefix, bases, verified, seams, reverify);
+        }
         ScopeClass::OutOfScope => return Ok(()),
         ScopeClass::Spine => {}
     }
@@ -3201,7 +3362,9 @@ fn verify_tree_closure_scoped(tree_hash: &str,
         // An in-scope chunked file on the spine: its recipe is present (checked just above), so
         // descend it and verify its chunks at the audit's content level, exactly as the
         // fully-in-scope walk does.
-        if file.item_type.is_chunked() && !sealed.is_some_and(|sealed| sealed.skips_chunks_of(&file.hash)) {
+        if file.item_type.is_chunked()
+            && !sealed.is_some_and(|sealed| sealed.skips_chunks_of(&file.hash))
+        {
             verify_chunked_file(&file.hash, &path, reverify, seams)?;
         }
     }
@@ -3212,8 +3375,14 @@ fn verify_tree_closure_scoped(tree_hash: &str,
             continue; // sealed by hash, never descended
         }
         verify_tree_closure_scoped(
-            &subtree.hash, &path, base_subtrees.get(name).map_or(&[][..], Vec::as_slice), verified,
-            spine_seen, seams, scope, reverify,
+            &subtree.hash,
+            &path,
+            base_subtrees.get(name).map_or(&[][..], Vec::as_slice),
+            verified,
+            spine_seen,
+            seams,
+            scope,
+            reverify,
         )?;
     }
 
@@ -3232,9 +3401,10 @@ fn file_entry(file: &TreeItem) -> (String, bool) {
 /// base: a base that cannot be read contributes no explanations, so the walk verifies more rather
 /// than less.
 #[allow(clippy::type_complexity)]
-fn base_entries(bases: &[String],
-                load_base_tree: &dyn Fn(&str) -> Result<TreeItem, String>)
-                -> (HashMap<String, HashSet<(String, bool)>>, HashMap<String, Vec<String>>) {
+fn base_entries(
+    bases: &[String],
+    load_base_tree: &dyn Fn(&str) -> Result<TreeItem, String>,
+) -> (HashMap<String, HashSet<(String, bool)>>, HashMap<String, Vec<String>>) {
     let mut base_files: HashMap<String, HashSet<(String, bool)>> = HashMap::new();
     let mut base_subtrees: HashMap<String, Vec<String>> = HashMap::new();
 
@@ -3260,11 +3430,7 @@ fn base_entries(bases: &[String],
 
 /// The warehouse path of a tree entry named `name` under directory `prefix` (`""` = the root).
 pub(crate) fn child_path(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", prefix, name)
-    }
+    if prefix.is_empty() { name.to_string() } else { format!("{}/{}", prefix, name) }
 }
 
 /// Verify that a tree and everything below it is present in the object store, **pruning any
@@ -3342,13 +3508,14 @@ pub(crate) fn child_path(prefix: &str, name: &str) -> String {
 /// * `Ok(())`      - If the whole (changed) subtree is present.
 /// * `Err(String)` - If a tree or blob is missing (or unreadable).
 #[allow(clippy::too_many_arguments)]
-fn verify_tree_closure(tree_hash: &str,
-                       prefix: &str,
-                       base_tree_hashes: &[String],
-                       visited_trees: &mut HashSet<String>,
-                       seams: &ClosureSeams,
-                       reverify: bool)
-                       -> Result<(), String> {
+fn verify_tree_closure(
+    tree_hash: &str,
+    prefix: &str,
+    base_tree_hashes: &[String],
+    visited_trees: &mut HashSet<String>,
+    seams: &ClosureSeams,
+    reverify: bool,
+) -> Result<(), String> {
     let sealed = seams.sealed;
 
     // An explicit stack rather than recursion: a ref write runs this walk, and a tree nested a
@@ -3428,17 +3595,24 @@ fn verify_tree_closure(tree_hash: &str,
             // a file no candidate base already vouches for, so W4 is never weakened. An applied
             // redaction's recipe is the one exception: its chunks are never checked, as the remote
             // that redacted it may delete them before the recipe itself.
-            if file.item_type.is_chunked() && !sealed.is_some_and(|sealed| sealed.skips_chunks_of(&file.hash)) {
+            if file.item_type.is_chunked()
+                && !sealed.is_some_and(|sealed| sealed.skips_chunks_of(&file.hash))
+            {
                 verify_chunked_file(&file.hash, &path, reverify, seams)?;
             }
         }
 
         // Pushed in reverse so they are walked by name, as a recursive walk would: a subtree hash
         // recurring under a later name is free once the earlier one settled it.
-        let children: Vec<_> = tree.get_subtrees()
-            .map(|(name, subtree)| (
-                subtree.hash.clone(), base_subtrees.remove(name).unwrap_or_default(), child_path(&prefix, name),
-            ))
+        let children: Vec<_> = tree
+            .get_subtrees()
+            .map(|(name, subtree)| {
+                (
+                    subtree.hash.clone(),
+                    base_subtrees.remove(name).unwrap_or_default(),
+                    child_path(&prefix, name),
+                )
+            })
             .collect();
         pending.extend(children.into_iter().rev());
     }
@@ -3488,7 +3662,9 @@ fn verify_chunked_file(
     };
 
     if !reverify {
-        return verify_recipe_chunks_present(recipe_hash, load_recipe_chunks, &|chunks| Ok(unheld(chunks_missing(chunks)?)));
+        return verify_recipe_chunks_present(recipe_hash, load_recipe_chunks, &|chunks| {
+            Ok(unheld(chunks_missing(chunks)?))
+        });
     }
 
     if sealed.is_none_or(SealedTolerance::is_empty) {
@@ -3514,8 +3690,9 @@ fn verify_chunked_file(
         if !skip.insert(chunk.as_str()) {
             continue;
         }
-        object_utils::load_chunk(chunk)
-            .map_err(|e| format!("Chunk {} of recipe {} is corrupt or unreadable: {}", chunk, recipe_hash, e))?;
+        object_utils::load_chunk(chunk).map_err(|e| {
+            format!("Chunk {} of recipe {} is corrupt or unreadable: {}", chunk, recipe_hash, e)
+        })?;
     }
 
     Ok(())
@@ -3524,10 +3701,13 @@ fn verify_chunked_file(
 /// Whether a tree the walk is about to load is absent and held, by the sealed record or by an
 /// applied redaction, so neither it nor anything beneath it is checked. A held tree that is present
 /// is held by nothing and is walked. Probes presence only for a held hash.
-fn sealed_absent(sealed: Option<&SealedTolerance>,
-                 tree_hash: &str,
-                 probe: &dyn Fn(&str) -> Result<ObjectProbe, String>) -> Result<bool, String> {
-    let Some(sealed) = sealed.filter(|sealed| sealed.tolerated.held(tree_hash, At::Tree).is_some()) else {
+fn sealed_absent(
+    sealed: Option<&SealedTolerance>,
+    tree_hash: &str,
+    probe: &dyn Fn(&str) -> Result<ObjectProbe, String>,
+) -> Result<bool, String> {
+    let Some(sealed) = sealed.filter(|sealed| sealed.tolerated.held(tree_hash, At::Tree).is_some())
+    else {
         return Ok(false);
     };
     Ok(probe(tree_hash)?.is_absent() && sealed.holds_absent(tree_hash, At::Tree))
@@ -3641,12 +3821,12 @@ pub(crate) fn report_missing_chunks(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use ed25519_dalek::{Signer, SigningKey};
     use crate::util::office_utils::{
-        key_endorsement_payload, key_pop_payload, KeyRecord, Role, UserRecord,
+        KeyRecord, Role, UserRecord, key_endorsement_payload, key_pop_payload,
     };
-    use crate::util::sign_utils::to_hex;
     use crate::util::pallet_utils::RefUpdateError;
+    use crate::util::sign_utils::to_hex;
+    use ed25519_dalek::{Signer, SigningKey};
 
     /// Every state of every parcel of a small history: "l" is the head, "m" and "n" its parents, "r"
     /// the parent of both, "o" the parent of "r". "r" is held exactly where "l" and one of the two can
@@ -3668,18 +3848,32 @@ pub(crate) mod tests {
             held_rows += held as usize;
 
             let mut met = vec!["l"];
-            if readable("l") { met.extend(["m", "n"]); }
-            if held { met.push("r"); }
-            if held && readable("r") { met.push("o"); }
+            if readable("l") {
+                met.extend(["m", "n"]);
+            }
+            if held {
+                met.push("r");
+            }
+            if held && readable("r") {
+                met.push("o");
+            }
             let faulty = met.iter().any(|hash| state(hash).ends_with("fault"));
             let absent = met.iter().any(|hash| state(hash) == "absent");
 
             for parents in [["m", "n"], ["n", "m"]] {
                 let walk = |wanted: &[&str]| {
-                    let mut left: BTreeSet<String> = wanted.iter().map(|hash| hash.to_string()).collect();
+                    let mut left: BTreeSet<String> =
+                        wanted.iter().map(|hash| hash.to_string()).collect();
                     let obstacle = strike_reached(
-                        &["l".to_string()], &mut left,
-                        |hash| if state(hash) == "presence fault" { Err(format!("fault at {}", hash)) } else { Ok(state(hash) != "absent") },
+                        &["l".to_string()],
+                        &mut left,
+                        |hash| {
+                            if state(hash) == "presence fault" {
+                                Err(format!("fault at {}", hash))
+                            } else {
+                                Ok(state(hash) != "absent")
+                            }
+                        },
                         |hash| match (state(hash), hash) {
                             ("readable", "l") => Ok(parents.map(String::from).to_vec()),
                             ("readable", "m" | "n") => Ok(vec!["r".to_string()]),
@@ -3696,18 +3890,29 @@ pub(crate) mod tests {
                 let (left, obstacle) = walk(&["r", "x"]);
                 assert_eq!(left, if held { vec!["x"] } else { vec!["r", "x"] }, "{:?}", row);
                 match obstacle {
-                    Some(Obstacle::Unreadable(said)) => assert!(faulty && said.starts_with("fault at "), "{:?}", row),
-                    Some(Obstacle::Absent(hash)) => assert!(!faulty && state(&hash) == "absent", "{:?}", row),
+                    Some(Obstacle::Unreadable(said)) => {
+                        assert!(faulty && said.starts_with("fault at "), "{:?}", row)
+                    }
+                    Some(Obstacle::Absent(hash)) => {
+                        assert!(!faulty && state(&hash) == "absent", "{:?}", row)
+                    }
                     None => assert!(!faulty && !absent, "{:?}", row),
                 }
             }
         }
-        assert_eq!(held_rows, 7 * 16, "one in four heads, seven in sixteen parents, every state of the rest");
+        assert_eq!(
+            held_rows,
+            7 * 16,
+            "one in four heads, seven in sixteen parents, every state of the rest"
+        );
     }
 
     /// The office's current head: the base each test's office parcel stacks on.
     fn office_head() -> Option<String> {
-        crate::util::pallet_utils::get_meta_pallet_head(crate::util::office_utils::OFFICE_PALLET_NAME).unwrap()
+        crate::util::pallet_utils::get_meta_pallet_head(
+            crate::util::office_utils::OFFICE_PALLET_NAME,
+        )
+        .unwrap()
     }
 
     const ALICE: &str = "a11ce000-0000-4000-8000-00000000a11c";
@@ -3717,9 +3922,8 @@ pub(crate) mod tests {
     fn keypair(seed: u8) -> (SigningKey, String, String) {
         let signing_key = SigningKey::from_bytes(&[seed; 32]);
         let public_hex = to_hex(signing_key.verifying_key().as_bytes());
-        let key_id = crate::util::sign_utils::key_id_for_public_key(
-            signing_key.verifying_key().as_bytes()
-        );
+        let key_id =
+            crate::util::sign_utils::key_id_for_public_key(signing_key.verifying_key().as_bytes());
 
         (signing_key, key_id, public_hex)
     }
@@ -3737,16 +3941,17 @@ pub(crate) mod tests {
     }
 
     /// A fully endorsed key record, signed in-memory.
-    fn endorsed_key(operator: &str,
-                    key: &SigningKey,
-                    key_id: &str,
-                    public_hex: &str,
-                    authorizer: &SigningKey,
-                    authorized_by: &str) -> KeyRecord {
+    fn endorsed_key(
+        operator: &str,
+        key: &SigningKey,
+        key_id: &str,
+        public_hex: &str,
+        authorizer: &SigningKey,
+        authorized_by: &str,
+    ) -> KeyRecord {
         let pop = key.sign(&key_pop_payload(public_hex, operator));
-        let endorsement = authorizer.sign(
-            &key_endorsement_payload(public_hex, operator, authorized_by, 1)
-        );
+        let endorsement =
+            authorizer.sign(&key_endorsement_payload(public_hex, operator, authorized_by, 1));
 
         KeyRecord {
             key_id: key_id.to_string(),
@@ -3767,10 +3972,8 @@ pub(crate) mod tests {
         let (key, key_id, public_hex) = keypair(7);
         let root = endorsed_key(ALICE, &key, &key_id, &public_hex, &key, &key_id);
 
-        let state = OfficeState {
-            users: vec![user(ALICE, Role::Admin, &key_id)],
-            keys: vec![root],
-        };
+        let state =
+            OfficeState { users: vec![user(ALICE, Role::Admin, &key_id)], keys: vec![root] };
 
         (state, key, key_id, public_hex)
     }
@@ -3783,9 +3986,18 @@ pub(crate) mod tests {
     fn office_chain_keys_keep_apart_roots_differing_only_in_a_byte_that_is_not_utf8() {
         use std::os::unix::ffi::OsStrExt;
 
-        let anchor = TrustAnchor { genesis: "0".repeat(64), enabled_at: 0, boundary: Vec::new(), prior_genesis: None, adopts: None, replaced: Vec::new() };
+        let anchor = TrustAnchor {
+            genesis: "0".repeat(64),
+            enabled_at: 0,
+            boundary: Vec::new(),
+            prior_genesis: None,
+            adopts: None,
+            replaced: Vec::new(),
+        };
         let key_under = |name: &[u8]| {
-            let _scope = crate::globals::StorageRootScope::enter(&std::env::temp_dir().join(std::ffi::OsStr::from_bytes(name)));
+            let _scope = crate::globals::StorageRootScope::enter(
+                &std::env::temp_dir().join(std::ffi::OsStr::from_bytes(name)),
+            );
             office_chain_key(&anchor, "head")
         };
 
@@ -3910,12 +4122,15 @@ pub(crate) mod tests {
         // At the genesis there is no earlier state to hold a privilege in, so the same
         // endorsement makes the state malformed rather than an overstep.
         match verify_new_key_endorsements(None, &next) {
-            Err(KeyRefusal::Proof(reason)) => assert!(reason.contains("not an admin"), "{}", reason),
+            Err(KeyRefusal::Proof(reason)) => {
+                assert!(reason.contains("not an admin"), "{}", reason)
+            }
             other => panic!("expected a proof refusal at the genesis, got {:?}", other),
         }
 
         // The same admission endorsed by the admin passes.
-        next.keys[2] = endorsed_key(carol, &carol_key, &carol_id, &carol_hex, &admin_key, &admin_key_id);
+        next.keys[2] =
+            endorsed_key(carol, &carol_key, &carol_id, &carol_hex, &admin_key, &admin_key_id);
         assert!(verify_new_key_endorsements(Some(&current), &next).is_ok());
     }
 
@@ -3931,9 +4146,11 @@ pub(crate) mod tests {
         // Mallory re-attributes Bob's key (with Bob's genuine PoP) to her own id.
         let mallory = "ma110000-0000-4000-8000-0000000000ma";
         key.operator = mallory.to_string();
-        key.endorsement = to_hex(&admin_key.sign(
-            &key_endorsement_payload(&bob_hex, mallory, &admin_key_id, 1)
-        ).to_bytes());
+        key.endorsement = to_hex(
+            &admin_key
+                .sign(&key_endorsement_payload(&bob_hex, mallory, &admin_key_id, 1))
+                .to_bytes(),
+        );
 
         let current = OfficeState {
             users: vec![
@@ -3971,10 +4188,14 @@ pub(crate) mod tests {
         let mut reasonless = revoked.clone();
         reasonless.revocation_reason = None;
         reasonless.distrust_boundary = Vec::new();
-        let error = verify_key_permanence(&previous, &OfficeState {
-            users: vec![user(ALICE, Role::Admin, &root_id)],
-            keys: vec![reasonless],
-        }).unwrap_err();
+        let error = verify_key_permanence(
+            &previous,
+            &OfficeState {
+                users: vec![user(ALICE, Role::Admin, &root_id)],
+                keys: vec![reasonless],
+            },
+        )
+        .unwrap_err();
         assert!(error.contains("without a reason"), "{}", error);
 
         // A recorded revocation can never be lifted…
@@ -3984,20 +4205,22 @@ pub(crate) mod tests {
         // …nor can its boundary be quietly rewritten.
         let mut widened = revoked.clone();
         widened.distrust_boundary = vec!["head-a".to_string(), "head-b".to_string()];
-        let error = verify_key_permanence(&revoked_state, &OfficeState {
-            users: vec![user(ALICE, Role::Admin, &root_id)],
-            keys: vec![widened],
-        }).unwrap_err();
+        let error = verify_key_permanence(
+            &revoked_state,
+            &OfficeState { users: vec![user(ALICE, Role::Admin, &root_id)], keys: vec![widened] },
+        )
+        .unwrap_err();
         assert!(error.contains("append-once"), "{}", error);
 
         // An identical revocation carried forward is fine.
         assert!(verify_key_permanence(&revoked_state, &revoked_state).is_ok());
 
         // Removing the key entirely is refused.
-        let error = verify_key_permanence(&revoked_state, &OfficeState {
-            users: vec![user(ALICE, Role::Admin, &root_id)],
-            keys: Vec::new(),
-        }).unwrap_err();
+        let error = verify_key_permanence(
+            &revoked_state,
+            &OfficeState { users: vec![user(ALICE, Role::Admin, &root_id)], keys: Vec::new() },
+        )
+        .unwrap_err();
         assert!(error.contains("retained forever"), "{}", error);
     }
 
@@ -4009,7 +4232,14 @@ pub(crate) mod tests {
 
         // A second, still-active key for Alice so the state stays plausible.
         let (active, active_id, active_hex) = keypair(61);
-        previous.keys.push(endorsed_key(ALICE, &active, &active_id, &active_hex, &admin_key, &admin_key_id));
+        previous.keys.push(endorsed_key(
+            ALICE,
+            &active,
+            &active_id,
+            &active_hex,
+            &admin_key,
+            &admin_key_id,
+        ));
 
         // The root is revoked…
         previous.keys[0].retired_at = Some(2);
@@ -4120,18 +4350,17 @@ pub(crate) mod tests {
         // One more distinct key, at capacity, forces exactly one eviction.
         memo.insert("key-new".to_string(), blank_office_state());
 
-        assert_eq!(
-            memo.len(),
-            MAX_MEMOIZED_OFFICE_CHAINS,
-            "capacity is preserved, not cleared"
-        );
+        assert_eq!(memo.len(), MAX_MEMOIZED_OFFICE_CHAINS, "capacity is preserved, not cleared");
         assert!(memo.get("key-0").is_some(), "the recently-hit entry survives");
         assert!(memo.get("key-1").is_none(), "the least-recently-used entry was evicted");
         assert!(memo.get("key-new").is_some(), "the new entry was inserted");
 
         // Every other entry from the original fill is untouched — this was not a clear-all.
         for i in 2..MAX_MEMOIZED_OFFICE_CHAINS {
-            assert!(memo.get(&format!("key-{i}")).is_some(), "key-{i} should not have been evicted");
+            assert!(
+                memo.get(&format!("key-{i}")).is_some(),
+                "key-{i} should not have been evicted"
+            );
         }
     }
 
@@ -4148,7 +4377,10 @@ pub(crate) mod tests {
             static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let root = std::env::temp_dir().join(format!(
-                "forklift-audit-test-{}-{}-{}", name, std::process::id(), id
+                "forklift-audit-test-{}-{}-{}",
+                name,
+                std::process::id(),
+                id
             ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
@@ -4222,12 +4454,8 @@ pub(crate) mod tests {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::model::parcel::Parcel;
 
-        let parcel = Parcel {
-            tree_hash: "e".repeat(64),
-            parents,
-            actions: Vec::new(),
-            description: None,
-        };
+        let parcel =
+            Parcel { tree_hash: "e".repeat(64), parents, actions: Vec::new(), description: None };
         let mut object = LooseObjectBuilder::build_parcel(&parcel);
         let hash = object.hash.clone();
         object.store().unwrap();
@@ -4240,10 +4468,14 @@ pub(crate) mod tests {
     fn sign_and_store(hash: &str, key_id: &str, key: &SigningKey) {
         let raw = key.sign(hash.as_bytes());
 
-        sign_utils::store_parcel_signature(hash, &sign_utils::ParcelSignature {
-            key_id: key_id.to_string(),
-            signature: raw.to_bytes().to_vec(),
-        }).unwrap();
+        sign_utils::store_parcel_signature(
+            hash,
+            &sign_utils::ParcelSignature {
+                key_id: key_id.to_string(),
+                signature: raw.to_bytes().to_vec(),
+            },
+        )
+        .unwrap();
     }
 
     /// The genuine "unresolved" case, exercised directly against [`verify_pallet_history`]
@@ -4271,7 +4503,8 @@ pub(crate) mod tests {
         let mut agent = endorsed_key(BOB, &agent_key, &agent_id, &agent_hex, &admin_key, &admin_id);
 
         // A boundary head this store never had — no object stored at this hash, ever.
-        let never_fetched = object_utils::hash_object_bytes(b"a boundary head this store never fetched");
+        let never_fetched =
+            object_utils::hash_object_bytes(b"a boundary head this store never fetched");
         agent.retired_at = Some(2);
         agent.revocation_reason = Some(crate::util::office_utils::RevocationReason::Compromise);
         agent.distrust_boundary = vec![never_fetched.clone()];
@@ -4298,8 +4531,14 @@ pub(crate) mod tests {
         let refusal = verify_pallet_history(&target, &anchor, &office_state, &[]).unwrap_err();
         let error = refusal.message;
 
-        assert_eq!(refusal.gap, Some(BoundaryGap::Distrust { key_id: agent_id.clone(), missing: never_fetched.clone() }),
-                   "the gap is typed, so a take can fetch the boundary and judge again");
+        assert_eq!(
+            refusal.gap,
+            Some(BoundaryGap::Distrust {
+                key_id: agent_id.clone(),
+                missing: never_fetched.clone()
+            }),
+            "the gap is typed, so a take can fetch the boundary and judge again"
+        );
         assert!(error.contains(&target), "names the parcel under question: {}", error);
         assert!(error.contains(&agent_id), "names the revoked key: {}", error);
         assert!(
@@ -4375,8 +4614,14 @@ pub(crate) mod tests {
         let refusal = verify_pallet_history(&target, &anchor, &office_state, &[]).unwrap_err();
         let error = refusal.message;
 
-        assert_eq!(refusal.gap, Some(BoundaryGap::Distrust { key_id: agent_id.clone(), missing: missing_ancestor.clone() }),
-                   "the gap is typed and names the interior parcel");
+        assert_eq!(
+            refusal.gap,
+            Some(BoundaryGap::Distrust {
+                key_id: agent_id.clone(),
+                missing: missing_ancestor.clone()
+            }),
+            "the gap is typed and names the interior parcel"
+        );
         assert!(error.contains(&target), "names the parcel under question: {}", error);
         assert!(
             error.contains(&missing_ancestor),
@@ -4520,7 +4765,9 @@ pub(crate) mod tests {
             keys_lock: Option<std::sync::MutexGuard<'static, ()>>,
         ) -> PrivilegeFixture {
             let root = std::env::temp_dir().join(format!(
-                "forklift-privilege-test-{}-{}", name, std::process::id()
+                "forklift-privilege-test-{}-{}",
+                name,
+                std::process::id()
             ));
             let _ = file_utils::remove_dir_all(&root);
             let keys_dir = root.join("keys");
@@ -4529,18 +4776,28 @@ pub(crate) mod tests {
             std::env::set_var("FORKLIFT_KEYS_DIR", &keys_dir);
 
             let scope = crate::globals::StorageRootScope::enter(&root);
-            crate::util::warehouse_utils::prepare_warehouse(crate::util::warehouse_utils::PrepareMode::Full).unwrap();
+            crate::util::warehouse_utils::prepare_warehouse(
+                crate::util::warehouse_utils::PrepareMode::Full,
+            )
+            .unwrap();
 
-            let admin = crate::model::operator::Operator {
-                identifier: ALICE.to_string(),
-            };
-            let (admin_key_id, admin_pub) = sign_utils::generate_keypair(&admin.identifier).unwrap();
+            let admin = crate::model::operator::Operator { identifier: ALICE.to_string() };
+            let (admin_key_id, admin_pub) =
+                sign_utils::generate_keypair(&admin.identifier).unwrap();
             let pop = crate::util::office_utils::sign_key_pop(
-                &admin_key_id, &admin_pub, &admin.identifier
-            ).unwrap();
+                &admin_key_id,
+                &admin_pub,
+                &admin.identifier,
+            )
+            .unwrap();
             let root_key = crate::util::office_utils::endorse_key(
-                &admin_pub, &admin.identifier, &admin_key_id, &pop, 1_700_000_000
-            ).unwrap();
+                &admin_pub,
+                &admin.identifier,
+                &admin_key_id,
+                &pop,
+                1_700_000_000,
+            )
+            .unwrap();
 
             let state = OfficeState {
                 users: vec![user(ALICE, Role::Admin, &admin_key_id)],
@@ -4548,9 +4805,14 @@ pub(crate) mod tests {
             };
 
             let genesis = crate::util::office_utils::stack_office_parcel(
-                &state, &admin, "genesis".to_string(), &admin_key_id, office_head().as_deref(),
+                &state,
+                &admin,
+                "genesis".to_string(),
+                &admin_key_id,
+                office_head().as_deref(),
                 &crate::util::pallet_utils::RefPreconditions::NONE,
-            ).unwrap();
+            )
+            .unwrap();
 
             let anchor = TrustAnchor {
                 genesis,
@@ -4564,24 +4826,37 @@ pub(crate) mod tests {
             crate::util::office_utils::write_trust_anchor(&anchor).unwrap();
 
             PrivilegeFixture {
-                _scope: scope, _keys_lock: keys_lock, root, anchor, admin,
-                admin_key_id, previous_keys_dir,
+                _scope: scope,
+                _keys_lock: keys_lock,
+                root,
+                anchor,
+                admin,
+                admin_key_id,
+                previous_keys_dir,
             }
         }
 
         /// Admit an operator (admin-signed — a legitimate admission) and return their
         /// key id and the office parcel hash of the admission itself (the head right
         /// after it — the "previous" state the parcel under test builds on).
-        fn admit(&self,
-                identifier: &str,
-                role: Role,
-                class: crate::util::office_utils::IdentityClass,
-                supervisor: Option<String>) -> (String, String) {
+        fn admit(
+            &self,
+            identifier: &str,
+            role: Role,
+            class: crate::util::office_utils::IdentityClass,
+            supervisor: Option<String>,
+        ) -> (String, String) {
             let (key_id, public_key) = sign_utils::generate_keypair(identifier).unwrap();
-            let pop = crate::util::office_utils::sign_key_pop(&key_id, &public_key, identifier).unwrap();
+            let pop =
+                crate::util::office_utils::sign_key_pop(&key_id, &public_key, identifier).unwrap();
             let key = crate::util::office_utils::endorse_key(
-                &public_key, identifier, &self.admin_key_id, &pop, 1_700_000_001
-            ).unwrap();
+                &public_key,
+                identifier,
+                &self.admin_key_id,
+                &pop,
+                1_700_000_001,
+            )
+            .unwrap();
 
             let mut state = crate::util::office_utils::read_office_state().unwrap();
             state.users.push(UserRecord {
@@ -4596,9 +4871,14 @@ pub(crate) mod tests {
             state.keys.push(key);
 
             let head = crate::util::office_utils::stack_office_parcel(
-                &state, &self.admin, format!("admit {}", identifier), &self.admin_key_id, office_head().as_deref(),
+                &state,
+                &self.admin,
+                format!("admit {}", identifier),
+                &self.admin_key_id,
+                office_head().as_deref(),
                 &crate::util::pallet_utils::RefPreconditions::NONE,
-            ).unwrap();
+            )
+            .unwrap();
 
             (key_id, head)
         }
@@ -4618,9 +4898,15 @@ pub(crate) mod tests {
     fn chain_refusal(anchor: &TrustAnchor, head: &str) -> String {
         match verify_office_chain(anchor, head) {
             Err(OfficeChainError::Inauthentic(message)) => message,
-            Err(OfficeChainError::Unauthorized { message, .. }) => panic!("refused as unauthorized: {}", message),
-            Err(OfficeChainError::Unreadable(message, _)) => panic!("refused as unreadable: {}", message),
-            Err(OfficeChainError::SignatureDamaged(message)) => panic!("refused as a damaged signature: {}", message),
+            Err(OfficeChainError::Unauthorized { message, .. }) => {
+                panic!("refused as unauthorized: {}", message)
+            }
+            Err(OfficeChainError::Unreadable(message, _)) => {
+                panic!("refused as unreadable: {}", message)
+            }
+            Err(OfficeChainError::SignatureDamaged(message)) => {
+                panic!("refused as a damaged signature: {}", message)
+            }
             Err(OfficeChainError::Newer(message)) => panic!("refused as newer: {}", message),
             Ok(_) => panic!("the chain at {} must be refused", head),
         }
@@ -4632,19 +4918,34 @@ pub(crate) mod tests {
     #[test]
     fn an_office_signature_no_check_can_run_on_is_no_verdict_on_the_chain() {
         let fixture = PrivilegeFixture::new("office-signature-unchecked");
-        let (_, head) = fixture.admit("bob@x", Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
+        let (_, head) = fixture.admit(
+            "bob@x",
+            Role::Writer,
+            crate::util::office_utils::IdentityClass::Human,
+            None,
+        );
         let path = sign_utils::get_signature_path(&head).unwrap();
         let signed = std::fs::read(&path).unwrap();
         // Version 1, the key id, then a one-byte length and the 64-byte signature.
         assert_eq!(signed[signed.len() - 65], 64, "{:?}", signed);
         let short = [signed[..signed.len() - 65].to_vec(), vec![63], vec![7; 63]].concat();
-        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::loose_signature(&head).unwrap(), &short).unwrap();
+        file_utils::write_file_atomically(
+            &crate::util::taint_utils::DurablePath::loose_signature(&head).unwrap(),
+            &short,
+        )
+        .unwrap();
 
         match verify_office_chain(&fixture.anchor, &head) {
             Err(OfficeChainError::SignatureDamaged(message)) => {
-                assert!(message.contains(&head) && message.contains("cannot be checked against key"), "{}", message)
+                assert!(
+                    message.contains(&head) && message.contains("cannot be checked against key"),
+                    "{}",
+                    message
+                )
             }
-            other => panic!("a signature no check can run on is no verdict: {:?}", other.map(|_| ())),
+            other => {
+                panic!("a signature no check can run on is no verdict: {:?}", other.map(|_| ()))
+            }
         }
     }
 
@@ -4655,29 +4956,48 @@ pub(crate) mod tests {
     // (`signed_before` always `None`) → "unsigned" and "forged" read as newer, red.
     #[test]
     fn an_office_parcel_is_judged_by_its_signature_before_its_records() {
-        use crate::util::office_utils::tests::{odd_office_parcel, OddOfficeShape};
+        use crate::util::office_utils::tests::{OddOfficeShape, odd_office_parcel};
 
         let fixture = PrivilegeFixture::new("office-signature-first");
-        let (_, head) = fixture.admit("bob@x", Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
+        let (_, head) = fixture.admit(
+            "bob@x",
+            Role::Writer,
+            crate::util::office_utils::IdentityClass::Human,
+            None,
+        );
         for case in ["unsigned", "forged"] {
-            let odd = odd_office_parcel(OddOfficeShape::StrayFileUnderUsers, &head, &fixture.admin, &fixture.admin_key_id);
+            let odd = odd_office_parcel(
+                OddOfficeShape::StrayFileUnderUsers,
+                &head,
+                &fixture.admin,
+                &fixture.admin_key_id,
+            );
             let path = sign_utils::get_signature_path(&odd).unwrap();
             let signed = std::fs::read(&path).unwrap();
             assert_eq!(signed[signed.len() - 65], 64, "{}: {:?}", case, signed);
             match case {
                 "unsigned" => file_utils::remove_file(&path).unwrap(),
-                _ => file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::loose_signature(&odd).unwrap(),
-                    &[signed[..signed.len() - 65].to_vec(), vec![64], vec![0; 64]].concat()).unwrap(),
+                _ => file_utils::write_file_atomically(
+                    &crate::util::taint_utils::DurablePath::loose_signature(&odd).unwrap(),
+                    &[signed[..signed.len() - 65].to_vec(), vec![64], vec![0; 64]].concat(),
+                )
+                .unwrap(),
             }
 
             // A lost signature is no verdict on the chain, a forged one is the walk's; neither
             // lets the records be read as a newer build's.
             let refusal = match (case, verify_office_chain(&fixture.anchor, &odd)) {
                 ("unsigned", Err(OfficeChainError::SignatureDamaged(message))) => message,
-                ("unsigned", other) => panic!("a lost signature is no verdict: {:?}", other.map(|_| ())),
+                ("unsigned", other) => {
+                    panic!("a lost signature is no verdict: {:?}", other.map(|_| ()))
+                }
                 _ => chain_refusal(&fixture.anchor, &odd),
             };
-            let said = if case == "unsigned" { "carries no signature" } else { "does not verify against key" };
+            let said = if case == "unsigned" {
+                "carries no signature"
+            } else {
+                "does not verify against key"
+            };
             assert!(refusal.contains(&odd) && refusal.contains(said), "{}: {}", case, refusal);
         }
     }
@@ -4686,21 +5006,34 @@ pub(crate) mod tests {
     // the stray record, which reading the state refuses by itself.
     #[test]
     fn a_signed_office_parcel_of_any_other_shape_breaks_the_chain() {
-        use crate::util::office_utils::tests::{odd_office_parcel, OddOfficeShape};
+        use crate::util::office_utils::tests::{OddOfficeShape, odd_office_parcel};
 
         let fixture = PrivilegeFixture::new("office-shape-live");
-        let (_, head) = fixture.admit("bob@x", Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
-        assert!(verify_office_chain(&fixture.anchor, &head).is_ok(), "what Forklift writes verifies");
+        let (_, head) = fixture.admit(
+            "bob@x",
+            Role::Writer,
+            crate::util::office_utils::IdentityClass::Human,
+            None,
+        );
+        assert!(
+            verify_office_chain(&fixture.anchor, &head).is_ok(),
+            "what Forklift writes verifies"
+        );
 
         for shape in OddOfficeShape::ALL {
             let odd = odd_office_parcel(shape, &head, &fixture.admin, &fixture.admin_key_id);
             // A record this build cannot parse is one a newer Forklift may have written: refused
             // all the same, as no verdict.
             let refusal = match shape {
-                OddOfficeShape::StrayFileUnderUsers => match verify_office_chain(&fixture.anchor, &odd) {
-                    Err(OfficeChainError::Newer(message)) => message,
-                    other => panic!("a record this build cannot parse is a newer one's: {:?}", other.map(|_| ())),
-                },
+                OddOfficeShape::StrayFileUnderUsers => {
+                    match verify_office_chain(&fixture.anchor, &odd) {
+                        Err(OfficeChainError::Newer(message)) => message,
+                        other => panic!(
+                            "a record this build cannot parse is a newer one's: {:?}",
+                            other.map(|_| ())
+                        ),
+                    }
+                }
                 _ => chain_refusal(&fixture.anchor, &odd),
             };
             assert!(refusal.contains(&odd), "{:?} must be named: {}", shape, refusal);
@@ -4728,21 +5061,39 @@ pub(crate) mod tests {
             ("damaged", Some(vec![0xffu8]), "So that stored signature is damaged"),
             ("newer parcel", None, "could not be read by this Forklift"),
         ] {
-            let fixture = PrivilegeFixture::new(&format!("trust-unjudged-{}", name.replace(' ', "-")));
-            let (_, head) = fixture.admit("bob@x", Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
+            let fixture =
+                PrivilegeFixture::new(&format!("trust-unjudged-{}", name.replace(' ', "-")));
+            let (_, head) = fixture.admit(
+                "bob@x",
+                Role::Writer,
+                crate::util::office_utils::IdentityClass::Human,
+                None,
+            );
             // Served before the sidecar is replaced: the first serve reads it.
-            assert!(crate::util::tombstone_utils::mark_served(true).unwrap(), "{}: the root is served", name);
+            assert!(
+                crate::util::tombstone_utils::mark_served(true).unwrap(),
+                "{}: the root is served",
+                name
+            );
             let head = match sidecar {
                 Some(sidecar) => {
-                    file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::loose_signature(&head).unwrap(), &sidecar).unwrap();
+                    file_utils::write_file_atomically(
+                        &crate::util::taint_utils::DurablePath::loose_signature(&head).unwrap(),
+                        &sidecar,
+                    )
+                    .unwrap();
                     head
                 }
                 // The office's head is the same parcel as a newer Forklift would store it.
                 None => {
                     let newer = crate::util::object_utils::store_copy_in_version(&head, 2);
                     let office = crate::util::office_utils::OFFICE_PALLET_NAME;
-                    for path in [crate::util::taint_utils::DurablePath::meta_ref(office), crate::util::taint_utils::DurablePath::meta_copy(office)] {
-                        file_utils::write_file_atomically(&path, format!("{}\n", newer).as_bytes()).unwrap();
+                    for path in [
+                        crate::util::taint_utils::DurablePath::meta_ref(office),
+                        crate::util::taint_utils::DurablePath::meta_copy(office),
+                    ] {
+                        file_utils::write_file_atomically(&path, format!("{}\n", newer).as_bytes())
+                            .unwrap();
                     }
                     newer
                 }
@@ -4750,20 +5101,45 @@ pub(crate) mod tests {
             // The serve verified the chain as it stood; a stored signature never changes outside a
             // test, so the memo is dropped for the walk to read the new one. It holds only what
             // can be recomputed.
-            lock_memo(VERIFIED_OFFICE_CHAINS.get_or_init(|| Mutex::new(OfficeChainMemo::new()))).clear();
+            lock_memo(VERIFIED_OFFICE_CHAINS.get_or_init(|| Mutex::new(OfficeChainMemo::new())))
+                .clear();
 
             // Nor is it a verdict on a meta pallet verified against that chain: the trust state
             // refuses a damaged signature, which the store read whole, and a newer one is a newer
             // build's.
             {
-                use crate::util::meta_tree::{verify_meta_update, meta_rules, Admission, MetaCheckError, TrustGap};
+                use crate::util::meta_tree::{
+                    Admission, MetaCheckError, TrustGap, meta_rules, verify_meta_update,
+                };
                 let tags = crate::util::tag_utils::TAGS_PALLET_NAME;
-                let checked = verify_meta_update(tags, meta_rules(tags).unwrap(), Admission::Audit, Some(&fixture.anchor), Some(&head), None, &"0".repeat(64)).map(|_| ());
+                let checked = verify_meta_update(
+                    tags,
+                    meta_rules(tags).unwrap(),
+                    Admission::Audit,
+                    Some(&fixture.anchor),
+                    Some(&head),
+                    None,
+                    &"0".repeat(64),
+                )
+                .map(|_| ());
                 match name {
-                    "damaged" => assert!(matches!(checked, Err(MetaCheckError::Trust(_, TrustGap::ChainRefused))), "{}: {:?}", name, checked),
-                    _ => assert!(matches!(checked, Err(MetaCheckError::Newer(_))), "{}: {:?}", name, checked),
+                    "damaged" => assert!(
+                        matches!(checked, Err(MetaCheckError::Trust(_, TrustGap::ChainRefused))),
+                        "{}: {:?}",
+                        name,
+                        checked
+                    ),
+                    _ => assert!(
+                        matches!(checked, Err(MetaCheckError::Newer(_))),
+                        "{}: {:?}",
+                        name,
+                        checked
+                    ),
                 }
-                lock_memo(VERIFIED_OFFICE_CHAINS.get_or_init(|| Mutex::new(OfficeChainMemo::new()))).clear();
+                lock_memo(
+                    VERIFIED_OFFICE_CHAINS.get_or_init(|| Mutex::new(OfficeChainMemo::new())),
+                )
+                .clear();
             }
 
             let copy = TrustAnchor {
@@ -4776,15 +5152,28 @@ pub(crate) mod tests {
             };
             let root = crate::globals::forklift_root();
             let copy_bytes = crate::util::office_utils::encode_trust_anchor(&copy);
-            file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), copy_bytes.as_bytes()).unwrap();
+            file_utils::write_file_atomically(
+                &crate::util::taint_utils::DurablePath::trust_copy(),
+                copy_bytes.as_bytes(),
+            )
+            .unwrap();
             let trust_path = root.join(crate::util::office_utils::FILE_NAME_TRUST);
             let trust = std::fs::read(&trust_path).unwrap();
 
             let repair = crate::util::office_utils::repair_trust().unwrap();
             assert!(repair.restored.is_none(), "{}: {:?}", name, repair.notes);
-            assert_eq!(std::fs::read(&trust_path).unwrap(), trust, "{}: the trust file is left as it was", name);
-            let note = repair.notes.iter().find(|note| note.contains("were not checked, and nothing was written to them"));
-            let note = note.unwrap_or_else(|| panic!("{}: no note says why: {:?}", name, repair.notes));
+            assert_eq!(
+                std::fs::read(&trust_path).unwrap(),
+                trust,
+                "{}: the trust file is left as it was",
+                name
+            );
+            let note = repair
+                .notes
+                .iter()
+                .find(|note| note.contains("were not checked, and nothing was written to them"));
+            let note =
+                note.unwrap_or_else(|| panic!("{}: no note says why: {:?}", name, repair.notes));
             assert!(note.contains(says) && note.contains(&head), "{}: {}", name, note);
         }
     }
@@ -4793,13 +5182,22 @@ pub(crate) mod tests {
     #[test]
     fn an_office_parcel_with_a_second_parent_breaks_the_chain() {
         let fixture = PrivilegeFixture::new("office-shape-parents");
-        let (_, head) = fixture.admit("bob@x", Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
+        let (_, head) = fixture.admit(
+            "bob@x",
+            Role::Writer,
+            crate::util::office_utils::IdentityClass::Human,
+            None,
+        );
         let state = crate::util::office_utils::read_office_state_of(&head).unwrap();
 
         let merge = crate::util::office_utils::build_and_sign_office_parcel(
-            &state, &fixture.admin, "merge".to_string(), &fixture.admin_key_id,
+            &state,
+            &fixture.admin,
+            "merge".to_string(),
+            &fixture.admin_key_id,
             vec![head.clone(), fixture.anchor.genesis.clone()],
-        ).unwrap();
+        )
+        .unwrap();
 
         let refusal = chain_refusal(&fixture.anchor, &merge);
         assert!(refusal.contains("has 2 parents"), "{}", refusal);
@@ -4812,9 +5210,13 @@ pub(crate) mod tests {
         let state = crate::util::office_utils::read_office_state().unwrap();
 
         let child = crate::util::office_utils::build_and_sign_office_parcel(
-            &state, &fixture.admin, "child".to_string(), &fixture.admin_key_id,
+            &state,
+            &fixture.admin,
+            "child".to_string(),
+            &fixture.admin_key_id,
             vec![fixture.anchor.genesis.clone()],
-        ).unwrap();
+        )
+        .unwrap();
 
         // The same parcel is fine as a link of the chain, so only its being the genesis refuses it.
         assert!(verify_office_chain(&fixture.anchor, &child).is_ok(), "an ordinary link");
@@ -4827,10 +5229,18 @@ pub(crate) mod tests {
     // Revert: make `check_adopted_office_chain` stop at the head → the odd parcel below is adopted.
     #[test]
     fn an_adopted_chain_is_refused_for_any_parcel_of_another_shape() {
-        use crate::util::office_utils::{check_adopted_office_chain, tests::{odd_office_parcel, OddOfficeShape}};
+        use crate::util::office_utils::{
+            check_adopted_office_chain,
+            tests::{OddOfficeShape, odd_office_parcel},
+        };
 
         let fixture = PrivilegeFixture::new("office-shape-adopted");
-        let (_, head) = fixture.admit("bob@x", Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
+        let (_, head) = fixture.admit(
+            "bob@x",
+            Role::Writer,
+            crate::util::office_utils::IdentityClass::Human,
+            None,
+        );
         check_adopted_office_chain(&head).expect("what Forklift writes is adoptable");
 
         let state = crate::util::office_utils::read_office_state_of(&head).unwrap();
@@ -4841,9 +5251,15 @@ pub(crate) mod tests {
             assert!(refusal.contains(&odd), "{:?} must be named: {}", shape, refusal);
 
             let above = crate::util::office_utils::build_and_sign_office_parcel(
-                &state, &fixture.admin, format!("above {:?}", shape), &fixture.admin_key_id, vec![odd.clone()],
-            ).unwrap();
-            let refusal = check_adopted_office_chain(&above).expect_err("an odd parcel below the head");
+                &state,
+                &fixture.admin,
+                format!("above {:?}", shape),
+                &fixture.admin_key_id,
+                vec![odd.clone()],
+            )
+            .unwrap();
+            let refusal =
+                check_adopted_office_chain(&above).expect_err("an odd parcel below the head");
             assert!(refusal.contains(&odd), "{:?} must be named: {}", shape, refusal);
         }
     }
@@ -4863,7 +5279,8 @@ pub(crate) mod tests {
         });
         unsigned.store().unwrap();
 
-        crate::util::office_utils::check_adopted_office_chain(&unsigned.hash).expect("frozen history may predate the keys");
+        crate::util::office_utils::check_adopted_office_chain(&unsigned.hash)
+            .expect("frozen history may predate the keys");
     }
 
     /// The trust file's bytes as they stand.
@@ -4883,19 +5300,31 @@ pub(crate) mod tests {
         let moved = office_head();
 
         let edit = meta_tree::set_cell(
-            &kv_utils::cell_path(&"c".repeat(64), "ci"), &meta_tree::Stamp::Signer(fixture.admin_key_id.clone()),
+            &kv_utils::cell_path(&"c".repeat(64), "ci"),
+            &meta_tree::Stamp::Signer(fixture.admin_key_id.clone()),
             kv_utils::KV_TEXT_SCHEMA,
             &kv_utils::text_value("green"),
-        ).unwrap();
+        )
+        .unwrap();
         let refused = meta_tree::stack_meta_edits(
-            kv_utils::KV_PALLET_NAME, &kv_utils::KvRules,
-            &meta_tree::MetaWriter::Signed { office, signer: meta_tree::MetaSigner::local(&fixture.admin_key_id) },
-            &[edit], &fixture.admin, "ci",
+            kv_utils::KV_PALLET_NAME,
+            &kv_utils::KvRules,
+            &meta_tree::MetaWriter::Signed {
+                office,
+                signer: meta_tree::MetaSigner::local(&fixture.admin_key_id),
+            },
+            &[edit],
+            &fixture.admin,
+            "ci",
         );
 
-        assert_eq!(crate::util::pallet_utils::get_meta_pallet_head(kv_utils::KV_PALLET_NAME).unwrap(), None,
-            "the meta pallet must be unchanged");
-        let error = refused.expect_err("an office moved since it was verified must refuse the write");
+        assert_eq!(
+            crate::util::pallet_utils::get_meta_pallet_head(kv_utils::KV_PALLET_NAME).unwrap(),
+            None,
+            "the meta pallet must be unchanged"
+        );
+        let error =
+            refused.expect_err("an office moved since it was verified must refuse the write");
         assert_eq!(error, RefUpdateError::OfficeMoved { found: moved }.to_string());
     }
 
@@ -4908,15 +5337,23 @@ pub(crate) mod tests {
         assert_eq!(signing.key_id(), Some(fixture.admin_key_id.as_str()));
         fixture.admit(BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
 
-        let refused = signing.write_head("main", None, &crate::util::pallet_utils::tests::stub_parcel("1"));
+        let refused =
+            signing.write_head("main", None, &crate::util::pallet_utils::tests::stub_parcel("1"));
 
-        assert_eq!(crate::util::pallet_utils::get_pallet_head("main").unwrap(), None, "the pallet must be unchanged");
+        assert_eq!(
+            crate::util::pallet_utils::get_pallet_head("main").unwrap(),
+            None,
+            "the pallet must be unchanged"
+        );
         assert_eq!(refused, Err(RefUpdateError::OfficeMoved { found: office_head() }));
     }
 
     /// Whether the scratch root carries a served mark or a tombstone list.
     fn served_witnesses_stand() -> (bool, bool) {
-        (crate::util::tombstone_utils::served_path().exists(), crate::util::tombstone_utils::tombstones_path().exists())
+        (
+            crate::util::tombstone_utils::served_path().exists(),
+            crate::util::tombstone_utils::tombstones_path().exists(),
+        )
     }
 
     // Revert: drop `refuse_unsettled_trust` from `mark_served` → the first serve marks the root
@@ -4925,11 +5362,16 @@ pub(crate) mod tests {
     fn a_first_serve_refuses_a_root_whose_regenesis_stopped_between_its_writes() {
         let fixture = PrivilegeFixture::new("first-serve-unsettled");
         let old_bytes = anchor_bytes();
-        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &old_bytes).unwrap();
+        file_utils::write_file_atomically(
+            &crate::util::taint_utils::DurablePath::trust_copy(),
+            &old_bytes,
+        )
+        .unwrap();
         let head = office_head().unwrap();
 
         // A local re-genesis that stopped after its trust write, before its office move.
-        crate::util::office_utils::tests::BETWEEN_TRUST_WRITES.with(|seam| seam.set(Some(Box::new(|| panic!("stopped between the writes")))));
+        crate::util::office_utils::tests::BETWEEN_TRUST_WRITES
+            .with(|seam| seam.set(Some(Box::new(|| panic!("stopped between the writes")))));
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::util::office_utils::install_trust(&crate::util::office_utils::TrustInstall {
                 anchor: &TrustAnchor {
@@ -4952,27 +5394,58 @@ pub(crate) mod tests {
         assert_ne!(anchor_bytes(), old_bytes, "the new anchor stands beside the old office");
         assert_eq!(office_head(), Some(head));
 
-        let refused = crate::util::tombstone_utils::mark_served(true).expect_err("the first serve must refuse");
+        let refused = crate::util::tombstone_utils::mark_served(true)
+            .expect_err("the first serve must refuse");
 
-        assert!(crate::error::frames_code(&refused, crate::error::RefusalCode::TrustDamaged), "{}", refused);
-        assert!(refused.contains("forklift heal"), "the way out is heal, from the copy: {}", refused);
+        assert!(
+            crate::error::frames_code(&refused, crate::error::RefusalCode::TrustDamaged),
+            "{}",
+            refused
+        );
+        assert!(
+            refused.contains("forklift heal"),
+            "the way out is heal, from the copy: {}",
+            refused
+        );
         assert_eq!(served_witnesses_stand(), (false, false), "nothing is written: {}", refused);
-        assert_eq!(crate::util::tombstone_utils::served_state().unwrap(), crate::util::tombstone_utils::ServedState::Never);
+        assert_eq!(
+            crate::util::tombstone_utils::served_state().unwrap(),
+            crate::util::tombstone_utils::ServedState::Never
+        );
     }
 
     /// A re-genesis of `old` over the office as it stands, with a genesis parcel of its own.
-    fn signed_regenesis(fixture: &PrivilegeFixture, old: &TrustAnchor, enabled_at: i64) -> TrustAnchor {
+    fn signed_regenesis(
+        fixture: &PrivilegeFixture,
+        old: &TrustAnchor,
+        enabled_at: i64,
+    ) -> TrustAnchor {
         let genesis = crate::util::office_utils::build_and_sign_office_parcel(
-            &crate::util::office_utils::read_office_state().unwrap(), &fixture.admin, format!("re-genesis {}", enabled_at),
-            &fixture.admin_key_id, Vec::new(),
-        ).unwrap();
-        TrustAnchor { genesis, enabled_at, boundary: Vec::new(), prior_genesis: Some(old.genesis.clone()), adopts: office_head(), replaced: Vec::new() }
+            &crate::util::office_utils::read_office_state().unwrap(),
+            &fixture.admin,
+            format!("re-genesis {}", enabled_at),
+            &fixture.admin_key_id,
+            Vec::new(),
+        )
+        .unwrap();
+        TrustAnchor {
+            genesis,
+            enabled_at,
+            boundary: Vec::new(),
+            prior_genesis: Some(old.genesis.clone()),
+            adopts: office_head(),
+            replaced: Vec::new(),
+        }
     }
 
     /// Install the re-genesis `anchor` over the anchor bytes `replaces` and the office `office`,
     /// moving the office to `new_office`, or leaving it where it stands, as a server does (`None`).
-    fn install_regenesis(anchor: &TrustAnchor, replaces: &[u8], office: &str, new_office: Option<&str>)
-                         -> Result<crate::util::office_utils::TrustInstalled, RefUpdateError> {
+    fn install_regenesis(
+        anchor: &TrustAnchor,
+        replaces: &[u8],
+        office: &str,
+        new_office: Option<&str>,
+    ) -> Result<crate::util::office_utils::TrustInstalled, RefUpdateError> {
         crate::util::office_utils::install_trust(&crate::util::office_utils::TrustInstall {
             anchor,
             replaces: Some(replaces),
@@ -4988,8 +5461,10 @@ pub(crate) mod tests {
     type TrustSeam = std::thread::LocalKey<std::cell::Cell<Option<Box<dyn FnOnce()>>>>;
 
     /// Run `install`, stopping it at `seam`.
-    fn stop_at(seam: &'static TrustSeam,
-               install: &dyn Fn() -> Result<crate::util::office_utils::TrustInstalled, RefUpdateError>) {
+    fn stop_at(
+        seam: &'static TrustSeam,
+        install: &dyn Fn() -> Result<crate::util::office_utils::TrustInstalled, RefUpdateError>,
+    ) {
         seam.with(|seam| seam.set(Some(Box::new(|| panic!("stopped at the seam")))));
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(install));
         assert!(stopped.is_err(), "the install must stop at the seam");
@@ -5002,18 +5477,29 @@ pub(crate) mod tests {
     #[test]
     fn a_trust_change_over_a_copy_left_behind_levels_it_before_it_writes() {
         use crate::util::office_utils::tests::{BEFORE_TRUST_COPY_WRITE, BETWEEN_TRUST_WRITES};
-        let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
+        let encode = |anchor: &TrustAnchor| {
+            crate::util::office_utils::encode_trust_anchor(anchor).into_bytes()
+        };
 
         let fixture = PrivilegeFixture::new("stale-copy-client");
         let (office, old) = (office_head().unwrap(), anchor_bytes());
-        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &old).unwrap();
+        file_utils::write_file_atomically(
+            &crate::util::taint_utils::DurablePath::trust_copy(),
+            &old,
+        )
+        .unwrap();
         let first = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
-        stop_at(&BEFORE_TRUST_COPY_WRITE, &|| install_regenesis(&first, &old, &office, Some(&first.genesis)));
+        stop_at(&BEFORE_TRUST_COPY_WRITE, &|| {
+            install_regenesis(&first, &old, &office, Some(&first.genesis))
+        });
         assert_eq!(trust_files(), (Some(encode(&first)), Some(old)));
         let second = signed_regenesis(&fixture, &first, 1_700_000_003);
-        stop_at(&BETWEEN_TRUST_WRITES, &|| install_regenesis(&second, &encode(&first), &first.genesis, Some(&second.genesis)));
+        stop_at(&BETWEEN_TRUST_WRITES, &|| {
+            install_regenesis(&second, &encode(&first), &first.genesis, Some(&second.genesis))
+        });
 
-        let repaired = crate::util::office_utils::repair_trust().expect("heal restores the anchor the office verifies against");
+        let repaired = crate::util::office_utils::repair_trust()
+            .expect("heal restores the anchor the office verifies against");
 
         assert!(repaired.restored.is_some());
         assert_eq!(trust_files(), (Some(encode(&first)), Some(encode(&first))));
@@ -5025,21 +5511,32 @@ pub(crate) mod tests {
     // the served state before comparing the two files → the install over an equal copy is refused.
     #[test]
     fn an_install_levels_the_copy_after_its_preconditions_and_only_when_it_differs() {
-        let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
+        let encode = |anchor: &TrustAnchor| {
+            crate::util::office_utils::encode_trust_anchor(anchor).into_bytes()
+        };
 
         let fixture = PrivilegeFixture::new("levels-after-preconditions");
         let (office, old) = (office_head().unwrap(), anchor_bytes());
-        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &old).unwrap();
+        file_utils::write_file_atomically(
+            &crate::util::taint_utils::DurablePath::trust_copy(),
+            &old,
+        )
+        .unwrap();
         let first = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
-        stop_at(&crate::util::office_utils::tests::BEFORE_TRUST_COPY_WRITE,
-            &|| install_regenesis(&first, &old, &office, Some(&first.genesis)));
+        stop_at(&crate::util::office_utils::tests::BEFORE_TRUST_COPY_WRITE, &|| {
+            install_regenesis(&first, &old, &office, Some(&first.genesis))
+        });
         let second = signed_regenesis(&fixture, &first, 1_700_000_003);
 
         // The office it was judged against is the one the first change moved on from.
         let refused = install_regenesis(&second, &encode(&first), &office, Some(&second.genesis));
 
         assert!(matches!(refused, Err(RefUpdateError::OfficeMoved { .. })), "{:?}", refused);
-        assert_eq!(trust_files(), (Some(encode(&first)), Some(old)), "a refused install leaves the copy");
+        assert_eq!(
+            trust_files(),
+            (Some(encode(&first)), Some(old)),
+            "a refused install leaves the copy"
+        );
         drop(fixture);
 
         let fixture = PrivilegeFixture::new("levels-only-a-difference");
@@ -5059,17 +5556,27 @@ pub(crate) mod tests {
     // Revert: name running the change again → the message does not name heal.
     #[test]
     fn an_install_that_stands_without_its_copy_names_the_heal_that_writes_it() {
-        use crate::util::office_utils::tests::{OfficeWriteFault, OFFICE_WRITE_FAULT};
+        use crate::util::office_utils::tests::{OFFICE_WRITE_FAULT, OfficeWriteFault};
         let fixture = PrivilegeFixture::new("stands-without-copy");
         let (office, old) = (office_head().unwrap(), anchor_bytes());
-        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &old).unwrap();
+        file_utils::write_file_atomically(
+            &crate::util::taint_utils::DurablePath::trust_copy(),
+            &old,
+        )
+        .unwrap();
         let anchor = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
         let new = crate::util::office_utils::encode_trust_anchor(&anchor).into_bytes();
         OFFICE_WRITE_FAULT.with(|fault| fault.set(OfficeWriteFault::AfterLanding));
 
-        let reported = install_regenesis(&anchor, &old, &office, Some(&anchor.genesis)).expect_err("the failure is reported").to_string();
+        let reported = install_regenesis(&anchor, &old, &office, Some(&anchor.genesis))
+            .expect_err("the failure is reported")
+            .to_string();
 
-        assert!(reported.contains("\"forklift heal\", run in the warehouse's folder, writes it"), "{}", reported);
+        assert!(
+            reported.contains("\"forklift heal\", run in the warehouse's folder, writes it"),
+            "{}",
+            reported
+        );
         assert_eq!(trust_files(), (Some(new.clone()), Some(old)));
         assert!(crate::util::office_utils::repair_trust().unwrap().restored.is_some());
         assert_eq!(trust_files(), (Some(new.clone()), Some(new)));
@@ -5092,26 +5599,40 @@ pub(crate) mod tests {
     #[test]
     fn two_server_regeneses_stopped_before_their_copy_leave_one_heal_settles() {
         use crate::util::office_utils::tests::BEFORE_TRUST_COPY_WRITE;
-        use crate::util::office_utils::{heal_trust_verdict, TrustCopyLevel, TrustInstalled, TrustWaysOut};
+        use crate::util::office_utils::{
+            TrustCopyLevel, TrustInstalled, TrustWaysOut, heal_trust_verdict,
+        };
         use crate::util::taint_utils::DurablePath;
-        let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
-        let forget_chains = || lock_memo(VERIFIED_OFFICE_CHAINS.get_or_init(|| Mutex::new(OfficeChainMemo::new()))).clear();
+        let encode = |anchor: &TrustAnchor| {
+            crate::util::office_utils::encode_trust_anchor(anchor).into_bytes()
+        };
+        let forget_chains = || {
+            lock_memo(VERIFIED_OFFICE_CHAINS.get_or_init(|| Mutex::new(OfficeChainMemo::new())))
+                .clear()
+        };
 
         for office_moves in [false, true] {
             for unread in [Unread::Nothing, Unread::OfficeChain, Unread::ServedState] {
                 let what = format!("office moves {}, unread {:?}", office_moves, unread);
-                let fixture = PrivilegeFixture::new(&format!("two-regeneses-{}-{:?}", office_moves, unread));
+                let fixture =
+                    PrivilegeFixture::new(&format!("two-regeneses-{}-{:?}", office_moves, unread));
                 serve_settled_root();
                 let (office, old) = (office_head().unwrap(), anchor_bytes());
                 let first = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
-                stop_at(&BEFORE_TRUST_COPY_WRITE, &|| install_regenesis(&first, &old, &office, None));
+                stop_at(&BEFORE_TRUST_COPY_WRITE, &|| {
+                    install_regenesis(&first, &old, &office, None)
+                });
                 assert_eq!(trust_files(), (Some(encode(&first)), Some(old.clone())), "{}", what);
 
                 if office_moves {
                     // The reset the anchor adopts, as the office's lift moves it.
                     let name = crate::util::office_utils::OFFICE_PALLET_NAME;
                     for path in [DurablePath::meta_ref(name), DurablePath::meta_copy(name)] {
-                        file_utils::write_file_atomically(&path, format!("{}\n", first.genesis).as_bytes()).unwrap();
+                        file_utils::write_file_atomically(
+                            &path,
+                            format!("{}\n", first.genesis).as_bytes(),
+                        )
+                        .unwrap();
                     }
                 }
                 let office = office_head().unwrap();
@@ -5120,7 +5641,8 @@ pub(crate) mod tests {
 
                 let object = DurablePath::loose_object(&office).unwrap();
                 let tombstones = crate::util::tombstone_utils::tombstones_path();
-                let (parcel, listed) = (std::fs::read(object.as_path()).unwrap(), std::fs::read(&tombstones).unwrap());
+                let (parcel, listed) =
+                    (std::fs::read(object.as_path()).unwrap(), std::fs::read(&tombstones).unwrap());
                 match unread {
                     Unread::Nothing => stop_at(&BEFORE_TRUST_COPY_WRITE, &install),
                     Unread::OfficeChain => {
@@ -5132,20 +5654,51 @@ pub(crate) mod tests {
                     }
                     Unread::ServedState => {
                         file_utils::remove_file(&tombstones).unwrap();
-                        let refused = install().expect_err("an install that cannot check the copy must refuse").to_string();
-                        assert!(refused.contains("could not be checked, so nothing was written"), "{}: {}", what, refused);
-                        assert_eq!(trust_files(), (Some(encode(&first)), Some(old.clone())), "{}: nothing is written", what);
+                        let refused = install()
+                            .expect_err("an install that cannot check the copy must refuse")
+                            .to_string();
+                        assert!(
+                            refused.contains("could not be checked, so nothing was written"),
+                            "{}: {}",
+                            what,
+                            refused
+                        );
+                        assert_eq!(
+                            trust_files(),
+                            (Some(encode(&first)), Some(old.clone())),
+                            "{}: nothing is written",
+                            what
+                        );
                         std::fs::write(&tombstones, &listed).unwrap();
                         stop_at(&BEFORE_TRUST_COPY_WRITE, &install);
                     }
                 }
-                assert_eq!(trust_files().0, Some(encode(&second)), "{}: the second anchor was written", what);
-                assert!(heal_trust_verdict() != TrustWaysOut::Differ, "{}: heal cannot tell the copy from a fork", what);
+                assert_eq!(
+                    trust_files().0,
+                    Some(encode(&second)),
+                    "{}: the second anchor was written",
+                    what
+                );
+                assert!(
+                    heal_trust_verdict() != TrustWaysOut::Differ,
+                    "{}: heal cannot tell the copy from a fork",
+                    what
+                );
 
                 let again = install().unwrap();
 
-                assert_eq!(again, TrustInstalled::AlreadyInPlace(TrustCopyLevel::Written), "{}", what);
-                assert_eq!(trust_files(), (Some(encode(&second)), Some(encode(&second))), "{}", what);
+                assert_eq!(
+                    again,
+                    TrustInstalled::AlreadyInPlace(TrustCopyLevel::Written),
+                    "{}",
+                    what
+                );
+                assert_eq!(
+                    trust_files(),
+                    (Some(encode(&second)), Some(encode(&second))),
+                    "{}",
+                    what
+                );
             }
         }
     }
@@ -5188,20 +5741,35 @@ pub(crate) mod tests {
             file_utils::write_file_atomically(&DurablePath::trust_copy(), &old_bytes).unwrap();
             let old_office = office_head().unwrap();
             let anchor = signed_regenesis(&fixture, &fixture.anchor, 1_700_000_002);
-            let install = || install_regenesis(&anchor, &old_bytes, &old_office, Some(&anchor.genesis));
-            let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
+            let install =
+                || install_regenesis(&anchor, &old_bytes, &old_office, Some(&anchor.genesis));
+            let encode = |anchor: &TrustAnchor| {
+                crate::util::office_utils::encode_trust_anchor(anchor).into_bytes()
+            };
 
             stop_at(&crate::util::office_utils::tests::BEFORE_TRUST_COPY_WRITE, &install);
             assert_eq!(office_head(), Some(anchor.genesis.clone()), "{}: the office moved", what);
-            assert_eq!(trust_files(), (Some(encode(&anchor)), Some(old_bytes.clone())), "{}: the stopped install never wrote its copy", what);
+            assert_eq!(
+                trust_files(),
+                (Some(encode(&anchor)), Some(old_bytes.clone())),
+                "{}: the stopped install never wrote its copy",
+                what
+            );
 
             let copy = DurablePath::trust_copy();
             match left {
                 CopyLeft::Previous => {}
-                CopyLeft::Differing => file_utils::write_file_atomically(&copy,
-                    &encode(&TrustAnchor { enabled_at: anchor.enabled_at + 1, ..anchor.clone() })).unwrap(),
-                CopyLeft::Newer => file_utils::write_file_atomically(&copy, b"version = 999\n").unwrap(),
-                CopyLeft::Missing | CopyLeft::Directory => file_utils::remove_file(copy.as_path()).unwrap(),
+                CopyLeft::Differing => file_utils::write_file_atomically(
+                    &copy,
+                    &encode(&TrustAnchor { enabled_at: anchor.enabled_at + 1, ..anchor.clone() }),
+                )
+                .unwrap(),
+                CopyLeft::Newer => {
+                    file_utils::write_file_atomically(&copy, b"version = 999\n").unwrap()
+                }
+                CopyLeft::Missing | CopyLeft::Directory => {
+                    file_utils::remove_file(copy.as_path()).unwrap()
+                }
             }
             if left == CopyLeft::Directory {
                 std::fs::create_dir(copy.as_path()).unwrap();
@@ -5214,14 +5782,26 @@ pub(crate) mod tests {
             }
             let before = trust_files();
 
-            let again = install().unwrap_or_else(|e| panic!("{}: the retry finds its install in place: {:?}", what, e));
+            let again = install().unwrap_or_else(|e| {
+                panic!("{}: the retry finds its install in place: {:?}", what, e)
+            });
 
             assert_eq!(again, TrustInstalled::AlreadyInPlace(level.clone()), "{}", what);
             match level {
-                TrustCopyLevel::Written => assert_eq!(trust_files(), (Some(encode(&anchor)), Some(encode(&anchor))), "{}", what),
+                TrustCopyLevel::Written => assert_eq!(
+                    trust_files(),
+                    (Some(encode(&anchor)), Some(encode(&anchor))),
+                    "{}",
+                    what
+                ),
                 _ => assert_eq!(trust_files(), before, "{}: nothing is written", what),
             }
-            assert_eq!(copy.as_path().is_dir(), left == CopyLeft::Directory, "{}: the copy's path", what);
+            assert_eq!(
+                copy.as_path().is_dir(),
+                left == CopyLeft::Directory,
+                "{}: the copy's path",
+                what
+            );
         }
     }
 
@@ -5231,12 +5811,19 @@ pub(crate) mod tests {
     #[test]
     fn a_first_serve_marks_a_root_whose_anchor_waits_for_its_office() {
         let _fixture = PrivilegeFixture::new("first-serve-anchor-before-office");
-        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &anchor_bytes()).unwrap();
+        file_utils::write_file_atomically(
+            &crate::util::taint_utils::DurablePath::trust_copy(),
+            &anchor_bytes(),
+        )
+        .unwrap();
         unborn_office();
 
         assert!(crate::util::tombstone_utils::mark_served(true).unwrap());
 
-        assert_eq!(crate::util::tombstone_utils::served_state().unwrap(), crate::util::tombstone_utils::ServedState::Served);
+        assert_eq!(
+            crate::util::tombstone_utils::served_state().unwrap(),
+            crate::util::tombstone_utils::ServedState::Served
+        );
     }
 
     /// An office chain the store cannot read says nothing about the trust file: the first serve
@@ -5263,13 +5850,30 @@ pub(crate) mod tests {
     fn a_first_serve_over_an_unreadable_office_refuses_as_the_store() {
         let garbled = PrivilegeFixture::new("first-serve-unreadable-office");
         let head = office_head().unwrap();
-        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &anchor_bytes()).unwrap();
-        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::loose_object(&head).unwrap(), b"not an object").unwrap();
+        file_utils::write_file_atomically(
+            &crate::util::taint_utils::DurablePath::trust_copy(),
+            &anchor_bytes(),
+        )
+        .unwrap();
+        file_utils::write_file_atomically(
+            &crate::util::taint_utils::DurablePath::loose_object(&head).unwrap(),
+            b"not an object",
+        )
+        .unwrap();
 
-        let refused = crate::util::tombstone_utils::mark_served(true).expect_err("the first serve must refuse");
+        let refused = crate::util::tombstone_utils::mark_served(true)
+            .expect_err("the first serve must refuse");
 
-        assert!(crate::error::frames_code(&refused, crate::error::RefusalCode::ObjectUnreadable), "{}", refused);
-        assert!(!crate::error::frames_code(&refused, crate::error::RefusalCode::TrustDamaged), "{}", refused);
+        assert!(
+            crate::error::frames_code(&refused, crate::error::RefusalCode::ObjectUnreadable),
+            "{}",
+            refused
+        );
+        assert!(
+            !crate::error::frames_code(&refused, crate::error::RefusalCode::TrustDamaged),
+            "{}",
+            refused
+        );
         assert_eq!(served_witnesses_stand(), (false, false), "nothing is written: {}", refused);
         drop(garbled);
 
@@ -5279,7 +5883,11 @@ pub(crate) mod tests {
             use std::os::unix::fs::PermissionsExt;
             let _fixture = PrivilegeFixture::new("first-serve-unopenable-office");
             let head = office_head().unwrap();
-            file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &anchor_bytes()).unwrap();
+            file_utils::write_file_atomically(
+                &crate::util::taint_utils::DurablePath::trust_copy(),
+                &anchor_bytes(),
+            )
+            .unwrap();
             let (folder, file_name) = file_utils::get_path_for_object(&head).unwrap();
             let object = std::path::Path::new(&folder).join(file_name);
             std::fs::set_permissions(&object, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -5288,11 +5896,20 @@ pub(crate) mod tests {
                 return;
             }
 
-            let refused = crate::util::tombstone_utils::mark_served(true).expect_err("the first serve must refuse");
+            let refused = crate::util::tombstone_utils::mark_served(true)
+                .expect_err("the first serve must refuse");
             std::fs::set_permissions(&object, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-            assert!(!crate::error::frames_code(&refused, crate::error::RefusalCode::TrustDamaged), "{}", refused);
-            assert!(!crate::error::frames_code(&refused, crate::error::RefusalCode::TombstonesDamaged), "{}", refused);
+            assert!(
+                !crate::error::frames_code(&refused, crate::error::RefusalCode::TrustDamaged),
+                "{}",
+                refused
+            );
+            assert!(
+                !crate::error::frames_code(&refused, crate::error::RefusalCode::TombstonesDamaged),
+                "{}",
+                refused
+            );
             assert_eq!(served_witnesses_stand(), (false, false), "nothing is written: {}", refused);
         }
     }
@@ -5322,20 +5939,38 @@ pub(crate) mod tests {
             let fixture = PrivilegeFixture::new(&format!("first-serve-way-out-{}", case));
             let settled = anchor_bytes();
             let head = office_head().unwrap();
-            let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
+            let encode = |anchor: &TrustAnchor| {
+                crate::util::office_utils::encode_trust_anchor(anchor).into_bytes()
+            };
             let regenesis = encode(&TrustAnchor {
-                genesis: "f".repeat(64), enabled_at: 1_700_000_002, boundary: Vec::new(),
-                prior_genesis: Some(fixture.anchor.genesis.clone()), adopts: Some(head.clone()),
+                genesis: "f".repeat(64),
+                enabled_at: 1_700_000_002,
+                boundary: Vec::new(),
+                prior_genesis: Some(fixture.anchor.genesis.clone()),
+                adopts: Some(head.clone()),
                 replaced: Vec::new(),
             });
-            let resettled = encode(&TrustAnchor { enabled_at: fixture.anchor.enabled_at + 1, ..fixture.anchor.clone() });
+            let resettled = encode(&TrustAnchor {
+                enabled_at: fixture.anchor.enabled_at + 1,
+                ..fixture.anchor.clone()
+            });
             let stranger = encode(&TrustAnchor {
-                genesis: "d".repeat(64), enabled_at: 1_700_000_004, boundary: Vec::new(), prior_genesis: None, adopts: Some(head.clone()),
+                genesis: "d".repeat(64),
+                enabled_at: 1_700_000_004,
+                boundary: Vec::new(),
+                prior_genesis: None,
+                adopts: Some(head.clone()),
                 replaced: Vec::new(),
             });
-            let newer = String::from_utf8(settled.clone()).unwrap().replace("version = 2", "version = 3").into_bytes();
+            let newer = String::from_utf8(settled.clone())
+                .unwrap()
+                .replace("version = 2", "version = 3")
+                .into_bytes();
             assert_ne!(newer, settled, "the fixture's anchor names its version");
-            let older = String::from_utf8(settled.clone()).unwrap().replace("version = 2", "version = 1").into_bytes();
+            let older = String::from_utf8(settled.clone())
+                .unwrap()
+                .replace("version = 2", "version = 1")
+                .into_bytes();
 
             let case = [
                 UnsettledTrust { name: "copy garbled", trust: Some(settled.clone()), copy: Some(garbled.clone()), unborn: false,
@@ -5392,37 +6027,84 @@ pub(crate) mod tests {
             let refused = crate::util::tombstone_utils::mark_served(true).expect_err(case.name);
 
             match case.code {
-                Some(code) => assert!(crate::error::frames_code(&refused, code), "{}: {}", case.name, refused),
-                None => assert!(crate::error::frames_in(&refused).next().is_none(), "{}: {}", case.name, refused),
+                Some(code) => {
+                    assert!(crate::error::frames_code(&refused, code), "{}: {}", case.name, refused)
+                }
+                None => assert!(
+                    crate::error::frames_in(&refused).next().is_none(),
+                    "{}: {}",
+                    case.name,
+                    refused
+                ),
             }
             assert!(refused.contains(case.says), "{}: {}", case.name, refused);
             if let Some(not) = case.not {
                 assert!(!refused.contains(not), "{}: {}", case.name, refused);
             }
-            assert_eq!(served_witnesses_stand(), (false, false), "{}: nothing is written", case.name);
+            assert_eq!(
+                served_witnesses_stand(),
+                (false, false),
+                "{}: nothing is written",
+                case.name
+            );
 
             // The way out named: heal mends the trust, and the first serve then goes through.
             if case.says == "forklift heal" {
                 let repaired = crate::util::office_utils::repair_trust().expect(case.name);
-                assert!(repaired.restored.is_some(), "{}: heal must write one file from the other", case.name);
-                assert!(crate::util::tombstone_utils::mark_served(true).expect(case.name), "{}", case.name);
+                assert!(
+                    repaired.restored.is_some(),
+                    "{}: heal must write one file from the other",
+                    case.name
+                );
+                assert!(
+                    crate::util::tombstone_utils::mark_served(true).expect(case.name),
+                    "{}",
+                    case.name
+                );
             }
             // The tombstone repair named: heal judges the same state so, and once the repair writes
             // the witnesses, the re-genesis serves and heal leaves nothing to do with the trust file.
             if case.says.starts_with("forklift-server tombstone repair") {
                 use crate::util::office_utils::TrustWaysOut;
-                assert_eq!(crate::util::office_utils::heal_trust_verdict(), TrustWaysOut::LostWitness, "{}", case.name);
+                assert_eq!(
+                    crate::util::office_utils::heal_trust_verdict(),
+                    TrustWaysOut::LostWitness,
+                    "{}",
+                    case.name
+                );
                 let step = crate::error::deframe(&refused).map(|(_, _, step)| step.to_string());
-                assert_eq!(step, Some(crate::util::tombstone_utils::repair_command()), "{}: {}", case.name, refused);
-                let noted = crate::util::office_utils::repair_trust().expect(case.name).notes.join("\n");
-                assert!(noted.contains("neither a served mark nor a tombstone list") && noted.contains(&crate::util::tombstone_utils::repair_command()),
-                    "{}: {}", case.name, noted);
+                assert_eq!(
+                    step,
+                    Some(crate::util::tombstone_utils::repair_command()),
+                    "{}: {}",
+                    case.name,
+                    refused
+                );
+                let noted =
+                    crate::util::office_utils::repair_trust().expect(case.name).notes.join("\n");
+                assert!(
+                    noted.contains("neither a served mark nor a tombstone list")
+                        && noted.contains(&crate::util::tombstone_utils::repair_command()),
+                    "{}: {}",
+                    case.name,
+                    noted
+                );
 
                 crate::util::tombstone_repair::repair_tombstones().expect(case.name);
 
-                assert_eq!(crate::util::office_utils::heal_trust_verdict(), TrustWaysOut::Settled { served: true }, "{}", case.name);
+                assert_eq!(
+                    crate::util::office_utils::heal_trust_verdict(),
+                    TrustWaysOut::Settled { served: true },
+                    "{}",
+                    case.name
+                );
                 let healed = crate::util::office_utils::repair_trust().expect(case.name);
-                assert!(healed.restored.is_none() && healed.notes.is_empty(), "{}: {:?}", case.name, healed.notes);
+                assert!(
+                    healed.restored.is_none() && healed.notes.is_empty(),
+                    "{}: {:?}",
+                    case.name,
+                    healed.notes
+                );
                 assert!(crate::util::tombstone_utils::is_served().unwrap(), "{}", case.name);
             }
         }
@@ -5444,16 +6126,23 @@ pub(crate) mod tests {
     fn trust_files() -> (Option<Vec<u8>>, Option<Vec<u8>>) {
         let forklift = crate::globals::forklift_root();
         let read = |name: &str| std::fs::read(forklift.join(name)).ok();
-        (read(crate::util::office_utils::FILE_NAME_TRUST), read(crate::util::office_utils::FILE_NAME_TRUST_COPY))
+        (
+            read(crate::util::office_utils::FILE_NAME_TRUST),
+            read(crate::util::office_utils::FILE_NAME_TRUST_COPY),
+        )
     }
 
     /// Remove the office pallet's ref and its copy, so its head reads unborn: a ref missing beside
     /// its copy reads as lost.
     fn unborn_office() {
         file_utils::remove_file(crate::util::pallet_utils::get_pallet_ref_path(
-            crate::util::pallet_utils::PalletNamespace::Meta, crate::util::office_utils::OFFICE_PALLET_NAME,
-        )).unwrap();
-        let copy = crate::util::pallet_utils::get_meta_copy_path(crate::util::office_utils::OFFICE_PALLET_NAME);
+            crate::util::pallet_utils::PalletNamespace::Meta,
+            crate::util::office_utils::OFFICE_PALLET_NAME,
+        ))
+        .unwrap();
+        let copy = crate::util::pallet_utils::get_meta_copy_path(
+            crate::util::office_utils::OFFICE_PALLET_NAME,
+        );
         if copy.exists() {
             file_utils::remove_file(&copy).unwrap();
         }
@@ -5461,7 +6150,11 @@ pub(crate) mod tests {
 
     /// Serve the fixture's root for the first time, over its settled anchor and an equal copy.
     fn serve_settled_root() {
-        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &anchor_bytes()).unwrap();
+        file_utils::write_file_atomically(
+            &crate::util::taint_utils::DurablePath::trust_copy(),
+            &anchor_bytes(),
+        )
+        .unwrap();
         assert!(crate::util::tombstone_utils::mark_served(true).unwrap());
     }
 
@@ -5493,28 +6186,52 @@ pub(crate) mod tests {
         fn of(fixture: &PrivilegeFixture) -> TrustBytes {
             let settled = anchor_bytes();
             let head = office_head().unwrap();
-            let encode = |anchor: &TrustAnchor| crate::util::office_utils::encode_trust_anchor(anchor).into_bytes();
-            let newer = String::from_utf8(settled.clone()).unwrap().replace("version = 2", "version = 3").into_bytes();
+            let encode = |anchor: &TrustAnchor| {
+                crate::util::office_utils::encode_trust_anchor(anchor).into_bytes()
+            };
+            let newer = String::from_utf8(settled.clone())
+                .unwrap()
+                .replace("version = 2", "version = 3")
+                .into_bytes();
             assert_ne!(newer, settled, "the fixture's anchor names its version");
-            let older = String::from_utf8(settled.clone()).unwrap().replace("version = 2", "version = 1").into_bytes();
+            let older = String::from_utf8(settled.clone())
+                .unwrap()
+                .replace("version = 2", "version = 1")
+                .into_bytes();
             TrustBytes {
-                resettled: encode(&TrustAnchor { enabled_at: fixture.anchor.enabled_at + 1, ..fixture.anchor.clone() }),
+                resettled: encode(&TrustAnchor {
+                    enabled_at: fixture.anchor.enabled_at + 1,
+                    ..fixture.anchor.clone()
+                }),
                 regenesis: encode(&TrustAnchor {
-                    genesis: "f".repeat(64), enabled_at: 1_700_000_002, boundary: Vec::new(),
-                    prior_genesis: Some(fixture.anchor.genesis.clone()), adopts: Some(head),
+                    genesis: "f".repeat(64),
+                    enabled_at: 1_700_000_002,
+                    boundary: Vec::new(),
+                    prior_genesis: Some(fixture.anchor.genesis.clone()),
+                    adopts: Some(head),
                     replaced: Vec::new(),
                 }),
                 foreign: encode(&TrustAnchor {
-                    genesis: "e".repeat(64), enabled_at: 1_700_000_003, boundary: Vec::new(), prior_genesis: None, adopts: None,
+                    genesis: "e".repeat(64),
+                    enabled_at: 1_700_000_003,
+                    boundary: Vec::new(),
+                    prior_genesis: None,
+                    adopts: None,
                     replaced: Vec::new(),
                 }),
                 stranger: encode(&TrustAnchor {
-                    genesis: "d".repeat(64), enabled_at: 1_700_000_004, boundary: Vec::new(), prior_genesis: None,
+                    genesis: "d".repeat(64),
+                    enabled_at: 1_700_000_004,
+                    boundary: Vec::new(),
+                    prior_genesis: None,
                     adopts: Some(office_head().unwrap()),
                     replaced: Vec::new(),
                 }),
                 second: encode(&TrustAnchor {
-                    genesis: "c".repeat(64), enabled_at: 1_700_000_004, boundary: Vec::new(), prior_genesis: Some("f".repeat(64)),
+                    genesis: "c".repeat(64),
+                    enabled_at: 1_700_000_004,
+                    boundary: Vec::new(),
+                    prior_genesis: Some("f".repeat(64)),
                     adopts: Some(office_head().unwrap()),
                     replaced: Vec::new(),
                 }),
@@ -5560,78 +6277,265 @@ pub(crate) mod tests {
             let fixture = PrivilegeFixture::new(&format!("heal-trust-restores-{}", case));
             let b = TrustBytes::of(&fixture);
             let (state, written, after) = [
-                (TrustState { name: "trust missing", trust: None, copy: Some(b.settled.clone()), served: false, unborn: false },
-                    Some(Trust), b.settled.clone()),
+                (
+                    TrustState {
+                        name: "trust missing",
+                        trust: None,
+                        copy: Some(b.settled.clone()),
+                        served: false,
+                        unborn: false,
+                    },
+                    Some(Trust),
+                    b.settled.clone(),
+                ),
                 // A client's re-genesis stopped before its office move is rolled back to the old
                 // anchor, which its office still verifies.
-                (TrustState { name: "client re-genesis", trust: Some(b.regenesis.clone()), copy: Some(b.settled.clone()), served: false, unborn: false },
-                    Some(Trust), b.settled.clone()),
-                (TrustState { name: "copy missing", trust: Some(b.settled.clone()), copy: None, served: false, unborn: false },
-                    Some(Copy), b.settled.clone()),
-                (TrustState { name: "copy foreign", trust: Some(b.settled.clone()), copy: Some(b.foreign.clone()), served: false, unborn: false },
-                    Some(Copy), b.settled.clone()),
+                (
+                    TrustState {
+                        name: "client re-genesis",
+                        trust: Some(b.regenesis.clone()),
+                        copy: Some(b.settled.clone()),
+                        served: false,
+                        unborn: false,
+                    },
+                    Some(Trust),
+                    b.settled.clone(),
+                ),
+                (
+                    TrustState {
+                        name: "copy missing",
+                        trust: Some(b.settled.clone()),
+                        copy: None,
+                        served: false,
+                        unborn: false,
+                    },
+                    Some(Copy),
+                    b.settled.clone(),
+                ),
+                (
+                    TrustState {
+                        name: "copy foreign",
+                        trust: Some(b.settled.clone()),
+                        copy: Some(b.foreign.clone()),
+                        served: false,
+                        unborn: false,
+                    },
+                    Some(Copy),
+                    b.settled.clone(),
+                ),
                 // A server's re-genesis stopped before its copy write is rolled forward.
-                (TrustState { name: "server re-genesis", trust: Some(b.regenesis.clone()), copy: Some(b.settled.clone()), served: true, unborn: false },
-                    Some(Copy), b.regenesis.clone()),
+                (
+                    TrustState {
+                        name: "server re-genesis",
+                        trust: Some(b.regenesis.clone()),
+                        copy: Some(b.settled.clone()),
+                        served: true,
+                        unborn: false,
+                    },
+                    Some(Copy),
+                    b.regenesis.clone(),
+                ),
                 // A server's second re-genesis before its office moved names a genesis that roots
                 // nothing; it is a re-genesis all the same.
-                (TrustState { name: "server's second re-genesis, copy stopped", trust: Some(b.second.clone()), copy: Some(b.regenesis.clone()), served: true, unborn: false },
-                    Some(Copy), b.second.clone()),
-                (TrustState { name: "server's second re-genesis, copy missing", trust: Some(b.second.clone()), copy: None, served: true, unborn: false },
-                    Some(Copy), b.second.clone()),
-                (TrustState { name: "server's second re-genesis, settled", trust: Some(b.second.clone()), copy: Some(b.second.clone()), served: true, unborn: false },
-                    None, b.second.clone()),
+                (
+                    TrustState {
+                        name: "server's second re-genesis, copy stopped",
+                        trust: Some(b.second.clone()),
+                        copy: Some(b.regenesis.clone()),
+                        served: true,
+                        unborn: false,
+                    },
+                    Some(Copy),
+                    b.second.clone(),
+                ),
+                (
+                    TrustState {
+                        name: "server's second re-genesis, copy missing",
+                        trust: Some(b.second.clone()),
+                        copy: None,
+                        served: true,
+                        unborn: false,
+                    },
+                    Some(Copy),
+                    b.second.clone(),
+                ),
+                (
+                    TrustState {
+                        name: "server's second re-genesis, settled",
+                        trust: Some(b.second.clone()),
+                        copy: Some(b.second.clone()),
+                        served: true,
+                        unborn: false,
+                    },
+                    None,
+                    b.second.clone(),
+                ),
                 // A server's bootstrap: an anchor put, and the office not yet lifted.
-                (TrustState { name: "server bootstrap, copy missing", trust: Some(b.settled.clone()), copy: None, served: true, unborn: true },
-                    Some(Copy), b.settled.clone()),
-                (TrustState { name: "client, office unborn, trust missing", trust: None, copy: Some(b.foreign.clone()), served: false, unborn: true },
-                    Some(Trust), b.foreign.clone()),
-                (TrustState { name: "client, office unborn, trust garbled", trust: Some(b.garbled.clone()), copy: Some(b.foreign.clone()), served: false, unborn: true },
-                    Some(Trust), b.foreign.clone()),
+                (
+                    TrustState {
+                        name: "server bootstrap, copy missing",
+                        trust: Some(b.settled.clone()),
+                        copy: None,
+                        served: true,
+                        unborn: true,
+                    },
+                    Some(Copy),
+                    b.settled.clone(),
+                ),
+                (
+                    TrustState {
+                        name: "client, office unborn, trust missing",
+                        trust: None,
+                        copy: Some(b.foreign.clone()),
+                        served: false,
+                        unborn: true,
+                    },
+                    Some(Trust),
+                    b.foreign.clone(),
+                ),
+                (
+                    TrustState {
+                        name: "client, office unborn, trust garbled",
+                        trust: Some(b.garbled.clone()),
+                        copy: Some(b.foreign.clone()),
+                        served: false,
+                        unborn: true,
+                    },
+                    Some(Trust),
+                    b.foreign.clone(),
+                ),
                 // An enrollment stopped before its copy write: nothing parses that the trust file
                 // could be restored from, and nothing verifies the copy could be written from.
-                (TrustState { name: "client, office unborn, copy missing", trust: Some(b.settled.clone()), copy: None, served: false, unborn: true },
-                    None, b.settled.clone()),
+                (
+                    TrustState {
+                        name: "client, office unborn, copy missing",
+                        trust: Some(b.settled.clone()),
+                        copy: None,
+                        served: false,
+                        unborn: true,
+                    },
+                    None,
+                    b.settled.clone(),
+                ),
                 // Nothing parses: no write, and no note naming a lower that verifies against it.
-                (TrustState { name: "client, office unborn, nothing parses", trust: Some(b.garbled.clone()), copy: None, served: false, unborn: true },
-                    None, b.garbled.clone()),
+                (
+                    TrustState {
+                        name: "client, office unborn, nothing parses",
+                        trust: Some(b.garbled.clone()),
+                        copy: None,
+                        served: false,
+                        unborn: true,
+                    },
+                    None,
+                    b.garbled.clone(),
+                ),
                 // Equal files hold nothing to restore either from.
-                (TrustState { name: "equal, verifying nothing", trust: Some(b.foreign.clone()), copy: Some(b.foreign.clone()), served: false, unborn: false },
-                    None, b.foreign.clone()),
-            ].into_iter().nth(case).unwrap();
+                (
+                    TrustState {
+                        name: "equal, verifying nothing",
+                        trust: Some(b.foreign.clone()),
+                        copy: Some(b.foreign.clone()),
+                        served: false,
+                        unborn: false,
+                    },
+                    None,
+                    b.foreign.clone(),
+                ),
+            ]
+            .into_iter()
+            .nth(case)
+            .unwrap();
             state.put();
             let before = trust_files();
 
             let repaired = crate::util::office_utils::repair_trust().expect(state.name);
 
-            assert_eq!(repaired.restored.as_ref().map(|restored| restored.written), written, "{}", state.name);
+            assert_eq!(
+                repaired.restored.as_ref().map(|restored| restored.written),
+                written,
+                "{}",
+                state.name
+            );
             match written {
-                Some(_) => assert_eq!(trust_files(), (Some(after.clone()), Some(after)), "{}: both hold the bytes kept", state.name),
+                Some(_) => assert_eq!(
+                    trust_files(),
+                    (Some(after.clone()), Some(after)),
+                    "{}: both hold the bytes kept",
+                    state.name
+                ),
                 None => assert_eq!(trust_files(), before, "{}: nothing is written", state.name),
             }
-            let noted = repaired.notes.iter().any(|note| note.contains("The office pallet is unborn beside a trust file"));
-            assert_eq!(noted, state.unborn && !state.served && state.name != "client, office unborn, nothing parses",
-                "{}: {:?}", state.name, repaired.notes);
-            let unserving = repaired.notes.iter().any(|note| note.contains("hold the same anchor, but it does not verify the office pallet"));
-            assert_eq!(unserving, state.name == "equal, verifying nothing", "{}: {:?}", state.name, repaired.notes);
-            let unanchored = repaired.notes.iter().any(|note| note.contains("does not read as an anchor, and its copy (") && note.contains(") is missing, and the office pallet is unborn") && note.contains("forklift lower"));
-            assert_eq!(unanchored, state.name == "client, office unborn, nothing parses", "{}: {:?}", state.name, repaired.notes);
+            let noted = repaired
+                .notes
+                .iter()
+                .any(|note| note.contains("The office pallet is unborn beside a trust file"));
+            assert_eq!(
+                noted,
+                state.unborn
+                    && !state.served
+                    && state.name != "client, office unborn, nothing parses",
+                "{}: {:?}",
+                state.name,
+                repaired.notes
+            );
+            let unserving = repaired.notes.iter().any(|note| {
+                note.contains("hold the same anchor, but it does not verify the office pallet")
+            });
+            assert_eq!(
+                unserving,
+                state.name == "equal, verifying nothing",
+                "{}: {:?}",
+                state.name,
+                repaired.notes
+            );
+            let unanchored = repaired.notes.iter().any(|note| {
+                note.contains("does not read as an anchor, and its copy (")
+                    && note.contains(") is missing, and the office pallet is unborn")
+                    && note.contains("forklift lower")
+            });
+            assert_eq!(
+                unanchored,
+                state.name == "client, office unborn, nothing parses",
+                "{}: {:?}",
+                state.name,
+                repaired.notes
+            );
             // What a server's ref update reads stands.
             if state.served {
-                assert!(crate::util::office_utils::read_trust_anchor_with_bytes().unwrap().is_some(), "{}", state.name);
+                assert!(
+                    crate::util::office_utils::read_trust_anchor_with_bytes().unwrap().is_some(),
+                    "{}",
+                    state.name
+                );
             }
         }
 
         // Equal files beside an office chain the store cannot give: said, not passed over.
         let fixture = PrivilegeFixture::new("heal-trust-restores-unreadable");
         let b = TrustBytes::of(&fixture);
-        TrustState { name: "equal, chain unreadable", trust: Some(b.settled.clone()), copy: Some(b.settled.clone()), served: false, unborn: false }.put();
-        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::meta_ref(crate::util::office_utils::OFFICE_PALLET_NAME),
-            "a".repeat(64).as_bytes()).unwrap();
+        TrustState {
+            name: "equal, chain unreadable",
+            trust: Some(b.settled.clone()),
+            copy: Some(b.settled.clone()),
+            served: false,
+            unborn: false,
+        }
+        .put();
+        file_utils::write_file_atomically(
+            &crate::util::taint_utils::DurablePath::meta_ref(
+                crate::util::office_utils::OFFICE_PALLET_NAME,
+            ),
+            "a".repeat(64).as_bytes(),
+        )
+        .unwrap();
         let repaired = crate::util::office_utils::repair_trust().expect("equal, chain unreadable");
         assert!(repaired.restored.is_none());
-        assert!(repaired.notes.iter().any(|note| note.contains("were not checked") && note.contains("run \"forklift heal\" again")),
-            "{:?}", repaired.notes);
+        assert!(
+            repaired.notes.iter().any(|note| note.contains("were not checked")
+                && note.contains("run \"forklift heal\" again")),
+            "{:?}",
+            repaired.notes
+        );
     }
 
     // Revert: prefer either of two anchors that differ → one is written. Revert: take a copy that
@@ -5649,49 +6553,197 @@ pub(crate) mod tests {
             let fixture = PrivilegeFixture::new(&format!("heal-trust-refuses-{}", case));
             let b = TrustBytes::of(&fixture);
             let (state, code, says) = [
-                (TrustState { name: "both verify", trust: Some(b.settled.clone()), copy: Some(b.resettled.clone()), served: false, unborn: false },
-                    Some(RefusalCode::TrustDamaged), "Move aside whichever of the two you do not trust"),
-                (TrustState { name: "both verify, served", trust: Some(b.settled.clone()), copy: Some(b.resettled.clone()), served: true, unborn: false },
-                    Some(RefusalCode::TrustDamaged), "Move aside whichever of the two you do not trust"),
+                (
+                    TrustState {
+                        name: "both verify",
+                        trust: Some(b.settled.clone()),
+                        copy: Some(b.resettled.clone()),
+                        served: false,
+                        unborn: false,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "Move aside whichever of the two you do not trust",
+                ),
+                (
+                    TrustState {
+                        name: "both verify, served",
+                        trust: Some(b.settled.clone()),
+                        copy: Some(b.resettled.clone()),
+                        served: true,
+                        unborn: false,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "Move aside whichever of the two you do not trust",
+                ),
                 // The successor in the copy, over an older trust file: no install leaves that.
-                (TrustState { name: "re-genesis in the copy, served", trust: Some(b.settled.clone()), copy: Some(b.regenesis.clone()), served: true, unborn: false },
-                    Some(RefusalCode::TrustDamaged), "Move aside whichever of the two you do not trust"),
-                (TrustState { name: "both parse, office unborn", trust: Some(b.settled.clone()), copy: Some(b.foreign.clone()), served: false, unborn: true },
-                    Some(RefusalCode::TrustDamaged), "both read as an anchor"),
+                (
+                    TrustState {
+                        name: "re-genesis in the copy, served",
+                        trust: Some(b.settled.clone()),
+                        copy: Some(b.regenesis.clone()),
+                        served: true,
+                        unborn: false,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "Move aside whichever of the two you do not trust",
+                ),
+                (
+                    TrustState {
+                        name: "both parse, office unborn",
+                        trust: Some(b.settled.clone()),
+                        copy: Some(b.foreign.clone()),
+                        served: false,
+                        unborn: true,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "both read as an anchor",
+                ),
                 // Adopting the office head makes no anchor a server's re-genesis.
-                (TrustState { name: "stranger adopting, served", trust: Some(b.stranger.clone()), copy: None, served: true, unborn: false },
-                    Some(RefusalCode::TrustDamaged), "does not verify the office pallet, and its copy"),
+                (
+                    TrustState {
+                        name: "stranger adopting, served",
+                        trust: Some(b.stranger.clone()),
+                        copy: None,
+                        served: true,
+                        unborn: false,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "does not verify the office pallet, and its copy",
+                ),
                 // A served root's ways out name no lower, which its trust never moves by.
-                (TrustState { name: "garbled twins, served", trust: Some(b.garbled.clone()), copy: Some(b.garbled.clone()), served: true, unborn: false },
-                    Some(RefusalCode::TrustDamaged), "changes only through its server"),
+                (
+                    TrustState {
+                        name: "garbled twins, served",
+                        trust: Some(b.garbled.clone()),
+                        copy: Some(b.garbled.clone()),
+                        served: true,
+                        unborn: false,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "changes only through its server",
+                ),
                 // A server's bootstrap holds no office both could verify.
-                (TrustState { name: "both read, served bootstrap", trust: Some(b.settled.clone()), copy: Some(b.resettled.clone()), served: true, unborn: true },
-                    Some(RefusalCode::TrustDamaged), "both read as an anchor"),
+                (
+                    TrustState {
+                        name: "both read, served bootstrap",
+                        trust: Some(b.settled.clone()),
+                        copy: Some(b.resettled.clone()),
+                        served: true,
+                        unborn: true,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "both read as an anchor",
+                ),
                 // A copy holding an anchor that does not verify, beside a trust file that is gone,
                 // garbled or not a file: that anchor or the office changed, as when the trust file
                 // holds it, and a lower would trade it for the remote's.
-                (TrustState { name: "copy verifies nothing", trust: None, copy: Some(b.foreign.clone()), served: false, unborn: false },
-                    Some(RefusalCode::TrustDamaged), "is missing, and its copy"),
-                (TrustState { name: "copy verifies nothing, served", trust: None, copy: Some(b.foreign.clone()), served: true, unborn: false },
-                    Some(RefusalCode::TrustDamaged), "is missing, and its copy"),
-                (TrustState { name: "trust garbled, copy verifies nothing", trust: Some(b.garbled.clone()), copy: Some(b.foreign.clone()), served: false, unborn: false },
-                    Some(RefusalCode::TrustDamaged), "does not read as an anchor, and its copy"),
-                (TrustState { name: "trust is a folder, copy verifies nothing", trust: None, copy: Some(b.foreign.clone()), served: false, unborn: false },
-                    Some(RefusalCode::TrustDamaged), "is not a file or a link to one, and its copy"),
+                (
+                    TrustState {
+                        name: "copy verifies nothing",
+                        trust: None,
+                        copy: Some(b.foreign.clone()),
+                        served: false,
+                        unborn: false,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "is missing, and its copy",
+                ),
+                (
+                    TrustState {
+                        name: "copy verifies nothing, served",
+                        trust: None,
+                        copy: Some(b.foreign.clone()),
+                        served: true,
+                        unborn: false,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "is missing, and its copy",
+                ),
+                (
+                    TrustState {
+                        name: "trust garbled, copy verifies nothing",
+                        trust: Some(b.garbled.clone()),
+                        copy: Some(b.foreign.clone()),
+                        served: false,
+                        unborn: false,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "does not read as an anchor, and its copy",
+                ),
+                (
+                    TrustState {
+                        name: "trust is a folder, copy verifies nothing",
+                        trust: None,
+                        copy: Some(b.foreign.clone()),
+                        served: false,
+                        unborn: false,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "is not a file or a link to one, and its copy",
+                ),
                 // Nothing that parses verifies anything: the anchor is lost.
-                (TrustState { name: "trust missing, copy garbled", trust: None, copy: Some(b.garbled.clone()), served: false, unborn: false },
-                    Some(RefusalCode::TrustDamaged), "forklift lower"),
-                (TrustState { name: "garbled twins", trust: Some(b.garbled.clone()), copy: Some(b.garbled.clone()), served: false, unborn: false },
-                    Some(RefusalCode::TrustDamaged), "forklift lower"),
-                (TrustState { name: "newer trust", trust: Some(b.newer.clone()), copy: Some(b.settled.clone()), served: false, unborn: false },
-                    None, "The trust file has version 3"),
-                (TrustState { name: "newer copy", trust: Some(b.settled.clone()), copy: Some(b.newer.clone()), served: false, unborn: false },
-                    None, "The trust file's copy has version 3"),
-                (TrustState { name: "trust is a folder", trust: None, copy: Some(b.settled.clone()), served: false, unborn: false },
-                    Some(RefusalCode::TrustDamaged), "is not a file or a link to one"),
-            ].into_iter().nth(case).unwrap();
+                (
+                    TrustState {
+                        name: "trust missing, copy garbled",
+                        trust: None,
+                        copy: Some(b.garbled.clone()),
+                        served: false,
+                        unborn: false,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "forklift lower",
+                ),
+                (
+                    TrustState {
+                        name: "garbled twins",
+                        trust: Some(b.garbled.clone()),
+                        copy: Some(b.garbled.clone()),
+                        served: false,
+                        unborn: false,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "forklift lower",
+                ),
+                (
+                    TrustState {
+                        name: "newer trust",
+                        trust: Some(b.newer.clone()),
+                        copy: Some(b.settled.clone()),
+                        served: false,
+                        unborn: false,
+                    },
+                    None,
+                    "The trust file has version 3",
+                ),
+                (
+                    TrustState {
+                        name: "newer copy",
+                        trust: Some(b.settled.clone()),
+                        copy: Some(b.newer.clone()),
+                        served: false,
+                        unborn: false,
+                    },
+                    None,
+                    "The trust file's copy has version 3",
+                ),
+                (
+                    TrustState {
+                        name: "trust is a folder",
+                        trust: None,
+                        copy: Some(b.settled.clone()),
+                        served: false,
+                        unborn: false,
+                    },
+                    Some(RefusalCode::TrustDamaged),
+                    "is not a file or a link to one",
+                ),
+            ]
+            .into_iter()
+            .nth(case)
+            .unwrap();
             state.put();
-            let folder = crate::globals::forklift_root().join(crate::util::office_utils::FILE_NAME_TRUST);
+            let folder =
+                crate::globals::forklift_root().join(crate::util::office_utils::FILE_NAME_TRUST);
             let foldered = state.name.starts_with("trust is a folder");
             if foldered {
                 std::fs::create_dir(&folder).unwrap();
@@ -5703,10 +6755,22 @@ pub(crate) mod tests {
             // lost or of an anchor or office changed, and the same move aside of a trust file heal
             // does not write over. Heal's refusal is itself read with nothing changed.
             let read = local_meta_office();
-            let agreeing = ["forklift lower", "Nothing here tells whether", "Move what stands at the trust file's path aside, then run \"forklift heal\""];
+            let agreeing = [
+                "forklift lower",
+                "Nothing here tells whether",
+                "Move what stands at the trust file's path aside, then run \"forklift heal\"",
+            ];
             if let Err(read) = &read {
                 for said in agreeing {
-                    assert_eq!(read.contains(said), refused.contains(said), "{}: {:?}\nheal: {}\nreader: {}", state.name, said, refused, read);
+                    assert_eq!(
+                        read.contains(said),
+                        refused.contains(said),
+                        "{}: {:?}\nheal: {}\nreader: {}",
+                        state.name,
+                        said,
+                        refused,
+                        read
+                    );
                 }
             }
             // So does a first serve's check, which judges the trust itself, where it refuses as
@@ -5714,17 +6778,40 @@ pub(crate) mod tests {
             // at all.
             let first_serve = match state.served || state.unborn {
                 true => None,
-                false => Some(crate::util::tombstone_utils::mark_served(true).expect_err(state.name)),
+                false => {
+                    Some(crate::util::tombstone_utils::mark_served(true).expect_err(state.name))
+                }
             };
-            if let Some(served) = first_serve.as_ref().filter(|served| crate::error::frames_code(served, RefusalCode::TrustDamaged)) {
+            if let Some(served) = first_serve
+                .as_ref()
+                .filter(|served| crate::error::frames_code(served, RefusalCode::TrustDamaged))
+            {
                 for said in agreeing {
-                    assert_eq!(served.contains(said), refused.contains(said), "{}: {:?}\nheal: {}\nfirst serve: {}", state.name, said, refused, served);
+                    assert_eq!(
+                        served.contains(said),
+                        refused.contains(said),
+                        "{}: {:?}\nheal: {}\nfirst serve: {}",
+                        state.name,
+                        said,
+                        refused,
+                        served
+                    );
                 }
             }
 
             match code {
-                Some(code) => assert!(crate::error::frames_code(&refused, code), "{}: {}", state.name, refused),
-                None => assert!(crate::error::frames_in(&refused).next().is_none(), "{}: {}", state.name, refused),
+                Some(code) => assert!(
+                    crate::error::frames_code(&refused, code),
+                    "{}: {}",
+                    state.name,
+                    refused
+                ),
+                None => assert!(
+                    crate::error::frames_in(&refused).next().is_none(),
+                    "{}: {}",
+                    state.name,
+                    refused
+                ),
             }
             assert!(refused.contains(says), "{}: {}", state.name, refused);
             assert!(refused.contains("Nothing was changed."), "{}: {}", state.name, refused);
@@ -5735,28 +6822,66 @@ pub(crate) mod tests {
             // trade the anchor away. Only where nothing that parses verifies anything is lower named.
             if refused.contains("nothing to restore the anchor from") {
                 let unverified = refused.contains("does not verify the office pallet");
-                assert_eq!(refused.contains("forklift lower"), !state.served && !unverified, "{}: {}", state.name, refused);
-                assert_eq!(refused.contains("Nothing here tells whether the anchor or the office pallet changed."), unverified,
-                    "{}: {}", state.name, refused);
+                assert_eq!(
+                    refused.contains("forklift lower"),
+                    !state.served && !unverified,
+                    "{}: {}",
+                    state.name,
+                    refused
+                );
+                assert_eq!(
+                    refused.contains(
+                        "Nothing here tells whether the anchor or the office pallet changed."
+                    ),
+                    unverified,
+                    "{}: {}",
+                    state.name,
+                    refused
+                );
             }
             // Each state a reader refuses is read: the agreement above is not vacuous.
-            let trust_unread = matches!(state.name, "copy verifies nothing" | "copy verifies nothing, served"
-                | "trust garbled, copy verifies nothing" | "trust is a folder, copy verifies nothing" | "trust missing, copy garbled"
-                | "trust is a folder" | "garbled twins" | "garbled twins, served" | "stranger adopting, served");
+            let trust_unread = matches!(
+                state.name,
+                "copy verifies nothing"
+                    | "copy verifies nothing, served"
+                    | "trust garbled, copy verifies nothing"
+                    | "trust is a folder, copy verifies nothing"
+                    | "trust missing, copy garbled"
+                    | "trust is a folder"
+                    | "garbled twins"
+                    | "garbled twins, served"
+                    | "stranger adopting, served"
+            );
             assert!(!trust_unread || read.is_err(), "{}: {:?}", state.name, read.map(|_| ()));
-            let served_trust_damaged = first_serve.as_ref().is_some_and(|served| crate::error::frames_code(served, RefusalCode::TrustDamaged));
-            assert_eq!(served_trust_damaged, trust_unread && !state.served || state.name == "both verify",
-                "{}: {:?}", state.name, first_serve);
+            let served_trust_damaged = first_serve
+                .as_ref()
+                .is_some_and(|served| crate::error::frames_code(served, RefusalCode::TrustDamaged));
+            assert_eq!(
+                served_trust_damaged,
+                trust_unread && !state.served || state.name == "both verify",
+                "{}: {:?}",
+                state.name,
+                first_serve
+            );
             // What heal noted before refusing goes along.
-            assert_eq!(refused.contains("Note: The office pallet is unborn beside a trust file"), state.name == "both parse, office unborn",
-                "{}: {}", state.name, refused);
+            assert_eq!(
+                refused.contains("Note: The office pallet is unborn beside a trust file"),
+                state.name == "both parse, office unborn",
+                "{}: {}",
+                state.name,
+                refused
+            );
         }
     }
 
     /// What stands at the trust file's path, in [`every_refusal_of_the_trust_names_what_heal_leaves`].
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum TrustEntry {
-        Missing, Folder, Garbled, Verifies, Unverified,
+        Missing,
+        Folder,
+        Garbled,
+        Verifies,
+        Unverified,
         /// The settled anchor as an older version wrote it.
         Older,
         /// A server's re-genesis over the office head as it stands, which serves on a served root.
@@ -5767,7 +6892,15 @@ pub(crate) mod tests {
 
     /// What stands at the copy's path, in [`every_refusal_of_the_trust_names_what_heal_leaves`].
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum CopyEntry { Absent, Folder, Garbled, Verifies, Unverified, Identical, Older }
+    enum CopyEntry {
+        Absent,
+        Folder,
+        Garbled,
+        Verifies,
+        Unverified,
+        Identical,
+        Older,
+    }
 
     /// The ways out heal's judgement leaves over `trust` and `copy`, on a root `served` or not,
     /// beside an office `born` or not: the contract, written from the variants' definitions and not
@@ -5776,8 +6909,15 @@ pub(crate) mod tests {
     /// served root installs a re-genesis in both files, so a root never served holding one so has
     /// lost its served witnesses; a re-genesis in the trust file beside the anchor it succeeds, in
     /// the copy, is its install on a served root stopped before the copy was written.
-    fn expected_ways_out(trust: TrustEntry, copy: CopyEntry, born: bool, served: bool) -> crate::util::office_utils::TrustWaysOut {
-        use crate::util::office_utils::TrustWaysOut::{Differ, LostAnchor, LostWitness, MoveAside, Older, Restores, Settled, Unverified};
+    fn expected_ways_out(
+        trust: TrustEntry,
+        copy: CopyEntry,
+        born: bool,
+        served: bool,
+    ) -> crate::util::office_utils::TrustWaysOut {
+        use crate::util::office_utils::TrustWaysOut::{
+            Differ, LostAnchor, LostWitness, MoveAside, Older, Restores, Settled, Unverified,
+        };
 
         // Where nothing that parses stands, the files an older version wrote are said to be ones.
         let lost = match older_files(trust, copy) {
@@ -5789,16 +6929,28 @@ pub(crate) mod tests {
             (TrustEntry::Stranger, CopyEntry::Unverified) => CopyEntry::Identical,
             _ => copy,
         };
-        let trust_parses = matches!(trust, TrustEntry::Verifies | TrustEntry::Unverified | TrustEntry::Regenesis | TrustEntry::Stranger);
+        let trust_parses = matches!(
+            trust,
+            TrustEntry::Verifies
+                | TrustEntry::Unverified
+                | TrustEntry::Regenesis
+                | TrustEntry::Stranger
+        );
         let copy_parses = match copy {
             CopyEntry::Identical => trust_parses,
             copy => matches!(copy, CopyEntry::Verifies | CopyEntry::Unverified),
         };
-        let serves = |parses: bool, verifies: bool| parses && match born {
-            true => verifies,
-            false => served,
+        let serves = |parses: bool, verifies: bool| {
+            parses
+                && match born {
+                    true => verifies,
+                    false => served,
+                }
         };
-        let trust_serves = serves(trust_parses, trust == TrustEntry::Verifies || trust == TrustEntry::Regenesis && served);
+        let trust_serves = serves(
+            trust_parses,
+            trust == TrustEntry::Verifies || trust == TrustEntry::Regenesis && served,
+        );
         let copy_serves = match copy {
             CopyEntry::Identical => trust_serves,
             copy => serves(copy_parses, copy == CopyEntry::Verifies),
@@ -5833,9 +6985,13 @@ pub(crate) mod tests {
 
     /// Which of `trust` and `copy` an older version wrote, if either: an identical copy is one
     /// where the trust file is.
-    fn older_files(trust: TrustEntry, copy: CopyEntry) -> Option<crate::util::office_utils::OlderFiles> {
+    fn older_files(
+        trust: TrustEntry,
+        copy: CopyEntry,
+    ) -> Option<crate::util::office_utils::OlderFiles> {
         use crate::util::office_utils::OlderFiles;
-        let copy_older = copy == CopyEntry::Older || copy == CopyEntry::Identical && trust == TrustEntry::Older;
+        let copy_older =
+            copy == CopyEntry::Older || copy == CopyEntry::Identical && trust == TrustEntry::Older;
         match (trust == TrustEntry::Older, copy_older) {
             (true, true) => Some(OlderFiles::Both),
             (true, false) => Some(OlderFiles::Trust),
@@ -5849,9 +7005,16 @@ pub(crate) mod tests {
     /// trust; names a served root's restore of a lost anchor; names the tombstone repair; and says
     /// an older version's file is not read here: the marks of each way out.
     fn ways_out_marks(said: &str) -> [bool; 7] {
-        ["forklift lower", "Nothing here tells whether", "Move what stands at the trust file's path aside, then run \"forklift heal\"",
-            "you do not trust", "Restore the trust file or its copy from a backup", "forklift-server tombstone repair --root ",
-            "This version neither reads nor upgrades such a file"].map(|mark| said.contains(mark))
+        [
+            "forklift lower",
+            "Nothing here tells whether",
+            "Move what stands at the trust file's path aside, then run \"forklift heal\"",
+            "you do not trust",
+            "Restore the trust file or its copy from a backup",
+            "forklift-server tombstone repair --root ",
+            "This version neither reads nor upgrades such a file",
+        ]
+        .map(|mark| said.contains(mark))
     }
 
     /// The marks a refusal rendering `ways_out` carries (written from the contract: lower only over
@@ -5864,11 +7027,19 @@ pub(crate) mod tests {
     fn expected_marks(ways_out: crate::util::office_utils::TrustWaysOut) -> [bool; 7] {
         use crate::util::office_utils::TrustWaysOut;
         [
-            matches!(ways_out, TrustWaysOut::LostAnchor { served: false } | TrustWaysOut::Older { served: false, .. }),
+            matches!(
+                ways_out,
+                TrustWaysOut::LostAnchor { served: false }
+                    | TrustWaysOut::Older { served: false, .. }
+            ),
             matches!(ways_out, TrustWaysOut::Settled { .. } | TrustWaysOut::Unverified { .. }),
             ways_out == TrustWaysOut::MoveAside,
             ways_out == TrustWaysOut::Differ,
-            matches!(ways_out, TrustWaysOut::LostAnchor { served: true } | TrustWaysOut::Older { served: true, .. }),
+            matches!(
+                ways_out,
+                TrustWaysOut::LostAnchor { served: true }
+                    | TrustWaysOut::Older { served: true, .. }
+            ),
             ways_out == TrustWaysOut::LostWitness,
             matches!(ways_out, TrustWaysOut::Older { .. }),
         ]
@@ -5896,7 +7067,10 @@ pub(crate) mod tests {
             CopyEntry::Identical => trust_bytes.clone(),
             CopyEntry::Older => Some(b.older.clone()),
         };
-        let folders = [(DurablePath::trust(), trust == TrustEntry::Folder), (DurablePath::trust_copy(), copy == CopyEntry::Folder)];
+        let folders = [
+            (DurablePath::trust(), trust == TrustEntry::Folder),
+            (DurablePath::trust_copy(), copy == CopyEntry::Folder),
+        ];
         for (path, _) in &folders {
             if path.as_path().is_dir() {
                 file_utils::remove_dir(path.as_path()).unwrap();
@@ -5937,10 +7111,25 @@ pub(crate) mod tests {
     fn every_refusal_of_the_trust_names_what_heal_leaves() {
         use crate::error::RefusalCode;
         use crate::util::office_utils::TrustWaysOut;
-        let trusts = [TrustEntry::Missing, TrustEntry::Folder, TrustEntry::Garbled, TrustEntry::Verifies, TrustEntry::Unverified,
-            TrustEntry::Regenesis, TrustEntry::Stranger, TrustEntry::Older];
-        let copies = [CopyEntry::Absent, CopyEntry::Folder, CopyEntry::Garbled, CopyEntry::Verifies, CopyEntry::Unverified, CopyEntry::Identical,
-            CopyEntry::Older];
+        let trusts = [
+            TrustEntry::Missing,
+            TrustEntry::Folder,
+            TrustEntry::Garbled,
+            TrustEntry::Verifies,
+            TrustEntry::Unverified,
+            TrustEntry::Regenesis,
+            TrustEntry::Stranger,
+            TrustEntry::Older,
+        ];
+        let copies = [
+            CopyEntry::Absent,
+            CopyEntry::Folder,
+            CopyEntry::Garbled,
+            CopyEntry::Verifies,
+            CopyEntry::Unverified,
+            CopyEntry::Identical,
+            CopyEntry::Older,
+        ];
         let unrestorable = "Refused: the office chain does not verify. Nothing was changed.";
         let mut rows = 0;
 
@@ -5957,11 +7146,14 @@ pub(crate) mod tests {
             for trust in trusts {
                 for copy in copies {
                     // Nothing stands to be identical to.
-                    if copy == CopyEntry::Identical && matches!(trust, TrustEntry::Missing | TrustEntry::Folder) {
+                    if copy == CopyEntry::Identical
+                        && matches!(trust, TrustEntry::Missing | TrustEntry::Folder)
+                    {
                         continue;
                     }
                     rows += 1;
-                    let row = format!("{:?} / {:?} / born {} / served {}", trust, copy, born, served);
+                    let row =
+                        format!("{:?} / {:?} / born {} / served {}", trust, copy, born, served);
                     put_trust_entries(trust, copy, &b);
 
                     let ways_out = crate::util::office_utils::heal_trust_verdict();
@@ -5969,30 +7161,79 @@ pub(crate) mod tests {
                     let marks = expected_marks(ways_out);
                     let mut said = Vec::new();
                     // A trust file that parses and does not verify the born office.
-                    let unverified_trust = matches!(trust, TrustEntry::Unverified | TrustEntry::Regenesis | TrustEntry::Stranger);
+                    let unverified_trust = matches!(
+                        trust,
+                        TrustEntry::Unverified | TrustEntry::Regenesis | TrustEntry::Stranger
+                    );
 
                     // The coded trust read, and a chain refusal over it, beside a born office.
                     if born {
                         let read = local_meta_office();
-                        assert_eq!(read.is_err(), trust != TrustEntry::Verifies, "{}: {:?}", row, read.as_ref().map(|_| ()));
+                        assert_eq!(
+                            read.is_err(),
+                            trust != TrustEntry::Verifies,
+                            "{}: {:?}",
+                            row,
+                            read.as_ref().map(|_| ())
+                        );
                         if let Err(read) = read {
                             // A trust file that parses is refused by its chain's verdict, uncoded,
                             // unless heal would restore it from its copy, or the served witnesses
                             // beside a server's re-genesis were lost, which the first serve's code
                             // and step say.
-                            assert_eq!(crate::error::frames_code(&read, RefusalCode::TrustDamaged),
-                                !unverified_trust || ways_out == TrustWaysOut::Restores, "{}: {}", row, read);
-                            assert_eq!(crate::error::frames_code(&read, RefusalCode::TombstonesDamaged),
-                                ways_out == TrustWaysOut::LostWitness, "{}: {}", row, read);
-                            assert_eq!(ways_out_marks(&read), marks, "{}: {:?}\nreader: {}", row, ways_out, read);
+                            assert_eq!(
+                                crate::error::frames_code(&read, RefusalCode::TrustDamaged),
+                                !unverified_trust || ways_out == TrustWaysOut::Restores,
+                                "{}: {}",
+                                row,
+                                read
+                            );
+                            assert_eq!(
+                                crate::error::frames_code(&read, RefusalCode::TombstonesDamaged),
+                                ways_out == TrustWaysOut::LostWitness,
+                                "{}: {}",
+                                row,
+                                read
+                            );
+                            assert_eq!(
+                                ways_out_marks(&read),
+                                marks,
+                                "{}: {:?}\nreader: {}",
+                                row,
+                                ways_out,
+                                read
+                            );
                             said.push(read);
                         }
                     }
-                    let chain = crate::util::office_utils::unverified_trust_refusal(unrestorable, "Closing.", unrestorable);
-                    assert_eq!(ways_out_marks(&chain), marks, "{}: {:?}\nchain refusal: {}", row, ways_out, chain);
+                    let chain = crate::util::office_utils::unverified_trust_refusal(
+                        unrestorable,
+                        "Closing.",
+                        unrestorable,
+                    );
+                    assert_eq!(
+                        ways_out_marks(&chain),
+                        marks,
+                        "{}: {:?}\nchain refusal: {}",
+                        row,
+                        ways_out,
+                        chain
+                    );
                     // The caller's closing follows only the restore heal makes.
-                    assert_eq!(chain.contains("forklift heal") && chain.contains("Closing."), ways_out == TrustWaysOut::Restores, "{}: {}", row, chain);
-                    assert_eq!(chain.contains("Closing."), ways_out == TrustWaysOut::Restores, "{}: {}", row, chain);
+                    assert_eq!(
+                        chain.contains("forklift heal") && chain.contains("Closing."),
+                        ways_out == TrustWaysOut::Restores,
+                        "{}: {}",
+                        row,
+                        chain
+                    );
+                    assert_eq!(
+                        chain.contains("Closing."),
+                        ways_out == TrustWaysOut::Restores,
+                        "{}: {}",
+                        row,
+                        chain
+                    );
                     said.push(chain);
 
                     // The first serve, which judges a trust file heal keeps by its own arms.
@@ -6004,22 +7245,50 @@ pub(crate) mod tests {
                     let mut first_serve_refused = None;
                     match first_serve {
                         Some(Ok(_)) => {
-                            assert!(trust == TrustEntry::Verifies && matches!(copy, CopyEntry::Absent | CopyEntry::Identical), "{}", row);
-                            file_utils::remove_file(crate::util::tombstone_utils::served_path()).unwrap();
+                            assert!(
+                                trust == TrustEntry::Verifies
+                                    && matches!(copy, CopyEntry::Absent | CopyEntry::Identical),
+                                "{}",
+                                row
+                            );
+                            file_utils::remove_file(crate::util::tombstone_utils::served_path())
+                                .unwrap();
                             file_utils::remove_file(crate::util::tombstone_utils::tombstones_path()).unwrap();
-                            assert_eq!(crate::util::tombstone_utils::served_state().unwrap(), crate::util::tombstone_utils::ServedState::Never);
+                            assert_eq!(
+                                crate::util::tombstone_utils::served_state().unwrap(),
+                                crate::util::tombstone_utils::ServedState::Never
+                            );
                         }
                         Some(Err(refused)) => {
-                            assert!(!(trust == TrustEntry::Verifies && matches!(copy, CopyEntry::Absent | CopyEntry::Identical)), "{}: {}", row, refused);
+                            assert!(
+                                !(trust == TrustEntry::Verifies
+                                    && matches!(copy, CopyEntry::Absent | CopyEntry::Identical)),
+                                "{}: {}",
+                                row,
+                                refused
+                            );
                             let code = match ways_out {
                                 TrustWaysOut::LostWitness => RefusalCode::TombstonesDamaged,
                                 _ => RefusalCode::TrustDamaged,
                             };
-                            assert!(crate::error::frames_code(&refused, code), "{}: {}", row, refused);
+                            assert!(
+                                crate::error::frames_code(&refused, code),
+                                "{}: {}",
+                                row,
+                                refused
+                            );
                             if !matches!(ways_out, TrustWaysOut::Settled { .. }) {
-                                assert_eq!(ways_out_marks(&refused), marks, "{}: {:?}\nfirst serve: {}", row, ways_out, refused);
+                                assert_eq!(
+                                    ways_out_marks(&refused),
+                                    marks,
+                                    "{}: {:?}\nfirst serve: {}",
+                                    row,
+                                    ways_out,
+                                    refused
+                                );
                             }
-                            heal_named = crate::error::deframe(&refused).is_some_and(|(_, _, step)| step == "forklift heal");
+                            heal_named = crate::error::deframe(&refused)
+                                .is_some_and(|(_, _, step)| step == "forklift heal");
                             first_serve_refused = Some(refused.clone());
                             said.push(refused);
                         }
@@ -6030,9 +7299,15 @@ pub(crate) mod tests {
                     // about the office, which speaks to the office and not to the trust file.
                     let healed = crate::util::office_utils::repair_trust();
                     let heal_said = match &healed {
-                        Ok(repaired) => repaired.notes.iter()
-                            .filter(|note| !note.starts_with("The office pallet is unborn beside a trust file"))
-                            .cloned().collect::<Vec<_>>().join("\n"),
+                        Ok(repaired) => repaired
+                            .notes
+                            .iter()
+                            .filter(|note| {
+                                !note.starts_with("The office pallet is unborn beside a trust file")
+                            })
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("\n"),
                         Err(refused) => refused.clone(),
                     };
                     // Over a trust file heal keeps, heal names no way out of it; with neither file
@@ -6040,28 +7315,67 @@ pub(crate) mod tests {
                     if trust == TrustEntry::Missing && copy == CopyEntry::Absent {
                         assert_eq!(heal_said, "", "{}", row);
                     } else if !matches!(ways_out, TrustWaysOut::Settled { .. }) {
-                        assert_eq!(ways_out_marks(&heal_said), marks, "{}: {:?}\nheal: {}", row, ways_out, heal_said);
+                        assert_eq!(
+                            ways_out_marks(&heal_said),
+                            marks,
+                            "{}: {:?}\nheal: {}",
+                            row,
+                            ways_out,
+                            heal_said
+                        );
                     }
                     // Where nothing parses, heal says of each file that stands what it is: one an
                     // older version wrote, or one that does not read, right after its quoted path. An
                     // older copy beside the older trust file holds the same bytes, which is said instead.
-                    if matches!(ways_out, TrustWaysOut::LostAnchor { .. } | TrustWaysOut::Older { .. }) {
+                    if matches!(
+                        ways_out,
+                        TrustWaysOut::LostAnchor { .. } | TrustWaysOut::Older { .. }
+                    ) {
                         let root = crate::globals::forklift_root();
                         for (name, older, garbled) in [
-                            (crate::util::office_utils::FILE_NAME_TRUST, trust == TrustEntry::Older, trust == TrustEntry::Garbled),
-                            (crate::util::office_utils::FILE_NAME_TRUST_COPY, copy == CopyEntry::Older && trust != TrustEntry::Older, copy == CopyEntry::Garbled),
+                            (
+                                crate::util::office_utils::FILE_NAME_TRUST,
+                                trust == TrustEntry::Older,
+                                trust == TrustEntry::Garbled,
+                            ),
+                            (
+                                crate::util::office_utils::FILE_NAME_TRUST_COPY,
+                                copy == CopyEntry::Older && trust != TrustEntry::Older,
+                                copy == CopyEntry::Garbled,
+                            ),
                         ] {
                             let quoted = format!("(\"{}\")", root.join(name).to_string_lossy());
                             if older {
-                                assert!(heal_said.contains(&format!("{} was written by an older version of Forklift", quoted)), "{}: {}", row, heal_said);
+                                assert!(
+                                    heal_said.contains(&format!(
+                                        "{} was written by an older version of Forklift",
+                                        quoted
+                                    )),
+                                    "{}: {}",
+                                    row,
+                                    heal_said
+                                );
                             }
                             if garbled {
-                                assert!(heal_said.contains(&format!("{} does not read as an anchor", quoted)), "{}: {}", row, heal_said);
+                                assert!(
+                                    heal_said.contains(&format!(
+                                        "{} does not read as an anchor",
+                                        quoted
+                                    )),
+                                    "{}: {}",
+                                    row,
+                                    heal_said
+                                );
                             }
                         }
                     }
-                    assert!(!heal_named || healed.as_ref().is_ok_and(|repaired| repaired.restored.is_some()),
-                        "{}: the first serve named heal, which mends nothing: {:?}", row, healed.map(|repaired| repaired.notes));
+                    assert!(
+                        !heal_named
+                            || healed.as_ref().is_ok_and(|repaired| repaired.restored.is_some()),
+                        "{}: the first serve named heal, which mends nothing: {:?}",
+                        row,
+                        healed.map(|repaired| repaired.notes)
+                    );
                     said.push(heal_said);
 
                     // Every refusal leading with an older version's ways out says which files it
@@ -6069,9 +7383,15 @@ pub(crate) mod tests {
                     // missing one, a chain refusal and the first serve name no file otherwise.
                     if let TrustWaysOut::Older { .. } = ways_out {
                         let which = match (trust == TrustEntry::Older, copy) {
-                            (true, CopyEntry::Older | CopyEntry::Identical) => "The trust file and its copy were written by an older version of Forklift. This version",
-                            (true, _) => "The trust file was written by an older version of Forklift. This version",
-                            (false, _) => "The trust file's copy was written by an older version of Forklift. This version",
+                            (true, CopyEntry::Older | CopyEntry::Identical) => {
+                                "The trust file and its copy were written by an older version of Forklift. This version"
+                            }
+                            (true, _) => {
+                                "The trust file was written by an older version of Forklift. This version"
+                            }
+                            (false, _) => {
+                                "The trust file's copy was written by an older version of Forklift. This version"
+                            }
                         };
                         for said in &said {
                             assert!(said.contains(which), "{}: {}", row, said);
@@ -6079,20 +7399,43 @@ pub(crate) mod tests {
                     }
                     // The first serve says what the trust file is, right after its quoted path: only
                     // an anchor that parses is said not to verify the office.
-                    if let Some(refused) = first_serve_refused.as_ref().filter(|_| ways_out != TrustWaysOut::LostWitness) {
-                        let quoted = format!("(\"{}\")", crate::globals::forklift_root().join(crate::util::office_utils::FILE_NAME_TRUST).to_string_lossy());
+                    if let Some(refused) = first_serve_refused
+                        .as_ref()
+                        .filter(|_| ways_out != TrustWaysOut::LostWitness)
+                    {
+                        let quoted = format!(
+                            "(\"{}\")",
+                            crate::globals::forklift_root()
+                                .join(crate::util::office_utils::FILE_NAME_TRUST)
+                                .to_string_lossy()
+                        );
                         let is = match trust {
-                            TrustEntry::Older => Some("was written by an older version of Forklift, which this version does not read"),
+                            TrustEntry::Older => Some(
+                                "was written by an older version of Forklift, which this version does not read",
+                            ),
                             TrustEntry::Garbled => Some("does not read as an anchor"),
                             TrustEntry::Folder => Some("is not a file or a link to one"),
-                            TrustEntry::Unverified | TrustEntry::Regenesis | TrustEntry::Stranger => Some("does not verify the office pallet"),
+                            TrustEntry::Unverified
+                            | TrustEntry::Regenesis
+                            | TrustEntry::Stranger => Some("does not verify the office pallet"),
                             TrustEntry::Missing | TrustEntry::Verifies => None,
                         };
                         if let Some(is) = is {
-                            assert!(refused.contains(&format!("{} {}", quoted, is)), "{}: {}", row, refused);
+                            assert!(
+                                refused.contains(&format!("{} {}", quoted, is)),
+                                "{}: {}",
+                                row,
+                                refused
+                            );
                         }
-                        assert_eq!(refused.contains(&format!("{} does not verify the office pallet", quoted)), unverified_trust,
-                            "{}: {}", row, refused);
+                        assert_eq!(
+                            refused
+                                .contains(&format!("{} does not verify the office pallet", quoted)),
+                            unverified_trust,
+                            "{}: {}",
+                            row,
+                            refused
+                        );
                     }
 
                     // No lower beside an anchor that parses and does not verify a born office.
@@ -6116,18 +7459,40 @@ pub(crate) mod tests {
             match unjudged {
                 "chain unreadable" => {
                     put_trust_files(&None, &Some(b.settled.clone()));
-                    file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::meta_ref(crate::util::office_utils::OFFICE_PALLET_NAME),
-                        "a".repeat(64).as_bytes()).unwrap();
+                    file_utils::write_file_atomically(
+                        &crate::util::taint_utils::DurablePath::meta_ref(
+                            crate::util::office_utils::OFFICE_PALLET_NAME,
+                        ),
+                        "a".repeat(64).as_bytes(),
+                    )
+                    .unwrap();
                 }
                 _ => put_trust_files(&None, &Some(b.newer.clone())),
             }
 
-            assert_eq!(crate::util::office_utils::heal_trust_verdict(), TrustWaysOut::Unjudged, "{}", unjudged);
-            let Err(read) = local_meta_office() else { panic!("{}: the read must refuse", unjudged) };
+            assert_eq!(
+                crate::util::office_utils::heal_trust_verdict(),
+                TrustWaysOut::Unjudged,
+                "{}",
+                unjudged
+            );
+            let Err(read) = local_meta_office() else {
+                panic!("{}: the read must refuse", unjudged)
+            };
             assert!(!read.contains("forklift lower"), "{}: {}", unjudged, read);
             assert!(read.contains("Heal says what kept it from judging"), "{}: {}", unjudged, read);
-            assert!(read.contains("its copy beside it could not be judged") && !read.contains("anchor was lost"), "{}: {}", unjudged, read);
-            let chain = crate::util::office_utils::unverified_trust_refusal(unrestorable, "Closing.", unrestorable);
+            assert!(
+                read.contains("its copy beside it could not be judged")
+                    && !read.contains("anchor was lost"),
+                "{}: {}",
+                unjudged,
+                read
+            );
+            let chain = crate::util::office_utils::unverified_trust_refusal(
+                unrestorable,
+                "Closing.",
+                unrestorable,
+            );
             assert_eq!(chain, unrestorable, "{}", unjudged);
             let healed = crate::util::office_utils::repair_trust();
             let heal_said = match &healed {
@@ -6135,7 +7500,12 @@ pub(crate) mod tests {
                 Err(refused) => refused.clone(),
             };
             assert!(!heal_said.contains("forklift lower"), "{}: {}", unjudged, heal_said);
-            assert!(heal_said.contains("were not checked") || heal_said.contains("version 3"), "{}: {}", unjudged, heal_said);
+            assert!(
+                heal_said.contains("were not checked") || heal_said.contains("version 3"),
+                "{}: {}",
+                unjudged,
+                heal_said
+            );
             drop(fixture);
         }
     }
@@ -6143,7 +7513,11 @@ pub(crate) mod tests {
     #[test]
     fn a_first_serve_marks_a_root_whose_trust_verifies_its_office() {
         let _fixture = PrivilegeFixture::new("first-serve-settled");
-        file_utils::write_file_atomically(&crate::util::taint_utils::DurablePath::trust_copy(), &anchor_bytes()).unwrap();
+        file_utils::write_file_atomically(
+            &crate::util::taint_utils::DurablePath::trust_copy(),
+            &anchor_bytes(),
+        )
+        .unwrap();
 
         assert!(crate::util::tombstone_utils::mark_served(true).unwrap());
 
@@ -6173,12 +7547,18 @@ pub(crate) mod tests {
             served: None,
             pallets: crate::util::pallet_utils::PalletsPrecondition::NotConsumed,
             mode: crate::util::office_utils::TrustReadMode::Checked,
-        }).unwrap();
+        })
+        .unwrap();
 
-        let error = crate::util::stack_utils::resolve_signing_key(&fixture.admin).err()
+        let error = crate::util::stack_utils::resolve_signing_key(&fixture.admin)
+            .err()
             .expect("an office the anchor does not govern must not choose a key");
 
-        assert_eq!(Err(error), verified_local_office().map(|_| ()), "the refusal is the audit's own");
+        assert_eq!(
+            Err(error),
+            verified_local_office().map(|_| ()),
+            "the refusal is the audit's own"
+        );
     }
 
     // Revert: an office writer passes `AnchorPrecondition::NotConsumed` → the office moves under
@@ -6205,10 +7585,15 @@ pub(crate) mod tests {
             served: None,
             pallets: crate::util::pallet_utils::PalletsPrecondition::NotConsumed,
             mode: crate::util::office_utils::TrustReadMode::Checked,
-        }).unwrap();
+        })
+        .unwrap();
 
         let refused = crate::util::office_utils::stack_office_parcel(
-            &state, &fixture.admin, "late".to_string(), &fixture.admin_key_id, head.as_deref(),
+            &state,
+            &fixture.admin,
+            "late".to_string(),
+            &fixture.admin_key_id,
+            head.as_deref(),
             &crate::util::pallet_utils::RefPreconditions {
                 office: crate::util::pallet_utils::OfficePrecondition::At(head.clone()),
                 anchor: crate::util::pallet_utils::AnchorPrecondition::Bytes(read),
@@ -6246,12 +7631,14 @@ pub(crate) mod tests {
             std::env::set_var("FORKLIFT_KEYS_DIR", SENTINEL);
             let fixture = PrivilegeFixture::build("restore-check-was-set", None);
             assert_ne!(
-                std::env::var("FORKLIFT_KEYS_DIR").ok(), Some(SENTINEL.to_string()),
+                std::env::var("FORKLIFT_KEYS_DIR").ok(),
+                Some(SENTINEL.to_string()),
                 "fixture construction should have repointed FORKLIFT_KEYS_DIR at its own directory"
             );
             drop(fixture);
             assert_eq!(
-                std::env::var("FORKLIFT_KEYS_DIR").ok(), Some(SENTINEL.to_string()),
+                std::env::var("FORKLIFT_KEYS_DIR").ok(),
+                Some(SENTINEL.to_string()),
                 "dropping the fixture must restore FORKLIFT_KEYS_DIR to what it held before construction"
             );
             drop(keys_lock);
@@ -6276,28 +7663,38 @@ pub(crate) mod tests {
     /// the refusal `verify_office_chain` raises for it.
     fn refuse_self_service_user_edit(name: &str, mutate: impl FnOnce(&mut UserRecord)) -> String {
         let fixture = PrivilegeFixture::new(name);
-        let (bob_key_id, admitted_head) = fixture.admit(
-            BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None
-        );
+        let (bob_key_id, admitted_head) =
+            fixture.admit(BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
         let bob = crate::model::operator::Operator { identifier: BOB.to_string() };
 
         // The domain is non-empty: the chain up to the admission verifies.
         assert!(verify_office_chain(&fixture.anchor, &admitted_head).is_ok());
 
         let mut state = crate::util::office_utils::read_office_state().unwrap();
-        let bob_record = state.users.iter_mut().find(|record| record.identifier == BOB)
+        let bob_record = state
+            .users
+            .iter_mut()
+            .find(|record| record.identifier == BOB)
             .expect("bob was just admitted");
         mutate(bob_record);
 
         let hostile = crate::util::office_utils::stack_office_parcel(
-            &state, &bob, "self-service edit".to_string(), &bob_key_id, office_head().as_deref(),
+            &state,
+            &bob,
+            "self-service edit".to_string(),
+            &bob_key_id,
+            office_head().as_deref(),
             &crate::util::pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         let error = match verify_office_chain(&fixture.anchor, &hostile) {
             Err(OfficeChainError::Unauthorized { message: reason, .. }) => reason,
-            other => panic!("a non-admin editing their own user record must be refused as \
-                unauthorized: {:?}", other.err()),
+            other => panic!(
+                "a non-admin editing their own user record must be refused as \
+                unauthorized: {:?}",
+                other.err()
+            ),
         };
 
         // Proves the fixture actually reached `verify_self_service_change` (the
@@ -6346,9 +7743,7 @@ pub(crate) mod tests {
     #[test]
     fn an_admin_may_change_a_users_class_or_supervisor() {
         let fixture = PrivilegeFixture::new("admin-class-change");
-        fixture.admit(
-            BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None
-        );
+        fixture.admit(BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
 
         let mut state = crate::util::office_utils::read_office_state().unwrap();
         for record in state.users.iter_mut() {
@@ -6359,9 +7754,14 @@ pub(crate) mod tests {
         }
 
         let approved = crate::util::office_utils::stack_office_parcel(
-            &state, &fixture.admin, "admin reclassifies bob".to_string(), &fixture.admin_key_id, office_head().as_deref(),
+            &state,
+            &fixture.admin,
+            "admin reclassifies bob".to_string(),
+            &fixture.admin_key_id,
+            office_head().as_deref(),
             &crate::util::pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         assert!(verify_office_chain(&fixture.anchor, &approved).is_ok());
     }
@@ -6371,23 +7771,28 @@ pub(crate) mod tests {
     #[test]
     fn a_non_admin_self_service_key_rotation_still_passes() {
         let fixture = PrivilegeFixture::new("writer-key-rotation");
-        let (bob_key_id, _) = fixture.admit(
-            BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None
-        );
+        let (bob_key_id, _) =
+            fixture.admit(BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
         let bob = crate::model::operator::Operator { identifier: BOB.to_string() };
 
         let (new_key_id, new_public) = sign_utils::generate_keypair(BOB).unwrap();
         let pop = crate::util::office_utils::sign_key_pop(&new_key_id, &new_public, BOB).unwrap();
         // A rotation authorized by the key it replaces — exactly what `office rotate` does.
         let new_key = crate::util::office_utils::endorse_key(
-            &new_public, BOB, &bob_key_id, &pop, 1_700_000_002
-        ).unwrap();
+            &new_public,
+            BOB,
+            &bob_key_id,
+            &pop,
+            1_700_000_002,
+        )
+        .unwrap();
 
         let mut state = crate::util::office_utils::read_office_state().unwrap();
         for key in state.keys.iter_mut() {
             if key.operator == BOB && key.is_active() {
                 key.retired_at = Some(1_700_000_002);
-                key.revocation_reason = Some(crate::util::office_utils::RevocationReason::Retirement);
+                key.revocation_reason =
+                    Some(crate::util::office_utils::RevocationReason::Retirement);
                 // Boundary content is irrelevant to this check (`verify_key_permanence`
                 // only forbids a *later* rewrite of an already-recorded boundary); empty
                 // is fine for isolating the check under test.
@@ -6397,9 +7802,14 @@ pub(crate) mod tests {
         state.keys.push(new_key);
 
         let rotated = crate::util::office_utils::stack_office_parcel(
-            &state, &bob, "bob rotates his own key".to_string(), &bob_key_id, office_head().as_deref(),
+            &state,
+            &bob,
+            "bob rotates his own key".to_string(),
+            &bob_key_id,
+            office_head().as_deref(),
             &crate::util::pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         assert!(verify_office_chain(&fixture.anchor, &rotated).is_ok());
     }
@@ -6410,24 +7820,34 @@ pub(crate) mod tests {
     #[test]
     fn a_non_admin_parcel_that_touches_no_user_record_still_passes() {
         let fixture = PrivilegeFixture::new("writer-link-device");
-        let (bob_key_id, _) = fixture.admit(
-            BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None
-        );
+        let (bob_key_id, _) =
+            fixture.admit(BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
         let bob = crate::model::operator::Operator { identifier: BOB.to_string() };
 
         let (device_key_id, device_public) = sign_utils::generate_keypair(BOB).unwrap();
-        let pop = crate::util::office_utils::sign_key_pop(&device_key_id, &device_public, BOB).unwrap();
+        let pop =
+            crate::util::office_utils::sign_key_pop(&device_key_id, &device_public, BOB).unwrap();
         let device_key = crate::util::office_utils::endorse_key(
-            &device_public, BOB, &bob_key_id, &pop, 1_700_000_002
-        ).unwrap();
+            &device_public,
+            BOB,
+            &bob_key_id,
+            &pop,
+            1_700_000_002,
+        )
+        .unwrap();
 
         let mut state = crate::util::office_utils::read_office_state().unwrap();
         state.keys.push(device_key);
 
         let linked = crate::util::office_utils::stack_office_parcel(
-            &state, &bob, "bob links a second device".to_string(), &bob_key_id, office_head().as_deref(),
+            &state,
+            &bob,
+            "bob links a second device".to_string(),
+            &bob_key_id,
+            office_head().as_deref(),
             &crate::util::pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         assert!(verify_office_chain(&fixture.anchor, &linked).is_ok());
     }
@@ -6440,16 +7860,17 @@ pub(crate) mod tests {
     #[test]
     fn an_office_parcel_rebinding_a_key_id_to_another_public_key_is_refused() {
         let fixture = PrivilegeFixture::new("rebind-key-id");
-        let (bob_key_id, admitted_head) = fixture.admit(
-            BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None
-        );
+        let (bob_key_id, admitted_head) =
+            fixture.admit(BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
 
         // The domain is non-empty: the admitted chain itself verifies.
         assert!(verify_office_chain(&fixture.anchor, &admitted_head).is_ok());
 
         let mut state = crate::util::office_utils::read_office_state().unwrap();
         let bob_public = state.find_key(&bob_key_id).unwrap().public_key.clone();
-        let admin_key = state.keys.iter_mut()
+        let admin_key = state
+            .keys
+            .iter_mut()
             .find(|key| key.key_id == fixture.admin_key_id)
             .expect("the admin's root key is tracked");
         admin_key.public_key = bob_public;
@@ -6457,16 +7878,24 @@ pub(crate) mod tests {
         // The writer refuses this state, so file the records by hand, as a hostile client could.
         let (users, keys) = crate::util::office_utils::tests::naive_record_entries(&state);
         let hostile = crate::util::office_utils::tests::plant_office(
-            &users, &keys, vec![admitted_head.clone()], Some(&bob_key_id)
+            &users,
+            &keys,
+            vec![admitted_head.clone()],
+            Some(&bob_key_id),
         );
 
         let error = match verify_office_chain(&fixture.anchor, &hostile) {
             Err(OfficeChainError::Inauthentic(reason)) => reason,
-            other => panic!("a key id rebound to another public key must not verify: {:?}", other.err()),
+            other => {
+                panic!("a key id rebound to another public key must not verify: {:?}", other.err())
+            }
         };
         assert!(error.contains(&fixture.admin_key_id), "the error must name the key: {}", error);
-        assert!(error.contains(&format!("keys/{}.toml", bob_key_id)),
-            "the error must name the file the record belongs in: {}", error);
+        assert!(
+            error.contains(&format!("keys/{}.toml", bob_key_id)),
+            "the error must name the file the record belongs in: {}",
+            error
+        );
     }
     /// FORK-220: a writer promoting themselves to admin is refused by the walk every client and
     /// `audit` run, not only by a head's admission check. Before the fix the chain verified.
@@ -6485,11 +7914,13 @@ pub(crate) mod tests {
         const CAROL: &str = "ca401000-0000-4000-8000-0000000ca401";
 
         let fixture = PrivilegeFixture::new("unrevoke-foreign");
-        let (bob_key_id, _) = fixture.admit(
-            BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None
-        );
+        let (bob_key_id, _) =
+            fixture.admit(BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
         let (carol_key_id, _) = fixture.admit(
-            CAROL, Role::Writer, crate::util::office_utils::IdentityClass::Human, None
+            CAROL,
+            Role::Writer,
+            crate::util::office_utils::IdentityClass::Human,
+            None,
         );
         let bob = crate::model::operator::Operator { identifier: BOB.to_string() };
 
@@ -6501,9 +7932,14 @@ pub(crate) mod tests {
         carol_key.distrust_boundary = Vec::new();
 
         let revoked_head = crate::util::office_utils::stack_office_parcel(
-            &revoked, &fixture.admin, "revoke carol".to_string(), &fixture.admin_key_id, office_head().as_deref(),
+            &revoked,
+            &fixture.admin,
+            "revoke carol".to_string(),
+            &fixture.admin_key_id,
+            office_head().as_deref(),
             &crate::util::pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
         assert!(verify_office_chain(&fixture.anchor, &revoked_head).is_ok());
 
         let mut restored = revoked.clone();
@@ -6513,17 +7949,29 @@ pub(crate) mod tests {
 
         for (actor, key_id) in [(&bob, &bob_key_id), (&fixture.admin, &fixture.admin_key_id)] {
             let hostile = crate::util::office_utils::build_and_sign_office_parcel(
-                &restored, actor, "un-revoke carol".to_string(), key_id, vec![revoked_head.clone()]
-            ).unwrap();
+                &restored,
+                actor,
+                "un-revoke carol".to_string(),
+                key_id,
+                vec![revoked_head.clone()],
+            )
+            .unwrap();
 
             match verify_office_chain(&fixture.anchor, &hostile) {
                 Err(OfficeChainError::Unauthorized { message: reason, .. }) => {
                     assert!(reason.contains(&hostile), "{}", reason);
-                    assert!(reason.contains(&format!("alters the revocation of key {}", carol_key_id)),
-                        "{}", reason);
+                    assert!(
+                        reason.contains(&format!("alters the revocation of key {}", carol_key_id)),
+                        "{}",
+                        reason
+                    );
                 }
-                other => panic!("{} un-revoking another user's key must be refused as \
-                    unauthorized: {:?}", actor.identifier, other.err()),
+                other => panic!(
+                    "{} un-revoking another user's key must be refused as \
+                    unauthorized: {:?}",
+                    actor.identifier,
+                    other.err()
+                ),
             }
         }
     }
@@ -6535,28 +7983,39 @@ pub(crate) mod tests {
         const CAROL: &str = "ca401000-0000-4000-8000-0000000ca401";
 
         let fixture = PrivilegeFixture::new("buried-promotion");
-        let (bob_key_id, bob_admitted) = fixture.admit(
-            BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None
-        );
+        let (bob_key_id, bob_admitted) =
+            fixture.admit(BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
         let bob = crate::model::operator::Operator { identifier: BOB.to_string() };
 
         let mut promoted = crate::util::office_utils::read_office_state().unwrap();
         promoted.users.iter_mut().find(|user| user.identifier == BOB).unwrap().role = Role::Admin;
 
         let hostile = crate::util::office_utils::stack_office_parcel(
-            &promoted, &bob, "bob promotes himself".to_string(), &bob_key_id, office_head().as_deref(),
+            &promoted,
+            &bob,
+            "bob promotes himself".to_string(),
+            &bob_key_id,
+            office_head().as_deref(),
             &crate::util::pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // An admin admission on top: legitimate in itself.
         let (_, top) = fixture.admit(
-            CAROL, Role::Writer, crate::util::office_utils::IdentityClass::Human, None
+            CAROL,
+            Role::Writer,
+            crate::util::office_utils::IdentityClass::Human,
+            None,
         );
         assert_ne!(top, hostile);
 
         match verify_office_chain(&fixture.anchor, &top) {
             Err(OfficeChainError::Unauthorized { message: reason, .. }) => {
-                assert!(reason.contains(&hostile), "the refusal must name the violating parcel: {}", reason);
+                assert!(
+                    reason.contains(&hostile),
+                    "the refusal must name the violating parcel: {}",
+                    reason
+                );
                 assert!(reason.contains("changes user records"), "{}", reason);
             }
             other => panic!("a buried self-promotion must be refused: {:?}", other.err()),
@@ -6565,9 +8024,12 @@ pub(crate) mod tests {
         // A head pins the overstep on a lift only when the lift brought it: lifting `top` onto
         // a held `hostile` is not the lifter's doing (and says so), while lifting it onto the
         // clean admission, or as the first office, is.
-        let refuse = |held: Option<&str>| classify_office_lift_refusal(
-            verify_office_chain(&fixture.anchor, &top).err().expect("refused above"), held
-        );
+        let refuse = |held: Option<&str>| {
+            classify_office_lift_refusal(
+                verify_office_chain(&fixture.anchor, &top).err().expect("refused above"),
+                held,
+            )
+        };
         match refuse(Some(&hostile)) {
             OfficeLiftRefusal::Unprocessable(message) => {
                 assert!(message.contains(&hostile), "{}", message);
@@ -6587,11 +8049,13 @@ pub(crate) mod tests {
         const CAROL: &str = "ca401000-0000-4000-8000-0000000ca401";
 
         let fixture = PrivilegeFixture::new("overstep-then-honest");
-        let (bob_key_id, _) = fixture.admit(
-            BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None
-        );
+        let (bob_key_id, _) =
+            fixture.admit(BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
         let (carol_key_id, _) = fixture.admit(
-            CAROL, Role::Writer, crate::util::office_utils::IdentityClass::Human, None
+            CAROL,
+            Role::Writer,
+            crate::util::office_utils::IdentityClass::Human,
+            None,
         );
         let bob = crate::model::operator::Operator { identifier: BOB.to_string() };
         let carol = crate::model::operator::Operator { identifier: CAROL.to_string() };
@@ -6603,14 +8067,24 @@ pub(crate) mod tests {
         carol_key.revocation_reason = Some(crate::util::office_utils::RevocationReason::Compromise);
 
         let overstep = crate::util::office_utils::stack_office_parcel(
-            &revoked, &bob, "bob revokes carol".to_string(), &bob_key_id, office_head().as_deref(),
+            &revoked,
+            &bob,
+            "bob revokes carol".to_string(),
+            &bob_key_id,
+            office_head().as_deref(),
             &crate::util::pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         // Carol's own key is really active: only the refused parcel says otherwise.
         let honest = crate::util::office_utils::build_and_sign_office_parcel(
-            &revoked, &carol, "carol's parcel".to_string(), &carol_key_id, vec![overstep.clone()]
-        ).unwrap();
+            &revoked,
+            &carol,
+            "carol's parcel".to_string(),
+            &carol_key_id,
+            vec![overstep.clone()],
+        )
+        .unwrap();
 
         match verify_office_chain(&fixture.anchor, &honest) {
             Err(OfficeChainError::Unauthorized { parcel, message }) => {
@@ -6622,7 +8096,10 @@ pub(crate) mod tests {
 
         // An inauthentic chain is never the lifter's overstep.
         let forged = OfficeChainError::Inauthentic("forged".to_string());
-        assert!(matches!(classify_office_lift_refusal(forged, None), OfficeLiftRefusal::Unprocessable(_)));
+        assert!(matches!(
+            classify_office_lift_refusal(forged, None),
+            OfficeLiftRefusal::Unprocessable(_)
+        ));
     }
 
     /// FORK-220: endorsing another user's key is a privilege, so a key a writer endorsed for
@@ -6632,33 +8109,50 @@ pub(crate) mod tests {
         const CAROL: &str = "ca401000-0000-4000-8000-0000000ca401";
 
         let fixture = PrivilegeFixture::new("writer-endorses-carol");
-        let (bob_key_id, _) = fixture.admit(
-            BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None
-        );
+        let (bob_key_id, _) =
+            fixture.admit(BOB, Role::Writer, crate::util::office_utils::IdentityClass::Human, None);
         let (_, carol_admitted) = fixture.admit(
-            CAROL, Role::Writer, crate::util::office_utils::IdentityClass::Human, None
+            CAROL,
+            Role::Writer,
+            crate::util::office_utils::IdentityClass::Human,
+            None,
         );
         assert!(verify_office_chain(&fixture.anchor, &carol_admitted).is_ok());
 
         let (key_id, public_key) = sign_utils::generate_keypair(CAROL).unwrap();
         let pop = crate::util::office_utils::sign_key_pop(&key_id, &public_key, CAROL).unwrap();
         let mut state = crate::util::office_utils::read_office_state().unwrap();
-        state.keys.push(crate::util::office_utils::endorse_key(
-            &public_key, CAROL, &bob_key_id, &pop, 1_700_000_002
-        ).unwrap());
+        state.keys.push(
+            crate::util::office_utils::endorse_key(
+                &public_key,
+                CAROL,
+                &bob_key_id,
+                &pop,
+                1_700_000_002,
+            )
+            .unwrap(),
+        );
 
         let hostile = crate::util::office_utils::stack_office_parcel(
-            &state, &fixture.admin, "add a key for carol".to_string(), &fixture.admin_key_id, office_head().as_deref(),
+            &state,
+            &fixture.admin,
+            "add a key for carol".to_string(),
+            &fixture.admin_key_id,
+            office_head().as_deref(),
             &crate::util::pallet_utils::RefPreconditions::NONE,
-        ).unwrap();
+        )
+        .unwrap();
 
         match verify_office_chain(&fixture.anchor, &hostile) {
             Err(OfficeChainError::Unauthorized { message: reason, .. }) => {
                 assert!(reason.contains(&hostile), "{}", reason);
                 assert!(reason.contains("who is not an admin here"), "{}", reason);
             }
-            other => panic!("a writer's endorsement of another user's key must be refused as \
-                unauthorized: {:?}", other.err()),
+            other => panic!(
+                "a writer's endorsement of another user's key must be refused as \
+                unauthorized: {:?}",
+                other.err()
+            ),
         }
     }
 }

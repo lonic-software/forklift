@@ -7,5 +7,5 @@ pub enum DiffType {
     /// it should only be used when the full file has to be displayed (including unchanged lines).
     NoOp,
     /// Removed lines.
-    Remove
+    Remove,
 }

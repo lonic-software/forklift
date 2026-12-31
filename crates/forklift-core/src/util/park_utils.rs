@@ -14,15 +14,15 @@
 //!
 //! Writers take the [`ParkedLock`] across one read and the write it decides; readers take none.
 
-use std::collections::{BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
-use chrono::{DateTime, Utc};
 use crate::enums::parcel_action_type::ParcelActionType;
 use crate::globals::forklift_root;
 use crate::model::parcel::Parcel;
 use crate::util::lock_utils::ParkedLock;
 use crate::util::record_utils;
 use crate::util::{file_utils, object_utils, pack_utils, redaction_utils};
+use chrono::{DateTime, Utc};
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
 
 /// The record's file name in the shared forklift root, and in a bay's state dir the name of a
 /// leftover from before parked work was shared.
@@ -58,7 +58,12 @@ pub struct ParkedEntry {
 
 impl ParkedEntry {
     fn line(&self) -> String {
-        format!("{} {} {}", self.parcel, if self.recovered { FLAG_RECOVERED } else { FLAG_LISTED }, self.name)
+        format!(
+            "{} {} {}",
+            self.parcel,
+            if self.recovered { FLAG_RECOVERED } else { FLAG_LISTED },
+            self.name
+        )
     }
 
     fn parse(line: &str) -> Option<ParkedEntry> {
@@ -70,8 +75,11 @@ impl ParkedEntry {
             _ => return None,
         };
 
-        (object_utils::is_object_hash(parcel) && validate_name(name).is_ok())
-            .then(|| ParkedEntry { parcel: parcel.to_string(), recovered, name: name.to_string() })
+        (object_utils::is_object_hash(parcel) && validate_name(name).is_ok()).then(|| ParkedEntry {
+            parcel: parcel.to_string(),
+            recovered,
+            name: name.to_string(),
+        })
     }
 }
 
@@ -137,7 +145,9 @@ pub fn pick(entries: &[ParkedEntry], name: Option<&str>) -> Result<usize, String
     match name {
         None if entries.is_empty() => Err("There are no parked changes.".to_string()),
         None => Ok(entries.len() - 1),
-        Some(name) => entries.iter().position(|entry| entry.name == name)
+        Some(name) => entries
+            .iter()
+            .position(|entry| entry.name == name)
             .ok_or_else(|| format!("No work is parked as \"{}\".", crate::error::sanitize(name))),
     }
 }
@@ -148,18 +158,31 @@ fn leftovers_in(forklift: &Path) -> Result<Vec<PathBuf>, String> {
     let entries = match std::fs::read_dir(&folder) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("Error while reading \"{}\": {}", folder.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!("Error while reading \"{}\": {}", folder.to_string_lossy(), e));
+        }
     };
 
     let mut found = Vec::new();
     for entry in entries {
-        let path = entry.map_err(|e| format!("Error while listing \"{}\": {}", folder.to_string_lossy(), e))?
-            .path().join(FILE_NAME_PARKED);
+        let path = entry
+            .map_err(|e| format!("Error while listing \"{}\": {}", folder.to_string_lossy(), e))?
+            .path()
+            .join(FILE_NAME_PARKED);
 
         match std::fs::symlink_metadata(&path) {
             Ok(_) => found.push(path),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => (),
-            Err(e) => return Err(format!("Error while checking \"{}\": {}", path.to_string_lossy(), e)),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                ()
+            }
+            Err(e) => {
+                return Err(format!("Error while checking \"{}\": {}", path.to_string_lossy(), e));
+            }
         }
     }
     found.sort();
@@ -189,10 +212,14 @@ fn decode(bytes: &[u8], path: &Path) -> Result<Vec<ParkedEntry>, String> {
     for (index, line) in lines.iter().enumerate() {
         match ParkedEntry::parse(line) {
             Some(entry) if names.insert(entry.name.clone()) => entries.push(entry),
-            _ => return Err(format!(
-                "The parked-work record \"{}\" holds an entry Forklift cannot read on line {}. {}",
-                path.to_string_lossy(), index + 2, REBUILT_BY_HEAL
-            )),
+            _ => {
+                return Err(format!(
+                    "The parked-work record \"{}\" holds an entry Forklift cannot read on line {}. {}",
+                    path.to_string_lossy(),
+                    index + 2,
+                    REBUILT_BY_HEAL
+                ));
+            }
         }
     }
 
@@ -215,9 +242,13 @@ pub fn read_parked() -> Result<Vec<ParkedEntry>, String> {
 
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(format!(
-            "The parked-work record \"{}\" is missing. {}", path.to_string_lossy(), REBUILT_BY_HEAL
-        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "The parked-work record \"{}\" is missing. {}",
+                path.to_string_lossy(),
+                REBUILT_BY_HEAL
+            ));
+        }
         Err(e) => return Err(format!("Error while reading \"{}\": {}", path.to_string_lossy(), e)),
     };
     let entries = decode(&bytes, &path)?;
@@ -226,7 +257,8 @@ pub fn read_parked() -> Result<Vec<ParkedEntry>, String> {
         return Err(format!(
             "A bay still holds parked work of its own at \"{}\", which the parked-work record \"{}\" \
             does not list. \"forklift heal\" merges it into the record.",
-            leftover.to_string_lossy(), path.to_string_lossy()
+            leftover.to_string_lossy(),
+            path.to_string_lossy()
         ));
     }
 
@@ -258,7 +290,9 @@ pub fn create_if_not_exists(forklift: &Path) -> Result<bool, String> {
     match std::fs::symlink_metadata(&path) {
         Ok(_) => return Ok(false),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e) => return Err(format!("Error while checking \"{}\": {}", path.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!("Error while checking \"{}\": {}", path.to_string_lossy(), e));
+        }
     }
     if !leftovers_in(forklift)?.is_empty() {
         return Ok(false);
@@ -345,12 +379,21 @@ fn damaged(forklift: &Path) -> Result<Option<Option<Vec<u8>>>, String> {
 /// a version-1 line is a bare hash, which gets the listed flag and a default name. Each kept entry
 /// names a parcel the store holds, of any marker; a name already taken gets a suffix.
 fn salvage(bytes: &[u8], into: &mut Vec<ParkedEntry>) -> usize {
-    let (lines, mut dropped) = record_utils::salvage(record_utils::without_digest_line(bytes), |line| {
-        ParkedEntry::parse(line).map(|entry| (entry, None))
-            .or_else(|| object_utils::is_object_hash(line).then(|| (ParkedEntry {
-                parcel: line.to_string(), recovered: false, name: String::new(),
-            }, Some(()))))
-    });
+    let (lines, mut dropped) =
+        record_utils::salvage(record_utils::without_digest_line(bytes), |line| {
+            ParkedEntry::parse(line).map(|entry| (entry, None)).or_else(|| {
+                object_utils::is_object_hash(line).then(|| {
+                    (
+                        ParkedEntry {
+                            parcel: line.to_string(),
+                            recovered: false,
+                            name: String::new(),
+                        },
+                        Some(()),
+                    )
+                })
+            })
+        });
 
     for (mut entry, bare) in lines {
         let parcel = match object_utils::load_parcel(&entry.parcel) {
@@ -388,7 +431,9 @@ fn default_name_of(parcel: &Parcel) -> String {
 
 /// The name a parked parcel's Park action records, when it carries one that is a valid name.
 fn park_name_of(parcel: &Parcel) -> Option<String> {
-    parcel.actions.iter()
+    parcel
+        .actions
+        .iter()
         .find(|action| matches!(action.action, ParcelActionType::Park))
         .and_then(|action| action.description.clone())
         .filter(|name| validate_name(name).is_ok())
@@ -415,14 +460,19 @@ fn scan_store(kept: &[ParkedEntry]) -> Result<(Vec<Found>, usize), String> {
                 continue;
             }
         };
-        if !matches!(object_utils::peek_object_header(&bytes), Ok((crate::enums::object_type::ObjectType::Parcel, _))) {
+        if !matches!(
+            object_utils::peek_object_header(&bytes),
+            Ok((crate::enums::object_type::ObjectType::Parcel, _))
+        ) {
             continue;
         }
         let Ok(parcel) = object_utils::decode_parcel(&hash, &bytes) else {
             unreadable += 1;
             continue;
         };
-        let Some(park) = parcel.actions.iter().find(|action| matches!(action.action, ParcelActionType::Park)) else {
+        let Some(park) =
+            parcel.actions.iter().find(|action| matches!(action.action, ParcelActionType::Park))
+        else {
             continue;
         };
 
@@ -487,7 +537,9 @@ fn reachable_from_heads() -> Result<HashSet<String>, String> {
 /// When the parcel `hash` was parked: its Park action's time, else its first action's.
 fn parked_at(hash: &str) -> Option<DateTime<Utc>> {
     let parcel = object_utils::load_parcel(hash).ok()?;
-    parcel.actions.iter()
+    parcel
+        .actions
+        .iter()
         .find(|action| matches!(action.action, ParcelActionType::Park))
         .or(parcel.actions.first())
         .map(|action| action.timestamp)
@@ -522,8 +574,9 @@ pub fn rebuild() -> Result<Option<Rebuilt>, String> {
 
     let leftovers = leftovers_in(&forklift)?;
     for leftover in &leftovers {
-        let bytes = std::fs::read(leftover)
-            .map_err(|e| format!("Error while reading \"{}\": {}", leftover.to_string_lossy(), e))?;
+        let bytes = std::fs::read(leftover).map_err(|e| {
+            format!("Error while reading \"{}\": {}", leftover.to_string_lossy(), e)
+        })?;
         dropped += salvage(&bytes, &mut entries);
     }
     let kept = entries.len();
@@ -533,10 +586,14 @@ pub fn rebuild() -> Result<Option<Rebuilt>, String> {
     // scan brought back.
     let (found, unreadable) = scan_store(&entries)?;
     let recovered = found.len();
-    let mut times: Vec<Option<DateTime<Utc>>> = entries.iter().map(|entry| parked_at(&entry.parcel)).collect();
+    let mut times: Vec<Option<DateTime<Utc>>> =
+        entries.iter().map(|entry| parked_at(&entry.parcel)).collect();
     for (at, parcel, name) in found {
         let name = unique_name(&name, &entries);
-        let index = times.iter().position(|time| time.is_some_and(|time| time > at)).unwrap_or(entries.len());
+        let index = times
+            .iter()
+            .position(|time| time.is_some_and(|time| time > at))
+            .unwrap_or(entries.len());
         entries.insert(index, ParkedEntry { parcel, recovered: true, name });
         times.insert(index, Some(at));
     }
@@ -556,11 +613,20 @@ pub fn rebuild() -> Result<Option<Rebuilt>, String> {
     write_parked(&lock, &entries)?;
 
     for leftover in &leftovers {
-        file_utils::remove_file(leftover)
-            .map_err(|e| format!("Error while removing \"{}\": {}", leftover.to_string_lossy(), e))?;
+        file_utils::remove_file(leftover).map_err(|e| {
+            format!("Error while removing \"{}\": {}", leftover.to_string_lossy(), e)
+        })?;
     }
 
-    Ok(Some(Rebuilt { record, set_aside, kept, recovered, dropped, unreadable, merged_bays: leftovers.len() }))
+    Ok(Some(Rebuilt {
+        record,
+        set_aside,
+        kept,
+        recovered,
+        dropped,
+        unreadable,
+        merged_bays: leftovers.len(),
+    }))
 }
 
 /// The parcels the record lists, for a census of every object something holds.
@@ -571,8 +637,14 @@ pub fn parked_parcels() -> Result<BTreeSet<String>, String> {
 /// Write the record listing `parcels`, oldest first, under default names, for a test fixture.
 #[cfg(test)]
 pub(crate) fn park_for_test(parcels: &[&str]) {
-    let entries: Vec<ParkedEntry> = parcels.iter().enumerate()
-        .map(|(index, parcel)| ParkedEntry { parcel: parcel.to_string(), recovered: false, name: format!("parked {}", index + 1) })
+    let entries: Vec<ParkedEntry> = parcels
+        .iter()
+        .enumerate()
+        .map(|(index, parcel)| ParkedEntry {
+            parcel: parcel.to_string(),
+            recovered: false,
+            name: format!("parked {}", index + 1),
+        })
         .collect();
     std::fs::create_dir_all(forklift_root()).unwrap();
     std::fs::write(parked_path(), parked_bytes(&entries)).unwrap();
@@ -593,7 +665,10 @@ mod tests {
     /// The record reads back in order from the bytes the writer writes, an empty one included.
     #[test]
     fn the_parked_record_round_trips() {
-        let entries = vec![entry("first", "main 2026-11-15T17:30:00Z"), ParkedEntry { recovered: true, ..entry("second", "a b") }];
+        let entries = vec![
+            entry("first", "main 2026-11-15T17:30:00Z"),
+            ParkedEntry { recovered: true, ..entry("second", "a b") },
+        ];
         let path = Path::new("parked");
 
         assert_eq!(decode(&parked_bytes(&entries), path).unwrap(), entries);
@@ -605,10 +680,19 @@ mod tests {
     /// Revert: read a record whose digest is absent as its header says → the v1 file reads.
     #[test]
     fn a_version_one_file_reads_as_damage() {
-        let v1 = record_utils::without_digest_line(&record_utils::to_bytes(PARKED_RECORD, 1, [hash("bare")])).to_vec();
+        let v1 = record_utils::without_digest_line(&record_utils::to_bytes(
+            PARKED_RECORD,
+            1,
+            [hash("bare")],
+        ))
+        .to_vec();
 
         let error = decode(&v1, Path::new("parked")).unwrap_err();
-        assert!(error.contains("older Forklift, as version 1") && error.contains("forklift heal"), "{}", error);
+        assert!(
+            error.contains("older Forklift, as version 1") && error.contains("forklift heal"),
+            "{}",
+            error
+        );
 
         // A digested record whose version digit flipped to 1 is damage, not an older record.
         let mut flipped = parked_bytes(&[entry("x", "x")]);

@@ -19,11 +19,14 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::error::{CoreError, RefusalCode};
 use crate::globals::{FOLDER_NAME_FORKLIFT_ROOT, FOLDER_NAME_OBJECTS_ROOT};
-use crate::util::{file_utils, lock_utils, pack_utils, record_utils, remote_utils, signature_table, taint_utils, warehouse_utils};
 use crate::util::bundle_utils::{FILE_NAME_DOWNLOAD, FILE_NAME_LATEST, FOLDER_NAME_BUNDLES};
+use crate::util::record_utils::RecordError;
 use crate::util::remote_utils::PartialBundle;
 use crate::util::warehouse_utils::Placement;
-use crate::util::record_utils::RecordError;
+use crate::util::{
+    file_utils, lock_utils, pack_utils, record_utils, remote_utils, signature_table, taint_utils,
+    warehouse_utils,
+};
 
 /// The name of the record in the warehouse's `.forklift` folder.
 pub const FILE_NAME_FRANCHISE: &str = "franchise";
@@ -75,7 +78,9 @@ impl Retry {
     }
 
     fn parse(text: &str) -> Option<Retry> {
-        [Retry::Same, Retry::Change, Retry::Unknown].into_iter().find(|retry| retry.as_str() == text)
+        [Retry::Same, Retry::Change, Retry::Unknown]
+            .into_iter()
+            .find(|retry| retry.as_str() == text)
     }
 }
 
@@ -106,7 +111,9 @@ impl Phase {
     }
 
     fn parse(text: &str) -> Option<Phase> {
-        [Phase::Prepare, Phase::Bundle, Phase::Fetch, Phase::Materialize].into_iter().find(|phase| phase.as_str() == text)
+        [Phase::Prepare, Phase::Bundle, Phase::Fetch, Phase::Materialize]
+            .into_iter()
+            .find(|phase| phase.as_str() == text)
     }
 }
 
@@ -141,7 +148,9 @@ pub fn bundle_progressed(start: &BundleState, now: &BundleState) -> bool {
     match (start, now) {
         (BundleState::Imported, _) => false,
         (_, BundleState::Imported) => true,
-        (BundleState::Partial(start), BundleState::Partial(now)) if start.etag == now.etag => now.length > start.length,
+        (BundleState::Partial(start), BundleState::Partial(now)) if start.etag == now.etag => {
+            now.length > start.length
+        }
         (_, BundleState::Partial(now)) => now.length > 0,
         (_, BundleState::None) => false,
     }
@@ -214,7 +223,8 @@ pub struct FranchiseRecord {
 
 impl FranchiseRecord {
     fn to_bytes(&self) -> Vec<u8> {
-        let mut entries: Vec<String> = vec![format!("format={}", self.format), format!("url={}", self.url)];
+        let mut entries: Vec<String> =
+            vec![format!("format={}", self.format), format!("url={}", self.url)];
 
         if let Some(token) = &self.token {
             entries.push(format!("token={}", token));
@@ -251,12 +261,16 @@ impl FranchiseRecord {
     }
 
     fn from_bytes(bytes: &[u8]) -> Result<FranchiseRecord, MarkerError> {
-        let entries = record_utils::from_bytes(bytes, FRANCHISE_RECORD, FRANCHISE_VERSION).map_err(|e| match e {
-            RecordError::OtherVersion(_) | RecordError::Unversioned => MarkerError::Foreign(e.describe()),
-            _ => MarkerError::Torn(e.describe()),
-        })?;
+        let entries = record_utils::from_bytes(bytes, FRANCHISE_RECORD, FRANCHISE_VERSION)
+            .map_err(|e| match e {
+                RecordError::OtherVersion(_) | RecordError::Unversioned => {
+                    MarkerError::Foreign(e.describe())
+                }
+                _ => MarkerError::Torn(e.describe()),
+            })?;
 
-        let malformed = |what: &str| MarkerError::Torn(format!("has a malformed entry ({}).", what));
+        let malformed =
+            |what: &str| MarkerError::Torn(format!("has a malformed entry ({}).", what));
 
         let mut format = None;
         let mut url = None;
@@ -285,36 +299,69 @@ impl FranchiseRecord {
                 "pallet" => request.pallet = Some(value),
                 "only" => request.only.push(value),
                 "cache" => request.cache = parse_flag(&value).ok_or_else(|| malformed("cache"))?,
-                "repair" => request.repair = parse_flag(&value).ok_or_else(|| malformed("repair"))?,
+                "repair" => {
+                    request.repair = parse_flag(&value).ok_or_else(|| malformed("repair"))?
+                }
                 "genesis" => genesis = Some(value),
-                "bundle" => bundle = Some(match value.as_str() {
-                    "none" | "partial" | "imported" => value,
-                    _ => return Err(malformed("bundle")),
-                }),
+                "bundle" => {
+                    bundle = Some(match value.as_str() {
+                        "none" | "partial" | "imported" => value,
+                        _ => return Err(malformed("bundle")),
+                    })
+                }
                 "bundle.etag" => bundle_etag = Some(value),
-                "bundle.total" => bundle_total = Some(value.parse::<u64>().map_err(|_| malformed("bundle.total"))?),
-                "bundle.length" => bundle_length = Some(value.parse::<u64>().map_err(|_| malformed("bundle.length"))?),
-                "attempt" => attempt = Some(match value.as_str() {
-                    "running" => Attempt::Running,
-                    "failed" => Attempt::Failed,
-                    _ => return Err(malformed("attempt")),
-                }),
-                "census" => start_census = Some(value.parse::<u64>().map_err(|_| malformed("census"))?),
+                "bundle.total" => {
+                    bundle_total =
+                        Some(value.parse::<u64>().map_err(|_| malformed("bundle.total"))?)
+                }
+                "bundle.length" => {
+                    bundle_length =
+                        Some(value.parse::<u64>().map_err(|_| malformed("bundle.length"))?)
+                }
+                "attempt" => {
+                    attempt = Some(match value.as_str() {
+                        "running" => Attempt::Running,
+                        "failed" => Attempt::Failed,
+                        _ => return Err(malformed("attempt")),
+                    })
+                }
+                "census" => {
+                    start_census = Some(value.parse::<u64>().map_err(|_| malformed("census"))?)
+                }
                 "failure.pallet" => failure_request.pallet = Some(value),
                 "failure.only" => failure_request.only.push(value),
-                "failure.cache" => failure_request.cache = parse_flag(&value).ok_or_else(|| malformed("failure.cache"))?,
-                "failure.repair" => failure_request.repair = parse_flag(&value).ok_or_else(|| malformed("failure.repair"))?,
-                "failure.phase" => failure_phase = Some(Phase::parse(&value).ok_or_else(|| malformed("failure.phase"))?),
+                "failure.cache" => {
+                    failure_request.cache =
+                        parse_flag(&value).ok_or_else(|| malformed("failure.cache"))?
+                }
+                "failure.repair" => {
+                    failure_request.repair =
+                        parse_flag(&value).ok_or_else(|| malformed("failure.repair"))?
+                }
+                "failure.phase" => {
+                    failure_phase =
+                        Some(Phase::parse(&value).ok_or_else(|| malformed("failure.phase"))?)
+                }
                 "failure.cause" => failure_cause = Some(value),
-                "failure.retry" => failure_retry = Some(Retry::parse(&value).ok_or_else(|| malformed("failure.retry"))?),
+                "failure.retry" => {
+                    failure_retry =
+                        Some(Retry::parse(&value).ok_or_else(|| malformed("failure.retry"))?)
+                }
                 // An unknown key is a field this build does not know, so the record is not read
                 // as if the field were not there.
-                other => return Err(MarkerError::Foreign(format!("holds a field this version of Forklift does not know (\"{}\").", other.escape_debug()))),
+                other => {
+                    return Err(MarkerError::Foreign(format!(
+                        "holds a field this version of Forklift does not know (\"{}\").",
+                        other.escape_debug()
+                    )));
+                }
             }
         }
 
         let last_failure = match (failure_phase, failure_cause, failure_retry) {
-            (Some(phase), Some(cause_code), Some(retry)) => Some(Failure { request: failure_request, phase, cause_code, retry }),
+            (Some(phase), Some(cause_code), Some(retry)) => {
+                Some(Failure { request: failure_request, phase, cause_code, retry })
+            }
             (None, None, None) if failure_request == Request::default() => None,
             _ => return Err(malformed("failure")),
         };
@@ -323,7 +370,8 @@ impl FranchiseRecord {
             (Some("none"), None, None, None) => BundleState::None,
             (Some("imported"), None, None, None) => BundleState::Imported,
             (Some("partial"), Some(etag), Some(total), Some(length))
-                if length <= total && remote_utils::is_resumable_bundle_tag(&etag) => {
+                if length <= total && remote_utils::is_resumable_bundle_tag(&etag) =>
+            {
                 BundleState::Partial(PartialBundle { etag, total, length })
             }
             _ => return Err(malformed("bundle")),
@@ -401,8 +449,19 @@ pub fn read(forklift: &Path) -> Result<Option<FranchiseRecord>, MarkerError> {
 
     match std::fs::read(&path) {
         Ok(bytes) => FranchiseRecord::from_bytes(&bytes).map(Some),
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(None),
-        Err(e) => Err(MarkerError::Unreadable(format!("Error while reading \"{}\": {}", path.to_string_lossy(), e))),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(MarkerError::Unreadable(format!(
+            "Error while reading \"{}\": {}",
+            path.to_string_lossy(),
+            e
+        ))),
     }
 }
 
@@ -427,9 +486,13 @@ pub fn finish(forklift: &Path) -> Result<(), String> {
     match file_utils::remove_file(record_path(forklift)) {
         Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e) => return Err(format!(
-            "Error while clearing the clone record \"{}\": {}", record_path(forklift).to_string_lossy(), e
-        )),
+        Err(e) => {
+            return Err(format!(
+                "Error while clearing the clone record \"{}\": {}",
+                record_path(forklift).to_string_lossy(),
+                e
+            ));
+        }
     }
 
     file_utils::sync_dir(forklift)
@@ -439,14 +502,25 @@ pub fn finish(forklift: &Path) -> Result<(), String> {
 fn record_temps(forklift: &Path) -> Result<Vec<PathBuf>, String> {
     let entries = match std::fs::read_dir(forklift) {
         Ok(entries) => entries,
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(Vec::new()),
-        Err(e) => return Err(format!("Error while reading \"{}\": {}", forklift.to_string_lossy(), e)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
+        Err(e) => {
+            return Err(format!("Error while reading \"{}\": {}", forklift.to_string_lossy(), e));
+        }
     };
 
     let mut temps = Vec::new();
 
     for entry in entries {
-        let entry = entry.map_err(|e| format!("Error while reading \"{}\": {}", forklift.to_string_lossy(), e))?;
+        let entry = entry.map_err(|e| {
+            format!("Error while reading \"{}\": {}", forklift.to_string_lossy(), e)
+        })?;
 
         if is_temp_of(&entry.file_name(), FILE_NAME_FRANCHISE) {
             temps.push(entry.path());
@@ -484,10 +558,13 @@ pub fn claim(target: &Path, record: &FranchiseRecord) -> Result<(), String> {
             .map_err(|e| format!("Error while creating \"{}\": {}", parent.to_string_lossy(), e))?;
     }
 
-    let taken = || format!(
-        "\"{}\" was claimed by another clone while this one was connecting; clone into a new \
-        or empty directory.", target.to_string_lossy()
-    );
+    let taken = || {
+        format!(
+            "\"{}\" was claimed by another clone while this one was connecting; clone into a new \
+        or empty directory.",
+            target.to_string_lossy()
+        )
+    };
 
     match std::fs::create_dir(target) {
         Ok(()) => (),
@@ -496,11 +573,15 @@ pub fn claim(target: &Path, record: &FranchiseRecord) -> Result<(), String> {
             Admission::Fresh => (),
             Admission::Resume(_) => return Err(taken()),
         },
-        Err(e) => return Err(format!("Error while creating \"{}\": {}", target.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!("Error while creating \"{}\": {}", target.to_string_lossy(), e));
+        }
     }
 
     // The ignore file goes in before the record, which can hold the clone's token.
-    let built = |staged: &Path| warehouse_utils::write_git_self_ignore(staged).and_then(|()| write(staged, record));
+    let built = |staged: &Path| {
+        warehouse_utils::write_git_self_ignore(staged).and_then(|()| write(staged, record))
+    };
 
     match warehouse_utils::place_forklift(&target.join(FOLDER_NAME_FORKLIFT_ROOT), built)? {
         Placement::Placed => Ok(()),
@@ -517,15 +598,20 @@ pub fn census(forklift: &Path) -> Result<u64, String> {
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-            Err(e) => return Err(format!("Error while counting \"{}\": {}", dir.to_string_lossy(), e)),
+            Err(e) => {
+                return Err(format!("Error while counting \"{}\": {}", dir.to_string_lossy(), e));
+            }
         };
 
         let mut total = 0;
 
         for entry in entries {
-            let entry = entry.map_err(|e| format!("Error while counting \"{}\": {}", dir.to_string_lossy(), e))?;
-            let file_type = entry.file_type()
-                .map_err(|e| format!("Error while counting \"{}\": {}", entry.path().to_string_lossy(), e))?;
+            let entry = entry.map_err(|e| {
+                format!("Error while counting \"{}\": {}", dir.to_string_lossy(), e)
+            })?;
+            let file_type = entry.file_type().map_err(|e| {
+                format!("Error while counting \"{}\": {}", entry.path().to_string_lossy(), e)
+            })?;
 
             if file_type.is_dir() {
                 total += count(&entry.path())?;
@@ -556,7 +642,9 @@ pub enum Admission {
 pub fn admit(target: &Path) -> Result<Admission, String> {
     match std::fs::symlink_metadata(target) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Admission::Fresh),
-        Err(e) => return Err(format!("Error while checking \"{}\": {}", target.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!("Error while checking \"{}\": {}", target.to_string_lossy(), e));
+        }
         Ok(_) => (),
     }
 
@@ -568,15 +656,19 @@ pub fn admit(target: &Path) -> Result<Admission, String> {
     }
 
     let names = list_names(target)?;
-    let names: Vec<&std::ffi::OsString> = names.iter().filter(|name| !is_staging_leftover(name)).collect();
+    let names: Vec<&std::ffi::OsString> =
+        names.iter().filter(|name| !is_staging_leftover(name)).collect();
 
     if names.is_empty() {
         return Ok(Admission::Fresh);
     }
 
-    let not_empty = || format!(
-        "\"{}\" is not empty; clone into a new or empty directory.", target.to_string_lossy()
-    );
+    let not_empty = || {
+        format!(
+            "\"{}\" is not empty; clone into a new or empty directory.",
+            target.to_string_lossy()
+        )
+    };
 
     if !names.iter().any(|name| name.as_os_str() == FOLDER_NAME_FORKLIFT_ROOT) {
         return Err(not_empty());
@@ -599,7 +691,8 @@ pub fn admit(target: &Path) -> Result<Admission, String> {
         Err(e) => Err(format!(
             "\"{}\" holds a clone that did not finish, but its record cannot be read: {} Delete \
             the directory and clone again.",
-            target.to_string_lossy(), e.describe(&record_path(&forklift))
+            target.to_string_lossy(),
+            e.describe(&record_path(&forklift))
         )),
     }
 }
@@ -609,8 +702,10 @@ pub fn admit(target: &Path) -> Result<Admission, String> {
 fn holds_only_debris(forklift: &Path) -> Result<bool, String> {
     Ok(list_names(forklift)?.iter().all(|name| {
         name == FILE_NAME_LOCK
-            || name == FILE_NAME_FRANCHISE || is_temp_of(name, FILE_NAME_FRANCHISE)
-            || name == warehouse_utils::FILE_NAME_GIT_SELF_IGNORE || is_temp_of(name, warehouse_utils::FILE_NAME_GIT_SELF_IGNORE)
+            || name == FILE_NAME_FRANCHISE
+            || is_temp_of(name, FILE_NAME_FRANCHISE)
+            || name == warehouse_utils::FILE_NAME_GIT_SELF_IGNORE
+            || is_temp_of(name, warehouse_utils::FILE_NAME_GIT_SELF_IGNORE)
     }))
 }
 
@@ -653,19 +748,29 @@ fn list_names(dir: &Path) -> Result<Vec<std::ffi::OsString>, String> {
 /// Returns what is kept of the bundle: `keep`, or [`BundleState::None`] when its file is gone, or
 /// for an import when the object store was discarded, so nothing an earlier attempt stored is
 /// kept.
-pub fn prepare_resume(target: &Path, record: Option<&FranchiseRecord>, keep: &BundleState) -> Result<BundleState, String> {
+pub fn prepare_resume(
+    target: &Path,
+    record: Option<&FranchiseRecord>,
+    keep: &BundleState,
+) -> Result<BundleState, String> {
     let forklift = target.join(FOLDER_NAME_FORKLIFT_ROOT);
     let objects = forklift.join(FOLDER_NAME_OBJECTS_ROOT);
 
     if !is_real_dir(&forklift)? {
-        return Err(format!("\"{}\" is not a folder; delete \"{}\" and clone again.",
-                           forklift.to_string_lossy(), target.to_string_lossy()));
+        return Err(format!(
+            "\"{}\" is not a folder; delete \"{}\" and clone again.",
+            forklift.to_string_lossy(),
+            target.to_string_lossy()
+        ));
     }
 
     let taints = taint_utils::read_taints(&forklift)?;
     // A store another format's build wrote is not this build's to read, whatever it holds.
-    let other_format = record.is_some_and(|record| record.format != warehouse_utils::WAREHOUSE_FORMAT);
-    let discarded = taints.torn || other_format || (std::fs::symlink_metadata(&objects).is_ok() && !is_real_dir(&objects)?);
+    let other_format =
+        record.is_some_and(|record| record.format != warehouse_utils::WAREHOUSE_FORMAT);
+    let discarded = taints.torn
+        || other_format
+        || (std::fs::symlink_metadata(&objects).is_ok() && !is_real_dir(&objects)?);
 
     if discarded {
         file_utils::remove_unfollowed(&objects)?;
@@ -764,9 +869,13 @@ fn cut_download(path: &Path, partial: &PartialBundle) -> Result<BundleState, Str
         return Ok(BundleState::None);
     }
 
-    let file = std::fs::OpenOptions::new().write(true).open(path)
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
         .map_err(|e| format!("Error while opening \"{}\": {}", path.to_string_lossy(), e))?;
-    let cut_error = |e: std::io::Error| format!("Error while cutting \"{}\" back: {}", path.to_string_lossy(), e);
+    let cut_error = |e: std::io::Error| {
+        format!("Error while cutting \"{}\" back: {}", path.to_string_lossy(), e)
+    };
 
     file.set_len(partial.length).map_err(cut_error)?;
 
@@ -779,7 +888,8 @@ fn cut_download(path: &Path, partial: &PartialBundle) -> Result<BundleState, Str
 
 /// Whether `path` is a file, not a link, at least as long as `partial` says was synced to it.
 fn holds_download(path: &Path, partial: &PartialBundle) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() >= partial.length)
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() >= partial.length)
 }
 
 /// Remove `recorded`, a path inside the object store relative to `forklift`, judging every level
@@ -808,11 +918,16 @@ fn remove_in_store(forklift: &Path, recorded: &Path) -> Result<PathBuf, String> 
 /// its file in a real bundles folder, at least as long as recorded.
 pub fn held_bundle(forklift: &Path, state: &BundleState) -> BundleState {
     let bundles = forklift.join(FOLDER_NAME_BUNDLES);
-    let held = is_real_dir(&bundles).unwrap_or(false) && match state {
-        BundleState::None => false,
-        BundleState::Partial(partial) => holds_download(&bundles.join(FILE_NAME_DOWNLOAD), partial),
-        BundleState::Imported => is_real_dir(&forklift.join(FOLDER_NAME_OBJECTS_ROOT)).unwrap_or(false),
-    };
+    let held = is_real_dir(&bundles).unwrap_or(false)
+        && match state {
+            BundleState::None => false,
+            BundleState::Partial(partial) => {
+                holds_download(&bundles.join(FILE_NAME_DOWNLOAD), partial)
+            }
+            BundleState::Imported => {
+                is_real_dir(&forklift.join(FOLDER_NAME_OBJECTS_ROOT)).unwrap_or(false)
+            }
+        };
 
     if held { state.clone() } else { BundleState::None }
 }
@@ -834,11 +949,14 @@ fn remove_signature_sidecars(objects: &Path) -> Result<(), String> {
     let folders = match std::fs::read_dir(objects) {
         Ok(folders) => folders,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("Error while reading \"{}\": {}", objects.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!("Error while reading \"{}\": {}", objects.to_string_lossy(), e));
+        }
     };
 
     for folder in folders {
-        let folder = folder.map_err(|e| format!("Error while reading \"{}\": {}", objects.to_string_lossy(), e))?;
+        let folder = folder
+            .map_err(|e| format!("Error while reading \"{}\": {}", objects.to_string_lossy(), e))?;
 
         if !folder.file_type().is_ok_and(|file_type| file_type.is_dir()) {
             continue;
@@ -865,14 +983,20 @@ pub fn classify_failure(error: &str) -> (String, Retry) {
     match CoreError::from(error.to_string()) {
         CoreError::Refusal { code, .. } => {
             let retry = match code {
-                RefusalCode::RemoteProtocolViolation | RefusalCode::OnlyPrefixNotFound | RefusalCode::HeadNotMaterializable => Retry::Change,
+                RefusalCode::RemoteProtocolViolation
+                | RefusalCode::OnlyPrefixNotFound
+                | RefusalCode::HeadNotMaterializable => Retry::Change,
                 _ => Retry::Unknown,
             };
 
             (code.as_str().to_string(), retry)
         }
         CoreError::Other(message) => {
-            let retry = if remote_utils::is_transient_failure(&message) { Retry::Same } else { Retry::Unknown };
+            let retry = if remote_utils::is_transient_failure(&message) {
+                Retry::Same
+            } else {
+                Retry::Unknown
+            };
             ("error".to_string(), retry)
         }
     }
@@ -882,9 +1006,16 @@ pub fn classify_failure(error: &str) -> (String, Retry) {
 /// no progress and failed with the same request, in the same phase, with the same code as the
 /// last recorded failure. A transient failure is never bounded (a stalled network is retried as
 /// is), and an attempt that made progress is never told to give up.
-pub fn bound_retry(retry: Retry, failure: &Failure, previous: Option<&Failure>, progressed: bool) -> Retry {
+pub fn bound_retry(
+    retry: Retry,
+    failure: &Failure,
+    previous: Option<&Failure>,
+    progressed: bool,
+) -> Retry {
     let repeated = previous.is_some_and(|previous| {
-        previous.request == failure.request && previous.phase == failure.phase && previous.cause_code == failure.cause_code
+        previous.request == failure.request
+            && previous.phase == failure.phase
+            && previous.cause_code == failure.cause_code
     });
 
     match retry {
@@ -920,13 +1051,10 @@ pub fn resume_command(url: &str, directory: &str, request: &Request) -> String {
 
 /// Quote `arg` for a POSIX shell when it holds anything but plain characters.
 pub fn quote(arg: &str) -> String {
-    let plain = !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:@%+=,~".contains(c));
+    let plain = !arg.is_empty()
+        && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:@%+=,~".contains(c));
 
-    if plain {
-        arg.to_string()
-    } else {
-        format!("'{}'", arg.replace('\'', "'\\''"))
-    }
+    if plain { arg.to_string() } else { format!("'{}'", arg.replace('\'', "'\\''")) }
 }
 
 /// The next step for a clone whose last attempt failed with `retry`.
@@ -934,7 +1062,8 @@ fn failed_next_step(command: &str, directory: &str, retry: Retry) -> String {
     match retry {
         Retry::Same | Retry::Unknown => format!(
             "Run \"{}\" to resume it: what was fetched is kept, and everything else in \"{}\" is \
-            replaced. Or delete \"{}\".", command, directory, directory
+            replaced. Or delete \"{}\".",
+            command, directory, directory
         ),
         Retry::Change => format!(
             "Running it unchanged fails the same way. Run \"{}\" with a different --only or --pallet \
@@ -946,8 +1075,14 @@ fn failed_next_step(command: &str, directory: &str, retry: Retry) -> String {
 
 /// The `clone_incomplete` refusal for a clone's own failure after its claim: `cause` with
 /// the directory kept, and the next step `retry` earns.
-pub fn failure_refusal(directory: &str, record: &FranchiseRecord, cause: &str, failure: &Failure) -> CoreError {
-    let repairs = failure.cause_code == RefusalCode::HeadNotMaterializable.as_str() && !record.request.repair;
+pub fn failure_refusal(
+    directory: &str,
+    record: &FranchiseRecord,
+    cause: &str,
+    failure: &Failure,
+) -> CoreError {
+    let repairs =
+        failure.cause_code == RefusalCode::HeadNotMaterializable.as_str() && !record.request.repair;
 
     // The cause's own way out stays with it, folded in: resuming the clone may not get past it.
     // A head no client can check out is the exception, since the clone's own step is that way out.
@@ -965,7 +1100,9 @@ pub fn failure_refusal(directory: &str, record: &FranchiseRecord, cause: &str, f
         format!(
             "Running it unchanged fails the same way. Run \"{}\" to check out a repair of the head \
             (what was fetched is kept, and everything else in \"{}\" is replaced), or delete \"{}\".",
-            resume_command(&record.url, directory, &repair), directory, directory
+            resume_command(&record.url, directory, &repair),
+            directory,
+            directory
         )
     } else {
         failed_next_step(&command, directory, failure.retry)
@@ -973,7 +1110,11 @@ pub fn failure_refusal(directory: &str, record: &FranchiseRecord, cause: &str, f
 
     CoreError::refusal_with_details(
         RefusalCode::CloneIncomplete,
-        format!("{} The clone did not finish; \"{}\" was kept with what was fetched.", message.trim_end(), directory),
+        format!(
+            "{} The clone did not finish; \"{}\" was kept with what was fetched.",
+            message.trim_end(),
+            directory
+        ),
         next_step,
         details(directory, Some(&record.url), Some(failure)),
     )
@@ -981,7 +1122,11 @@ pub fn failure_refusal(directory: &str, record: &FranchiseRecord, cause: &str, f
 
 /// The `clone_incomplete` details: the directory, the remote when known, and the last
 /// failure's code and retry advice when there is one.
-pub fn details(directory: &str, remote: Option<&str>, failure: Option<&Failure>) -> serde_json::Value {
+pub fn details(
+    directory: &str,
+    remote: Option<&str>,
+    failure: Option<&Failure>,
+) -> serde_json::Value {
     serde_json::json!({
         "directory": directory,
         "remote": remote,
@@ -999,12 +1144,17 @@ pub fn gate(root: &Path) -> Result<(), CoreError> {
     let directory = root.to_string_lossy().into_owned();
 
     // Whether a clone is unfinished cannot be told: refused, never guessed either way.
-    let unknowable = |why: String| CoreError::refusal_with_details(
-        RefusalCode::CloneIncomplete,
-        format!("Whether \"{}\" holds a clone that has not finished cannot be checked: {}", directory, why),
-        format!("Make \"{}\" readable and run the command again.", forklift.to_string_lossy()),
-        details(&directory, None, None),
-    );
+    let unknowable = |why: String| {
+        CoreError::refusal_with_details(
+            RefusalCode::CloneIncomplete,
+            format!(
+                "Whether \"{}\" holds a clone that has not finished cannot be checked: {}",
+                directory, why
+            ),
+            format!("Make \"{}\" readable and run the command again.", forklift.to_string_lossy()),
+            details(&directory, None, None),
+        )
+    };
 
     let record = match read(&forklift) {
         Ok(Some(record)) => Some(record),
@@ -1016,23 +1166,29 @@ pub fn gate(root: &Path) -> Result<(), CoreError> {
 
     // A lock that cannot be checked rules a running clone neither in nor out: the next step names
     // the fault, then gives the step a lock nothing holds would have earned.
-    let unchecked = |why: &str, then: String| format!(
-        "Its lock cannot be checked ({}), so a clone may still be running there. Once the lock can be \
+    let unchecked = |why: &str, then: String| {
+        format!(
+            "Its lock cannot be checked ({}), so a clone may still be running there. Once the lock can be \
         checked, or once no forklift process is running in \"{}\": {}",
-        why.trim_end_matches('.'), directory, then
-    );
+            why.trim_end_matches('.'),
+            directory,
+            then
+        )
+    };
 
     let Some(record) = record else {
         let free = format!(
             "Run \"forklift clone <url> {}\" with the URL it was started with, or delete \"{}\".",
-            quote(&directory), directory
+            quote(&directory),
+            directory
         );
         let next_step = match probe {
             lock_utils::LockProbe::Held => format!(
                 "A forklift process that is still running holds its lock. Let it finish; if the clone \
                 is still unfinished then, run \"forklift clone <url> {}\" with the URL it was started with, \
                 or delete \"{}\".",
-                quote(&directory), directory
+                quote(&directory),
+                directory
             ),
             lock_utils::LockProbe::Unknown(why) => unchecked(&why, free),
             lock_utils::LockProbe::Free => free,
@@ -1059,11 +1215,16 @@ pub fn gate(root: &Path) -> Result<(), CoreError> {
             directory, record.url
         ),
         None => format!(
-            "\"{}\" holds a clone of {} that has not finished: it was interrupted.", directory, record.url
+            "\"{}\" holds a clone of {} that has not finished: it was interrupted.",
+            directory, record.url
         ),
     };
 
-    let resume = failed_next_step(&command, &directory, failure.map_or(Retry::Same, |failure| failure.retry));
+    let resume = failed_next_step(
+        &command,
+        &directory,
+        failure.map_or(Retry::Same, |failure| failure.retry),
+    );
     let next_step = match probe {
         lock_utils::LockProbe::Held => format!(
             "A forklift process that is still running holds its lock. Let it finish; if the clone is \
@@ -1087,7 +1248,11 @@ mod tests {
     use super::*;
 
     fn temp_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("forklift-clone-utils-{}-{}", label, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-clone-utils-{}-{}",
+            label,
+            std::process::id()
+        ));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1097,7 +1262,12 @@ mod tests {
         FranchiseRecord {
             url: "http://example.com:9418".to_string(),
             token: Some("se=cret\nline".to_string()),
-            request: Request { pallet: Some("main".to_string()), only: vec!["docs".to_string(), "src/a b".to_string()], cache: false, repair: false },
+            request: Request {
+                pallet: Some("main".to_string()),
+                only: vec!["docs".to_string(), "src/a b".to_string()],
+                cache: false,
+                repair: false,
+            },
             genesis: Some("abc".to_string()),
             bundle: BundleState::Imported,
             attempt: Attempt::Failed,
@@ -1117,7 +1287,10 @@ mod tests {
     #[test]
     fn a_clone_failure_keeps_its_causes_way_out_unless_the_clones_step_is_it() {
         let failure = |code: RefusalCode| Failure {
-            request: Request::default(), phase: Phase::Fetch, cause_code: code.as_str().to_string(), retry: Retry::Unknown,
+            request: Request::default(),
+            phase: Phase::Fetch,
+            cause_code: code.as_str().to_string(),
+            retry: Retry::Unknown,
         };
         let message = |code: RefusalCode, step: &str| {
             let cause = String::from(CoreError::refusal(code, "The cause.", step));
@@ -1127,7 +1300,10 @@ mod tests {
             }
         };
 
-        assert!(message(RefusalCode::DurabilityTaint, "forklift heal").contains("(Next step: forklift heal)"));
+        assert!(
+            message(RefusalCode::DurabilityTaint, "forklift heal")
+                .contains("(Next step: forklift heal)")
+        );
         let repair = message(RefusalCode::HeadNotMaterializable, "forklift clone x dir --repair");
         assert!(repair.starts_with("The cause. The clone did not finish"), "{}", repair);
     }
@@ -1156,11 +1332,16 @@ mod tests {
         assert_eq!(FranchiseRecord::from_bytes(&full.to_bytes()), Ok(full));
 
         let bare = FranchiseRecord {
-            token: None, genesis: None, request: Request::default(), last_failure: None, ..record()
+            token: None,
+            genesis: None,
+            request: Request::default(),
+            last_failure: None,
+            ..record()
         };
         assert_eq!(FranchiseRecord::from_bytes(&bare.to_bytes()), Ok(bare));
 
-        let cache = FranchiseRecord { request: Request { cache: true, ..Request::default() }, ..record() };
+        let cache =
+            FranchiseRecord { request: Request { cache: true, ..Request::default() }, ..record() };
         assert_eq!(FranchiseRecord::from_bytes(&cache.to_bytes()), Ok(cache));
     }
 
@@ -1173,9 +1354,15 @@ mod tests {
         let text = String::from_utf8(record().to_bytes()).unwrap();
         assert!(text.contains("failure.cache=true\n"), "{}", text);
 
-        for torn in [text.replacen("failure.cache=true\n", "failure.cache=false\n", 1),
-                     text.replacen("failure.cache=true\n", "failure.cache=\n", 1)] {
-            assert!(matches!(FranchiseRecord::from_bytes(torn.as_bytes()), Err(MarkerError::Torn(_))), "{}", torn);
+        for torn in [
+            text.replacen("failure.cache=true\n", "failure.cache=false\n", 1),
+            text.replacen("failure.cache=true\n", "failure.cache=\n", 1),
+        ] {
+            assert!(
+                matches!(FranchiseRecord::from_bytes(torn.as_bytes()), Err(MarkerError::Torn(_))),
+                "{}",
+                torn
+            );
         }
     }
 
@@ -1187,7 +1374,8 @@ mod tests {
     fn a_resume_at_another_format_discards_the_kept_bundle() {
         let dir = temp_dir("resume-other-format");
         let bundles = dir.join(".forklift").join("bundles");
-        let partial = BundleState::Partial(PartialBundle { etag: "\"t\"".to_string(), total: 10, length: 4 });
+        let partial =
+            BundleState::Partial(PartialBundle { etag: "\"t\"".to_string(), total: 10, length: 4 });
         std::fs::create_dir_all(&bundles).unwrap();
         std::fs::write(bundles.join("partial"), b"abcdef").unwrap();
         let objects = dir.join(".forklift").join("objects");
@@ -1215,8 +1403,16 @@ mod tests {
         let entry = format!("format={}\n", warehouse_utils::WAREHOUSE_FORMAT);
         assert!(text.contains(&entry), "{}", text);
 
-        for torn in [text.replacen(&entry, "", 1), text.replacen(&entry, "format=one\n", 1), text.replacen(&entry, "format=\n", 1)] {
-            assert!(matches!(FranchiseRecord::from_bytes(torn.as_bytes()), Err(MarkerError::Torn(_))), "{}", torn);
+        for torn in [
+            text.replacen(&entry, "", 1),
+            text.replacen(&entry, "format=one\n", 1),
+            text.replacen(&entry, "format=\n", 1),
+        ] {
+            assert!(
+                matches!(FranchiseRecord::from_bytes(torn.as_bytes()), Err(MarkerError::Torn(_))),
+                "{}",
+                torn
+            );
         }
     }
 
@@ -1228,14 +1424,19 @@ mod tests {
     fn a_record_round_trips_each_bundle_state() {
         let partial = PartialBundle { etag: "\"a=b'c\"".to_string(), total: 1 << 40, length: 7 };
 
-        for bundle in [BundleState::None, BundleState::Imported, BundleState::Partial(partial.clone())] {
+        for bundle in
+            [BundleState::None, BundleState::Imported, BundleState::Partial(partial.clone())]
+        {
             let record = FranchiseRecord { bundle, ..record() };
             assert_eq!(FranchiseRecord::from_bytes(&record.to_bytes()), Ok(record));
         }
 
         // A kept download is read only whole and consistent: a missing field, a length past the
         // total, or a tag no download is kept under is a torn record, never `none`.
-        let text = String::from_utf8(FranchiseRecord { bundle: BundleState::Partial(partial), ..record() }.to_bytes()).unwrap();
+        let text = String::from_utf8(
+            FranchiseRecord { bundle: BundleState::Partial(partial), ..record() }.to_bytes(),
+        )
+        .unwrap();
         for torn in [
             text.replacen("bundle.length=7\n", "", 1),
             text.replacen("bundle.length=7\n", &format!("bundle.length={}\n", (1u64 << 40) + 1), 1),
@@ -1243,7 +1444,11 @@ mod tests {
             text.replacen("bundle=partial\n", "bundle=none\n", 1),
         ] {
             assert_ne!(torn, text);
-            assert!(matches!(FranchiseRecord::from_bytes(torn.as_bytes()), Err(MarkerError::Torn(_))), "{}", torn);
+            assert!(
+                matches!(FranchiseRecord::from_bytes(torn.as_bytes()), Err(MarkerError::Torn(_))),
+                "{}",
+                torn
+            );
         }
     }
 
@@ -1251,7 +1456,9 @@ mod tests {
     /// or when some of it was recorded under another.
     #[test]
     fn bundle_progress_is_an_import_or_more_bytes_recorded() {
-        let at = |etag: &str, length| BundleState::Partial(PartialBundle { etag: etag.to_string(), total: 10, length });
+        let at = |etag: &str, length| {
+            BundleState::Partial(PartialBundle { etag: etag.to_string(), total: 10, length })
+        };
 
         assert!(bundle_progressed(&BundleState::None, &BundleState::Imported));
         assert!(bundle_progressed(&at("\"a\"", 4), &BundleState::Imported));
@@ -1271,24 +1478,35 @@ mod tests {
         let bytes = record().to_bytes();
 
         // Cut short: torn.
-        assert!(matches!(FranchiseRecord::from_bytes(&bytes[..bytes.len() - 1]), Err(MarkerError::Torn(_))));
+        assert!(matches!(
+            FranchiseRecord::from_bytes(&bytes[..bytes.len() - 1]),
+            Err(MarkerError::Torn(_))
+        ));
 
         // Another version, and a field this build does not know: foreign.
         let body = String::from_utf8(record_utils::without_digest_line(&bytes).to_vec()).unwrap();
-        let other = record_utils::with_digest(body.replacen("/forklift-franchise 4", "/forklift-franchise 5", 1).into_bytes());
+        let other = record_utils::with_digest(
+            body.replacen("/forklift-franchise 4", "/forklift-franchise 5", 1).into_bytes(),
+        );
         assert!(matches!(FranchiseRecord::from_bytes(&other), Err(MarkerError::Foreign(_))));
 
         // A version-3 record, from before the record carried a digest, is foreign like any other.
         let undigested = body.replacen("/forklift-franchise 4", "/forklift-franchise 3", 1);
         assert_ne!(undigested.as_bytes(), &bytes[..]);
-        assert!(matches!(FranchiseRecord::from_bytes(undigested.as_bytes()), Err(MarkerError::Foreign(_))));
+        assert!(matches!(
+            FranchiseRecord::from_bytes(undigested.as_bytes()),
+            Err(MarkerError::Foreign(_))
+        ));
 
         let extra = record_utils::with_digest(format!("{}later=1\n", body).into_bytes());
         assert!(matches!(FranchiseRecord::from_bytes(&extra), Err(MarkerError::Foreign(_))));
 
         // Damage that still parses: torn, never read as true.
         let flipped = String::from_utf8(bytes.clone()).unwrap().replacen("url=", "url=x", 1);
-        assert!(matches!(FranchiseRecord::from_bytes(flipped.as_bytes()), Err(MarkerError::Torn(_))));
+        assert!(matches!(
+            FranchiseRecord::from_bytes(flipped.as_bytes()),
+            Err(MarkerError::Torn(_))
+        ));
     }
 
     #[test]
@@ -1311,14 +1529,25 @@ mod tests {
 
     #[test]
     fn failures_classify_by_code_and_by_transport() {
-        let violation = String::from(CoreError::refusal(RefusalCode::RemoteProtocolViolation, "bad", "report"));
-        assert_eq!(classify_failure(&violation), ("remote_protocol_violation".to_string(), Retry::Change));
+        let violation =
+            String::from(CoreError::refusal(RefusalCode::RemoteProtocolViolation, "bad", "report"));
+        assert_eq!(
+            classify_failure(&violation),
+            ("remote_protocol_violation".to_string(), Retry::Change)
+        );
 
-        let trust = String::from(CoreError::refusal(RefusalCode::TrustChanged, "changed", "verify"));
+        let trust =
+            String::from(CoreError::refusal(RefusalCode::TrustChanged, "changed", "verify"));
         assert_eq!(classify_failure(&trust), ("trust_changed".to_string(), Retry::Unknown));
 
-        assert_eq!(classify_failure("Timed out while fetching objects: the remote did not respond.").1, Retry::Same);
-        assert_eq!(classify_failure("Error while writing the bundle file: No space left on device").1, Retry::Unknown);
+        assert_eq!(
+            classify_failure("Timed out while fetching objects: the remote did not respond.").1,
+            Retry::Same
+        );
+        assert_eq!(
+            classify_failure("Error while writing the bundle file: No space left on device").1,
+            Retry::Unknown
+        );
     }
 
     #[test]
@@ -1370,7 +1599,11 @@ mod tests {
         file_utils::remove_file(forklift.join(".gitignore.tmp~1-0")).unwrap();
 
         // A record from another version is refused, never guessed at.
-        std::fs::write(record_path(&forklift), record_utils::with_digest(b"/forklift-franchise 9\n".to_vec())).unwrap();
+        std::fs::write(
+            record_path(&forklift),
+            record_utils::with_digest(b"/forklift-franchise 9\n".to_vec()),
+        )
+        .unwrap();
         assert!(admit(&dir).is_err());
 
         // A finished warehouse is not a clone to resume.
@@ -1406,19 +1639,31 @@ mod tests {
 
         let mut kept = list_names(&forklift).unwrap();
         kept.sort();
-        assert_eq!(kept, vec![".gitignore", "format.lock", "franchise", "lock", "objects"],
-            "the format lock is held across the sweep, and the token stays ignored");
+        assert_eq!(
+            kept,
+            vec![".gitignore", "format.lock", "franchise", "lock", "objects"],
+            "the format lock is held across the sweep, and the token stays ignored"
+        );
         assert_eq!(list_names(&dir).unwrap(), vec![".forklift"]);
         assert!(objects.join("ab/cdef.sig").exists(), "an anchored resume keeps its sidecars");
-        assert!(objects.join("pack/t.sigs").exists(), "an anchored resume keeps its signature tables");
+        assert!(
+            objects.join("pack/t.sigs").exists(),
+            "an anchored resume keeps its signature tables"
+        );
 
         // Unanchored: every signature goes too, sidecars and tables (FORK-333), and a finished
         // bundle is kept when asked.
         std::fs::create_dir_all(forklift.join("bundles")).unwrap();
         let unanchored = FranchiseRecord { genesis: None, ..record() };
-        assert_eq!(prepare_resume(&dir, Some(&unanchored), &BundleState::Imported), Ok(BundleState::Imported));
+        assert_eq!(
+            prepare_resume(&dir, Some(&unanchored), &BundleState::Imported),
+            Ok(BundleState::Imported)
+        );
         assert!(!objects.join("ab/cdef.sig").exists());
-        assert!(!objects.join("pack/t.sigs").exists(), "an unanchored resume removes the signature tables");
+        assert!(
+            !objects.join("pack/t.sigs").exists(),
+            "an unanchored resume removes the signature tables"
+        );
         assert!(objects.join("ab/cdef").exists());
         assert!(objects.join("pack/p.pack").exists());
         assert!(forklift.join("bundles").exists());
@@ -1438,7 +1683,8 @@ mod tests {
         let dir = temp_dir("resume-bundle");
         let forklift = dir.join(".forklift");
         let bundles = forklift.join("bundles");
-        let partial = BundleState::Partial(PartialBundle { etag: "\"t\"".to_string(), total: 10, length: 4 });
+        let partial =
+            BundleState::Partial(PartialBundle { etag: "\"t\"".to_string(), total: 10, length: 4 });
         let populate = |download: &[u8]| {
             std::fs::create_dir_all(&bundles).unwrap();
             std::fs::write(bundles.join("partial"), download).unwrap();
@@ -1449,18 +1695,31 @@ mod tests {
         populate(b"abcdef");
         assert_eq!(prepare_resume(&dir, Some(&record()), &partial), Ok(partial.clone()));
         assert_eq!(list_names(&bundles).unwrap(), vec!["partial"]);
-        assert_eq!(std::fs::read(bundles.join("partial")).unwrap(), b"abcd", "cut back to the synced length");
+        assert_eq!(
+            std::fs::read(bundles.join("partial")).unwrap(),
+            b"abcd",
+            "cut back to the synced length"
+        );
 
         populate(b"abc");
         assert_eq!(prepare_resume(&dir, Some(&record()), &partial), Ok(BundleState::None));
-        assert!(list_names(&bundles).unwrap().is_empty(), "a download shorter than recorded is dropped");
+        assert!(
+            list_names(&bundles).unwrap().is_empty(),
+            "a download shorter than recorded is dropped"
+        );
 
         populate(b"abcd");
-        assert_eq!(prepare_resume(&dir, Some(&record()), &BundleState::Imported), Ok(BundleState::Imported));
+        assert_eq!(
+            prepare_resume(&dir, Some(&record()), &BundleState::Imported),
+            Ok(BundleState::Imported)
+        );
         assert_eq!(list_names(&bundles).unwrap(), vec!["latest"]);
 
         populate(b"abcd");
-        assert_eq!(prepare_resume(&dir, Some(&record()), &BundleState::None), Ok(BundleState::None));
+        assert_eq!(
+            prepare_resume(&dir, Some(&record()), &BundleState::None),
+            Ok(BundleState::None)
+        );
         assert!(!bundles.exists());
 
         file_utils::remove_dir_all(&dir).ok();
@@ -1510,22 +1769,37 @@ mod tests {
         let mut repeats = record();
         repeats.last_failure.as_mut().unwrap().retry = Retry::Change;
         write(&forklift, &repeats).unwrap();
-        let keeps_advice = |torn: bool, next_step: &str| if torn {
-            assert!(next_step.contains("with the URL it was started with"), "torn: the free lock's step: {}", next_step);
-        } else {
-            assert!(next_step.contains("Running it unchanged fails the same way"),
-                "a failure that repeats keeps its advice to change the command: {}", next_step);
+        let keeps_advice = |torn: bool, next_step: &str| {
+            if torn {
+                assert!(
+                    next_step.contains("with the URL it was started with"),
+                    "torn: the free lock's step: {}",
+                    next_step
+                );
+            } else {
+                assert!(
+                    next_step.contains("Running it unchanged fails the same way"),
+                    "a failure that repeats keeps its advice to change the command: {}",
+                    next_step
+                );
+            }
         };
         for torn in [false, true] {
             if torn {
                 std::fs::write(record_path(&forklift), b"torn").unwrap();
             }
-            assert!(!running(gate(&dir)), "torn {}: a lock nothing holds is not a running clone", torn);
+            assert!(
+                !running(gate(&dir)),
+                "torn {}: a lock nothing holds is not a running clone",
+                torn
+            );
             let held = std::fs::OpenOptions::new().read(true).write(true).open(&lock).unwrap();
             held.try_lock().unwrap();
             let result = gate(&dir);
             drop(held);
-            let Err(CoreError::Refusal { next_step, .. }) = &result else { panic!("expected a refusal, got {:?}", result) };
+            let Err(CoreError::Refusal { next_step, .. }) = &result else {
+                panic!("expected a refusal, got {:?}", result)
+            };
             keeps_advice(torn, next_step);
             assert!(running(result), "torn {}: a held lock is a running clone", torn);
 
@@ -1541,35 +1815,58 @@ mod tests {
                 let restore: Box<dyn Fn()> = if fault == "folder" {
                     file_utils::remove_file(&lock).unwrap();
                     std::fs::create_dir(&lock).unwrap();
-                    Box::new(|| { file_utils::remove_dir(&lock).unwrap(); std::fs::write(&lock, b"").unwrap(); })
+                    Box::new(|| {
+                        file_utils::remove_dir(&lock).unwrap();
+                        std::fs::write(&lock, b"").unwrap();
+                    })
                 } else {
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;
-                        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+                        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000))
+                            .unwrap();
                     }
                     Box::new(|| {
                         #[cfg(unix)]
                         {
                             use std::os::unix::fs::PermissionsExt;
-                            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o644)).unwrap();
+                            std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o644))
+                                .unwrap();
                         }
                     })
                 };
                 let opens = std::fs::File::open(&lock).is_ok();
                 let result = gate(&dir);
                 restore();
-                assert!(fault == "folder" || !opens, "{}: the sidecar must not open (not run as root)", fault);
+                assert!(
+                    fault == "folder" || !opens,
+                    "{}: the sidecar must not open (not run as root)",
+                    fault
+                );
                 match result {
                     Err(CoreError::Refusal { message, next_step, .. }) => {
-                        assert!(!next_step.contains("still running holds its lock") && !next_step.to_lowercase().contains("remov"),
-                            "torn {}, {}: an unusable lock file is not a running clone: {}", torn, fault, next_step);
-                        assert!(next_step.contains("Its lock cannot be checked") && next_step.contains(&*lock.to_string_lossy()),
-                            "torn {}, {}: the next step names the fault and the lock file: {}", torn, fault, next_step);
+                        assert!(
+                            !next_step.contains("still running holds its lock")
+                                && !next_step.to_lowercase().contains("remov"),
+                            "torn {}, {}: an unusable lock file is not a running clone: {}",
+                            torn,
+                            fault,
+                            next_step
+                        );
+                        assert!(
+                            next_step.contains("Its lock cannot be checked")
+                                && next_step.contains(&*lock.to_string_lossy()),
+                            "torn {}, {}: the next step names the fault and the lock file: {}",
+                            torn,
+                            fault,
+                            next_step
+                        );
                         keeps_advice(torn, &next_step);
                         assert!(torn || message.contains("its last attempt failed"), "{}", message);
                     }
-                    other => panic!("torn {}, {}: expected a refusal, got {:?}", torn, fault, other),
+                    other => {
+                        panic!("torn {}, {}: expected a refusal, got {:?}", torn, fault, other)
+                    }
                 }
             }
         }
@@ -1590,14 +1887,22 @@ mod tests {
 
     #[test]
     fn the_resume_command_quotes_what_a_shell_would_split() {
-        let request = Request { pallet: Some("it's".to_string()), only: vec!["a b".to_string(), "docs".to_string()], cache: false, repair: false };
+        let request = Request {
+            pallet: Some("it's".to_string()),
+            only: vec!["a b".to_string(), "docs".to_string()],
+            cache: false,
+            repair: false,
+        };
         assert_eq!(
             resume_command("http://h:1", "/tmp/my dir", &request),
             "forklift clone http://h:1 '/tmp/my dir' --pallet 'it'\\''s' --only 'a b' --only docs"
         );
 
         let request = Request { cache: true, ..Request::default() };
-        assert_eq!(resume_command("http://h:1", "d", &request), "forklift clone http://h:1 d --cache");
+        assert_eq!(
+            resume_command("http://h:1", "d", &request),
+            "forklift clone http://h:1 d --cache"
+        );
     }
 
     #[test]
@@ -1608,13 +1913,23 @@ mod tests {
         let target = root.join("a/b/c");
         claim(&target, &record()).unwrap();
         assert_eq!(read(&target.join(FOLDER_NAME_FORKLIFT_ROOT)), Ok(Some(record())));
-        assert!(target.join(FOLDER_NAME_FORKLIFT_ROOT).join(".gitignore").is_file(), "the record, which can hold a token, is placed already ignored");
-        assert_eq!(list_names(&target).unwrap(), vec![std::ffi::OsString::from(FOLDER_NAME_FORKLIFT_ROOT)],
-            "nothing but the claimed folder: the staging name is gone");
+        assert!(
+            target.join(FOLDER_NAME_FORKLIFT_ROOT).join(".gitignore").is_file(),
+            "the record, which can hold a token, is placed already ignored"
+        );
+        assert_eq!(
+            list_names(&target).unwrap(),
+            vec![std::ffi::OsString::from(FOLDER_NAME_FORKLIFT_ROOT)],
+            "nothing but the claimed folder: the staging name is gone"
+        );
 
         let second = claim(&target, &record());
         assert!(second.unwrap_err().contains("claimed by another clone"));
-        assert_eq!(read(&target.join(FOLDER_NAME_FORKLIFT_ROOT)), Ok(Some(record())), "the winner's record stands");
+        assert_eq!(
+            read(&target.join(FOLDER_NAME_FORKLIFT_ROOT)),
+            Ok(Some(record())),
+            "the winner's record stands"
+        );
 
         // A pre-existing empty target, and one holding a stopped claim's staging folder.
         let empty = root.join("empty");
@@ -1640,9 +1955,15 @@ mod tests {
         std::fs::create_dir_all(target.join(FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
 
         assert!(claim(&target, &record()).is_err());
-        assert_eq!(read(&target.join(FOLDER_NAME_FORKLIFT_ROOT)), Ok(None), "the existing folder is untouched");
-        assert!(list_names(&target).unwrap().iter().all(|name| !is_staging_leftover(name)),
-            "a refused claim removes its staging folder");
+        assert_eq!(
+            read(&target.join(FOLDER_NAME_FORKLIFT_ROOT)),
+            Ok(None),
+            "the existing folder is untouched"
+        );
+        assert!(
+            list_names(&target).unwrap().iter().all(|name| !is_staging_leftover(name)),
+            "a refused claim removes its staging folder"
+        );
 
         let _ = file_utils::remove_dir_all(&root);
     }
@@ -1684,7 +2005,8 @@ mod tests {
 
         let linked = root.join("linked");
         std::fs::create_dir_all(&linked).unwrap();
-        std::os::unix::fs::symlink(&outside_forklift, linked.join(FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+        std::os::unix::fs::symlink(&outside_forklift, linked.join(FOLDER_NAME_FORKLIFT_ROOT))
+            .unwrap();
         assert!(admit(&linked).is_err());
         assert!(prepare_resume(&linked, Some(&record()), &BundleState::None).is_err());
         assert!(outside_forklift.join("refs").is_dir());
@@ -1697,7 +2019,10 @@ mod tests {
         std::fs::create_dir_all(forklift.join("bundles")).unwrap();
         std::fs::write(forklift.join("bundles/latest"), b"x").unwrap();
         // The store is discarded, so the import it held is not kept.
-        assert_eq!(prepare_resume(&store_linked, Some(&record()), &BundleState::Imported), Ok(BundleState::None));
+        assert_eq!(
+            prepare_resume(&store_linked, Some(&record()), &BundleState::Imported),
+            Ok(BundleState::None)
+        );
         assert!(std::fs::symlink_metadata(forklift.join(FOLDER_NAME_OBJECTS_ROOT)).is_err());
 
         let fan_out_linked = root.join("fan-out-linked");
@@ -1705,8 +2030,10 @@ mod tests {
         std::fs::create_dir_all(&objects).unwrap();
         std::os::unix::fs::symlink(outside.join("ab"), objects.join("ab")).unwrap();
         let removed_from = remove_in_store(
-            &fan_out_linked.join(FOLDER_NAME_FORKLIFT_ROOT), Path::new("objects/ab/cdef")
-        ).unwrap();
+            &fan_out_linked.join(FOLDER_NAME_FORKLIFT_ROOT),
+            Path::new("objects/ab/cdef"),
+        )
+        .unwrap();
         assert_eq!(removed_from, objects);
         assert!(std::fs::symlink_metadata(objects.join("ab")).is_err());
 
@@ -1721,7 +2048,8 @@ mod tests {
     #[test]
     fn the_gate_refuses_what_it_cannot_check() {
         let root = temp_dir("gate-unreadable");
-        std::fs::create_dir_all(root.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_FRANCHISE)).unwrap();
+        std::fs::create_dir_all(root.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_FRANCHISE))
+            .unwrap();
 
         match gate(&root) {
             Err(CoreError::Refusal { code: RefusalCode::CloneIncomplete, message, .. }) => {

@@ -47,14 +47,16 @@ use serde::{Deserialize, Serialize};
 use forklift_core::enums::object_type::ObjectType;
 use forklift_core::model::remote::{ServedRedaction, ServedRedactionState};
 use forklift_core::util::applied_redactions;
-use forklift_core::util::pallet_utils::{PalletNamespace, PalletRef};
-use forklift_core::util::redaction_utils::{self, HoldingWalk, Redaction, WalkObjects, WalkProgress, REDACTIONS_PALLET_NAME};
 use forklift_core::util::object_utils;
+use forklift_core::util::pallet_utils::{PalletNamespace, PalletRef};
+use forklift_core::util::redaction_utils::{
+    self, HoldingWalk, REDACTIONS_PALLET_NAME, Redaction, WalkObjects, WalkProgress,
+};
 
-use super::withholding::Withholding;
 use super::Head;
+use super::withholding::Withholding;
 use crate::error::{HeadError, HeadResult};
-use crate::scratch::{forget_object, materialize_state, MirroredObjects, Mirror, Scratch};
+use crate::scratch::{Mirror, MirroredObjects, Scratch, forget_object, materialize_state};
 use crate::store::{ItemKey, ItemWrite, ObjectStore, RedactionWrite, RefListing, RefStore};
 
 /// The version of the redaction item's record this build writes and reads.
@@ -91,7 +93,8 @@ impl Recorded {
 
     /// Every recorded hash, sorted.
     fn hashes(&self) -> Vec<String> {
-        let mut hashes: Vec<String> = self.readable.keys().chain(self.unreadable.iter()).cloned().collect();
+        let mut hashes: Vec<String> =
+            self.readable.keys().chain(self.unreadable.iter()).cloned().collect();
         hashes.sort();
         hashes
     }
@@ -223,7 +226,8 @@ impl Budget {
     /// Whether the invocation's time, less `REDACTION_ANSWER_RESERVE`, is not yet spent.
     pub(super) fn timely(&self) -> bool {
         self.deadline.is_none_or(|deadline| {
-            deadline.duration_since(SystemTime::now()).unwrap_or_default() > super::REDACTION_ANSWER_RESERVE
+            deadline.duration_since(SystemTime::now()).unwrap_or_default()
+                > super::REDACTION_ANSWER_RESERVE
         })
     }
 
@@ -283,7 +287,11 @@ fn remaining_name(hash: &str) -> String {
 
 /// The name of the work object holding the walk of `seen` for the redaction of `hash`.
 fn walk_name(hash: &str, seen: &Seen) -> String {
-    format!("{}walk-{}", work_prefix(hash), object_utils::hash_object_bytes(format!("{}\n{}", seen.pallet, seen.head).as_bytes()))
+    format!(
+        "{}walk-{}",
+        work_prefix(hash),
+        object_utils::hash_object_bytes(format!("{}\n{}", seen.pallet, seen.head).as_bytes())
+    )
 }
 
 /// The record `stored` holds, for the redaction of `hash`.
@@ -306,12 +314,15 @@ fn decode_record(hash: &str, stored: &str) -> Result<Record, String> {
         ));
     }
 
-    serde_json::from_str(stored).map_err(|error| format!("The redaction item for {} cannot be read: {}", hash, error))
+    serde_json::from_str(stored)
+        .map_err(|error| format!("The redaction item for {} cannot be read: {}", hash, error))
 }
 
 /// The record as the JSON the item stores.
 fn encode_record(record: &Record) -> HeadResult<String> {
-    serde_json::to_string(record).map_err(|error| HeadError::internal(format!("encoding a redaction item failed: {}", error)))
+    serde_json::to_string(record).map_err(|error| {
+        HeadError::internal(format!("encoding a redaction item failed: {}", error))
+    })
 }
 
 /// A work object's bytes as `T`, checked for [`WORK_VERSION`]. A work object holds no verdict, so
@@ -366,7 +377,10 @@ pub(super) fn epoch_seconds(time: SystemTime) -> u64 {
 ///
 /// # Returns
 /// * `Err(String)` - The object could not be read, or its header could not be parsed.
-fn stored_type<O: ObjectStore + ?Sized>(objects: &O, hash: &str) -> Result<Option<ObjectType>, String> {
+fn stored_type<O: ObjectStore + ?Sized>(
+    objects: &O,
+    hash: &str,
+) -> Result<Option<ObjectType>, String> {
     let Some(bytes) = objects.get(hash)? else {
         return Ok(None);
     };
@@ -496,18 +510,27 @@ pub fn is_applied<R: RefStore + ?Sized>(refs: &R, hash: &str) -> Result<bool, St
 /// The record of the redaction of `hash`, when its item records it applied.
 fn applied_record<R: RefStore + ?Sized>(refs: &R, hash: &str) -> Result<Option<Record>, String> {
     match refs.get_redaction(hash)? {
-        Some(stored) => Ok(Some(decode_record(hash, &stored)?).filter(|record| record.applied_at.is_some())),
+        Some(stored) => {
+            Ok(Some(decode_record(hash, &stored)?).filter(|record| record.applied_at.is_some()))
+        }
         None => Ok(None),
     }
 }
 
 /// The item state of a record of this shape, exactly as the judge writes it: what the AWS format
 /// fixture freezes. `holders` are `(pallet, head)` pairs, the pallet by its wire reference.
-pub fn record_state(scan_complete: bool, holders: &[(String, String)], applied_at: Option<u64>) -> String {
+pub fn record_state(
+    scan_complete: bool,
+    holders: &[(String, String)],
+    applied_at: Option<u64>,
+) -> String {
     let record = Record {
         version: RECORD_VERSION,
         scan_complete,
-        holders: holders.iter().map(|(pallet, head)| Seen { pallet: pallet.clone(), head: head.clone() }).collect(),
+        holders: holders
+            .iter()
+            .map(|(pallet, head)| Seen { pallet: pallet.clone(), head: head.clone() })
+            .collect(),
         applied_at,
         never_applies: false,
         scan: 0,
@@ -547,7 +570,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         let cache = RECORDED.get_or_init(|| Mutex::new(HashMap::new()));
 
-        if let Some(recorded) = cache.lock().map_err(|e| HeadError::internal(e.to_string()))?.get(&head) {
+        if let Some(recorded) =
+            cache.lock().map_err(|e| HeadError::internal(e.to_string()))?.get(&head)
+        {
             return Ok(Arc::clone(recorded));
         }
 
@@ -560,13 +585,18 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             .map_err(HeadError::internal)?;
 
         let recorded = Arc::new(Recorded {
-            readable: read.redactions.into_iter()
+            readable: read
+                .redactions
+                .into_iter()
                 .map(|attributed| (attributed.redaction.hash.clone(), attributed.redaction))
                 .collect(),
             unreadable: read.unreadable.into_iter().map(|unreadable| unreadable.hash).collect(),
         });
 
-        cache.lock().map_err(|e| HeadError::internal(e.to_string()))?.insert(head, Arc::clone(&recorded));
+        cache
+            .lock()
+            .map_err(|e| HeadError::internal(e.to_string()))?
+            .insert(head, Arc::clone(&recorded));
 
         Ok(recorded)
     }
@@ -622,7 +652,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     pub(super) fn refuse_redacted(&self, hashes: &[String]) -> HeadResult<()> {
         let verdicts = self.judge_hashes(hashes)?;
 
-        if let Some(hash) = hashes.iter().find(|hash| matches!(verdicts.get(*hash), Some(Verdict::Applied { .. }))) {
+        if let Some(hash) =
+            hashes.iter().find(|hash| matches!(verdicts.get(*hash), Some(Verdict::Applied { .. })))
+        {
             return Err(HeadError::gone(applied_redactions::served_refusal(hash)));
         }
 
@@ -641,7 +673,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// attempt of the commit promoted after the redaction's sweep is deleted too. Reads only the
     /// items, and applies nothing. A redaction is answered `410`, winning over a withhold's `451`,
     /// since it is for good.
-    pub(super) fn refuse_applied_staged(&self, session: &str, hashes: &[String], withholding: &Withholding) -> HeadResult<()> {
+    pub(super) fn refuse_applied_staged(
+        &self,
+        session: &str,
+        hashes: &[String],
+        withholding: &Withholding,
+    ) -> HeadResult<()> {
         self.refuse_applied(session, hashes, withholding)
     }
 
@@ -653,11 +690,21 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// does not record yet applies only after them, and its own deletion finds their objects. A
     /// withhold the listing `withholding` holds no item of was added after the commit listed them,
     /// and its own deletion finds the promoted copy.
-    pub(super) fn refuse_applied_promoted(&self, session: &str, promoted: &[String], withholding: &Withholding) -> HeadResult<()> {
+    pub(super) fn refuse_applied_promoted(
+        &self,
+        session: &str,
+        promoted: &[String],
+        withholding: &Withholding,
+    ) -> HeadResult<()> {
         self.refuse_applied(session, promoted, withholding)
     }
 
-    fn refuse_applied(&self, session: &str, hashes: &[String], withholding: &Withholding) -> HeadResult<()> {
+    fn refuse_applied(
+        &self,
+        session: &str,
+        hashes: &[String],
+        withholding: &Withholding,
+    ) -> HeadResult<()> {
         let recorded = self.recorded()?;
         let mut redacted = None;
         let mut withheld = None;
@@ -672,7 +719,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 continue;
             }
 
-            match delete_if_applied(&self.objects, &self.refs, session, hash).map_err(HeadError::internal)? {
+            match delete_if_applied(&self.objects, &self.refs, session, hash)
+                .map_err(HeadError::internal)?
+            {
                 AppliedCopies::Unapplied => {}
                 AppliedCopies::Withheld => {
                     withheld.get_or_insert(hash);
@@ -713,15 +762,18 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             self.advance_round_logged();
         }
 
-        Ok(hashes.into_iter().map(|hash| {
-            let state = match verdicts.get(&hash) {
-                Some(Verdict::Applied { deleted: true }) => ServedRedactionState::Deleted,
-                Some(Verdict::Applied { deleted: false }) => ServedRedactionState::DeletionOwed,
-                _ => ServedRedactionState::Pending,
-            };
+        Ok(hashes
+            .into_iter()
+            .map(|hash| {
+                let state = match verdicts.get(&hash) {
+                    Some(Verdict::Applied { deleted: true }) => ServedRedactionState::Deleted,
+                    Some(Verdict::Applied { deleted: false }) => ServedRedactionState::DeletionOwed,
+                    _ => ServedRedactionState::Pending,
+                };
 
-            ServedRedaction { hash, state }
-        }).collect())
+                ServedRedaction { hash, state }
+            })
+            .collect())
     }
 
     /// After a committed write: judge every recorded redaction, as best effort and within the
@@ -730,7 +782,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// and the next request for the content judges it anyway.
     pub(super) fn judge_after_write(&self) {
         if let Err(error) = self.served_redactions() {
-            eprintln!("forklift-aws-lambda: judging redactions after a write failed: {}", error.message);
+            eprintln!(
+                "forklift-aws-lambda: judging redactions after a write failed: {}",
+                error.message
+            );
         }
     }
 
@@ -742,14 +797,17 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         let scratch = self.scratch().map_err(HeadError::internal)?;
 
-        scratch
-            .scoped(|| forget_object(hash))
-            .map_err(HeadError::internal)
+        scratch.scoped(|| forget_object(hash)).map_err(HeadError::internal)
     }
 
     /// Where `redaction` stands: read its item, start or advance its scan, check its holders, and
     /// apply it when nothing holds it.
-    fn judge(&self, redaction: &Redaction, budget: &mut Budget, listing: &mut Option<RefListing>) -> HeadResult<Verdict> {
+    fn judge(
+        &self,
+        redaction: &Redaction,
+        budget: &mut Budget,
+        listing: &mut Option<RefListing>,
+    ) -> HeadResult<Verdict> {
         let hash = &redaction.hash;
 
         let lost = budget.lost;
@@ -782,10 +840,19 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 let owed = !record.swept || (late && !record.deleted);
 
                 if owed && budget.timely() {
-                    match self.sweep(hash, stored.as_deref().unwrap_or_default(), &record, late, budget) {
+                    match self.sweep(
+                        hash,
+                        stored.as_deref().unwrap_or_default(),
+                        &record,
+                        late,
+                        budget,
+                    ) {
                         Ok(deleted) => return Ok(Verdict::Applied { deleted }),
                         Err(error) => {
-                            eprintln!("forklift-aws-lambda: the copies of applied redaction {} were not deleted: {}", hash, error);
+                            eprintln!(
+                                "forklift-aws-lambda: the copies of applied redaction {} were not deleted: {}",
+                                hash, error
+                            );
                         }
                     }
                 }
@@ -825,8 +892,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 Holding::Advanced { holder, head } => {
                     let advanced = Seen { pallet: holder.pallet.clone(), head };
                     let next = Record {
-                        holders: record.holders.iter()
-                            .map(|seen| if *seen == holder { advanced.clone() } else { seen.clone() })
+                        holders: record
+                            .holders
+                            .iter()
+                            .map(
+                                |seen| {
+                                    if *seen == holder { advanced.clone() } else { seen.clone() }
+                                },
+                            )
                             .collect(),
                         ..record
                     };
@@ -844,7 +917,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                     let next = Record {
                         scan,
                         scan_complete: false,
-                        holders: record.holders.iter().filter(|seen| **seen != holder).cloned().collect(),
+                        holders: record
+                            .holders
+                            .iter()
+                            .filter(|seen| **seen != holder)
+                            .cloned()
+                            .collect(),
                         ..record
                     };
 
@@ -890,25 +968,48 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// listing shows was written after the redaction could refuse it, or is judged by the walk.
     fn start_scan(&self, hash: &str, budget: &mut Budget) -> HeadResult<()> {
         let listing = self.refs.list_refs().map_err(HeadError::internal)?;
-        let pallets: Vec<Seen> = listing.live.iter().chain(listing.tombstones.iter())
+        let pallets: Vec<Seen> = listing
+            .live
+            .iter()
+            .chain(listing.tombstones.iter())
             .map(|(pallet, head)| Seen { pallet: pallet.to_wire(), head: head.clone() })
             .collect();
 
         self.put_remaining(hash, 0, &pallets)?;
 
-        let record = Record { version: RECORD_VERSION, scan_complete: false, holders: Vec::new(), applied_at: None, never_applies: false, scan: 0, swept: false, recipe: false, recipe_deleted: false, deleted: false, lease_until: None };
+        let record = Record {
+            version: RECORD_VERSION,
+            scan_complete: false,
+            holders: Vec::new(),
+            applied_at: None,
+            never_applies: false,
+            scan: 0,
+            swept: false,
+            recipe: false,
+            recipe_deleted: false,
+            deleted: false,
+            lease_until: None,
+        };
         // Lost to another request's start: the judge reads its item instead.
         self.write_record(hash, &record, None, budget).map(|_| ())
     }
 
     /// Walk the scan of `redaction` on from where it stopped, within `budget`.
-    fn advance_scan(&self, redaction: &Redaction, stored: &str, record: &Record, budget: &mut Budget) -> HeadResult<Advance> {
+    fn advance_scan(
+        &self,
+        redaction: &Redaction,
+        stored: &str,
+        record: &Record,
+        budget: &mut Budget,
+    ) -> HeadResult<Advance> {
         let hash = &redaction.hash;
 
-        let remaining = match self.objects.work_get(&remaining_name(hash)).map_err(HeadError::internal)? {
-            Some(bytes) => decode_work::<Remaining>(&bytes).filter(|remaining| remaining.scan == record.scan),
-            None => None,
-        };
+        let remaining =
+            match self.objects.work_get(&remaining_name(hash)).map_err(HeadError::internal)? {
+                Some(bytes) => decode_work::<Remaining>(&bytes)
+                    .filter(|remaining| remaining.scan == record.scan),
+                None => None,
+            };
 
         // A list is missing while a rescan's record has landed and its list is not yet saved, or
         // once lost to a crash; one of another scan was saved over this one's by a request that
@@ -916,7 +1017,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // after the redaction was recorded, so walking it is only extra work.
         let Some(mut remaining) = remaining else {
             let listing = self.refs.list_refs().map_err(HeadError::internal)?;
-            let pallets: Vec<Seen> = listing.live.iter().chain(listing.tombstones.iter())
+            let pallets: Vec<Seen> = listing
+                .live
+                .iter()
+                .chain(listing.tombstones.iter())
                 .map(|(pallet, head)| Seen { pallet: pallet.to_wire(), head: head.clone() })
                 .collect();
             self.put_remaining(hash, record.scan, &pallets)?;
@@ -929,7 +1033,15 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         // Pallets walked off `remaining` since it was last saved. The list is saved again once,
         // on every way out of the walk, an error's included, so what this request walked is kept.
         let mut walked = false;
-        let outcome = self.walk_remaining(&scratch, redaction, stored, record, budget, &mut remaining.pallets, &mut walked);
+        let outcome = self.walk_remaining(
+            &scratch,
+            redaction,
+            stored,
+            record,
+            budget,
+            &mut remaining.pallets,
+            &mut walked,
+        );
 
         if walked {
             let saved = self.put_remaining(hash, record.scan, &remaining.pallets);
@@ -972,10 +1084,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
             let names = match walk {
                 Ok(Some(names)) => names,
-                Ok(None) => return Ok(Advance::Stopped(format!(
-                    "The scan of the pallets that may hold the redaction of {} has not finished yet.",
-                    hash
-                ))),
+                Ok(None) => {
+                    return Ok(Advance::Stopped(format!(
+                        "The scan of the pallets that may hold the redaction of {} has not finished yet.",
+                        hash
+                    )));
+                }
                 Err(why) => return Ok(Advance::Stopped(why)),
             };
 
@@ -1023,7 +1137,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         budget: &mut Budget,
     ) -> HeadResult<(Result<Option<bool>, String>, bool)> {
         let name = walk_name(&redaction.hash, seen);
-        let meta = PalletRef::parse(&seen.pallet).map_err(HeadError::internal)?.namespace == PalletNamespace::Meta;
+        let meta = PalletRef::parse(&seen.pallet).map_err(HeadError::internal)?.namespace
+            == PalletNamespace::Meta;
 
         let saved = self.objects.work_get(&name).map_err(HeadError::internal)?;
         let resumed = saved.is_some();
@@ -1031,9 +1146,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let mut walk = saved
             .and_then(|bytes| decode_work::<SavedWalk>(&bytes).map(|saved| saved.walk))
             .unwrap_or_else(|| match meta {
-            true => HoldingWalk::of_history(&seen.head),
-            false => HoldingWalk::of_tree(&seen.head),
-        });
+                true => HoldingWalk::of_history(&seen.head),
+                false => HoldingWalk::of_tree(&seen.head),
+            });
 
         let stepped: Result<Option<bool>, String> = scratch.scoped(|| {
             let objects = MirroredObjects::new(&self.objects);
@@ -1055,7 +1170,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             Ok(Some(names)) => Ok((Ok(Some(names)), resumed)),
             stopped => {
                 let saved = serde_json::to_vec(&SavedWalk { version: WORK_VERSION, walk })
-                    .map_err(|error| HeadError::internal(format!("encoding a redaction walk failed: {}", error)))?;
+                    .map_err(|error| {
+                        HeadError::internal(format!("encoding a redaction walk failed: {}", error))
+                    })?;
                 self.objects.work_put(&name, &saved).map_err(HeadError::internal)?;
 
                 let walk = stopped.map(|_| None).map_err(|why| format!(
@@ -1069,10 +1186,17 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     }
 
     /// What a complete scan's holders say against `listing`, the pallet items now.
-    fn holding(&self, record: &Record, listing: &RefListing, budget: &mut Budget) -> HeadResult<Holding> {
+    fn holding(
+        &self,
+        record: &Record,
+        listing: &RefListing,
+        budget: &mut Budget,
+    ) -> HeadResult<Holding> {
         for holder in &record.holders {
             let pallet = PalletRef::parse(&holder.pallet).map_err(HeadError::internal)?;
-            let carries = |heads: &[(PalletRef, String)]| heads.iter().any(|(each, head)| *each == pallet && *head == holder.head);
+            let carries = |heads: &[(PalletRef, String)]| {
+                heads.iter().any(|(each, head)| *each == pallet && *head == holder.head)
+            };
 
             if pallet.namespace == PalletNamespace::User {
                 if carries(&listing.live) || carries(&listing.tombstones) {
@@ -1090,12 +1214,18 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             }
 
             match self.descends(current, &holder.head, budget)? {
-                Ok(Some(true)) => return Ok(Holding::Advanced { holder: holder.clone(), head: current.clone() }),
-                Ok(Some(false)) => return Ok(Holding::Rescan { holder: holder.clone(), head: current.clone() }),
-                Ok(None) => return Ok(Holding::Stopped(format!(
-                    "Whether meta pallet {} still holds a redaction has not been checked yet.",
-                    holder.pallet
-                ))),
+                Ok(Some(true)) => {
+                    return Ok(Holding::Advanced { holder: holder.clone(), head: current.clone() });
+                }
+                Ok(Some(false)) => {
+                    return Ok(Holding::Rescan { holder: holder.clone(), head: current.clone() });
+                }
+                Ok(None) => {
+                    return Ok(Holding::Stopped(format!(
+                        "Whether meta pallet {} still holds a redaction has not been checked yet.",
+                        holder.pallet
+                    )));
+                }
                 Err(why) => return Ok(Holding::Stopped(why)),
             }
         }
@@ -1109,7 +1239,12 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// * `Ok(Ok(Some(bool)))` - Whether it does.
     /// * `Ok(Ok(None))`       - The budget ran out first.
     /// * `Ok(Err(why))`       - A parcel could not be read.
-    fn descends(&self, head: &str, ancestor: &str, budget: &mut Budget) -> HeadResult<Result<Option<bool>, String>> {
+    fn descends(
+        &self,
+        head: &str,
+        ancestor: &str,
+        budget: &mut Budget,
+    ) -> HeadResult<Result<Option<bool>, String>> {
         let scratch = self.scratch().map_err(HeadError::internal)?;
 
         Ok(scratch.scoped(|| {
@@ -1169,14 +1304,22 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// * `Ok(bool)`       - Whether the deletion is done; `false` too while another request holds
     ///                      the lease.
     /// * `Err(HeadError)` - A read or a delete failed: the deletion stays owed.
-    fn sweep(&self, hash: &str, stored: &str, record: &Record, late: bool, budget: &mut Budget) -> HeadResult<bool> {
+    fn sweep(
+        &self,
+        hash: &str,
+        stored: &str,
+        record: &Record,
+        late: bool,
+        budget: &mut Budget,
+    ) -> HeadResult<bool> {
         let now = epoch_seconds(SystemTime::now());
 
         if record.lease_until.is_some_and(|until| until > now) {
             return Ok(record.deleted);
         }
 
-        let until = budget.deadline.map_or(now + INVOCATION_CEILING, epoch_seconds) + SWEEP_LEASE_MARGIN;
+        let until =
+            budget.deadline.map_or(now + INVOCATION_CEILING, epoch_seconds) + SWEEP_LEASE_MARGIN;
         let leased = Record { lease_until: Some(until), ..record.clone() };
 
         if !self.write_record(hash, &leased, Some(stored), budget)? {
@@ -1198,7 +1341,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         };
         // Lost, the lease simply runs out and the next request after it deletes again. Until
         // then the item says what it said, so this request reports that too.
-        let written = self.write_record_journaling(hash, &next, Some(&stored), found_recipe, budget)?;
+        let written =
+            self.write_record_journaling(hash, &next, Some(&stored), found_recipe, budget)?;
 
         swept.map(|_| if written { next.done() } else { record.done() })
     }
@@ -1221,7 +1365,8 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         }
 
         if let Some(applied_at) = late {
-            let cutoff = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(response_cutoff(applied_at));
+            let cutoff = SystemTime::UNIX_EPOCH
+                + std::time::Duration::from_secs(response_cutoff(applied_at));
             self.objects.delete_responses_before(cutoff).map_err(HeadError::internal)?;
             self.objects.work_delete_under(&work_prefix(hash)).map_err(HeadError::internal)?;
         }
@@ -1231,8 +1376,14 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
     /// Save `pallets` as the pallets the scan of `hash` has still to walk.
     fn put_remaining(&self, hash: &str, scan: u64, pallets: &[Seen]) -> HeadResult<()> {
-        let bytes = serde_json::to_vec(&Remaining { version: WORK_VERSION, scan, pallets: pallets.to_vec() })
-            .map_err(|error| HeadError::internal(format!("encoding a redaction scan failed: {}", error)))?;
+        let bytes = serde_json::to_vec(&Remaining {
+            version: WORK_VERSION,
+            scan,
+            pallets: pallets.to_vec(),
+        })
+        .map_err(|error| {
+            HeadError::internal(format!("encoding a redaction scan failed: {}", error))
+        })?;
 
         self.objects.work_put(&remaining_name(hash), &bytes).map_err(HeadError::internal)
     }
@@ -1244,7 +1395,13 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// * `Ok(false)`      - The item moved, or the write's fate is unknown: read it again.
     /// * `Err(HeadError)` - The write failed, or the warehouse's format moved to one this build
     ///                      does not serve.
-    fn write_record(&self, hash: &str, record: &Record, expected: Option<&str>, budget: &mut Budget) -> HeadResult<bool> {
+    fn write_record(
+        &self,
+        hash: &str,
+        record: &Record,
+        expected: Option<&str>,
+        budget: &mut Budget,
+    ) -> HeadResult<bool> {
         self.write_record_journaling(hash, record, expected, false, budget)
     }
 
@@ -1263,11 +1420,18 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
         let mut writes = vec![ItemWrite { key: ItemKey::Redaction(hash), state: &state, expected }];
 
         let ledger = match journal {
-            true => Some(super::chunks::journal(&self.refs, hash, record.applied_at.unwrap_or_default()).map_err(HeadError::internal)?),
+            true => Some(
+                super::chunks::journal(&self.refs, hash, record.applied_at.unwrap_or_default())
+                    .map_err(HeadError::internal)?,
+            ),
             false => None,
         };
         if let Some((expected, state)) = &ledger {
-            writes.push(ItemWrite { key: ItemKey::ChunkLedger, state, expected: expected.as_deref() });
+            writes.push(ItemWrite {
+                key: ItemKey::ChunkLedger,
+                state,
+                expected: expected.as_deref(),
+            });
         }
 
         self.write_items(&writes, budget)
@@ -1281,7 +1445,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// * `Ok(false)`      - An item moved, or the write's fate is unknown: read again.
     /// * `Err(HeadError)` - The write failed, or the warehouse's format moved to one this build
     ///                      does not serve.
-    pub(super) fn write_items(&self, writes: &[ItemWrite<'_>], budget: &mut Budget) -> HeadResult<bool> {
+    pub(super) fn write_items(
+        &self,
+        writes: &[ItemWrite<'_>],
+        budget: &mut Budget,
+    ) -> HeadResult<bool> {
         let outcome = crate::format::fenced(
             &self.refs,
             |fence| self.refs.put_items(writes, fence).map_err(HeadError::internal),
@@ -1308,7 +1476,10 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
     /// The redaction item of `hash`, if there is one, as it is stored and as it is to be written once
     /// its recipe object has been deleted.
-    pub(super) fn redaction_recipe_deleted(&self, hash: &str) -> HeadResult<Option<(String, String)>> {
+    pub(super) fn redaction_recipe_deleted(
+        &self,
+        hash: &str,
+    ) -> HeadResult<Option<(String, String)>> {
         let Some(stored) = self.refs.get_redaction(hash).map_err(HeadError::internal)? else {
             return Ok(None);
         };
@@ -1366,7 +1537,8 @@ mod tests {
 
     #[test]
     fn a_record_with_a_field_this_build_does_not_know_is_refused() {
-        let stored = r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":null,"purged":true}"#;
+        let stored =
+            r#"{"version":2,"scan_complete":true,"holders":[],"applied_at":null,"purged":true}"#;
 
         assert!(decode_record(&"a".repeat(64), stored).is_err());
     }
@@ -1387,7 +1559,8 @@ mod tests {
         let b = Seen { pallet: "other".into(), head: "h1".into() };
         let c = Seen { pallet: "main".into(), head: "h2".into() };
 
-        let names: HashSet<String> = [&a, &b, &c].iter().map(|seen| walk_name(&hash, seen)).collect();
+        let names: HashSet<String> =
+            [&a, &b, &c].iter().map(|seen| walk_name(&hash, seen)).collect();
         assert_eq!(names.len(), 3);
         assert!(names.iter().all(|name| name.starts_with(&format!("{}/walk-", hash))));
     }

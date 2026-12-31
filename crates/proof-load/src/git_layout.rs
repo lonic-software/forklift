@@ -12,7 +12,9 @@ use crate::census::{self, Census, Class};
 use crate::scenario::Tool;
 
 /// What a stored path is for, in terms both subjects share.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Role {
     /// Which line of history the work tree is on.
@@ -134,8 +136,11 @@ pub fn unclassified(walked: &[String]) -> Vec<&str> {
 /// The paths of a walk whose row is the one `pattern` names, each folder without its trailing
 /// slash: what a damage of that row may hit.
 pub fn reached<'a>(pattern: &str, walked: &'a [String]) -> Vec<&'a str> {
-    walked.iter().filter(|path| row_of(path).is_some_and(|row| row.pattern == pattern))
-        .map(|path| path.trim_end_matches('/')).collect()
+    walked
+        .iter()
+        .filter(|path| row_of(path).is_some_and(|row| row.pattern == pattern))
+        .map(|path| path.trim_end_matches('/'))
+        .collect()
 }
 
 /// One of the paths of a walk whose row `pattern` names, chosen by the seed.
@@ -252,7 +257,9 @@ pub const CENSUS_ROLES: &[(&str, Role)] = &[
 /// subject's table lacks.
 pub fn role_of(subject: Tool, name: &str) -> Option<Role> {
     match subject {
-        Tool::Forklift => CENSUS_ROLES.iter().find(|(path, _)| *path == name).map(|(_, role)| *role),
+        Tool::Forklift => {
+            CENSUS_ROLES.iter().find(|(path, _)| *path == name).map(|(_, role)| *role)
+        }
         Tool::Git | Tool::GitTuned => named(name).or_else(|| row_of(name)).map(|row| row.role),
     }
 }
@@ -260,10 +267,19 @@ pub fn role_of(subject: Tool, name: &str) -> Option<Role> {
 /// The role map's gaps against `census`: each census path it names no role for, and each entry
 /// naming a path the census no longer lists.
 pub fn role_gaps(census: &Census, roles: &[(&str, Role)]) -> Vec<String> {
-    let listed: Vec<&str> = census.rows.iter().flat_map(|row| row.paths.iter().map(String::as_str)).collect();
-    let mut gaps: Vec<String> = listed.iter().filter(|path| !roles.iter().any(|(named, _)| named == *path))
-        .map(|path| format!("{}: no role", path)).collect();
-    gaps.extend(roles.iter().filter(|(named, _)| !listed.contains(named)).map(|(named, _)| format!("stale role: {}", named)));
+    let listed: Vec<&str> =
+        census.rows.iter().flat_map(|row| row.paths.iter().map(String::as_str)).collect();
+    let mut gaps: Vec<String> = listed
+        .iter()
+        .filter(|path| !roles.iter().any(|(named, _)| named == *path))
+        .map(|path| format!("{}: no role", path))
+        .collect();
+    gaps.extend(
+        roles
+            .iter()
+            .filter(|(named, _)| !listed.contains(named))
+            .map(|(named, _)| format!("stale role: {}", named)),
+    );
     gaps.sort();
     gaps.dedup();
     gaps
@@ -300,7 +316,11 @@ mod tests {
     /// Revert: classify by any census row instead → `MERGE_HEAD` passes unnamed.
     #[test]
     fn an_unknown_git_path_is_named() {
-        let walked: Vec<String> = ["HEAD", "MERGE_HEAD", "objects/", "objects/ab/", "objects/ab/cd", "rr-cache/"].iter().map(|path| path.to_string()).collect();
+        let walked: Vec<String> =
+            ["HEAD", "MERGE_HEAD", "objects/", "objects/ab/", "objects/ab/cd", "rr-cache/"]
+                .iter()
+                .map(|path| path.to_string())
+                .collect();
         assert_eq!(unclassified(&walked), ["MERGE_HEAD", "rr-cache/"]);
     }
 
@@ -309,7 +329,11 @@ mod tests {
     /// Revert: resolve by the pattern alone → `objects/<xx>/` resolves to the pack folder.
     #[test]
     fn a_row_resolves_only_to_its_own_paths() {
-        let walked: Vec<String> = ["objects/", "objects/ab/", "objects/info/", "objects/pack/", "objects/cd/"].iter().map(|path| path.to_string()).collect();
+        let walked: Vec<String> =
+            ["objects/", "objects/ab/", "objects/info/", "objects/pack/", "objects/cd/"]
+                .iter()
+                .map(|path| path.to_string())
+                .collect();
         assert_eq!(reached("objects/<xx>/", &walked), ["objects/ab", "objects/cd"]);
         assert_eq!(resolve("objects/<xx>/", &walked, 1).as_deref(), Some("objects/cd"));
         assert_eq!(resolve("packed-refs", &walked, 0), None);
@@ -322,12 +346,15 @@ mod tests {
     #[test]
     fn every_census_path_has_a_role() {
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let census = Census::load(&source).expect("the census parses").expect("the repository has a census");
+        let census =
+            Census::load(&source).expect("the census parses").expect("the repository has a census");
         assert_eq!(role_gaps(&census, CENSUS_ROLES), Vec::<String>::new());
 
-        let without: Vec<(&str, Role)> = CENSUS_ROLES.iter().copied().filter(|(path, _)| *path != "parked").collect();
+        let without: Vec<(&str, Role)> =
+            CENSUS_ROLES.iter().copied().filter(|(path, _)| *path != "parked").collect();
         assert_eq!(role_gaps(&census, &without), ["parked: no role"]);
-        let extra: Vec<(&str, Role)> = CENSUS_ROLES.iter().copied().chain([("gone", Role::Metadata)]).collect();
+        let extra: Vec<(&str, Role)> =
+            CENSUS_ROLES.iter().copied().chain([("gone", Role::Metadata)]).collect();
         assert_eq!(role_gaps(&census, &extra), ["stale role: gone"]);
     }
 
@@ -337,11 +364,23 @@ mod tests {
     /// Revert: look a git name up in the census role map → `refs/stash` has no role.
     #[test]
     fn every_damage_binding_has_a_role() {
-        let mut bound: Vec<(Tool, &str)> = crate::bindings::BINDINGS.iter().map(|binding| (Tool::Forklift, binding.name)).collect();
+        let mut bound: Vec<(Tool, &str)> = crate::bindings::BINDINGS
+            .iter()
+            .map(|binding| (Tool::Forklift, binding.name))
+            .collect();
         for tool in [Tool::Git, Tool::GitTuned] {
-            bound.extend(crate::bindings::git_subject(tool, true).0.iter().map(|binding| (tool, binding.name)));
+            bound.extend(
+                crate::bindings::git_subject(tool, true)
+                    .0
+                    .iter()
+                    .map(|binding| (tool, binding.name)),
+            );
         }
-        let unroled: Vec<String> = bound.iter().filter(|(tool, name)| role_of(*tool, name).is_none()).map(|(tool, name)| format!("{} {}", tool.label(), name)).collect();
+        let unroled: Vec<String> = bound
+            .iter()
+            .filter(|(tool, name)| role_of(*tool, name).is_none())
+            .map(|(tool, name)| format!("{} {}", tool.label(), name))
+            .collect();
         assert_eq!(unroled, Vec::<String>::new());
         assert_eq!(role_of(Tool::Forklift, "parked"), Some(Role::ParkedWork));
         assert_eq!(role_of(Tool::GitTuned, "refs/stash"), Some(Role::ParkedWork));

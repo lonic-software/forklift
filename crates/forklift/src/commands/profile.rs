@@ -1,9 +1,9 @@
-use serde::Serialize;
-use forklift_core::enums::config_scope::ConfigScope;
-use forklift_core::util::{config_utils, office_utils, sign_utils, warehouse_utils};
-use forklift_core::util::config_utils::OperatorSource;
 use crate::commands::office;
 use crate::output::{self, CommandOutput};
+use forklift_core::enums::config_scope::ConfigScope;
+use forklift_core::util::config_utils::OperatorSource;
+use forklift_core::util::{config_utils, office_utils, sign_utils, warehouse_utils};
+use serde::Serialize;
 
 // The profile command — named identity bundles in the global configuration
 // (`[profile.<name>]` sections holding an operator id), selected
@@ -16,10 +16,8 @@ use crate::output::{self, CommandOutput};
 pub fn list() -> Result<(), String> {
     let profiles = config_utils::list_profiles()?;
 
-    let default_identifier = config_utils::get_scoped_value(
-        config_utils::KEY_OPERATOR_IDENTIFIER,
-        ConfigScope::Global
-    )?;
+    let default_identifier =
+        config_utils::get_scoped_value(config_utils::KEY_OPERATOR_IDENTIFIER, ConfigScope::Global)?;
 
     let default = match &default_identifier {
         Some(identifier) => ProfileEntry {
@@ -27,11 +25,7 @@ pub fn list() -> Result<(), String> {
             identifier: Some(identifier.clone()),
             local_keys: sign_utils::keys_owned_by(identifier)?.len(),
         },
-        None => ProfileEntry {
-            name: "default".to_string(),
-            identifier: None,
-            local_keys: 0,
-        },
+        None => ProfileEntry { name: "default".to_string(), identifier: None, local_keys: 0 },
     };
 
     let mut named = Vec::new();
@@ -73,9 +67,9 @@ pub(crate) struct ProfileEntry {
 impl CommandOutput for ProfileList {
     fn render_human(&self) {
         match &self.default.identifier {
-            Some(identifier) => println!(
-                "default — {} ({} local key(s))", identifier, self.default.local_keys
-            ),
+            Some(identifier) => {
+                println!("default — {} ({} local key(s))", identifier, self.default.local_keys)
+            }
             None => println!("default — no identity yet (an id is minted on first use)"),
         }
 
@@ -139,7 +133,6 @@ pub fn use_profile(profile: &str) -> Result<(), String> {
     Ok(())
 }
 
-
 /// Generate a keypair locally and print the public half plus its proof-of-possession
 /// (the CSR of the enrollment flow, §8.6): the new key signs for the operator id
 /// itself, so an admission cannot enroll a key the operator does not control — nor
@@ -169,14 +162,18 @@ pub fn keygen(profile: Option<&str>, passphrase: bool) -> Result<(), String> {
             let (operator, source) = config_utils::resolve_operator()?;
 
             let identity = match source {
-                OperatorSource::Profile { name, selected_in: ConfigScope::Warehouse } =>
-                    format!("profile \"{}\", which this warehouse selects", name),
-                OperatorSource::Profile { name, selected_in: ConfigScope::Global } =>
-                    format!("profile \"{}\", selected in the global configuration", name),
-                OperatorSource::Identifier { set_in: ConfigScope::Warehouse } =>
-                    "this warehouse's operator.identifier".to_string(),
-                OperatorSource::Identifier { set_in: ConfigScope::Global } =>
-                    "the default identity (the global operator.identifier)".to_string(),
+                OperatorSource::Profile { name, selected_in: ConfigScope::Warehouse } => {
+                    format!("profile \"{}\", which this warehouse selects", name)
+                }
+                OperatorSource::Profile { name, selected_in: ConfigScope::Global } => {
+                    format!("profile \"{}\", selected in the global configuration", name)
+                }
+                OperatorSource::Identifier { set_in: ConfigScope::Warehouse } => {
+                    "this warehouse's operator.identifier".to_string()
+                }
+                OperatorSource::Identifier { set_in: ConfigScope::Global } => {
+                    "the default identity (the global operator.identifier)".to_string()
+                }
             };
 
             (operator, identity)
@@ -195,18 +192,18 @@ pub fn keygen(profile: Option<&str>, passphrase: bool) -> Result<(), String> {
         To link this as another device of an identity already enrolled as {identifier}, run\n\
         on a machine that holds one of its keys:\n\
         \x20 office link {public_key} {pop}",
-        identity = identity, key_id = key_id, identifier = operator.identifier,
-        public_key = public_key, pop = pop
+        identity = identity,
+        key_id = key_id,
+        identifier = operator.identifier,
+        public_key = public_key,
+        pop = pop
     ));
 
     Ok(())
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<ProfileList>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<ProfileList>()]
 }

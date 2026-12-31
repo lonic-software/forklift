@@ -40,7 +40,9 @@ fn link_targets(page: &str) -> Vec<(usize, String)> {
         let mut from = 0;
         while let Some(at) = outside_code[from..].find("](") {
             let start = from + at + 2;
-            let end = outside_code[start..].find([')', ' ', '\n']).map_or(outside_code.len(), |end| start + end);
+            let end = outside_code[start..]
+                .find([')', ' ', '\n'])
+                .map_or(outside_code.len(), |end| start + end);
             let line = first + 1 + outside_code[..start].matches('\n').count();
             targets.push((line, outside_code[start..end].to_string()));
             from = end;
@@ -63,7 +65,8 @@ fn starts_block(line: &str) -> bool {
         || line.starts_with('>')
         || line.starts_with('|')
         || ["- ", "* ", "+ "].iter().any(|marker| line.starts_with(marker))
-        || (numbered.len() < line.len() && (numbered.starts_with(". ") || numbered.starts_with(") ")))
+        || (numbered.len() < line.len()
+            && (numbered.starts_with(". ") || numbered.starts_with(") ")))
 }
 
 /// `paragraph` with every code span replaced by one space. Line breaks inside a span are kept, so
@@ -140,7 +143,11 @@ fn anchors(path: &Path) -> HashSet<String> {
         }
         let anchor = heading_anchor(&line[level..]);
         let repeats = seen.entry(anchor.clone()).or_insert(0);
-        anchors.insert(if *repeats == 0 { anchor.clone() } else { format!("{}-{}", anchor, repeats) });
+        anchors.insert(if *repeats == 0 {
+            anchor.clone()
+        } else {
+            format!("{}-{}", anchor, repeats)
+        });
         *repeats += 1;
     }
     anchors
@@ -149,7 +156,9 @@ fn anchors(path: &Path) -> HashSet<String> {
 /// What is wrong with one link on `page`, if anything.
 fn broken(page: &Path, target: &str) -> Option<String> {
     if target.is_empty() {
-        return Some("an empty target; a link must not wrap after its opening parenthesis".to_string());
+        return Some(
+            "an empty target; a link must not wrap after its opening parenthesis".to_string(),
+        );
     }
     if target.contains(':') && !target.starts_with('#') && !target.starts_with('.') {
         return None; // A URL (https:, mailto:), which this test does not fetch.
@@ -166,7 +175,8 @@ fn broken(page: &Path, target: &str) -> Option<String> {
     }
 
     let fragment = fragment?;
-    let checkable = file.extension().is_some_and(|extension| extension == "md" || extension == "html");
+    let checkable =
+        file.extension().is_some_and(|extension| extension == "md" || extension == "html");
     if !checkable {
         return Some(format!("a #{} fragment on a file that has no headings", fragment));
     }
@@ -204,13 +214,18 @@ fn every_relative_link_resolves() {
 fn anchors_are_github_heading_anchors() {
     assert_eq!(heading_anchor(" 8. Machine & agent output"), "8-machine--agent-output");
     assert_eq!(heading_anchor(" `park` — stash (`pa`)"), "park--stash-pa");
-    assert_eq!(heading_anchor(" `bay add --scope` — a scoped (sparse) bay"), "bay-add---scope--a-scoped-sparse-bay");
+    assert_eq!(
+        heading_anchor(" `bay add --scope` — a scoped (sparse) bay"),
+        "bay-add---scope--a-scoped-sparse-bay"
+    );
     assert_eq!(heading_anchor(" Ünïcode_names stay"), "ünïcode_names-stay");
 }
 
 #[test]
 fn links_are_read_outside_code_only() {
-    let targets = |page: &str| -> Vec<String> { link_targets(page).into_iter().map(|(_, target)| target).collect() };
+    let targets = |page: &str| -> Vec<String> {
+        link_targets(page).into_iter().map(|(_, target)| target).collect()
+    };
 
     assert_eq!(targets("see [a](cli.md#x) and [b](../SERVER.md)"), ["cli.md#x", "../SERVER.md"]);
     assert_eq!(targets("[a](x.md \"title\")"), ["x.md"]);
@@ -219,7 +234,10 @@ fn links_are_read_outside_code_only() {
     assert!(targets("``a ` [not](a link)`` and plain text").is_empty());
 
     // A code span that wraps: the link after it on the next line is still read.
-    assert_eq!(link_targets("ends with `a span\nthat wraps` then [a](x.md)."), [(2, "x.md".to_string())]);
+    assert_eq!(
+        link_targets("ends with `a span\nthat wraps` then [a](x.md)."),
+        [(2, "x.md".to_string())]
+    );
     // A backtick with no partner is literal, so the links after it are read, in its paragraph too.
     assert_eq!(targets("a stray ` backtick, see [a](x.md)"), ["x.md"]);
     assert_eq!(targets("a stray ` backtick\nthen [a](x.md)\n\n[b](y.md)"), ["x.md", "y.md"]);

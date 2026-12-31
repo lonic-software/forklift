@@ -26,7 +26,9 @@ impl Warehouse {
     fn new(name: &str, disable_skip: bool) -> Warehouse {
         let base = std::env::temp_dir().join(format!(
             "forklift-rollup-skip-{}-{}-{}",
-            name, if disable_skip { "off" } else { "on" }, std::process::id()
+            name,
+            if disable_skip { "off" } else { "on" },
+            std::process::id()
         ));
         let root = base.join("warehouse");
         let home = base.join("home");
@@ -67,15 +69,23 @@ impl Warehouse {
 
     fn run_ok(&self, args: &[&str]) -> Output {
         let output = self.run(args);
-        assert!(output.status.success(),
-            "`{}` failed: {}", args.join(" "), String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "`{}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
         output
     }
 
     fn run_ok_at(&self, dir: &PathBuf, args: &[&str]) -> Output {
         let output = self.command_at(dir, args).output().unwrap();
-        assert!(output.status.success(),
-            "`{}` failed: {}", args.join(" "), String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "`{}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
         output
     }
 
@@ -85,8 +95,11 @@ impl Warehouse {
     }
 
     fn head_tree_hash(&self, pallet: &str) -> String {
-        let head = std::fs::read_to_string(self.root.join(".forklift").join("pallets").join(pallet))
-            .unwrap().trim().to_string();
+        let head =
+            std::fs::read_to_string(self.root.join(".forklift").join("pallets").join(pallet))
+                .unwrap()
+                .trim()
+                .to_string();
         let output = self.run_ok(&["--json", "store", "peek", &head]);
         let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         value["data"]["tree"].as_str().unwrap().to_string()
@@ -156,9 +169,14 @@ impl Twin {
             *head = serde_json::Value::String("<masked>".to_string());
         }
 
-        assert_eq!(value_a, value_b,
+        assert_eq!(
+            value_a,
+            value_b,
             "`{}` JSON diverged between skip on/off:\non:  {}\noff: {}",
-            args.join(" "), value_a, value_b);
+            args.join(" "),
+            value_a,
+            value_b
+        );
 
         value_a
     }
@@ -166,8 +184,11 @@ impl Twin {
     /// After a `stack` on both twins, assert the resulting tree hash agrees (parcel hashes
     /// legitimately differ — they embed the wall clock).
     fn assert_tree_matches(&self, pallet: &str) {
-        assert_eq!(self.on.head_tree_hash(pallet), self.off.head_tree_hash(pallet),
-            "the stacked tree hash diverged between skip on/off");
+        assert_eq!(
+            self.on.head_tree_hash(pallet),
+            self.off.head_tree_hash(pallet),
+            "the stacked tree hash diverged between skip on/off"
+        );
     }
 
     /// The full equivalence check this test suite runs after every scripted step: `stocktake`
@@ -260,25 +281,33 @@ fn a_deep_mutation_after_a_stamped_stack_is_reported_by_stocktake_and_diff() {
     warehouse.write_file("a/b/c/deep.txt", "deep v2 (mutated)\n");
     let unstaged = warehouse.run_ok(&["--json", "stocktake"]);
     let unstaged_value: serde_json::Value = serde_json::from_slice(&unstaged.stdout).unwrap();
-    let unstaged_files = unstaged_value["data"]["unstaged"].as_array()
+    let unstaged_files = unstaged_value["data"]["unstaged"]
+        .as_array()
         .expect("stocktake must report the unstaged change, not hide it behind a rollup skip");
-    assert!(unstaged_files.iter().any(|c| c["path"] == "a/b/c/deep.txt" && c["kind"] == "modified"),
-        "the deep mutation must be reported: {}", unstaged_value);
+    assert!(
+        unstaged_files.iter().any(|c| c["path"] == "a/b/c/deep.txt" && c["kind"] == "modified"),
+        "the deep mutation must be reported: {}",
+        unstaged_value
+    );
 
     // Stage it and confirm `diff --staged` reports it too.
     warehouse.run_ok(&["load", "a/b/c/deep.txt"]);
     let staged = warehouse.run_ok(&["--json", "diff", "--staged"]);
     let staged_value: serde_json::Value = serde_json::from_slice(&staged.stdout).unwrap();
     let staged_files = staged_value["data"]["files"].as_array().unwrap();
-    assert!(staged_files.iter().any(|f| f["path"] == "a/b/c/deep.txt"),
-        "the staged deep mutation must be reported: {}", staged_value);
+    assert!(
+        staged_files.iter().any(|f| f["path"] == "a/b/c/deep.txt"),
+        "the staged deep mutation must be reported: {}",
+        staged_value
+    );
 }
 
 /// The rollup-skip-count line the `FORKLIFT_DEBUG_ROLLUP_SKIP_COUNT` debug hook prints to
 /// stderr (see `main.rs`) — the number of subtree roots a rollup skip actually applied to.
 fn skip_count(output: &Output) -> u64 {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    stderr.lines()
+    stderr
+        .lines()
         .find_map(|line| line.strip_prefix("rollup-skip-count: "))
         .unwrap_or_else(|| panic!("no rollup-skip-count line in stderr: {}", stderr))
         .trim()
@@ -307,8 +336,10 @@ fn a_second_stack_preserves_an_untouched_subtrees_rollup_and_a_later_walk_skips_
     // subtree_b's rollup must be byte-for-byte the same as before — cleanup left it untouched
     // rather than clearing (or redundantly re-stamping) it.
     let rollup_after = shard_rollup(&warehouse, "subtree_b/deep");
-    assert_eq!(rollup_before, rollup_after,
-        "an untouched subtree's rollup must survive an unrelated stack exactly as it was");
+    assert_eq!(
+        rollup_before, rollup_after,
+        "an untouched subtree's rollup must survive an unrelated stack exactly as it was"
+    );
 
     // A later stocktake actually applies the skip against subtree_b (the debug counter is the
     // ground truth that the optimization fired, not just that the output happens to be right).
@@ -323,9 +354,11 @@ fn a_second_stack_preserves_an_untouched_subtrees_rollup_and_a_later_walk_skips_
 fn shard_rollup(warehouse: &Warehouse, key: &str) -> Option<String> {
     let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
 
-    let (_, bytes) = forklift_core::util::file_utils::retrieve_inventory_or_none_by_key(key).unwrap();
+    let (_, bytes) =
+        forklift_core::util::file_utils::retrieve_inventory_or_none_by_key(key).unwrap();
     let bytes = bytes?;
-    let inventory = forklift_core::parser::inventory::inventory_parser::parse_inventory(&bytes).unwrap();
+    let inventory =
+        forklift_core::parser::inventory::inventory_parser::parse_inventory(&bytes).unwrap();
 
     inventory.get_rollup_hash().cloned()
 }
@@ -364,7 +397,10 @@ fn a_narrowed_sparse_bay_still_produces_correct_stocktake_and_stack_with_skips_a
 
     let on_value: serde_json::Value = serde_json::from_slice(&on_output.stdout).unwrap();
     let off_value: serde_json::Value = serde_json::from_slice(&off_output.stdout).unwrap();
-    assert_eq!(on_value, off_value, "a scoped bay's stocktake must agree whether the skip is active or not");
+    assert_eq!(
+        on_value, off_value,
+        "a scoped bay's stocktake must agree whether the skip is active or not"
+    );
 
     trunk.run_ok_at(&scoped_dir, &["stack", "-m", "scoped change"]);
     trunk.run_ok_at(&full_dir, &["stack", "-m", "full change"]);
@@ -373,27 +409,45 @@ fn a_narrowed_sparse_bay_still_produces_correct_stocktake_and_stack_with_skips_a
     // stack with the skip active is still byte-identical to a full stack of the same content.
     // Pallets live in the *shared* warehouse root, not a bay's own working directory (a bay's
     // own ".forklift" holds only its redirect and probes).
-    let scoped_head = std::fs::read_to_string(trunk.root.join(".forklift").join("pallets").join("scoped"))
-        .unwrap().trim().to_string();
-    let full_head = std::fs::read_to_string(trunk.root.join(".forklift").join("pallets").join("full"))
-        .unwrap().trim().to_string();
+    let scoped_head =
+        std::fs::read_to_string(trunk.root.join(".forklift").join("pallets").join("scoped"))
+            .unwrap()
+            .trim()
+            .to_string();
+    let full_head =
+        std::fs::read_to_string(trunk.root.join(".forklift").join("pallets").join("full"))
+            .unwrap()
+            .trim()
+            .to_string();
 
     let scoped_peek = trunk.run_ok_at(&scoped_dir, &["--json", "store", "peek", &scoped_head]);
     let full_peek = trunk.run_ok_at(&full_dir, &["--json", "store", "peek", &full_head]);
-    let scoped_tree = serde_json::from_slice::<serde_json::Value>(&scoped_peek.stdout).unwrap()
-        ["data"]["tree"].as_str().unwrap().to_string();
-    let full_tree = serde_json::from_slice::<serde_json::Value>(&full_peek.stdout).unwrap()
-        ["data"]["tree"].as_str().unwrap().to_string();
+    let scoped_tree =
+        serde_json::from_slice::<serde_json::Value>(&scoped_peek.stdout).unwrap()["data"]["tree"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let full_tree = serde_json::from_slice::<serde_json::Value>(&full_peek.stdout).unwrap()["data"]
+        ["tree"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // Resolve both trees' "scope/deep" subtree hash via the shared warehouse object store and
     // compare — a byte-identical subtree, even though the two pallets otherwise diverge.
     let _scope = forklift_core::globals::StorageRootScope::enter(&trunk.root);
-    let scoped_subtree_hash = forklift_core::util::tree_utils::resolve_subtree_hash(&scoped_tree, "scope/deep")
-        .unwrap().unwrap();
-    let full_subtree_hash = forklift_core::util::tree_utils::resolve_subtree_hash(&full_tree, "scope/deep")
-        .unwrap().unwrap();
-    assert_eq!(scoped_subtree_hash, full_subtree_hash,
-        "a scoped stack's in-scope subtree must be byte-identical to a full stack's");
+    let scoped_subtree_hash =
+        forklift_core::util::tree_utils::resolve_subtree_hash(&scoped_tree, "scope/deep")
+            .unwrap()
+            .unwrap();
+    let full_subtree_hash =
+        forklift_core::util::tree_utils::resolve_subtree_hash(&full_tree, "scope/deep")
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        scoped_subtree_hash, full_subtree_hash,
+        "a scoped stack's in-scope subtree must be byte-identical to a full stack's"
+    );
 
     // A second, deeper edit in the scoped bay: the untouched sibling file's shard is unaffected
     // and a later stocktake still agrees between skip on and off.
@@ -432,17 +486,29 @@ fn a_no_op_load_dot_preserves_every_rollup_and_a_later_stack_still_skips() {
     let sibling_rollup_before = shard_rollup(&warehouse, "sibling");
     assert!(root_rollup_before.is_some(), "the root must be stamped after the base stack");
     assert!(deep_rollup_before.is_some(), "the deep subtree must be stamped after the base stack");
-    assert!(sibling_rollup_before.is_some(), "the sibling subtree must be stamped after the base stack");
+    assert!(
+        sibling_rollup_before.is_some(),
+        "the sibling subtree must be stamped after the base stack"
+    );
 
     // A no-op `load .`: nothing on disk changed since the stack above.
     warehouse.run_ok(&["load", "."]);
 
-    assert_eq!(shard_rollup(&warehouse, ""), root_rollup_before,
-        "a no-op `load .` must not touch the root's rollup");
-    assert_eq!(shard_rollup(&warehouse, "a/b/c"), deep_rollup_before,
-        "a no-op `load .` must not touch a deep, unchanged subtree's rollup");
-    assert_eq!(shard_rollup(&warehouse, "sibling"), sibling_rollup_before,
-        "a no-op `load .` must not touch an unrelated sibling's rollup");
+    assert_eq!(
+        shard_rollup(&warehouse, ""),
+        root_rollup_before,
+        "a no-op `load .` must not touch the root's rollup"
+    );
+    assert_eq!(
+        shard_rollup(&warehouse, "a/b/c"),
+        deep_rollup_before,
+        "a no-op `load .` must not touch a deep, unchanged subtree's rollup"
+    );
+    assert_eq!(
+        shard_rollup(&warehouse, "sibling"),
+        sibling_rollup_before,
+        "a no-op `load .` must not touch an unrelated sibling's rollup"
+    );
 
     // A later stack of a real, unrelated change must still find something to skip — proving the
     // no-op load didn't just leave the *values* looking right while quietly losing the ability
@@ -454,8 +520,10 @@ fn a_no_op_load_dot_preserves_every_rollup_and_a_later_stack_still_skips() {
     command.env("FORKLIFT_DEBUG_ROLLUP_SKIP_COUNT", "1");
     let output = command.output().unwrap();
     assert!(output.status.success());
-    assert!(skip_count(&output) >= 1,
-        "a stack after a no-op load must still skip the untouched sibling subtree");
+    assert!(
+        skip_count(&output) >= 1,
+        "a stack after a no-op load must still skip the untouched sibling subtree"
+    );
 }
 
 /// `restore` writes each file back to the blob already staged for it, so the staged content —
@@ -472,7 +540,8 @@ fn restore_dot_preserves_every_rollup_and_a_later_stocktake_still_skips() {
     warehouse.run_ok(&["stack", "-m", "base"]);
 
     let keys = ["", "a", "a/b", "a/b/c", "sibling"];
-    let before: Vec<Option<String>> = keys.iter().map(|key| shard_rollup(&warehouse, key)).collect();
+    let before: Vec<Option<String>> =
+        keys.iter().map(|key| shard_rollup(&warehouse, key)).collect();
     for (key, rollup) in keys.iter().zip(&before) {
         assert!(rollup.is_some(), "\"{key}\" must be stamped after the base stack");
     }
@@ -485,21 +554,37 @@ fn restore_dot_preserves_every_rollup_and_a_later_stocktake_still_skips() {
         skip_count(&output)
     };
     let skips_before = stocktake_skips();
-    assert!(skips_before >= 1, "a clean stocktake must skip something for this test to pin anything");
+    assert!(
+        skips_before >= 1,
+        "a clean stocktake must skip something for this test to pin anything"
+    );
 
     warehouse.write_file("a/b/c/file.txt", "deep edited\n");
     warehouse.write_file("sibling/file.txt", "sibling edited\n");
     warehouse.run_ok(&["restore", "--confirm", "."]);
 
-    assert_eq!(std::fs::read_to_string(warehouse.root.join("a/b/c/file.txt")).unwrap(), "deep v1\n");
-    assert_eq!(std::fs::read_to_string(warehouse.root.join("sibling/file.txt")).unwrap(), "sibling v1\n");
+    assert_eq!(
+        std::fs::read_to_string(warehouse.root.join("a/b/c/file.txt")).unwrap(),
+        "deep v1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(warehouse.root.join("sibling/file.txt")).unwrap(),
+        "sibling v1\n"
+    );
 
     for (key, rollup) in keys.iter().zip(&before) {
-        assert_eq!(&shard_rollup(&warehouse, key), rollup, "restore must keep the rollup of \"{key}\"");
+        assert_eq!(
+            &shard_rollup(&warehouse, key),
+            rollup,
+            "restore must keep the rollup of \"{key}\""
+        );
     }
 
-    assert_eq!(stocktake_skips(), skips_before,
-        "a stocktake after restore must skip exactly what it skipped before the edits");
+    assert_eq!(
+        stocktake_skips(),
+        skips_before,
+        "a stocktake after restore must skip exactly what it skipped before the edits"
+    );
 }
 
 #[test]
@@ -525,10 +610,17 @@ fn load_dot_after_a_deep_edit_invalidates_only_the_changed_spine() {
     assert_eq!(shard_rollup(&warehouse, ""), None, "the root must be invalidated");
     assert_eq!(shard_rollup(&warehouse, "a"), None, "an intermediate ancestor must be invalidated");
     assert_eq!(shard_rollup(&warehouse, "a/b"), None, "the immediate parent must be invalidated");
-    assert_eq!(shard_rollup(&warehouse, "a/b/c"), None, "the changed shard itself must be invalidated");
+    assert_eq!(
+        shard_rollup(&warehouse, "a/b/c"),
+        None,
+        "the changed shard itself must be invalidated"
+    );
 
-    assert_eq!(shard_rollup(&warehouse, "sibling"), sibling_rollup_before,
-        "an untouched sibling subtree's rollup must survive a `load .` that changed something elsewhere");
+    assert_eq!(
+        shard_rollup(&warehouse, "sibling"),
+        sibling_rollup_before,
+        "an untouched sibling subtree's rollup must survive a `load .` that changed something elsewhere"
+    );
 }
 
 #[test]
@@ -561,9 +653,14 @@ fn skip_count_is_unaffected_by_an_interposed_no_op_load_dot() {
     assert!(output_b.status.success());
     let count_b = skip_count(&output_b);
 
-    assert_eq!(count_a, count_b,
-        "an interposed no-op `load .` must not change how many subtrees a later stack can skip");
-    assert!(count_a >= 1, "the scenario must actually exercise a skip for this comparison to mean anything");
+    assert_eq!(
+        count_a, count_b,
+        "an interposed no-op `load .` must not change how many subtrees a later stack can skip"
+    );
+    assert!(
+        count_a >= 1,
+        "the scenario must actually exercise a skip for this comparison to mean anything"
+    );
 }
 
 #[test]
@@ -583,9 +680,15 @@ fn a_shard_that_vanishes_out_from_under_load_still_invalidates_its_ancestors() {
     warehouse.run_ok(&["load", "."]);
     warehouse.run_ok(&["stack", "-m", "base"]);
 
-    assert!(shard_rollup(&warehouse, "").is_some(), "the root must be stamped after the base stack");
+    assert!(
+        shard_rollup(&warehouse, "").is_some(),
+        "the root must be stamped after the base stack"
+    );
     assert!(shard_rollup(&warehouse, "a").is_some(), "\"a\" must be stamped after the base stack");
-    assert!(shard_rollup(&warehouse, "a/b").is_some(), "\"a/b\" must be stamped after the base stack");
+    assert!(
+        shard_rollup(&warehouse, "a/b").is_some(),
+        "\"a/b\" must be stamped after the base stack"
+    );
 
     // Delete the tracked directory from the working tree *and* its inventory shard directly —
     // the shard file itself going missing (not merely its content) is what routes `load`'s
@@ -595,7 +698,8 @@ fn a_shard_that_vanishes_out_from_under_load_still_invalidates_its_ancestors() {
     forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("a/b/c")).unwrap();
     {
         let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
-        let shard_folder = forklift_core::util::file_utils::get_inventory_folder_for_key("a/b/c").unwrap();
+        let shard_folder =
+            forklift_core::util::file_utils::get_inventory_folder_for_key("a/b/c").unwrap();
         forklift_core::util::file_utils::remove_dir_all(&shard_folder).unwrap();
     }
 
@@ -603,20 +707,32 @@ fn a_shard_that_vanishes_out_from_under_load_still_invalidates_its_ancestors() {
 
     // Every ancestor of the vanished shard must be invalidated exactly like any other real
     // content change — a directory disappearing entirely is one.
-    assert_eq!(shard_rollup(&warehouse, ""), None,
-        "the root's rollup must be cleared when a tracked descendant's shard vanishes");
-    assert_eq!(shard_rollup(&warehouse, "a"), None,
-        "an intermediate ancestor's rollup must be cleared too");
-    assert_eq!(shard_rollup(&warehouse, "a/b"), None,
-        "the immediate parent's rollup must be cleared too");
+    assert_eq!(
+        shard_rollup(&warehouse, ""),
+        None,
+        "the root's rollup must be cleared when a tracked descendant's shard vanishes"
+    );
+    assert_eq!(
+        shard_rollup(&warehouse, "a"),
+        None,
+        "an intermediate ancestor's rollup must be cleared too"
+    );
+    assert_eq!(
+        shard_rollup(&warehouse, "a/b"),
+        None,
+        "the immediate parent's rollup must be cleared too"
+    );
 
     // `diff --staged` must report the deletion, not silently skip past it via a stale rollup
     // that (before the fix) still matched head.
     let staged = warehouse.run_ok(&["--json", "diff", "--staged"]);
     let staged_value: serde_json::Value = serde_json::from_slice(&staged.stdout).unwrap();
     let staged_files = staged_value["data"]["files"].as_array().unwrap();
-    assert!(staged_files.iter().any(|f| f["path"] == "a/b/c/file.txt" && f["kind"] == "removed"),
-        "the vanished deep file must be reported as a staged removal: {}", staged_value);
+    assert!(
+        staged_files.iter().any(|f| f["path"] == "a/b/c/file.txt" && f["kind"] == "removed"),
+        "the vanished deep file must be reported as a staged removal: {}",
+        staged_value
+    );
 
     // A subsequent stack must not include the deleted subtree — the old (pre-deletion) subtree
     // must never be reused via a stale-but-still-matching rollup.
@@ -624,7 +740,8 @@ fn a_shard_that_vanishes_out_from_under_load_still_invalidates_its_ancestors() {
     let tree_hash = warehouse.head_tree_hash("main");
 
     let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
-    let resolved = forklift_core::util::tree_utils::resolve_subtree_hash(&tree_hash, "a/b/c").unwrap();
+    let resolved =
+        forklift_core::util::tree_utils::resolve_subtree_hash(&tree_hash, "a/b/c").unwrap();
     assert!(resolved.is_none(), "the stacked tree must not contain the deleted subtree \"a/b/c\"");
 }
 
@@ -659,8 +776,10 @@ fn park_gets_the_rollup_based_skip_stack_already_had() {
 
     // The debug counter is the ground truth that the skip actually fired for `park`'s tree
     // build, not just that the resulting parked parcel happens to be correct.
-    assert!(skip_count(&output) >= 1,
-        "park's tree build must skip the untouched subtree_b/deep subtree, exactly like stack's does");
+    assert!(
+        skip_count(&output) >= 1,
+        "park's tree build must skip the untouched subtree_b/deep subtree, exactly like stack's does"
+    );
 
     // subtree_b/deep's rollup must still name the same (unchanged) subtree hash. `park` always
     // rewrites every shard from the head tree at the end (resetting the warehouse back to head),
@@ -668,8 +787,10 @@ fn park_gets_the_rollup_based_skip_stack_already_had() {
     // but the value stamped by that reset is the subtree's tree hash either way, so an unchanged
     // subtree stamps back to the exact same rollup regardless of whether the skip fired.
     let rollup_after = shard_rollup(&warehouse, "subtree_b/deep");
-    assert_eq!(rollup_before, rollup_after,
-        "an untouched subtree's rollup must be the same value before and after a park");
+    assert_eq!(
+        rollup_before, rollup_after,
+        "an untouched subtree's rollup must be the same value before and after a park"
+    );
 }
 
 // -------------------------------------------------------------------------------------------
@@ -699,8 +820,11 @@ fn park_never_restamps_a_stale_rollup_over_a_same_pass_ancestor_clear() {
 
     let head_before = warehouse.head_tree_hash("main");
     let root_rollup_before = shard_rollup(&warehouse, "");
-    assert_eq!(root_rollup_before.as_deref(), Some(head_before.as_str()),
-        "the root shard must be stamped with the head tree hash after the base stack");
+    assert_eq!(
+        root_rollup_before.as_deref(),
+        Some(head_before.as_str()),
+        "the root shard must be stamped with the head tree hash after the base stack"
+    );
 
     // A real content change inside the directory that sorts before "./" in metadata order...
     warehouse.write_file("(marketing)/page.tsx", "page v2 -- a real edit\n");
@@ -711,17 +835,21 @@ fn park_never_restamps_a_stale_rollup_over_a_same_pass_ancestor_clear() {
     warehouse.write_file("README.md", "readme v1\n");
 
     let park = warehouse.run(&["park"]);
-    assert!(park.status.success(),
+    assert!(
+        park.status.success(),
         "park must capture the real edit under (marketing)/, not report nothing to park: {}",
-        String::from_utf8_lossy(&park.stderr));
+        String::from_utf8_lossy(&park.stderr)
+    );
 
     // Not just a successful exit: pop the parked parcel right back and confirm the edit is
     // actually there, not silently dropped along the way.
     warehouse.run_ok(&["park", "pop"]);
 
     let content = std::fs::read_to_string(warehouse.root.join("(marketing)/page.tsx")).unwrap();
-    assert_eq!(content, "page v2 -- a real edit\n",
-        "the parked-then-popped content must be the real edit, not silently dropped");
+    assert_eq!(
+        content, "page v2 -- a real edit\n",
+        "the parked-then-popped content must be the real edit, not silently dropped"
+    );
 
     // The pallet head must still be exactly where `stack base` left it — a park never advances
     // it (only stacks do), so this also confirms park did not (wrongly) no-op against a stale,
@@ -744,19 +872,30 @@ fn stack_never_reads_a_shard_beneath_a_rollup_that_matches_the_head() {
         warehouse.run_ok(&["stack", "-m", "base"]);
 
         let head_untouched = {
-            let output = warehouse.run_ok(&["--json", "store", "peek", &warehouse.head_tree_hash("main")]);
+            let output =
+                warehouse.run_ok(&["--json", "store", "peek", &warehouse.head_tree_hash("main")]);
             let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             value.to_string()
         };
-        assert!(head_untouched.contains("untouched"), "the base stack must have committed untouched/");
-        assert!(shard_rollup(&warehouse, "untouched").is_some(),
-            "the base stack must have stamped untouched/'s rollup");
+        assert!(
+            head_untouched.contains("untouched"),
+            "the base stack must have committed untouched/"
+        );
+        assert!(
+            shard_rollup(&warehouse, "untouched").is_some(),
+            "the base stack must have stamped untouched/'s rollup"
+        );
 
         let deep_shard = {
             let _scope = forklift_core::globals::StorageRootScope::enter(&warehouse.root);
-            forklift_core::util::file_utils::get_inventory_data_path_for_key("untouched/deep").unwrap()
+            forklift_core::util::file_utils::get_inventory_data_path_for_key("untouched/deep")
+                .unwrap()
         };
-        assert!(deep_shard.is_file(), "untouched/deep must have a shard of its own: {}", deep_shard.display());
+        assert!(
+            deep_shard.is_file(),
+            "untouched/deep must have a shard of its own: {}",
+            deep_shard.display()
+        );
         std::fs::write(&deep_shard, b"not a shard").unwrap();
 
         warehouse.write_file("touched/file.txt", "v2\n");
@@ -764,12 +903,16 @@ fn stack_never_reads_a_shard_beneath_a_rollup_that_matches_the_head() {
         let output = warehouse.run(&["stack", "-m", "touch"]);
 
         if disable_skip {
-            assert!(!output.status.success(),
-                "with the skip off, stack must read and reject the corrupt shard");
+            assert!(
+                !output.status.success(),
+                "with the skip off, stack must read and reject the corrupt shard"
+            );
         } else {
-            assert!(output.status.success(),
+            assert!(
+                output.status.success(),
                 "with the skip on, stack must not read beneath untouched/: {}",
-                String::from_utf8_lossy(&output.stderr));
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
     }
 }
@@ -799,10 +942,14 @@ fn a_directory_removed_without_a_load_survives_the_stacks_that_follow() {
         twin.assert_equivalent();
 
         let value = twin.assert_json_matches(&["--json", "stocktake"]);
-        assert_eq!(value["data"]["staged_count"], 0,
-            "after the {round} stack nothing is staged: {value}");
-        assert_eq!(value["data"]["unstaged"],
+        assert_eq!(
+            value["data"]["staged_count"], 0,
+            "after the {round} stack nothing is staged: {value}"
+        );
+        assert_eq!(
+            value["data"]["unstaged"],
             serde_json::json!([{ "kind": "removed", "path": "gone/inner/file.txt" }]),
-            "after the {round} stack the removal must still be reported as not loaded: {value}");
+            "after the {round} stack the removal must still be reported as not loaded: {value}"
+        );
     }
 }

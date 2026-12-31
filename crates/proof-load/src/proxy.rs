@@ -72,7 +72,15 @@ pub enum Fault {
 }
 
 impl Fault {
-    pub const ALL: [Fault; 7] = [Fault::Delay, Fault::Drop, Fault::Truncate, Fault::Reset, Fault::Stall, Fault::Cut, Fault::Kill];
+    pub const ALL: [Fault; 7] = [
+        Fault::Delay,
+        Fault::Drop,
+        Fault::Truncate,
+        Fault::Reset,
+        Fault::Stall,
+        Fault::Cut,
+        Fault::Kill,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -110,7 +118,9 @@ pub struct Exchange {
 
 /// The system's wall clock, in microseconds since the Unix epoch: the clock strace's `-ttt` reads.
 pub fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_micros() as u64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_micros() as u64)
 }
 
 /// The fault armed for the `at`-th request (from 0) read after arming.
@@ -151,8 +161,14 @@ impl Proxy {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
         let state = Arc::new(State {
-            upstream: Mutex::new(upstream), serial: AtomicBool::new(false), order: Mutex::new(()), armed: Mutex::new(None), before: Mutex::new(None),
-            log: Mutex::new(Vec::new()), killer: Mutex::new(None), stopped: AtomicBool::new(false),
+            upstream: Mutex::new(upstream),
+            serial: AtomicBool::new(false),
+            order: Mutex::new(()),
+            armed: Mutex::new(None),
+            before: Mutex::new(None),
+            log: Mutex::new(Vec::new()),
+            killer: Mutex::new(None),
+            stopped: AtomicBool::new(false),
         });
         let accepting = {
             let state = state.clone();
@@ -281,11 +297,17 @@ fn read_head(reader: &mut impl BufRead) -> std::io::Result<Option<Head>> {
             if head.is_empty() {
                 return Ok(None);
             }
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the connection ended inside a message head"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the connection ended inside a message head",
+            ));
         }
         head.extend_from_slice(&line);
         if head.len() > HEAD_CAP {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "a message head past the proxy's cap"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "a message head past the proxy's cap",
+            ));
         }
         if line == b"\r\n" || line == b"\n" {
             break;
@@ -293,11 +315,18 @@ fn read_head(reader: &mut impl BufRead) -> std::io::Result<Option<Head>> {
     }
     let text = String::from_utf8_lossy(&head).into_owned();
     let mut lines = text.split("\r\n").flat_map(|line| line.split('\n'));
-    let first: Vec<String> = lines.next().unwrap_or_default().splitn(3, ' ').map(str::to_string).collect();
+    let first: Vec<String> =
+        lines.next().unwrap_or_default().splitn(3, ' ').map(str::to_string).collect();
     if first.len() < 2 {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("not an HTTP message: {:?}", first)));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("not an HTTP message: {:?}", first),
+        ));
     }
-    let headers = lines.filter_map(|line| line.split_once(':')).map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string())).collect();
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
+        .collect();
     Ok(Some(Head { bytes: head, headers, first: [first[0].clone(), first[1].clone()] }))
 }
 
@@ -318,18 +347,30 @@ fn read_body(reader: &mut impl BufRead, body: Body, bytes: &mut Vec<u8>) -> std:
         Body::Chunked => loop {
             let mut size_line = Vec::new();
             if reader.read_until(b'\n', &mut size_line)? == 0 {
-                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the connection ended inside a chunked body"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "the connection ended inside a chunked body",
+                ));
             }
             bytes.extend_from_slice(&size_line);
             let size_text = String::from_utf8_lossy(&size_line);
-            let size = usize::from_str_radix(size_text.split(';').next().unwrap_or_default().trim(), 16)
-                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("a bad chunk size {:?}", size_text.trim())))?;
+            let size =
+                usize::from_str_radix(size_text.split(';').next().unwrap_or_default().trim(), 16)
+                    .map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("a bad chunk size {:?}", size_text.trim()),
+                    )
+                })?;
             if size == 0 {
                 // Trailers, then the empty line that ends the body.
                 loop {
                     let mut line = Vec::new();
                     if reader.read_until(b'\n', &mut line)? == 0 {
-                        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the connection ended inside a chunked body's trailers"));
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "the connection ended inside a chunked body's trailers",
+                        ));
                     }
                     bytes.extend_from_slice(&line);
                     if line == b"\r\n" || line == b"\n" {
@@ -346,7 +387,8 @@ fn read_body(reader: &mut impl BufRead, body: Body, bytes: &mut Vec<u8>) -> std:
 }
 
 fn chunked(headers: &[(String, String)]) -> bool {
-    header(headers, "transfer-encoding").is_some_and(|value| value.to_ascii_lowercase().contains("chunked"))
+    header(headers, "transfer-encoding")
+        .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"))
 }
 
 fn closes(headers: &[(String, String)]) -> bool {
@@ -355,13 +397,20 @@ fn closes(headers: &[(String, String)]) -> bool {
 
 /// Reads one request whole; None at a clean end of the connection.
 fn read_request(reader: &mut impl BufRead) -> std::io::Result<Option<Message>> {
-    let Some(Head { mut bytes, headers, first: [method, target] }) = read_head(reader)? else { return Ok(None) };
+    let Some(Head { mut bytes, headers, first: [method, target] }) = read_head(reader)? else {
+        return Ok(None);
+    };
     let body = if chunked(&headers) {
         Body::Chunked
     } else {
         match header(&headers, "content-length").map(|length| length.parse::<usize>()) {
             Some(Ok(length)) => Body::Length(length),
-            Some(Err(_)) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "a bad content-length")),
+            Some(Err(_)) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "a bad content-length",
+                ));
+            }
             None => Body::None,
         }
     };
@@ -375,13 +424,22 @@ fn read_request(reader: &mut impl BufRead) -> std::io::Result<Option<Message>> {
 fn read_response(reader: &mut impl BufRead, method: &str) -> std::io::Result<Option<Message>> {
     let mut bytes = Vec::new();
     let (headers, version, status, code) = loop {
-        let Some(Head { bytes: head, headers, first: [version, status] }) = read_head(reader)? else {
+        let Some(Head { bytes: head, headers, first: [version, status] }) = read_head(reader)?
+        else {
             if bytes.is_empty() {
                 return Ok(None);
             }
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the connection ended after an interim response"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the connection ended after an interim response",
+            ));
         };
-        let code: u16 = status.parse().map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("a bad status {:?}", status)))?;
+        let code: u16 = status.parse().map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("a bad status {:?}", status),
+            )
+        })?;
         bytes.extend_from_slice(&head);
         // An interim response is followed by the final one on the same request; 101 switches
         // protocols, and nothing HTTP follows it.
@@ -395,7 +453,9 @@ fn read_response(reader: &mut impl BufRead, method: &str) -> std::io::Result<Opt
     } else if chunked(&headers) {
         Body::Chunked
     } else if let Some(length) = header(&headers, "content-length") {
-        Body::Length(length.parse().map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "a bad content-length"))?)
+        Body::Length(length.parse().map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "a bad content-length")
+        })?)
     } else {
         closing = true;
         Body::ToEnd
@@ -427,7 +487,8 @@ impl Upstream {
         }
         let peeked = self.writer.peek(&mut [0u8; 1]);
         let restored = self.writer.set_nonblocking(false);
-        !matches!(peeked, Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock) || restored.is_err()
+        !matches!(peeked, Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock)
+            || restored.is_err()
     }
 
     fn connect(address: SocketAddr) -> std::io::Result<Upstream> {
@@ -447,8 +508,13 @@ fn reset(stream: TcpStream) {
         let linger = libc::linger { l_onoff: 1, l_linger: 0 };
         // SAFETY: a valid socket descriptor, and a linger struct of the size passed.
         unsafe {
-            libc::setsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER,
-                (&linger as *const libc::linger).cast(), std::mem::size_of::<libc::linger>() as libc::socklen_t);
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                (&linger as *const libc::linger).cast(),
+                std::mem::size_of::<libc::linger>() as libc::socklen_t,
+            );
         }
     }
     drop(stream);
@@ -482,7 +548,15 @@ fn serve_connection(client: TcpStream, state: &State) {
             let index = {
                 let mut log = lock(&state.log);
                 let index = log.len();
-                log.push(Exchange { index, method: request.first.clone(), path: path_of(&request.second), status: None, fault: None, forwarded: None, answered: None });
+                log.push(Exchange {
+                    index,
+                    method: request.first.clone(),
+                    path: path_of(&request.second),
+                    status: None,
+                    fault: None,
+                    forwarded: None,
+                    answered: None,
+                });
                 index
             };
             let hook = {
@@ -529,7 +603,12 @@ fn serve_connection(client: TcpStream, state: &State) {
                 // A resend keeps the first stamp: the window opens when any of the request went.
                 lock(&state.log)[index].forwarded.get_or_insert_with(now);
                 if fault == Some(Fault::Cut) {
-                    if server.writer.write_all(&request.bytes[..request.bytes.len() / 2]).and_then(|_| server.writer.flush()).is_err() {
+                    if server
+                        .writer
+                        .write_all(&request.bytes[..request.bytes.len() / 2])
+                        .and_then(|_| server.writer.flush())
+                        .is_err()
+                    {
                         if reused {
                             upstream = None;
                             continue;
@@ -541,7 +620,12 @@ fn serve_connection(client: TcpStream, state: &State) {
                     let _ = client.shutdown(Shutdown::Both);
                     return;
                 }
-                if server.writer.write_all(&request.bytes).and_then(|_| server.writer.flush()).is_err() {
+                if server
+                    .writer
+                    .write_all(&request.bytes)
+                    .and_then(|_| server.writer.flush())
+                    .is_err()
+                {
                     if reused {
                         upstream = None;
                         continue;
@@ -563,7 +647,15 @@ fn serve_connection(client: TcpStream, state: &State) {
                 // here: read again, it would wait out the timeout a second time.
                 let unanswered = match server.reader.fill_buf() {
                     Ok(bytes) => bytes.is_empty(),
-                    Err(error) if matches!(error.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => true,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::ConnectionAborted
+                        ) =>
+                    {
+                        true
+                    }
                     Err(_) => {
                         let _ = client.shutdown(Shutdown::Both);
                         return;
@@ -620,7 +712,10 @@ fn serve_connection(client: TcpStream, state: &State) {
             Some(Fault::Delay) => std::thread::sleep(DELAY),
             _ => {}
         }
-        if client.write_all(&response.bytes).and_then(|_| client.flush()).is_err() || request.closes || response.closes {
+        if client.write_all(&response.bytes).and_then(|_| client.flush()).is_err()
+            || request.closes
+            || response.closes
+        {
             let _ = client.shutdown(Shutdown::Both);
             return;
         }
@@ -658,7 +753,8 @@ mod tests {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
-                let (counted, wide, busy, kept) = (counted.clone(), wide.clone(), busy.clone(), kept.clone());
+                let (counted, wide, busy, kept) =
+                    (counted.clone(), wide.clone(), busy.clone(), kept.clone());
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
                     let mut stream = stream;
@@ -667,10 +763,18 @@ mod tests {
                         wide.fetch_max(now, Ordering::SeqCst);
                         counted.fetch_add(1, Ordering::SeqCst);
                         std::thread::sleep(hold);
-                        let head_end = request.bytes.windows(4).position(|window| window == b"\r\n\r\n").map_or(request.bytes.len(), |at| at + 4);
+                        let head_end = request
+                            .bytes
+                            .windows(4)
+                            .position(|window| window == b"\r\n\r\n")
+                            .map_or(request.bytes.len(), |at| at + 4);
                         lock(&kept).push(request.bytes[head_end..].to_vec());
                         let body = format!("{} {}", request.first, request.second);
-                        let response = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{}", body.len(), body);
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
                         busy.fetch_sub(1, Ordering::SeqCst);
                         if stream.write_all(response.as_bytes()).is_err() || closes {
                             return;
@@ -727,8 +831,16 @@ mod tests {
         assert_eq!(lock(&server.bodies)[1], b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n");
         assert_eq!(lock(&server.bodies)[2], b"hello");
         let log = proxy.log();
-        assert_eq!(log.iter().map(|exchange| (exchange.method.as_str(), exchange.path.as_str(), exchange.status)).collect::<Vec<_>>(),
-            vec![("GET", "/v1/warehouse", Some(200)), ("PUT", "/v1/objects/ab", Some(200)), ("POST", "/v1/pallets/main", Some(200))]);
+        assert_eq!(
+            log.iter()
+                .map(|exchange| (exchange.method.as_str(), exchange.path.as_str(), exchange.status))
+                .collect::<Vec<_>>(),
+            vec![
+                ("GET", "/v1/warehouse", Some(200)),
+                ("PUT", "/v1/objects/ab", Some(200)),
+                ("POST", "/v1/pallets/main", Some(200))
+            ]
+        );
     }
 
     /// A hook set for a request runs once, before that request reaches the server and after the
@@ -765,20 +877,30 @@ mod tests {
         let server = echo(Duration::from_millis(100));
         let proxy = Arc::new(Proxy::start(server.address).unwrap());
         proxy.set_serial(true);
-        let clients: Vec<_> = (0..6).map(|_| {
-            let proxy = proxy.clone();
-            std::thread::spawn(move || ask(&proxy, GET))
-        }).collect();
+        let clients: Vec<_> = (0..6)
+            .map(|_| {
+                let proxy = proxy.clone();
+                std::thread::spawn(move || ask(&proxy, GET))
+            })
+            .collect();
         for client in clients {
             client.join().unwrap();
         }
         assert_eq!(server.reached.load(Ordering::SeqCst), 6);
         assert_eq!(server.widest.load(Ordering::SeqCst), 1);
         // Each window spans the server's handling of its request, and no two overlap.
-        let mut windows: Vec<(u64, u64)> = proxy.log().iter().map(|exchange| (exchange.forwarded.unwrap(), exchange.answered.unwrap())).collect();
+        let mut windows: Vec<(u64, u64)> = proxy
+            .log()
+            .iter()
+            .map(|exchange| (exchange.forwarded.unwrap(), exchange.answered.unwrap()))
+            .collect();
         windows.sort();
         for (forwarded, answered) in &windows {
-            assert!(answered - forwarded >= 100_000, "a window of {} µs is shorter than the server's 100 ms", answered - forwarded);
+            assert!(
+                answered - forwarded >= 100_000,
+                "a window of {} µs is shorter than the server's 100 ms",
+                answered - forwarded
+            );
         }
         for pair in windows.windows(2) {
             assert!(pair[0].1 <= pair[1].0, "windows {:?} and {:?} overlap", pair[0], pair[1]);
@@ -806,10 +928,17 @@ mod tests {
             let proxy = Proxy::start(server.address).unwrap();
             let killed = Arc::new(AtomicUsize::new(0));
             let kills = killed.clone();
-            proxy.set_killer(move || { kills.fetch_add(1, Ordering::SeqCst); });
+            proxy.set_killer(move || {
+                kills.fetch_add(1, Ordering::SeqCst);
+            });
             ask(&proxy, GET);
             proxy.arm(fault, 1);
-            assert_eq!(ask(&proxy, GET).0, whole, "{:?}: the request before the armed one is not faulted", fault);
+            assert_eq!(
+                ask(&proxy, GET).0,
+                whole,
+                "{:?}: the request before the armed one is not faulted",
+                fault
+            );
             let started = std::time::Instant::now();
             let sized = b"POST /v1/pallets/main HTTP/1.1\r\nhost: h\r\ncontent-length: 10\r\n\r\n0123456789";
             let (answer, errored) = ask(&proxy, sized);
@@ -831,9 +960,20 @@ mod tests {
                     assert_eq!(fired.status, Some(200), "the server answered before it was killed");
                 }
                 Fault::Truncate | Fault::Stall => {
-                    let full = b"HTTP/1.1 200 OK\r\ncontent-length: 21\r\n\r\nPOST /v1/pallets/main".len();
-                    assert!(!answer.is_empty() && answer.len() < full, "{:?}: {:?}", fault, String::from_utf8_lossy(&answer));
-                    assert_eq!(fired.status, Some(200), "{:?}: the response was read to its end", fault);
+                    let full =
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 21\r\n\r\nPOST /v1/pallets/main".len();
+                    assert!(
+                        !answer.is_empty() && answer.len() < full,
+                        "{:?}: {:?}",
+                        fault,
+                        String::from_utf8_lossy(&answer)
+                    );
+                    assert_eq!(
+                        fired.status,
+                        Some(200),
+                        "{:?}: the response was read to its end",
+                        fault
+                    );
                 }
                 Fault::Reset => {
                     assert!(answer.is_empty());
@@ -915,7 +1055,11 @@ mod tests {
             let response = read_response(&mut reader, "GET").unwrap().expect("an answer");
             assert!(response.bytes.ends_with(b"GET /v1/warehouse?x=1"));
         }
-        assert_eq!(reached.load(Ordering::SeqCst), 3, "the reset GET was sent again on a new connection");
+        assert_eq!(
+            reached.load(Ordering::SeqCst),
+            3,
+            "the reset GET was sent again on a new connection"
+        );
     }
 
     /// An answer the server began and then cut off is the server's fault, shown to the client: the
@@ -942,7 +1086,9 @@ mod tests {
                 let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
                 if read_request(&mut reader).ok().flatten().is_some() {
                     counted.fetch_add(1, Ordering::SeqCst);
-                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nabc").and_then(|_| stream.flush());
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nabc")
+                        .and_then(|_| stream.flush());
                     std::thread::sleep(Duration::from_millis(100));
                     reset(stream);
                 }
@@ -956,7 +1102,10 @@ mod tests {
         stream.write_all(GET).unwrap();
         assert!(read_response(&mut reader, "GET").unwrap().is_some());
         stream.write_all(GET).unwrap();
-        assert!(!matches!(read_response(&mut reader, "GET"), Ok(Some(_))), "the cut answer reaches the client as no whole answer");
+        assert!(
+            !matches!(read_response(&mut reader, "GET"), Ok(Some(_))),
+            "the cut answer reaches the client as no whole answer"
+        );
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(reached.load(Ordering::SeqCst), 2, "the GET was not sent a third time");
     }
@@ -993,8 +1142,13 @@ mod tests {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         stream.write_all(GET).unwrap();
         assert!(read_response(&mut reader, "GET").unwrap().is_some());
-        stream.write_all(b"POST /v1/pallets/main HTTP/1.1\r\nhost: h\r\ncontent-length: 2\r\n\r\nok").unwrap();
-        assert!(!matches!(read_response(&mut reader, "POST"), Ok(Some(_))), "the POST is answered with nothing");
+        stream
+            .write_all(b"POST /v1/pallets/main HTTP/1.1\r\nhost: h\r\ncontent-length: 2\r\n\r\nok")
+            .unwrap();
+        assert!(
+            !matches!(read_response(&mut reader, "POST"), Ok(Some(_))),
+            "the POST is answered with nothing"
+        );
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(reached.load(Ordering::SeqCst), 2, "the POST reached the server once");
     }
@@ -1023,6 +1177,9 @@ mod tests {
         let second = echo(Duration::ZERO);
         proxy.set_upstream(second.address);
         ask(&proxy, GET);
-        assert_eq!((first.reached.load(Ordering::SeqCst), second.reached.load(Ordering::SeqCst)), (1, 1));
+        assert_eq!(
+            (first.reached.load(Ordering::SeqCst), second.reached.load(Ordering::SeqCst)),
+            (1, 1)
+        );
     }
 }

@@ -1,18 +1,18 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fmt::Display;
-use std::future::Future;
-use std::path::Path;
-use std::sync::Arc;
 use crate::enums::inventory_item_state::InventoryItemState;
 use crate::model::inventory::Inventory;
-use crate::model::task::change_walk::change_walk_context::ChangeWalkContext;
 use crate::model::task::TaskExecutor;
+use crate::model::task::change_walk::change_walk_context::ChangeWalkContext;
 use crate::model::tree_item::TreeItem;
 use crate::parser;
 use crate::traits::task_context::TaskContext;
 use crate::types::task::Task;
 use crate::util::scope_utils::{self, PathScope, ScopeClass};
 use crate::util::{file_utils, inventory_utils, object_utils};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Display;
+use std::future::Future;
+use std::path::Path;
+use std::sync::Arc;
 
 /// The kind of a change reported by a stocktake.
 #[cfg_attr(feature = "docgen", derive(schemars::JsonSchema))]
@@ -56,12 +56,12 @@ impl ChangeKind {
 impl Display for ChangeKind {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let kind_str = match self {
-            ChangeKind::Added     => "added",
-            ChangeKind::Modified  => "modified",
-            ChangeKind::Moved     => "moved",
-            ChangeKind::Removed   => "removed",
+            ChangeKind::Added => "added",
+            ChangeKind::Modified => "modified",
+            ChangeKind::Moved => "moved",
+            ChangeKind::Removed => "removed",
             ChangeKind::Untracked => "untracked",
-            ChangeKind::Conflict  => "conflict",
+            ChangeKind::Conflict => "conflict",
             ChangeKind::Unavailable => "unavailable",
         };
 
@@ -123,16 +123,19 @@ pub async fn collect_staged_changes(head_tree_hash: Option<&str>) -> Result<Vec<
 /// * `Ok((Vec<Change>, HashMap<String, Arc<Inventory>>))` - The staged changes (sorted by path)
 ///   and the shards the walk parsed.
 /// * `Err(String)` - If a shard or tree object could not be read.
-pub async fn collect_staged_changes_with_shards(head_tree_hash: Option<&str>)
-    -> Result<(Vec<Change>, HashMap<String, Arc<Inventory>>), String> {
+pub async fn collect_staged_changes_with_shards(
+    head_tree_hash: Option<&str>,
+) -> Result<(Vec<Change>, HashMap<String, Arc<Inventory>>), String> {
     collect_staged_changes_impl(head_tree_hash, true).await
 }
 
 /// The shared body of [`collect_staged_changes`] and [`collect_staged_changes_with_shards`].
 /// `collect_shards` gates whether the walk pays for populating the shard memo — see
 /// [`ChangeWalkContext::collect_shards`].
-async fn collect_staged_changes_impl(head_tree_hash: Option<&str>, collect_shards: bool)
-    -> Result<(Vec<Change>, HashMap<String, Arc<Inventory>>), String> {
+async fn collect_staged_changes_impl(
+    head_tree_hash: Option<&str>,
+    collect_shards: bool,
+) -> Result<(Vec<Change>, HashMap<String, Arc<Inventory>>), String> {
     // The rollup-based skip (DESIGN.html §5.0 D item 8, stage 2): the root shard's rollup
     // already names the whole staged tree, so if it matches the head root tree hash exactly, no
     // staged change is possible anywhere — return without reading the metadata file, loading a
@@ -147,7 +150,8 @@ async fn collect_staged_changes_impl(head_tree_hash: Option<&str>, collect_shard
     let (_, metadata_opt) = file_utils::retrieve_inventory_metadata_or_none()?;
     let metadata = metadata_opt.unwrap_or_default();
 
-    let keys: BTreeSet<String> = metadata.iter()
+    let keys: BTreeSet<String> = metadata
+        .iter()
         .map(|entry| inventory_utils::metadata_entry_to_key(entry).to_string())
         .collect();
     let children = Arc::new(directory_children(&keys));
@@ -177,9 +181,9 @@ async fn collect_staged_changes_impl(head_tree_hash: Option<&str>, collect_shard
         Arc::clone(&scope),
     ));
 
-    executor.execute(root_task).await.map_err(|e|
+    executor.execute(root_task).await.map_err(|e| {
         e.unwrap_or("An unknown error occurred while collecting the staged changes.".to_string())
-    )?;
+    })?;
 
     let mut changes = std::mem::take(&mut *context.changes.lock().await);
 
@@ -223,12 +227,13 @@ fn rollup_skip_matches(key: &str, head_subtree_hash: &str) -> Result<bool, Strin
 /// # Returns
 /// * `Ok(())`      - If the directory was compared.
 /// * `Err(String)` - If a shard or tree object could not be read.
-fn walk_directory_staged(context: Arc<ChangeWalkContext>,
-                         key: String,
-                         head_tree: Option<Arc<TreeItem>>,
-                         children: Arc<BTreeMap<String, Vec<String>>>,
-                         scope: Arc<PathScope>)
-                         -> impl Future<Output = Result<(), String>> + Send {
+fn walk_directory_staged(
+    context: Arc<ChangeWalkContext>,
+    key: String,
+    head_tree: Option<Arc<TreeItem>>,
+    children: Arc<BTreeMap<String, Vec<String>>>,
+    scope: Arc<PathScope>,
+) -> impl Future<Output = Result<(), String>> + Send {
     async move {
         // Hoisted once per directory (not per entry): a full (unscoped) scope always
         // classifies everything in scope, so on the hot, common full-bay path the classify
@@ -240,9 +245,8 @@ fn walk_directory_staged(context: Arc<ChangeWalkContext>,
 
         let mut found: Vec<Change> = Vec::new();
 
-        let head_files: BTreeMap<&String, &TreeItem> = head_tree.as_ref()
-            .map(|tree| tree.get_files().collect())
-            .unwrap_or_default();
+        let head_files: BTreeMap<&String, &TreeItem> =
+            head_tree.as_ref().map(|tree| tree.get_files().collect()).unwrap_or_default();
 
         for (name, item) in inventory.get_items() {
             // Conflict states outrank the regular comparison: the entry needs resolving no
@@ -263,12 +267,16 @@ fn walk_directory_staged(context: Arc<ChangeWalkContext>,
             let is_staged_removal = item.state == InventoryItemState::Deleted;
 
             let change = match (head_entry, is_staged_removal) {
-                (Some(_), true)  => Some(ChangeKind::Removed),
+                (Some(_), true) => Some(ChangeKind::Removed),
                 // A chmod alone keeps the hash, and the next stack still records it.
-                (Some(head), false) if head.hash != item.hash
-                    || head.item_type.on_disk_kind() != item.item_type.on_disk_kind() => Some(ChangeKind::Modified),
+                (Some(head), false)
+                    if head.hash != item.hash
+                        || head.item_type.on_disk_kind() != item.item_type.on_disk_kind() =>
+                {
+                    Some(ChangeKind::Modified)
+                }
                 (Some(_), false) => None,
-                (None, true)  => None,
+                (None, true) => None,
                 (None, false) => Some(ChangeKind::Added),
             };
 
@@ -290,9 +298,8 @@ fn walk_directory_staged(context: Arc<ChangeWalkContext>,
         }
 
         // Fan out over the union of inventoried subdirectories and head subtrees.
-        let head_subtrees: BTreeMap<&String, &TreeItem> = head_tree.as_ref()
-            .map(|tree| tree.get_subtrees().collect())
-            .unwrap_or_default();
+        let head_subtrees: BTreeMap<&String, &TreeItem> =
+            head_tree.as_ref().map(|tree| tree.get_subtrees().collect()).unwrap_or_default();
 
         let empty = Vec::new();
         let child_keys = children.get(&key).unwrap_or(&empty);
@@ -379,7 +386,9 @@ fn walk_directory_staged(context: Arc<ChangeWalkContext>,
 /// * `Ok(Vec<Change>)` - The unstaged changes, sorted by path.
 /// * `Err(String)`     - If the working directory or a shard could not be read.
 pub async fn collect_unstaged_changes() -> Result<Vec<Change>, String> {
-    collect_unstaged_changes_impl(ChangeWalkContext::new(false), file_utils::get_ignore_rules()?).await.map(|(changes, _)| changes)
+    collect_unstaged_changes_impl(ChangeWalkContext::new(false), file_utils::get_ignore_rules()?)
+        .await
+        .map(|(changes, _)| changes)
 }
 
 /// Whether any tracked path has an unstaged change. The walk runs under
@@ -403,7 +412,11 @@ pub async fn has_unstaged_tracked_changes() -> Result<bool, String> {
 /// * `Ok(Vec<Change>)` - The changes to tracked paths, sorted by path.
 /// * `Err(String)`     - If the working directory or a shard could not be read.
 pub async fn collect_unstaged_tracked_changes() -> Result<Vec<Change>, String> {
-    let (changes, _) = collect_unstaged_changes_impl(ChangeWalkContext::new(false), file_utils::IgnoreRules::tracked_only()?).await?;
+    let (changes, _) = collect_unstaged_changes_impl(
+        ChangeWalkContext::new(false),
+        file_utils::IgnoreRules::tracked_only()?,
+    )
+    .await?;
 
     Ok(changes.into_iter().filter(|change| change.kind.is_tracked_change()).collect())
 }
@@ -426,24 +439,34 @@ pub async fn collect_unstaged_tracked_changes() -> Result<Vec<Change>, String> {
 /// * `Ok((Vec<Change>, HashMap<String, Arc<Inventory>>))` - The unstaged changes (sorted by
 ///   path) and the shards the walk parsed.
 /// * `Err(String)` - If the working directory or a shard could not be read.
-pub async fn collect_unstaged_changes_with_shards(renders: impl Fn(&Change) -> bool + Send + Sync + 'static)
-    -> Result<(Vec<Change>, HashMap<String, Arc<Inventory>>), String> {
-    collect_unstaged_changes_impl(ChangeWalkContext::new(true).with_pack_preload(renders), file_utils::get_ignore_rules()?).await
+pub async fn collect_unstaged_changes_with_shards(
+    renders: impl Fn(&Change) -> bool + Send + Sync + 'static,
+) -> Result<(Vec<Change>, HashMap<String, Arc<Inventory>>), String> {
+    collect_unstaged_changes_impl(
+        ChangeWalkContext::new(true).with_pack_preload(renders),
+        file_utils::get_ignore_rules()?,
+    )
+    .await
 }
 
 /// The shared body of [`collect_unstaged_changes`], [`collect_unstaged_changes_with_shards`] and
 /// [`has_unstaged_tracked_changes`], over a `context` that says whether the walk fills the shard
 /// memo and reads packs ahead, and the ignore rules it walks under.
-async fn collect_unstaged_changes_impl(context: ChangeWalkContext, ignore_rules: file_utils::IgnoreRules)
-    -> Result<(Vec<Change>, HashMap<String, Arc<Inventory>>), String> {
+async fn collect_unstaged_changes_impl(
+    context: ChangeWalkContext,
+    ignore_rules: file_utils::IgnoreRules,
+) -> Result<(Vec<Change>, HashMap<String, Arc<Inventory>>), String> {
     let ignore_rules = Arc::new(ignore_rules);
 
     let (_, metadata_opt) = file_utils::retrieve_inventory_metadata_or_none()?;
     let metadata = metadata_opt.unwrap_or_default();
 
-    let keys: Arc<BTreeSet<String>> = Arc::new(metadata.iter()
-        .map(|entry| inventory_utils::metadata_entry_to_key(entry).to_string())
-        .collect());
+    let keys: Arc<BTreeSet<String>> = Arc::new(
+        metadata
+            .iter()
+            .map(|entry| inventory_utils::metadata_entry_to_key(entry).to_string())
+            .collect(),
+    );
 
     let context = Arc::new(context);
     let executor = TaskExecutor::new(Arc::clone(&context));
@@ -456,9 +479,9 @@ async fn collect_unstaged_changes_impl(context: ChangeWalkContext, ignore_rules:
         file_utils::RuleContext::above_root(),
     ));
 
-    executor.execute(root_task).await.map_err(|e|
+    executor.execute(root_task).await.map_err(|e| {
         e.unwrap_or("An unknown error occurred while collecting the unstaged changes.".to_string())
-    )?;
+    })?;
 
     let mut changes = std::mem::take(&mut *context.changes.lock().await);
 
@@ -485,10 +508,12 @@ async fn collect_unstaged_changes_impl(context: ChangeWalkContext, ignore_rules:
 /// # Returns
 /// * `Ok(bool)`    - Whether the folder holds such an entry, or one it cannot list or inspect.
 /// * `Err(String)` - If a `.gitignore` could not be read, or was refused.
-fn untracked_directory_has_content(ignore_rules: &file_utils::IgnoreRules,
-                                   parent_context: &file_utils::RuleContext,
-                                   key: &str,
-                                   keys: &BTreeSet<String>) -> Result<bool, String> {
+fn untracked_directory_has_content(
+    ignore_rules: &file_utils::IgnoreRules,
+    parent_context: &file_utils::RuleContext,
+    key: &str,
+    keys: &BTreeSet<String>,
+) -> Result<bool, String> {
     let fs_path = std::path::PathBuf::from(key);
     // A folder that cannot be listed or an entry that cannot be inspected may hold anything, so the
     // folder is reported, as before the descent existed and as git reports it, rather than failing
@@ -497,7 +522,8 @@ fn untracked_directory_has_content(ignore_rules: &file_utils::IgnoreRules,
     let Ok(entries) = file_utils::read_directory_entries(&fs_path) else {
         return Ok(true);
     };
-    let context = ignore_rules.enter(parent_context, key, || file_utils::read_gitignore_in(&fs_path, &entries))?;
+    let context = ignore_rules
+        .enter(parent_context, key, || file_utils::read_gitignore_in(&fs_path, &entries))?;
 
     for entry in &entries {
         let Ok(name) = file_utils::get_name_for_file_or_directory(entry) else {
@@ -505,15 +531,28 @@ fn untracked_directory_has_content(ignore_rules: &file_utils::IgnoreRules,
         };
         let entry_key = join_key(key, &name);
 
-        match inventory_utils::rule_verdict(ignore_rules, &context, None, entry, &name, &entry_key, keys) {
+        match inventory_utils::rule_verdict(
+            ignore_rules,
+            &context,
+            None,
+            entry,
+            &name,
+            &entry_key,
+            keys,
+        ) {
             Ok(inventory_utils::RuleVerdict::Walk) => {}
-            Ok(inventory_utils::RuleVerdict::Ignored | inventory_utils::RuleVerdict::CoveredOtherType) => continue,
+            Ok(
+                inventory_utils::RuleVerdict::Ignored
+                | inventory_utils::RuleVerdict::CoveredOtherType,
+            ) => continue,
             Ok(inventory_utils::RuleVerdict::NestedBoundary) | Err(_) => return Ok(true),
         }
 
         let is_directory = entry.file_type().map(|file_type| file_type.is_dir()).unwrap_or(false);
 
-        if !is_directory || untracked_directory_has_content(ignore_rules, &context, &entry_key, keys)? {
+        if !is_directory
+            || untracked_directory_has_content(ignore_rules, &context, &entry_key, keys)?
+        {
             return Ok(true);
         }
     }
@@ -536,12 +575,13 @@ fn untracked_directory_has_content(ignore_rules: &file_utils::IgnoreRules,
 /// # Returns
 /// * `Ok(())`      - If the directory was compared.
 /// * `Err(String)` - If the directory or a shard could not be read.
-fn walk_directory_unstaged(context: Arc<ChangeWalkContext>,
-                           key: String,
-                           keys: Arc<BTreeSet<String>>,
-                           ignore_rules: Arc<file_utils::IgnoreRules>,
-                           parent_context: file_utils::RuleContext)
-                           -> impl Future<Output = Result<(), String>> + Send {
+fn walk_directory_unstaged(
+    context: Arc<ChangeWalkContext>,
+    key: String,
+    keys: Arc<BTreeSet<String>>,
+    ignore_rules: Arc<file_utils::IgnoreRules>,
+    parent_context: file_utils::RuleContext,
+) -> impl Future<Output = Result<(), String>> + Send {
     async move {
         let fs_path = if key.is_empty() {
             Path::new(".").to_path_buf()
@@ -552,8 +592,11 @@ fn walk_directory_unstaged(context: Arc<ChangeWalkContext>,
         let (_, shard_bytes) = file_utils::retrieve_inventory_or_none_by_key(&key)?;
 
         let inventory = match shard_bytes {
-            Some(bytes) => parser::inventory::inventory_parser::parse_inventory(&bytes)
-                .map_err(|e| format!("Error while parsing the inventory of folder \"{}\": {}", key, e))?,
+            Some(bytes) => {
+                parser::inventory::inventory_parser::parse_inventory(&bytes).map_err(|e| {
+                    format!("Error while parsing the inventory of folder \"{}\": {}", key, e)
+                })?
+            }
             None => Inventory::new(),
         };
         let inventory = Arc::new(inventory);
@@ -570,13 +613,22 @@ fn walk_directory_unstaged(context: Arc<ChangeWalkContext>,
         // single-threaded walk of its whole subtree).
         let mut ignored_names: BTreeSet<String> = BTreeSet::new();
         let entries = file_utils::read_directory_entries(&fs_path)?;
-        let context_here = ignore_rules.enter(&parent_context, &key, || file_utils::read_gitignore_in(&fs_path, &entries))?;
+        let context_here = ignore_rules
+            .enter(&parent_context, &key, || file_utils::read_gitignore_in(&fs_path, &entries))?;
 
         for entry in entries {
             let name = file_utils::get_name_for_file_or_directory(&entry)?;
             let entry_key = join_key(&key, &name);
 
-            match inventory_utils::rule_verdict(&ignore_rules, &context_here, Some(&inventory), &entry, &name, &entry_key, &keys)? {
+            match inventory_utils::rule_verdict(
+                &ignore_rules,
+                &context_here,
+                Some(&inventory),
+                &entry,
+                &name,
+                &entry_key,
+                &keys,
+            )? {
                 inventory_utils::RuleVerdict::Walk => {}
                 inventory_utils::RuleVerdict::Ignored => {
                     ignored_names.insert(name);
@@ -615,8 +667,13 @@ fn walk_directory_unstaged(context: Arc<ChangeWalkContext>,
                         // object of a modified small file is likewise dropped here). Its items
                         // are never persisted, so it takes no anchor and never stamps the probe.
                         let verdict = inventory_utils::classify_file_against_entry(
-                            &item, &metadata, item_type, &entry.path(), &name,
-                            object_utils::IngestMode::ComputeOnly, file_utils::StatAnchor::Unproven,
+                            &item,
+                            &metadata,
+                            item_type,
+                            &entry.path(),
+                            &name,
+                            object_utils::IngestMode::ComputeOnly,
+                            file_utils::StatAnchor::Unproven,
                         )?;
 
                         if let inventory_utils::FileVerdict::Modified(..) = verdict {
@@ -644,8 +701,16 @@ fn walk_directory_unstaged(context: Arc<ChangeWalkContext>,
                     let keys = Arc::clone(&keys);
                     let context_here = context_here.clone();
                     context.send_task(Box::pin(async move {
-                        if untracked_directory_has_content(&ignore_rules, &context_here, &entry_key, &keys)? {
-                            task_context.changes.lock().await.push(Change::new(ChangeKind::Untracked, format!("{}/", entry_key)));
+                        if untracked_directory_has_content(
+                            &ignore_rules,
+                            &context_here,
+                            &entry_key,
+                            &keys,
+                        )? {
+                            task_context.changes.lock().await.push(Change::new(
+                                ChangeKind::Untracked,
+                                format!("{}/", entry_key),
+                            ));
                         }
                         Ok(())
                     }))?;
@@ -667,7 +732,8 @@ fn walk_directory_unstaged(context: Arc<ChangeWalkContext>,
             }
 
             let path = join_key(&key, name);
-            let directory_at_path = || std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir());
+            let directory_at_path =
+                || std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir());
             if let Some(kind) = missing_file_change(item.state, directory_at_path) {
                 found.push(Change::new(kind, path));
             }
@@ -717,15 +783,18 @@ fn walk_directory_unstaged(context: Arc<ChangeWalkContext>,
 /// walk: a removal, but nothing for a staged removal and `Unavailable` for an entry not checked
 /// out because its content is unavailable, unless something stands where it would be written
 /// (`obstructed`, asked only of such an entry), which makes it a removal, as the next load stages.
-fn missing_file_change(state: InventoryItemState, obstructed: impl FnOnce() -> bool) -> Option<ChangeKind> {
+fn missing_file_change(
+    state: InventoryItemState,
+    obstructed: impl FnOnce() -> bool,
+) -> Option<ChangeKind> {
     match state {
         InventoryItemState::Deleted => None,
         InventoryItemState::Unavailable if obstructed() => Some(ChangeKind::Removed),
         InventoryItemState::Unavailable => Some(ChangeKind::Unavailable),
         InventoryItemState::Normal
-            | InventoryItemState::FirstParentConflict
-            | InventoryItemState::SecondParentConflict
-            | InventoryItemState::ThirdParentConflict => Some(ChangeKind::Removed),
+        | InventoryItemState::FirstParentConflict
+        | InventoryItemState::SecondParentConflict
+        | InventoryItemState::ThirdParentConflict => Some(ChangeKind::Removed),
     }
 }
 
@@ -742,13 +811,17 @@ fn missing_file_change(state: InventoryItemState, obstructed: impl FnOnce() -> b
 /// # Returns
 /// * `Ok(())`      - If the directory was reported.
 /// * `Err(String)` - If a shard could not be read.
-fn report_missing_directory_unstaged(key: &str,
-                                     keys: &BTreeSet<String>,
-                                     changes: &mut Vec<Change>) -> Result<(), String> {
+fn report_missing_directory_unstaged(
+    key: &str,
+    keys: &BTreeSet<String>,
+    changes: &mut Vec<Change>,
+) -> Result<(), String> {
     let inventory = load_shard_or_empty(key)?;
 
     for (name, item) in inventory.get_items() {
-        if let Some(kind) = missing_file_change(item.state, || inventory_utils::non_directory_stands_over(key)) {
+        if let Some(kind) =
+            missing_file_change(item.state, || inventory_utils::non_directory_stands_over(key))
+        {
             changes.push(Change::new(kind, join_key(key, name)));
         }
     }
@@ -782,8 +855,10 @@ fn report_missing_directory_unstaged(key: &str,
 /// # Returns
 /// * `Ok(())`      - If the pass completed.
 /// * `Err(String)` - If a shard or tree object could not be read.
-fn detect_staged_moves(changes: &mut Vec<Change>,
-                       head_tree_hash: Option<&str>) -> Result<(), String> {
+fn detect_staged_moves(
+    changes: &mut Vec<Change>,
+    head_tree_hash: Option<&str>,
+) -> Result<(), String> {
     // Without a head nothing can be removed, so nothing can have moved.
     let Some(head_tree_hash) = head_tree_hash else {
         return Ok(());
@@ -796,7 +871,8 @@ fn detect_staged_moves(changes: &mut Vec<Change>,
         match change.kind {
             ChangeKind::Removed => {
                 if let Some((hash, _)) =
-                    object_utils::resolve_tree_file(head_tree_hash, &change.path)? {
+                    object_utils::resolve_tree_file(head_tree_hash, &change.path)?
+                {
                     removed_by_hash.entry(hash).or_default().push(index);
                 }
             }
@@ -891,7 +967,8 @@ fn detect_unstaged_moves(changes: &mut Vec<Change>) -> Result<(), String> {
 
         // Confirm the candidate by content: a reused inode with different content is a
         // coincidence, not a move.
-        let is_same_content = hash_worktree_file(&changes[untracked_index].path).ok()
+        let is_same_content = hash_worktree_file(&changes[untracked_index].path)
+            .ok()
             .map(|hash| hash == removed_hashes[&removed_index])
             .unwrap_or(false);
 
@@ -947,7 +1024,8 @@ fn hash_worktree_file(path: &str) -> Result<String, String> {
     // small file — without storing anything (`ComputeOnly`). This keeps move detection comparing
     // like with like: the inventory holds a recipe hash for a chunked file, so the untracked
     // candidate must be hashed the same way (and never read whole into memory).
-    Ok(object_utils::ingest_file(name, fs_path, item_type, object_utils::IngestMode::ComputeOnly)?.hash)
+    Ok(object_utils::ingest_file(name, fs_path, item_type, object_utils::IngestMode::ComputeOnly)?
+        .hash)
 }
 
 /// Split a warehouse path into its parent directory key and its entry name.
@@ -1008,7 +1086,8 @@ pub fn directory_children(keys: &BTreeSet<String>) -> BTreeMap<String, Vec<Strin
             continue;
         }
 
-        let parent = key.rsplit_once(file_utils::PATH_SEPARATOR_CHAR)
+        let parent = key
+            .rsplit_once(file_utils::PATH_SEPARATOR_CHAR)
             .map(|(parent, _)| parent)
             .unwrap_or("");
 
@@ -1020,16 +1099,10 @@ pub fn directory_children(keys: &BTreeSet<String>) -> BTreeMap<String, Vec<Strin
 
 /// Join a directory key and an entry name into the entry's warehouse path.
 fn join_key(key: &str, name: &str) -> String {
-    if key.is_empty() {
-        name.to_string()
-    } else {
-        format!("{}/{}", key, name)
-    }
+    if key.is_empty() { name.to_string() } else { format!("{}/{}", key, name) }
 }
 
 /// Get the last path component of a warehouse path key.
 fn last_component(key: &str) -> &str {
-    key.rsplit_once(file_utils::PATH_SEPARATOR_CHAR)
-        .map(|(_, name)| name)
-        .unwrap_or(key)
+    key.rsplit_once(file_utils::PATH_SEPARATOR_CHAR).map(|(_, name)| name).unwrap_or(key)
 }

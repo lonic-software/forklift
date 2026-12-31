@@ -64,12 +64,18 @@ impl TreeVersion {
     /// # Returns
     /// * `Ok((TreeEntry, usize))` - The entry and the number of bytes read, at least one.
     /// * `Err(String)`            - The error message.
-    pub fn read_entry<'a>(&self, offset: usize, content: &'a [u8]) -> Result<(TreeEntry<'a>, usize), String> {
+    pub fn read_entry<'a>(
+        &self,
+        offset: usize,
+        content: &'a [u8],
+    ) -> Result<(TreeEntry<'a>, usize), String> {
         match self {
-            TreeVersion::V2024_09_04 =>
-                crate::parser::object::tree::version::v2024_09_04::read_entry(offset, content),
-            TreeVersion::V2026_07_02 =>
-                crate::parser::object::tree::version::v2026_07_02::read_entry(offset, content),
+            TreeVersion::V2024_09_04 => {
+                crate::parser::object::tree::version::v2024_09_04::read_entry(offset, content)
+            }
+            TreeVersion::V2026_07_02 => {
+                crate::parser::object::tree::version::v2026_07_02::read_entry(offset, content)
+            }
         }
     }
 
@@ -80,10 +86,12 @@ impl TreeVersion {
     /// * `entry`   - The entry to write.
     pub fn write_entry(&self, content: &mut Vec<u8>, entry: &TreeEntry<'_>) {
         match self {
-            TreeVersion::V2024_09_04 =>
-                crate::builder::object::tree::version::v2024_09_04::write_entry(content, entry),
-            TreeVersion::V2026_07_02 =>
-                crate::builder::object::tree::version::v2026_07_02::write_entry(content, entry),
+            TreeVersion::V2024_09_04 => {
+                crate::builder::object::tree::version::v2024_09_04::write_entry(content, entry)
+            }
+            TreeVersion::V2026_07_02 => {
+                crate::builder::object::tree::version::v2026_07_02::write_entry(content, entry)
+            }
         }
     }
 

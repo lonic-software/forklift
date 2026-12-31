@@ -28,12 +28,12 @@
 //! No writer writes over it, except `heal`'s [`rebuild`] of a damaged one, which keeps a copy and
 //! every entry that still reads; one a newer Forklift wrote is never written over.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
 use crate::globals;
 use crate::util::lock_utils::{RefLock, StoreAccessExclusive};
-use crate::util::{file_utils, gc_utils, object_utils, record_utils, withholding};
 use crate::util::withholding::ChunkDigest;
+use crate::util::{file_utils, gc_utils, object_utils, record_utils, withholding};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// The record's file name in the shared forklift root, and its [`record_utils`] kind and version.
 const FILE_NAME_UNAVAILABLE: &str = "unavailable";
@@ -121,20 +121,23 @@ pub fn read_unavailable() -> Result<UnavailableSet, String> {
 
     // Coded, so a server answers it as damage only its operator mends; heal is the next step only
     // for a record `rebuild` mends, never one a newer version wrote.
-    let entries = record_utils::from_bytes(&bytes, UNAVAILABLE_RECORD, UNAVAILABLE_VERSION).map_err(|e| {
-        let newer = written_by_newer(&bytes);
-        String::from(crate::error::CoreError::refusal(
-            crate::error::RefusalCode::UnavailableDamaged,
-            format!(
-                "The record of content this warehouse cannot get \"{}\" {} {}",
-                path.to_string_lossy(), e.describe(), match newer {
-                    true => "This version of Forklift never writes over it.",
-                    false => "Heal rebuilds it from the entries that still read.",
-                }
-            ),
-            if newer { "" } else { "forklift heal" },
-        ))
-    })?;
+    let entries = record_utils::from_bytes(&bytes, UNAVAILABLE_RECORD, UNAVAILABLE_VERSION)
+        .map_err(|e| {
+            let newer = written_by_newer(&bytes);
+            String::from(crate::error::CoreError::refusal(
+                crate::error::RefusalCode::UnavailableDamaged,
+                format!(
+                    "The record of content this warehouse cannot get \"{}\" {} {}",
+                    path.to_string_lossy(),
+                    e.describe(),
+                    match newer {
+                        true => "This version of Forklift never writes over it.",
+                        false => "Heal rebuilds it from the entries that still read.",
+                    }
+                ),
+                if newer { "" } else { "forklift heal" },
+            ))
+        })?;
 
     let mut set = UnavailableSet::default();
 
@@ -230,7 +233,8 @@ fn written_by_newer(bytes: &[u8]) -> bool {
 
 /// Every entry of a damaged record that reads whole (see [`rebuild`]), and how many lines did not.
 fn salvage(bytes: &[u8]) -> (UnavailableSet, usize) {
-    let (entries, dropped) = record_utils::salvage(record_utils::without_digest_line(bytes), parse_entry);
+    let (entries, dropped) =
+        record_utils::salvage(record_utils::without_digest_line(bytes), parse_entry);
 
     (UnavailableSet { entries: entries.into_iter().collect() }, dropped)
 }
@@ -286,7 +290,9 @@ fn write_locked(_lock: &RefLock, set: &UnavailableSet) -> Result<(), String> {
         return file_utils::remove_unfollowed(&unavailable_path());
     }
 
-    let entries = set.entries.iter()
+    let entries = set
+        .entries
+        .iter()
         .map(|(hash, entry)| format!("{} {} {}", hash, entry.digest.column(), entry.statement));
     let bytes = record_utils::to_bytes(UNAVAILABLE_RECORD, UNAVAILABLE_VERSION, entries);
     file_utils::replace_file_atomically(&unavailable_path(), &bytes)
@@ -313,7 +319,10 @@ pub fn record<E: Into<Unavailable>>(entries: impl IntoIterator<Item = E>) -> Res
 /// * `Err(String)` - An entry is not an object hash and a statement of one plain line, the record
 ///                   cannot be read, or it could not be written. A write that failed after its
 ///                   rename has still landed: read the record back to learn which.
-pub fn record_locked<E: Into<Unavailable>>(lock: &RefLock, entries: impl IntoIterator<Item = E>) -> Result<(), String> {
+pub fn record_locked<E: Into<Unavailable>>(
+    lock: &RefLock,
+    entries: impl IntoIterator<Item = E>,
+) -> Result<(), String> {
     let mut set = read_unavailable()?;
     let mut changed = false;
 
@@ -321,7 +330,10 @@ pub fn record_locked<E: Into<Unavailable>>(lock: &RefLock, entries: impl IntoIte
         let Unavailable { hash, statement, digest } = entry.into();
 
         if !object_utils::is_object_hash(&hash) {
-            return Err(format!("\"{}\" is not an object hash; nothing was recorded unavailable.", hash));
+            return Err(format!(
+                "\"{}\" is not an object hash; nothing was recorded unavailable.",
+                hash
+            ));
         }
 
         let statement = withholding::checked_statement(&statement)?.to_string();
@@ -430,8 +442,13 @@ pub fn prune(hold: &StoreAccessExclusive) -> Result<usize, String> {
 /// not mark may sit below that boundary, and a refill there pushes absent children down into the
 /// sealed record, which must never hold unavailable content: so only present entries are dropped
 /// then.
-pub(crate) fn prune_against(_hold: &StoreAccessExclusive, live: &gc_utils::LiveSet) -> Result<usize, String> {
-    drop_where(|hash| Ok(file_utils::is_present_for_sweep(hash)? || (live.whole && !live.contains(hash))))
+pub(crate) fn prune_against(
+    _hold: &StoreAccessExclusive,
+    live: &gc_utils::LiveSet,
+) -> Result<usize, String> {
+    drop_where(|hash| {
+        Ok(file_utils::is_present_for_sweep(hash)? || (live.whole && !live.contains(hash)))
+    })
 }
 
 #[cfg(test)]
@@ -446,7 +463,11 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let root = std::env::temp_dir().join(format!("forklift-unavailable-test-{}-{}", name, std::process::id()));
+            let root = std::env::temp_dir().join(format!(
+                "forklift-unavailable-test-{}-{}",
+                name,
+                std::process::id()
+            ));
             let _ = file_utils::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
             let scope = StorageRootScope::enter(&root);
@@ -482,7 +503,11 @@ mod tests {
 
     /// An entry for `hash` reporting `digest`.
     fn reported(hash: &str, digest: Option<&str>) -> Unavailable {
-        Unavailable { hash: hash.to_string(), statement: "statement".to_string(), digest: digest.map(str::to_string) }
+        Unavailable {
+            hash: hash.to_string(),
+            statement: "statement".to_string(),
+            digest: digest.map(str::to_string),
+        }
     }
 
     // Revert: let a report without a digest replace a known one → Unknown again; keep the first of
@@ -510,7 +535,11 @@ mod tests {
         }
 
         // A report that is not a digest's form is refused, and nothing is recorded.
-        assert!(record([reported(B, Some("not a digest"))]).unwrap_err().contains("not a chunk-list digest"));
+        assert!(
+            record([reported(B, Some("not a digest"))])
+                .unwrap_err()
+                .contains("not a chunk-list digest")
+        );
         assert!(!read_unavailable().unwrap().contains(B));
     }
 
@@ -531,12 +560,32 @@ mod tests {
     fn an_unreadable_record_fails_every_read() {
         let _scratch = Scratch::new("unreadable");
 
-        std::fs::write(unavailable_path(), record_utils::to_bytes(UNAVAILABLE_RECORD, UNAVAILABLE_VERSION + 1, [A])).unwrap();
+        std::fs::write(
+            unavailable_path(),
+            record_utils::to_bytes(UNAVAILABLE_RECORD, UNAVAILABLE_VERSION + 1, [A]),
+        )
+        .unwrap();
         assert!(read_unavailable().is_err());
 
-        std::fs::write(unavailable_path(), record_utils::to_bytes(UNAVAILABLE_RECORD, UNAVAILABLE_VERSION, [A])).unwrap();
-        assert!(read_unavailable().unwrap_err().contains("not an object hash, a chunk-list digest and a statement"));
-        std::fs::write(unavailable_path(), record_utils::to_bytes(UNAVAILABLE_RECORD, UNAVAILABLE_VERSION, [format!("{} statement", A)])).unwrap();
+        std::fs::write(
+            unavailable_path(),
+            record_utils::to_bytes(UNAVAILABLE_RECORD, UNAVAILABLE_VERSION, [A]),
+        )
+        .unwrap();
+        assert!(
+            read_unavailable()
+                .unwrap_err()
+                .contains("not an object hash, a chunk-list digest and a statement")
+        );
+        std::fs::write(
+            unavailable_path(),
+            record_utils::to_bytes(
+                UNAVAILABLE_RECORD,
+                UNAVAILABLE_VERSION,
+                [format!("{} statement", A)],
+            ),
+        )
+        .unwrap();
         assert!(read_unavailable().is_err(), "a version-1 entry has no digest column");
         assert!(record([(B.to_string(), "statement".to_string())]).is_err(), "never written over");
         assert!(drop_present().is_err(), "never written over");
@@ -550,9 +599,14 @@ mod tests {
         use crate::model::blob::Blob;
 
         let _scratch = Scratch::new("present");
-        let mut blob = LooseObjectBuilder::build_blob(&Blob { content: b"the bytes came back".to_vec() });
+        let mut blob =
+            LooseObjectBuilder::build_blob(&Blob { content: b"the bytes came back".to_vec() });
         blob.store().unwrap();
-        record([(blob.hash.clone(), "statement".to_string()), (A.to_string(), "statement".to_string())]).unwrap();
+        record([
+            (blob.hash.clone(), "statement".to_string()),
+            (A.to_string(), "statement".to_string()),
+        ])
+        .unwrap();
 
         assert_eq!(drop_present().unwrap(), 1);
         let set = read_unavailable().unwrap();
@@ -566,16 +620,28 @@ mod tests {
     fn the_prune_drops_an_absent_entry_only_when_a_whole_walk_names_it_nowhere() {
         let _scratch = Scratch::new("prune");
         std::fs::create_dir_all(file_utils::get_path_objects_root()).unwrap();
-        record([(A.to_string(), "statement".to_string()), (B.to_string(), "statement".to_string())]).unwrap();
+        record([
+            (A.to_string(), "statement".to_string()),
+            (B.to_string(), "statement".to_string()),
+        ])
+        .unwrap();
         let hold = crate::util::lock_utils::StoreAccessLock::try_exclusive().unwrap();
 
         let live = |whole| gc_utils::LiveSet { hashes: [A.to_string()].into(), whole };
-        assert_eq!(prune_against(&hold, &live(false)).unwrap(), 0, "B may sit below an absent tree");
+        assert_eq!(
+            prune_against(&hold, &live(false)).unwrap(),
+            0,
+            "B may sit below an absent tree"
+        );
         assert_eq!(prune_against(&hold, &live(true)).unwrap(), 1);
         let set = read_unavailable().unwrap();
         assert!(set.contains(A) && !set.contains(B));
 
-        assert_eq!(prune_against(&hold, &gc_utils::LiveSet { hashes: Default::default(), whole: true }).unwrap(), 1);
+        assert_eq!(
+            prune_against(&hold, &gc_utils::LiveSet { hashes: Default::default(), whole: true })
+                .unwrap(),
+            1
+        );
         assert!(!unavailable_path().exists(), "an empty record is removed");
     }
 
@@ -591,15 +657,22 @@ mod tests {
 
     /// The record's bytes as `record` writes them for A and B.
     fn recorded_bytes() -> Vec<u8> {
-        record([(A.to_string(), "DMCA notice 1".to_string()), (B.to_string(), "court order 7".to_string())]).unwrap();
+        record([
+            (A.to_string(), "DMCA notice 1".to_string()),
+            (B.to_string(), "court order 7".to_string()),
+        ])
+        .unwrap();
         std::fs::read(unavailable_path()).unwrap()
     }
 
     /// Every file beside the record that `rebuild` set aside.
     fn set_aside_copies() -> Vec<PathBuf> {
-        std::fs::read_dir(unavailable_path().parent().unwrap()).unwrap()
+        std::fs::read_dir(unavailable_path().parent().unwrap())
+            .unwrap()
             .map(|entry| entry.unwrap().path())
-            .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("unavailable.damaged-"))
+            .filter(|path| {
+                path.file_name().unwrap().to_string_lossy().starts_with("unavailable.damaged-")
+            })
             .collect()
     }
 
@@ -662,7 +735,11 @@ mod tests {
         assert_eq!(rebuild().unwrap(), None);
         assert_eq!(std::fs::read(unavailable_path()).unwrap(), bytes);
 
-        let newer = record_utils::to_bytes(UNAVAILABLE_RECORD, UNAVAILABLE_VERSION + 1, [format!("{} - statement", A)]);
+        let newer = record_utils::to_bytes(
+            UNAVAILABLE_RECORD,
+            UNAVAILABLE_VERSION + 1,
+            [format!("{} - statement", A)],
+        );
         std::fs::write(unavailable_path(), &newer).unwrap();
         assert_eq!(rebuild().unwrap(), None);
         assert_eq!(std::fs::read(unavailable_path()).unwrap(), newer);

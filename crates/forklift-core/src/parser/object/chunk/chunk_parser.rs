@@ -15,14 +15,18 @@ use crate::util::chunk_utils::MAX_CHUNK_BYTES;
 /// * `Ok(Chunk)`   - The parsed chunk object.
 /// * `Err(String)` - If the chunk's payload exceeds the per-chunk ceiling.
 pub fn parse_chunk(offset: usize, content: &[u8]) -> Result<Chunk, String> {
-    let payload = content.get(offset..).ok_or_else(|| format!(
-        "Chunk object is truncated: the header ends past the object's {} bytes.", content.len()
-    ))?;
+    let payload = content.get(offset..).ok_or_else(|| {
+        format!(
+            "Chunk object is truncated: the header ends past the object's {} bytes.",
+            content.len()
+        )
+    })?;
 
     if payload.len() > MAX_CHUNK_BYTES {
         return Err(format!(
             "Chunk object payload is {} bytes, above the {}-byte chunk ceiling.",
-            payload.len(), MAX_CHUNK_BYTES
+            payload.len(),
+            MAX_CHUNK_BYTES
         ));
     }
 

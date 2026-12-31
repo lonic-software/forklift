@@ -1,7 +1,7 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::Mutex;
 use crate::types::task::Task;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 pub struct BaseTaskContext<O, E> {
     /// Used for sending tasks to the workers.
@@ -36,7 +36,7 @@ pub struct BaseTaskContext<O, E> {
     pub error_value: Arc<Mutex<Option<E>>>,
 }
 
-impl <O: Send, E: Clone + Send> BaseTaskContext<O, E> {
+impl<O: Send, E: Clone + Send> BaseTaskContext<O, E> {
     /// Create a new base task context.
     ///
     /// # Returns
@@ -49,12 +49,6 @@ impl <O: Send, E: Clone + Send> BaseTaskContext<O, E> {
         let error_occurred = Arc::new(AtomicBool::new(false));
         let error_value = Arc::new(Mutex::new(None));
 
-        Self {
-            task_sender,
-            task_receiver,
-            task_counter,
-            error_occurred,
-            error_value,
-        }
+        Self { task_sender, task_receiver, task_counter, error_occurred, error_value }
     }
 }

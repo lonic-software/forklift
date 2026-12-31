@@ -16,8 +16,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use forklift_aws_lambda::aws::dynamo::list_warehouses;
-use forklift_aws_lambda::aws::operator::{self, run_on_table, Table, TableOptions};
-use forklift_aws_lambda::format::{self, UpgradeOptions, CHAIN};
+use forklift_aws_lambda::aws::operator::{self, Table, TableOptions, run_on_table};
+use forklift_aws_lambda::format::{self, CHAIN, UpgradeOptions};
 use forklift_aws_lambda::reissue::request_token;
 use forklift_aws_lambda::{AsyncBridge, DynamoRefStore};
 use forklift_core::error::CoreError;
@@ -55,7 +55,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Arguments, String> {
             "--takeover" => takeover = true,
             "--wait-secs" => {
                 let value = args.next().ok_or("--wait-secs needs a value")?;
-                wait = Duration::from_secs(value.parse().map_err(|_| format!("--wait-secs takes whole seconds, not {:?}", value))?);
+                wait =
+                    Duration::from_secs(value.parse().map_err(|_| {
+                        format!("--wait-secs takes whole seconds, not {:?}", value)
+                    })?);
             }
             flag if flag.starts_with('-') => return Err(format!("unknown option {}", flag)),
             warehouse => warehouses.push(warehouse.to_string()),
@@ -65,7 +68,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Arguments, String> {
     let table = table.resolve()?;
 
     if all && takeover {
-        return Err("--takeover takes over only the warehouses it names; it is never given with --all".to_string());
+        return Err(
+            "--takeover takes over only the warehouses it names; it is never given with --all"
+                .to_string(),
+        );
     }
 
     match (all, warehouses.is_empty()) {
@@ -84,10 +90,16 @@ fn main() -> ExitCode {
         }
     };
 
-    operator::exit(run_on_table(arguments.table.clone(), move |dynamodb, bridge| run(&arguments, dynamodb, bridge)))
+    operator::exit(run_on_table(arguments.table.clone(), move |dynamodb, bridge| {
+        run(&arguments, dynamodb, bridge)
+    }))
 }
 
-fn run(arguments: &Arguments, dynamodb: forklift_aws_lambda::aws::DynamoOps, bridge: AsyncBridge) -> Result<(), String> {
+fn run(
+    arguments: &Arguments,
+    dynamodb: forklift_aws_lambda::aws::DynamoOps,
+    bridge: AsyncBridge,
+) -> Result<(), String> {
     let warehouses = if arguments.all {
         list_warehouses(&dynamodb, &arguments.table.name, &bridge)?
     } else {

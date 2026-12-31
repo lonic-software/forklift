@@ -27,8 +27,11 @@ struct Warehouse {
 impl Warehouse {
     /// A warehouse on `main` with `files` and the unrelated files stacked as its first parcel.
     fn new(name: &str, files: &[(&str, &str)]) -> Warehouse {
-        let base = std::env::temp_dir()
-            .join(format!("forklift-alias-pairs-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-alias-pairs-{}-{}",
+            name,
+            std::process::id()
+        ));
         let root = base.join("warehouse");
         let home = base.join("home");
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
@@ -39,7 +42,9 @@ impl Warehouse {
         warehouse.run_ok(&["prepare"]);
         warehouse.run_ok(&["config", "set", "operator.identifier", "spike@forklift"]);
 
-        for (path, content) in files.iter().chain(&[("staged.txt", "staged\n"), ("unstaged.txt", "unstaged\n")]) {
+        for (path, content) in
+            files.iter().chain(&[("staged.txt", "staged\n"), ("unstaged.txt", "unstaged\n")])
+        {
             warehouse.write(path, content);
         }
         warehouse.run_ok(&["load", "."]);
@@ -121,7 +126,10 @@ impl Warehouse {
     /// temporary directories must, or every test here would pass without checking anything.
     fn bites(&self) -> bool {
         if cfg!(any(target_os = "macos", windows)) {
-            assert!(self.folds_case(), "the temporary directory is expected to fold case on this OS");
+            assert!(
+                self.folds_case(),
+                "the temporary directory is expected to fold case on this OS"
+            );
         }
         self.folds_case()
     }
@@ -146,7 +154,9 @@ impl Drop for Warehouse {
 }
 
 fn collect_files(tree: &TreeItem, prefix: &str, files: &mut BTreeSet<String>) {
-    let join = |name: &str| if prefix.is_empty() { name.to_string() } else { format!("{}/{}", prefix, name) };
+    let join = |name: &str| {
+        if prefix.is_empty() { name.to_string() } else { format!("{}/{}", prefix, name) }
+    };
 
     for (name, _) in tree.get_files() {
         files.insert(join(name));
@@ -184,7 +194,8 @@ fn stdout(output: &Output) -> String {
 
 /// The lines of the stocktake section headed by `heading`.
 fn section<'a>(stocktake: &'a str, heading: &str) -> Vec<&'a str> {
-    stocktake.lines()
+    stocktake
+        .lines()
         .skip_while(|line| !line.starts_with(heading))
         .skip(1)
         .take_while(|line| !line.is_empty())
@@ -203,15 +214,29 @@ const LOAD_ALL_WARNING: &str = "That stages every change in the working tree, no
 /// arguments, in order), and return its message.
 fn assert_pair_refusal(output: &Output, pair: (&str, &str), remedy: &[&[&str]]) -> String {
     let message = stderr(output);
-    assert_eq!(output.status.code(), Some(1), "expected the pair refusal: {}{}", stdout(output), message);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "expected the pair refusal: {}{}",
+        stdout(output),
+        message
+    );
 
-    let named = format!("The inventory holds both \"{}\" and \"{}\", which this file system treats as one entry",
-                        pair.0, pair.1);
+    let named = format!(
+        "The inventory holds both \"{}\" and \"{}\", which this file system treats as one entry",
+        pair.0, pair.1
+    );
     assert!(message.contains(&named), "the refusal must name the pair {:?}: {}", pair, message);
 
-    let commands: Vec<String> = remedy.iter().map(|args| format!("\"forklift {}\"", args.join(" "))).collect();
+    let commands: Vec<String> =
+        remedy.iter().map(|args| format!("\"forklift {}\"", args.join(" "))).collect();
     let instructions = format!("From the working tree's root, run {}", commands.join(", then "));
-    assert!(message.contains(&instructions), "the refusal must offer {}: {}", instructions, message);
+    assert!(
+        message.contains(&instructions),
+        "the refusal must offer {}: {}",
+        instructions,
+        message
+    );
     assert!(message.contains("Then run this command again."), "{}", message);
 
     message
@@ -240,7 +265,10 @@ fn states() -> Vec<State> {
         State {
             name: "loadnew",
             tracked: &[("README", "readme\n")],
-            reach: |w| { w.rename("README", "readme"); w.run_ok(&["load", "readme"]); },
+            reach: |w| {
+                w.rename("README", "readme");
+                w.run_ok(&["load", "readme"]);
+            },
             pair: ("README", "readme"),
             remedy: &[&["remove", "README"]],
             parked_file: "README",
@@ -262,7 +290,10 @@ fn states() -> Vec<State> {
         State {
             name: "loaddir",
             tracked: &[("Docs/a", "a\n")],
-            reach: |w| { w.rename("Docs", "docs"); w.run_ok(&["load", "docs"]); },
+            reach: |w| {
+                w.rename("Docs", "docs");
+                w.run_ok(&["load", "docs"]);
+            },
             pair: ("Docs", "docs"),
             remedy: LOAD_ALL,
             parked_file: "Docs/a",
@@ -271,7 +302,10 @@ fn states() -> Vec<State> {
         State {
             name: "nested",
             tracked: &[("Docs/sub/a", "a\n")],
-            reach: |w| { w.rename("Docs", "docs"); w.run_ok(&["load", "docs"]); },
+            reach: |w| {
+                w.rename("Docs", "docs");
+                w.run_ok(&["load", "docs"]);
+            },
             pair: ("Docs", "docs"),
             remedy: LOAD_ALL,
             parked_file: "Docs/sub/a",
@@ -326,43 +360,82 @@ fn states() -> Vec<State> {
 #[test]
 fn stack_and_park_refuse_a_pair_and_its_remedy_clears_it() {
     std::thread::scope(|threads| {
-        let states: Vec<_> = states().into_iter().map(|state| {
-            threads.spawn(move || {
-                let warehouse = Warehouse::new(state.name, state.tracked);
-                if !warehouse.bites() {
-                    return;
-                }
+        let states: Vec<_> = states()
+            .into_iter()
+            .map(|state| {
+                threads.spawn(move || {
+                    let warehouse = Warehouse::new(state.name, state.tracked);
+                    if !warehouse.bites() {
+                        return;
+                    }
 
-                warehouse.stage_other_work();
-                (state.reach)(&warehouse);
+                    warehouse.stage_other_work();
+                    (state.reach)(&warehouse);
 
-                let (head, parked, stocktake, disk) =
-                    (warehouse.head(), warehouse.parked(), warehouse.stocktake(), warehouse.disk());
+                    let (head, parked, stocktake, disk) = (
+                        warehouse.head(),
+                        warehouse.parked(),
+                        warehouse.stocktake(),
+                        warehouse.disk(),
+                    );
 
-                for command in [&["stack", "-m", "pair"][..], &["park"][..]] {
-                    let output = warehouse.run(command);
-                    assert_pair_refusal(&output, state.pair, state.remedy);
+                    for command in [&["stack", "-m", "pair"][..], &["park"][..]] {
+                        let output = warehouse.run(command);
+                        assert_pair_refusal(&output, state.pair, state.remedy);
 
-                    assert_eq!(warehouse.head(), head, "{}: a refused {} moves no head", state.name, command[0]);
-                    assert_eq!(warehouse.parked(), parked, "{}: a refused {} parks nothing", state.name, command[0]);
-                    assert_eq!(warehouse.stocktake(), stocktake, "{}: a refused {} stages nothing", state.name, command[0]);
-                    assert_eq!(warehouse.disk(), disk, "{}: a refused {} touches no file", state.name, command[0]);
-                }
+                        assert_eq!(
+                            warehouse.head(),
+                            head,
+                            "{}: a refused {} moves no head",
+                            state.name,
+                            command[0]
+                        );
+                        assert_eq!(
+                            warehouse.parked(),
+                            parked,
+                            "{}: a refused {} parks nothing",
+                            state.name,
+                            command[0]
+                        );
+                        assert_eq!(
+                            warehouse.stocktake(),
+                            stocktake,
+                            "{}: a refused {} stages nothing",
+                            state.name,
+                            command[0]
+                        );
+                        assert_eq!(
+                            warehouse.disk(),
+                            disk,
+                            "{}: a refused {} touches no file",
+                            state.name,
+                            command[0]
+                        );
+                    }
 
-                for args in state.remedy {
-                    warehouse.run_ok(args);
-                }
+                    for args in state.remedy {
+                        warehouse.run_ok(args);
+                    }
 
-                warehouse.run_ok(&["park"]);
-                assert!(warehouse.path(state.parked_file).is_file(), "{}: the parked file is gone: {:?}",
-                        state.name, warehouse.disk());
-                warehouse.run_ok(&["park", "pop"]);
+                    warehouse.run_ok(&["park"]);
+                    assert!(
+                        warehouse.path(state.parked_file).is_file(),
+                        "{}: the parked file is gone: {:?}",
+                        state.name,
+                        warehouse.disk()
+                    );
+                    warehouse.run_ok(&["park", "pop"]);
 
-                let staged = warehouse.stocktake();
-                assert!(section(&staged, STAGED).contains(&state.moved), "{}: the pop must re-stage the move: {}",
-                        state.name, staged);
+                    let staged = warehouse.stocktake();
+                    assert!(
+                        section(&staged, STAGED).contains(&state.moved),
+                        "{}: the pop must re-stage the move: {}",
+                        state.name,
+                        staged
+                    );
+                })
             })
-        }).collect();
+            .collect();
         // Joined here, not by the scope, so a failing state's own message is the test's failure.
         for state in states {
             state.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -385,14 +458,20 @@ fn a_pair_remedy_stages_only_what_it_says() {
         (state.reach)(&warehouse);
         warehouse.leave_other_work();
 
-        let message = assert_pair_refusal(&warehouse.run(&["stack", "-m", "pair"]), state.pair, state.remedy);
+        let message =
+            assert_pair_refusal(&warehouse.run(&["stack", "-m", "pair"]), state.pair, state.remedy);
         for args in state.remedy {
             warehouse.run_ok(args);
         }
 
         let stocktake = warehouse.stocktake();
         let (staged, not_staged) = (section(&stocktake, STAGED), section(&stocktake, NOT_STAGED));
-        assert!(staged.contains(&state.moved), "{}: the remedy must stage the move: {}", state.name, stocktake);
+        assert!(
+            staged.contains(&state.moved),
+            "{}: the remedy must stage the move: {}",
+            state.name,
+            stocktake
+        );
 
         if state.remedy == LOAD_ALL {
             assert!(message.contains(LOAD_ALL_WARNING), "{}: {}", state.name, message);
@@ -400,7 +479,12 @@ fn a_pair_remedy_stages_only_what_it_says() {
             assert!(staged.contains(&"added:     stray.txt"), "{}: {}", state.name, stocktake);
         } else {
             assert!(!message.contains(LOAD_ALL_WARNING), "{}: {}", state.name, message);
-            assert!(not_staged.contains(&"modified:  unstaged.txt"), "{}: {}", state.name, stocktake);
+            assert!(
+                not_staged.contains(&"modified:  unstaged.txt"),
+                "{}: {}",
+                state.name,
+                stocktake
+            );
             assert!(not_staged.contains(&"untracked: stray.txt"), "{}: {}", state.name, stocktake);
         }
 
@@ -424,8 +508,11 @@ fn a_pair_with_neither_spelling_on_disk_is_refused_and_removed() {
     warehouse.leave_other_work();
 
     let head = warehouse.head();
-    assert_pair_refusal(&warehouse.run(&["stack", "-m", "pair"]), ("README", "readme"),
-                        &[&["remove", "README"], &["remove", "readme"]]);
+    assert_pair_refusal(
+        &warehouse.run(&["stack", "-m", "pair"]),
+        ("README", "readme"),
+        &[&["remove", "README"], &["remove", "readme"]],
+    );
     assert_eq!(warehouse.head(), head);
 
     warehouse.run_ok(&["remove", "README"]);
@@ -457,7 +544,8 @@ fn a_pair_beneath_a_spelling_that_became_a_file_is_refused_not_unreadable() {
     warehouse.write("docs", "x\n");
 
     let head = warehouse.head();
-    let message = assert_pair_refusal(&warehouse.run(&["stack", "-m", "pair"]), ("Docs", "docs"), LOAD_ALL);
+    let message =
+        assert_pair_refusal(&warehouse.run(&["stack", "-m", "pair"]), ("Docs", "docs"), LOAD_ALL);
     assert!(!message.contains("Error while"), "{}", message);
     assert_eq!(warehouse.head(), head);
 
@@ -482,7 +570,11 @@ fn a_file_pair_whose_listed_occupant_is_a_directory_is_cleared_by_loading_the_tr
     forklift_core::util::file_utils::remove_file(warehouse.path("Readme")).unwrap();
     std::fs::create_dir(warehouse.path("readme")).unwrap();
 
-    let message = assert_pair_refusal(&warehouse.run(&["stack", "-m", "pair"]), ("README", "Readme"), LOAD_ALL);
+    let message = assert_pair_refusal(
+        &warehouse.run(&["stack", "-m", "pair"]),
+        ("README", "Readme"),
+        LOAD_ALL,
+    );
     assert!(message.contains(LOAD_ALL_WARNING), "{}", message);
 
     warehouse.run_ok(&["load", "."]);
@@ -510,7 +602,11 @@ fn hard_links_listed_under_both_spellings_are_not_a_pair() {
     warehouse.run_ok(&["park"]);
     warehouse.run_ok(&["park", "pop"]);
 
-    assert!(warehouse.path("README").is_file() && warehouse.path("readme").is_file(), "{:?}", warehouse.disk());
+    assert!(
+        warehouse.path("README").is_file() && warehouse.path("readme").is_file(),
+        "{:?}",
+        warehouse.disk()
+    );
     let files = warehouse.head_files();
     assert!(files.contains("README") && files.contains("readme"), "{:?}", files);
 }

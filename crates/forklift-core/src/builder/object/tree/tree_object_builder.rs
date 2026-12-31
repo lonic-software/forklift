@@ -5,7 +5,7 @@ use crate::model::tree_item::TreeItem;
 /// Builder for tree objects.
 /// This should NOT be used directly. Use `LooseObjectBuilder` instead.
 pub struct TreeObjectBuilder {
-    pub content: Vec<u8>
+    pub content: Vec<u8>,
 }
 
 impl TreeObjectBuilder {
@@ -20,8 +20,6 @@ impl TreeObjectBuilder {
         let version = TreeVersion::latest();
         let builder_fn = version.get_builder();
 
-        TreeObject {
-            content: builder_fn(tree)
-        }
+        TreeObject { content: builder_fn(tree) }
     }
 }

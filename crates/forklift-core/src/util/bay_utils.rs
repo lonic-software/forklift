@@ -13,12 +13,15 @@
 //! probes measure the bay's volume, which need not be the warehouse's). The bay's local state
 //! lives under the warehouse at `.forklift/bays/<name>/`.
 
-use std::path::{Path, PathBuf};
-use crate::globals::{bay_root, forklift_root, FOLDER_NAME_BAYS_ROOT, FOLDER_NAME_FORKLIFT_ROOT};
-use crate::util::{cherry_pick_utils, file_utils, journal_utils, merge_utils, pallet_utils, record_utils, tree_utils, warehouse_utils};
 use crate::error::{CoreError, RefusalCode};
+use crate::globals::{FOLDER_NAME_BAYS_ROOT, FOLDER_NAME_FORKLIFT_ROOT, bay_root, forklift_root};
 use crate::util::record_utils::RecordError;
 use crate::util::taint_utils::DurablePath;
+use crate::util::{
+    cherry_pick_utils, file_utils, journal_utils, merge_utils, pallet_utils, record_utils,
+    tree_utils, warehouse_utils,
+};
+use std::path::{Path, PathBuf};
 
 /// The file inside a bay's `.forklift` folder that names its warehouse, and so makes that folder a
 /// bay's rather than a warehouse's.
@@ -40,9 +43,13 @@ const BAY_PATH_VERSION: u32 = 2;
 /// A filesystem path as the text a bay record stores. A path that is not UTF-8 is refused rather
 /// than written lossily, which would record a different path.
 fn path_text<'a>(path: &'a Path, what: &str) -> Result<&'a str, String> {
-    path.to_str().ok_or_else(|| format!(
-        "The {} \"{}\" is not valid UTF-8, so a bay cannot record it.", what, path.to_string_lossy()
-    ))
+    path.to_str().ok_or_else(|| {
+        format!(
+            "The {} \"{}\" is not valid UTF-8, so a bay cannot record it.",
+            what,
+            path.to_string_lossy()
+        )
+    })
 }
 
 /// Check that a bay's records can hold both of its paths — the same check [`write_bay_redirect`]
@@ -97,12 +104,19 @@ pub enum ForkliftKind {
 pub fn classify_forklift(forklift_path: &Path) -> Result<ForkliftKind, String> {
     use std::io::ErrorKind;
 
-    let absent = |e: &std::io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
+    let absent =
+        |e: &std::io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
 
     let metadata = match std::fs::metadata(forklift_path) {
         Ok(metadata) => metadata,
         Err(e) if absent(&e) => return Ok(ForkliftKind::Absent),
-        Err(e) => return Err(format!("Error while checking \"{}\": {}", forklift_path.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!(
+                "Error while checking \"{}\": {}",
+                forklift_path.to_string_lossy(),
+                e
+            ));
+        }
     };
 
     if metadata.is_file() {
@@ -122,12 +136,14 @@ pub fn classify_forklift(forklift_path: &Path) -> Result<ForkliftKind, String> {
         Ok(metadata) if metadata.is_file() => Ok(ForkliftKind::Bay),
         Ok(_) => Err(format!(
             "\"{}\" is not a regular file, so \"{}\" is neither a warehouse nor a valid bay.",
-            redirect.to_string_lossy(), forklift_path.to_string_lossy()
+            redirect.to_string_lossy(),
+            forklift_path.to_string_lossy()
         )),
         // A link to nothing is still a redirect entry, broken: never a warehouse.
         Err(e) if absent(&e) && std::fs::symlink_metadata(&redirect).is_ok() => Err(format!(
             "\"{}\" is a link to nothing, so \"{}\" is neither a warehouse nor a valid bay.",
-            redirect.to_string_lossy(), forklift_path.to_string_lossy()
+            redirect.to_string_lossy(),
+            forklift_path.to_string_lossy()
         )),
         // A marker that cannot be read is an error, never a warehouse and never an unprepared folder.
         Err(e) if absent(&e) => warehouse_utils::has_warehouse_marker(forklift_path)
@@ -147,7 +163,8 @@ pub fn old_format_bay_refusal(root: &Path) -> CoreError {
     let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
     let intro = format!(
         "\"{}\" is a bay redirect file written by an older version of Forklift; a bay now keeps it \
-        in a folder.", forklift.to_string_lossy()
+        in a folder.",
+        forklift.to_string_lossy()
     );
 
     // Only a name the volume says is not there is offered: one that could not be checked may
@@ -170,14 +187,18 @@ pub fn old_format_bay_refusal(root: &Path) -> CoreError {
         Some(staging) => format!(
             "Convert it in place: create the new folder \"{}\" (stop if that name is taken), move \
             the file \"{}\" to \"{}\", then rename \"{}\" to \"{}\".",
-            staging.to_string_lossy(), forklift.to_string_lossy(),
-            staging.join(FILE_NAME_BAY_REDIRECT).to_string_lossy(), staging.to_string_lossy(),
+            staging.to_string_lossy(),
+            forklift.to_string_lossy(),
+            staging.join(FILE_NAME_BAY_REDIRECT).to_string_lossy(),
+            staging.to_string_lossy(),
             forklift.to_string_lossy()
         ),
         None => format!(
             "Convert it in place: create a new folder in \"{}\" under a name nothing there holds, \
             move the file \"{}\" into it as \"{}\", then rename that folder to \"{}\".",
-            root.to_string_lossy(), forklift.to_string_lossy(), FILE_NAME_BAY_REDIRECT,
+            root.to_string_lossy(),
+            forklift.to_string_lossy(),
+            FILE_NAME_BAY_REDIRECT,
             forklift.to_string_lossy()
         ),
     };
@@ -202,26 +223,40 @@ const FOLDER_NAME_FORKLIFT_NEW: &str = ".forklift.new";
 /// * `name`           - The bay's name.
 pub fn write_bay_redirect(bay_dir: &Path, warehouse_root: &Path, name: &str) -> Result<(), String> {
     let warehouse_root = path_text(warehouse_root, "warehouse root")?;
-    let content = record_utils::to_bytes(BAY_REDIRECT_RECORD, BAY_REDIRECT_VERSION, [warehouse_root, name]);
+    let content =
+        record_utils::to_bytes(BAY_REDIRECT_RECORD, BAY_REDIRECT_VERSION, [warehouse_root, name]);
 
     let forklift = bay_dir.join(FOLDER_NAME_FORKLIFT_ROOT);
     let staging = file_utils::temp_path_for(&forklift)?;
 
-    std::fs::create_dir(&staging)
-        .map_err(|e| format!("Error while creating the bay folder \"{}\": {}", staging.to_string_lossy(), e))?;
+    std::fs::create_dir(&staging).map_err(|e| {
+        format!("Error while creating the bay folder \"{}\": {}", staging.to_string_lossy(), e)
+    })?;
 
     // The redirect belongs to the bay's working directory, not to the shared `.forklift` folder a
     // taint record names, so it is written through the escape, in its staging folder and at its place.
-    let placed = file_utils::write_file_atomically(&DurablePath::outside_warehouse(staging.join(FILE_NAME_BAY_REDIRECT)), &content)
-        .and_then(|()| warehouse_utils::write_git_self_ignore(&staging))
-        .and_then(|()| match std::fs::symlink_metadata(&forklift) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Ok(_) => Err(format!("\"{}\" already exists, so the bay cannot be created there.", forklift.to_string_lossy())),
-            Err(e) => Err(format!("Error while checking \"{}\": {}", forklift.to_string_lossy(), e)),
+    let placed = file_utils::write_file_atomically(
+        &DurablePath::outside_warehouse(staging.join(FILE_NAME_BAY_REDIRECT)),
+        &content,
+    )
+    .and_then(|()| warehouse_utils::write_git_self_ignore(&staging))
+    .and_then(|()| match std::fs::symlink_metadata(&forklift) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(format!(
+            "\"{}\" already exists, so the bay cannot be created there.",
+            forklift.to_string_lossy()
+        )),
+        Err(e) => Err(format!("Error while checking \"{}\": {}", forklift.to_string_lossy(), e)),
+    })
+    .and_then(|()| {
+        file_utils::rename(&staging, &forklift).map_err(|e| {
+            format!(
+                "Error while moving the bay folder into place at \"{}\": {}",
+                forklift.to_string_lossy(),
+                e
+            )
         })
-        .and_then(|()| file_utils::rename(&staging, &forklift).map_err(|e| format!(
-            "Error while moving the bay folder into place at \"{}\": {}", forklift.to_string_lossy(), e
-        )));
+    });
 
     if let Err(e) = placed {
         // A real folder this call created, so the recursive removal follows nothing it did not make.
@@ -261,16 +296,27 @@ pub fn write_bay_redirect(bay_dir: &Path, warehouse_root: &Path, name: &str) -> 
 /// * `bay_dir`        - The bay's recorded working directory.
 /// * `shared_forklift` - The `.forklift` folder of the warehouse the bay belongs to.
 /// * `name`           - The bay's name.
-pub fn remove_bay_redirect(bay_dir: &Path, shared_forklift: &Path, name: &str) -> Result<(), RedirectRemoval> {
+pub fn remove_bay_redirect(
+    bay_dir: &Path,
+    shared_forklift: &Path,
+    name: &str,
+) -> Result<(), RedirectRemoval> {
     use std::io::ErrorKind;
 
     let forklift = bay_dir.join(FOLDER_NAME_FORKLIFT_ROOT);
-    let gone = |e: &std::io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
+    let gone =
+        |e: &std::io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
 
     match std::fs::symlink_metadata(&forklift) {
         Ok(_) => (),
         Err(e) if gone(&e) => return Ok(()),
-        Err(e) => return Err(RedirectRemoval::Kept(format!("Error while checking \"{}\": {}", forklift.to_string_lossy(), e))),
+        Err(e) => {
+            return Err(RedirectRemoval::Kept(format!(
+                "Error while checking \"{}\": {}",
+                forklift.to_string_lossy(),
+                e
+            )));
+        }
     }
 
     match ownership(&forklift, shared_forklift, name) {
@@ -283,19 +329,32 @@ pub fn remove_bay_redirect(bay_dir: &Path, shared_forklift: &Path, name: &str) -
 
     match std::fs::symlink_metadata(&retired) {
         Err(e) if e.kind() == ErrorKind::NotFound => (),
-        Ok(_) => return Err(RedirectRemoval::Kept(format!(
-            "\"{}\" already exists, so the bay folder \"{}\" cannot be moved aside to remove it.",
-            retired.to_string_lossy(), forklift.to_string_lossy()
-        ))),
-        Err(e) => return Err(RedirectRemoval::Kept(format!("Error while checking \"{}\": {}", retired.to_string_lossy(), e))),
+        Ok(_) => {
+            return Err(RedirectRemoval::Kept(format!(
+                "\"{}\" already exists, so the bay folder \"{}\" cannot be moved aside to remove it.",
+                retired.to_string_lossy(),
+                forklift.to_string_lossy()
+            )));
+        }
+        Err(e) => {
+            return Err(RedirectRemoval::Kept(format!(
+                "Error while checking \"{}\": {}",
+                retired.to_string_lossy(),
+                e
+            )));
+        }
     }
 
     match file_utils::rename(&forklift, &retired) {
         Ok(()) => (),
         Err(e) if gone(&e) => return Ok(()),
-        Err(e) => return Err(RedirectRemoval::Kept(format!(
-            "Error while moving the bay folder \"{}\" aside to remove it: {}", forklift.to_string_lossy(), e
-        ))),
+        Err(e) => {
+            return Err(RedirectRemoval::Kept(format!(
+                "Error while moving the bay folder \"{}\" aside to remove it: {}",
+                forklift.to_string_lossy(),
+                e
+            )));
+        }
     }
 
     let deleted = std::fs::symlink_metadata(&retired)
@@ -332,16 +391,24 @@ fn ownership(forklift: &Path, shared_forklift: &Path, name: &str) -> Ownership {
     let record = match classify_forklift(forklift) {
         Ok(ForkliftKind::Bay) => forklift.join(FILE_NAME_BAY_REDIRECT),
         Ok(ForkliftKind::OldFormatBay) => forklift.to_path_buf(),
-        Ok(ForkliftKind::Warehouse | ForkliftKind::Unprepared) => return Ownership::NotOurs("it holds no bay redirect".to_string()),
-        Ok(ForkliftKind::Absent) => return Ownership::NotOurs("it is a link to nothing".to_string()),
+        Ok(ForkliftKind::Warehouse | ForkliftKind::Unprepared) => {
+            return Ownership::NotOurs("it holds no bay redirect".to_string());
+        }
+        Ok(ForkliftKind::Absent) => {
+            return Ownership::NotOurs("it is a link to nothing".to_string());
+        }
         Err(e) => return Ownership::Unknown(e),
     };
 
     let bytes = match std::fs::read(&record) {
         Ok(bytes) => bytes,
-        Err(e) => return Ownership::Unknown(format!(
-            "Error while reading the bay redirect \"{}\": {}", record.to_string_lossy(), e
-        )),
+        Err(e) => {
+            return Ownership::Unknown(format!(
+                "Error while reading the bay redirect \"{}\": {}",
+                record.to_string_lossy(),
+                e
+            ));
+        }
     };
     // A record this version cannot read (a newer version's, or damaged) may still be this bay's.
     let redirect = match parse_redirect_record(&record, &bytes) {
@@ -353,14 +420,17 @@ fn ownership(forklift: &Path, shared_forklift: &Path, name: &str) -> Ownership {
     }
 
     let named = redirect.warehouse_root.join(FOLDER_NAME_FORKLIFT_ROOT);
-    let resolve = |path: &Path| std::fs::canonicalize(path).map_err(|e| format!(
+    let resolve = |path: &Path| {
+        std::fs::canonicalize(path).map_err(|e| format!(
         "\"{}\" redirects to the bay \"{}\", but \"{}\" could not be resolved to tell whether that is this \
         warehouse: {}", forklift.to_string_lossy(), name, path.to_string_lossy(), e
-    ));
+    ))
+    };
     match (resolve(&named), resolve(shared_forklift)) {
         (Ok(named), Ok(shared)) if named == shared => Ownership::Ours,
         (Ok(_), Ok(_)) => Ownership::NotOurs(format!(
-            "it redirects to the warehouse at \"{}\"", redirect.warehouse_root.to_string_lossy()
+            "it redirects to the warehouse at \"{}\"",
+            redirect.warehouse_root.to_string_lossy()
         )),
         (Err(e), _) | (_, Err(e)) => Ownership::Unknown(e),
     }
@@ -370,7 +440,9 @@ fn ownership(forklift: &Path, shared_forklift: &Path, name: &str) -> Ownership {
 fn not_this_bays(forklift: &Path, name: &str, why: &str) -> RedirectRemoval {
     RedirectRemoval::Left(format!(
         "\"{}\" was left in place, since it is not the bay \"{}\"'s folder: {}.",
-        forklift.to_string_lossy(), name, why
+        forklift.to_string_lossy(),
+        name,
+        why
     ))
 }
 
@@ -395,7 +467,8 @@ pub fn validate_bay_name(name: &str) -> Result<(), String> {
     // not a bay name.
     if name.contains('/') {
         return Err(format!(
-            "\"{}\" is not a valid bay name: a bay name is one folder, so it must not contain \"/\"", name
+            "\"{}\" is not a valid bay name: a bay name is one folder, so it must not contain \"/\"",
+            name
         ));
     }
 
@@ -416,8 +489,12 @@ pub fn remove_command(name: &str) -> Option<String> {
 /// On Windows such a name holding a `.` has none either: PowerShell 5.1 splits an unquoted
 /// argument that starts with `-` at its first `.`, after a `--` too.
 pub(crate) fn remove_command_when(name: &str, windows: bool) -> Option<String> {
-    if name.is_empty() || name.contains('/') || name.ends_with('.') || name.ends_with(' ')
-        || name.chars().any(|c| c == '\'' || c == '"' || c.is_control()) {
+    if name.is_empty()
+        || name.contains('/')
+        || name.ends_with('.')
+        || name.ends_with(' ')
+        || name.chars().any(|c| c == '\'' || c == '"' || c.is_control())
+    {
         return None;
     }
 
@@ -454,19 +531,25 @@ pub fn read_bay_redirect(forklift_path: &Path) -> Result<BayRedirect, String> {
         let way_out = match remove_command(&name) {
             Some(command) => format!(
                 "Run \"{}\" in the warehouse at \"{}\" if it lists that bay, or delete the folder \
-                \"{}\" to stop treating this directory as a bay.", command, warehouse_root, folder.to_string_lossy()
+                \"{}\" to stop treating this directory as a bay.",
+                command,
+                warehouse_root,
+                folder.to_string_lossy()
             ),
             None => format!(
-                "Delete the folder \"{}\" to stop treating this directory as a bay.", folder.to_string_lossy()
+                "Delete the folder \"{}\" to stop treating this directory as a bay.",
+                folder.to_string_lossy()
             ),
         };
-        format!("The bay redirect \"{}\" names an invalid bay: {}. {}", forklift_path.to_string_lossy(), e, way_out)
+        format!(
+            "The bay redirect \"{}\" names an invalid bay: {}. {}",
+            forklift_path.to_string_lossy(),
+            e,
+            way_out
+        )
     })?;
 
-    Ok(BayRedirect {
-        warehouse_root: PathBuf::from(warehouse_root.into_owned()),
-        name,
-    })
+    Ok(BayRedirect { warehouse_root: PathBuf::from(warehouse_root.into_owned()), name })
 }
 
 /// Read a bay redirect record's two fields, unvalidated: the `redirect` file in a bay's
@@ -477,8 +560,13 @@ pub fn read_bay_redirect(forklift_path: &Path) -> Result<BayRedirect, String> {
 /// * `Ok(BayRedirect)` - The recorded warehouse root and bay name, either possibly empty or invalid.
 /// * `Err(String)`     - If the file is not a bay redirect record.
 fn read_redirect_record(forklift_path: &Path) -> Result<BayRedirect, String> {
-    let bytes = std::fs::read(forklift_path)
-        .map_err(|e| format!("Error while reading the bay redirect \"{}\": {}", forklift_path.to_string_lossy(), e))?;
+    let bytes = std::fs::read(forklift_path).map_err(|e| {
+        format!(
+            "Error while reading the bay redirect \"{}\": {}",
+            forklift_path.to_string_lossy(),
+            e
+        )
+    })?;
 
     parse_redirect_record(forklift_path, &bytes)
 }
@@ -486,21 +574,22 @@ fn read_redirect_record(forklift_path: &Path) -> Result<BayRedirect, String> {
 /// Parse the bytes of the bay redirect record read from `forklift_path` (see
 /// [`read_redirect_record`]).
 fn parse_redirect_record(forklift_path: &Path, bytes: &[u8]) -> Result<BayRedirect, String> {
-    let fields = record_utils::from_bytes(bytes, BAY_REDIRECT_RECORD, BAY_REDIRECT_VERSION).map_err(|e| match e {
-        RecordError::Unversioned => format!(
-            "\"{}\" is not a valid bay redirect (or an older version of Forklift wrote it).",
-            forklift_path.to_string_lossy()
-        ),
-        _ => format!("The bay redirect \"{}\" {}", forklift_path.to_string_lossy(), e.describe()),
+    let fields = record_utils::from_bytes(bytes, BAY_REDIRECT_RECORD, BAY_REDIRECT_VERSION)
+        .map_err(|e| match e {
+            RecordError::Unversioned => format!(
+                "\"{}\" is not a valid bay redirect (or an older version of Forklift wrote it).",
+                forklift_path.to_string_lossy()
+            ),
+            _ => {
+                format!("The bay redirect \"{}\" {}", forklift_path.to_string_lossy(), e.describe())
+            }
+        })?;
+
+    let [warehouse_root, name] = <[String; 2]>::try_from(fields).map_err(|_| {
+        format!("The bay redirect \"{}\" is malformed.", forklift_path.to_string_lossy())
     })?;
 
-    let [warehouse_root, name] = <[String; 2]>::try_from(fields)
-        .map_err(|_| format!("The bay redirect \"{}\" is malformed.", forklift_path.to_string_lossy()))?;
-
-    Ok(BayRedirect {
-        warehouse_root: PathBuf::from(warehouse_root),
-        name,
-    })
+    Ok(BayRedirect { warehouse_root: PathBuf::from(warehouse_root), name })
 }
 
 /// The local-state folder of the given bay (under the shared forklift root).
@@ -523,7 +612,8 @@ pub fn manual_removal_steps(name: &str, directory: &Result<Option<PathBuf>, Stri
         Ok(None) => format!("delete the folder \"{}\"", state),
         Ok(Some(directory)) => format!(
             "delete the \".forklift\" entry in \"{}\" if it still redirects to this bay, then the folder \"{}\"",
-            directory.to_string_lossy(), state
+            directory.to_string_lossy(),
+            state
         ),
         Err(_) => format!(
             "delete the \".forklift\" entry in the bay's working directory if it still redirects to this bay, then the \
@@ -544,7 +634,10 @@ pub fn write_bay_path(name: &str, bay_dir: &Path) -> Result<(), String> {
     file_utils::create_folder_if_not_exists(&bay_state_dir(name))?;
     let bay_dir = path_text(bay_dir, "bay directory")?;
 
-    file_utils::write_file_atomically(&path, &record_utils::to_bytes(BAY_PATH_RECORD, BAY_PATH_VERSION, [bay_dir]))
+    file_utils::write_file_atomically(
+        &path,
+        &record_utils::to_bytes(BAY_PATH_RECORD, BAY_PATH_VERSION, [bay_dir]),
+    )
 }
 
 /// Read a bay's recorded working directory, or `None` when the bay never recorded one (a bay
@@ -555,11 +648,19 @@ pub fn read_bay_path(name: &str) -> Result<Option<PathBuf>, String> {
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("Error while reading the bay path \"{}\": {}", path.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!(
+                "Error while reading the bay path \"{}\": {}",
+                path.to_string_lossy(),
+                e
+            ));
+        }
     };
 
-    let fields = record_utils::from_bytes(&bytes, BAY_PATH_RECORD, BAY_PATH_VERSION)
-        .map_err(|e| format!("The bay path file \"{}\" {}", path.to_string_lossy(), e.describe()))?;
+    let fields =
+        record_utils::from_bytes(&bytes, BAY_PATH_RECORD, BAY_PATH_VERSION).map_err(|e| {
+            format!("The bay path file \"{}\" {}", path.to_string_lossy(), e.describe())
+        })?;
 
     match <[String; 1]>::try_from(fields) {
         Ok([bay_dir]) if !bay_dir.is_empty() => Ok(Some(PathBuf::from(bay_dir))),
@@ -627,15 +728,22 @@ pub fn all_bay_state_dirs() -> Result<Vec<PathBuf>, String> {
 /// * `Err(String)`                    - If the bays could not be listed, or a position could not be
 ///                                      read (that checkout might stand on `pallet`), naming it.
 pub fn bays_on(pallet: &str) -> Result<Vec<(String, pallet_utils::BayPosition)>, String> {
-    let checkouts = std::iter::once(("the warehouse's own working tree".to_string(), forklift_root()))
-        .chain(list_bays()?.into_iter().map(|name| (format!("bay \"{}\"", name), bay_state_dir(&name))));
+    let checkouts =
+        std::iter::once(("the warehouse's own working tree".to_string(), forklift_root())).chain(
+            list_bays()?
+                .into_iter()
+                .map(|name| (format!("bay \"{}\"", name), bay_state_dir(&name))),
+        );
 
     let mut on = Vec::new();
 
     for (which, dir) in checkouts {
-        let position = pallet_utils::read_position_in(&dir).map_err(|error| crate::error::prefix_message(
-            &format!("Cannot tell whether {} stands on pallet \"{}\"", which, pallet), error
-        ))?;
+        let position = pallet_utils::read_position_in(&dir).map_err(|error| {
+            crate::error::prefix_message(
+                &format!("Cannot tell whether {} stands on pallet \"{}\"", which, pallet),
+                error,
+            )
+        })?;
 
         if position.pallet == pallet {
             on.push((which, position));
@@ -888,8 +996,9 @@ pub fn remove_bay_state(name: &str) -> Result<(), String> {
 
     let state = bay_state_dir(name);
 
-    file_utils::remove_dir_all(&state)
-        .map_err(|e| format!("Error while removing the bay state \"{}\": {}", state.to_string_lossy(), e))
+    file_utils::remove_dir_all(&state).map_err(|e| {
+        format!("Error while removing the bay state \"{}\": {}", state.to_string_lossy(), e)
+    })
 }
 
 /// Read a bay's current pallet (from its bay-local position), for listing from the main tree.
@@ -904,7 +1013,13 @@ pub fn read_bay_current_pallet(name: &str) -> Result<Option<String>, String> {
 
     match std::fs::symlink_metadata(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("Error while reading the bay position file \"{}\": {}", path.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!(
+                "Error while reading the bay position file \"{}\": {}",
+                path.to_string_lossy(),
+                e
+            ));
+        }
         Ok(_) => {}
     }
 
@@ -926,10 +1041,19 @@ mod tests {
     /// never the frame that carries its code.
     #[test]
     fn a_degraded_note_carries_a_refusal_as_prose() {
-        let refusal: String = crate::util::scope_utils::refusal(crate::error::RefusalCode::MergeStateDamaged, "The record is garbled.", "forklift abort").into();
+        let refusal: String = crate::util::scope_utils::refusal(
+            crate::error::RefusalCode::MergeStateDamaged,
+            "The record is garbled.",
+            "forklift abort",
+        )
+        .into();
         let note = degraded_bay_note(Path::new("/elsewhere/bays/b"), &refusal);
 
-        assert!(note.contains("The record is garbled.") && note.contains("forklift abort"), "{}", note);
+        assert!(
+            note.contains("The record is garbled.") && note.contains("forklift abort"),
+            "{}",
+            note
+        );
         assert!(!note.contains('\u{1f}') && !note.contains("merge_state_damaged"), "{:?}", note);
     }
 
@@ -954,33 +1078,61 @@ mod tests {
 
         let bay_b_dir = bay_state_dir("b");
         std::fs::create_dir_all(&bay_b_dir).unwrap();
-        crate::util::pallet_utils::write_position_for(&Checkout::Bay("b".to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &Checkout::Bay("b".to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         let state = crate::util::merge_utils::ConsolidationState {
-            their_head: consolidation_hash.clone(), their_pallet: "their-pallet".to_string(), our_head: merge_base.clone(), our_pallet: "main".to_string(),
+            their_head: consolidation_hash.clone(),
+            their_pallet: "their-pallet".to_string(),
+            our_head: merge_base.clone(),
+            our_pallet: "main".to_string(),
             skeleton_digest: "0".repeat(64),
         };
-        std::fs::write(bay_b_dir.join("consolidation"), crate::util::merge_utils::consolidation_state_bytes(&state)).unwrap();
+        std::fs::write(
+            bay_b_dir.join("consolidation"),
+            crate::util::merge_utils::consolidation_state_bytes(&state),
+        )
+        .unwrap();
 
         let bay_c_dir = bay_state_dir("c");
         std::fs::create_dir_all(&bay_c_dir).unwrap();
-        crate::util::pallet_utils::write_position_for(&Checkout::Bay("c".to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &Checkout::Bay("c".to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         let pick_source = "6".repeat(64);
         let pick = cherry_pick_utils::CherryPickState {
-            source: pick_source.clone(), description: None, our_head: pick_base.clone(), our_pallet: "main".to_string(),
+            source: pick_source.clone(),
+            description: None,
+            our_head: pick_base.clone(),
+            our_pallet: "main".to_string(),
         };
-        std::fs::write(bay_c_dir.join("cherry-pick"), cherry_pick_utils::state_bytes(&pick)).unwrap();
+        std::fs::write(bay_c_dir.join("cherry-pick"), cherry_pick_utils::state_bytes(&pick))
+            .unwrap();
 
         let dirs = all_bay_state_dirs().unwrap();
-        let roots = collect_bay_scoped_parcel_roots(&dirs, BayReadPolicy::FailClosed).unwrap().roots;
+        let roots =
+            collect_bay_scoped_parcel_roots(&dirs, BayReadPolicy::FailClosed).unwrap().roots;
 
-        assert!(roots.contains(&consolidation_hash),
-            "a non-active bay's consolidation their_head must be in the shared roots");
-        assert!(roots.contains(&merge_base),
-            "a non-active bay's consolidation our_head must be in the shared roots");
-        assert!(roots.contains(&pick_base),
-            "a non-active bay's cherry-pick our_head must be in the shared roots");
-        assert!(roots.contains(&pick_source),
-            "a non-active bay's cherry-pick source must be in the shared roots");
+        assert!(
+            roots.contains(&consolidation_hash),
+            "a non-active bay's consolidation their_head must be in the shared roots"
+        );
+        assert!(
+            roots.contains(&merge_base),
+            "a non-active bay's consolidation our_head must be in the shared roots"
+        );
+        assert!(
+            roots.contains(&pick_base),
+            "a non-active bay's cherry-pick our_head must be in the shared roots"
+        );
+        assert!(
+            roots.contains(&pick_source),
+            "a non-active bay's cherry-pick source must be in the shared roots"
+        );
 
         file_utils::remove_dir_all(&dir).ok();
     }
@@ -1003,7 +1155,11 @@ mod tests {
 
         let bay_b_dir = bay_state_dir("b");
         std::fs::create_dir_all(&bay_b_dir).unwrap();
-        crate::util::pallet_utils::write_position_for(&Checkout::Bay("b".to_string()), &crate::util::pallet_utils::BayPosition::new("main", None)).unwrap();
+        crate::util::pallet_utils::write_position_for(
+            &Checkout::Bay("b".to_string()),
+            &crate::util::pallet_utils::BayPosition::new("main", None),
+        )
+        .unwrap();
         std::fs::write(bay_b_dir.join("consolidation"), b"not a consolidation record\n").unwrap();
 
         let dirs = all_bay_state_dirs().unwrap();
@@ -1014,10 +1170,21 @@ mod tests {
         let tolerant = collect_bay_scoped_parcel_roots(&dirs, BayReadPolicy::Tolerate)
             .expect("Tolerate must never abort on a corrupt bay");
         assert!(tolerant.roots.is_empty(), "the corrupt bay contributes no roots");
-        assert_eq!(tolerant.degraded.len(), 1, "exactly the one corrupt bay must be reported degraded");
-        assert!(tolerant.degraded[0].contains("\"b\""), "the note must name the bay: {}", tolerant.degraded[0]);
-        assert!(tolerant.degraded[0].contains("forklift bay remove"),
-            "the note must name the in-tool cleanup route: {}", tolerant.degraded[0]);
+        assert_eq!(
+            tolerant.degraded.len(),
+            1,
+            "exactly the one corrupt bay must be reported degraded"
+        );
+        assert!(
+            tolerant.degraded[0].contains("\"b\""),
+            "the note must name the bay: {}",
+            tolerant.degraded[0]
+        );
+        assert!(
+            tolerant.degraded[0].contains("forklift bay remove"),
+            "the note must name the in-tool cleanup route: {}",
+            tolerant.degraded[0]
+        );
 
         file_utils::remove_dir_all(&dir).ok();
     }
@@ -1051,14 +1218,19 @@ mod tests {
     fn a_redirect_whose_working_directory_cannot_be_synced_fails() {
         use crate::util::file_utils::SyncDirFaultGuard;
 
-        let dir = std::env::temp_dir().join(format!("forklift-bay-utils-redirect-unsynced-{}", std::process::id()));
+        let dir = std::env::temp_dir()
+            .join(format!("forklift-bay-utils-redirect-unsynced-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
         {
             let _fault = SyncDirFaultGuard::failing_exactly(&dir);
-            let error = write_bay_redirect(&dir, Path::new("/srv/warehouse"), "review").unwrap_err();
-            assert_eq!(error, format!("injected directory-sync failure for \"{}\"", dir.to_string_lossy()));
+            let error =
+                write_bay_redirect(&dir, Path::new("/srv/warehouse"), "review").unwrap_err();
+            assert_eq!(
+                error,
+                format!("injected directory-sync failure for \"{}\"", dir.to_string_lossy())
+            );
         }
         assert_eq!(read_bay_redirect(&dir.join(FOLDER_NAME_FORKLIFT_ROOT)).unwrap().name, "review");
 
@@ -1073,8 +1245,11 @@ mod tests {
         let error = validate_bay_name("feature/x").unwrap_err();
         assert!(error.contains("must not contain \"/\""), "{}", error);
         let error = validate_bay_name("Feature/X").unwrap_err();
-        assert!(error.contains("not a valid bay name") && !error.contains("lowercase"),
-            "no hint toward a name that is still refused: {}", error);
+        assert!(
+            error.contains("not a valid bay name") && !error.contains("lowercase"),
+            "no hint toward a name that is still refused: {}",
+            error
+        );
         assert!(validate_bay_name("Review").unwrap_err().contains("is not a valid pallet name"));
     }
 
@@ -1085,7 +1260,11 @@ mod tests {
     fn the_remove_command_spells_the_folder_name_for_a_shell() {
         let cases = [
             ("Main", Some("forklift bay remove Main"), Some("forklift bay remove Main")),
-            ("review.2", Some("forklift bay remove review.2"), Some("forklift bay remove review.2")),
+            (
+                "review.2",
+                Some("forklift bay remove review.2"),
+                Some("forklift bay remove review.2"),
+            ),
             ("My Bay", Some("forklift bay remove 'My Bay'"), None),
             ("a$b;c", Some("forklift bay remove 'a$b;c'"), None),
             ("-x", Some("forklift bay remove -- -x"), Some("forklift bay remove -- -x")),
@@ -1099,7 +1278,13 @@ mod tests {
 
         for name in ["", "b1.", "b1 ", "it's", "say\"hi\"", "tab\there", "feature/x"] {
             for windows in [false, true] {
-                assert_eq!(remove_command_when(name, windows), None, "{:?} (windows: {})", name, windows);
+                assert_eq!(
+                    remove_command_when(name, windows),
+                    None,
+                    "{:?} (windows: {})",
+                    name,
+                    windows
+                );
             }
         }
     }
@@ -1119,12 +1304,26 @@ mod tests {
             file_utils::remove_dir_all(&forklift_path).unwrap();
             write_bay_redirect(&dir, Path::new("/srv/warehouse"), name).unwrap();
             let error = read_bay_redirect(&forklift_path).err().expect(name);
-            assert!(error.contains("names an invalid bay") && error.contains(&format!("\"{}\" is not a valid pallet name", name)),
-                "{}: {}", name, error);
+            assert!(
+                error.contains("names an invalid bay")
+                    && error.contains(&format!("\"{}\" is not a valid pallet name", name)),
+                "{}: {}",
+                name,
+                error
+            );
             // Deleting only the redirect would leave an empty folder, which reads as a warehouse.
-            assert!(error.contains(&format!("delete the folder \"{}\"", forklift_path.to_string_lossy()))
-                || error.contains(&format!("Delete the folder \"{}\"", forklift_path.to_string_lossy())),
-                "{}: {}", name, error);
+            assert!(
+                error.contains(&format!(
+                    "delete the folder \"{}\"",
+                    forklift_path.to_string_lossy()
+                )) || error.contains(&format!(
+                    "Delete the folder \"{}\"",
+                    forklift_path.to_string_lossy()
+                )),
+                "{}: {}",
+                name,
+                error
+            );
         }
 
         file_utils::remove_dir_all(&dir).ok();
@@ -1135,20 +1334,28 @@ mod tests {
     /// not a file is refused rather than guessed.
     #[test]
     fn a_forklift_entry_is_classified_by_its_shape() {
-        let dir = std::env::temp_dir().join(format!("forklift-bay-utils-classify-{}", std::process::id()));
+        let dir = std::env::temp_dir()
+            .join(format!("forklift-bay-utils-classify-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let forklift = dir.join(FOLDER_NAME_FORKLIFT_ROOT);
 
         assert_eq!(classify_forklift(&forklift).unwrap(), ForkliftKind::Absent);
-        assert_eq!(classify_forklift(&dir.join("missing").join(FOLDER_NAME_FORKLIFT_ROOT)).unwrap(), ForkliftKind::Absent);
+        assert_eq!(
+            classify_forklift(&dir.join("missing").join(FOLDER_NAME_FORKLIFT_ROOT)).unwrap(),
+            ForkliftKind::Absent
+        );
 
         std::fs::write(&forklift, "old").unwrap();
         assert_eq!(classify_forklift(&forklift).unwrap(), ForkliftKind::OldFormatBay);
         file_utils::remove_file(&forklift).unwrap();
 
         std::fs::create_dir(&forklift).unwrap();
-        assert_eq!(classify_forklift(&forklift).unwrap(), ForkliftKind::Unprepared, "a folder with no marker is no warehouse");
+        assert_eq!(
+            classify_forklift(&forklift).unwrap(),
+            ForkliftKind::Unprepared,
+            "a folder with no marker is no warehouse"
+        );
         let marker = forklift.join(warehouse_utils::FILE_NAME_WAREHOUSE_MARKER);
         std::fs::write(&marker, warehouse_utils::framed_marker_bytes("format 1\nfull\n")).unwrap();
         assert_eq!(classify_forklift(&forklift).unwrap(), ForkliftKind::Warehouse);
@@ -1161,22 +1368,37 @@ mod tests {
 
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(dir.join("nowhere"), forklift.join(FILE_NAME_BAY_REDIRECT)).unwrap();
-            let error = classify_forklift(&forklift).map(|kind| format!("{:?}", kind)).unwrap_or_else(|e| e);
-            assert!(error.contains("is a link to nothing"), "a dangling redirect must not read as a warehouse: {}", error);
+            std::os::unix::fs::symlink(dir.join("nowhere"), forklift.join(FILE_NAME_BAY_REDIRECT))
+                .unwrap();
+            let error = classify_forklift(&forklift)
+                .map(|kind| format!("{:?}", kind))
+                .unwrap_or_else(|e| e);
+            assert!(
+                error.contains("is a link to nothing"),
+                "a dangling redirect must not read as a warehouse: {}",
+                error
+            );
             file_utils::remove_file(forklift.join(FILE_NAME_BAY_REDIRECT)).unwrap();
         }
         file_utils::remove_dir(&forklift).unwrap();
 
         write_bay_redirect(&dir, Path::new("/srv/warehouse"), "review").unwrap();
         assert_eq!(classify_forklift(&forklift).unwrap(), ForkliftKind::Bay);
-        assert!(std::fs::symlink_metadata(&forklift).unwrap().is_dir(), "a bay's .forklift is a folder");
-        assert!(std::fs::symlink_metadata(forklift.join(FILE_NAME_BAY_REDIRECT)).unwrap().is_file());
+        assert!(
+            std::fs::symlink_metadata(&forklift).unwrap().is_dir(),
+            "a bay's .forklift is a folder"
+        );
+        assert!(
+            std::fs::symlink_metadata(forklift.join(FILE_NAME_BAY_REDIRECT)).unwrap().is_file()
+        );
 
         // The folder is placed by one rename: a .forklift already there is refused, never merged into.
         let error = write_bay_redirect(&dir, Path::new("/srv/other"), "review").unwrap_err();
         assert!(error.contains("already exists"), "{}", error);
-        assert_eq!(read_bay_redirect(&forklift).unwrap().warehouse_root, PathBuf::from("/srv/warehouse"));
+        assert_eq!(
+            read_bay_redirect(&forklift).unwrap().warehouse_root,
+            PathBuf::from("/srv/warehouse")
+        );
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "the staging folder is cleaned up");
 
         file_utils::remove_dir_all(&dir).ok();
@@ -1189,14 +1411,19 @@ mod tests {
     /// unreadable redirect, a warehouse that no longer resolves) keeps the bay.
     #[test]
     fn removing_a_bay_deletes_only_its_own_folder() {
-        let dir = std::env::temp_dir().join(format!("forklift-bay-utils-remove-own-{}", std::process::id()));
+        let dir = std::env::temp_dir()
+            .join(format!("forklift-bay-utils-remove-own-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&dir);
         let warehouse = dir.join("warehouse");
         let shared = warehouse.join(FOLDER_NAME_FORKLIFT_ROOT);
         std::fs::create_dir_all(&shared).unwrap();
         let other_warehouse = dir.join("other-warehouse");
         std::fs::create_dir_all(other_warehouse.join(FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
-        let bay = |name: &str| { let bay = dir.join(name); std::fs::create_dir_all(&bay).unwrap(); bay };
+        let bay = |name: &str| {
+            let bay = dir.join(name);
+            std::fs::create_dir_all(&bay).unwrap();
+            bay
+        };
         let left = |result: Result<(), RedirectRemoval>| match result {
             Err(RedirectRemoval::Left(e)) => e,
             other => panic!("the entry must be left in place and named, got {:?}", other),
@@ -1209,7 +1436,10 @@ mod tests {
         let own = bay("own");
         write_bay_redirect(&own, &warehouse, "review").unwrap();
         remove_bay_redirect(&own, &shared, "review").unwrap();
-        assert!(std::fs::symlink_metadata(own.join(FOLDER_NAME_FORKLIFT_ROOT)).is_err(), "this bay's folder is removed");
+        assert!(
+            std::fs::symlink_metadata(own.join(FOLDER_NAME_FORKLIFT_ROOT)).is_err(),
+            "this bay's folder is removed"
+        );
         assert_eq!(std::fs::read_dir(&own).unwrap().count(), 0, "nothing renamed is left behind");
 
         let old = bay("old");
@@ -1219,48 +1449,81 @@ mod tests {
         file_utils::remove_dir_all(&folder).unwrap();
         file_utils::rename(old.join("record"), &folder).unwrap();
         remove_bay_redirect(&old, &shared, "review").unwrap();
-        assert!(std::fs::symlink_metadata(&folder).is_err(), "this bay's old-format file is removed");
+        assert!(
+            std::fs::symlink_metadata(&folder).is_err(),
+            "this bay's old-format file is removed"
+        );
 
         let reused = bay("reused");
         std::fs::create_dir_all(reused.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects")).unwrap();
         let error = left(remove_bay_redirect(&reused, &shared, "review"));
-        assert!(reused.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects").is_dir(), "a warehouse's metadata is left alone");
+        assert!(
+            reused.join(FOLDER_NAME_FORKLIFT_ROOT).join("objects").is_dir(),
+            "a warehouse's metadata is left alone"
+        );
         assert!(error.contains("not the bay \"review\"'s folder"), "{}", error);
 
         let another = bay("another");
         write_bay_redirect(&another, &warehouse, "other").unwrap();
         let error = left(remove_bay_redirect(&another, &shared, "review"));
-        assert!(another.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT).is_file(), "another bay is left alone");
+        assert!(
+            another.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT).is_file(),
+            "another bay is left alone"
+        );
         assert!(error.contains("the bay \"other\""), "{}", error);
 
         let foreign = bay("foreign");
         write_bay_redirect(&foreign, &other_warehouse, "review").unwrap();
         left(remove_bay_redirect(&foreign, &shared, "review"));
-        assert!(foreign.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT).is_file(),
-                "another warehouse's bay of the same name is left alone");
+        assert!(
+            foreign.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT).is_file(),
+            "another warehouse's bay of the same name is left alone"
+        );
 
         #[cfg(unix)]
         {
             let target = bay("target");
             write_bay_redirect(&target, &warehouse, "review").unwrap();
             let linked = bay("linked");
-            std::os::unix::fs::symlink(target.join(FOLDER_NAME_FORKLIFT_ROOT), linked.join(FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
+            std::os::unix::fs::symlink(
+                target.join(FOLDER_NAME_FORKLIFT_ROOT),
+                linked.join(FOLDER_NAME_FORKLIFT_ROOT),
+            )
+            .unwrap();
             remove_bay_redirect(&linked, &shared, "review").unwrap();
-            assert!(std::fs::symlink_metadata(linked.join(FOLDER_NAME_FORKLIFT_ROOT)).is_err(), "the link is removed");
-            assert_eq!(std::fs::read_dir(&linked).unwrap().count(), 0, "nothing renamed is left behind");
-            assert!(target.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT).is_file(),
-                    "what the link pointed at must be untouched");
+            assert!(
+                std::fs::symlink_metadata(linked.join(FOLDER_NAME_FORKLIFT_ROOT)).is_err(),
+                "the link is removed"
+            );
+            assert_eq!(
+                std::fs::read_dir(&linked).unwrap().count(),
+                0,
+                "nothing renamed is left behind"
+            );
+            assert!(
+                target.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT).is_file(),
+                "what the link pointed at must be untouched"
+            );
 
             // A redirect that is a link to a record reads as this bay to commands, so it is this
             // bay's to remove; the record it points at stays.
             let relinked = bay("relinked");
             std::fs::create_dir(relinked.join(FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
-            std::os::unix::fs::symlink(target.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT),
-                                       relinked.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT)).unwrap();
+            std::os::unix::fs::symlink(
+                target.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT),
+                relinked.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT),
+            )
+            .unwrap();
             remove_bay_redirect(&relinked, &shared, "review").unwrap();
-            assert_eq!(std::fs::read_dir(&relinked).unwrap().count(), 0, "the bay folder is removed");
-            assert!(target.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT).is_file(),
-                    "the record a redirect link points at must be untouched");
+            assert_eq!(
+                std::fs::read_dir(&relinked).unwrap().count(),
+                0,
+                "the bay folder is removed"
+            );
+            assert!(
+                target.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT).is_file(),
+                "the record a redirect link points at must be untouched"
+            );
 
             // An unreadable redirect may still be this bay's: kept, never dropped.
             use std::os::unix::fs::PermissionsExt;
@@ -1270,7 +1533,10 @@ mod tests {
             std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o000)).unwrap();
             if std::fs::read(&record).is_err() {
                 kept(remove_bay_redirect(&unreadable, &shared, "review"));
-                assert!(unreadable.join(FOLDER_NAME_FORKLIFT_ROOT).is_dir(), "an unreadable bay folder is kept");
+                assert!(
+                    unreadable.join(FOLDER_NAME_FORKLIFT_ROOT).is_dir(),
+                    "an unreadable bay folder is kept"
+                );
             }
             std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
@@ -1278,15 +1544,25 @@ mod tests {
         // A redirect this version cannot parse may be this bay's, written by a newer version: kept.
         let unparsed = bay("unparsed");
         write_bay_redirect(&unparsed, &warehouse, "review").unwrap();
-        std::fs::write(unparsed.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT), b"not a record").unwrap();
+        std::fs::write(
+            unparsed.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT),
+            b"not a record",
+        )
+        .unwrap();
         kept(remove_bay_redirect(&unparsed, &shared, "review"));
-        assert!(unparsed.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT).is_file(), "the bay folder is kept");
+        assert!(
+            unparsed.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT).is_file(),
+            "the bay folder is kept"
+        );
 
         // A bay of this name whose warehouse no longer resolves may be this one moved: kept.
         let moved = bay("moved");
         write_bay_redirect(&moved, &dir.join("gone-warehouse"), "review").unwrap();
         let error = kept(remove_bay_redirect(&moved, &shared, "review"));
-        assert!(moved.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT).is_file(), "the bay folder is kept");
+        assert!(
+            moved.join(FOLDER_NAME_FORKLIFT_ROOT).join(FILE_NAME_BAY_REDIRECT).is_file(),
+            "the bay folder is kept"
+        );
         assert!(error.contains("could not be resolved"), "{}", error);
 
         // A bay whose working tree or .forklift is already gone is removed without complaint.
@@ -1298,7 +1574,11 @@ mod tests {
 
     /// A fresh warehouse root with the given bay folders (and one plain file) under `bays/`.
     fn bays_fixture(name: &str, bays: &[&str]) -> (PathBuf, StorageRootScope) {
-        let dir = std::env::temp_dir().join(format!("forklift-bay-utils-{}-{}", name, std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "forklift-bay-utils-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = file_utils::remove_dir_all(&dir);
         let bays_root = dir.join(FOLDER_NAME_FORKLIFT_ROOT).join(FOLDER_NAME_BAYS_ROOT);
         std::fs::create_dir_all(&bays_root).unwrap();
@@ -1323,7 +1603,20 @@ mod tests {
         assert!(is_listed_bay("b1").unwrap());
         assert!(is_listed_bay("Main").unwrap(), "a folder the grammar refuses must still resolve");
 
-        for name in ["", ".", "..", "b1/..", "b1/../b1", "../bays/b1", "main", "B1", "b1.", "b1 ", "plain-file", "absent"] {
+        for name in [
+            "",
+            ".",
+            "..",
+            "b1/..",
+            "b1/../b1",
+            "../bays/b1",
+            "main",
+            "B1",
+            "b1.",
+            "b1 ",
+            "plain-file",
+            "absent",
+        ] {
             assert!(!is_listed_bay(name).unwrap(), "must not resolve: {:?}", name);
         }
 
@@ -1339,13 +1632,21 @@ mod tests {
 
         for name in ["..", ".", "b1/..", "b1/../..", ""] {
             assert!(remove_bay_state(name).is_err(), "must refuse: {:?}", name);
-            assert!(root.join("keep").is_file() && root.join("bays/b1/marker").is_file() && root.join("bays/Main/marker").is_file(),
-                "{:?} removed something", name);
+            assert!(
+                root.join("keep").is_file()
+                    && root.join("bays/b1/marker").is_file()
+                    && root.join("bays/Main/marker").is_file(),
+                "{:?} removed something",
+                name
+            );
         }
 
         remove_bay_state("Main").unwrap();
         assert!(!root.join("bays/Main").exists());
-        assert!(root.join("keep").is_file() && root.join("bays/b1/marker").is_file(), "only the named folder goes");
+        assert!(
+            root.join("keep").is_file() && root.join("bays/b1/marker").is_file(),
+            "only the named folder goes"
+        );
 
         file_utils::remove_dir_all(&dir).ok();
     }
@@ -1360,7 +1661,10 @@ mod tests {
         let (dir, _scope) = bays_fixture("non-utf8", &["b1"]);
         let odd = std::ffi::OsStr::from_bytes(b"bad\xff");
         std::fs::create_dir_all(forklift_root().join(FOLDER_NAME_BAYS_ROOT).join(odd)).unwrap();
-        assert!(list_bays().is_err(), "the fixture must hold an entry the plain listing cannot read");
+        assert!(
+            list_bays().is_err(),
+            "the fixture must hold an entry the plain listing cannot read"
+        );
 
         assert!(is_listed_bay("b1").unwrap());
         remove_bay_state("b1").unwrap();
@@ -1377,11 +1681,18 @@ mod tests {
 
         assert_eq!(read_bay_current_pallet("fresh").unwrap(), None);
 
-        pallet_utils::write_position_for(&Checkout::Bay("good".to_string()), &pallet_utils::BayPosition::new("good", None)).unwrap();
+        pallet_utils::write_position_for(
+            &Checkout::Bay("good".to_string()),
+            &pallet_utils::BayPosition::new("good", None),
+        )
+        .unwrap();
         assert_eq!(read_bay_current_pallet("good").unwrap(), Some("good".to_string()));
 
-        std::fs::write(bay_state_dir("bad").join(pallet_utils::FILE_NAME_POSITION),
-            record_utils::to_bytes("position", 2, ["Main", ""])).unwrap();
+        std::fs::write(
+            bay_state_dir("bad").join(pallet_utils::FILE_NAME_POSITION),
+            record_utils::to_bytes("position", 2, ["Main", ""]),
+        )
+        .unwrap();
         let error = read_bay_current_pallet("bad").unwrap_err();
         assert!(error.contains("\"Main\" is not a valid pallet name"), "{}", error);
 
@@ -1397,9 +1708,11 @@ mod tests {
 
         let forklift_path = dir.join(FOLDER_NAME_FORKLIFT_ROOT);
         std::fs::create_dir_all(&forklift_path).unwrap();
-        std::fs::write(forklift_path.join(FILE_NAME_BAY_REDIRECT), "/srv/warehouse\nreview\n").unwrap();
+        std::fs::write(forklift_path.join(FILE_NAME_BAY_REDIRECT), "/srv/warehouse\nreview\n")
+            .unwrap();
 
-        let error = read_bay_redirect(&forklift_path).err().expect("a headerless redirect must be refused");
+        let error =
+            read_bay_redirect(&forklift_path).err().expect("a headerless redirect must be refused");
         assert!(error.contains("is not a valid bay redirect"), "{}", error);
 
         file_utils::remove_dir_all(&dir).ok();

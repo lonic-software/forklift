@@ -56,12 +56,18 @@ impl<'a, O: ObjectStore + ?Sized> ReadAhead<'a, O> {
         let read = self.store.get_within(&round, room.min(ROUND_BYTES));
         let answered = read.len();
 
-        self.width = if answered == round.len() { (self.width * 2).min(WIDEST_ROUND) } else { answered.max(1) };
+        self.width = if answered == round.len() {
+            (self.width * 2).min(WIDEST_ROUND)
+        } else {
+            answered.max(1)
+        };
         self.unread.drain(..answered);
         // Anything still in hand from the last round was passed over too.
         self.in_hand = round.into_iter().zip(read).collect();
 
-        self.in_hand.remove(hash).unwrap_or_else(|| Err(format!("The store did not answer for object {}.", hash)))
+        self.in_hand
+            .remove(hash)
+            .unwrap_or_else(|| Err(format!("The store did not answer for object {}.", hash)))
     }
 }
 

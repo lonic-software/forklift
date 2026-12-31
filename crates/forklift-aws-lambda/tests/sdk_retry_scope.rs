@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 use forklift_aws_lambda::aws::build_stores;
 use forklift_aws_lambda::reissue::request_token;
 use forklift_aws_lambda::store::{
-    ExpectedHead,
-    CasOutcome, OfficePrecondition, RedactionsPrecondition, RefStore, TransientCause, TrustWriteOutcome,
+    CasOutcome, ExpectedHead, OfficePrecondition, RedactionsPrecondition, RefStore, TransientCause,
+    TrustWriteOutcome,
 };
 use forklift_aws_lambda::{AsyncBridge, AwsConfig, DynamoRefStore};
 use forklift_core::model::remote::TrustAnchorDto;
@@ -170,7 +170,14 @@ async fn the_anchor_write_sends_one_request_per_call() {
         // The stub answers every request with a 500, so no seal can be planted first: the lift is
         // built without one, and the stub never reads it.
         let seal = forklift_aws_lambda::store::SealLift { sealed: "{}", lifted: "{}" };
-        refs.replace_trust(&anchor().to_anchor(), "{}", Some(&"d".repeat(64)), seal, &forklift_aws_lambda::FormatFence::At("1".to_string()), &request_token())
+        refs.replace_trust(
+            &anchor().to_anchor(),
+            "{}",
+            Some(&"d".repeat(64)),
+            seal,
+            &forklift_aws_lambda::FormatFence::At("1".to_string()),
+            &request_token(),
+        )
     })
     .await
     .unwrap();
@@ -185,10 +192,9 @@ async fn the_anchor_write_sends_one_request_per_call() {
 async fn other_calls_keep_the_sdk_retry() {
     let (refs, counts) = stub_store(Stub::InternalServerError).await;
 
-    let outcome =
-        tokio::task::spawn_blocking(move || refs.get_head(PalletNamespace::User, "main"))
-            .await
-            .unwrap();
+    let outcome = tokio::task::spawn_blocking(move || refs.get_head(PalletNamespace::User, "main"))
+        .await
+        .unwrap();
 
     assert!(outcome.is_err());
     assert_eq!(count(&counts, "GetItem"), 3);

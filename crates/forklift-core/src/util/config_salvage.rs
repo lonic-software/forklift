@@ -75,7 +75,8 @@ pub fn is_forbidden_control(c: char) -> bool {
 /// follows, as a byte flipped to 0x0D reads. A carriage return that ends the text is left to the
 /// cut it may be the start of.
 pub fn is_damaged_char(text: &str, at: usize, c: char) -> bool {
-    is_forbidden_control(c) || (c == '\r' && at + 1 < text.len() && !text[at + 1..].starts_with('\n'))
+    is_forbidden_control(c)
+        || (c == '\r' && at + 1 < text.len() && !text[at + 1..].starts_with('\n'))
 }
 
 /// Whether `c` marks damage in the text the verdict reads, where every damaged character already
@@ -100,7 +101,11 @@ pub fn parse_closed(text: &str, partial: &str) -> Option<(toml_edit::Document<St
         let document = toml_edit::Document::parse(format!("{}{}", text, closer)).ok()?;
         let (mut found, mut headers) = (Vec::new(), Vec::new());
         collect(document.as_table(), &[], 0, &mut found, &mut headers);
-        let open = found.iter().filter(|entry| entry.span.end > text.len()).map(|entry| entry.span.start).min()?;
+        let open = found
+            .iter()
+            .filter(|entry| entry.span.end > text.len())
+            .map(|entry| entry.span.start)
+            .min()?;
         let mut swallowed = text[open..].split('\n').skip(1).chain(std::iter::once(partial));
         (!swallowed.any(reads_as_a_line_of_its_own)).then_some((document, true))
     })
@@ -108,7 +113,8 @@ pub fn parse_closed(text: &str, partial: &str) -> Option<(toml_edit::Document<St
 
 /// Whether `line`, alone, is a header or an entry.
 fn reads_as_a_line_of_its_own(line: &str) -> bool {
-    toml_edit::Document::parse(line.to_string()).is_ok_and(|document| !document.as_table().is_empty())
+    toml_edit::Document::parse(line.to_string())
+        .is_ok_and(|document| !document.as_table().is_empty())
 }
 
 /// One entry found in the parsed text, before the verdict on it.
@@ -142,10 +148,16 @@ pub fn salvage(bytes: &[u8], valid: impl Fn(&[String], &str) -> bool) -> Salvage
     // it lies; read as the replacement character, it is damage like any byte that was not UTF-8,
     // and the rest of the file still parses around it when it lies in a comment.
     let decoded = String::from_utf8_lossy(body);
-    let text: String = decoded.char_indices()
-        .map(|(at, c)| if is_damaged_char(&decoded, at, c) { char::REPLACEMENT_CHARACTER } else { c })
+    let text: String = decoded
+        .char_indices()
+        .map(
+            |(at, c)| {
+                if is_damaged_char(&decoded, at, c) { char::REPLACEMENT_CHARACTER } else { c }
+            },
+        )
         .collect();
-    let damage: Vec<Range<usize>> = text.char_indices()
+    let damage: Vec<Range<usize>> = text
+        .char_indices()
         .filter(|&(_, c)| is_damage(c))
         .map(|(at, c)| at..at + c.len_utf8())
         .collect();
@@ -158,7 +170,15 @@ pub fn salvage(bytes: &[u8], valid: impl Fn(&[String], &str) -> bool) -> Salvage
     };
     let Some((document, closed)) = document else {
         let dropped = entry_lines(&text);
-        return Salvage { kept: Vec::new(), dropped, cut, closed: false, parsed: false, lossless: false, text };
+        return Salvage {
+            kept: Vec::new(),
+            dropped,
+            cut,
+            closed: false,
+            parsed: false,
+            lossless: false,
+            text,
+        };
     };
 
     let mut found = Vec::new();
@@ -166,7 +186,8 @@ pub fn salvage(bytes: &[u8], valid: impl Fn(&[String], &str) -> bool) -> Salvage
     collect(document.as_table(), &[], 0, &mut found, &mut headers);
     found.sort_by_key(|entry| entry.span.start);
 
-    let damaged = |range: &Range<usize>| damage.iter().any(|at| at.start < range.end && range.start < at.end);
+    let damaged =
+        |range: &Range<usize>| damage.iter().any(|at| at.start < range.end && range.start < at.end);
 
     let mut dropped_groups: Vec<Vec<String>> = Vec::new();
     let mut drop_group = |path: &[String]| {
@@ -192,10 +213,13 @@ pub fn salvage(bytes: &[u8], valid: impl Fn(&[String], &str) -> bool) -> Salvage
     //
     // Damage inside a header, in a quoted name, leaves the header's entries under a name it never
     // held: its section goes whole.
-    let governing = |at: usize| headers.iter()
-        .filter(|(span, _)| span.start <= at)
-        .max_by_key(|(span, _)| span.start)
-        .map(|(_, path)| path.clone());
+    let governing = |at: usize| {
+        headers
+            .iter()
+            .filter(|(span, _)| span.start <= at)
+            .max_by_key(|(span, _)| span.start)
+            .map(|(_, path)| path.clone())
+    };
     let mut hidden = Vec::new();
     // Where a hidden header or unreadable line may start, and the section governing that spot:
     // the entries after it in that section may belong to another, so their keys are unknown.
@@ -218,9 +242,11 @@ pub fn salvage(bytes: &[u8], valid: impl Fn(&[String], &str) -> bool) -> Salvage
         match (&key, &section) {
             (Some(path), _) => drop_group(path),
             (None, Some(section)) => drop_group(section),
-            (None, None) => for entry in &found {
-                drop_group(&entry.path);
-            },
+            (None, None) => {
+                for entry in &found {
+                    drop_group(&entry.path);
+                }
+            }
         }
         if key.is_none() && may_begin_a_header(&text, at.end) {
             misread_from.push((at.start, section.clone()));
@@ -235,14 +261,17 @@ pub fn salvage(bytes: &[u8], valid: impl Fn(&[String], &str) -> bool) -> Salvage
     // section may have run on past the cut: it goes whole. A cut header fragment ends the
     // section above it, so that one is complete; but a cut line inside a string the cut left open
     // is the string's text, whatever it starts with.
-    let fragment = !closed && partial.is_some_and(|line| String::from_utf8_lossy(line).trim_start().starts_with('['));
+    let fragment = !closed
+        && partial.is_some_and(|line| String::from_utf8_lossy(line).trim_start().starts_with('['));
     if cut && !fragment {
         match headers.iter().max_by_key(|(span, _)| span.start) {
             Some((_, path)) => drop_group(path),
             // No header at all: the cut lies in the root, where any entry may be of any section.
-            None => for entry in &found {
-                drop_group(&entry.path);
-            },
+            None => {
+                for entry in &found {
+                    drop_group(&entry.path);
+                }
+            }
         }
     }
 
@@ -250,11 +279,15 @@ pub fn salvage(bytes: &[u8], valid: impl Fn(&[String], &str) -> bool) -> Salvage
     let mut dropped = Vec::new();
     for (entry, keep) in found.iter().zip(verdicts) {
         if keep && !dropped_groups.contains(&group(&entry.path)) {
-            kept.push(KeptEntry { path: entry.path.clone(), value: entry.value.clone().unwrap_or_default() });
+            kept.push(KeptEntry {
+                path: entry.path.clone(),
+                value: entry.value.clone().unwrap_or_default(),
+            });
         } else {
             let key = entry.path.join(".");
-            let misread = misread_from.iter()
-                .any(|(from, section)| entry.span.start > *from && governing(entry.span.start) == *section);
+            let misread = misread_from.iter().any(|(from, section)| {
+                entry.span.start > *from && governing(entry.span.start) == *section
+            });
             dropped.push(DroppedEntry {
                 line: line_of(&text, entry.span.start),
                 key: (!misread && !key.chars().any(is_damage)).then_some(key),
@@ -279,11 +312,13 @@ fn group(path: &[String]) -> Vec<String> {
 /// Gather every leaf entry under `table`, and every header with its span (`[` to `]`) and path.
 /// `header_start`, the start of the header governing `table`, stands in for a span the parser did
 /// not keep.
-fn collect(table: &toml_edit::Table,
-           prefix: &[String],
-           header_start: usize,
-           found: &mut Vec<Found>,
-           headers: &mut Vec<(Range<usize>, Vec<String>)>) {
+fn collect(
+    table: &toml_edit::Table,
+    prefix: &[String],
+    header_start: usize,
+    found: &mut Vec<Found>,
+    headers: &mut Vec<(Range<usize>, Vec<String>)>,
+) {
     for (keys, value) in table.get_values() {
         let mut path = prefix.to_vec();
         path.extend(keys.iter().map(|key| key.get().to_string()));
@@ -308,12 +343,14 @@ fn collect(table: &toml_edit::Table,
             }
             // An array of tables is nothing a configuration file holds: each of its tables is a
             // dropped entry, so its section goes.
-            toml_edit::Item::ArrayOfTables(array) => for sub in array.iter() {
-                let span = sub.span().unwrap_or(header_start..header_start);
-                let start = span.start;
-                headers.push((span, path.clone()));
-                found.push(Found { path: path.clone(), value: None, span: start..start + 1 });
-            },
+            toml_edit::Item::ArrayOfTables(array) => {
+                for sub in array.iter() {
+                    let span = sub.span().unwrap_or(header_start..header_start);
+                    let start = span.start;
+                    headers.push((span, path.clone()));
+                    found.push(Found { path: path.clone(), value: None, span: start..start + 1 });
+                }
+            }
             _ => {}
         }
     }
@@ -321,21 +358,30 @@ fn collect(table: &toml_edit::Table,
 
 /// Gather one value: a string is an entry; an inline table is read through for its own entries;
 /// anything else is an entry no configuration file holds, so it is dropped.
-fn collect_value(value: &toml_edit::Value, path: Vec<String>, start: usize, found: &mut Vec<Found>) {
+fn collect_value(
+    value: &toml_edit::Value,
+    path: Vec<String>,
+    start: usize,
+    found: &mut Vec<Found>,
+) {
     let end = value.span().map_or(start + 1, |span| span.end);
     match value {
-        toml_edit::Value::InlineTable(inline) => for (keys, inner) in inline.get_values() {
-            let mut inner_path = path.clone();
-            inner_path.extend(keys.iter().map(|key| key.get().to_string()));
-            // The whole inline table is one span from its key to its closing brace: damage
-            // anywhere in it drops every entry of it.
-            found.push(Found {
-                path: inner_path,
-                value: inner.as_str().map(str::to_string),
-                span: start..end,
-            });
-        },
-        _ => found.push(Found { path, value: value.as_str().map(str::to_string), span: start..end }),
+        toml_edit::Value::InlineTable(inline) => {
+            for (keys, inner) in inline.get_values() {
+                let mut inner_path = path.clone();
+                inner_path.extend(keys.iter().map(|key| key.get().to_string()));
+                // The whole inline table is one span from its key to its closing brace: damage
+                // anywhere in it drops every entry of it.
+                found.push(Found {
+                    path: inner_path,
+                    value: inner.as_str().map(str::to_string),
+                    span: start..end,
+                });
+            }
+        }
+        _ => {
+            found.push(Found { path, value: value.as_str().map(str::to_string), span: start..end })
+        }
     }
 }
 
@@ -390,7 +436,8 @@ fn one_line_key(line: &str) -> Option<Vec<String>> {
 
 /// Whether `line` begins as an entry does: a key, then `=`.
 fn looks_like_entry(line: &str) -> bool {
-    line.split_once('=').is_some_and(|(key, _)| !key.trim().is_empty() && toml_edit::Key::parse(key.trim()).is_ok())
+    line.split_once('=')
+        .is_some_and(|(key, _)| !key.trim().is_empty() && toml_edit::Key::parse(key.trim()).is_ok())
 }
 
 /// Best effort over text that does not parse: every line that still looks like an entry, named by
@@ -403,11 +450,15 @@ fn entry_lines(text: &str) -> Vec<DroppedEntry> {
     for (index, line) in text.lines().enumerate() {
         let trimmed = line.trim_start();
         if let Some(header) = trimmed.strip_prefix('[') {
-            section = header.trim_start_matches('[').split(']').next().unwrap_or("").trim().to_string();
+            section =
+                header.trim_start_matches('[').split(']').next().unwrap_or("").trim().to_string();
             misread = false;
         } else if looks_like_entry(trimmed) {
             let key = trimmed.split_once('=').map(|(key, _)| key.trim()).unwrap_or("");
-            let full = match section.is_empty() { true => key.to_string(), false => format!("{}.{}", section, key) };
+            let full = match section.is_empty() {
+                true => key.to_string(),
+                false => format!("{}.{}", section, key),
+            };
             dropped.push(DroppedEntry {
                 line: index + 1,
                 key: (!misread && !full.chars().any(is_damage)).then_some(full),
@@ -416,7 +467,9 @@ fn entry_lines(text: &str) -> Vec<DroppedEntry> {
         // Only damage in a comment can be a newline that ended it, so only there may it hide a
         // header.
         let comment = line.find('#').map_or("", |at| &line[at..]);
-        misread |= comment.char_indices().any(|(at, c)| is_damage(c) && may_begin_a_header(comment, at + c.len_utf8()));
+        misread |= comment
+            .char_indices()
+            .any(|(at, c)| is_damage(c) && may_begin_a_header(comment, at + c.len_utf8()));
     }
     dropped
 }
@@ -425,7 +478,9 @@ fn entry_lines(text: &str) -> Vec<DroppedEntry> {
 mod tests {
     use super::*;
 
-    fn any(_: &[String], _: &str) -> bool { true }
+    fn any(_: &[String], _: &str) -> bool {
+        true
+    }
 
     fn keys(salvage: &Salvage) -> Vec<String> {
         salvage.kept.iter().map(|entry| entry.path.join(".")).collect()
@@ -444,7 +499,10 @@ mod tests {
     #[test]
     fn a_sound_file_keeps_everything_losslessly() {
         let salvage = salvage(FILE.as_bytes(), any);
-        assert_eq!(keys(&salvage), ["operator.identifier", "mirror.pallets", "remote.url", "remote.token"]);
+        assert_eq!(
+            keys(&salvage),
+            ["operator.identifier", "mirror.pallets", "remote.url", "remote.token"]
+        );
         assert!(salvage.lossless && salvage.dropped.is_empty());
     }
 
@@ -464,8 +522,10 @@ mod tests {
     fn a_section_that_loses_one_entry_loses_all() {
         let salvage = salvage(&flip(FILE.find("secret").unwrap()), any);
         assert_eq!(keys(&salvage), ["operator.identifier", "mirror.pallets"]);
-        assert_eq!(salvage.dropped.iter().map(|d| d.key.clone()).collect::<Vec<_>>(),
-                   [Some("remote.url".to_string()), Some("remote.token".to_string())]);
+        assert_eq!(
+            salvage.dropped.iter().map(|d| d.key.clone()).collect::<Vec<_>>(),
+            [Some("remote.url".to_string()), Some("remote.token".to_string())]
+        );
         assert!(!salvage.lossless);
     }
 
@@ -487,8 +547,13 @@ mod tests {
         bytes[text.find("\ntor").unwrap()] = 0xF5;
         let salvage = salvage(&bytes, any);
         assert_eq!(keys(&salvage), ["operator.identifier"]);
-        assert!(salvage.dropped.contains(&DroppedEntry { line: 3, key: Some("remote.tor".to_string()) }),
-                "{:?}", salvage.dropped);
+        assert!(
+            salvage
+                .dropped
+                .contains(&DroppedEntry { line: 3, key: Some("remote.tor".to_string()) }),
+            "{:?}",
+            salvage.dropped
+        );
         assert!(!salvage.lossless);
     }
 
@@ -502,8 +567,10 @@ mod tests {
         assert!(salvage.parsed && salvage.kept.is_empty(), "{:?}", salvage);
         // The url was read as a root entry only because the header was hidden: its key is unknown.
         // Revert: drop the misread rule → Some("url") → red.
-        assert_eq!(salvage.dropped, [DroppedEntry { line: 1, key: None },
-                                     DroppedEntry { line: 2, key: None }]);
+        assert_eq!(
+            salvage.dropped,
+            [DroppedEntry { line: 1, key: None }, DroppedEntry { line: 2, key: None }]
+        );
     }
 
     /// Entries a hidden header governs are misread only up to the next real header, and only in
@@ -515,9 +582,14 @@ mod tests {
         bytes[text.find("\n[remote]").unwrap()] = 0xFF;
         let salvage = salvage(&bytes, any);
         assert_eq!(keys(&salvage), ["operator.identifier"]);
-        assert_eq!(salvage.dropped, [DroppedEntry { line: 2, key: Some("mirror.pallets".to_string()) },
-                                     DroppedEntry { line: 3, key: None },
-                                     DroppedEntry { line: 4, key: None }]);
+        assert_eq!(
+            salvage.dropped,
+            [
+                DroppedEntry { line: 2, key: Some("mirror.pallets".to_string()) },
+                DroppedEntry { line: 3, key: None },
+                DroppedEntry { line: 4, key: None }
+            ]
+        );
     }
 
     /// A key quoted around `=` is still a key. Revert: answer None when the split key does not
@@ -529,8 +601,13 @@ mod tests {
         bytes[text.find("x\"a=b").unwrap()] = 0xFF;
         let salvage = salvage(&bytes, any);
         assert_eq!(keys(&salvage), ["operator.identifier"]);
-        assert!(salvage.dropped.contains(&DroppedEntry { line: 3, key: Some("remote.a=b".to_string()) }),
-                "{:?}", salvage.dropped);
+        assert!(
+            salvage
+                .dropped
+                .contains(&DroppedEntry { line: 3, key: Some("remote.a=b".to_string()) }),
+            "{:?}",
+            salvage.dropped
+        );
         assert!(!salvage.lossless);
     }
 
@@ -562,8 +639,13 @@ mod tests {
         let salvage = salvage(text.as_bytes(), any);
         assert!(salvage.cut && salvage.parsed && !salvage.lossless, "{:?}", salvage);
         assert_eq!(keys(&salvage), ["operator.identifier"]);
-        assert!(salvage.dropped.contains(&DroppedEntry { line: 4, key: Some("remote.token".to_string()) }),
-                "{:?}", salvage.dropped);
+        assert!(
+            salvage
+                .dropped
+                .contains(&DroppedEntry { line: 4, key: Some("remote.token".to_string()) }),
+            "{:?}",
+            salvage.dropped
+        );
     }
 
     /// A cut line inside the string the cut left open is the string's text, even when it starts
@@ -575,8 +657,13 @@ mod tests {
         let salvage = salvage(text.as_bytes(), any);
         assert!(salvage.closed && !salvage.lossless, "{:?}", salvage);
         assert_eq!(keys(&salvage), ["operator.identifier"]);
-        assert!(salvage.dropped.contains(&DroppedEntry { line: 4, key: Some("remote.token".to_string()) }),
-                "{:?}", salvage.dropped);
+        assert!(
+            salvage
+                .dropped
+                .contains(&DroppedEntry { line: 4, key: Some("remote.token".to_string()) }),
+            "{:?}",
+            salvage.dropped
+        );
     }
 
     /// A string opened by hand and never closed, above later sections, is no cut: the closer
@@ -585,11 +672,16 @@ mod tests {
     #[test]
     fn a_string_left_open_above_later_sections_is_never_closed() {
         let text = "[remote]\nurl = \"u\"\ntoken = \"\"\"abc\n[operator]\nidentifier = \"o\"\n[mirror]\npallets = \"main\"";
-        assert!(parse_closed(&text[..text.rfind('\n').unwrap() + 1], "pallets = \"main\"").is_none());
+        assert!(
+            parse_closed(&text[..text.rfind('\n').unwrap() + 1], "pallets = \"main\"").is_none()
+        );
         let salvage = salvage(text.as_bytes(), any);
         assert!(!salvage.parsed, "{:?}", salvage);
-        assert!(salvage.dropped.iter().any(|entry| entry.key.as_deref() == Some("operator.identifier")),
-                "{:?}", salvage.dropped);
+        assert!(
+            salvage.dropped.iter().any(|entry| entry.key.as_deref() == Some("operator.identifier")),
+            "{:?}",
+            salvage.dropped
+        );
     }
 
     /// With damage beside a cut, the closer could swallow later sections into a string whose real
@@ -597,13 +689,17 @@ mod tests {
     /// vanishes into the token, named nowhere → red.
     #[test]
     fn a_cut_beside_damage_never_closes_a_string() {
-        let text = "[remote]\ntoken = \"\"\"\nx\n\"\"\"\n[operator]\nidentifier = \"o\"\n[mirror]\npall";
+        let text =
+            "[remote]\ntoken = \"\"\"\nx\n\"\"\"\n[operator]\nidentifier = \"o\"\n[mirror]\npall";
         let mut bytes = text.as_bytes().to_vec();
         bytes[text.find("\"\"\"\n[operator]").unwrap() + 2] = 0xFF;
         let salvage = salvage(&bytes, any);
         assert!(!salvage.parsed && salvage.kept.is_empty(), "{:?}", salvage);
-        assert!(salvage.dropped.iter().any(|entry| entry.key.as_deref() == Some("operator.identifier")),
-                "{:?}", salvage.dropped);
+        assert!(
+            salvage.dropped.iter().any(|entry| entry.key.as_deref() == Some("operator.identifier")),
+            "{:?}",
+            salvage.dropped
+        );
     }
 
     /// A byte flipped to a carriage return is damage like any other. Revert: map only forbidden
@@ -613,8 +709,13 @@ mod tests {
         let text = "[remote]\n# a\rb\nurl = \"u\"\r\n";
         let salvage = salvage(text.as_bytes(), any);
         assert_eq!(keys(&salvage), ["remote.url"]);
-        assert!(salvage.lossless && salvage.text.contains("# a\u{FFFD}b\n") && salvage.text.ends_with("\r\n"),
-                "{:?}", salvage);
+        assert!(
+            salvage.lossless
+                && salvage.text.contains("# a\u{FFFD}b\n")
+                && salvage.text.ends_with("\r\n"),
+            "{:?}",
+            salvage
+        );
     }
 
     /// Damage in a comment whose rest is plain words hides nothing, even between a header and
@@ -628,7 +729,11 @@ mod tests {
             bytes[text.find("'").unwrap()] = byte;
             let salvage = salvage(&bytes, any);
             assert_eq!(keys(&salvage), ["remote.url", "remote.token"], "{:#x}", byte);
-            assert!(salvage.lossless && salvage.text.contains("# Mate\u{FFFD}s server"), "{:#x}", byte);
+            assert!(
+                salvage.lossless && salvage.text.contains("# Mate\u{FFFD}s server"),
+                "{:#x}",
+                byte
+            );
         }
     }
 
@@ -645,7 +750,12 @@ mod tests {
         let salvage = salvage(&bytes, any);
         assert!(salvage.kept.is_empty() && !salvage.lossless, "{:?}", salvage);
         for key in ["remote.url", "remote.token"] {
-            assert!(salvage.dropped.iter().any(|entry| entry.key.as_deref() == Some(key)), "{} {:?}", key, salvage.dropped);
+            assert!(
+                salvage.dropped.iter().any(|entry| entry.key.as_deref() == Some(key)),
+                "{} {:?}",
+                key,
+                salvage.dropped
+            );
         }
     }
 
@@ -658,10 +768,13 @@ mod tests {
         bytes[text.find('?').unwrap()] = 0xFF;
         let salvage = salvage(&bytes, any);
         assert!(!salvage.parsed, "{:?}", salvage);
-        assert_eq!(salvage.dropped, [
-            DroppedEntry { line: 2, key: Some("profile.work.identifier".to_string()) },
-            DroppedEntry { line: 4, key: None },
-        ]);
+        assert_eq!(
+            salvage.dropped,
+            [
+                DroppedEntry { line: 2, key: Some("profile.work.identifier".to_string()) },
+                DroppedEntry { line: 4, key: None },
+            ]
+        );
     }
 
     /// Damage inside a value, outside any comment, hides no header. Revert: arm the misread
@@ -673,8 +786,13 @@ mod tests {
         bytes[text.find('?').unwrap()] = 0xFF;
         let salvage = salvage(&bytes, any);
         assert!(!salvage.parsed, "{:?}", salvage);
-        assert!(salvage.dropped.contains(&DroppedEntry { line: 4, key: Some("remote.token".to_string()) }),
-                "{:?}", salvage.dropped);
+        assert!(
+            salvage
+                .dropped
+                .contains(&DroppedEntry { line: 4, key: Some("remote.token".to_string()) }),
+            "{:?}",
+            salvage.dropped
+        );
     }
 
     /// Revert: skip the cut-section drop → url kept while the token was cut off → red.
@@ -705,7 +823,10 @@ mod tests {
         let text = "[remote]\nurl = \"x\ntoken = \"y\"\n";
         let salvage = salvage(text.as_bytes(), any);
         assert!(!salvage.parsed && salvage.kept.is_empty());
-        assert_eq!(salvage.dropped[0], DroppedEntry { line: 2, key: Some("remote.url".to_string()) });
+        assert_eq!(
+            salvage.dropped[0],
+            DroppedEntry { line: 2, key: Some("remote.url".to_string()) }
+        );
     }
 
     /// A multi-line value forklift itself writes is one entry, kept whole.
@@ -713,7 +834,13 @@ mod tests {
     fn a_multi_line_value_is_one_entry() {
         let text = "[remote]\ntoken = \"\"\"\nline1\nline2\"\"\"\n";
         let salvage = salvage(text.as_bytes(), any);
-        assert_eq!(salvage.kept, [KeptEntry { path: vec!["remote".into(), "token".into()], value: "line1\nline2".into() }]);
+        assert_eq!(
+            salvage.kept,
+            [KeptEntry {
+                path: vec!["remote".into(), "token".into()],
+                value: "line1\nline2".into()
+            }]
+        );
         assert!(salvage.lossless);
     }
 

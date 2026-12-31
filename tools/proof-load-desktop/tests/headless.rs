@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use eframe::egui::{self, epaint, Color32};
+use eframe::egui::{self, Color32, epaint};
 use proof_load::report::{Category, Cell};
 use proof_load::run::RunError;
 use proof_load_desktop::app::{App, Screen};
@@ -32,8 +32,12 @@ fn painted_by(theme: egui::Theme, mut show: impl FnMut(&egui::Context)) -> BTree
     let mut found = BTreeSet::new();
     for clipped in ctx.tessellate(output.shapes, output.pixels_per_point) {
         match clipped.primitive {
-            epaint::Primitive::Mesh(mesh) => found.extend(mesh.vertices.iter().map(|vertex| vertex.color.to_array())),
-            epaint::Primitive::Callback(_) => panic!("the window paints a callback, whose colours this test cannot read"),
+            epaint::Primitive::Mesh(mesh) => {
+                found.extend(mesh.vertices.iter().map(|vertex| vertex.color.to_array()))
+            }
+            epaint::Primitive::Callback(_) => {
+                panic!("the window paints a callback, whose colours this test cannot read")
+            }
         }
     }
     found.remove(&Color32::TRANSPARENT.to_array());
@@ -42,7 +46,8 @@ fn painted_by(theme: egui::Theme, mut show: impl FnMut(&egui::Context)) -> BTree
 
 /// The report a real run of the signed scenario wrote, with two rows' details beside it.
 fn fixture() -> Results {
-    Results::open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signed")).expect("the fixture reads")
+    Results::open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signed"))
+        .expect("the fixture reads")
 }
 
 /// Each screen as a run leaves it: the Run screen with its fields in error and a meter part way
@@ -67,7 +72,12 @@ fn screens() -> Vec<(&'static str, App)> {
     let gone = App::showing(fixture());
     let mut coverage = App::showing(fixture());
     coverage.screen = Screen::Coverage;
-    vec![("run", run), ("results", steps), ("results without details", gone), ("coverage", coverage)]
+    vec![
+        ("run", run),
+        ("results", steps),
+        ("results without details", gone),
+        ("coverage", coverage),
+    ]
 }
 
 /// The texts the app's last frame draws, each with its first section's colour.
@@ -93,11 +103,20 @@ fn shown_texts(theme: egui::Theme, app: &mut App, width: f32) -> Vec<(String, eg
     for _ in 0..2 {
         output = ctx.run(input(), |ctx| app.show(ctx));
     }
-    fn walk(shape: &epaint::Shape, clip: egui::Rect, found: &mut Vec<(String, egui::Color32, f32)>) {
+    fn walk(
+        shape: &epaint::Shape,
+        clip: egui::Rect,
+        found: &mut Vec<(String, egui::Color32, f32)>,
+    ) {
         match shape {
             epaint::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, clip, found)),
             epaint::Shape::Text(text) => {
-                let colour = text.galley.job.sections.first().map_or(text.fallback_color, |section| section.format.color);
+                let colour = text
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map_or(text.fallback_color, |section| section.format.color);
                 let shown = text.visual_bounding_rect().intersect(clip).width().max(0.0);
                 found.push((text.galley.text().to_string(), colour, shown));
             }
@@ -128,20 +147,47 @@ fn painted_by_widget(theme: egui::Theme, mut add: impl FnMut(&mut egui::Ui)) -> 
 
 fn check(which: egui::Theme) {
     let palette = theme::palette_of(which);
-    let allowed: BTreeSet<[u8; 4]> = palette.tokens().into_iter()
+    let allowed: BTreeSet<[u8; 4]> = palette
+        .tokens()
+        .into_iter()
         .flat_map(|(_, colour)| [colour, theme::disabled(colour)])
         .chain([theme::LAMP_RING, theme::hovered_primary(palette.accent)])
-        .map(|colour| colour.to_array()).collect();
+        .map(|colour| colour.to_array())
+        .collect();
     let painted = painted(which);
     assert!(painted.len() >= 10, "the {which:?} window painted almost nothing: {painted:?}");
     let named = |colour: &[u8; 4]| {
-        palette.tokens().into_iter().find(|(_, token)| token.to_array() == *colour).map(|(name, _)| name)
+        palette
+            .tokens()
+            .into_iter()
+            .find(|(_, token)| token.to_array() == *colour)
+            .map(|(name, _)| name)
     };
-    let strays: Vec<String> = painted.iter().filter(|colour| !allowed.contains(*colour)).map(|colour| format!("{colour:?}")).collect();
-    assert!(strays.is_empty(), "{which:?} paints colours that are not tokens: {}", strays.join(", "));
+    let strays: Vec<String> = painted
+        .iter()
+        .filter(|colour| !allowed.contains(*colour))
+        .map(|colour| format!("{colour:?}"))
+        .collect();
+    assert!(
+        strays.is_empty(),
+        "{which:?} paints colours that are not tokens: {}",
+        strays.join(", ")
+    );
     // The window uses the theme's own surfaces and a grade colour, not only some of its tokens.
-    for token in [palette.bg, palette.panel, palette.ink, palette.accent, palette.g_lost, palette.g_healed, palette.crt_bg] {
-        assert!(painted.contains(&token.to_array()), "{which:?} never paints {:?}", named(&token.to_array()));
+    for token in [
+        palette.bg,
+        palette.panel,
+        palette.ink,
+        palette.accent,
+        palette.g_lost,
+        palette.g_healed,
+        palette.crt_bg,
+    ] {
+        assert!(
+            painted.contains(&token.to_array()),
+            "{which:?} never paints {:?}",
+            named(&token.to_array())
+        );
     }
 }
 
@@ -162,8 +208,14 @@ fn a_disabled_button_draws_its_text_at_45_percent() {
         let painted = painted_by_widget(which, |ui| {
             widgets::button(ui, "Open report", widgets::Button::Default, false);
         });
-        assert!(painted.contains(&theme::disabled(palette.ink).to_array()), "{which:?}: {painted:?}");
-        assert!(!painted.contains(&palette.ink.to_array()), "{which:?} draws a disabled label at full ink");
+        assert!(
+            painted.contains(&theme::disabled(palette.ink).to_array()),
+            "{which:?}: {painted:?}"
+        );
+        assert!(
+            !painted.contains(&palette.ink.to_array()),
+            "{which:?} draws a disabled label at full ink"
+        );
     }
 }
 
@@ -174,8 +226,14 @@ fn an_unpressed_segment_is_muted_and_the_pressed_one_is_ink() {
         let painted = painted_by_widget(which, |ui| {
             widgets::segmented(ui, &mut 0, &["Failures", "All"]);
         });
-        assert!(painted.contains(&palette.ink.to_array()), "{which:?} has no pressed segment in ink");
-        assert!(painted.contains(&palette.muted.to_array()), "{which:?} has no unpressed segment muted");
+        assert!(
+            painted.contains(&palette.ink.to_array()),
+            "{which:?} has no pressed segment in ink"
+        );
+        assert!(
+            painted.contains(&palette.muted.to_array()),
+            "{which:?} has no unpressed segment muted"
+        );
     }
 }
 
@@ -187,16 +245,22 @@ fn a_raised_pad_has_a_bottom_shade_in_light_only() {
             widgets::button(ui, "Open report", widgets::Button::Default, true);
         });
         assert!(painted.contains(&palette.pad_hi.to_array()), "{which:?} has no top highlight");
-        assert_eq!(painted.contains(&palette.pad_lo.to_array()), shaded, "{which:?}'s bottom shade");
+        assert_eq!(
+            painted.contains(&palette.pad_lo.to_array()),
+            shaded,
+            "{which:?}'s bottom shade"
+        );
     }
 }
 
 #[test]
 fn a_lit_lamp_has_its_ring_and_a_sampled_one_does_not() {
     let ring = theme::LAMP_RING.to_array();
-    let lamp = |cell: Cell| painted_by_widget(egui::Theme::Light, move |ui| {
-        widgets::coverage_cell(ui, &cell);
-    });
+    let lamp = |cell: Cell| {
+        painted_by_widget(egui::Theme::Light, move |ui| {
+            widgets::coverage_cell(ui, &cell);
+        })
+    };
     assert!(lamp(Cell::Run).contains(&ring));
     assert!(!lamp(Cell::Sampled).contains(&ring));
 }
@@ -210,7 +274,10 @@ fn a_hovered_primary_button_brightens_its_accent() {
     let mut fill = None;
     for _ in 0..3 {
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 200.0),
+            )),
             events: vec![egui::Event::PointerMoved(egui::pos2(20.0, 16.0))],
             ..egui::RawInput::default()
         };
@@ -219,10 +286,12 @@ fn a_hovered_primary_button_brightens_its_accent() {
                 widgets::button(ui, "Run scenarios", widgets::Button::Primary, true);
             });
         });
-        fill = ctx.tessellate(output.shapes, output.pixels_per_point).into_iter().find_map(|clipped| match clipped.primitive {
-            epaint::Primitive::Mesh(mesh) => mesh.vertices.first().map(|vertex| vertex.color),
-            epaint::Primitive::Callback(_) => None,
-        });
+        fill = ctx.tessellate(output.shapes, output.pixels_per_point).into_iter().find_map(
+            |clipped| match clipped.primitive {
+                epaint::Primitive::Mesh(mesh) => mesh.vertices.first().map(|vertex| vertex.color),
+                epaint::Primitive::Callback(_) => None,
+            },
+        );
     }
     assert_ne!(theme::hovered_primary(palette.accent), palette.accent);
     assert_eq!(fill, Some(theme::hovered_primary(palette.accent)));
@@ -236,7 +305,8 @@ fn a_blank_step_screen_line_keeps_its_height() {
         let mut height = 0.0;
         for _ in 0..2 {
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| height = widgets::screen(ui, &lines).rect.height());
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| height = widgets::screen(ui, &lines).rect.height());
             });
         }
         height
@@ -264,11 +334,19 @@ fn each_screen_paints_what_it_shows() {
             _ => &[palette.g_healed, palette.notrun],
         };
         for token in wanted {
-            assert!(painted.contains(&token.to_array()), "the {name} screen never paints {token:?}");
+            assert!(
+                painted.contains(&token.to_array()),
+                "the {name} screen never paints {token:?}"
+            );
         }
         if name == "results without details" {
-            assert!(!painted.contains(&palette.crt_bg.to_array()), "a row whose details are gone shows a step screen");
-            let refusal = texts(egui::Theme::Light, &mut app).into_iter().find(|(text, _)| text.starts_with("The steps cannot be shown: "));
+            assert!(
+                !painted.contains(&palette.crt_bg.to_array()),
+                "a row whose details are gone shows a step screen"
+            );
+            let refusal = texts(egui::Theme::Light, &mut app)
+                .into_iter()
+                .find(|(text, _)| text.starts_with("The steps cannot be shown: "));
             let (text, colour) = refusal.expect("the refusal is drawn");
             assert!(text.contains("cannot read"), "{text}");
             assert_eq!(colour, palette.g_lost, "the refusal is drawn loud");
@@ -289,11 +367,24 @@ fn a_click_picks_the_row_under_it() {
     let mut picked = None;
     for event in [
         vec![egui::Event::PointerMoved(egui::pos2(30.0, y))],
-        vec![egui::Event::PointerButton { pos: egui::pos2(30.0, y), button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }],
-        vec![egui::Event::PointerButton { pos: egui::pos2(30.0, y), button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }],
+        vec![egui::Event::PointerButton {
+            pos: egui::pos2(30.0, y),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }],
+        vec![egui::Event::PointerButton {
+            pos: egui::pos2(30.0, y),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
     ] {
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 300.0),
+            )),
             events: event,
             ..egui::RawInput::default()
         };
@@ -317,9 +408,15 @@ fn a_click_picks_the_row_under_it() {
 #[test]
 fn a_narrow_window_keeps_the_scenario_names() {
     let mut app = App::showing(fixture());
-    let names: Vec<(String, f32)> = shown_texts(egui::Theme::Light, &mut app, 760.0).into_iter()
-        .filter(|(text, _, _)| text.starts_with("signed ")).map(|(text, _, shown)| (text, shown)).collect();
-    assert!(!names.is_empty() && names.iter().all(|(_, shown)| *shown >= 100.0), "scenario names squeezed at 760 px: {names:?}");
+    let names: Vec<(String, f32)> = shown_texts(egui::Theme::Light, &mut app, 760.0)
+        .into_iter()
+        .filter(|(text, _, _)| text.starts_with("signed "))
+        .map(|(text, _, shown)| (text, shown))
+        .collect();
+    assert!(
+        !names.is_empty() && names.iter().all(|(_, shown)| *shown >= 100.0),
+        "scenario names squeezed at 760 px: {names:?}"
+    );
 }
 
 /// The texts of the Run screen at each of `times`, the app kept between them, with `between`
@@ -333,7 +430,10 @@ fn run_texts_over(app: &mut App, times: [f64; 2], mut between: impl FnMut()) -> 
             between();
         }
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1120.0, 2400.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1120.0, 2400.0),
+            )),
             time: Some(time),
             ..egui::RawInput::default()
         };
@@ -359,12 +459,20 @@ fn run_texts_over(app: &mut App, times: [f64; 2], mut between: impl FnMut()) -> 
 /// Revert: check the fields only when the form changes → the filled folder still reads as fine.
 #[test]
 fn a_field_is_checked_again_as_the_disk_changes() {
-    let folder = std::env::temp_dir().join(format!("proof-load-desktop-recheck-{}", std::process::id()));
+    let folder =
+        std::env::temp_dir().join(format!("proof-load-desktop-recheck-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("a scratch folder");
     let mut app = App::default();
     app.form.out = folder.display().to_string();
-    let texts = run_texts_over(&mut app, [0.0, 2.0], || std::fs::write(folder.join("report.json"), "{}").expect("written"));
-    assert!(texts.iter().any(|text| text == "This folder is not empty. A run needs an empty or new one."), "{texts:?}");
+    let texts = run_texts_over(&mut app, [0.0, 2.0], || {
+        std::fs::write(folder.join("report.json"), "{}").expect("written")
+    });
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == "This folder is not empty. A run needs an empty or new one."),
+        "{texts:?}"
+    );
 }
 
 /// A run the harness itself failed under says so, and is not shown as the tool's refusal.
@@ -375,8 +483,16 @@ fn a_harness_failure_is_not_shown_as_a_refusal() {
     let mut app = App::default();
     app.meter.apply(Event::Done(Err(Ended::Internal("index out of bounds.".into()))));
     let texts = texts(egui::Theme::Light, &mut app);
-    let status = texts.iter().find(|(text, _)| text.contains("index out of bounds")).expect("the status is drawn");
-    assert!(status.0.starts_with("Proof Load failed: index out of bounds. This") && !status.0.contains("Refused"), "{}", status.0);
+    let status = texts
+        .iter()
+        .find(|(text, _)| text.contains("index out of bounds"))
+        .expect("the status is drawn");
+    assert!(
+        status.0.starts_with("Proof Load failed: index out of bounds. This")
+            && !status.0.contains("Refused"),
+        "{}",
+        status.0
+    );
     assert_eq!(status.1, theme::palette_of(egui::Theme::Light).g_lost);
 }
 
@@ -389,11 +505,15 @@ fn a_harness_failure_is_not_shown_as_a_refusal() {
 fn the_replay_plate_names_the_os_filesystem_and_git_configurations() {
     let mut coverage = App::showing(fixture());
     coverage.screen = Screen::Coverage;
-    let texts: Vec<String> = texts(egui::Theme::Light, &mut coverage).into_iter().map(|(text, _)| text).collect();
+    let texts: Vec<String> =
+        texts(egui::Theme::Light, &mut coverage).into_iter().map(|(text, _)| text).collect();
     let all = texts.join("\n");
     assert!(all.contains("on macOS (Darwin 25.1.0), filesystem apfs"), "{all}");
     assert!(all.contains("git-tuned configuration: gc.autoDetach=false maintenance.autoDetach=false; core.fsync=all"), "{all}");
-    assert!(all.contains("git configuration: gc.autoDetach=false maintenance.autoDetach=false"), "{all}");
+    assert!(
+        all.contains("git configuration: gc.autoDetach=false maintenance.autoDetach=false"),
+        "{all}"
+    );
 }
 
 /// A git subject's completeness gap is drawn muted as not fully measured, and forklift's gap in
@@ -405,13 +525,24 @@ fn a_git_gap_is_drawn_as_not_fully_measured() {
     use proof_load::report::Completeness;
     use proof_load::scenario::Tool;
     let mut results = fixture();
-    let gap = |subject: Tool, missing: &str| Completeness { subject: Some(subject), check: "git layout walk".into(), cell: Cell::Run, missing: vec![missing.into()] };
-    results.report.completeness = vec![gap(Tool::GitTuned, "history: info/sparse"), gap(Tool::Forklift, "trust")];
+    let gap = |subject: Tool, missing: &str| Completeness {
+        subject: Some(subject),
+        check: "git layout walk".into(),
+        cell: Cell::Run,
+        missing: vec![missing.into()],
+    };
+    results.report.completeness =
+        vec![gap(Tool::GitTuned, "history: info/sparse"), gap(Tool::Forklift, "trust")];
     let mut coverage = App::showing(results);
     coverage.screen = Screen::Coverage;
     let palette = theme::palette_of(egui::Theme::Light);
     let texts = texts(egui::Theme::Light, &mut coverage);
-    let colour = |wanted: &str| texts.iter().find(|(text, _)| text == wanted).map(|(_, colour)| *colour);
-    assert_eq!(colour("not fully measured: history: info/sparse"), Some(palette.muted), "{texts:?}");
+    let colour =
+        |wanted: &str| texts.iter().find(|(text, _)| text == wanted).map(|(_, colour)| *colour);
+    assert_eq!(
+        colour("not fully measured: history: info/sparse"),
+        Some(palette.muted),
+        "{texts:?}"
+    );
     assert_eq!(colour("trust"), Some(palette.g_lost), "{texts:?}");
 }

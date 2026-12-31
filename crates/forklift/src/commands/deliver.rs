@@ -1,6 +1,6 @@
-use serde::Serialize;
-use forklift_core::util::deliver_utils;
 use crate::output::{self, CommandOutput};
+use forklift_core::util::deliver_utils;
+use serde::Serialize;
 
 /// Handle the deliver command (§7.3): squash the current (draft) pallet's checkpoint
 /// trail into one clean parcel on the target pallet, and keep the trail as a delivery
@@ -76,11 +76,8 @@ impl CommandOutput for DeliverReport {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<DeliverReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<DeliverReport>()]
 }

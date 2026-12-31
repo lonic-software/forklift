@@ -109,7 +109,8 @@ where
             })
             .collect();
 
-        handles.into_iter()
+        handles
+            .into_iter()
             .flat_map(|handle| handle.join().expect("a fan-out worker panicked"))
             .collect()
     })
@@ -133,7 +134,10 @@ pub const WORKER_STACK_SIZE: usize = 16 * 1024 * 1024;
 /// [`block_on_worker_stack`]), so none of it runs on the process's main thread, whose stack size
 /// the platform picks (1 MiB on Windows, 8 MiB on Linux and macOS).
 /// A panic in `f` is re-raised here.
-pub fn run_on_worker_stack<R: Send + 'static>(name: &str, f: impl FnOnce() -> R + Send + 'static) -> R {
+pub fn run_on_worker_stack<R: Send + 'static>(
+    name: &str,
+    f: impl FnOnce() -> R + Send + 'static,
+) -> R {
     std::thread::Builder::new()
         .name(name.to_string())
         .stack_size(WORKER_STACK_SIZE)
@@ -146,8 +150,13 @@ pub fn run_on_worker_stack<R: Send + 'static>(name: &str, f: impl FnOnce() -> R 
 /// A binary's async entry point: on a thread from [`run_on_worker_stack`], build a multi-thread
 /// tokio runtime whose threads (its `spawn_blocking` pool included) also get [`WORKER_STACK_SIZE`]
 /// instead of tokio's 2 MiB default, and drive `make()`'s future to completion on it.
-pub fn block_on_worker_stack<F: std::future::Future>(name: &str, make: impl FnOnce() -> F + Send + 'static) -> F::Output
-    where F::Output: Send + 'static {
+pub fn block_on_worker_stack<F: std::future::Future>(
+    name: &str,
+    make: impl FnOnce() -> F + Send + 'static,
+) -> F::Output
+where
+    F::Output: Send + 'static,
+{
     run_on_worker_stack(name, move || {
         tokio::runtime::Builder::new_multi_thread()
             .thread_stack_size(WORKER_STACK_SIZE)
@@ -159,9 +168,10 @@ pub fn block_on_worker_stack<F: std::future::Future>(name: &str, make: impl FnOn
 }
 
 /// Spawn one scoped fan-out worker with [`WORKER_STACK_SIZE`].
-fn worker<'scope, 'env, R: Send + 'scope>(scope: &'scope std::thread::Scope<'scope, 'env>,
-                                          f: impl FnOnce() -> R + Send + 'scope)
-                                          -> std::io::Result<std::thread::ScopedJoinHandle<'scope, R>> {
+fn worker<'scope, 'env, R: Send + 'scope>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    f: impl FnOnce() -> R + Send + 'scope,
+) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, R>> {
     std::thread::Builder::new().stack_size(WORKER_STACK_SIZE).spawn_scoped(scope, f)
 }
 
@@ -255,12 +265,14 @@ impl<R> Drop for ExitOnDrop<'_, R> {
 /// # Returns
 /// * `Ok(())` - If `consume` accepted every item.
 /// * `Err(E)` - The first error `consume` returned.
-pub fn prefetch_in_order<T, R, E>(items: &[T],
-                                  window: usize,
-                                  budget: usize,
-                                  load: impl Fn(&T) -> R + Sync,
-                                  size: impl Fn(&R) -> usize + Sync,
-                                  mut consume: impl FnMut(&T, R) -> Result<(), E>) -> Result<(), E>
+pub fn prefetch_in_order<T, R, E>(
+    items: &[T],
+    window: usize,
+    budget: usize,
+    load: impl Fn(&T) -> R + Sync,
+    size: impl Fn(&R) -> usize + Sync,
+    mut consume: impl FnMut(&T, R) -> Result<(), E>,
+) -> Result<(), E>
 where
     T: Sync,
     R: Send,
@@ -329,7 +341,10 @@ where
                                 break;
                             }
 
-                            state = shared.taken.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+                            state = shared
+                                .taken
+                                .wait(state)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
                         }
 
                         state.next += 1;
@@ -390,7 +405,10 @@ where
                         panic!("every prefetch worker exited before item {} was loaded", index);
                     }
 
-                    state = shared.filled.wait(state).unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state = shared
+                        .filled
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                 };
 
                 let blocked = state.held >= budget;
@@ -467,13 +485,13 @@ mod tests {
         // returned whole, with failures sitting in their own slots rather than aborting
         // the batch.
         let items: Vec<i32> = (0..500).collect();
-        let results: Vec<Result<i32, String>> = fanout_map(&items, |n| {
-            if *n % 97 == 0 {
-                Err(format!("bad item {}", n))
-            } else {
-                Ok(*n)
-            }
-        });
+        let results: Vec<Result<i32, String>> =
+            fanout_map(
+                &items,
+                |n| {
+                    if *n % 97 == 0 { Err(format!("bad item {}", n)) } else { Ok(*n) }
+                },
+            );
 
         assert_eq!(results.len(), items.len());
 
@@ -492,8 +510,8 @@ mod tests {
 
     #[test]
     fn every_worker_re_enters_the_callers_storage_scope() {
-        let temp = std::env::temp_dir()
-            .join(format!("forklift-fanout-scope-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-fanout-scope-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -510,8 +528,11 @@ mod tests {
         });
 
         assert_eq!(results.len(), items.len());
-        assert_eq!(mismatches.load(Ordering::Relaxed), 0,
-                   "every worker must see the caller's entered storage root");
+        assert_eq!(
+            mismatches.load(Ordering::Relaxed),
+            0,
+            "every worker must see the caller's entered storage root"
+        );
 
         crate::util::file_utils::remove_dir_all(&temp).ok();
     }
@@ -531,11 +552,18 @@ mod tests {
         let items: Vec<usize> = (0..500).collect();
         let mut seen = Vec::new();
 
-        let result: Result<(), String> = prefetch_in_order(&items, 16, usize::MAX, uneven_load, |_| 1, |item, loaded| {
-            assert_eq!(*item, loaded, "a result was handed to the wrong item");
-            seen.push(loaded);
-            Ok(())
-        });
+        let result: Result<(), String> = prefetch_in_order(
+            &items,
+            16,
+            usize::MAX,
+            uneven_load,
+            |_| 1,
+            |item, loaded| {
+                assert_eq!(*item, loaded, "a result was handed to the wrong item");
+                seen.push(loaded);
+                Ok(())
+            },
+        );
 
         assert_eq!(result, Ok(()));
         assert_eq!(seen, items);
@@ -553,21 +581,32 @@ mod tests {
         let most = AtomicUsize::new(0);
         let items: Vec<usize> = (0..200).collect();
 
-        let result: Result<(), ()> = prefetch_in_order(&items, 5, usize::MAX, |n| {
-            let now = held.fetch_add(1, Ordering::SeqCst) + 1;
-            most.fetch_max(now, Ordering::SeqCst);
-            *n
-        }, |_| 1, |_, _| {
-            held.fetch_sub(1, Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_micros(200));
-            Ok(())
-        });
+        let result: Result<(), ()> = prefetch_in_order(
+            &items,
+            5,
+            usize::MAX,
+            |n| {
+                let now = held.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                *n
+            },
+            |_| 1,
+            |_, _| {
+                held.fetch_sub(1, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_micros(200));
+                Ok(())
+            },
+        );
 
         assert_eq!(result, Ok(()));
         // `held` still counts the item in the consumer's hands until its closure runs, so the
         // window of 5 ahead of it shows as at most 6.
         let most = most.load(Ordering::SeqCst);
-        assert!(most <= 6, "{} items were held, past a window of 5 plus the one being consumed", most);
+        assert!(
+            most <= 6,
+            "{} items were held, past a window of 5 plus the one being consumed",
+            most
+        );
         assert!(most >= 2, "the workers never ran ahead of the consumer");
     }
 
@@ -583,22 +622,34 @@ mod tests {
         let most = AtomicUsize::new(0);
         let items: Vec<usize> = (0..200).collect();
 
-        let result: Result<(), ()> = prefetch_in_order(&items, 1000, 30, |n| {
-            let now = held.fetch_add(10, Ordering::SeqCst) + 10;
-            most.fetch_max(now, Ordering::SeqCst);
-            *n
-        }, |_| 10, |_, _| {
-            held.fetch_sub(10, Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_micros(200));
-            Ok(())
-        });
+        let result: Result<(), ()> = prefetch_in_order(
+            &items,
+            1000,
+            30,
+            |n| {
+                let now = held.fetch_add(10, Ordering::SeqCst) + 10;
+                most.fetch_max(now, Ordering::SeqCst);
+                *n
+            },
+            |_| 10,
+            |_, _| {
+                held.fetch_sub(10, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_micros(200));
+                Ok(())
+            },
+        );
 
         assert_eq!(result, Ok(()));
         // Workers claim only while under 30 held (so at 20 or less), each adding one item; the
         // test's count also includes the item in the consumer's hands.
         let ceiling = 20 + 10 * num_cpus::get().min(items.len()) + 10;
         let most = most.load(Ordering::SeqCst);
-        assert!(most <= ceiling, "{} units were held, past the budget's ceiling of {}", most, ceiling);
+        assert!(
+            most <= ceiling,
+            "{} units were held, past the budget's ceiling of {}",
+            most,
+            ceiling
+        );
     }
 
     #[test]
@@ -607,19 +658,30 @@ mod tests {
         let items: Vec<usize> = (0..1000).collect();
         let mut seen = Vec::new();
 
-        let result = prefetch_in_order(&items, 8, usize::MAX, |n| {
-            loads.fetch_add(1, Ordering::SeqCst);
-            *n
-        }, |_| 1, |item, _| {
-            seen.push(*item);
-            if *item == 100 { Err(format!("failed at {}", item)) } else { Ok(()) }
-        });
+        let result = prefetch_in_order(
+            &items,
+            8,
+            usize::MAX,
+            |n| {
+                loads.fetch_add(1, Ordering::SeqCst);
+                *n
+            },
+            |_| 1,
+            |item, _| {
+                seen.push(*item);
+                if *item == 100 { Err(format!("failed at {}", item)) } else { Ok(()) }
+            },
+        );
 
         assert_eq!(result, Err("failed at 100".to_string()));
         assert_eq!(seen, (0..=100).collect::<Vec<_>>());
         // The workers stopped claiming: at most the window past the failed item was loaded.
         let loads = loads.load(Ordering::SeqCst);
-        assert!(loads <= 101 + 8, "{} items were loaded after the consumer stopped at item 100", loads);
+        assert!(
+            loads <= 101 + 8,
+            "{} items were loaded after the consumer stopped at item 100",
+            loads
+        );
     }
 
     #[test]
@@ -628,15 +690,22 @@ mod tests {
         let mut seen = Vec::new();
 
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            prefetch_in_order(&items, 8, usize::MAX, |n| {
-                if *n == 50 {
-                    panic!("load of item 50 failed");
-                }
-                *n
-            }, |_| 1, |item, _| -> Result<(), ()> {
-                seen.push(*item);
-                Ok(())
-            })
+            prefetch_in_order(
+                &items,
+                8,
+                usize::MAX,
+                |n| {
+                    if *n == 50 {
+                        panic!("load of item 50 failed");
+                    }
+                    *n
+                },
+                |_| 1,
+                |item, _| -> Result<(), ()> {
+                    seen.push(*item);
+                    Ok(())
+                },
+            )
         }));
 
         let payload = outcome.expect_err("the load's panic must reach the caller");
@@ -651,12 +720,19 @@ mod tests {
         // With a window of 2 the workers are blocked for room when the consumer panics; the
         // scope's join would hang if leaving did not stop them.
         let outcome = std::panic::catch_unwind(|| {
-            prefetch_in_order(&items, 2, usize::MAX, |n| *n, |_| 1, |item, _| -> Result<(), ()> {
-                if *item == 10 {
-                    panic!("consumer failed");
-                }
-                Ok(())
-            })
+            prefetch_in_order(
+                &items,
+                2,
+                usize::MAX,
+                |n| *n,
+                |_| 1,
+                |item, _| -> Result<(), ()> {
+                    if *item == 10 {
+                        panic!("consumer failed");
+                    }
+                    Ok(())
+                },
+            )
         });
 
         let payload = outcome.expect_err("the consumer's panic must reach the caller");
@@ -665,8 +741,8 @@ mod tests {
 
     #[test]
     fn prefetch_workers_re_enter_the_callers_storage_scope() {
-        let temp = std::env::temp_dir()
-            .join(format!("forklift-prefetch-scope-{}", std::process::id()));
+        let temp =
+            std::env::temp_dir().join(format!("forklift-prefetch-scope-{}", std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
         let _scope = StorageRootScope::enter(&temp);
@@ -675,12 +751,19 @@ mod tests {
         let items: Vec<u32> = (0..64).collect();
         let mut mismatches = 0;
 
-        let result: Result<(), ()> = prefetch_in_order(&items, 8, usize::MAX, |_| globals::current_scope_root(), |_| 1, |_, seen| {
-            if seen.as_deref() != Some(expected.as_path()) {
-                mismatches += 1;
-            }
-            Ok(())
-        });
+        let result: Result<(), ()> = prefetch_in_order(
+            &items,
+            8,
+            usize::MAX,
+            |_| globals::current_scope_root(),
+            |_| 1,
+            |_, seen| {
+                if seen.as_deref() != Some(expected.as_path()) {
+                    mismatches += 1;
+                }
+                Ok(())
+            },
+        );
 
         assert_eq!(result, Ok(()));
         assert_eq!(mismatches, 0, "every worker must see the caller's entered storage root");
@@ -697,11 +780,18 @@ mod tests {
         // items keeps workers waiting for room, so they test the window again after each take.
         // (An overflow fails this fast in a debug build; with overflow checks off it wraps and
         // hangs instead.)
-        let result: Result<(), ()> = prefetch_in_order(&items, usize::MAX, 2, |n| *n, |_| 1, |item, loaded| {
-            assert_eq!(*item, loaded);
-            seen.push(loaded);
-            Ok(())
-        });
+        let result: Result<(), ()> = prefetch_in_order(
+            &items,
+            usize::MAX,
+            2,
+            |n| *n,
+            |_| 1,
+            |item, loaded| {
+                assert_eq!(*item, loaded);
+                seen.push(loaded);
+                Ok(())
+            },
+        );
 
         assert_eq!(result, Ok(()));
         assert_eq!(seen, items);
@@ -729,10 +819,17 @@ mod tests {
         assert_eq!(mapped.len(), items.len());
 
         let mut consumed = 0;
-        let result: Result<(), ()> = prefetch_in_order(&items, 4, usize::MAX, |_| stack_hungry(192), |_| 1, |_, _| {
-            consumed += 1;
-            Ok(())
-        });
+        let result: Result<(), ()> = prefetch_in_order(
+            &items,
+            4,
+            usize::MAX,
+            |_| stack_hungry(192),
+            |_| 1,
+            |_, _| {
+                consumed += 1;
+                Ok(())
+            },
+        );
 
         assert_eq!(result, Ok(()));
         assert_eq!(consumed, items.len());
@@ -745,7 +842,9 @@ mod tests {
     fn use_stack(top: usize, bytes: usize) -> usize {
         let frame = std::hint::black_box([0u8; 1024]);
         let here = std::hint::black_box(&frame as *const _ as usize);
-        if here.abs_diff(top) >= bytes { return 0; }
+        if here.abs_diff(top) >= bytes {
+            return 0;
+        }
         1 + std::hint::black_box(use_stack(top, bytes))
     }
 
@@ -755,8 +854,10 @@ mod tests {
         // overflows (and aborts the test binary) unless the work runs on a WORKER_STACK_SIZE thread.
         let (name, depth) = run_on_worker_stack("stack-probe", || {
             let top = 0u8;
-            (std::thread::current().name().map(str::to_string),
-             use_stack(&top as *const u8 as usize, 5 * 1024 * 1024))
+            (
+                std::thread::current().name().map(str::to_string),
+                use_stack(&top as *const u8 as usize, 5 * 1024 * 1024),
+            )
         });
 
         assert_eq!(name.as_deref(), Some("stack-probe"));
@@ -773,7 +874,9 @@ mod tests {
             let blocking = tokio::task::spawn_blocking(|| {
                 let top = 0u8;
                 use_stack(&top as *const u8 as usize, 5 * 1024 * 1024)
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
             (std::thread::current().name().map(str::to_string), polled, blocking)
         });
 

@@ -5,13 +5,14 @@
 
 use std::path::PathBuf;
 
-use forklift_aws_lambda::format::{gate, AWS_FORMAT};
-use forklift_aws_lambda::reissue::request_token;
+use forklift_aws_lambda::format::{AWS_FORMAT, gate};
 use forklift_aws_lambda::head::redaction_record;
-use forklift_aws_lambda::withheld::{self, WithheldItem};
+use forklift_aws_lambda::reissue::request_token;
 use forklift_aws_lambda::store::{
-    CasOutcome, ExpectedHead, ItemKey, ItemWrite, OfficePrecondition, RedactionWrite, RedactionsPrecondition, RefStore, TrustOutcome,
+    CasOutcome, ExpectedHead, ItemKey, ItemWrite, OfficePrecondition, RedactionWrite,
+    RedactionsPrecondition, RefStore, TrustOutcome,
 };
+use forklift_aws_lambda::withheld::{self, WithheldItem};
 
 #[path = "seals.rs"]
 pub mod seals;
@@ -40,7 +41,12 @@ pub fn read_items(path: &PathBuf) -> Vec<(String, String, String)> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|line| {
             let mut fields = line.splitn(3, '\t');
-            let mut field = || fields.next().unwrap_or_else(|| panic!("an item line has three fields: {}", line)).to_string();
+            let mut field = || {
+                fields
+                    .next()
+                    .unwrap_or_else(|| panic!("an item line has three fields: {}", line))
+                    .to_string()
+            };
             (field(), field(), field())
         })
         .collect()
@@ -59,13 +65,31 @@ pub const SEAL_TOKEN: &str = "11f7ed00-0000-4000-8000-000000000000";
 /// naming no file's content. Together they write every field of the record.
 pub fn withheld_items() -> Vec<(String, WithheldItem)> {
     let statement = "Withheld at the request of its rights holder.";
-    let item = |withheld_at| WithheldItem { settled: true, ..WithheldItem::new(statement, withheld_at) };
+    let item =
+        |withheld_at| WithheldItem { settled: true, ..WithheldItem::new(statement, withheld_at) };
 
     vec![
-        (hash('c'), WithheldItem { absent: true, kept: true, swept: true, deleted: true, ..item(1_780_000_002) }),
-        (hash('d'), WithheldItem {
-            recipe: true, swept: true, chunks: Some(hash('e')), recipe_deleted: true, lease_until: Some(1_780_000_300), ..item(1_780_000_003)
-        }),
+        (
+            hash('c'),
+            WithheldItem {
+                absent: true,
+                kept: true,
+                swept: true,
+                deleted: true,
+                ..item(1_780_000_002)
+            },
+        ),
+        (
+            hash('d'),
+            WithheldItem {
+                recipe: true,
+                swept: true,
+                chunks: Some(hash('e')),
+                recipe_deleted: true,
+                lease_until: Some(1_780_000_300),
+                ..item(1_780_000_003)
+            },
+        ),
         (hash('f'), WithheldItem { never_applies: true, ..item(1_780_000_004) }),
     ]
 }
@@ -78,9 +102,21 @@ pub fn withheld_items() -> Vec<(String, WithheldItem)> {
 pub fn populate(refs: &impl RefStore) {
     let fence = || gate(refs).expect("the fixture warehouse is served");
     let set = |namespace, name, new: &str| {
-        let outcome = refs.compare_and_set_head(
-            namespace, name, ExpectedHead::Unborn, new, OfficePrecondition::NotConsumed, RedactionsPrecondition::NotConsumed, None, None, None, &fence(), &request_token(),
-        ).unwrap();
+        let outcome = refs
+            .compare_and_set_head(
+                namespace,
+                name,
+                ExpectedHead::Unborn,
+                new,
+                OfficePrecondition::NotConsumed,
+                RedactionsPrecondition::NotConsumed,
+                None,
+                None,
+                None,
+                &fence(),
+                &request_token(),
+            )
+            .unwrap();
         assert!(matches!(outcome, CasOutcome::Committed), "{:?}", outcome);
     };
 
@@ -88,9 +124,17 @@ pub fn populate(refs: &impl RefStore) {
     set(PalletNamespace::User, "gone", &hash('2'));
     set(PalletNamespace::Meta, OFFICE_PALLET_NAME, &hash('3'));
 
-    let deleted = refs.delete_head(
-        PalletNamespace::User, "gone", &hash('2'), OfficePrecondition::NotConsumed, None, &fence(), &request_token(),
-    ).unwrap();
+    let deleted = refs
+        .delete_head(
+            PalletNamespace::User,
+            "gone",
+            &hash('2'),
+            OfficePrecondition::NotConsumed,
+            None,
+            &fence(),
+            &request_token(),
+        )
+        .unwrap();
     assert!(matches!(deleted, CasOutcome::Committed), "{:?}", deleted);
 
     let anchor = TrustAnchorDto {
@@ -101,14 +145,18 @@ pub fn populate(refs: &impl RefStore) {
         adopts: Some(hash('7')),
     };
     let seal = seals::plant_seal(refs, SEAL_TOKEN);
-    let trust = refs.put_trust_if_absent(&anchor.to_anchor(), seal.lift(), &fence(), &request_token()).unwrap();
+    let trust = refs
+        .put_trust_if_absent(&anchor.to_anchor(), seal.lift(), &fence(), &request_token())
+        .unwrap();
     assert!(matches!(trust, TrustOutcome::Established), "{:?}", trust);
 
     let record = redaction_record(true, &[("gone".to_string(), hash('2'))], Some(1_780_000_001));
     let written = refs.put_redaction(&hash('8'), &record, None, &fence()).unwrap();
     assert!(matches!(written, RedactionWrite::Written), "{:?}", written);
 
-    let (ledger, chunk_fence) = forklift_aws_lambda::head::chunk_fixture_items([&hash('9'), &hash('a'), &hash('b')]).unwrap();
+    let (ledger, chunk_fence) =
+        forklift_aws_lambda::head::chunk_fixture_items([&hash('9'), &hash('a'), &hash('b')])
+            .unwrap();
     let writes = [
         ItemWrite { key: ItemKey::ChunkLedger, state: &ledger, expected: None },
         ItemWrite { key: ItemKey::ChunkFence, state: &chunk_fence, expected: None },
@@ -120,7 +168,11 @@ pub fn populate(refs: &impl RefStore) {
         let state = withheld::encode(&item);
         let writes = [
             ItemWrite { key: ItemKey::Withheld(&hash), state: &state, expected: None },
-            ItemWrite { key: ItemKey::WithheldWitness(&hash), state: &withheld::encode_witness(), expected: None },
+            ItemWrite {
+                key: ItemKey::WithheldWitness(&hash),
+                state: &withheld::encode_witness(),
+                expected: None,
+            },
         ];
         let written = refs.put_items(&writes, &fence()).unwrap();
         assert!(matches!(written, RedactionWrite::Written), "{:?}", written);

@@ -89,8 +89,15 @@ pub(crate) fn table_id(entries: &[([u8; HASH_LEN], Vec<u8>)]) -> String {
 /// Build a table's bytes from `entries`, sorted by hash with no duplicate hash and at most
 /// [`MAX_TABLE_ENTRIES`] of them.
 pub(crate) fn build(entries: &[([u8; HASH_LEN], Vec<u8>)]) -> Vec<u8> {
-    assert!(entries.len() <= MAX_TABLE_ENTRIES, "a signature table holds at most {} entries", MAX_TABLE_ENTRIES);
-    assert!(entries.windows(2).all(|pair| pair[0].0 < pair[1].0), "a signature table's entries are sorted and unique");
+    assert!(
+        entries.len() <= MAX_TABLE_ENTRIES,
+        "a signature table holds at most {} entries",
+        MAX_TABLE_ENTRIES
+    );
+    assert!(
+        entries.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "a signature table's entries are sorted and unique"
+    );
 
     let mut records = Vec::with_capacity(entries.len() * RECORD_LEN);
     let mut region = Vec::new();
@@ -138,7 +145,8 @@ pub(crate) fn build(entries: &[([u8; HASH_LEN], Vec<u8>)]) -> Vec<u8> {
 /// The entry count in a table's first 16 bytes, if they carry this version's magic: enough for a
 /// cheap census that does not read the whole table.
 pub(crate) fn header_count(header: &[u8; 16]) -> Option<usize> {
-    (&header[0..8] == MAGIC && read_u32_le(header, 8) == VERSION).then(|| read_u32_le(header, 12) as usize)
+    (&header[0..8] == MAGIC && read_u32_le(header, 8) == VERSION)
+        .then(|| read_u32_le(header, 12) as usize)
 }
 
 /// An opened table over `bytes` (a mapping, or a buffer in tests).
@@ -262,7 +270,9 @@ impl<B: AsRef<[u8]>> SignatureTable<B> {
         let start = RECORDS_START + span.start * RECORD_LEN;
         let end = RECORDS_START + span.end * RECORD_LEN;
 
-        if crc32fast::hash(&data[start..end]) != read_u32_le(data, HEADER_LEN + bucket * FANOUT_ENTRY_LEN + 4) {
+        if crc32fast::hash(&data[start..end])
+            != read_u32_le(data, HEADER_LEN + bucket * FANOUT_ENTRY_LEN + 4)
+        {
             return false;
         }
 
@@ -304,10 +314,15 @@ impl<B: AsRef<[u8]>> SignatureTable<B> {
             match self.record_at(mid).0.cmp(hash.as_slice()) {
                 std::cmp::Ordering::Less => low = mid + 1,
                 std::cmp::Ordering::Greater => high = mid,
-                std::cmp::Ordering::Equal => return match self.entry_at(mid) {
-                    Some(entry) => Lookup::Found(entry),
-                    None => Lookup::Corrupt(format!("the entry of parcel {} fails its check", crate::util::sign_utils::to_hex(hash))),
-                },
+                std::cmp::Ordering::Equal => {
+                    return match self.entry_at(mid) {
+                        Some(entry) => Lookup::Found(entry),
+                        None => Lookup::Corrupt(format!(
+                            "the entry of parcel {} fails its check",
+                            crate::util::sign_utils::to_hex(hash)
+                        )),
+                    };
+                }
             }
         }
 
@@ -322,10 +337,14 @@ impl<B: AsRef<[u8]>> SignatureTable<B> {
                 return Err(format!("bucket {} fails its check", bucket));
             }
             for position in self.bucket_span(bucket) {
-                let hash: [u8; HASH_LEN] = self.record_at(position).0.try_into().expect("a 32-byte hash");
-                let entry = self.entry_at(position).ok_or_else(|| format!(
-                    "the entry of parcel {} fails its check", crate::util::sign_utils::to_hex(&hash)
-                ))?;
+                let hash: [u8; HASH_LEN] =
+                    self.record_at(position).0.try_into().expect("a 32-byte hash");
+                let entry = self.entry_at(position).ok_or_else(|| {
+                    format!(
+                        "the entry of parcel {} fails its check",
+                        crate::util::sign_utils::to_hex(&hash)
+                    )
+                })?;
                 entries.push((hash, entry));
             }
         }
@@ -342,13 +361,15 @@ pub(crate) fn unreadable_message(path: &Path, error: &TableError) -> String {
             "Signature table \"{}\" uses format version {}, which this build cannot read. Use a \
             build that reads it; do not move it aside, since the signatures it holds have no other \
             local copy.",
-            path.to_string_lossy(), version
+            path.to_string_lossy(),
+            version
         ),
         TableError::Corrupt(detail) => format!(
             "Signature table \"{}\" is corrupt ({}). Move it out of the pack folder to continue: the \
             signatures it holds are then lost locally, and those parcels read as unsigned until the \
             warehouse is cloned again.",
-            path.to_string_lossy(), detail
+            path.to_string_lossy(),
+            detail
         ),
     }
 }
@@ -358,7 +379,8 @@ pub(crate) fn io_message(path: &Path, error: &dyn std::fmt::Display) -> String {
     format!(
         "Signature table \"{}\" could not be read: {}. Restore access to it; the signatures it \
         holds have no other local copy.",
-        path.to_string_lossy(), error
+        path.to_string_lossy(),
+        error
     )
 }
 
@@ -424,20 +446,32 @@ mod tests {
         // Another build's table carries its own header checksum; rot changes the field alone.
         let mut bytes = build(&sample());
         bytes[8] = 2;
-        assert!(matches!(SignatureTable::open(bytes.as_slice()).err(), Some(TableError::Corrupt(_))));
+        assert!(matches!(
+            SignatureTable::open(bytes.as_slice()).err(),
+            Some(TableError::Corrupt(_))
+        ));
         let mut crc = crc32fast::Hasher::new();
         crc.update(&bytes[..HEADER_CRC_OFFSET]);
         crc.update(&bytes[HEADER_LEN..RECORDS_START]);
         let crc = crc.finalize();
         bytes[HEADER_CRC_OFFSET..HEADER_LEN].copy_from_slice(&crc.to_le_bytes());
-        assert_eq!(SignatureTable::open(bytes.as_slice()).err(), Some(TableError::ForeignVersion(2)));
+        assert_eq!(
+            SignatureTable::open(bytes.as_slice()).err(),
+            Some(TableError::ForeignVersion(2))
+        );
 
         let bytes = build(&sample());
-        assert!(matches!(SignatureTable::open(&bytes[..bytes.len() - 1]).err(), Some(TableError::Corrupt(_))));
+        assert!(matches!(
+            SignatureTable::open(&bytes[..bytes.len() - 1]).err(),
+            Some(TableError::Corrupt(_))
+        ));
 
         let mut bytes = build(&sample());
         bytes[HEADER_LEN] ^= 1;
-        assert!(matches!(SignatureTable::open(bytes.as_slice()).err(), Some(TableError::Corrupt(_))));
+        assert!(matches!(
+            SignatureTable::open(bytes.as_slice()).err(),
+            Some(TableError::Corrupt(_))
+        ));
     }
 
     #[test]

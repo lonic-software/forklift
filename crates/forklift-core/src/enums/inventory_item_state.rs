@@ -37,12 +37,12 @@ pub enum InventoryItemState {
 impl Display for InventoryItemState {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let state_str = match self {
-            InventoryItemState::Normal               => "Loaded",
-            InventoryItemState::FirstParentConflict  => "In conflict - From 1st parent",
+            InventoryItemState::Normal => "Loaded",
+            InventoryItemState::FirstParentConflict => "In conflict - From 1st parent",
             InventoryItemState::SecondParentConflict => "In Conflict - From 2nd parent",
-            InventoryItemState::ThirdParentConflict  => "In Conflict - From 3rd parent",
-            InventoryItemState::Deleted              => "Staged for removal",
-            InventoryItemState::Unavailable          => "Not checked out - withheld by the remote's host",
+            InventoryItemState::ThirdParentConflict => "In Conflict - From 3rd parent",
+            InventoryItemState::Deleted => "Staged for removal",
+            InventoryItemState::Unavailable => "Not checked out - withheld by the remote's host",
         };
 
         write!(f, "{}", state_str)
@@ -75,12 +75,12 @@ impl InventoryItemState {
     /// * `Err(String)`            - If the code is not recognized.
     pub fn from_code(code: u64) -> Result<InventoryItemState, String> {
         match code {
-            CODE_NORMAL                 => Ok(InventoryItemState::Normal),
-            CODE_FIRST_PARENT_CONFLICT  => Ok(InventoryItemState::FirstParentConflict),
+            CODE_NORMAL => Ok(InventoryItemState::Normal),
+            CODE_FIRST_PARENT_CONFLICT => Ok(InventoryItemState::FirstParentConflict),
             CODE_SECOND_PARENT_CONFLICT => Ok(InventoryItemState::SecondParentConflict),
-            CODE_THIRD_PARENT_CONFLICT  => Ok(InventoryItemState::ThirdParentConflict),
-            CODE_DELETED                => Ok(InventoryItemState::Deleted),
-            CODE_UNAVAILABLE            => Ok(InventoryItemState::Unavailable),
+            CODE_THIRD_PARENT_CONFLICT => Ok(InventoryItemState::ThirdParentConflict),
+            CODE_DELETED => Ok(InventoryItemState::Deleted),
+            CODE_UNAVAILABLE => Ok(InventoryItemState::Unavailable),
             _ => Err(format!("Inventory item state code {} not found.", code)),
         }
     }

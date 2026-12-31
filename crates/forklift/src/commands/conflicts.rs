@@ -1,8 +1,8 @@
-use serde::Serialize;
+use crate::output::{self, CommandOutput};
 use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
 use forklift_core::model::blob::Blob;
 use forklift_core::util::inventory_utils;
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 /// Handle the conflicts command (§7.4): report the files left in conflict by an
 /// unresolved consolidation, as structured records rather than marker soup — agents
@@ -40,13 +40,25 @@ fn build_conflict(path: &str) -> Result<Conflict, String> {
         // A conflict entry whose working file is gone (e.g. a delete/modify conflict
         // the user removed) is still worth surfacing — just without content.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Conflict { path: path.to_string(), markers: false, base: None, ours: None, theirs: None });
+            return Ok(Conflict {
+                path: path.to_string(),
+                markers: false,
+                base: None,
+                ours: None,
+                theirs: None,
+            });
         }
         Err(error) => return Err(format!("Error while reading \"{}\": {}", path, error)),
     };
 
     let Some(sides) = reconstruct_sides(&bytes) else {
-        return Ok(Conflict { path: path.to_string(), markers: false, base: None, ours: None, theirs: None });
+        return Ok(Conflict {
+            path: path.to_string(),
+            markers: false,
+            base: None,
+            ours: None,
+            theirs: None,
+        });
     };
 
     Ok(Conflict {
@@ -191,11 +203,8 @@ fn short(hash: &Option<String>) -> &str {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<ConflictReport>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<ConflictReport>()]
 }

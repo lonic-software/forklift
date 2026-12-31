@@ -23,7 +23,8 @@ type Writer<'a> = (&'a str, Box<dyn Fn(&str) -> Result<(), String> + 'a>);
 
 #[test]
 fn a_write_to_a_new_path_fails_on_any_occupant_and_leaves_it_intact() {
-    let base = std::env::temp_dir().join(format!("forklift-case-alias-backstop-{}", std::process::id()));
+    let base =
+        std::env::temp_dir().join(format!("forklift-case-alias-backstop-{}", std::process::id()));
     let root = base.join("warehouse");
     let _ = forklift_core::util::file_utils::remove_dir_all(&base);
     std::fs::create_dir_all(&root).unwrap();
@@ -43,18 +44,41 @@ fn a_write_to_a_new_path_fails_on_any_occupant_and_leaves_it_intact() {
     let link_target = store_blob(b"somewhere");
     let big_source = base.join("big.bin");
     std::fs::write(&big_source, vec![7u8; 9 * 1024 * 1024]).unwrap();
-    let big = object_utils::ingest_file("big.bin", &big_source, DirEntryType::Normal, IngestMode::Store).unwrap();
+    let big =
+        object_utils::ingest_file("big.bin", &big_source, DirEntryType::Normal, IngestMode::Store)
+            .unwrap();
     assert!(big.item_type.is_chunked(), "the source must be large enough to chunk");
 
     let mut writers: Vec<Writer> = vec![
-        ("regular", Box::new(|path| shift_utils::write_tracked_file(path, &blob, DirEntryType::Normal, true))),
-        ("chunked", Box::new(|path| shift_utils::write_tracked_file(path, &big.hash, big.item_type, true))),
-        ("merged", Box::new(|path| shift_utils::write_working_file(path, b"merged\n", DirEntryType::Normal, true))),
+        (
+            "regular",
+            Box::new(|path| {
+                shift_utils::write_tracked_file(path, &blob, DirEntryType::Normal, true)
+            }),
+        ),
+        (
+            "chunked",
+            Box::new(|path| shift_utils::write_tracked_file(path, &big.hash, big.item_type, true)),
+        ),
+        (
+            "merged",
+            Box::new(|path| {
+                shift_utils::write_working_file(path, b"merged\n", DirEntryType::Normal, true)
+            }),
+        ),
     ];
     if cfg!(unix) {
-        writers.push(("symlink", Box::new(|path| {
-            shift_utils::write_tracked_file(path, &link_target, DirEntryType::SymbolicLink, true)
-        })));
+        writers.push((
+            "symlink",
+            Box::new(|path| {
+                shift_utils::write_tracked_file(
+                    path,
+                    &link_target,
+                    DirEntryType::SymbolicLink,
+                    true,
+                )
+            }),
+        ));
     }
 
     // The occupant under the exact name everywhere; under another spelling where the volume
@@ -84,8 +108,12 @@ fn a_write_to_a_new_path_fails_on_any_occupant_and_leaves_it_intact() {
                 let error = written.expect_err(&format!("{}: must fail", case));
                 assert!(error.contains("already exists"), "{}: {}", case, error);
                 assert_occupant_intact(occupant, occupant_kind, &case);
-                assert_eq!(listed_names(), vec![".forklift".to_string(), occupant.to_string()],
-                           "{}: nothing else is left behind", case);
+                assert_eq!(
+                    listed_names(),
+                    vec![".forklift".to_string(), occupant.to_string()],
+                    "{}: nothing else is left behind",
+                    case
+                );
 
                 forklift_core::util::file_utils::remove_file(occupant).unwrap();
             }
@@ -121,17 +149,28 @@ fn assert_occupant_intact(name: &str, kind: &str, case: &str) {
     match kind {
         "file" => {
             assert!(metadata.file_type().is_file(), "{}: still a file", case);
-            assert_eq!(std::fs::read_to_string(name).unwrap(), "occupant\n", "{}: content kept", case);
+            assert_eq!(
+                std::fs::read_to_string(name).unwrap(),
+                "occupant\n",
+                "{}: content kept",
+                case
+            );
         }
         _ => {
             assert!(metadata.file_type().is_symlink(), "{}: still a symlink", case);
-            assert_eq!(std::fs::read_link(name).unwrap(), Path::new("occupant-target"), "{}: target kept", case);
+            assert_eq!(
+                std::fs::read_link(name).unwrap(),
+                Path::new("occupant-target"),
+                "{}: target kept",
+                case
+            );
         }
     }
 }
 
 fn listed_names() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(".").unwrap()
+    let mut names: Vec<String> = std::fs::read_dir(".")
+        .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();

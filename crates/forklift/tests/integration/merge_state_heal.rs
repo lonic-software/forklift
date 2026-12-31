@@ -30,7 +30,11 @@ impl Area {
     /// A prepared warehouse at `wh` with `f.txt` changed on both "main" and "other" since their
     /// common parcel, standing on "main".
     fn new(name: &str) -> Area {
-        let base = std::env::temp_dir().join(format!("forklift-merge-state-heal-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-merge-state-heal-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("home")).unwrap();
         std::fs::create_dir_all(base.join("wh")).unwrap();
@@ -72,7 +76,8 @@ impl Area {
 
     fn command(&self, args: &[&str]) -> std::process::Command {
         let mut command = forklift_command();
-        command.args(args)
+        command
+            .args(args)
             .current_dir(&self.root)
             .env("FORKLIFT_GLOBAL_CONFIG", self.home.join("global-config.toml"))
             .env("FORKLIFT_KEYS_DIR", self.home.join("keys"));
@@ -85,7 +90,13 @@ impl Area {
 
     fn ok(&self, args: &[&str]) -> Output {
         let output = self.run(args);
-        assert!(output.status.success(), "{:?} failed: {}{}", args, text(&output.stdout), text(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{:?} failed: {}{}",
+            args,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         output
     }
 
@@ -115,14 +126,20 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn parsed(output: &Output) -> serde_json::Value {
-    serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|e| panic!("not JSON ({}): {}{}", e, text(&output.stdout), text(&output.stderr)))
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!("not JSON ({}): {}{}", e, text(&output.stdout), text(&output.stderr))
+    })
 }
 
 /// The `--json` refusal of `output`, asserting it is `merge_state_damaged` with exit 68: its error.
 fn merge_state_damaged(output: &Output) -> serde_json::Value {
-    assert_eq!(output.status.code(), Some(MERGE_STATE_DAMAGED_EXIT), "expected merge_state_damaged: {}{}",
-        text(&output.stdout), text(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(MERGE_STATE_DAMAGED_EXIT),
+        "expected merge_state_damaged: {}{}",
+        text(&output.stdout),
+        text(&output.stderr)
+    );
     let value = parsed(output);
     assert_eq!(value["error"]["code"], "merge_state_damaged", "{}", value);
     value["error"].clone()
@@ -138,12 +155,22 @@ fn flip(path: &Path) {
 
 /// The records of a merge in progress and their copies, by file name.
 const MERGE_FILES: [&str; 6] = [
-    "consolidation", "consolidation-copy", "consolidation-skeleton", "consolidation-skeleton-copy", "cherry-pick", "cherry-pick-copy",
+    "consolidation",
+    "consolidation-copy",
+    "consolidation-skeleton",
+    "consolidation-skeleton-copy",
+    "cherry-pick",
+    "cherry-pick-copy",
 ];
 
 fn names(restored: &serde_json::Value) -> Vec<(String, bool)> {
-    restored["records"].as_array().unwrap_or_else(|| panic!("no records: {}", restored)).iter()
-        .map(|record| (record["record"].as_str().unwrap().to_string(), record["removed"].as_bool().unwrap()))
+    restored["records"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no records: {}", restored))
+        .iter()
+        .map(|record| {
+            (record["record"].as_str().unwrap().to_string(), record["removed"].as_bool().unwrap())
+        })
         .collect()
 }
 
@@ -154,23 +181,49 @@ fn names(restored: &serde_json::Value) -> Vec<(String, bool)> {
 /// Revert: drop the copy write from the record primitive → no copy to restore from, heal exits 68.
 #[test]
 fn heal_writes_a_damaged_merge_record_back_from_its_copy() {
-    for (file, record) in [("consolidation", "consolidation state"), ("consolidation-skeleton", "consolidation skeleton")] {
+    for (file, record) in [
+        ("consolidation", "consolidation state"),
+        ("consolidation-skeleton", "consolidation skeleton"),
+    ] {
         let area = Area::conflicted(&format!("restore-{}", file));
         let original = std::fs::read(area.state(file)).unwrap();
-        assert_eq!(std::fs::read(area.state(&format!("{}-copy", file))).unwrap(), original, "{}: the copy holds the record's bytes", file);
+        assert_eq!(
+            std::fs::read(area.state(&format!("{}-copy", file))).unwrap(),
+            original,
+            "{}: the copy holds the record's bytes",
+            file
+        );
 
         flip(&area.state(file));
         let data = area.healed();
-        assert_eq!(names(&data["merge_state_restored"]), vec![(record.to_string(), false)], "{}: {}", file, data);
-        assert_eq!(std::fs::read(area.state(file)).unwrap(), original, "{}: the record is back exactly", file);
+        assert_eq!(
+            names(&data["merge_state_restored"]),
+            vec![(record.to_string(), false)],
+            "{}: {}",
+            file,
+            data
+        );
+        assert_eq!(
+            std::fs::read(area.state(file)).unwrap(),
+            original,
+            "{}: the record is back exactly",
+            file
+        );
 
         std::fs::write(area.root.join("f.txt"), "resolved\n").unwrap();
         area.ok(&["load", "f.txt"]);
         let stacked = parsed(&area.ok(&["--json", "stack", "-m", "merged"]));
-        let merge = stacked["data"]["parcel"].as_str().unwrap_or_else(|| panic!("{}", stacked)).to_string();
+        let merge =
+            stacked["data"]["parcel"].as_str().unwrap_or_else(|| panic!("{}", stacked)).to_string();
         let peek = text(&area.ok(&["store", "peek", &merge]).stdout);
         for pallet in ["other"] {
-            assert!(peek.contains(&format!("parent {}", area.head(pallet))), "{}: the merge records {}: {}", file, pallet, peek);
+            assert!(
+                peek.contains(&format!("parent {}", area.head(pallet))),
+                "{}: the merge records {}: {}",
+                file,
+                pallet,
+                peek
+            );
         }
         assert_eq!(peek.matches("parent ").count(), 2, "{}: {}", file, peek);
         for name in MERGE_FILES {
@@ -180,10 +233,19 @@ fn heal_writes_a_damaged_merge_record_back_from_its_copy() {
 
     let area = Area::picking("restore-pick");
     let original = std::fs::read(area.state("cherry-pick")).unwrap();
-    assert_eq!(std::fs::read(area.state("cherry-pick-copy")).unwrap(), original, "the copy holds the pick state's bytes");
+    assert_eq!(
+        std::fs::read(area.state("cherry-pick-copy")).unwrap(),
+        original,
+        "the copy holds the pick state's bytes"
+    );
     flip(&area.state("cherry-pick"));
     let data = area.healed();
-    assert_eq!(names(&data["merge_state_restored"]), vec![("pick state".to_string(), false)], "{}", data);
+    assert_eq!(
+        names(&data["merge_state_restored"]),
+        vec![("pick state".to_string(), false)],
+        "{}",
+        data
+    );
     assert_eq!(std::fs::read(area.state("cherry-pick")).unwrap(), original);
     area.ok(&["abort"]);
 
@@ -193,8 +255,17 @@ fn heal_writes_a_damaged_merge_record_back_from_its_copy() {
     forklift_core::util::file_utils::remove_file(area.state("consolidation")).unwrap();
     std::fs::create_dir(area.state("consolidation")).unwrap();
     let data = area.healed();
-    assert_eq!(names(&data["merge_state_restored"]), vec![("consolidation state".to_string(), false)], "{}", data);
-    assert_eq!(std::fs::read(area.state("consolidation")).unwrap(), original, "the folder is replaced by the record");
+    assert_eq!(
+        names(&data["merge_state_restored"]),
+        vec![("consolidation state".to_string(), false)],
+        "{}",
+        data
+    );
+    assert_eq!(
+        std::fs::read(area.state("consolidation")).unwrap(),
+        original,
+        "the folder is replaced by the record"
+    );
 }
 
 /// A bay's merge records are its own: a conflicted consolidate and a conflicted pick in a bay write
@@ -212,7 +283,13 @@ fn a_bays_merge_records_are_written_and_healed_in_the_bay() {
     area.ok(&["bay", "add", "b", bay.to_str().unwrap()]);
     let in_bay = |args: &[&str]| -> Output {
         let output = area.command(args).current_dir(&bay).output().unwrap();
-        assert!(output.status.success(), "{:?} in the bay failed: {}{}", args, text(&output.stdout), text(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{:?} in the bay failed: {}{}",
+            args,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         output
     };
     let bay_state = |name: &str| area.state("bays").join("b").join(name);
@@ -220,22 +297,51 @@ fn a_bays_merge_records_are_written_and_healed_in_the_bay() {
 
     let merge = in_bay(&["consolidate", "other"]);
     assert!(text(&merge.stdout).contains("conflict: f.txt"), "{}", text(&merge.stdout));
-    for name in ["consolidation", "consolidation-copy", "consolidation-skeleton", "consolidation-skeleton-copy", "journal.json"] {
+    for name in [
+        "consolidation",
+        "consolidation-copy",
+        "consolidation-skeleton",
+        "consolidation-skeleton-copy",
+        "journal.json",
+    ] {
         assert!(bay_state(name).is_file(), "the bay's {} is in the bay", name);
     }
-    assert_eq!(std::fs::read(area.state("journal.json")).ok(), own_journal, "the bay's journal entry is not the working tree's");
+    assert_eq!(
+        std::fs::read(area.state("journal.json")).ok(),
+        own_journal,
+        "the bay's journal entry is not the working tree's"
+    );
 
-    for (file, record) in [("consolidation", "consolidation state"), ("consolidation-skeleton", "consolidation skeleton")] {
+    for (file, record) in [
+        ("consolidation", "consolidation state"),
+        ("consolidation-skeleton", "consolidation skeleton"),
+    ] {
         let original = std::fs::read(bay_state(file)).unwrap();
         let copy = format!("{}-copy", file);
         flip(&bay_state(&copy));
         in_bay(&["heal"]);
-        assert_eq!(std::fs::read(bay_state(&copy)).unwrap(), original, "{}: heal rewrote the bay's copy", file);
+        assert_eq!(
+            std::fs::read(bay_state(&copy)).unwrap(),
+            original,
+            "{}: heal rewrote the bay's copy",
+            file
+        );
 
         flip(&bay_state(file));
         let healed = parsed(&in_bay(&["--json", "heal"]))["data"].clone();
-        assert_eq!(names(&healed["merge_state_restored"]), vec![(record.to_string(), false)], "{}: {}", file, healed);
-        assert_eq!(std::fs::read(bay_state(file)).unwrap(), original, "{}: heal restored the bay's record", file);
+        assert_eq!(
+            names(&healed["merge_state_restored"]),
+            vec![(record.to_string(), false)],
+            "{}: {}",
+            file,
+            healed
+        );
+        assert_eq!(
+            std::fs::read(bay_state(file)).unwrap(),
+            original,
+            "{}: heal restored the bay's record",
+            file
+        );
     }
 
     in_bay(&["abort"]);
@@ -246,19 +352,40 @@ fn a_bays_merge_records_are_written_and_healed_in_the_bay() {
     for name in ["cherry-pick", "cherry-pick-copy"] {
         assert!(bay_state(name).is_file(), "the bay's {} is in the bay", name);
     }
-    assert_ne!(std::fs::read(bay_state("journal.json")).unwrap(), bay_journal, "the pick's journal entry is in the bay");
+    assert_ne!(
+        std::fs::read(bay_state("journal.json")).unwrap(),
+        bay_journal,
+        "the pick's journal entry is in the bay"
+    );
 
     let original = std::fs::read(bay_state("cherry-pick")).unwrap();
     flip(&bay_state("cherry-pick-copy"));
     in_bay(&["heal"]);
-    assert_eq!(std::fs::read(bay_state("cherry-pick-copy")).unwrap(), original, "heal rewrote the bay's copy of the pick state");
+    assert_eq!(
+        std::fs::read(bay_state("cherry-pick-copy")).unwrap(),
+        original,
+        "heal rewrote the bay's copy of the pick state"
+    );
     flip(&bay_state("cherry-pick"));
     let healed = parsed(&in_bay(&["--json", "heal"]))["data"].clone();
-    assert_eq!(names(&healed["merge_state_restored"]), vec![("pick state".to_string(), false)], "{}", healed);
-    assert_eq!(std::fs::read(bay_state("cherry-pick")).unwrap(), original, "heal restored the bay's pick state");
+    assert_eq!(
+        names(&healed["merge_state_restored"]),
+        vec![("pick state".to_string(), false)],
+        "{}",
+        healed
+    );
+    assert_eq!(
+        std::fs::read(bay_state("cherry-pick")).unwrap(),
+        original,
+        "heal restored the bay's pick state"
+    );
     in_bay(&["abort"]);
 
-    assert_eq!(std::fs::read(area.state("journal.json")).ok(), own_journal, "no journal entry of the bay's is the working tree's");
+    assert_eq!(
+        std::fs::read(area.state("journal.json")).ok(),
+        own_journal,
+        "no journal entry of the bay's is the working tree's"
+    );
     for name in MERGE_FILES {
         assert!(!area.state(name).exists(), "the working tree holds no {} of the bay's", name);
         assert!(!bay_state(name).exists(), "the bay's {} went with its merge", name);
@@ -277,8 +404,16 @@ fn a_heal_stopped_while_writing_a_record_back_never_leaves_it_absent() {
     for at in 1..200 {
         let area = Area::conflicted(&format!("restore-stopped-{}", at));
         flip(&area.state("consolidation"));
-        let stopped = area.command(&["heal"]).env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string()).output().unwrap();
-        assert!(area.state("consolidation").exists(), "a heal stopped at rename {} left no consolidation state", at);
+        let stopped = area
+            .command(&["heal"])
+            .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            area.state("consolidation").exists(),
+            "a heal stopped at rename {} left no consolidation state",
+            at
+        );
         if stopped.status.code() != Some(CRASH_POINT_EXIT_CODE) {
             return;
         }
@@ -296,7 +431,10 @@ fn a_heal_stopped_while_writing_a_record_back_never_leaves_it_absent() {
 /// damaged inventory, red.
 #[test]
 fn a_damaged_record_names_heal_only_while_its_copy_can_be_used() {
-    for (file, way_out) in [("consolidation", "forklift abort --keep-files"), ("consolidation-skeleton", "forklift abort")] {
+    for (file, way_out) in [
+        ("consolidation", "forklift abort --keep-files"),
+        ("consolidation-skeleton", "forklift abort"),
+    ] {
         let area = Area::conflicted(&format!("next-step-{}", file));
         flip(&area.state(file));
 
@@ -313,8 +451,18 @@ fn a_damaged_record_names_heal_only_while_its_copy_can_be_used() {
         let refused = area.run(&["--json", "heal"]);
         let error = merge_state_damaged(&refused);
         assert_eq!(error["next_step"], way_out, "{}: heal names the same way out: {}", file, error);
-        assert!(!error["message"].as_str().unwrap().contains("Nothing was changed"), "{}: {}", file, error);
-        assert_eq!(std::fs::read(&inventory).unwrap(), sound, "{}: the inventory was rebuilt before the refusal", file);
+        assert!(
+            !error["message"].as_str().unwrap().contains("Nothing was changed"),
+            "{}: {}",
+            file,
+            error
+        );
+        assert_eq!(
+            std::fs::read(&inventory).unwrap(),
+            sound,
+            "{}: the inventory was rebuilt before the refusal",
+            file
+        );
 
         let args: Vec<&str> = way_out.split(' ').skip(1).collect();
         area.ok(&args);
@@ -332,7 +480,11 @@ fn a_damaged_record_names_heal_only_while_its_copy_can_be_used() {
 fn a_skeleton_of_another_merge_is_damage_and_heal_restores_this_ones() {
     let area = Area::conflicted("wrong-skeleton");
     let original = std::fs::read(area.state("consolidation-skeleton")).unwrap();
-    let other = forklift_core::util::record_utils::to_bytes("consolidation-skeleton", 2, ["D src/elsewhere"]);
+    let other = forklift_core::util::record_utils::to_bytes(
+        "consolidation-skeleton",
+        2,
+        ["D src/elsewhere"],
+    );
     assert_ne!(other, original);
     std::fs::write(area.state("consolidation-skeleton"), &other).unwrap();
 
@@ -340,7 +492,12 @@ fn a_skeleton_of_another_merge_is_damage_and_heal_restores_this_ones() {
     assert_eq!(error["next_step"], "forklift heal", "{}", error);
 
     let data = area.healed();
-    assert_eq!(names(&data["merge_state_restored"]), vec![("consolidation skeleton".to_string(), false)], "{}", data);
+    assert_eq!(
+        names(&data["merge_state_restored"]),
+        vec![("consolidation skeleton".to_string(), false)],
+        "{}",
+        data
+    );
     assert_eq!(std::fs::read(area.state("consolidation-skeleton")).unwrap(), original);
 }
 
@@ -351,8 +508,10 @@ fn a_skeleton_of_another_merge_is_damage_and_heal_restores_this_ones() {
 #[test]
 fn a_copy_without_its_record_is_never_written_back() {
     let area = Area::conflicted("lone-copy");
-    let copies: Vec<(String, Vec<u8>)> = ["consolidation-copy", "consolidation-skeleton-copy"].iter()
-        .map(|name| (name.to_string(), std::fs::read(area.state(name)).unwrap())).collect();
+    let copies: Vec<(String, Vec<u8>)> = ["consolidation-copy", "consolidation-skeleton-copy"]
+        .iter()
+        .map(|name| (name.to_string(), std::fs::read(area.state(name)).unwrap()))
+        .collect();
     area.ok(&["abort"]);
     for (name, bytes) in &copies {
         std::fs::write(area.state(name), bytes).unwrap();
@@ -360,11 +519,19 @@ fn a_copy_without_its_record_is_never_written_back() {
 
     let data = area.healed();
     assert!(data.get("merge_state_restored").is_none(), "{}", data);
-    assert!(!area.state("consolidation").exists() && !area.state("consolidation-skeleton").exists(), "{}", data);
+    assert!(
+        !area.state("consolidation").exists() && !area.state("consolidation-skeleton").exists(),
+        "{}",
+        data
+    );
 
     let nothing = area.run(&["abort", "--keep-files"]);
     assert_eq!(nothing.status.code(), Some(1), "{}", text(&nothing.stderr));
-    assert!(text(&nothing.stderr).contains("No consolidation or pick is in progress"), "{}", text(&nothing.stderr));
+    assert!(
+        text(&nothing.stderr).contains("No consolidation or pick is in progress"),
+        "{}",
+        text(&nothing.stderr)
+    );
 }
 
 /// T5. A copy of a state that names a parcel other than the one the bay stands on is no copy of
@@ -374,10 +541,21 @@ fn a_copy_without_its_record_is_never_written_back() {
 #[test]
 fn a_copy_that_disagrees_with_the_bay_is_not_written_back() {
     let area = Area::conflicted("disagreeing-copy");
-    let state = forklift_core::util::merge_utils::read_consolidation_state_in(&area.root.join(".forklift")).unwrap().unwrap();
-    let foreign = forklift_core::util::record_utils::to_bytes("consolidation", 4, [
-        state.their_head.clone(), state.their_pallet.clone(), state.their_head.clone(), state.our_pallet.clone(), state.skeleton_digest.clone(),
-    ]);
+    let state =
+        forklift_core::util::merge_utils::read_consolidation_state_in(&area.root.join(".forklift"))
+            .unwrap()
+            .unwrap();
+    let foreign = forklift_core::util::record_utils::to_bytes(
+        "consolidation",
+        4,
+        [
+            state.their_head.clone(),
+            state.their_pallet.clone(),
+            state.their_head.clone(),
+            state.our_pallet.clone(),
+            state.skeleton_digest.clone(),
+        ],
+    );
     std::fs::write(area.state("consolidation-copy"), foreign).unwrap();
     flip(&area.state("consolidation"));
 
@@ -391,17 +569,30 @@ fn a_copy_that_disagrees_with_the_bay_is_not_written_back() {
 /// marker with no rename between its state's write and the lowering, so a crash that stops the
 /// state's own rename is completed by hand: the rename is atomic, and the bay is then exactly as a
 /// stop right after it leaves it.
-fn crashed_with_a_marker(name: &str, prepare: &dyn Fn(&str) -> Area, args: &[&str], kind: &str) -> Area {
+fn crashed_with_a_marker(
+    name: &str,
+    prepare: &dyn Fn(&str) -> Area,
+    args: &[&str],
+    kind: &str,
+) -> Area {
     use forklift_core::util::file_utils::CRASH_POINT_EXIT_CODE;
 
     for at in 1..200 {
         let area = prepare(&format!("{}-{}", name, at));
-        let stopped = area.command(args).env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string()).output().unwrap();
+        let stopped = area
+            .command(args)
+            .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+            .output()
+            .unwrap();
         if stopped.status.code() != Some(CRASH_POINT_EXIT_CODE) {
             break;
         }
-        let pending = std::fs::read_dir(area.state("")).unwrap().map(|entry| entry.unwrap().path())
-            .find(|path| path.file_name().unwrap().to_string_lossy().starts_with("consolidation.tmp~"));
+        let pending = std::fs::read_dir(area.state(""))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name().unwrap().to_string_lossy().starts_with("consolidation.tmp~")
+            });
         if let Some(pending) = pending {
             forklift_core::util::file_utils::rename(pending, area.state("consolidation")).unwrap();
         }
@@ -426,7 +617,12 @@ fn crashed_with_a_marker(name: &str, prepare: &dyn Fn(&str) -> Area, args: &[&st
 #[test]
 fn under_an_interrupted_merge_heal_restores_or_removes_never_refuses() {
     for case in ["both", "state", "no-skeleton"] {
-        let area = crashed_with_a_marker(&format!("merge-marker-{}", case), &|name| Area::new(name), &["consolidate", "other"], "merge");
+        let area = crashed_with_a_marker(
+            &format!("merge-marker-{}", case),
+            &|name| Area::new(name),
+            &["consolidate", "other"],
+            "merge",
+        );
         let ours = area.head("main");
         let expected = match case {
             "no-skeleton" => {
@@ -447,7 +643,9 @@ fn under_an_interrupted_merge_heal_restores_or_removes_never_refuses() {
         let data = area.healed();
         match expected.is_empty() {
             true => assert!(data.get("merge_state_restored").is_none(), "{}: {}", case, data),
-            false => assert_eq!(names(&data["merge_state_restored"]), expected, "{}: {}", case, data),
+            false => {
+                assert_eq!(names(&data["merge_state_restored"]), expected, "{}: {}", case, data)
+            }
         }
         assert!(data["operation"].is_object(), "the recovery ran: {}", data);
         assert!(!area.state("operation").exists(), "{}", data);
@@ -476,7 +674,12 @@ fn a_merge_an_undo_put_back_is_restored_from_its_copy() {
     flip(&area.state("consolidation-skeleton"));
 
     let data = area.healed();
-    assert_eq!(names(&data["merge_state_restored"]), vec![("consolidation skeleton".to_string(), false)], "{}", data);
+    assert_eq!(
+        names(&data["merge_state_restored"]),
+        vec![("consolidation skeleton".to_string(), false)],
+        "{}",
+        data
+    );
     assert_eq!(std::fs::read(area.state("consolidation-skeleton")).unwrap(), original);
 }
 
@@ -493,7 +696,10 @@ fn haul_consolidate_refuses_over_a_merge_in_progress() {
     area.stack("g.txt", "feature work");
     area.ok(&["shift", "main"]);
     area.ok(&["haul", "open", "--target", "main", "--source", "feature", "--title", "Add feature"]);
-    let id = parsed(&area.ok(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"].as_str().unwrap().to_string();
+    let id = parsed(&area.ok(&["haul", "list", "--json"]))["data"]["hauls"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let merge = area.ok(&["consolidate", "other"]);
     assert!(text(&merge.stdout).contains("conflict: f.txt"), "{}", text(&merge.stdout));
@@ -505,16 +711,26 @@ fn haul_consolidate_refuses_over_a_merge_in_progress() {
 
     let refused = area.run(&["haul", "consolidate", &id]);
     assert!(!refused.status.success(), "{}", text(&refused.stdout));
-    assert!(text(&refused.stderr).contains("A consolidation is in progress"), "{}", text(&refused.stderr));
-    assert_eq!(std::fs::read(area.state("consolidation")).unwrap(), state, "the merge in progress is untouched");
+    assert!(
+        text(&refused.stderr).contains("A consolidation is in progress"),
+        "{}",
+        text(&refused.stderr)
+    );
+    assert_eq!(
+        std::fs::read(area.state("consolidation")).unwrap(),
+        state,
+        "the merge in progress is untouched"
+    );
 }
 
 fn git(root: &Path, args: &[&str]) {
     let output = std::process::Command::new("git")
         .args(args)
         .current_dir(root)
-        .env("GIT_AUTHOR_NAME", "Ada").env("GIT_AUTHOR_EMAIL", "ada@example.com")
-        .env("GIT_COMMITTER_NAME", "Ada").env("GIT_COMMITTER_EMAIL", "ada@example.com")
+        .env("GIT_AUTHOR_NAME", "Ada")
+        .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+        .env("GIT_COMMITTER_NAME", "Ada")
+        .env("GIT_COMMITTER_EMAIL", "ada@example.com")
         .output()
         .expect("git must be installed to run this test");
     assert!(output.status.success(), "git {:?}: {}", args, text(&output.stderr));

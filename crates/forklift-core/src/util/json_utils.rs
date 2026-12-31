@@ -15,7 +15,9 @@ use serde_json::{Map, Number, Value};
 /// Parse `text` as one JSON value, refusing an object that names a key twice at any depth. The
 /// error is `serde_json`'s message, which names the line and column.
 pub fn parse_strict(text: &str) -> Result<Value, String> {
-    serde_json::from_str::<Strict>(text).map(|Strict(value)| value).map_err(|error| error.to_string())
+    serde_json::from_str::<Strict>(text)
+        .map(|Strict(value)| value)
+        .map_err(|error| error.to_string())
 }
 
 struct Strict(Value);
@@ -48,7 +50,9 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
 
     fn visit_f64<E: de::Error>(self, value: f64) -> Result<Value, E> {
-        Number::from_f64(value).map(Value::Number).ok_or_else(|| E::custom("a number JSON cannot spell"))
+        Number::from_f64(value)
+            .map(Value::Number)
+            .ok_or_else(|| E::custom("a number JSON cannot spell"))
     }
 
     fn visit_str<E>(self, value: &str) -> Result<Value, E> {
@@ -80,7 +84,10 @@ impl<'de> Visitor<'de> for StrictVisitor {
                     slot.insert(value);
                 }
                 Entry::Occupied(slot) => {
-                    return Err(de::Error::custom(format!("the key \"{}\" appears twice in one object", slot.key())));
+                    return Err(de::Error::custom(format!(
+                        "the key \"{}\" appears twice in one object",
+                        slot.key()
+                    )));
                 }
             }
         }
@@ -107,8 +114,12 @@ mod tests {
 
     #[test]
     fn every_other_value_reads_as_serde_json_reads_it() {
-        let text = r#"{"a": [true, false, null, -3, 18446744073709551615, 1.5, "é"], "b": {"a": 1}}"#;
-        assert_eq!(parse_strict(text).unwrap(), serde_json::from_str::<serde_json::Value>(text).unwrap());
+        let text =
+            r#"{"a": [true, false, null, -3, 18446744073709551615, 1.5, "é"], "b": {"a": 1}}"#;
+        assert_eq!(
+            parse_strict(text).unwrap(),
+            serde_json::from_str::<serde_json::Value>(text).unwrap()
+        );
         assert_eq!(parse_strict(r#"{"a": 1, "b": 1}"#).unwrap(), json!({"a": 1, "b": 1}));
     }
 

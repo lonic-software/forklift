@@ -115,16 +115,16 @@ use aws_sdk_dynamodb::config::retry::RetryConfig;
 use aws_sdk_dynamodb::config::timeout::TimeoutConfig;
 use aws_sdk_dynamodb::operation::transact_get_items::TransactGetItemsError;
 use aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError;
-use aws_smithy_runtime_api::client::result::SdkError;
 use aws_sdk_dynamodb::types::{
-    AttributeValue, CancellationReason, ConditionCheck, Get, ItemResponse, Put, ReturnValuesOnConditionCheckFailure,
-    TransactGetItem, TransactWriteItem, Update,
+    AttributeValue, CancellationReason, ConditionCheck, Get, ItemResponse, Put,
+    ReturnValuesOnConditionCheckFailure, TransactGetItem, TransactWriteItem, Update,
 };
+use aws_smithy_runtime_api::client::result::SdkError;
 
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::model::remote::TrustAnchorDto;
 use forklift_core::util::object_utils;
-use forklift_core::util::office_utils::{TrustAnchor, OFFICE_PALLET_NAME};
+use forklift_core::util::office_utils::{OFFICE_PALLET_NAME, TrustAnchor};
 use forklift_core::util::pallet_utils::{PalletNamespace, PalletRef};
 use forklift_core::util::redaction_utils::REDACTIONS_PALLET_NAME;
 
@@ -133,9 +133,10 @@ use crate::aws::sdk::describe;
 use crate::blocking::AsyncBridge;
 use crate::reissue::request_token;
 use crate::store::{
-    CasOutcome, ExpectedHead, FormatFence, FormatStore, ItemKey, ItemWrite, ItemsRead, OfficePrecondition, RedactionWrite, RedactionsPrecondition,
-    RefHead, RefListing,
-    RefStore, SealLift, SwapError, TransientCause, TrustOutcome, TrustWriteOutcome, WithheldRow, TRANSACTION_ATTEMPT_TIMEOUT,
+    CasOutcome, ExpectedHead, FormatFence, FormatStore, ItemKey, ItemWrite, ItemsRead,
+    OfficePrecondition, RedactionWrite, RedactionsPrecondition, RefHead, RefListing, RefStore,
+    SealLift, SwapError, TRANSACTION_ATTEMPT_TIMEOUT, TransientCause, TrustOutcome,
+    TrustWriteOutcome, WithheldRow,
 };
 
 /// The partition-key attribute: the warehouse id.
@@ -210,20 +211,28 @@ fn s(value: impl Into<String>) -> AttributeValue {
 /// ([`damaged_pallet_item`]).
 fn ref_head_of(entity: &str, item: &HashMap<String, AttributeValue>) -> Result<RefHead, String> {
     let read = |name: &str| {
-        item.get(name).map(|value| value.as_s().ok().filter(|hash| object_utils::is_object_hash(hash)).cloned())
+        item.get(name).map(|value| {
+            value.as_s().ok().filter(|hash| object_utils::is_object_hash(hash)).cloned()
+        })
     };
 
     match (read(ATTR_HEAD), read(ATTR_DELETED_HEAD)) {
         (Some(Some(head)), None) => Ok(RefHead::Live(head)),
-        (None, Some(Some(_))) if names_meta_pallet(entity) => {
-            Err(damaged_pallet_item(entity, "it is a tombstone of a meta pallet, which is never deleted"))
-        }
+        (None, Some(Some(_))) if names_meta_pallet(entity) => Err(damaged_pallet_item(
+            entity,
+            "it is a tombstone of a meta pallet, which is never deleted",
+        )),
         (None, Some(Some(deleted))) => Ok(RefHead::Deleted(deleted)),
-        (None, None) => Err(damaged_pallet_item(entity, "it carries neither a head nor a tombstone")),
-        (Some(_), Some(_)) => Err(damaged_pallet_item(entity, "it carries both a head and a tombstone")),
-        (Some(None), None) | (None, Some(None)) => {
-            Err(damaged_pallet_item(entity, "its head or tombstone is not a string holding an object hash"))
+        (None, None) => {
+            Err(damaged_pallet_item(entity, "it carries neither a head nor a tombstone"))
         }
+        (Some(_), Some(_)) => {
+            Err(damaged_pallet_item(entity, "it carries both a head and a tombstone"))
+        }
+        (Some(None), None) | (None, Some(None)) => Err(damaged_pallet_item(
+            entity,
+            "its head or tombstone is not a string holding an object hash",
+        )),
     }
 }
 
@@ -237,10 +246,15 @@ fn names_meta_pallet(entity: &str) -> bool {
 
 /// The office head an office precondition's refusal handed back: `None` for no item, and the
 /// refusal [`ref_head_of`] gives for an item that does not read.
-fn office_head_of(item: Option<&HashMap<String, AttributeValue>>) -> Result<Option<String>, String> {
+fn office_head_of(
+    item: Option<&HashMap<String, AttributeValue>>,
+) -> Result<Option<String>, String> {
     let entity = pallet_entity(PalletNamespace::Meta, OFFICE_PALLET_NAME);
 
-    Ok(item.map(|item| ref_head_of(&entity, item)).transpose()?.and_then(|head| head.live().map(str::to_string)))
+    Ok(item
+        .map(|item| ref_head_of(&entity, item))
+        .transpose()?
+        .and_then(|head| head.live().map(str::to_string)))
 }
 
 /// The refusal for the pallet item at `entity`, damaged as `why` says: a `tombstones_damaged`
@@ -249,7 +263,11 @@ fn office_head_of(item: Option<&HashMap<String, AttributeValue>>) -> Result<Opti
 pub(crate) fn damaged_pallet_item(entity: &str, why: &str) -> String {
     CoreError::refusal(
         RefusalCode::TombstonesDamaged,
-        format!("The pallet item {} of the warehouse's table does not read: {}.", entity.escape_debug(), why),
+        format!(
+            "The pallet item {} of the warehouse's table does not read: {}.",
+            entity.escape_debug(),
+            why
+        ),
         "",
     )
     .into()
@@ -323,7 +341,10 @@ impl DynamoRefStore {
 
     /// Every item of the warehouse's partition whose sort key begins with `prefix`, read with one
     /// strongly consistent `Query`, page by page to the end.
-    async fn query_prefix(&self, prefix: &str) -> Result<Vec<HashMap<String, AttributeValue>>, String> {
+    async fn query_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<HashMap<String, AttributeValue>>, String> {
         let mut items = Vec::new();
         let mut start_key: Option<HashMap<String, AttributeValue>> = None;
 
@@ -388,7 +409,6 @@ impl DynamoRefStore {
 
         Ok(output.item)
     }
-
 }
 
 /// Where an action of this warehouse lands: the table and the partition, and nothing that sends.
@@ -511,11 +531,7 @@ impl Partition<'_> {
     /// `@redactions` alone, whenever its redaction check found no redaction recorded: one recorded
     /// before the commit must refuse it. The distinction lives in the callers' parameter types,
     /// not in this method, which only builds what it is told.
-    fn head_condition_check(
-        &self,
-        entity: &str,
-        head: Option<&str>,
-    ) -> TransactWriteItem {
+    fn head_condition_check(&self, entity: &str, head: Option<&str>) -> TransactWriteItem {
         let mut builder = ConditionCheck::builder()
             .set_key(Some(self.key(entity)))
             .table_name(self.table)
@@ -760,7 +776,9 @@ impl ConditionedTransaction {
                 }
             }
             Err(
-                SdkError::TimeoutError(_) | SdkError::DispatchFailure(_) | SdkError::ResponseError(_),
+                SdkError::TimeoutError(_)
+                | SdkError::DispatchFailure(_)
+                | SdkError::ResponseError(_),
             ) => Ok(Some(Refusal::Transient(TransientCause::FateUnknown))),
             Err(err) => Err(describe(label, err)),
         }
@@ -847,8 +865,11 @@ fn classify(layout: &[Precondition], reasons: &[CancellationReason]) -> Result<R
         }
     }
 
-    let named: Vec<&str> =
-        reasons.iter().filter_map(CancellationReason::code).filter(|code| *code != "None").collect();
+    let named: Vec<&str> = reasons
+        .iter()
+        .filter_map(CancellationReason::code)
+        .filter(|code| *code != "None")
+        .collect();
 
     if !named.is_empty() && named.iter().all(|code| transient(code)) {
         return Ok(Refusal::Transient(TransientCause::Contended));
@@ -884,7 +905,9 @@ fn read_contended(err: &TransactGetItemsError) -> bool {
 
             named.peek().is_some() && named.all(transient)
         }
-        E::ProvisionedThroughputExceededException(_) | E::ThrottlingException(_) | E::RequestLimitExceeded(_) => true,
+        E::ProvisionedThroughputExceededException(_)
+        | E::ThrottlingException(_)
+        | E::RequestLimitExceeded(_) => true,
         _ => false,
     }
 }
@@ -970,11 +993,17 @@ fn ref_write_transaction(
     // `classify` names the first refused position, and an update racing an install is answered
     // as a moved anchor.
     if let Some(seal) = trust_seal {
-        transaction.push(partition.state_condition_check(ENTITY_TRUST_SEAL, seal), Precondition::TrustSeal);
+        transaction.push(
+            partition.state_condition_check(ENTITY_TRUST_SEAL, seal),
+            Precondition::TrustSeal,
+        );
     }
 
     if let Some(fence) = chunk_fence {
-        transaction.push(partition.state_condition_check(ENTITY_CHUNK_FENCE, fence), Precondition::ChunkFence);
+        transaction.push(
+            partition.state_condition_check(ENTITY_CHUNK_FENCE, fence),
+            Precondition::ChunkFence,
+        );
     }
 
     transaction
@@ -1015,7 +1044,11 @@ impl DynamoRefStore {
             None => CasOutcome::Committed,
             Some(Refusal::Transient(cause)) => CasOutcome::Transient(cause),
             Some(Refusal::Moved(Precondition::PalletHead, item)) => CasOutcome::Conflict {
-                current: item.as_ref().map(|item| ref_head_of(entity, item)).transpose()?.unwrap_or(RefHead::Absent),
+                current: item
+                    .as_ref()
+                    .map(|item| ref_head_of(entity, item))
+                    .transpose()?
+                    .unwrap_or(RefHead::Absent),
             },
             Some(Refusal::Moved(Precondition::OfficeHead, item)) => {
                 CasOutcome::OfficeMoved { current: office_head_of(item.as_ref())? }
@@ -1027,7 +1060,10 @@ impl DynamoRefStore {
             Some(Refusal::Moved(Precondition::TrustSeal, _)) => CasOutcome::TrustSealMoved,
             // No action of a ref update writes a state item.
             Some(Refusal::Moved(Precondition::Item, _)) => {
-                return Err(format!("{} was refused on a state-item precondition it never built.", label))
+                return Err(format!(
+                    "{} was refused on a state-item precondition it never built.",
+                    label
+                ));
             }
         })
     }
@@ -1038,7 +1074,13 @@ impl RefStore for DynamoRefStore {
         let entity = pallet_entity(namespace, name);
 
         self.bridge.block_on(async {
-            Ok(self.read_item(&entity).await?.as_ref().map(|item| ref_head_of(&entity, item)).transpose()?.unwrap_or(RefHead::Absent))
+            Ok(self
+                .read_item(&entity)
+                .await?
+                .as_ref()
+                .map(|item| ref_head_of(&entity, item))
+                .transpose()?
+                .unwrap_or(RefHead::Absent))
         })
     }
 
@@ -1139,13 +1181,18 @@ impl RefStore for DynamoRefStore {
 
         for item in self.bridge.block_on(self.query_prefix(ENTITY_PALLET_PREFIX))? {
             let entity = item.get(ATTR_ENTITY).and_then(|value| value.as_s().ok());
-            let Some(wire) = entity.and_then(|entity| entity.strip_prefix(ENTITY_PALLET_PREFIX)) else {
+            let Some(wire) = entity.and_then(|entity| entity.strip_prefix(ENTITY_PALLET_PREFIX))
+            else {
                 continue;
             };
 
             let entity = format!("{}{}", ENTITY_PALLET_PREFIX, wire);
-            let pallet_ref = PalletRef::parse(wire)
-                .map_err(|why| damaged_pallet_item(&entity, &format!("its name does not read as a pallet's: {}", why)))?;
+            let pallet_ref = PalletRef::parse(wire).map_err(|why| {
+                damaged_pallet_item(
+                    &entity,
+                    &format!("its name does not read as a pallet's: {}", why),
+                )
+            })?;
 
             match ref_head_of(&entity, &item)? {
                 RefHead::Live(head) => listing.live.push((pallet_ref, head)),
@@ -1166,7 +1213,8 @@ impl RefStore for DynamoRefStore {
             .block_on(self.query_prefix(ENTITY_WITHHELD_ROWS))?
             .iter()
             .map(|item| {
-                let entity = string(item, ATTR_ENTITY).ok_or("DynamoDB query answered an item with no sort key.")?;
+                let entity = string(item, ATTR_ENTITY)
+                    .ok_or("DynamoDB query answered an item with no sort key.")?;
                 Ok(WithheldRow { entity, state: string(item, ATTR_STATE) })
             })
             .collect()
@@ -1202,7 +1250,13 @@ impl RefStore for DynamoRefStore {
         });
 
         self.bridge.block_on(async {
-            let output = match self.client.transact_get_items().set_transact_items(Some(gets.to_vec())).send().await {
+            let output = match self
+                .client
+                .transact_get_items()
+                .set_transact_items(Some(gets.to_vec()))
+                .send()
+                .await
+            {
                 Ok(output) => output,
                 Err(SdkError::ServiceError(context)) if read_contended(context.err()) => {
                     return Ok(ItemsRead::Contended);
@@ -1212,15 +1266,25 @@ impl RefStore for DynamoRefStore {
 
             // One response per key, in the keys' order; one with no item in it is an absent item.
             let [first, second] = output.responses() else {
-                return Err(format!("{} answered {} item(s) for 2 keys.", LABEL, output.responses().len()));
+                return Err(format!(
+                    "{} answered {} item(s) for 2 keys.",
+                    LABEL,
+                    output.responses().len()
+                ));
             };
-            let state = |key, response: &ItemResponse| response.item().map(|item| state_of(key, item)).transpose();
+            let state = |key, response: &ItemResponse| {
+                response.item().map(|item| state_of(key, item)).transpose()
+            };
 
             Ok(ItemsRead::Read([state(keys[0], first)?, state(keys[1], second)?]))
         })
     }
 
-    fn put_items(&self, writes: &[ItemWrite<'_>], format: &FormatFence) -> Result<RedactionWrite, String> {
+    fn put_items(
+        &self,
+        writes: &[ItemWrite<'_>],
+        format: &FormatFence,
+    ) -> Result<RedactionWrite, String> {
         let mut transaction = ConditionedTransaction::new();
 
         transaction.push(self.partition().format_action(format), Precondition::Format);
@@ -1232,7 +1296,9 @@ impl RefStore for DynamoRefStore {
             let builder = Put::builder()
                 .set_item(Some(item))
                 .table_name(&self.table)
-                .return_values_on_condition_check_failure(ReturnValuesOnConditionCheckFailure::AllOld);
+                .return_values_on_condition_check_failure(
+                    ReturnValuesOnConditionCheckFailure::AllOld,
+                );
 
             // String equality on the stored bytes, as the anchor's condition is: whatever moved
             // them, the writer's decisions were read from something else.
@@ -1252,7 +1318,9 @@ impl RefStore for DynamoRefStore {
         }
 
         self.bridge.block_on(async {
-            let refusal = transaction.send(&self.client, "DynamoDB state-item write", &request_token()).await?;
+            let refusal = transaction
+                .send(&self.client, "DynamoDB state-item write", &request_token())
+                .await?;
 
             match refusal {
                 None => Ok(RedactionWrite::Written),
@@ -1310,7 +1378,9 @@ impl RefStore for DynamoRefStore {
                 .table_name(&self.table)
                 .condition_expression("attribute_not_exists(#e)")
                 .expression_attribute_names("#e", ATTR_ENTITY)
-                .return_values_on_condition_check_failure(ReturnValuesOnConditionCheckFailure::AllOld)
+                .return_values_on_condition_check_failure(
+                    ReturnValuesOnConditionCheckFailure::AllOld,
+                )
                 .build()
                 .expect("every required Put field is set");
 
@@ -1320,7 +1390,8 @@ impl RefStore for DynamoRefStore {
             transaction.push(TransactWriteItem::builder().put(put).build(), Precondition::Anchor);
             transaction.push(self.partition().seal_lift_put(seal), Precondition::TrustSeal);
 
-            let refusal = transaction.send(&self.client, "DynamoDB trust plant", request_token).await?;
+            let refusal =
+                transaction.send(&self.client, "DynamoDB trust plant", request_token).await?;
 
             match refusal {
                 None => Ok(TrustOutcome::Established),
@@ -1329,19 +1400,23 @@ impl RefStore for DynamoRefStore {
                 // An anchor already exists. Idempotent for the identical one, refused for a
                 // different one — the fake's exact split, decided by comparing the incumbent DTO
                 // with the incoming one.
-                Some(Refusal::Moved(Precondition::Anchor, item)) => match item.as_ref().and_then(anchor_of) {
-                    Some(existing_json) => {
-                        let existing_dto: TrustAnchorDto = serde_json::from_str(&existing_json)
-                            .map_err(|err| format!("decoding the stored trust anchor failed: {}", err))?;
+                Some(Refusal::Moved(Precondition::Anchor, item)) => {
+                    match item.as_ref().and_then(anchor_of) {
+                        Some(existing_json) => {
+                            let existing_dto: TrustAnchorDto = serde_json::from_str(&existing_json)
+                                .map_err(|err| {
+                                    format!("decoding the stored trust anchor failed: {}", err)
+                                })?;
 
-                        if existing_dto == dto {
-                            Ok(TrustOutcome::AlreadyIdentical)
-                        } else {
-                            Ok(TrustOutcome::Conflict)
+                            if existing_dto == dto {
+                                Ok(TrustOutcome::AlreadyIdentical)
+                            } else {
+                                Ok(TrustOutcome::Conflict)
+                            }
                         }
+                        None => Ok(TrustOutcome::Conflict),
                     }
-                    None => Ok(TrustOutcome::Conflict),
-                },
+                }
                 Some(Refusal::Moved(Precondition::TrustSeal, _)) => Ok(TrustOutcome::SealMoved),
                 Some(Refusal::Moved(precondition, _)) => Err(format!(
                     "DynamoDB trust plant was refused on a {:?} precondition it never built.",
@@ -1374,14 +1449,16 @@ impl RefStore for DynamoRefStore {
             let mut transaction = ConditionedTransaction::new();
 
             transaction.push(self.partition().format_action(format), Precondition::Format);
-            transaction.push(self.partition().trust_put(&json, expected_anchor), Precondition::Anchor);
+            transaction
+                .push(self.partition().trust_put(&json, expected_anchor), Precondition::Anchor);
             transaction.push(
                 self.partition().head_condition_check(&office_entity, office_head),
                 Precondition::OfficeHead,
             );
             transaction.push(self.partition().seal_lift_put(seal), Precondition::TrustSeal);
 
-            let refusal = transaction.send(&self.client, "DynamoDB anchor write", request_token).await?;
+            let refusal =
+                transaction.send(&self.client, "DynamoDB anchor write", request_token).await?;
 
             Ok(match refusal {
                 None => TrustWriteOutcome::Replaced,
@@ -1422,18 +1499,21 @@ impl RefStore for DynamoRefStore {
                 Some(Refusal::Moved(Precondition::PalletHead, _)) => {
                     return Err("DynamoDB anchor write was refused on a pallet-head \
                         precondition it never built."
-                        .to_string())
+                        .to_string());
                 }
                 Some(Refusal::Moved(Precondition::RedactionsHead, _)) => {
                     return Err("DynamoDB anchor write was refused on a @redactions \
                         precondition it never built."
-                        .to_string())
+                        .to_string());
                 }
-                Some(Refusal::Moved(precondition @ (Precondition::Item | Precondition::ChunkFence), _)) => {
+                Some(Refusal::Moved(
+                    precondition @ (Precondition::Item | Precondition::ChunkFence),
+                    _,
+                )) => {
                     return Err(format!(
                         "DynamoDB anchor write was refused on a {:?} precondition it never built.",
                         precondition
-                    ))
+                    ));
                 }
             })
         })
@@ -1479,15 +1559,18 @@ impl FormatStore for DynamoRefStore {
                 tokio::time::sleep(wait).await;
 
                 let mut transaction = ConditionedTransaction::new();
-                transaction.push(TransactWriteItem::builder().update(update.clone()).build(), Precondition::Format);
+                transaction.push(
+                    TransactWriteItem::builder().update(update.clone()).build(),
+                    Precondition::Format,
+                );
 
                 match transaction.send(&self.client, "DynamoDB format swap", &token).await {
                     Ok(None) => return Ok(true),
                     Ok(Some(Refusal::Moved(..))) => return Ok(false),
                     Ok(Some(Refusal::Transient(TransientCause::Contended))) => {}
-                    Ok(Some(Refusal::Transient(TransientCause::InProgress | TransientCause::FateUnknown))) => {
-                        uncertain = true
-                    }
+                    Ok(Some(Refusal::Transient(
+                        TransientCause::InProgress | TransientCause::FateUnknown,
+                    ))) => uncertain = true,
                     Err(error) if uncertain => return Err(SwapError::Unconfirmed(error)),
                     Err(error) => return Err(SwapError::Failed(error)),
                 }
@@ -1506,7 +1589,11 @@ impl FormatStore for DynamoRefStore {
 /// Every warehouse id with an item in `table`: a full `Scan`, projecting only the partition key.
 /// Only the upgrade operator's `--all` calls it, under a role that grants `Scan`, which neither
 /// Lambda's does.
-pub fn list_warehouses(client: &DynamoOps, table: &str, bridge: &AsyncBridge) -> Result<Vec<String>, String> {
+pub fn list_warehouses(
+    client: &DynamoOps,
+    table: &str,
+    bridge: &AsyncBridge,
+) -> Result<Vec<String>, String> {
     bridge.block_on(async {
         let mut warehouses = std::collections::BTreeSet::new();
         let mut start_key: Option<HashMap<String, AttributeValue>> = None;
@@ -1591,7 +1678,12 @@ mod tests {
                 ("a number state", item(vec![(ATTR_STATE, AttributeValue::N("1".into()))])),
             ] {
                 let refused = state_of(key, &item).expect_err(shape);
-                assert!(forklift_core::error::frames_code(&refused, RefusalCode::WithheldDamaged), "{}: {}", shape, refused);
+                assert!(
+                    forklift_core::error::frames_code(&refused, RefusalCode::WithheldDamaged),
+                    "{}: {}",
+                    shape,
+                    refused
+                );
                 assert!(refused.contains(&entity), "{}: {}", shape, refused);
             }
         }
@@ -1602,12 +1694,19 @@ mod tests {
     /// Mutation: take every cancelled transaction for contention → red.
     #[test]
     fn only_contention_and_throttling_make_a_transactional_read_worth_trying_again() {
-        use aws_sdk_dynamodb::types::error::{ResourceNotFoundException, ThrottlingException, TransactionCanceledException};
+        use aws_sdk_dynamodb::types::error::{
+            ResourceNotFoundException, ThrottlingException, TransactionCanceledException,
+        };
 
         let cancelled = |codes: &[&str]| {
-            let reasons = codes.iter().map(|code| CancellationReason::builder().code(*code).build()).collect();
+            let reasons = codes
+                .iter()
+                .map(|code| CancellationReason::builder().code(*code).build())
+                .collect();
             TransactGetItemsError::TransactionCanceledException(
-                TransactionCanceledException::builder().set_cancellation_reasons(Some(reasons)).build(),
+                TransactionCanceledException::builder()
+                    .set_cancellation_reasons(Some(reasons))
+                    .build(),
             )
         };
 
@@ -1623,8 +1722,12 @@ mod tests {
             assert_eq!(read_contended(&cancelled(codes)), contended, "{:?}", codes);
         }
 
-        assert!(read_contended(&TransactGetItemsError::ThrottlingException(ThrottlingException::builder().build())));
-        assert!(!read_contended(&TransactGetItemsError::ResourceNotFoundException(ResourceNotFoundException::builder().build())));
+        assert!(read_contended(&TransactGetItemsError::ThrottlingException(
+            ThrottlingException::builder().build()
+        )));
+        assert!(!read_contended(&TransactGetItemsError::ResourceNotFoundException(
+            ResourceNotFoundException::builder().build()
+        )));
     }
 
     #[test]
@@ -1655,32 +1758,86 @@ mod tests {
         };
         let entity = "pallet#main";
 
-        assert_eq!(ref_head_of(entity, &item(&[(ATTR_HEAD, s(hash.clone()))])), Ok(RefHead::Live(hash.clone())));
-        assert_eq!(ref_head_of(entity, &item(&[(ATTR_DELETED_HEAD, s(hash.clone()))])), Ok(RefHead::Deleted(hash.clone())));
+        assert_eq!(
+            ref_head_of(entity, &item(&[(ATTR_HEAD, s(hash.clone()))])),
+            Ok(RefHead::Live(hash.clone()))
+        );
+        assert_eq!(
+            ref_head_of(entity, &item(&[(ATTR_DELETED_HEAD, s(hash.clone()))])),
+            Ok(RefHead::Deleted(hash.clone()))
+        );
 
         let meta = "pallet#@haul";
-        assert_eq!(ref_head_of(meta, &item(&[(ATTR_HEAD, s(hash.clone()))])), Ok(RefHead::Live(hash.clone())));
+        assert_eq!(
+            ref_head_of(meta, &item(&[(ATTR_HEAD, s(hash.clone()))])),
+            Ok(RefHead::Live(hash.clone()))
+        );
 
         let damaged = [
-            ("both", entity, item(&[(ATTR_HEAD, s(hash.clone())), (ATTR_DELETED_HEAD, s(hash.clone()))]), "both a head and a tombstone"),
+            (
+                "both",
+                entity,
+                item(&[(ATTR_HEAD, s(hash.clone())), (ATTR_DELETED_HEAD, s(hash.clone()))]),
+                "both a head and a tombstone",
+            ),
             ("neither", entity, item(&[(ATTR_ANCHOR, s("{}"))]), "neither a head nor a tombstone"),
-            ("a number head", entity, item(&[(ATTR_HEAD, AttributeValue::N("1".into()))]), "not a string holding an object hash"),
-            ("a number tombstone", entity, item(&[(ATTR_DELETED_HEAD, AttributeValue::N("1".into()))]), "not a string holding an object hash"),
-            ("a short head", entity, item(&[(ATTR_HEAD, s("abc123"))]), "not a string holding an object hash"),
-            ("an uppercase tombstone", entity, item(&[(ATTR_DELETED_HEAD, s("A".repeat(64)))]), "not a string holding an object hash"),
-            ("a meta tombstone", meta, item(&[(ATTR_DELETED_HEAD, s(hash.clone()))]), "a tombstone of a meta pallet"),
+            (
+                "a number head",
+                entity,
+                item(&[(ATTR_HEAD, AttributeValue::N("1".into()))]),
+                "not a string holding an object hash",
+            ),
+            (
+                "a number tombstone",
+                entity,
+                item(&[(ATTR_DELETED_HEAD, AttributeValue::N("1".into()))]),
+                "not a string holding an object hash",
+            ),
+            (
+                "a short head",
+                entity,
+                item(&[(ATTR_HEAD, s("abc123"))]),
+                "not a string holding an object hash",
+            ),
+            (
+                "an uppercase tombstone",
+                entity,
+                item(&[(ATTR_DELETED_HEAD, s("A".repeat(64)))]),
+                "not a string holding an object hash",
+            ),
+            (
+                "a meta tombstone",
+                meta,
+                item(&[(ATTR_DELETED_HEAD, s(hash.clone()))]),
+                "a tombstone of a meta pallet",
+            ),
         ];
 
         for (shape, entity, item, why) in damaged {
             let refused = ref_head_of(entity, &item).expect_err(shape);
-            assert!(forklift_core::error::frames_code(&refused, RefusalCode::TombstonesDamaged), "{}: {}", shape, refused);
+            assert!(
+                forklift_core::error::frames_code(&refused, RefusalCode::TombstonesDamaged),
+                "{}: {}",
+                shape,
+                refused
+            );
             assert!(refused.contains(entity) && refused.contains(why), "{}: {}", shape, refused);
         }
 
         assert_eq!(office_head_of(None), Ok(None), "no office item");
-        assert_eq!(office_head_of(Some(&item(&[(ATTR_HEAD, s(hash.clone()))]))), Ok(Some(hash.clone())), "a live office");
-        let refused = office_head_of(Some(&item(&[(ATTR_HEAD, s("abc123"))]))).expect_err("a damaged office");
-        assert!(refused.contains("pallet#@office") && refused.contains("not a string holding an object hash"), "office: {}", refused);
+        assert_eq!(
+            office_head_of(Some(&item(&[(ATTR_HEAD, s(hash.clone()))]))),
+            Ok(Some(hash.clone())),
+            "a live office"
+        );
+        let refused =
+            office_head_of(Some(&item(&[(ATTR_HEAD, s("abc123"))]))).expect_err("a damaged office");
+        assert!(
+            refused.contains("pallet#@office")
+                && refused.contains("not a string holding an object hash"),
+            "office: {}",
+            refused
+        );
     }
 
     /// A synthetic cancellation reason carrying `code` and nothing else — no SDK call, no
@@ -1724,7 +1881,8 @@ mod tests {
     /// so nothing here is attributable to a moved value.
     #[test]
     fn a_transaction_conflict_with_no_moved_precondition_is_transient() {
-        let reasons = vec![reason("None"), reason("None"), reason("TransactionConflict"), reason("None")];
+        let reasons =
+            vec![reason("None"), reason("None"), reason("TransactionConflict"), reason("None")];
 
         assert!(matches!(
             classify(&ref_update_layout(), &reasons).expect("a transient cause, not a fault"),
@@ -1737,7 +1895,8 @@ mod tests {
     #[test]
     fn throttle_cancellation_codes_are_transient() {
         for code in ["ThrottlingError", "ProvisionedThroughputExceeded"] {
-            let reasons = vec![reason("None"), reason("None"), reason(code), reason("TransactionConflict")];
+            let reasons =
+                vec![reason("None"), reason("None"), reason(code), reason("TransactionConflict")];
 
             assert!(
                 matches!(
@@ -1753,8 +1912,12 @@ mod tests {
     /// re-issue loop would only spend the budget reaching the same refusal.
     #[test]
     fn a_transient_code_beside_a_permanent_one_is_a_fault_not_a_retry() {
-        let reasons =
-            vec![reason("None"), reason("TransactionConflict"), reason("ValidationError"), reason("None")];
+        let reasons = vec![
+            reason("None"),
+            reason("TransactionConflict"),
+            reason("ValidationError"),
+            reason("None"),
+        ];
 
         assert!(classify(&ref_update_layout(), &reasons).is_err());
     }
@@ -1764,12 +1927,12 @@ mod tests {
     /// retry at the call site is safe only because none of the five falls through to a `500`.
     #[test]
     fn every_modelled_transact_write_items_error_is_routed_by_name() {
+        use TransactWriteItemsError as E;
         use aws_sdk_dynamodb::types::error::{
             IdempotentParameterMismatchException, InternalServerError, InvalidEndpointException,
             ProvisionedThroughputExceededException, RequestLimitExceeded,
             ResourceNotFoundException, ThrottlingException, TransactionInProgressException,
         };
-        use TransactWriteItemsError as E;
 
         let transient = [
             (
@@ -1778,13 +1941,24 @@ mod tests {
                 ),
                 TransientCause::Contended,
             ),
-            (E::ThrottlingException(ThrottlingException::builder().build()), TransientCause::Contended),
-            (E::RequestLimitExceeded(RequestLimitExceeded::builder().build()), TransientCause::Contended),
             (
-                E::TransactionInProgressException(TransactionInProgressException::builder().build()),
+                E::ThrottlingException(ThrottlingException::builder().build()),
+                TransientCause::Contended,
+            ),
+            (
+                E::RequestLimitExceeded(RequestLimitExceeded::builder().build()),
+                TransientCause::Contended,
+            ),
+            (
+                E::TransactionInProgressException(
+                    TransactionInProgressException::builder().build(),
+                ),
                 TransientCause::InProgress,
             ),
-            (E::InternalServerError(InternalServerError::builder().build()), TransientCause::FateUnknown),
+            (
+                E::InternalServerError(InternalServerError::builder().build()),
+                TransientCause::FateUnknown,
+            ),
         ];
 
         for (err, expected) in transient {
@@ -1841,11 +2015,16 @@ mod tests {
         let reasons: Vec<CancellationReason> = transaction
             .layout
             .iter()
-            .map(|precondition| reason(if refused(precondition) { "ConditionalCheckFailed" } else { "None" }))
+            .map(|precondition| {
+                reason(if refused(precondition) { "ConditionalCheckFailed" } else { "None" })
+            })
             .collect();
 
         assert_eq!(transaction.items.len(), transaction.layout.len());
-        assert_eq!(transaction.layout.iter().filter(|precondition| refused(precondition)).count(), 2);
+        assert_eq!(
+            transaction.layout.iter().filter(|precondition| refused(precondition)).count(),
+            2
+        );
         assert!(matches!(
             classify(&transaction.layout, &reasons).expect("attributed"),
             Refusal::Moved(Precondition::Anchor, None)

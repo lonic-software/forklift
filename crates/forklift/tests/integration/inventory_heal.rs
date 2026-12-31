@@ -31,7 +31,11 @@ impl Area {
     /// A prepared warehouse with the folders `.`, `a`, `a/b` and `c` stacked, and `c/z.txt`
     /// staged on top.
     fn new(name: &str) -> Area {
-        let base = std::env::temp_dir().join(format!("forklift-inventory-heal-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-inventory-heal-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = forklift_core::util::file_utils::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("home")).unwrap();
         std::fs::create_dir_all(base.join("wh/a/b")).unwrap();
@@ -69,7 +73,8 @@ impl Area {
 
     fn command_in(&self, dir: &Path, args: &[&str]) -> std::process::Command {
         let mut command = forklift_command();
-        command.args(args)
+        command
+            .args(args)
             .current_dir(dir)
             .env("FORKLIFT_GLOBAL_CONFIG", self.home.join("global-config.toml"))
             .env("FORKLIFT_KEYS_DIR", self.home.join("keys"));
@@ -86,7 +91,14 @@ impl Area {
 
     fn run_ok_in(&self, dir: &Path, args: &[&str]) -> Output {
         let output = self.run_in(dir, args);
-        assert!(output.status.success(), "{:?} in {:?} failed: {}{}", args, dir, text(&output.stdout), text(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{:?} in {:?} failed: {}{}",
+            args,
+            dir,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         output
     }
 
@@ -97,13 +109,22 @@ impl Area {
     /// The `--json` data of a `heal` that must succeed.
     fn healed(&self, args: &[&str]) -> serde_json::Value {
         let output = self.run(&[&["--json", "heal"][..], args].concat());
-        assert!(output.status.success(), "heal {:?} failed: {}{}", args, text(&output.stdout), text(&output.stderr));
+        assert!(
+            output.status.success(),
+            "heal {:?} failed: {}{}",
+            args,
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         parsed(&output)["data"].clone()
     }
 
     /// The parcel `pallet`'s ref names.
     fn head(&self, pallet: &str) -> String {
-        std::fs::read_to_string(self.root().join(".forklift/pallets").join(pallet)).unwrap().trim_end().to_string()
+        std::fs::read_to_string(self.root().join(".forklift/pallets").join(pallet))
+            .unwrap()
+            .trim_end()
+            .to_string()
     }
 
     /// The `--json` content of the object `hash`.
@@ -139,14 +160,20 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn parsed(output: &Output) -> serde_json::Value {
-    serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|e| panic!("not JSON ({}): {}{}", e, text(&output.stdout), text(&output.stderr)))
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!("not JSON ({}): {}{}", e, text(&output.stdout), text(&output.stderr))
+    })
 }
 
 /// The `--json` refusal of `output`, asserting it is `inventory_damaged` with exit 66.
 fn inventory_damaged(output: &Output) -> serde_json::Value {
-    assert_eq!(output.status.code(), Some(INVENTORY_DAMAGED_EXIT), "expected inventory_damaged: {}{}",
-        text(&output.stdout), text(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(INVENTORY_DAMAGED_EXIT),
+        "expected inventory_damaged: {}{}",
+        text(&output.stdout),
+        text(&output.stderr)
+    );
     let value = parsed(output);
     assert_eq!(value["error"]["code"], "inventory_damaged", "{}", value);
     value["error"].clone()
@@ -191,7 +218,12 @@ fn every_damage_is_refused_and_plain_heal_restores_the_set_exactly() {
 
         let data = area.healed(&[]);
         assert_eq!(data["inventory_rebuilt"]["dropped"], 0, "{:?}: {}", kind, data);
-        assert_eq!(std::fs::read(area.metadata()).unwrap(), sound, "{:?}: the set is back exactly", kind);
+        assert_eq!(
+            std::fs::read(area.metadata()).unwrap(),
+            sound,
+            "{:?}: the set is back exactly",
+            kind
+        );
         let status = parsed(&area.run_ok(&["--json", "status"]));
         assert_eq!(status["data"]["staged"][0]["path"], "c/z.txt", "{:?}: {}", kind, status);
     }
@@ -228,7 +260,8 @@ fn an_ancestor_only_the_write_registers_keeps_its_shard_matched() {
 
     forklift_core::util::file_utils::remove_dir_all(area.root().join("d")).unwrap();
     // The digest no longer matches once two lines are gone: the file reads as damaged.
-    let named: String = sound.lines()
+    let named: String = sound
+        .lines()
         .filter(|line| *line != "d" && *line != "d/e")
         .map(|line| format!("{}\n", line))
         .collect();
@@ -281,9 +314,16 @@ fn a_folder_in_place_of_the_metadata_file_is_named_by_heal() {
     let compacted = area.run(&["store", "compact", "--all"]);
     assert!(compacted.status.success(), "{}", text(&compacted.stderr));
     let packs = area.root().join(".forklift/objects/pack");
-    let listed: Vec<PathBuf> = std::fs::read_dir(&packs).map(|entries| entries.map(|entry| entry.unwrap().path()).collect()).unwrap_or_default();
-    let index = listed.iter().find(|path| path.extension().is_some_and(|extension| extension == "idx")).cloned()
-        .unwrap_or_else(|| panic!("compaction wrote an index: {:?} {}", listed, text(&compacted.stdout)));
+    let listed: Vec<PathBuf> = std::fs::read_dir(&packs)
+        .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+        .unwrap_or_default();
+    let index = listed
+        .iter()
+        .find(|path| path.extension().is_some_and(|extension| extension == "idx"))
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!("compaction wrote an index: {:?} {}", listed, text(&compacted.stdout))
+        });
     forklift_core::util::file_utils::remove_file(&index).unwrap();
     let _ = forklift_core::util::file_utils::remove_file(area.root().join(".forklift/store.lock"));
     std::fs::create_dir(area.root().join(".forklift/store.lock")).unwrap();
@@ -344,9 +384,17 @@ fn an_unreadable_base_tree_holds_the_rebuild_until_heal_inventory() {
     let held = &error["details"]["inventory_held"];
     assert_eq!(held["unread"][0]["tree"], tree.as_str(), "{}", error);
     assert_eq!(held["unread"][0]["from"], "base", "{}", error);
-    assert!(error["details"]["objects_lost"]["hashes"].to_string().contains(&tree), "the lost tree is still reported: {}", error);
+    assert!(
+        error["details"]["objects_lost"]["hashes"].to_string().contains(&tree),
+        "the lost tree is still reported: {}",
+        error
+    );
     assert!(!error["message"].as_str().unwrap().contains("Next step"), "{}", error);
-    assert_eq!(std::fs::read(area.metadata()).unwrap(), damaged, "plain heal must not write the set");
+    assert_eq!(
+        std::fs::read(area.metadata()).unwrap(),
+        damaged,
+        "plain heal must not write the set"
+    );
 
     let output = area.run(&["--json", "heal", "--inventory"]);
     let value = parsed(&output);
@@ -365,8 +413,15 @@ fn an_unreadable_base_tree_holds_the_rebuild_until_heal_inventory() {
 fn an_unmatched_shard_holds_the_rebuild_and_later_repairs_still_land() {
     let area = Area::new("gate");
     let planted = area.plant_shard();
-    let lost = area.peek(&area.head_tree("main"))["entries"].as_array().unwrap().iter()
-        .find(|entry| entry["name"] == "top.txt").unwrap()["hash"].as_str().unwrap().to_string();
+    let lost = area.peek(&area.head_tree("main"))["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "top.txt")
+        .unwrap()["hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
     area.lose(&lost);
     area.write("top.txt", "changed\n");
     damage(&area.metadata(), Damage::FlipByte);
@@ -378,10 +433,27 @@ fn an_unmatched_shard_holds_the_rebuild_and_later_repairs_still_land() {
     assert_eq!(error["details"]["objects_lost"]["hashes"][0]["hash"], lost.as_str(), "{}", error);
     // The working tree's search for lost content reads the held inventory and fails; its note
     // quotes that refusal as words, never as the frame it travels in.
-    let notes: Vec<&str> = error["details"]["notes"].as_array().unwrap().iter().map(|note| note.as_str().unwrap()).collect();
-    assert!(notes.iter().any(|note| note.starts_with("Lost content was not looked for")), "{:?}", notes);
-    assert!(notes.iter().all(|note| !note.contains('\u{1f}')), "a note carries no frame: {:?}", notes);
-    assert_eq!(std::fs::read(area.metadata()).unwrap(), damaged, "plain heal must not write the set");
+    let notes: Vec<&str> = error["details"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| note.as_str().unwrap())
+        .collect();
+    assert!(
+        notes.iter().any(|note| note.starts_with("Lost content was not looked for")),
+        "{:?}",
+        notes
+    );
+    assert!(
+        notes.iter().all(|note| !note.contains('\u{1f}')),
+        "a note carries no frame: {:?}",
+        notes
+    );
+    assert_eq!(
+        std::fs::read(area.metadata()).unwrap(),
+        damaged,
+        "plain heal must not write the set"
+    );
 
     let value = parsed(&area.run(&["--json", "heal", "--inventory"]));
     assert_eq!(value["error"]["details"]["inventory_rebuilt"]["dropped"], 1, "{}", value);
@@ -402,7 +474,12 @@ fn an_unmatched_shard_holds_the_rebuild_and_later_repairs_still_land() {
 /// the N tried. Every file is backdated after the setup: none then matches the stat its entry
 /// records, and each shard holding a file within the refresh's scope is rewritten in every run
 /// alike.
-fn interrupted_park(name: &str, setup: impl Fn(&Area), args: &[&str], keep: impl Fn(&Area) -> bool) -> Area {
+fn interrupted_park(
+    name: &str,
+    setup: impl Fn(&Area),
+    args: &[&str],
+    keep: impl Fn(&Area) -> bool,
+) -> Area {
     for at in 1..60 {
         let area = Area::new(&format!("{}-{}", name, at));
         setup(&area);
@@ -410,11 +487,18 @@ fn interrupted_park(name: &str, setup: impl Fn(&Area), args: &[&str], keep: impl
         area.write("n/q.txt", "q\n");
         area.run_ok(&["load", "n"]);
         common::backdate_tree(&area.root(), 3600);
-        let output = area.command_in(&area.root(), &[&["park"][..], args].concat())
+        let output = area
+            .command_in(&area.root(), &[&["park"][..], args].concat())
             .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
-            .output().unwrap();
-        assert_eq!(output.status.code(), Some(CRASH_POINT_EXIT_CODE),
-            "park finished before a rename left its marker: {}{}", text(&output.stdout), text(&output.stderr));
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(CRASH_POINT_EXIT_CODE),
+            "park finished before a rename left its marker: {}{}",
+            text(&output.stdout),
+            text(&output.stderr)
+        );
         if area.root().join(".forklift/operation").exists() && keep(&area) {
             return area;
         }
@@ -426,7 +510,10 @@ fn interrupted_park(name: &str, setup: impl Fn(&Area), args: &[&str], keep: impl
 /// rolls forward, rewriting the staging wholesale. Before it, the recovery clears the marker and
 /// leaves the staging as it was.
 fn listed(area: &Area) -> bool {
-    std::fs::read_to_string(area.root().join(".forklift/operation")).unwrap().lines().any(|line| line == "listed")
+    std::fs::read_to_string(area.root().join(".forklift/operation"))
+        .unwrap()
+        .lines()
+        .any(|line| line == "listed")
 }
 
 fn parked(area: &Area) -> usize {
@@ -453,7 +540,8 @@ fn a_partial_park_is_finished_over_a_damaged_inventory() {
 /// is unmatched, the rebuild is held and the park waits → red.
 #[test]
 fn a_partial_park_whose_folder_is_gone_is_finished_from_the_parked_tree() {
-    let area = interrupted_park("partial-gone", |_| (), &["n"], |area| area.root().join("n").exists());
+    let area =
+        interrupted_park("partial-gone", |_| (), &["n"], |area| area.root().join("n").exists());
     forklift_core::util::file_utils::remove_dir_all(area.root().join("n")).unwrap();
     damage(&area.metadata(), Damage::Zero);
 
@@ -495,7 +583,8 @@ fn a_wholesale_recovery_waiting_on_a_ref_leaves_the_set_alone() {
     };
     let area = interrupted_park("waits", diverged, &[], listed);
     let side = area.head("side");
-    forklift_core::util::file_utils::remove_file(area.root().join(".forklift/journal.json")).unwrap();
+    forklift_core::util::file_utils::remove_file(area.root().join(".forklift/journal.json"))
+        .unwrap();
     std::fs::write(area.root().join(".forklift/pallets/main"), &side.as_bytes()[..20]).unwrap();
     area.plant_shard();
     damage(&area.metadata(), Damage::Zero);
@@ -504,5 +593,9 @@ fn a_wholesale_recovery_waiting_on_a_ref_leaves_the_set_alone() {
     let value = parsed(&area.run(&["--json", "heal"]));
     assert_eq!(value["error"]["code"], "ref_damaged", "{}", value);
     assert_eq!(value["error"]["details"]["refs_refused"][0]["pallet"], "main", "{}", value);
-    assert_eq!(std::fs::read(area.metadata()).unwrap(), damaged, "the set waits with the operation");
+    assert_eq!(
+        std::fs::read(area.metadata()).unwrap(),
+        damaged,
+        "the set waits with the operation"
+    );
 }

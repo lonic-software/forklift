@@ -93,14 +93,19 @@ impl RequestLimits {
     /// Limits of `light` and `heavy` requests per minute per caller. A limit under
     /// [`MIN_REQUESTS_PER_MINUTE`] is refused, naming its flag and config key.
     pub(super) fn new(light: Option<u32>, heavy: Option<u32>) -> Result<RequestLimits, String> {
-        for (limit, name) in [(light, "light_requests_per_minute"), (heavy, "heavy_requests_per_minute")] {
+        for (limit, name) in
+            [(light, "light_requests_per_minute"), (heavy, "heavy_requests_per_minute")]
+        {
             if let Some(limit) = limit {
                 if limit < MIN_REQUESTS_PER_MINUTE {
                     return Err(format!(
                         "--{} (\"{}\" in the config file) is {}; the lowest limit is {} a minute, \
                         since under it a refused caller is told to wait longer than its client \
                         waits. Pick a higher limit, or leave it unset for no limit.",
-                        name.replace('_', "-"), name, limit, MIN_REQUESTS_PER_MINUTE
+                        name.replace('_', "-"),
+                        name,
+                        limit,
+                        MIN_REQUESTS_PER_MINUTE
                     ));
                 }
             }
@@ -139,13 +144,17 @@ impl RequestLimits {
 
         if !buckets.by_caller.contains_key(&key) && buckets.by_caller.len() >= buckets.prune_at {
             buckets.by_caller.retain(|(_, class), bucket| {
-                self.limit_of(*class).is_some_and(|limit| refilled(bucket, limit, now) < f64::from(limit))
+                self.limit_of(*class)
+                    .is_some_and(|limit| refilled(bucket, limit, now) < f64::from(limit))
             });
             buckets.prune_at = PRUNE_AT.max(buckets.by_caller.len() * 2);
         }
 
-        let bucket = buckets.by_caller.entry(key)
-            .or_insert_with(|| Bucket { tokens: f64::from(limit), at: now, logged: None });
+        let bucket = buckets.by_caller.entry(key).or_insert_with(|| Bucket {
+            tokens: f64::from(limit),
+            at: now,
+            logged: None,
+        });
         // `now` was read before the lock, so a later charge may hold an earlier time: it refills
         // nothing and never moves the bucket back, or the interval between would be refilled twice.
         let now = now.max(bucket.at);
@@ -189,7 +198,13 @@ mod tests {
     }
 
     /// Charge `count` requests at `at`, and return how many were admitted.
-    fn admitted(limits: &RequestLimits, principal: &Principal, cost: Cost, count: usize, at: Instant) -> usize {
+    fn admitted(
+        limits: &RequestLimits,
+        principal: &Principal,
+        cost: Cost,
+        count: usize,
+        at: Instant,
+    ) -> usize {
         (0..count).filter(|_| limits.charge_at(principal, cost, at).is_ok()).count()
     }
 
@@ -209,10 +224,19 @@ mod tests {
             Err(Throttled { retry_after_secs: 10, log: false }),
             "six a minute is one every 10 s; the first refusal was the one logged"
         );
-        assert!(limits.charge_at(&alice, Cost::Light, start + Duration::from_secs(9)).is_err(), "not refilled yet");
-        assert!(limits.charge_at(&alice, Cost::Light, start + Duration::from_secs(11)).is_ok(), "one refilled");
-        assert_eq!(admitted(&limits, &alice, Cost::Light, 9, start + Duration::from_secs(3600)), 6,
-                   "a bucket refills to its limit, never past it");
+        assert!(
+            limits.charge_at(&alice, Cost::Light, start + Duration::from_secs(9)).is_err(),
+            "not refilled yet"
+        );
+        assert!(
+            limits.charge_at(&alice, Cost::Light, start + Duration::from_secs(11)).is_ok(),
+            "one refilled"
+        );
+        assert_eq!(
+            admitted(&limits, &alice, Cost::Light, 9, start + Duration::from_secs(3600)),
+            6,
+            "a bucket refills to its limit, never past it"
+        );
     }
 
     /// One caller emptying its bucket leaves another's untouched, and emptying the Heavy bucket
@@ -225,11 +249,23 @@ mod tests {
         let now = Instant::now();
 
         assert_eq!(admitted(&limits, &operator("alice"), Cost::Heavy, 10, now), 4);
-        assert_eq!(admitted(&limits, &operator("bob"), Cost::Heavy, 10, now), 4, "bob's own bucket");
-        assert_eq!(admitted(&limits, &operator("alice"), Cost::Light, 10, now), 4, "alice's Light bucket");
+        assert_eq!(
+            admitted(&limits, &operator("bob"), Cost::Heavy, 10, now),
+            4,
+            "bob's own bucket"
+        );
+        assert_eq!(
+            admitted(&limits, &operator("alice"), Cost::Light, 10, now),
+            4,
+            "alice's Light bucket"
+        );
         assert_eq!(admitted(&limits, &Principal::Static, Cost::Heavy, 10, now), 4);
         assert_eq!(admitted(&limits, &Principal::Open, Cost::Heavy, 10, now), 4);
-        assert_eq!(admitted(&limits, &Principal::Static, Cost::Heavy, 1, now), 0, "every static-token caller shares one");
+        assert_eq!(
+            admitted(&limits, &Principal::Static, Cost::Heavy, 1, now),
+            0,
+            "every static-token caller shares one"
+        );
     }
 
     /// A class with no limit is never charged, and limiting one class leaves the other free.
@@ -240,7 +276,10 @@ mod tests {
 
         assert_eq!(admitted(&heavy_only, &operator("alice"), Cost::Light, 10_000, now), 10_000);
         assert_eq!(admitted(&heavy_only, &operator("alice"), Cost::Heavy, 10, now), 4);
-        assert_eq!(admitted(&RequestLimits::unlimited(), &Principal::Open, Cost::Heavy, 10_000, now), 10_000);
+        assert_eq!(
+            admitted(&RequestLimits::unlimited(), &Principal::Open, Cost::Heavy, 10_000, now),
+            10_000
+        );
     }
 
     /// A limit under the minimum is refused with its flag and key named, and the minimum itself is
@@ -248,9 +287,19 @@ mod tests {
     #[test]
     fn a_limit_below_the_minimum_is_refused() {
         let error = RequestLimits::new(Some(3), None).err().unwrap();
-        assert!(error.contains("--light-requests-per-minute") && error.contains("\"light_requests_per_minute\""), "{}", error);
+        assert!(
+            error.contains("--light-requests-per-minute")
+                && error.contains("\"light_requests_per_minute\""),
+            "{}",
+            error
+        );
         let error = RequestLimits::new(None, Some(0)).err().unwrap();
-        assert!(error.contains("--heavy-requests-per-minute") && error.contains("\"heavy_requests_per_minute\""), "{}", error);
+        assert!(
+            error.contains("--heavy-requests-per-minute")
+                && error.contains("\"heavy_requests_per_minute\""),
+            "{}",
+            error
+        );
         assert!(RequestLimits::new(Some(4), Some(4)).is_ok());
     }
 
@@ -285,14 +334,25 @@ mod tests {
         // Each of these takes one token and is full again 15 s later.
         // With the spender, the map then holds PRUNE_AT buckets, so the next new caller prunes.
         for index in 0..PRUNE_AT - 1 {
-            assert!(limits.charge_at(&operator(&format!("caller-{}", index)), Cost::Light, start).is_ok());
+            assert!(
+                limits
+                    .charge_at(&operator(&format!("caller-{}", index)), Cost::Light, start)
+                    .is_ok()
+            );
         }
 
         let later = start + Duration::from_secs(16);
-        assert!(limits.charge_at(&operator("newcomer"), Cost::Light, later).is_ok(), "the prune runs here");
+        assert!(
+            limits.charge_at(&operator("newcomer"), Cost::Light, later).is_ok(),
+            "the prune runs here"
+        );
         let held = limits.buckets.lock().unwrap().by_caller.len();
         assert_eq!(held, 2, "the spender (refilled one, short of four) and the newcomer");
-        assert_eq!(admitted(&limits, &spender, Cost::Light, 4, later), 1, "the spender kept its spent bucket");
+        assert_eq!(
+            admitted(&limits, &spender, Cost::Light, 4, later),
+            1,
+            "the spender kept its spent bucket"
+        );
     }
 
     /// A charge holding an earlier time than the bucket's (it read the clock before another took
@@ -310,7 +370,8 @@ mod tests {
         assert_eq!(admitted(&limits, &alice, Cost::Light, 1, start + Duration::from_secs(10)), 1);
         assert_eq!(admitted(&limits, &alice, Cost::Light, 1, start + Duration::from_secs(5)), 1);
         assert_eq!(
-            admitted(&limits, &alice, Cost::Light, 60, start + Duration::from_secs(10)), 8,
+            admitted(&limits, &alice, Cost::Light, 60, start + Duration::from_secs(10)),
+            8,
             "ten seconds at one a second, less the two already admitted"
         );
     }

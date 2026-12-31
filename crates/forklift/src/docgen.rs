@@ -85,7 +85,11 @@ pub fn render_commands() -> Result<String, String> {
 /// Append one table row for `command` (prefixed by its parents' names), then one per visible
 /// subcommand, depth first, in declaration order (the order `forklift help <command>` lists them). Hidden commands (the `__docgen` diagnostic
 /// among them) are skipped along with everything under them.
-fn render_command_rows(out: &mut String, parent: &str, command: &clap::Command) -> Result<(), String> {
+fn render_command_rows(
+    out: &mut String,
+    parent: &str,
+    command: &clap::Command,
+) -> Result<(), String> {
     if command.is_hide_set() {
         return Ok(());
     }
@@ -109,7 +113,8 @@ fn render_command_rows(out: &mut String, parent: &str, command: &clap::Command) 
         ));
     }
     let visible: Vec<&str> = command.get_visible_aliases().collect();
-    let hidden: Vec<&str> = command.get_all_aliases().filter(|alias| !visible.contains(alias)).collect();
+    let hidden: Vec<&str> =
+        command.get_all_aliases().filter(|alias| !visible.contains(alias)).collect();
     out.push_str(&format!(
         "| `{}` | {} | {} | {} |\n",
         name,
@@ -155,7 +160,8 @@ pub fn render_mcp_tools() -> Result<String, String> {
     for tool in mcp::tools()? {
         let mut command = &cli;
         for name in &tool.path {
-            command = command.find_subcommand(name)
+            command = command
+                .find_subcommand(name)
                 .ok_or_else(|| format!("docgen: no command `{}`", tool.path.join(" ")))?;
         }
         let about = command.get_about().map(|about| about.to_string()).unwrap_or_default();
@@ -165,11 +171,20 @@ pub fn render_mcp_tools() -> Result<String, String> {
                 tool.path.join(" ")
             ));
         }
-        let arguments: Vec<String> = tool.params.iter().map(|param| {
-            let kind = if param.injected.is_some() { "set by the server".to_string() } else { param.describe() };
-            let required = if param.required && param.injected.is_none() { ", required" } else { "" };
-            format!("`{}` ({kind}{required})", param.key)
-        }).collect();
+        let arguments: Vec<String> = tool
+            .params
+            .iter()
+            .map(|param| {
+                let kind = if param.injected.is_some() {
+                    "set by the server".to_string()
+                } else {
+                    param.describe()
+                };
+                let required =
+                    if param.required && param.injected.is_none() { ", required" } else { "" };
+                format!("`{}` ({kind}{required})", param.key)
+            })
+            .collect();
         out.push_str(&format!(
             "| `{}` | `forklift {}` | {} | {} |\n",
             tool.name,
@@ -187,7 +202,9 @@ pub fn render_mcp_tools() -> Result<String, String> {
     for (path, why) in mcp::HUMAN_ONLY {
         out.push_str(&format!("- `forklift {path}`: {why}.\n"));
     }
-    out.push_str("\nThese arguments are left out of their command's tool, which is served without them:\n\n");
+    out.push_str(
+        "\nThese arguments are left out of their command's tool, which is served without them:\n\n",
+    );
     for (path, id, why) in mcp::HUMAN_ONLY_ARGS {
         out.push_str(&format!("- `{id}` of `forklift {path}`: it {why}.\n"));
     }
@@ -269,17 +286,21 @@ pub fn render_json_schemas() -> Result<String, String> {
         let schemas = command_schemas(name);
 
         match (schemas, generic_reason) {
-            (Some(_), Some(_)) => return Err(format!(
-                "docgen: CLI command `{name}` is both in the schema registry (command_schemas) \
+            (Some(_), Some(_)) => {
+                return Err(format!(
+                    "docgen: CLI command `{name}` is both in the schema registry (command_schemas) \
                  and on GENERIC_OR_NO_DATA — remove it from one of them."
-            )),
-            (None, None) => return Err(format!(
-                "docgen: CLI command `{name}` has no --json schema registered \
+                ));
+            }
+            (None, None) => {
+                return Err(format!(
+                    "docgen: CLI command `{name}` has no --json schema registered \
                  (crates/forklift/src/docgen.rs's command_schemas) and is not on \
                  GENERIC_OR_NO_DATA. Add a `__docgen_schemas` fn to its command module and wire \
                  it into command_schemas, or, if it genuinely has no typed --json data, add \
                  `{name}` to GENERIC_OR_NO_DATA with a reason."
-            )),
+                ));
+            }
             (None, Some(_)) => {} // generic/no-data, nothing to render
             (Some(schemas), None) => {
                 // An empty registration is not "nothing to render" — it is a command that
@@ -349,7 +370,8 @@ pub(crate) struct OutputSchema {
 impl OutputSchema {
     /// The schema of `T` as serialized, headed by `T`'s schema name.
     pub(crate) fn of<T: schemars::JsonSchema>() -> Self {
-        let generator = schemars::generate::SchemaSettings::default().for_serialize().into_generator();
+        let generator =
+            schemars::generate::SchemaSettings::default().for_serialize().into_generator();
         Self { name: T::schema_name().into_owned(), schema: generator.into_root_schema_for::<T>() }
     }
 }
@@ -408,7 +430,10 @@ fn command_schemas(name: &str) -> Option<Vec<OutputSchema>> {
             commands::import_git::__docgen_schemas(),
             commands::export_git::__docgen_schemas(),
             commands::mirror::__docgen_schemas(),
-        ].into_iter().flatten().collect(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         "haul" => commands::haul::__docgen_schemas(),
         "heal" => commands::heal::__docgen_schemas(),
         "history" => commands::history::__docgen_schemas(),
@@ -416,10 +441,10 @@ fn command_schemas(name: &str) -> Option<Vec<OutputSchema>> {
         "lift" => commands::lift::__docgen_schemas(),
         "load" => commands::load::__docgen_schemas(),
         "lower" => commands::lower::__docgen_schemas(),
-        "manifest" => [
-            commands::manifest::__docgen_schemas(),
-            commands::kv::__docgen_schemas(),
-        ].into_iter().flatten().collect(),
+        "manifest" => [commands::manifest::__docgen_schemas(), commands::kv::__docgen_schemas()]
+            .into_iter()
+            .flatten()
+            .collect(),
         "office" => commands::office::__docgen_schemas(),
         "pallet" => commands::pallet::__docgen_schemas(),
         "park" => commands::park::__docgen_schemas(),
@@ -432,13 +457,19 @@ fn command_schemas(name: &str) -> Option<Vec<OutputSchema>> {
             commands::scope_fetch::__docgen_schemas(),
             commands::scope_narrow::__docgen_schemas(),
             commands::scope_prune::__docgen_schemas(),
-        ].into_iter().flatten().collect(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         "remote" => commands::remote::__docgen_schemas(),
         "self" => [
             commands::self_update::__docgen_schemas(),
             commands::alias::__docgen_schemas(),
             commands::self_schema::__docgen_schemas(),
-        ].into_iter().flatten().collect(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         "shift" => commands::shift::__docgen_schemas(),
         "show" => commands::show::__docgen_schemas(),
         "stack" => commands::stack::__docgen_schemas(),
@@ -448,7 +479,10 @@ fn command_schemas(name: &str) -> Option<Vec<OutputSchema>> {
             commands::compact::__docgen_schemas(),
             commands::peek::__docgen_schemas(),
             commands::evict::__docgen_schemas(),
-        ].into_iter().flatten().collect(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
         "tag" => commands::tag::__docgen_schemas(),
         "redact" => commands::redact::__docgen_schemas(),
         "undo" => commands::undo::__docgen_schemas(),

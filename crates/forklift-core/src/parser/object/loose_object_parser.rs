@@ -16,11 +16,10 @@ use crate::util::byte_utils;
 pub fn parse_parcel(input: &[u8]) -> Result<Parcel, String> {
     let mut cursor = 0;
 
-    let object_format_version = read_version(input)
-        .map(|(version, bytes_read)| {
-            cursor += bytes_read;
-            version
-        })?;
+    let object_format_version = read_version(input).map(|(version, bytes_read)| {
+        cursor += bytes_read;
+        version
+    })?;
 
     let parcel = object_format_version.get_parcel_parser()(cursor, input);
 
@@ -38,11 +37,10 @@ pub fn parse_parcel(input: &[u8]) -> Result<Parcel, String> {
 pub fn parse_blob(input: &[u8]) -> Result<Blob, String> {
     let mut cursor = 0;
 
-    let object_format_version = read_version(input)
-        .map(|(version, bytes_read)| {
-            cursor += bytes_read;
-            version
-        })?;
+    let object_format_version = read_version(input).map(|(version, bytes_read)| {
+        cursor += bytes_read;
+        version
+    })?;
 
     let blob = object_format_version.get_blob_parser()(cursor, input);
 
@@ -60,11 +58,10 @@ pub fn parse_blob(input: &[u8]) -> Result<Blob, String> {
 pub fn parse_tree(input: &[u8]) -> Result<TreeItem, String> {
     let mut cursor = 0;
 
-    let object_format_version = read_version(input)
-        .map(|(version, bytes_read)| {
-            cursor += bytes_read;
-            version
-        })?;
+    let object_format_version = read_version(input).map(|(version, bytes_read)| {
+        cursor += bytes_read;
+        version
+    })?;
 
     let tree = object_format_version.get_tree_parser()(cursor, input);
 
@@ -82,11 +79,10 @@ pub fn parse_tree(input: &[u8]) -> Result<TreeItem, String> {
 pub fn parse(input: &[u8]) -> Result<ParsedObject, String> {
     let mut cursor = 0;
 
-    let object_format_version = read_version(input)
-        .map(|(version, bytes_read)| {
-            cursor += bytes_read;
-            version
-        })?;
+    let object_format_version = read_version(input).map(|(version, bytes_read)| {
+        cursor += bytes_read;
+        version
+    })?;
 
     let object = object_format_version.get_parser()(cursor, input);
 
@@ -131,6 +127,5 @@ fn read_version(input: &[u8]) -> Result<(LooseObjectVersion, usize), String> {
         })
         .map_err(|_| "Failed to parse object format version.".to_string())?;
 
-    LooseObjectVersion::from_code(object_format_version_code)
-        .map(|version| (version, cursor))
+    LooseObjectVersion::from_code(object_format_version_code).map(|version| (version, cursor))
 }

@@ -41,8 +41,8 @@ impl ColorChoice {
 pub fn from_args(args: &[std::ffi::OsString]) -> Option<ColorChoice> {
     use clap::ValueEnum;
 
-    let mut words = args.iter().skip(1).map(|arg| arg.to_string_lossy())
-        .take_while(|arg| arg != "--");
+    let mut words =
+        args.iter().skip(1).map(|arg| arg.to_string_lossy()).take_while(|arg| arg != "--");
     let mut chosen = None;
     while let Some(word) = words.next() {
         let value = match word.strip_prefix("--color") {
@@ -98,7 +98,9 @@ static CHOSEN: OnceLock<ColorChoice> = OnceLock::new();
 pub fn init(choice: ColorChoice) {
     use std::io::IsTerminal;
 
-    let enabled = enabled_from(choice, std::io::stdout().is_terminal(), cfg!(windows), |name| std::env::var_os(name));
+    let enabled = enabled_from(choice, std::io::stdout().is_terminal(), cfg!(windows), |name| {
+        std::env::var_os(name)
+    });
     let _ = ENABLED.set(enabled);
     let _ = CHOSEN.set(choice);
 }
@@ -110,10 +112,12 @@ pub fn chosen() -> ColorChoice {
 }
 
 /// [`enabled_when`], reading `NO_COLOR` and `TERM` through `var`.
-fn enabled_from(choice: ColorChoice,
-                terminal: bool,
-                windows: bool,
-                var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+fn enabled_from(
+    choice: ColorChoice,
+    terminal: bool,
+    windows: bool,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> bool {
     enabled_when(choice, terminal, windows, var("NO_COLOR").as_deref(), var("TERM").as_deref())
 }
 
@@ -124,11 +128,13 @@ pub fn enabled() -> bool {
 
 /// The colour decision itself, from its inputs: whether stdout is a terminal, whether this is
 /// Windows, and the values of `NO_COLOR` and `TERM`.
-pub fn enabled_when(choice: ColorChoice,
-                    terminal: bool,
-                    windows: bool,
-                    no_color: Option<&std::ffi::OsStr>,
-                    term: Option<&std::ffi::OsStr>) -> bool {
+pub fn enabled_when(
+    choice: ColorChoice,
+    terminal: bool,
+    windows: bool,
+    no_color: Option<&std::ffi::OsStr>,
+    term: Option<&std::ffi::OsStr>,
+) -> bool {
     match choice {
         ColorChoice::Always => true,
         ColorChoice::Never => false,
@@ -179,16 +185,28 @@ mod tests {
     #[test]
     fn auto_colours_only_a_terminal_without_no_color_or_a_dumb_term() {
         let auto = |terminal, windows, no_color: Option<&str>, term: Option<&str>| {
-            enabled_when(ColorChoice::Auto, terminal, windows, no_color.map(OsStr::new), term.map(OsStr::new))
+            enabled_when(
+                ColorChoice::Auto,
+                terminal,
+                windows,
+                no_color.map(OsStr::new),
+                term.map(OsStr::new),
+            )
         };
 
         for windows in [false, true] {
             assert!(auto(true, windows, None, Some("xterm-256color")));
-            assert!(auto(true, windows, Some(""), Some("xterm")), "an empty NO_COLOR does not count as set");
+            assert!(
+                auto(true, windows, Some(""), Some("xterm")),
+                "an empty NO_COLOR does not count as set"
+            );
 
             assert!(!auto(false, windows, None, Some("xterm")), "a pipe or a file is not coloured");
             assert!(!auto(true, windows, Some("1"), Some("xterm")));
-            assert!(!auto(true, windows, Some("0"), Some("xterm")), "any non-empty NO_COLOR disables colour");
+            assert!(
+                !auto(true, windows, Some("0"), Some("xterm")),
+                "any non-empty NO_COLOR disables colour"
+            );
             assert!(!auto(true, windows, None, Some("dumb")));
         }
 
@@ -213,20 +231,42 @@ mod tests {
     #[test]
     fn the_decision_reads_no_color_and_term_by_name() {
         let with = |vars: &'static [(&'static str, &'static str)]| {
-            move |name: &str| vars.iter().find(|(key, _)| *key == name).map(|(_, value)| value.into())
+            move |name: &str| {
+                vars.iter().find(|(key, _)| *key == name).map(|(_, value)| value.into())
+            }
         };
 
         assert!(enabled_from(ColorChoice::Auto, true, false, with(&[("TERM", "xterm")])));
-        assert!(!enabled_from(ColorChoice::Auto, true, false, with(&[("TERM", "xterm"), ("NO_COLOR", "1")])));
+        assert!(!enabled_from(
+            ColorChoice::Auto,
+            true,
+            false,
+            with(&[("TERM", "xterm"), ("NO_COLOR", "1")])
+        ));
         assert!(!enabled_from(ColorChoice::Auto, true, true, with(&[("TERM", "dumb")])));
-        assert!(!enabled_from(ColorChoice::Auto, true, false, with(&[("NOCOLOR", "1"), ("COLORTERM", "dumb")])));
-        assert!(enabled_from(ColorChoice::Auto, true, true, with(&[("NOCOLOR", "1"), ("COLORTERM", "dumb")])));
+        assert!(!enabled_from(
+            ColorChoice::Auto,
+            true,
+            false,
+            with(&[("NOCOLOR", "1"), ("COLORTERM", "dumb")])
+        ));
+        assert!(enabled_from(
+            ColorChoice::Auto,
+            true,
+            true,
+            with(&[("NOCOLOR", "1"), ("COLORTERM", "dumb")])
+        ));
     }
 
     #[test]
     fn from_args_reads_the_last_color_before_a_terminator() {
         let read = |args: &[&str]| {
-            from_args(&std::iter::once("forklift").chain(args.iter().copied()).map(Into::into).collect::<Vec<_>>())
+            from_args(
+                &std::iter::once("forklift")
+                    .chain(args.iter().copied())
+                    .map(Into::into)
+                    .collect::<Vec<_>>(),
+            )
         };
 
         assert_eq!(read(&["diff"]), None);
@@ -260,26 +300,35 @@ mod tests {
     /// module is a `mod tests {` line under a `#[cfg(...test...)]` one, through the next line that
     /// is a lone `}` (house style keeps its body indented).
     fn escapes_outside_tests(source: &str) -> Vec<usize> {
-        const SPELLINGS: [&str; 8] = ["\\x1b", "\\033", "\\x9b", "0x1b", "0o33", "27u8", "27_u8", "\u{1b}"];
+        const SPELLINGS: [&str; 8] =
+            ["\\x1b", "\\033", "\\x9b", "0x1b", "0o33", "27u8", "27_u8", "\u{1b}"];
         // `\u{1b}` or `\u{9b}`, padded with any number of zeros.
-        let unicode = |line: &str| line.match_indices("\\u{").any(|(at, _)| {
-            let digits = line[at + 3..].trim_start_matches('0');
-            digits.starts_with("1b}") || digits.starts_with("9b}")
-        });
+        let unicode = |line: &str| {
+            line.match_indices("\\u{").any(|(at, _)| {
+                let digits = line[at + 3..].trim_start_matches('0');
+                digits.starts_with("1b}") || digits.starts_with("9b}")
+            })
+        };
 
         let lines: Vec<&str> = source.lines().collect();
         let mut in_tests = false;
         let mut found = Vec::new();
         for (at, line) in lines.iter().enumerate() {
             let item = line.trim_start_matches("pub(crate) ");
-            if item == "mod tests {" && at > 0 && lines[at - 1].starts_with("#[cfg(") && lines[at - 1].contains("test") {
+            if item == "mod tests {"
+                && at > 0
+                && lines[at - 1].starts_with("#[cfg(")
+                && lines[at - 1].contains("test")
+            {
                 in_tests = true;
             } else if in_tests {
                 in_tests = *line != "}";
             } else {
                 let line = line.to_ascii_lowercase();
-                let spelt = SPELLINGS.iter().any(|spelling| line.contains(spelling)) || unicode(&line)
-                    || line.contains("27 as char") || line.contains("char::from(27");
+                let spelt = SPELLINGS.iter().any(|spelling| line.contains(spelling))
+                    || unicode(&line)
+                    || line.contains("27 as char")
+                    || line.contains("char::from(27");
                 if spelt {
                     found.push(at + 1);
                 }
@@ -298,12 +347,16 @@ mod tests {
         let mut found = Vec::new();
         while let Some(path) = pending.pop() {
             if path.is_dir() {
-                pending.extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+                pending
+                    .extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
             } else if path.extension().is_some_and(|extension| extension == "rs")
-                && !path.ends_with("src/color.rs") {
+                && !path.ends_with("src/color.rs")
+            {
                 let source = std::fs::read_to_string(&path).unwrap();
                 scanned += 1;
-                found.extend(escapes_outside_tests(&source).into_iter().map(|line| (path.clone(), line)));
+                found.extend(
+                    escapes_outside_tests(&source).into_iter().map(|line| (path.clone(), line)),
+                );
             }
         }
 
@@ -314,16 +367,40 @@ mod tests {
     #[test]
     fn the_escape_scan_skips_test_modules_only() {
         let source = "fn a() {}\nconst X: &str = \"\\u{1b}[1m\";\n#[cfg(test)]\nmod tests {\n    \"\\x1b[2J\"\n}\nconst Y: u8 = 0x1B;\n";
-        assert_eq!(escapes_outside_tests(source), vec![2, 7], "the code after a test module is scanned");
+        assert_eq!(
+            escapes_outside_tests(source),
+            vec![2, 7],
+            "the code after a test module is scanned"
+        );
 
         let gated = "#[cfg(all(test, unix))]\npub(crate) mod tests {\n    \"\\033[0m\"\n}\n";
         assert_eq!(escapes_outside_tests(gated), Vec::<usize>::new());
-        assert_eq!(escapes_outside_tests("\"\\033[0m\"\n#[cfg(test)]\nmod test_support;\n\"\\x1B\""), vec![1, 4]);
+        assert_eq!(
+            escapes_outside_tests("\"\\033[0m\"\n#[cfg(test)]\nmod test_support;\n\"\\x1B\""),
+            vec![1, 4]
+        );
 
-        let spellings = ["\\u{1b}[1m", "\\u{001B}[1m", "\\u{00001b}", "\\x9b1m", "\\u{9B}", "\\u{009b}31m",
-                         "27 as char", "char::from(27)", "27u8", "27_u8", "0o33", "\u{1b}[1m"];
+        let spellings = [
+            "\\u{1b}[1m",
+            "\\u{001B}[1m",
+            "\\u{00001b}",
+            "\\x9b1m",
+            "\\u{9B}",
+            "\\u{009b}31m",
+            "27 as char",
+            "char::from(27)",
+            "27u8",
+            "27_u8",
+            "0o33",
+            "\u{1b}[1m",
+        ];
         for spelling in spellings {
-            assert_eq!(escapes_outside_tests(&format!("let x = \"{}\";", spelling)), vec![1], "{:?}", spelling);
+            assert_eq!(
+                escapes_outside_tests(&format!("let x = \"{}\";", spelling)),
+                vec![1],
+                "{:?}",
+                spelling
+            );
         }
         assert_eq!(escapes_outside_tests("let x = \"\\u{2b}\\u{10b}\";"), Vec::<usize>::new());
     }

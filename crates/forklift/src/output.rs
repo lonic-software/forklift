@@ -14,12 +14,14 @@
 //! Nothing else prints to stdout. That is what keeps `--json` output a single valid
 //! JSON document.
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
-use serde::Serialize;
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::util::remote_utils::BatchLaneClosure;
-use forklift_core::util::{heal_utils, load_guard_utils, merge_utils, query_utils, scope_utils, trust_utils};
+use forklift_core::util::{
+    heal_utils, load_guard_utils, merge_utils, query_utils, scope_utils, trust_utils,
+};
+use serde::Serialize;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The version of the envelope every Lonic tool shares, carried as `lonic_json`. A consumer
 /// detects the contract with this one key; it versions the header (`lonic_json`, `tool`,
@@ -154,7 +156,11 @@ fn print_document<T: Serialize>(data: Option<&T>, error: Option<ErrorBody>) {
             RESULT_UNSERIALIZABLE.store(true, Ordering::Relaxed);
             println!(
                 "{{\"lonic_json\":{},\"tool\":\"{}\",\"schema\":{},\"command\":{},\"ok\":false,\"error\":{{\"code\":\"{}\",\"message\":\"The result could not be serialized.\"}}}}",
-                LONIC_JSON, TOOL, SCHEMA_VERSION, serde_json::json!(command), ErrorCode::Generic.as_str()
+                LONIC_JSON,
+                TOOL,
+                SCHEMA_VERSION,
+                serde_json::json!(command),
+                ErrorCode::Generic.as_str()
             );
         }
     }
@@ -210,12 +216,18 @@ pub const DENSIFY_TIP: &str = "Tip: \"forklift store compact --all --redelta\" c
 /// commands never drift apart.
 pub fn batch_lane_line(closure: BatchLaneClosure) -> &'static str {
     match closure {
-        BatchLaneClosure::Degraded => "The remote was slow to start a batch download, so the rest \
-            was fetched one object at a time.",
-        BatchLaneClosure::EndpointAbsent => "The remote does not serve batch downloads, so objects \
-            were fetched one at a time.",
-        BatchLaneClosure::OutOfTime => "The remote ran out of time for a batch download, so the \
-            rest was fetched one object at a time.",
+        BatchLaneClosure::Degraded => {
+            "The remote was slow to start a batch download, so the rest \
+            was fetched one object at a time."
+        }
+        BatchLaneClosure::EndpointAbsent => {
+            "The remote does not serve batch downloads, so objects \
+            were fetched one at a time."
+        }
+        BatchLaneClosure::OutOfTime => {
+            "The remote ran out of time for a batch download, so the \
+            rest was fetched one object at a time."
+        }
     }
 }
 
@@ -314,7 +326,10 @@ fn data_value<T: Serialize>(data: &T) -> Result<serde_json::Value, ForkliftError
     serde_json::to_value(data).map_err(|error| ForkliftError {
         code: ErrorCode::Generic,
         // The command ran: a caller must not read this failure as "nothing happened" and retry.
-        message: format!("The command completed, but its result could not be serialized: {}", error),
+        message: format!(
+            "The command completed, but its result could not be serialized: {}",
+            error
+        ),
         next_step: None,
         details: None,
     })
@@ -331,12 +346,15 @@ pub fn report_error(error: &ForkliftError) {
             "{}",
             forklift_core::error::human_failure_text(&error.message, error.next_step.as_deref())
         ),
-        OutputMode::Json => print_document::<()>(None, Some(ErrorBody {
-            code: error.code.as_str(),
-            message: &error.message,
-            next_step: error.next_step.as_deref(),
-            details: error.details.as_ref(),
-        })),
+        OutputMode::Json => print_document::<()>(
+            None,
+            Some(ErrorBody {
+                code: error.code.as_str(),
+                message: &error.message,
+                next_step: error.next_step.as_deref(),
+                details: error.details.as_ref(),
+            }),
+        ),
     }
 }
 
@@ -658,24 +676,30 @@ impl ErrorCode {
     /// The stable string an agent branches on.
     pub fn as_str(&self) -> &'static str {
         match self {
-            ErrorCode::Generic              => "error",
-            ErrorCode::Usage                => "usage",
-            ErrorCode::NotAWarehouse        => "not_a_warehouse",
-            ErrorCode::WarehouseLocked      => RefusalCode::WarehouseLocked.as_str(),
-            ErrorCode::StoreLocked          => RefusalCode::StoreLocked.as_str(),
-            ErrorCode::ServeLocked          => RefusalCode::ServeLocked.as_str(),
-            ErrorCode::Conflict             => RefusalCode::Conflict.as_str(),
-            ErrorCode::Diverged             => RefusalCode::Diverged.as_str(),
-            ErrorCode::OutOfScope           => scope_utils::CODE_OUT_OF_SCOPE,
-            ErrorCode::OutOfScopeConflict   => scope_utils::CODE_OUT_OF_SCOPE_CONFLICT,
+            ErrorCode::Generic => "error",
+            ErrorCode::Usage => "usage",
+            ErrorCode::NotAWarehouse => "not_a_warehouse",
+            ErrorCode::WarehouseLocked => RefusalCode::WarehouseLocked.as_str(),
+            ErrorCode::StoreLocked => RefusalCode::StoreLocked.as_str(),
+            ErrorCode::ServeLocked => RefusalCode::ServeLocked.as_str(),
+            ErrorCode::Conflict => RefusalCode::Conflict.as_str(),
+            ErrorCode::Diverged => RefusalCode::Diverged.as_str(),
+            ErrorCode::OutOfScope => scope_utils::CODE_OUT_OF_SCOPE,
+            ErrorCode::OutOfScopeConflict => scope_utils::CODE_OUT_OF_SCOPE_CONFLICT,
             ErrorCode::ScopePathTypeChanged => scope_utils::CODE_SCOPE_PATH_TYPE_CHANGED,
-            ErrorCode::SparseWorkspace      => scope_utils::CODE_SPARSE_WORKSPACE,
-            ErrorCode::NonOriginRemote      => scope_utils::CODE_NON_ORIGIN_REMOTE,
-            ErrorCode::NarrowUnclean        => scope_utils::CODE_NARROW_UNCLEAN,
-            ErrorCode::ScopePruneBlocked    => scope_utils::CODE_SCOPE_PRUNE_BLOCKED,
-            ErrorCode::ChunkedTransportUnsupported => scope_utils::CODE_CHUNKED_TRANSPORT_UNSUPPORTED,
-            ErrorCode::OversizedTransportUnsupported => scope_utils::CODE_OVERSIZED_TRANSPORT_UNSUPPORTED,
-            ErrorCode::CommitPaginationUnsupported => scope_utils::CODE_COMMIT_PAGINATION_UNSUPPORTED,
+            ErrorCode::SparseWorkspace => scope_utils::CODE_SPARSE_WORKSPACE,
+            ErrorCode::NonOriginRemote => scope_utils::CODE_NON_ORIGIN_REMOTE,
+            ErrorCode::NarrowUnclean => scope_utils::CODE_NARROW_UNCLEAN,
+            ErrorCode::ScopePruneBlocked => scope_utils::CODE_SCOPE_PRUNE_BLOCKED,
+            ErrorCode::ChunkedTransportUnsupported => {
+                scope_utils::CODE_CHUNKED_TRANSPORT_UNSUPPORTED
+            }
+            ErrorCode::OversizedTransportUnsupported => {
+                scope_utils::CODE_OVERSIZED_TRANSPORT_UNSUPPORTED
+            }
+            ErrorCode::CommitPaginationUnsupported => {
+                scope_utils::CODE_COMMIT_PAGINATION_UNSUPPORTED
+            }
             ErrorCode::QueryPredicateInvalid => query_utils::CODE_QUERY_PREDICATE_INVALID,
             ErrorCode::EmptyHistory => "empty_history",
             ErrorCode::IncompleteLoad => load_guard_utils::CODE_INCOMPLETE_LOAD,
@@ -700,7 +724,9 @@ impl ErrorCode {
             ErrorCode::ConfirmationRequired => RefusalCode::ConfirmationRequired.as_str(),
             ErrorCode::WarehouseFormatOlder => RefusalCode::WarehouseFormatOlder.as_str(),
             ErrorCode::WarehouseFormatNewer => RefusalCode::WarehouseFormatNewer.as_str(),
-            ErrorCode::WarehouseUpgradeIncomplete => RefusalCode::WarehouseUpgradeIncomplete.as_str(),
+            ErrorCode::WarehouseUpgradeIncomplete => {
+                RefusalCode::WarehouseUpgradeIncomplete.as_str()
+            }
             ErrorCode::WarehouseUpgradeRunning => RefusalCode::WarehouseUpgradeRunning.as_str(),
             ErrorCode::WarehouseLeaseMissing => RefusalCode::WarehouseLeaseMissing.as_str(),
             ErrorCode::WarehouseInUse => RefusalCode::WarehouseInUse.as_str(),
@@ -740,21 +766,21 @@ impl ErrorCode {
     /// shares.
     pub fn exit_code(&self) -> i32 {
         match self {
-            ErrorCode::Generic              => 1,
-            ErrorCode::Usage                => 2,
-            ErrorCode::NotAWarehouse        => 3,
-            ErrorCode::Conflict             => 4,
-            ErrorCode::Diverged             => 5,
-            ErrorCode::WarehouseLocked      => 6,
-            ErrorCode::StoreLocked          => 6,
-            ErrorCode::ServeLocked          => 6,
-            ErrorCode::OutOfScope           => 7,
+            ErrorCode::Generic => 1,
+            ErrorCode::Usage => 2,
+            ErrorCode::NotAWarehouse => 3,
+            ErrorCode::Conflict => 4,
+            ErrorCode::Diverged => 5,
+            ErrorCode::WarehouseLocked => 6,
+            ErrorCode::StoreLocked => 6,
+            ErrorCode::ServeLocked => 6,
+            ErrorCode::OutOfScope => 7,
             ErrorCode::ScopePathTypeChanged => 8,
-            ErrorCode::SparseWorkspace      => 9,
-            ErrorCode::OutOfScopeConflict   => 10,
-            ErrorCode::NonOriginRemote      => 11,
-            ErrorCode::NarrowUnclean        => 12,
-            ErrorCode::ScopePruneBlocked    => 13,
+            ErrorCode::SparseWorkspace => 9,
+            ErrorCode::OutOfScopeConflict => 10,
+            ErrorCode::NonOriginRemote => 11,
+            ErrorCode::NarrowUnclean => 12,
+            ErrorCode::ScopePruneBlocked => 13,
             ErrorCode::ChunkedTransportUnsupported => 14,
             ErrorCode::OversizedTransportUnsupported => 15,
             ErrorCode::CommitPaginationUnsupported => 16,
@@ -824,179 +850,251 @@ impl ErrorCode {
     pub fn description(&self) -> &'static str {
         match self {
             ErrorCode::Generic => "Anything without a more specific classification yet",
-            ErrorCode::Usage =>
+            ErrorCode::Usage => {
                 "The command line could not be parsed (an unknown command, a missing or invalid \
-                 argument)",
+                 argument)"
+            }
             ErrorCode::NotAWarehouse => "The command needs a warehouse; this directory is none",
-            ErrorCode::Conflict =>
-                "Changes to tracked files block the operation, which would write over them; nothing was changed",
-            ErrorCode::Diverged =>
+            ErrorCode::Conflict => {
+                "Changes to tracked files block the operation, which would write over them; nothing was changed"
+            }
+            ErrorCode::Diverged => {
                 "The local pallet and the remote's both hold parcels the other lacks; nothing was \
-                 lifted or lowered",
+                 lifted or lowered"
+            }
             ErrorCode::WarehouseLocked => "Another forklift process holds the warehouse lock",
-            ErrorCode::StoreLocked =>
-                "Another forklift process is maintaining the warehouse's object store (a compaction, an eviction, a redaction's deletion or an index rebuild); run the command again once it finishes",
-            ErrorCode::ServeLocked =>
-                "Another forklift process holds the warehouse root's serve lock (a server serving it, or a gc, full repack or eviction); stop the server or let the operation finish, then run the command again",
-            ErrorCode::OutOfScope => "A path argument is outside a scoped (sparse) bay's scope, or a read needs content the warehouse never fetched",
-            ErrorCode::ScopePathTypeChanged =>
-                "A scoped bay's spine path flipped dir\u{2194}file; scope no longer valid",
-            ErrorCode::SparseWorkspace =>
-                "A whole-tree verb is not supported in a scoped (sparse) bay yet",
-            ErrorCode::OutOfScopeConflict =>
-                "A scoped bay merge hit an out-of-scope entry changed on both sides",
-            ErrorCode::NonOriginRemote =>
-                "A partial (--only or --cache) warehouse was asked to talk to a remote other than its origin, or its origin record is missing or damaged",
-            ErrorCode::NarrowUnclean =>
-                "\"forklift scope narrow\" would delete a subtree that still holds uncommitted work",
-            ErrorCode::ScopePruneBlocked =>
-                "\"forklift scope prune\" would free a path a checkout still materializes",
-            ErrorCode::ChunkedTransportUnsupported =>
+            ErrorCode::StoreLocked => {
+                "Another forklift process is maintaining the warehouse's object store (a compaction, an eviction, a redaction's deletion or an index rebuild); run the command again once it finishes"
+            }
+            ErrorCode::ServeLocked => {
+                "Another forklift process holds the warehouse root's serve lock (a server serving it, or a gc, full repack or eviction); stop the server or let the operation finish, then run the command again"
+            }
+            ErrorCode::OutOfScope => {
+                "A path argument is outside a scoped (sparse) bay's scope, or a read needs content the warehouse never fetched"
+            }
+            ErrorCode::ScopePathTypeChanged => {
+                "A scoped bay's spine path flipped dir\u{2194}file; scope no longer valid"
+            }
+            ErrorCode::SparseWorkspace => {
+                "A whole-tree verb is not supported in a scoped (sparse) bay yet"
+            }
+            ErrorCode::OutOfScopeConflict => {
+                "A scoped bay merge hit an out-of-scope entry changed on both sides"
+            }
+            ErrorCode::NonOriginRemote => {
+                "A partial (--only or --cache) warehouse was asked to talk to a remote other than its origin, or its origin record is missing or damaged"
+            }
+            ErrorCode::NarrowUnclean => {
+                "\"forklift scope narrow\" would delete a subtree that still holds uncommitted work"
+            }
+            ErrorCode::ScopePruneBlocked => {
+                "\"forklift scope prune\" would free a path a checkout still materializes"
+            }
+            ErrorCode::ChunkedTransportUnsupported => {
                 "A chunked large file can't go into a bundle, or is being lifted to a remote \
-                 that doesn't support chunking",
-            ErrorCode::OversizedTransportUnsupported =>
-                "An object predates the size limit and can't be sent to a remote or bundle",
-            ErrorCode::CommitPaginationUnsupported =>
+                 that doesn't support chunking"
+            }
+            ErrorCode::OversizedTransportUnsupported => {
+                "An object predates the size limit and can't be sent to a remote or bundle"
+            }
+            ErrorCode::CommitPaginationUnsupported => {
                 "A lift needs a paginated commit (many objects) and the remote doesn't support \
-                 it yet",
-            ErrorCode::QueryPredicateInvalid =>
-                "A \"forklift query\" predicate is malformed or exceeds a fixed bound",
-            ErrorCode::EmptyHistory =>
-                "\"forklift history\" was asked to walk a pallet that has nothing stacked on it yet",
-            ErrorCode::IncompleteLoad =>
+                 it yet"
+            }
+            ErrorCode::QueryPredicateInvalid => {
+                "A \"forklift query\" predicate is malformed or exceeds a fixed bound"
+            }
+            ErrorCode::EmptyHistory => {
+                "\"forklift history\" was asked to walk a pallet that has nothing stacked on it yet"
+            }
+            ErrorCode::IncompleteLoad => {
                 "\"forklift stack\", \"forklift park\", \"forklift consolidate\" or \"forklift pick\" refused because a \
                  \"forklift load\" that never finished cleanly is still recorded, or a command refused \
-                 because an operation that rewrites the whole staging area was interrupted (\"forklift heal\" finishes or undoes it)",
-            ErrorCode::DurabilityTaint =>
+                 because an operation that rewrites the whole staging area was interrupted (\"forklift heal\" finishes or undoes it)"
+            }
+            ErrorCode::DurabilityTaint => {
                 "A durability taint could not be auto-healed (a vanished, unreadable, or \
-                 corrupt path, or a torn taint record)",
-            ErrorCode::TrustChanged =>
+                 corrupt path, or a torn taint record)"
+            }
+            ErrorCode::TrustChanged => {
                 "A remote's trust anchor is not the one this warehouse holds or the command \
-                 named; the details carry its current value",
-            ErrorCode::RemoteProtocolViolation =>
+                 named; the details carry its current value"
+            }
+            ErrorCode::RemoteProtocolViolation => {
                 "A remote answered with something the protocol never produces; it is \
-                 misbehaving or corrupt, and retrying gets the same answer",
-            ErrorCode::MetaConflict =>
+                 misbehaving or corrupt, and retrying gets the same answer"
+            }
+            ErrorCode::MetaConflict => {
                 "A meta pallet changed differently on both sides at the same path; nothing was \
-                 lifted for it, and \"forklift lower --keep\" resolves each named path",
-            ErrorCode::StagedContentMissing =>
+                 lifted for it, and \"forklift lower --keep\" resolves each named path"
+            }
+            ErrorCode::StagedContentMissing => {
                 "\"forklift stack\" or \"forklift park\" found a staged file whose content the object store no \
-                 longer holds; no parcel was made",
-            ErrorCode::Behind =>
+                 longer holds; no parcel was made"
+            }
+            ErrorCode::Behind => {
                 "Another bay or process moved the pallet past the parcel this bay stands on; \
-                 nothing was moved, and \"forklift shift\" catches the bay up",
-            ErrorCode::TargetNotCovered =>
+                 nothing was moved, and \"forklift shift\" catches the bay up"
+            }
+            ErrorCode::TargetNotCovered => {
                 "\"forklift deliver\" was aimed at a target holding changes the draft has not seen; \
-                 consolidating the target into the draft comes first",
-            ErrorCode::RemoteAhead =>
+                 consolidating the target into the draft comes first"
+            }
+            ErrorCode::RemoteAhead => {
                 "The remote's pallet holds parcels this warehouse has not lowered yet; \
-                 \"forklift lower\" comes first",
-            ErrorCode::PalletNotFound =>
+                 \"forklift lower\" comes first"
+            }
+            ErrorCode::PalletNotFound => {
                 "No pallet of that name exists in this warehouse (or, for \"forklift lower\", on the \
                  remote); \"forklift lower <name>\" brings in the remote's, \"forklift pallet create <name>\" creates a \
-                 new one, \"forklift pallet list --remote\" lists the remote's",
-            ErrorCode::CloneIncomplete =>
+                 new one, \"forklift pallet list --remote\" lists the remote's"
+            }
+            ErrorCode::CloneIncomplete => {
                 "The directory holds a clone that has not finished; running the same \
-                 \"forklift clone\" again resumes it and keeps what was fetched",
-            ErrorCode::OnlyPrefixNotFound =>
-                "A sparse clone's --only path is not a directory in the pallet on the remote",
-            ErrorCode::StagedUploadDiscarded =>
+                 \"forklift clone\" again resumes it and keeps what was fetched"
+            }
+            ErrorCode::OnlyPrefixNotFound => {
+                "A sparse clone's --only path is not a directory in the pallet on the remote"
+            }
+            ErrorCode::StagedUploadDiscarded => {
                 "A lift's commit named an upload the remote no longer holds (discarded or never \
-                 received); running the lift again uploads it afresh",
-            ErrorCode::MirrorIncomplete =>
+                 received); running the lift again uploads it afresh"
+            }
+            ErrorCode::MirrorIncomplete => {
                 "A mirror run left at least one pallet out of step with git; the others went \
-                 through, and each failed pallet's message names its step",
-            ErrorCode::HistoryUnverified =>
+                 through, and each failed pallet's message names its step"
+            }
+            ErrorCode::HistoryUnverified => {
                 "History about to be adopted as a pallet's does not verify against the trust \
                  anchor it was judged against (the one held here, or at first contact the one the \
-                 remote serves); nothing was adopted",
-            ErrorCode::PalletDeletedOnRemote =>
+                 remote serves); nothing was adopted"
+            }
+            ErrorCode::PalletDeletedOnRemote => {
                 "The remote has the pallet only as a tombstone: it was deleted there, and the name \
                  stays reserved for that history; \"forklift pallet restore <name> --remote\" brings it \
-                 back, \"forklift lift --recreate\" re-creates it from work that descends from it",
-            ErrorCode::CacheMiss =>
+                 back, \"forklift lift --recreate\" re-creates it from work that descends from it"
+            }
+            ErrorCode::CacheMiss => {
                 "A cache warehouse does not hold content the command reads, and could not reach its \
-                 origin to fetch it; the command works once the origin can be reached",
-            ErrorCode::OriginMovePending =>
+                 origin to fetch it; the command works once the origin can be reached"
+            }
+            ErrorCode::OriginMovePending => {
                 "A move of a partial warehouse's origin has not finished; \"forklift remote move <url>\" \
-                 finishes it, \"forklift remote abort\" abandons one that has not started rewriting",
-            ErrorCode::OriginMoveIncomplete =>
+                 finishes it, \"forklift remote abort\" abandons one that has not started rewriting"
+            }
+            ErrorCode::OriginMoveIncomplete => {
                 "The server a partial warehouse's origin was to move to lacks content the warehouse \
                  relies on its origin to hold; the origin was left where it was, and copying the old \
-                 server's warehouse to the new one, server-side, lets the move run again",
-            ErrorCode::ConfirmationRequired =>
+                 server's warehouse to the new one, server-side, lets the move run again"
+            }
+            ErrorCode::ConfirmationRequired => {
                 "A destructive command had something to destroy (for lower, a resolution named \
                  theirs) and was run without its confirmation: --confirm, or for office accept-regenesis, \
                  --drop-office naming the office head it would drop. It showed what it would destroy, changed \
-                 nothing, and running it again with that confirmation destroys it",
-            ErrorCode::WarehouseFormatOlder =>
-                "The warehouse is in an older format than this build reads; \"forklift upgrade\" moves it to this one",
-            ErrorCode::WarehouseFormatNewer =>
-                "The warehouse is in a newer format than this build reads; update this binary",
-            ErrorCode::WarehouseUpgradeIncomplete =>
-                "An upgrade of the warehouse did not finish, and every other command refuses; \"forklift upgrade\" resumes it",
-            ErrorCode::WarehouseUpgradeRunning =>
-                "Another process is upgrading the warehouse right now; run the command again once it finishes",
-            ErrorCode::WarehouseLeaseMissing =>
-                "The warehouse's format lease file is missing and this user cannot create it; create it, or restore write access",
-            ErrorCode::WarehouseInUse =>
-                "An upgrade found the warehouse open in another process; let it finish, then run the upgrade again",
-            ErrorCode::HeadNotMaterializable =>
-                "The remote's head of the pallet holds an entry named like the warehouse's metadata folder, so it cannot be checked out; nothing was changed",
-            ErrorCode::MergeConflicts =>
-                "Lowering merged the remote's diverged head in, and the merge conflicts; the consolidation is left in progress",
-            ErrorCode::RedactionBlocked =>
-                "The object to redact is named by a meta pallet's history, which is never rewritten, so it cannot be removed; nothing was recorded",
-            ErrorCode::ContentRedacted =>
-                "A pallet head would have named a file whose content is redacted, or a load, park, merge or pick would have brought it into the bay, and nothing was written; or a read needed content that a redaction applied in this warehouse removed",
-            ErrorCode::HeadNamesContent =>
-                "The object to redact is in a pallet head; take the file out of that head first. Nothing was recorded",
-            ErrorCode::ContentWithheld =>
-                "The remote's host withholds content the command needed (a takedown, not a redaction), so the remote neither serves nor takes it, or refused to move a pallet whose new history names a withheld chunked file it cannot judge; a copy this warehouse holds is kept",
-            ErrorCode::RemoteHistoryIncomplete =>
-                "The remote refused to move a pallet because part of the new head's history is absent there or unreadable, even after the lift negotiated and uploaded again; nothing moved",
-            ErrorCode::RefDamaged =>
-                "A pallet ref is lost or damaged: its file holds no parcel hash, or it is missing while a checkout stands on that pallet, or the office pallet's ref is missing beside a held trust file. Nothing was changed; heal rebuilds a working pallet's ref from what the bays, the ref's own bytes and its copy still name, or lists what it found, and lower takes a missing office from a remote that holds it",
-            ErrorCode::FetchScopeDamaged =>
-                "A sparse warehouse's fetch scope is lost or damaged, and heal could not rebuild it from the checkouts' scopes alone. Nothing was changed; heal --fetch-scope sets it, fetching what the history there lacks",
-            ErrorCode::TombstonesDamaged =>
-                "A served warehouse's record of its deleted pallets is lost or damaged (forklift-server's tombstone list or served mark, or a pallet item in an AWS head's table), so which deleted pallets' heads it keeps cannot be told. Nothing was changed, and no sweep that frees history starts there; its operator repairs it: with forklift-server tombstone repair while it is not served, or by restoring the item on the AWS head",
-            ErrorCode::WithheldDamaged =>
-                "A served warehouse's record of withheld content is lost or damaged, so what its head withholds cannot be told. Nothing was served or changed; its operator repairs it with forklift-server withhold repair while it is not served",
-            ErrorCode::ObjectUnreadable =>
-                "An object could not be read: no file holds it, its loose file is corrupt, or the only pack index that names it is damaged or has lost its data file. Nothing was changed; heal rebuilds a damaged index from its data file, or names what is lost when history still reaches it",
-            ErrorCode::ObjectsLost =>
-                "Heal found objects the history or staged content reaches that no file holds, that only a corrupt loose file holds, or that only a pack index it could not rebuild names, and that heal could not store again from the working tree. Nothing was claimed repaired for them; unload the paths it names when only staged content reaches them, or else restore them from a backup or a copy that holds them",
-            ErrorCode::SealedDamaged =>
-                "The sealed-object record, of the objects the warehouse holds by hash alone, does not parse. Nothing was changed; heal rebuilds it from the part before the damage, unless another version wrote it or a whole frame does not read",
-            ErrorCode::UnavailableDamaged =>
-                "The record of content the warehouse cannot get, left out because a remote's host withholds it, does not parse. Nothing was changed; heal rebuilds it from the entries that still read, unless a newer version wrote it",
-            ErrorCode::OriginDamaged =>
-                "The origin record, of the remote a partial warehouse was cloned from, does not parse or holds anything but one URL. Nothing was changed; remote move records it again, after checking that server holds what the warehouse lacks",
-            ErrorCode::FetchScopeStray =>
-                "A warehouse that is not sparse holds a fetch scope, which only a sparse warehouse is given, so what it fetched cannot be told. Nothing was changed; deleting the file ends it",
-            ErrorCode::ObjectKindMismatch =>
-                "The remote refused to move a pallet because the new head's history names an object as a kind it is not: a file entry's object is not a blob, or not a recipe at a chunked entry, or a recipe's chunk is not a chunk. The history is malformed and no upload changes it; nothing moved",
-            ErrorCode::BayPositionDamaged =>
-                "The bay's position, the pallet it stands on and the parcel its files stand on, is missing or does not parse. Nothing was changed; heal rebuilds it from its copy or from an interrupted operation, and otherwise lists the pallets for heal --position to put the bay on",
-            ErrorCode::ConfigDamaged =>
-                "A configuration file holds bytes that are not text or that TOML never allows, or it was cut short. Nothing was changed; in the warehouse's own file heal names what mending it would drop, and heal --config keeps every entry the damage provably spared, after setting the damaged bytes aside",
-            ErrorCode::InventoryDamaged =>
-                "The inventory metadata, the set of directories with staged content, does not parse, it is missing while the staging area still holds shards, or a link or folder stands in its place (remove it first). Nothing was changed; heal rebuilds it from the directories the working tree, the bay's base and an interrupted operation name, and heal --inventory writes it even when some staged shard matches none of them",
-            ErrorCode::CheckoutScopeDamaged =>
-                "A checkout's scope, the paths it holds, is missing, does not parse, or names no path where one is required. Nothing was changed; heal restores it from the copy beside it when run in that checkout, and otherwise names heal --scope for the paths the checkout held",
-            ErrorCode::MergeStateDamaged =>
-                "A bay's record of the consolidation or pick in progress there, its state file or a consolidation's out-of-scope skeleton, is not a file, is not text, is cut short or garbled, does not match its digest, or is missing beside a consolidation. Nothing was changed; abort --keep-files run in that bay drops a damaged state file and leaves every file as it is, and abort abandons a merge whose skeleton is damaged",
-            ErrorCode::TrustDamaged =>
-                "The warehouse's trust file is missing while the office pallet is born or its copy stands, so trust was established and its anchor is gone, or what stands at its path is not a file, or it does not parse, or its version entry names an older version, which this version does not read, or it does not verify the office pallet while its copy does; beside a born office pallet a server's first serve also refuses with it a trust file that does not verify the office pallet while no copy does, and a copy that differs from the trust file, except a server's re-genesis standing in both files over the office head, which has its own code. Nothing was changed; heal restores it from its copy where the copy is usable, once whatever stands at its path that is not a file is moved aside. Where the trust file or its copy holds an anchor that does not verify the office, restore the warehouse from a backup, clone a client's warehouse again, or start in another folder, since nothing tells whether the anchor or the office changed; where nothing reads as an anchor, restore the trust file from a backup this version reads, or on a client move the trust file and its copy aside and lower from a remote you trust; where heal could not judge the two files, what kept it is said when heal runs",
-            ErrorCode::SignatureDamaged =>
-                "A parcel's stored signature, in its sidecar or a signature table, cannot be read, does not parse, or names a format version this Forklift does not read, so what signed the parcel cannot be told. Restore the warehouse's objects from a backup, or clone it again from a remote that holds the parcel",
-            ErrorCode::SignatureMissing =>
-                "A parcel stacked after trust was established carries no signature. A lost signature and a stripped one look alike, so the warehouse may have been tampered with",
-            ErrorCode::UndoUnfinished =>
-                "A stack, a park or a move to another pallet or head met an undo that stopped before it finished: the bay stands where it stood before the undone operation, but the consolidation or pick that operation completed is not in progress again yet. The bay was not moved; running undo again finishes it and puts the merge back in progress",
-            ErrorCode::ResetUnvouchedHead =>
+                 nothing, and running it again with that confirmation destroys it"
+            }
+            ErrorCode::WarehouseFormatOlder => {
+                "The warehouse is in an older format than this build reads; \"forklift upgrade\" moves it to this one"
+            }
+            ErrorCode::WarehouseFormatNewer => {
+                "The warehouse is in a newer format than this build reads; update this binary"
+            }
+            ErrorCode::WarehouseUpgradeIncomplete => {
+                "An upgrade of the warehouse did not finish, and every other command refuses; \"forklift upgrade\" resumes it"
+            }
+            ErrorCode::WarehouseUpgradeRunning => {
+                "Another process is upgrading the warehouse right now; run the command again once it finishes"
+            }
+            ErrorCode::WarehouseLeaseMissing => {
+                "The warehouse's format lease file is missing and this user cannot create it; create it, or restore write access"
+            }
+            ErrorCode::WarehouseInUse => {
+                "An upgrade found the warehouse open in another process; let it finish, then run the upgrade again"
+            }
+            ErrorCode::HeadNotMaterializable => {
+                "The remote's head of the pallet holds an entry named like the warehouse's metadata folder, so it cannot be checked out; nothing was changed"
+            }
+            ErrorCode::MergeConflicts => {
+                "Lowering merged the remote's diverged head in, and the merge conflicts; the consolidation is left in progress"
+            }
+            ErrorCode::RedactionBlocked => {
+                "The object to redact is named by a meta pallet's history, which is never rewritten, so it cannot be removed; nothing was recorded"
+            }
+            ErrorCode::ContentRedacted => {
+                "A pallet head would have named a file whose content is redacted, or a load, park, merge or pick would have brought it into the bay, and nothing was written; or a read needed content that a redaction applied in this warehouse removed"
+            }
+            ErrorCode::HeadNamesContent => {
+                "The object to redact is in a pallet head; take the file out of that head first. Nothing was recorded"
+            }
+            ErrorCode::ContentWithheld => {
+                "The remote's host withholds content the command needed (a takedown, not a redaction), so the remote neither serves nor takes it, or refused to move a pallet whose new history names a withheld chunked file it cannot judge; a copy this warehouse holds is kept"
+            }
+            ErrorCode::RemoteHistoryIncomplete => {
+                "The remote refused to move a pallet because part of the new head's history is absent there or unreadable, even after the lift negotiated and uploaded again; nothing moved"
+            }
+            ErrorCode::RefDamaged => {
+                "A pallet ref is lost or damaged: its file holds no parcel hash, or it is missing while a checkout stands on that pallet, or the office pallet's ref is missing beside a held trust file. Nothing was changed; heal rebuilds a working pallet's ref from what the bays, the ref's own bytes and its copy still name, or lists what it found, and lower takes a missing office from a remote that holds it"
+            }
+            ErrorCode::FetchScopeDamaged => {
+                "A sparse warehouse's fetch scope is lost or damaged, and heal could not rebuild it from the checkouts' scopes alone. Nothing was changed; heal --fetch-scope sets it, fetching what the history there lacks"
+            }
+            ErrorCode::TombstonesDamaged => {
+                "A served warehouse's record of its deleted pallets is lost or damaged (forklift-server's tombstone list or served mark, or a pallet item in an AWS head's table), so which deleted pallets' heads it keeps cannot be told. Nothing was changed, and no sweep that frees history starts there; its operator repairs it: with forklift-server tombstone repair while it is not served, or by restoring the item on the AWS head"
+            }
+            ErrorCode::WithheldDamaged => {
+                "A served warehouse's record of withheld content is lost or damaged, so what its head withholds cannot be told. Nothing was served or changed; its operator repairs it with forklift-server withhold repair while it is not served"
+            }
+            ErrorCode::ObjectUnreadable => {
+                "An object could not be read: no file holds it, its loose file is corrupt, or the only pack index that names it is damaged or has lost its data file. Nothing was changed; heal rebuilds a damaged index from its data file, or names what is lost when history still reaches it"
+            }
+            ErrorCode::ObjectsLost => {
+                "Heal found objects the history or staged content reaches that no file holds, that only a corrupt loose file holds, or that only a pack index it could not rebuild names, and that heal could not store again from the working tree. Nothing was claimed repaired for them; unload the paths it names when only staged content reaches them, or else restore them from a backup or a copy that holds them"
+            }
+            ErrorCode::SealedDamaged => {
+                "The sealed-object record, of the objects the warehouse holds by hash alone, does not parse. Nothing was changed; heal rebuilds it from the part before the damage, unless another version wrote it or a whole frame does not read"
+            }
+            ErrorCode::UnavailableDamaged => {
+                "The record of content the warehouse cannot get, left out because a remote's host withholds it, does not parse. Nothing was changed; heal rebuilds it from the entries that still read, unless a newer version wrote it"
+            }
+            ErrorCode::OriginDamaged => {
+                "The origin record, of the remote a partial warehouse was cloned from, does not parse or holds anything but one URL. Nothing was changed; remote move records it again, after checking that server holds what the warehouse lacks"
+            }
+            ErrorCode::FetchScopeStray => {
+                "A warehouse that is not sparse holds a fetch scope, which only a sparse warehouse is given, so what it fetched cannot be told. Nothing was changed; deleting the file ends it"
+            }
+            ErrorCode::ObjectKindMismatch => {
+                "The remote refused to move a pallet because the new head's history names an object as a kind it is not: a file entry's object is not a blob, or not a recipe at a chunked entry, or a recipe's chunk is not a chunk. The history is malformed and no upload changes it; nothing moved"
+            }
+            ErrorCode::BayPositionDamaged => {
+                "The bay's position, the pallet it stands on and the parcel its files stand on, is missing or does not parse. Nothing was changed; heal rebuilds it from its copy or from an interrupted operation, and otherwise lists the pallets for heal --position to put the bay on"
+            }
+            ErrorCode::ConfigDamaged => {
+                "A configuration file holds bytes that are not text or that TOML never allows, or it was cut short. Nothing was changed; in the warehouse's own file heal names what mending it would drop, and heal --config keeps every entry the damage provably spared, after setting the damaged bytes aside"
+            }
+            ErrorCode::InventoryDamaged => {
+                "The inventory metadata, the set of directories with staged content, does not parse, it is missing while the staging area still holds shards, or a link or folder stands in its place (remove it first). Nothing was changed; heal rebuilds it from the directories the working tree, the bay's base and an interrupted operation name, and heal --inventory writes it even when some staged shard matches none of them"
+            }
+            ErrorCode::CheckoutScopeDamaged => {
+                "A checkout's scope, the paths it holds, is missing, does not parse, or names no path where one is required. Nothing was changed; heal restores it from the copy beside it when run in that checkout, and otherwise names heal --scope for the paths the checkout held"
+            }
+            ErrorCode::MergeStateDamaged => {
+                "A bay's record of the consolidation or pick in progress there, its state file or a consolidation's out-of-scope skeleton, is not a file, is not text, is cut short or garbled, does not match its digest, or is missing beside a consolidation. Nothing was changed; abort --keep-files run in that bay drops a damaged state file and leaves every file as it is, and abort abandons a merge whose skeleton is damaged"
+            }
+            ErrorCode::TrustDamaged => {
+                "The warehouse's trust file is missing while the office pallet is born or its copy stands, so trust was established and its anchor is gone, or what stands at its path is not a file, or it does not parse, or its version entry names an older version, which this version does not read, or it does not verify the office pallet while its copy does; beside a born office pallet a server's first serve also refuses with it a trust file that does not verify the office pallet while no copy does, and a copy that differs from the trust file, except a server's re-genesis standing in both files over the office head, which has its own code. Nothing was changed; heal restores it from its copy where the copy is usable, once whatever stands at its path that is not a file is moved aside. Where the trust file or its copy holds an anchor that does not verify the office, restore the warehouse from a backup, clone a client's warehouse again, or start in another folder, since nothing tells whether the anchor or the office changed; where nothing reads as an anchor, restore the trust file from a backup this version reads, or on a client move the trust file and its copy aside and lower from a remote you trust; where heal could not judge the two files, what kept it is said when heal runs"
+            }
+            ErrorCode::SignatureDamaged => {
+                "A parcel's stored signature, in its sidecar or a signature table, cannot be read, does not parse, or names a format version this Forklift does not read, so what signed the parcel cannot be told. Restore the warehouse's objects from a backup, or clone it again from a remote that holds the parcel"
+            }
+            ErrorCode::SignatureMissing => {
+                "A parcel stacked after trust was established carries no signature. A lost signature and a stripped one look alike, so the warehouse may have been tampered with"
+            }
+            ErrorCode::UndoUnfinished => {
+                "A stack, a park or a move to another pallet or head met an undo that stopped before it finished: the bay stands where it stood before the undone operation, but the consolidation or pick that operation completed is not in progress again yet. The bay was not moved; running undo again finishes it and puts the merge back in progress"
+            }
+            ErrorCode::ResetUnvouchedHead => {
                 "A lift would send this warehouse's trust reset to a remote holding a pallet head the reset is not found to vouch for, which would leave that head outside trust. Nothing was lifted; where a new clone of the remote verifies, a reset made there, with its pallets lowered, vouches for it"
+            }
         }
     }
 
@@ -1098,10 +1196,17 @@ pub struct ForkliftError {
 impl ForkliftError {
     /// A classified error with a next step. A blank step is none, as for a refusal.
     #[track_caller]
-    pub fn new(code: ErrorCode, message: impl Into<String>, next_step: impl Into<String>) -> ForkliftError {
+    pub fn new(
+        code: ErrorCode,
+        message: impl Into<String>,
+        next_step: impl Into<String>,
+    ) -> ForkliftError {
         let (message, next_step) = (message.into(), next_step.into());
-        debug_assert!(!forklift_core::error::restates_next_step(&message, &next_step),
-                      "An error's message restates its next step: {:?}", message);
+        debug_assert!(
+            !forklift_core::error::restates_next_step(&message, &next_step),
+            "An error's message restates its next step: {:?}",
+            message
+        );
         ForkliftError {
             code,
             message,
@@ -1160,7 +1265,12 @@ pub fn empty_history(message: impl Into<String>) -> String {
 impl From<String> for ForkliftError {
     fn from(message: String) -> ForkliftError {
         if let Some(human) = message.strip_prefix(EMPTY_HISTORY_SENTINEL) {
-            return ForkliftError { code: ErrorCode::EmptyHistory, message: human.to_string(), next_step: None, details: None };
+            return ForkliftError {
+                code: ErrorCode::EmptyHistory,
+                message: human.to_string(),
+                next_step: None,
+                details: None,
+            };
         }
 
         ForkliftError::from(CoreError::from(message))
@@ -1202,7 +1312,8 @@ fn standing_taint_warning_text(mode: OutputMode, gate_message: &str) -> String {
         OutputMode::Human => format!(
             "Warning: {} Left standing by automatic background maintenance; the command above \
              already completed successfully. {}",
-            forklift_core::error::sanitize_lines(gate_message), heal_utils::DURABILITY_TAINT_NEXT_STEP
+            forklift_core::error::sanitize_lines(gate_message),
+            heal_utils::DURABILITY_TAINT_NEXT_STEP
         ),
         OutputMode::Json => warning_envelope(
             heal_utils::CODE_DURABILITY_TAINT,
@@ -1234,8 +1345,7 @@ pub const CODE_MAINTENANCE_UNAVAILABLE: &str = "maintenance_unavailable";
 /// It is worded to read correctly in **both** modes, because the `Human` arm prints it too. An
 /// earlier draft said "resolve what the message names", which is a field a `--json` consumer can
 /// look up and a human reader has never heard of.
-pub const MAINTENANCE_UNAVAILABLE_NEXT_STEP: &str =
-    "Resolve the reported cause; packing resumes on the next mutating command. The command's \
+pub const MAINTENANCE_UNAVAILABLE_NEXT_STEP: &str = "Resolve the reported cause; packing resumes on the next mutating command. The command's \
      own work is unaffected.";
 
 /// Surface background auto-maintenance that could not run at all
@@ -1265,7 +1375,8 @@ fn maintenance_unavailable_warning_text(mode: OutputMode, error: &str) -> String
     match mode {
         OutputMode::Human => format!(
             "Warning: background object-store maintenance was skipped. {} {}",
-            forklift_core::error::sanitize_lines(error), MAINTENANCE_UNAVAILABLE_NEXT_STEP
+            forklift_core::error::sanitize_lines(error),
+            MAINTENANCE_UNAVAILABLE_NEXT_STEP
         ),
         OutputMode::Json => warning_envelope(
             CODE_MAINTENANCE_UNAVAILABLE,
@@ -1283,8 +1394,7 @@ pub const CODE_WITHHELD_INTAKE_FAILED: &str = "withheld_intake_failed";
 /// What to do about [`CODE_WITHHELD_INTAKE_FAILED`]. The ref update went ahead without the digest;
 /// a later lift that uploads history sends the recipe again, while one that finds the remote up to
 /// date sends nothing.
-pub const WITHHELD_INTAKE_FAILED_NEXT_STEP: &str =
-    "Resolve the reported cause; the next lift that carries new history sends the recipe again. The \
+pub const WITHHELD_INTAKE_FAILED_NEXT_STEP: &str = "Resolve the reported cause; the next lift that carries new history sends the recipe again. The \
      lift's own result stands.";
 
 /// Surface a withheld recipe the remote's digest intake did not take, on the stderr side-channel
@@ -1311,9 +1421,15 @@ fn withheld_intake_failed_warning_text(mode: OutputMode, error: &str) -> String 
     match mode {
         OutputMode::Human => format!(
             "Warning: the remote's host could not be given a withheld recipe it lacks. {} {}",
-            forklift_core::error::sanitize_lines(error), WITHHELD_INTAKE_FAILED_NEXT_STEP
+            forklift_core::error::sanitize_lines(error),
+            WITHHELD_INTAKE_FAILED_NEXT_STEP
         ),
-        OutputMode::Json => warning_envelope(CODE_WITHHELD_INTAKE_FAILED, error, WITHHELD_INTAKE_FAILED_NEXT_STEP, None),
+        OutputMode::Json => warning_envelope(
+            CODE_WITHHELD_INTAKE_FAILED,
+            error,
+            WITHHELD_INTAKE_FAILED_NEXT_STEP,
+            None,
+        ),
     }
 }
 
@@ -1323,8 +1439,7 @@ pub const CODE_HELD_HEAD_UNRECORDED: &str = "held_head_unrecorded";
 
 /// What to do about [`CODE_HELD_HEAD_UNRECORDED`]. The record only nominates heads for a later
 /// prune to ask the remote about, so the command's own work stands.
-pub const HELD_HEAD_UNRECORDED_NEXT_STEP: &str =
-    "Resolve the reported cause; a held-heads record that does not parse can be removed, and the \
+pub const HELD_HEAD_UNRECORDED_NEXT_STEP: &str = "Resolve the reported cause; a held-heads record that does not parse can be removed, and the \
      next lift, lower or clone starts a new one. The command's own work is unaffected.";
 
 /// Surface a remote head left out of the held-heads record, on the stderr side-channel the other
@@ -1338,9 +1453,12 @@ fn held_head_unrecorded_warning_text(mode: OutputMode, error: &str) -> String {
     match mode {
         OutputMode::Human => format!(
             "Warning: the remote head was not recorded for a later prune. {} {}",
-            forklift_core::error::sanitize_lines(error), HELD_HEAD_UNRECORDED_NEXT_STEP
+            forklift_core::error::sanitize_lines(error),
+            HELD_HEAD_UNRECORDED_NEXT_STEP
         ),
-        OutputMode::Json => warning_envelope(CODE_HELD_HEAD_UNRECORDED, error, HELD_HEAD_UNRECORDED_NEXT_STEP, None),
+        OutputMode::Json => {
+            warning_envelope(CODE_HELD_HEAD_UNRECORDED, error, HELD_HEAD_UNRECORDED_NEXT_STEP, None)
+        }
     }
 }
 
@@ -1349,8 +1467,7 @@ fn held_head_unrecorded_warning_text(mode: OutputMode, error: &str) -> String {
 pub const CODE_REDACTIONS_UNSETTLED: &str = "redactions_unsettled";
 
 /// What to do about [`CODE_REDACTIONS_UNSETTLED`].
-pub const REDACTIONS_UNSETTLED_NEXT_STEP: &str =
-    "Run \"forklift redact apply\" once any cause named is resolved: it applies what the remote reports \
+pub const REDACTIONS_UNSETTLED_NEXT_STEP: &str = "Run \"forklift redact apply\" once any cause named is resolved: it applies what the remote reports \
      applied and deletes the copies. The warning leaves the command's own outcome as it was.";
 
 /// Surface a lower or clone that could not settle its remote's applied redactions, on the stderr
@@ -1364,9 +1481,12 @@ fn redactions_unsettled_warning_text(mode: OutputMode, error: &str) -> String {
     match mode {
         OutputMode::Human => format!(
             "Warning: {} {}",
-            forklift_core::error::sanitize_lines(error), REDACTIONS_UNSETTLED_NEXT_STEP
+            forklift_core::error::sanitize_lines(error),
+            REDACTIONS_UNSETTLED_NEXT_STEP
         ),
-        OutputMode::Json => warning_envelope(CODE_REDACTIONS_UNSETTLED, error, REDACTIONS_UNSETTLED_NEXT_STEP, None),
+        OutputMode::Json => {
+            warning_envelope(CODE_REDACTIONS_UNSETTLED, error, REDACTIONS_UNSETTLED_NEXT_STEP, None)
+        }
     }
 }
 
@@ -1387,10 +1507,16 @@ fn holds_unanswered_warning_text(mode: OutputMode, pallet: &str, error: &str) ->
     match mode {
         OutputMode::Human => format!(
             "Warning: recorded heads of pallet \"{}\" were not confirmed by the remote. {} {}",
-            forklift_core::error::sanitize(pallet), forklift_core::error::sanitize_lines(error), next_step
+            forklift_core::error::sanitize(pallet),
+            forklift_core::error::sanitize_lines(error),
+            next_step
         ),
-        OutputMode::Json => warning_envelope(CODE_HOLDS_UNANSWERED, error, next_step,
-                                             Some(&serde_json::json!({ "pallet": pallet }))),
+        OutputMode::Json => warning_envelope(
+            CODE_HOLDS_UNANSWERED,
+            error,
+            next_step,
+            Some(&serde_json::json!({ "pallet": pallet })),
+        ),
     }
 }
 
@@ -1408,7 +1534,10 @@ pub fn warn_pallets_unvouched(pallets: &[String]) {
 
 /// The pure half of [`warn_pallets_unvouched`], asserted in both modes without capturing stderr.
 fn pallets_unvouched_warning_text(mode: OutputMode, pallets: &[String]) -> String {
-    let names: Vec<String> = pallets.iter().map(|pallet| format!("\"{}\"", forklift_core::error::sanitize(pallet))).collect();
+    let names: Vec<String> = pallets
+        .iter()
+        .map(|pallet| format!("\"{}\"", forklift_core::error::sanitize(pallet)))
+        .collect();
     let message = format!(
         "The trust anchor this warehouse now holds does not vouch for the history of pallet(s) {}, \
         or it could not be read to judge it. Each stays as it is, but taking its history into \
@@ -1422,7 +1551,10 @@ fn pallets_unvouched_warning_text(mode: OutputMode, pallets: &[String]) -> Strin
     match mode {
         OutputMode::Human => format!("Warning: {} {}", message, next_step),
         OutputMode::Json => warning_envelope(
-            CODE_PALLETS_UNVOUCHED, &message, next_step, Some(&serde_json::json!({ "pallets": pallets })),
+            CODE_PALLETS_UNVOUCHED,
+            &message,
+            next_step,
+            Some(&serde_json::json!({ "pallets": pallets })),
         ),
     }
 }
@@ -1441,7 +1573,10 @@ pub fn warn_meta_unvouched(pallets: &[String]) {
 
 /// The pure half of [`warn_meta_unvouched`], asserted in both modes without capturing stderr.
 fn meta_unvouched_warning_text(mode: OutputMode, pallets: &[String]) -> String {
-    let names: Vec<String> = pallets.iter().map(|pallet| format!("\"{}\"", forklift_core::error::sanitize(pallet))).collect();
+    let names: Vec<String> = pallets
+        .iter()
+        .map(|pallet| format!("\"{}\"", forklift_core::error::sanitize(pallet)))
+        .collect();
     let message = format!(
         "The trust anchor this warehouse now holds does not vouch for the metadata recorded here \
         before the remote established trust, in {}, or it could not be read to judge it. It stays \
@@ -1453,7 +1588,10 @@ fn meta_unvouched_warning_text(mode: OutputMode, pallets: &[String]) -> String {
     match mode {
         OutputMode::Human => format!("Warning: {} {}", message, next_step),
         OutputMode::Json => warning_envelope(
-            CODE_META_UNVOUCHED, &message, next_step, Some(&serde_json::json!({ "pallets": pallets })),
+            CODE_META_UNVOUCHED,
+            &message,
+            next_step,
+            Some(&serde_json::json!({ "pallets": pallets })),
         ),
     }
 }
@@ -1473,10 +1611,8 @@ fn trust_adopted_warning_text(mode: OutputMode, details: &trust_utils::TrustDeta
     // hostile genesis cannot rewrite the terminal line a human is asked to verify.
     let genesis = forklift_core::error::sanitize(details.current.as_deref().unwrap_or_default());
     let subject = forklift_core::error::sanitize(&details.subject);
-    let message = format!(
-        "FIRST CONTACT with {}: adopted its trust anchor, genesis {}.",
-        subject, genesis
-    );
+    let message =
+        format!("FIRST CONTACT with {}: adopted its trust anchor, genesis {}.", subject, genesis);
     let next_step = format!(
         "Verify that genesis out of band. To check it before anything is fetched, pass \
          --expect {} to clone or lower.",
@@ -1486,7 +1622,10 @@ fn trust_adopted_warning_text(mode: OutputMode, details: &trust_utils::TrustDeta
     match mode {
         OutputMode::Human => format!("Warning: {} {}", message, next_step),
         OutputMode::Json => warning_envelope(
-            trust_utils::WARNING_TRUST_ADOPTED, &message, &next_step, Some(&details.to_value()),
+            trust_utils::WARNING_TRUST_ADOPTED,
+            &message,
+            &next_step,
+            Some(&details.to_value()),
         ),
     }
 }
@@ -1495,7 +1634,12 @@ fn trust_adopted_warning_text(mode: OutputMode, details: &trust_utils::TrustDeta
 /// parses (`lonic_json`, `tool`, `warning`, `message`, `next_step`, and `details` for the codes
 /// that define one) is defined once — including the hand-built fallback for the serializer
 /// failure that cannot actually happen here.
-fn warning_envelope(code: &str, message: &str, next_step: &str, details: Option<&serde_json::Value>) -> String {
+fn warning_envelope(
+    code: &str,
+    message: &str,
+    next_step: &str,
+    details: Option<&serde_json::Value>,
+) -> String {
     // A struct, not `json!`: serde_json's `Map` sorts keys, and the header leads.
     #[derive(Serialize)]
     struct Warning<'a> {
@@ -1508,12 +1652,12 @@ fn warning_envelope(code: &str, message: &str, next_step: &str, details: Option<
         details: Option<&'a serde_json::Value>,
     }
 
-    let envelope = Warning { lonic_json: LONIC_JSON, tool: TOOL, warning: code, message, next_step, details };
+    let envelope =
+        Warning { lonic_json: LONIC_JSON, tool: TOOL, warning: code, message, next_step, details };
 
-    serde_json::to_string(&envelope).unwrap_or_else(|_| format!(
-        "{{\"lonic_json\":{},\"tool\":\"{}\",\"warning\":\"{}\"}}",
-        LONIC_JSON, TOOL, code
-    ))
+    serde_json::to_string(&envelope).unwrap_or_else(|_| {
+        format!("{{\"lonic_json\":{},\"tool\":\"{}\",\"warning\":\"{}\"}}", LONIC_JSON, TOOL, code)
+    })
 }
 
 /// Print a progress or prose line in human mode; do nothing under `--json` (progress
@@ -1536,7 +1680,13 @@ mod tests {
     #[test]
     #[cfg(debug_assertions)]
     fn a_head_error_whose_message_restates_its_step_is_refused() {
-        let restated = || ForkliftError::new(ErrorCode::Behind, "Behind. Run \"forklift shift main\".", "forklift shift main");
+        let restated = || {
+            ForkliftError::new(
+                ErrorCode::Behind,
+                "Behind. Run \"forklift shift main\".",
+                "forklift shift main",
+            )
+        };
         assert!(std::panic::catch_unwind(restated).is_err());
 
         let error = ForkliftError::new(ErrorCode::Behind, "Behind.", "forklift shift main");
@@ -1546,14 +1696,24 @@ mod tests {
     /// A blank step is no recovery: `--json` leaves `next_step` out, as for an error with none.
     #[test]
     fn a_blank_next_step_is_no_next_step() {
-        let refusal = CoreError::refusal(forklift_core::error::RefusalCode::OutOfScope, "It failed.", " ");
+        let refusal =
+            CoreError::refusal(forklift_core::error::RefusalCode::OutOfScope, "It failed.", " ");
         assert_eq!(ForkliftError::from(refusal).next_step, None);
 
-        let refusal = CoreError::refusal(forklift_core::error::RefusalCode::OutOfScope, "It failed.", "forklift lower");
+        let refusal = CoreError::refusal(
+            forklift_core::error::RefusalCode::OutOfScope,
+            "It failed.",
+            "forklift lower",
+        );
         assert_eq!(ForkliftError::from(refusal).next_step.as_deref(), Some("forklift lower"));
 
         assert_eq!(ForkliftError::new(ErrorCode::Generic, "It failed.", " ").next_step, None);
-        assert_eq!(ForkliftError::new(ErrorCode::Generic, "It failed.", "forklift lower").next_step.as_deref(), Some("forklift lower"));
+        assert_eq!(
+            ForkliftError::new(ErrorCode::Generic, "It failed.", "forklift lower")
+                .next_step
+                .as_deref(),
+            Some("forklift lower")
+        );
     }
 
     /// Each closure reason gets its own sentence, and the JSON value names it the same way the
@@ -1571,7 +1731,10 @@ mod tests {
         assert!(out_of_time.contains("one object at a time"));
 
         assert_eq!(serde_json::to_value(BatchLaneClosure::Degraded).unwrap(), "degraded");
-        assert_eq!(serde_json::to_value(BatchLaneClosure::EndpointAbsent).unwrap(), "endpoint_absent");
+        assert_eq!(
+            serde_json::to_value(BatchLaneClosure::EndpointAbsent).unwrap(),
+            "endpoint_absent"
+        );
         assert_eq!(serde_json::to_value(BatchLaneClosure::OutOfTime).unwrap(), "out_of_time");
     }
 
@@ -1582,14 +1745,16 @@ mod tests {
             (0..64).map(|i| (format!("k{:02}", i), i)).collect();
         let value = data_value(&map).ok().expect("a string-keyed map serializes");
         let text = serde_json::to_string(&value).unwrap();
-        let keys: Vec<&str> = text.match_indices("\"k").map(|(at, _)| &text[at + 1..at + 4]).collect();
+        let keys: Vec<&str> =
+            text.match_indices("\"k").map(|(at, _)| &text[at + 1..at + 4]).collect();
         let mut sorted = keys.clone();
         sorted.sort();
         assert_eq!(keys.len(), 64);
         assert_eq!(keys, sorted);
 
         // A map whose keys are not strings cannot be a JSON object: a failure, not `ok: true`.
-        let unserializable: std::collections::HashMap<(u8, u8), u8> = [((1, 2), 3)].into_iter().collect();
+        let unserializable: std::collections::HashMap<(u8, u8), u8> =
+            [((1, 2), 3)].into_iter().collect();
         let error = data_value(&unserializable).err().expect("a non-string key cannot serialize");
         assert_eq!(error.code.as_str(), "error");
         assert_eq!(error.code.exit_code(), 1);
@@ -1617,10 +1782,16 @@ mod tests {
         let error: ForkliftError = framed.into();
         assert_eq!(error.code.as_str(), scope_utils::CODE_OUT_OF_SCOPE);
         assert_eq!(error.code.exit_code(), 7);
-        assert_eq!(error.next_step.as_deref(), Some(
-            "Widen the bay's scope to include the path, or run the command in a full workspace."
-        ));
-        assert!(!error.message.contains('\u{1f}'), "the raw frame must never leak into the message");
+        assert_eq!(
+            error.next_step.as_deref(),
+            Some(
+                "Widen the bay's scope to include the path, or run the command in a full workspace."
+            )
+        );
+        assert!(
+            !error.message.contains('\u{1f}'),
+            "the raw frame must never leak into the message"
+        );
     }
 
     #[test]
@@ -1640,7 +1811,10 @@ mod tests {
 
         assert_eq!(error.code.as_str(), "error"); // ErrorCode::Generic
         assert_eq!(error.message, "a human explanation (Next step: do this)");
-        assert!(!error.message.contains('\u{1f}'), "the raw frame must never leak into the message");
+        assert!(
+            !error.message.contains('\u{1f}'),
+            "the raw frame must never leak into the message"
+        );
     }
 
     #[test]
@@ -1666,7 +1840,8 @@ mod tests {
             assert!(!error.message.contains('\u{1f}'), "message leaks the frame for {:?}", code);
             assert!(
                 !error.next_step.as_deref().unwrap_or_default().contains('\u{1f}'),
-                "next_step leaks the frame for {:?}", code,
+                "next_step leaks the frame for {:?}",
+                code,
             );
         }
     }
@@ -1798,7 +1973,8 @@ mod tests {
         assert_eq!(value["message"], gate_message);
         assert!(
             value["next_step"].as_str().unwrap().contains("forklift heal"),
-            "next_step: {}", value["next_step"]
+            "next_step: {}",
+            value["next_step"]
         );
     }
 
@@ -1810,7 +1986,8 @@ mod tests {
         assert!(human.contains(error) && human.contains("\"main\""), "human text: {}", human);
 
         let value: serde_json::Value =
-            serde_json::from_str(&holds_unanswered_warning_text(OutputMode::Json, "main", error)).unwrap();
+            serde_json::from_str(&holds_unanswered_warning_text(OutputMode::Json, "main", error))
+                .unwrap();
         assert_eq!(value["warning"], "holds_unanswered");
         assert_eq!(value["message"], error);
         assert_eq!(value["details"]["pallet"], "main");
@@ -1825,39 +2002,60 @@ mod tests {
         assert!(human.contains("not recorded for a later prune"), "human text: {}", human);
 
         let value: serde_json::Value =
-            serde_json::from_str(&held_head_unrecorded_warning_text(OutputMode::Json, error)).unwrap();
+            serde_json::from_str(&held_head_unrecorded_warning_text(OutputMode::Json, error))
+                .unwrap();
         assert_eq!(value["warning"], "held_head_unrecorded");
         assert_eq!(value["message"], error);
-        assert!(value["next_step"].as_str().unwrap().contains("unaffected"), "next_step: {}", value["next_step"]);
+        assert!(
+            value["next_step"].as_str().unwrap().contains("unaffected"),
+            "next_step: {}",
+            value["next_step"]
+        );
     }
 
     #[test]
     fn the_withheld_intake_failed_warning_carries_the_cause_in_both_modes() {
-        let error = "The remote refused the withheld recipe 1f2e: 422 The bytes do not hash to 1f2e.";
+        let error =
+            "The remote refused the withheld recipe 1f2e: 422 The bytes do not hash to 1f2e.";
 
         let human = withheld_intake_failed_warning_text(OutputMode::Human, error);
         assert!(human.contains(error), "the human line must carry the cause: {}", human);
         assert!(human.contains("next lift that carries new history"), "human text: {}", human);
 
         let value: serde_json::Value =
-            serde_json::from_str(&withheld_intake_failed_warning_text(OutputMode::Json, error)).unwrap();
+            serde_json::from_str(&withheld_intake_failed_warning_text(OutputMode::Json, error))
+                .unwrap();
         assert_eq!(value["warning"], "withheld_intake_failed");
         assert_eq!(value["message"], error);
-        assert!(value["next_step"].as_str().unwrap().contains("next lift that carries new history"), "next_step: {}", value["next_step"]);
+        assert!(
+            value["next_step"].as_str().unwrap().contains("next lift that carries new history"),
+            "next_step: {}",
+            value["next_step"]
+        );
     }
 
     #[test]
     fn the_redactions_unsettled_warning_carries_the_cause_and_names_redact_apply_in_both_modes() {
-        let error = "The record of applied redactions \"/w/.forklift/redactions-applied\" is of version 2.";
+        let error =
+            "The record of applied redactions \"/w/.forklift/redactions-applied\" is of version 2.";
 
         let human = redactions_unsettled_warning_text(OutputMode::Human, error);
-        assert!(human.contains(error) && human.contains("forklift redact apply"), "human text: {}", human);
+        assert!(
+            human.contains(error) && human.contains("forklift redact apply"),
+            "human text: {}",
+            human
+        );
 
         let value: serde_json::Value =
-            serde_json::from_str(&redactions_unsettled_warning_text(OutputMode::Json, error)).unwrap();
+            serde_json::from_str(&redactions_unsettled_warning_text(OutputMode::Json, error))
+                .unwrap();
         assert_eq!(value["warning"], "redactions_unsettled");
         assert_eq!(value["message"], error);
-        assert!(value["next_step"].as_str().unwrap().contains("forklift redact apply"), "next_step: {}", value["next_step"]);
+        assert!(
+            value["next_step"].as_str().unwrap().contains("forklift redact apply"),
+            "next_step: {}",
+            value["next_step"]
+        );
     }
 
     /// The sibling of the test above, for the second warning on the same channel. The `Human` arm
@@ -1896,9 +2094,8 @@ mod tests {
         // sentence is the same mistake as "message". `warning` alone is exempt: the human line
         // starts "Warning:", so "this warning repeats" points at something visible.
         let lowered = MAINTENANCE_UNAVAILABLE_NEXT_STEP.to_lowercase();
-        let fields: Vec<&String> = value.as_object().unwrap().keys()
-            .filter(|field| field.as_str() != "warning")
-            .collect();
+        let fields: Vec<&String> =
+            value.as_object().unwrap().keys().filter(|field| field.as_str() != "warning").collect();
         assert!(fields.len() >= 3, "the envelope's fields must be in scope: {fields:?}");
 
         for field in fields {
@@ -1918,12 +2115,12 @@ mod tests {
         // true however that helper changed, and would pin nothing at all.
         let expected = ["lonic_json", "message", "next_step", "tool", "warning"];
 
-        for text in [
-            json_text,
-            standing_taint_warning_text(OutputMode::Json, "a taint is standing."),
-        ] {
+        for text in
+            [json_text, standing_taint_warning_text(OutputMode::Json, "a taint is standing.")]
+        {
             let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
-            let mut fields: Vec<&str> = parsed.as_object().unwrap().keys().map(String::as_str).collect();
+            let mut fields: Vec<&str> =
+                parsed.as_object().unwrap().keys().map(String::as_str).collect();
             fields.sort();
             assert_eq!(fields, expected, "documented warning shape changed: {text}");
         }
@@ -1939,19 +2136,31 @@ mod tests {
 
         let hostile = trust_utils::first_contact("http://remote", "abc\u{1b}]0;spoof\u{7}\ndef");
         let human = trust_adopted_warning_text(OutputMode::Human, &hostile);
-        assert!(!human.chars().any(char::is_control), "a remote value reached the terminal raw: {:?}", human);
+        assert!(
+            !human.chars().any(char::is_control),
+            "a remote value reached the terminal raw: {:?}",
+            human
+        );
 
         // The five fields every warning carries, plus `details` for this code — a literal, so a
         // renamed key goes red.
         let json = trust_adopted_warning_text(OutputMode::Json, &details);
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        let mut fields: Vec<&str> = parsed.as_object().unwrap().keys().map(String::as_str).collect();
+        let mut fields: Vec<&str> =
+            parsed.as_object().unwrap().keys().map(String::as_str).collect();
         fields.sort();
-        assert_eq!(fields, ["details", "lonic_json", "message", "next_step", "tool", "warning"], "{json}");
+        assert_eq!(
+            fields,
+            ["details", "lonic_json", "message", "next_step", "tool", "warning"],
+            "{json}"
+        );
         assert_eq!(parsed["warning"], "trust_adopted");
-        assert_eq!(parsed["details"], serde_json::json!({
-            "subject": "http://remote", "current": "abc123", "what_changed": "first_contact",
-        }));
+        assert_eq!(
+            parsed["details"],
+            serde_json::json!({
+                "subject": "http://remote", "current": "abc123", "what_changed": "first_contact",
+            })
+        );
     }
 
     #[test]
@@ -1961,13 +2170,22 @@ mod tests {
         let human = pallets_unvouched_warning_text(OutputMode::Human, &pallets);
         assert!(human.starts_with("Warning: "), "{}", human);
         assert!(human.contains("\"feature\""), "{}", human);
-        assert!(!human.chars().any(char::is_control), "a pallet name reached the terminal raw: {:?}", human);
+        assert!(
+            !human.chars().any(char::is_control),
+            "a pallet name reached the terminal raw: {:?}",
+            human
+        );
 
         let json = pallets_unvouched_warning_text(OutputMode::Json, &pallets);
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        let mut fields: Vec<&str> = parsed.as_object().unwrap().keys().map(String::as_str).collect();
+        let mut fields: Vec<&str> =
+            parsed.as_object().unwrap().keys().map(String::as_str).collect();
         fields.sort();
-        assert_eq!(fields, ["details", "lonic_json", "message", "next_step", "tool", "warning"], "{json}");
+        assert_eq!(
+            fields,
+            ["details", "lonic_json", "message", "next_step", "tool", "warning"],
+            "{json}"
+        );
         assert_eq!(parsed["warning"], "pallets_unvouched");
         assert_eq!(parsed["details"], serde_json::json!({ "pallets": pallets }));
     }
@@ -1980,7 +2198,11 @@ mod tests {
         assert!(human.starts_with("Warning: "), "{}", human);
         assert!(human.contains("\"@haul\""), "{}", human);
         assert!(!human.contains("pallet delete"), "a meta pallet is never deleted: {}", human);
-        assert!(!human.chars().any(char::is_control), "a pallet name reached the terminal raw: {:?}", human);
+        assert!(
+            !human.chars().any(char::is_control),
+            "a pallet name reached the terminal raw: {:?}",
+            human
+        );
 
         let json = meta_unvouched_warning_text(OutputMode::Json, &pallets);
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();

@@ -1,10 +1,10 @@
-use std::path::{Path, PathBuf};
 use crate::error::{CoreError, RefusalCode};
 use crate::globals::{bay_root, forklift_root};
-use crate::util::{file_utils, object_utils};
 use crate::util::scope_utils::PathScope;
 use crate::util::sealed_utils::Tolerated;
 use crate::util::taint_utils::{Checkout, DurablePath};
+use crate::util::{file_utils, object_utils};
+use std::path::{Path, PathBuf};
 
 /// The folder inside the forklift root that holds the *user* pallet ref files (branches).
 /// Each pallet is a file named after the pallet, containing the hash of its head parcel
@@ -250,13 +250,19 @@ pub fn sync_ref_folders() -> Result<(), String> {
                     Ok(entries) => entries,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(error) => {
-                        first.get_or_insert(format!("Error while listing directory \"{}\": {}", folder.to_string_lossy(), error));
+                        first.get_or_insert(format!(
+                            "Error while listing directory \"{}\": {}",
+                            folder.to_string_lossy(),
+                            error
+                        ));
                         continue;
                     }
                 };
                 for entry in entries {
                     // A directory entry's type is the entry's own, never a link's target.
-                    match entry.and_then(|entry| entry.file_type().map(|kind| (kind.is_dir(), entry.path()))) {
+                    match entry.and_then(|entry| {
+                        entry.file_type().map(|kind| (kind.is_dir(), entry.path()))
+                    }) {
                         Ok((true, inner)) => {
                             if let Err(error) = file_utils::fsync_dir_data(&inner) {
                                 if !gone(&inner) {
@@ -267,7 +273,11 @@ pub fn sync_ref_folders() -> Result<(), String> {
                         }
                         Ok((false, _)) => {}
                         Err(error) => {
-                            first.get_or_insert(format!("Error while listing directory \"{}\": {}", folder.to_string_lossy(), error));
+                            first.get_or_insert(format!(
+                                "Error while listing directory \"{}\": {}",
+                                folder.to_string_lossy(),
+                                error
+                            ));
                         }
                     }
                 }
@@ -278,13 +288,19 @@ pub fn sync_ref_folders() -> Result<(), String> {
         // and the folders above it, flushing the device.
         let mut folders = std::collections::BTreeSet::new();
         for name in crate::util::meta_tree::META_PALLET_NAMES {
-            for path in [get_pallet_ref_path(PalletNamespace::Meta, name), get_meta_copy_path(name)] {
+            for path in [get_pallet_ref_path(PalletNamespace::Meta, name), get_meta_copy_path(name)]
+            {
                 if let Some(parent) = path.parent() {
                     folders.insert(parent.to_path_buf());
                 }
             }
         }
-        let roots = [tree, copy_tree, get_namespace_folder(PalletNamespace::Meta), forklift_root().join(FOLDER_NAME_META_COPY_ROOT)];
+        let roots = [
+            tree,
+            copy_tree,
+            get_namespace_folder(PalletNamespace::Meta),
+            forklift_root().join(FOLDER_NAME_META_COPY_ROOT),
+        ];
         for folder in folders.iter().filter(|folder| !roots.contains(folder)) {
             if let Err(error) = file_utils::fsync_dir_data(folder) {
                 if !gone(folder) {
@@ -363,8 +379,17 @@ pub(crate) fn link_on_the_way(path: &Path) -> Result<Option<PathBuf>, String> {
             Ok(metadata) if metadata.file_type().is_symlink() => return Ok(Some(folder)),
             Ok(metadata) if metadata.is_dir() => {}
             Ok(_) => return Ok(None),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
-            Err(e) => return Err(format!("Error while reading \"{}\": {}", folder.to_string_lossy(), e)),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => {
+                return Err(format!("Error while reading \"{}\": {}", folder.to_string_lossy(), e));
+            }
         }
     }
 
@@ -389,16 +414,23 @@ fn behind_link(link: &Path) -> String {
 /// * `Err(String)` - A link stands at a folder on the way, naming it; or `path` or a folder on the
 ///   way could not be read.
 pub fn read_file_state(path: &Path) -> Result<MetaCopyState, String> {
-    let unreadable = |e: std::io::Error| format!("Error while reading \"{}\": {}", path.to_string_lossy(), e);
+    let unreadable =
+        |e: std::io::Error| format!("Error while reading \"{}\": {}", path.to_string_lossy(), e);
 
     if let Some(link) = link_on_the_way(path)? {
-        return Err(format!("Error while reading \"{}\": {}", path.to_string_lossy(), behind_link(&link)));
+        return Err(format!(
+            "Error while reading \"{}\": {}",
+            path.to_string_lossy(),
+            behind_link(&link)
+        ));
     }
 
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(MetaCopyState::Absent),
         Err(e) => Err(unreadable(e)),
-        Ok(metadata) if metadata.is_file() => bytes_or_absent(std::fs::read(path)).map_err(unreadable),
+        Ok(metadata) if metadata.is_file() => {
+            bytes_or_absent(std::fs::read(path)).map_err(unreadable)
+        }
         Ok(_) => Ok(MetaCopyState::Other),
     }
 }
@@ -418,9 +450,8 @@ fn bytes_or_absent(read: std::io::Result<Vec<u8>>) -> std::io::Result<MetaCopySt
 /// The Windows device names. A file whose stem (the text before its first `.`) is one of these
 /// opens the device on Windows, whatever its extension, so no portable name may use one.
 const RESERVED_DEVICE_STEMS: [&str; 22] = [
-    "con", "prn", "aux", "nul",
-    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
-    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
 /// Check one component of a portable name: one path component that means the same file on every
@@ -445,7 +476,8 @@ pub(crate) fn portable_component_problem(component: &str, allowed: &str) -> Opti
         return Some("path components must not start with \"-\"".to_string());
     }
 
-    let is_valid_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == '-';
+    let is_valid_char =
+        |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == '-';
 
     if !component.chars().all(is_valid_char) {
         return Some(format!("only lowercase ASCII letters, digits, {} are allowed", allowed));
@@ -466,7 +498,11 @@ pub(crate) fn portable_component_problem(component: &str, allowed: &str) -> Opti
 
 /// Append the lowercase spelling of `name` to a refusal when lowercasing alone would make it
 /// valid. The spelling is only suggested: a name is never folded to it.
-pub(crate) fn with_lowercase_hint(reason: String, name: &str, is_valid: impl Fn(&str) -> bool) -> String {
+pub(crate) fn with_lowercase_hint(
+    reason: String,
+    name: &str,
+    is_valid: impl Fn(&str) -> bool,
+) -> String {
     let lowered = name.to_ascii_lowercase();
 
     if lowered != name && is_valid(&lowered) {
@@ -494,7 +530,8 @@ pub fn validate_pallet_name(name: &str) -> Result<(), String> {
     match pallet_name_problem(name) {
         None => Ok(()),
         Some(reason) => {
-            let reason = with_lowercase_hint(reason, name, |lowered| pallet_name_problem(lowered).is_none());
+            let reason =
+                with_lowercase_hint(reason, name, |lowered| pallet_name_problem(lowered).is_none());
             Err(format!("\"{}\" is not a valid pallet name: {}", name, reason))
         }
     }
@@ -512,7 +549,8 @@ pub fn pallet_name_problem(name: &str) -> Option<String> {
             return Some("it contains an empty path component".to_string());
         }
 
-        if let Some(reason) = portable_component_problem(component, "\".\", \"_\", \"-\" and \"/\"") {
+        if let Some(reason) = portable_component_problem(component, "\".\", \"_\", \"-\" and \"/\"")
+        {
             return Some(reason);
         }
     }
@@ -552,8 +590,16 @@ pub fn does_pallet_exist(name: &str) -> Result<bool, String> {
     match std::fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() => Ok(true),
         Ok(metadata) if metadata.is_dir() => Ok(false),
-        Err(e) if matches!(e.kind(),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory | std::io::ErrorKind::InvalidFilename) => Ok(false),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::NotADirectory
+                    | std::io::ErrorKind::InvalidFilename
+            ) =>
+        {
+            Ok(false)
+        }
         _ => get_pallet_head_in(PalletNamespace::User, name).map(|head| head.is_some()),
     }
 }
@@ -605,7 +651,12 @@ impl BayPosition {
 /// Why a bay standing on `base` may not move `pallet`, whose head is `head`: see
 /// [`BayPosition::require_current`]. A pallet with no head under a bay standing on a parcel is
 /// not behind but lost: its ref is gone, and [`ref_lost_refusal`] says so.
-pub fn behind_refusal(pallet: &str, base: Option<&str>, head: Option<&str>, operation: &str) -> CoreError {
+pub fn behind_refusal(
+    pallet: &str,
+    base: Option<&str>,
+    head: Option<&str>,
+    operation: &str,
+) -> CoreError {
     if let (Some(base), None) = (base, head) {
         return ref_lost_refusal(pallet, base, operation);
     }
@@ -717,18 +768,28 @@ pub fn pallet_moved_refusal(current: Option<&str>, expected: Option<&str>) -> Co
 /// which the tombstone binds), so it names the deletion and the way back. `offers_drop` is whether
 /// the remote's head has an operator command that drops a tombstone, which the message then names.
 pub fn pallet_deleted_refusal(pallet: &str, head: &str, offers_drop: bool) -> CoreError {
-    deleted_on_remote(pallet, format!(
-        "Pallet \"{}\" was deleted on this remote at {}, and the name stays reserved for that \
+    deleted_on_remote(
+        pallet,
+        format!(
+            "Pallet \"{}\" was deleted on this remote at {}, and the name stays reserved for that \
         history. The next step brings it back; otherwise use another name for new work{}. Nothing \
         was written.",
-        pallet, head, tombstone_drop_clause(pallet, offers_drop)
-    ))
+            pallet,
+            head,
+            tombstone_drop_clause(pallet, offers_drop)
+        ),
+    )
 }
 
 /// The refusal for a creation of user pallet `pallet`, deleted on the remote at `head`: the writer
 /// did not acknowledge the tombstone (`acknowledged` false), or did and the new head does not
 /// descend from its head. `offers_drop` as for [`pallet_deleted_refusal`].
-pub fn pallet_recreation_refusal(pallet: &str, head: &str, acknowledged: bool, offers_drop: bool) -> CoreError {
+pub fn pallet_recreation_refusal(
+    pallet: &str,
+    head: &str,
+    acknowledged: bool,
+    offers_drop: bool,
+) -> CoreError {
     let drop = tombstone_drop_clause(pallet, offers_drop);
     let message = match acknowledged {
         false => format!(
@@ -808,15 +869,22 @@ const HEAL: &str = "forklift heal";
 fn read_position_at(dir: &Path, next_step: &str) -> Result<BayPosition, String> {
     let path = dir.join(FILE_NAME_POSITION);
 
-    let bytes = std::fs::read(&path).map_err(|e| position_damaged(&path, &match e.kind() {
-        std::io::ErrorKind::NotFound => "is missing.".to_string(),
-        _ => format!("cannot be read: {}.", e),
-    }, next_step))?;
+    let bytes = std::fs::read(&path).map_err(|e| {
+        position_damaged(
+            &path,
+            &match e.kind() {
+                std::io::ErrorKind::NotFound => "is missing.".to_string(),
+                _ => format!("cannot be read: {}.", e),
+            },
+            next_step,
+        )
+    })?;
 
     decode_position(&bytes).map_err(|why| match why {
         PositionUnread::Newer(reason) => format!(
             "The bay position file \"{}\" {} This version of Forklift never writes over it.",
-            path.to_string_lossy(), reason
+            path.to_string_lossy(),
+            reason
         ),
         PositionUnread::Damaged(reason) => position_damaged(&path, &reason, next_step),
     })
@@ -831,8 +899,10 @@ pub enum PositionUnread {
 
 /// Decode the position record `bytes`.
 pub fn decode_position(bytes: &[u8]) -> Result<BayPosition, PositionUnread> {
-    let entries = crate::util::record_utils::from_bytes(bytes, POSITION_RECORD, POSITION_VERSION).map_err(|e| {
-        match crate::util::record_utils::written_by_newer(bytes, POSITION_RECORD, POSITION_VERSION) {
+    let entries = crate::util::record_utils::from_bytes(bytes, POSITION_RECORD, POSITION_VERSION)
+        .map_err(|e| {
+        match crate::util::record_utils::written_by_newer(bytes, POSITION_RECORD, POSITION_VERSION)
+        {
             true => PositionUnread::Newer(e.describe()),
             false => PositionUnread::Damaged(e.describe()),
         }
@@ -842,7 +912,8 @@ pub fn decode_position(bytes: &[u8]) -> Result<BayPosition, PositionUnread> {
 
     let [pallet, base] = <[String; 2]>::try_from(entries).map_err(|_| malformed())?;
 
-    validate_pallet_name(&pallet).map_err(|e| PositionUnread::Damaged(format!("names an invalid pallet: {}", e)))?;
+    validate_pallet_name(&pallet)
+        .map_err(|e| PositionUnread::Damaged(format!("names an invalid pallet: {}", e)))?;
 
     let base = match base.as_str() {
         "" => None,
@@ -896,13 +967,20 @@ pub fn read_position_copy_for(checkout: &Checkout) -> PositionCopy {
 
 /// Write the copy of `checkout`'s position to match `position`.
 pub fn write_position_copy_for(checkout: &Checkout, position: &BayPosition) -> Result<(), String> {
-    file_utils::write_file_atomically(&DurablePath::position_copy(checkout), &position_bytes(position))
+    file_utils::write_file_atomically(
+        &DurablePath::position_copy(checkout),
+        &position_bytes(position),
+    )
 }
 
 /// The record bytes of `position`.
 fn position_bytes(position: &BayPosition) -> Vec<u8> {
     let base = position.base.as_deref().unwrap_or("");
-    crate::util::record_utils::to_bytes(POSITION_RECORD, POSITION_VERSION, [position.pallet.as_str(), base])
+    crate::util::record_utils::to_bytes(
+        POSITION_RECORD,
+        POSITION_VERSION,
+        [position.pallet.as_str(), base],
+    )
 }
 
 /// Write the active bay's position (atomically: the pallet and the base change together).
@@ -917,7 +995,8 @@ pub fn write_position(position: &BayPosition) -> Result<(), String> {
 /// Record that the active bay now stands on `head`, the parcel this command just moved `pallet`
 /// to. The ref already holds `head`, so a failure says so (see [`landed_but`]).
 pub fn record_landed(pallet: &str, head: &str) -> Result<(), String> {
-    write_position(&BayPosition::new(pallet, Some(head.to_string()))).map_err(|e| landed_but(pallet, head, &e))
+    write_position(&BayPosition::new(pallet, Some(head.to_string())))
+        .map_err(|e| landed_but(pallet, head, &e))
 }
 
 /// The error for a step that failed after this command moved `pallet` to `head`: the move stands,
@@ -1034,7 +1113,10 @@ pub fn get_meta_pallet_head(name: &str) -> Result<Option<String>, String> {
 ///   meta pallet's ref file is missing while its copy stands (each a [`RefusalCode::RefDamaged`]
 ///   refusal but the first two). Something other than a folder or a link at a folder on the way
 ///   (the ref of a shorter name) reads as unborn: no ref stands below it.
-pub fn get_pallet_head_in(namespace: PalletNamespace, name: &str) -> Result<Option<String>, String> {
+pub fn get_pallet_head_in(
+    namespace: PalletNamespace,
+    name: &str,
+) -> Result<Option<String>, String> {
     validate_pallet_name(name)?;
 
     let path = get_pallet_ref_path(namespace, name);
@@ -1113,16 +1195,23 @@ pub fn get_pallet_head_in(namespace: PalletNamespace, name: &str) -> Result<Opti
     let copy_read = copy_state.is_ok();
     let (copy_said, copy_step) = match copy_state {
         Ok(MetaCopyState::Absent) => return Ok(None),
-        Ok(MetaCopyState::Other) if std::fs::symlink_metadata(&copy_path).is_ok_and(|metadata| metadata.is_dir()) => return Ok(None),
+        Ok(MetaCopyState::Other)
+            if std::fs::symlink_metadata(&copy_path).is_ok_and(|metadata| metadata.is_dir()) =>
+        {
+            return Ok(None);
+        }
         Ok(MetaCopyState::Other) => (
             format!("something that is not a file stands at its copy's path (\"{}\")", shown),
             blocked_copy_step(name, RERUN),
         ),
-        Ok(MetaCopyState::Bytes(bytes)) if parse_ref_bytes(&bytes).is_some() => (format!("its copy (\"{}\") still stands", shown), HEAL_STEP.to_string()),
+        Ok(MetaCopyState::Bytes(bytes)) if parse_ref_bytes(&bytes).is_some() => {
+            (format!("its copy (\"{}\") still stands", shown), HEAL_STEP.to_string())
+        }
         // Neither the lost ref nor its copy names a head, so heal has nothing to rebuild it at.
         Ok(MetaCopyState::Bytes(_)) => (
             format!("its copy (\"{}\") stands but does not hold a parcel hash", shown),
-            crate::util::ref_heal::read_step(name, None, RERUN).unwrap_or_else(|| HEAL_STEP.to_string()),
+            crate::util::ref_heal::read_step(name, None, RERUN)
+                .unwrap_or_else(|| HEAL_STEP.to_string()),
         ),
         // Whether the ref was lost or never written cannot be told until the copy reads.
         Err(error) => (
@@ -1142,7 +1231,11 @@ pub fn get_pallet_head_in(namespace: PalletNamespace, name: &str) -> Result<Opti
             "its file is missing".to_string(),
             copy_step,
         ),
-        Err(e) => ("cannot be read", format!("its file could not be read ({})", e), REF_READABLE_STEP.to_string()),
+        Err(e) => (
+            "cannot be read",
+            format!("its file could not be read ({})", e),
+            REF_READABLE_STEP.to_string(),
+        ),
         Ok(_) => (
             "is blocked",
             "something that is not a file stands at its path".to_string(),
@@ -1161,7 +1254,8 @@ pub fn get_pallet_head_in(namespace: PalletNamespace, name: &str) -> Result<Opti
             copy_said
         ),
         step,
-    ).into())
+    )
+    .into())
 }
 
 /// The way out of a ref read that heal settles.
@@ -1171,7 +1265,8 @@ pub(crate) const HEAL_STEP: &str = "forklift heal";
 const RERUN: &str = "run the command again";
 
 /// The step for a ref something that is not a file stands at: heal judges no such ref.
-const BLOCKED_REF_STEP: &str = "Move aside what stands at the ref's path, then run the command again.";
+const BLOCKED_REF_STEP: &str =
+    "Move aside what stands at the ref's path, then run the command again.";
 
 /// The step for a ref or a copy behind a link at a folder on the way to it, closed by `rerun`: the
 /// link, not the path behind it, is what stands in the way. What the link points to may hold the
@@ -1211,7 +1306,8 @@ fn unreadable_copy_step(copy_path: &Path) -> String {
 
 /// The step for a ref whose file could not be read: what fails may be the file or a folder on
 /// the way to it.
-const REF_READABLE_STEP: &str = "Make the ref's file and the folders on the way to it readable, then run the command again.";
+const REF_READABLE_STEP: &str =
+    "Make the ref's file and the folders on the way to it readable, then run the command again.";
 
 /// The step for a meta ref whose copy could not be read: `heal` skips such a ref, and what fails
 /// may be the copy or a folder on the way to it.
@@ -1219,11 +1315,18 @@ const COPY_READABLE_STEP: &str = "Make the copy and the folders on the way to it
     stands where one of those folders goes, then run the command again.";
 
 /// Read the ref file at `path`, which stands, as [`get_pallet_head_in`] does.
-fn read_ref_file(namespace: PalletNamespace, name: &str, path: &Path) -> Result<Option<String>, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| format!(
-            "Error while reading the ref of pallet \"{}\": {}", PalletRef { namespace, name: name.to_string() }.to_wire(), e
-        ))?;
+fn read_ref_file(
+    namespace: PalletNamespace,
+    name: &str,
+    path: &Path,
+) -> Result<Option<String>, String> {
+    let bytes = std::fs::read(path).map_err(|e| {
+        format!(
+            "Error while reading the ref of pallet \"{}\": {}",
+            PalletRef { namespace, name: name.to_string() }.to_wire(),
+            e
+        )
+    })?;
 
     if let Some(hash) = parse_ref_bytes(&bytes) {
         return Ok(Some(hash));
@@ -1235,7 +1338,9 @@ fn read_ref_file(namespace: PalletNamespace, name: &str, path: &Path) -> Result<
         PalletNamespace::Meta => {
             let copy_path = get_meta_copy_path(name);
             match read_file_state(&copy_path) {
-                Ok(MetaCopyState::Bytes(copy)) if parse_ref_bytes(&copy).is_some() => HEAL_STEP.to_string(),
+                Ok(MetaCopyState::Bytes(copy)) if parse_ref_bytes(&copy).is_some() => {
+                    HEAL_STEP.to_string()
+                }
                 // heal judges no ref whose copy it cannot read, whatever the ref's own bytes name.
                 Err(_) => unreadable_copy_step(&copy_path),
                 // What is not a file at the copy's path is replaced, or the ref restored, first.
@@ -1243,7 +1348,8 @@ fn read_ref_file(namespace: PalletNamespace, name: &str, path: &Path) -> Result<
                 // With no head named by the copy, the bytes decide: where they name none, the
                 // backup, since heal has nothing to rebuild at; where they name a prefix, heal,
                 // which judges what the store holds for it.
-                _ => crate::util::ref_heal::read_step(name, Some(&bytes), RERUN).unwrap_or_else(|| HEAL_STEP.to_string()),
+                _ => crate::util::ref_heal::read_step(name, Some(&bytes), RERUN)
+                    .unwrap_or_else(|| HEAL_STEP.to_string()),
             }
         }
     };
@@ -1257,7 +1363,8 @@ fn read_ref_file(namespace: PalletNamespace, name: &str, path: &Path) -> Result<
             path.to_string_lossy()
         ),
         step,
-    ).into())
+    )
+    .into())
 }
 
 /// The head a ref file's `bytes` hold: one object hash, followed by any number of newlines.
@@ -1312,7 +1419,9 @@ impl std::fmt::Display for RefMoved {
             f,
             "Another bay or process moved pallet \"{}\" while this command ran (it expected {}, \
             found {}); this command did not move it.",
-            self.reference.to_wire(), describe(&self.expected), describe(&self.found)
+            self.reference.to_wire(),
+            describe(&self.expected),
+            describe(&self.found)
         )
     }
 }
@@ -1428,13 +1537,20 @@ impl RefUpdateError {
     /// [`RefUpdateError::Redacted`] crosses a String-typed caller as, with `message`, so the code
     /// reaches the command boundary, with `next_step` when the caller knows how its user takes the
     /// content out. `None` for every other variant.
-    pub(crate) fn redacted_refusal(&self, message: String, next_step: Option<String>) -> Option<crate::error::CoreError> {
-        let RefUpdateError::Redacted { pallet, head, path, hash, applied } = self else { return None };
+    pub(crate) fn redacted_refusal(
+        &self,
+        message: String,
+        next_step: Option<String>,
+    ) -> Option<crate::error::CoreError> {
+        let RefUpdateError::Redacted { pallet, head, path, hash, applied } = self else {
+            return None;
+        };
 
         // No caller's way of taking the content out helps once the redaction is applied here.
         let next_step = match applied {
             true => crate::util::redaction_utils::fresh_clone_next_step(),
-            false => next_step.unwrap_or_else(|| format!("leave \"{}\" out of what this command writes", path)),
+            false => next_step
+                .unwrap_or_else(|| format!("leave \"{}\" out of what this command writes", path)),
         };
 
         Some(crate::error::CoreError::refusal_with_details(
@@ -1486,23 +1602,29 @@ impl std::fmt::Display for WithOutcome<'_> {
                 "Refusing to set pallet \"{}\" to {}: its history is not completely present in this \
                 warehouse ({}). {} If a fetch of it stopped part-way, run that fetch again before \
                 this command.",
-                pallet, &head[..head.len().min(12)], missing, outcome
+                pallet,
+                &head[..head.len().min(12)],
+                missing,
+                outcome
             ),
             RefUpdateError::AnchorMoved => f.write_str(
                 "Another bay or process changed this warehouse's trust anchor while this command \
-                ran; this command wrote nothing. Run it again."
+                ran; this command wrote nothing. Run it again.",
             ),
             RefUpdateError::PalletsMoved { pallet, found } => write!(
                 f,
                 "Another bay or process moved pallet \"{}\" to {} while this command ran, after it \
                 recorded the pallet heads it vouches for; this command wrote nothing. Run it again.",
-                pallet.to_wire(), found
+                pallet.to_wire(),
+                found
             ),
             RefUpdateError::WitnessMoved { pallet, expected, found } => write!(
                 f,
                 "Another bay or process moved pallet \"{}\", which holds this work, while this command \
                 ran (it was at {}, and is now at {}); this command wrote nothing. Run it again.",
-                pallet, expected, found.as_deref().unwrap_or("no head")
+                pallet,
+                expected,
+                found.as_deref().unwrap_or("no head")
             ),
             RefUpdateError::Deleted { pallet, head, acknowledged } => {
                 match acknowledged {
@@ -1533,17 +1655,33 @@ impl std::fmt::Display for WithOutcome<'_> {
                 f,
                 "Refusing to move pallet \"{}\" off {}: this warehouse has been served, so its clones \
                 may rely on that head, and {}. {} To take a change out, {} that reverts it.",
-                pallet.to_wire(), head,
-                if pallet.namespace == PalletNamespace::Meta { "the move takes the pallet back to an older head" } else { "the new head does not descend from it" },
+                pallet.to_wire(),
+                head,
+                if pallet.namespace == PalletNamespace::Meta {
+                    "the move takes the pallet back to an older head"
+                } else {
+                    "the new head does not descend from it"
+                },
                 outcome,
-                if pallet.namespace == PalletNamespace::Meta { "make a new change" } else { "stack a parcel" }
+                if pallet.namespace == PalletNamespace::Meta {
+                    "make a new change"
+                } else {
+                    "stack a parcel"
+                }
             ),
             RefUpdateError::Redacted { pallet, head, path, hash, applied } => write!(
                 f,
                 "Refusing to set pallet \"{}\" to {}: it names \"{}\", whose content ({}) is \
                 redacted in this warehouse and may never be named by a new head{}. {}",
-                pallet.to_wire(), &head[..head.len().min(12)], path, hash,
-                if *applied { ", not even one the remote serves, since the redaction is applied here" } else { "" },
+                pallet.to_wire(),
+                &head[..head.len().min(12)],
+                path,
+                hash,
+                if *applied {
+                    ", not even one the remote serves, since the redaction is applied here"
+                } else {
+                    ""
+                },
                 outcome
             ),
             RefUpdateError::Failed(message) => f.write_str(message),
@@ -1627,17 +1765,11 @@ pub enum PalletsPrecondition {
     /// Every head of the scope's pallets must be a member of `boundary`. Membership, not a
     /// snapshot: a boundary head no pallet holds (a remote's, or a deleted pallet's) never
     /// refuses, while a moved head or a new pallet always does.
-    WithinBoundary {
-        boundary: Vec<String>,
-        scope: BoundaryScope,
-    },
+    WithinBoundary { boundary: Vec<String>, scope: BoundaryScope },
 
     /// User pallet `pallet` must still be at `head`: the pallet a decision read as holding some
     /// work (a delete's containment judgement).
-    Witness {
-        pallet: String,
-        head: String,
-    },
+    Witness { pallet: String, head: String },
 }
 
 /// The pallets a boundary was read from.
@@ -1659,10 +1791,15 @@ pub enum BoundaryScope {
 ///                           for the first one that does not hold (checked in that order), or
 ///                           `Failed` if one could not be read, or for an `Absent` anchor whose
 ///                           trust file was lost (a `trust_damaged` refusal).
-pub(crate) fn check_preconditions(_lock: &crate::util::lock_utils::RefLock,
-                                  preconditions: &RefPreconditions) -> Result<(), RefUpdateError> {
+pub(crate) fn check_preconditions(
+    _lock: &crate::util::lock_utils::RefLock,
+    preconditions: &RefPreconditions,
+) -> Result<(), RefUpdateError> {
     if let OfficePrecondition::At(expected) = &preconditions.office {
-        let found = get_pallet_head_in(PalletNamespace::Meta, crate::util::office_utils::OFFICE_PALLET_NAME)?;
+        let found = get_pallet_head_in(
+            PalletNamespace::Meta,
+            crate::util::office_utils::OFFICE_PALLET_NAME,
+        )?;
 
         if &found != expected {
             return Err(RefUpdateError::OfficeMoved { found });
@@ -1698,12 +1835,18 @@ pub(crate) fn check_preconditions(_lock: &crate::util::lock_utils::RefLock,
 
     match &preconditions.pallets {
         PalletsPrecondition::NotConsumed => {}
-        PalletsPrecondition::WithinBoundary { boundary, scope } => check_within_boundary(boundary, *scope)?,
+        PalletsPrecondition::WithinBoundary { boundary, scope } => {
+            check_within_boundary(boundary, *scope)?
+        }
         PalletsPrecondition::Witness { pallet, head } => {
             let found = get_pallet_head_in(PalletNamespace::User, pallet)?;
 
             if found.as_deref() != Some(head.as_str()) {
-                return Err(RefUpdateError::WitnessMoved { pallet: pallet.clone(), expected: head.clone(), found });
+                return Err(RefUpdateError::WitnessMoved {
+                    pallet: pallet.clone(),
+                    expected: head.clone(),
+                    found,
+                });
             }
         }
     }
@@ -1722,13 +1865,18 @@ fn check_within_boundary(boundary: &[String], scope: BoundaryScope) -> Result<()
 
     for &namespace in namespaces {
         for name in list_pallets_in(namespace)? {
-            if namespace == PalletNamespace::Meta && name == crate::util::office_utils::OFFICE_PALLET_NAME {
+            if namespace == PalletNamespace::Meta
+                && name == crate::util::office_utils::OFFICE_PALLET_NAME
+            {
                 continue;
             }
 
             if let Some(found) = get_pallet_head_in(namespace, &name)? {
                 if !boundary.contains(found.as_str()) {
-                    return Err(RefUpdateError::PalletsMoved { pallet: PalletRef { namespace, name }, found });
+                    return Err(RefUpdateError::PalletsMoved {
+                        pallet: PalletRef { namespace, name },
+                        found,
+                    });
                 }
             }
         }
@@ -1764,10 +1912,12 @@ impl From<RefUpdateError> for String {
 /// * `Ok(())`                - The head was moved.
 /// * `Err(RefUpdateError)`   - The ref or a precondition moved under the caller, or the write
 ///                             failed.
-pub fn update_pallet_head(name: &str,
-                          expected: Option<&str>,
-                          new: &str,
-                          preconditions: &RefPreconditions) -> Result<(), RefUpdateError> {
+pub fn update_pallet_head(
+    name: &str,
+    expected: Option<&str>,
+    new: &str,
+    preconditions: &RefPreconditions,
+) -> Result<(), RefUpdateError> {
     update_pallet_head_in(PalletNamespace::User, name, expected, new, preconditions)
 }
 
@@ -1784,10 +1934,12 @@ pub fn update_pallet_head(name: &str,
 /// * `Ok(())`                - The head was moved.
 /// * `Err(RefUpdateError)`   - The ref or a precondition moved under the caller, or the write
 ///                             failed.
-pub fn update_meta_pallet_head(name: &str,
-                               expected: Option<&str>,
-                               new: &str,
-                               preconditions: &RefPreconditions) -> Result<(), RefUpdateError> {
+pub fn update_meta_pallet_head(
+    name: &str,
+    expected: Option<&str>,
+    new: &str,
+    preconditions: &RefPreconditions,
+) -> Result<(), RefUpdateError> {
     update_pallet_head_in(PalletNamespace::Meta, name, expected, new, preconditions)
 }
 
@@ -1796,14 +1948,29 @@ pub fn update_meta_pallet_head(name: &str,
 /// stacked onto it. The history `served` reaches is not judged against the redactions (see
 /// [`redaction_utils::check_head_write`](crate::util::redaction_utils::check_head_write)); the
 /// remote judged it when it took it. Never for a write a remote sends this warehouse.
-pub fn update_meta_pallet_head_served(name: &str,
-                                      expected: Option<&str>,
-                                      new: &str,
-                                      served: &str,
-                                      preconditions: &RefPreconditions) -> Result<(), RefUpdateError> {
+pub fn update_meta_pallet_head_served(
+    name: &str,
+    expected: Option<&str>,
+    new: &str,
+    served: &str,
+    preconditions: &RefPreconditions,
+) -> Result<(), RefUpdateError> {
     let served = crate::util::redaction_utils::Served::chain(served);
 
-    update_pallet_head_checked(PalletNamespace::Meta, name, expected, new, preconditions, ClosureSource::Verify, None, Some(served), None, None, None, WriteOrder::Forward)
+    update_pallet_head_checked(
+        PalletNamespace::Meta,
+        name,
+        expected,
+        new,
+        preconditions,
+        ClosureSource::Verify,
+        None,
+        Some(served),
+        None,
+        None,
+        None,
+        WriteOrder::Forward,
+    )
 }
 
 /// [`update_pallet_head`] for a client adopting `served`, what the remote served for this user
@@ -1813,12 +1980,27 @@ pub fn update_meta_pallet_head_served(name: &str,
 /// [`redaction_utils::check_head_write`](crate::util::redaction_utils::check_head_write));
 /// otherwise the write is checked like any other. Never for a write a remote sends this
 /// warehouse.
-pub fn adopt_pallet_head(name: &str,
-                         expected: Option<&str>,
-                         new: &str,
-                         served: crate::util::redaction_utils::Served,
-                         preconditions: &RefPreconditions) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(PalletNamespace::User, name, expected, new, preconditions, ClosureSource::Verify, None, Some(served), None, None, None, WriteOrder::Forward)
+pub fn adopt_pallet_head(
+    name: &str,
+    expected: Option<&str>,
+    new: &str,
+    served: crate::util::redaction_utils::Served,
+    preconditions: &RefPreconditions,
+) -> Result<(), RefUpdateError> {
+    update_pallet_head_checked(
+        PalletNamespace::User,
+        name,
+        expected,
+        new,
+        preconditions,
+        ClosureSource::Verify,
+        None,
+        Some(served),
+        None,
+        None,
+        None,
+        WriteOrder::Forward,
+    )
 }
 
 /// Move the head of a pallet from `expected` to `new`: a compare-and-set, and the only way a
@@ -1876,7 +2058,20 @@ pub fn update_pallet_head_in(
     new: &str,
     preconditions: &RefPreconditions,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(namespace, name, expected, new, preconditions, ClosureSource::Verify, None, None, None, None, None, WriteOrder::Forward)
+    update_pallet_head_checked(
+        namespace,
+        name,
+        expected,
+        new,
+        preconditions,
+        ClosureSource::Verify,
+        None,
+        None,
+        None,
+        None,
+        None,
+        WriteOrder::Forward,
+    )
 }
 
 /// [`update_pallet_head_in`] for undo's put-back, which moves a ref back from the head its
@@ -1888,7 +2083,20 @@ pub(crate) fn put_back_pallet_head_in(
     expected: &str,
     new: &str,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(namespace, name, Some(expected), new, &RefPreconditions::NONE, ClosureSource::Verify, None, None, None, None, None, WriteOrder::Backward)
+    update_pallet_head_checked(
+        namespace,
+        name,
+        Some(expected),
+        new,
+        &RefPreconditions::NONE,
+        ClosureSource::Verify,
+        None,
+        None,
+        None,
+        None,
+        None,
+        WriteOrder::Backward,
+    )
 }
 
 /// What a compensating write of user pallet `name` back to the head it holds now is judged
@@ -1913,8 +2121,12 @@ pub(crate) struct PutBackBasis<'a> {
 
 impl std::fmt::Debug for PutBackBasis<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PutBackBasis").field("pallet", &self.pallet).field("head", &self.head)
-            .field("scope", &self.scope).field("tolerated", &self.tolerated).finish_non_exhaustive()
+        f.debug_struct("PutBackBasis")
+            .field("pallet", &self.pallet)
+            .field("head", &self.head)
+            .field("scope", &self.scope)
+            .field("tolerated", &self.tolerated)
+            .finish_non_exhaustive()
     }
 }
 
@@ -1925,15 +2137,26 @@ impl<'a> PutBackBasis<'a> {
     /// # Returns
     /// * `Err(String)` - The ref holds no head, or it, the fetch scope, the warehouse's mode or a
     ///                   record could not be read, or the ref lock could not be taken.
-    pub(crate) fn read(name: &str, store_access: &'a crate::util::lock_utils::StoreAccessLock) -> Result<PutBackBasis<'a>, String> {
+    pub(crate) fn read(
+        name: &str,
+        store_access: &'a crate::util::lock_utils::StoreAccessLock,
+    ) -> Result<PutBackBasis<'a>, String> {
         let _lock = crate::util::lock_utils::RefLock::acquire()?;
 
         let head = get_pallet_head_in(PalletNamespace::User, name)?
             .ok_or_else(|| format!("Pallet \"{}\" holds no head to put back.", name))?;
         let scope = crate::util::scope_utils::read_fetch_scope()?;
-        let tolerated = crate::util::sealed_utils::read_tolerated_for(crate::util::scope_utils::content_may_be_absent()?)?;
+        let tolerated = crate::util::sealed_utils::read_tolerated_for(
+            crate::util::scope_utils::content_may_be_absent()?,
+        )?;
 
-        Ok(PutBackBasis { pallet: name.to_string(), head, scope, tolerated, _store_access: store_access })
+        Ok(PutBackBasis {
+            pallet: name.to_string(),
+            head,
+            scope,
+            tolerated,
+            _store_access: store_access,
+        })
     }
 }
 
@@ -1957,10 +2180,12 @@ impl<'a> PutBackBasis<'a> {
 ///
 /// # Returns
 /// The returns of [`update_pallet_head_in`].
-pub(crate) fn compensating_head_write(name: &str,
-                                      expected: &str,
-                                      new: &str,
-                                      basis: &Result<PutBackBasis<'_>, String>) -> Result<(), RefUpdateError> {
+pub(crate) fn compensating_head_write(
+    name: &str,
+    expected: &str,
+    new: &str,
+    basis: &Result<PutBackBasis<'_>, String>,
+) -> Result<(), RefUpdateError> {
     let source = match basis {
         Ok(basis) if basis.pallet == name && basis.head == new => ClosureSource::PutBack(basis),
         _ => ClosureSource::Verify,
@@ -1969,7 +2194,20 @@ pub(crate) fn compensating_head_write(name: &str,
     // Undo's put-back moved the ref back to `expected`; this write moves it on to `new`, the head
     // the operation left, so it takes the forward order: the copy is written first, as a
     // compensating write too, and never left behind the ref (see `write_head_locked`).
-    update_pallet_head_checked(PalletNamespace::User, name, Some(expected), new, &RefPreconditions::NONE, source, None, None, None, None, None, WriteOrder::Forward)
+    update_pallet_head_checked(
+        PalletNamespace::User,
+        name,
+        Some(expected),
+        new,
+        &RefPreconditions::NONE,
+        source,
+        None,
+        None,
+        None,
+        None,
+        None,
+        WriteOrder::Forward,
+    )
 }
 
 /// Where a head write's judgement of the new head's closure comes from.
@@ -1996,11 +2234,26 @@ enum WriteOrder {
 /// warehouse left at `tombstone` (see [`update_pallet_head_in`]): the creation is refused unless
 /// that is the name's tombstone and `new` descends from it, and clears it when it lands. A name
 /// with no tombstone is created as [`update_pallet_head_in`] creates it.
-pub fn recreate_pallet_head(name: &str,
-                            new: &str,
-                            preconditions: &RefPreconditions,
-                            tombstone: &str) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(PalletNamespace::User, name, None, new, preconditions, ClosureSource::Verify, Some(tombstone), None, None, None, None, WriteOrder::Forward)
+pub fn recreate_pallet_head(
+    name: &str,
+    new: &str,
+    preconditions: &RefPreconditions,
+    tombstone: &str,
+) -> Result<(), RefUpdateError> {
+    update_pallet_head_checked(
+        PalletNamespace::User,
+        name,
+        None,
+        new,
+        preconditions,
+        ClosureSource::Verify,
+        Some(tombstone),
+        None,
+        None,
+        None,
+        None,
+        WriteOrder::Forward,
+    )
 }
 
 /// [`update_pallet_head_in`] for a caller that has just verified `new`'s closure itself (a
@@ -2017,7 +2270,20 @@ pub fn update_pallet_head_verified(
     verified: &VerifiedClosure,
     tombstone: Option<&str>,
 ) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(namespace, name, expected, new, preconditions, ClosureSource::Verified(verified), tombstone, None, None, None, None, WriteOrder::Forward)
+    update_pallet_head_checked(
+        namespace,
+        name,
+        expected,
+        new,
+        preconditions,
+        ClosureSource::Verified(verified),
+        tombstone,
+        None,
+        None,
+        None,
+        None,
+        WriteOrder::Forward,
+    )
 }
 
 /// How a pallet's ref is damaged, as the repairs expect to find it.
@@ -2046,12 +2312,27 @@ pub enum RefDamage {
 /// to still stand as it, so a copy file whose bytes changed since, or a copy that came or went, is
 /// refused as moved, and one the hold cannot read fails the write, before anything is written. A
 /// folder and a link compare as one state ([`MetaCopyState::Other`]).
-pub fn repair_pallet_head(name: &str,
-                          damage: &RefDamage,
-                          copy: Option<&MetaCopyState>,
-                          new: &str,
-                          preconditions: &RefPreconditions) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(PalletNamespace::User, name, None, new, preconditions, ClosureSource::Verify, None, None, Some(damage), copy, None, WriteOrder::Forward)
+pub fn repair_pallet_head(
+    name: &str,
+    damage: &RefDamage,
+    copy: Option<&MetaCopyState>,
+    new: &str,
+    preconditions: &RefPreconditions,
+) -> Result<(), RefUpdateError> {
+    update_pallet_head_checked(
+        PalletNamespace::User,
+        name,
+        None,
+        new,
+        preconditions,
+        ClosureSource::Verify,
+        None,
+        None,
+        Some(damage),
+        copy,
+        None,
+        WriteOrder::Forward,
+    )
 }
 
 /// Set damaged meta pallet `name` to `new`: heal's rebuild of a meta ref that is missing or does
@@ -2071,13 +2352,28 @@ pub fn repair_pallet_head(name: &str,
 /// `@redactions`' ref or copy no longer stands as heal judged it.
 ///
 /// [`check_head_write_judged`]: crate::util::redaction_utils::check_head_write_judged
-pub fn repair_meta_pallet_head(name: &str,
-                               damage: &RefDamage,
-                               copy: &MetaCopyState,
-                               new: &str,
-                               preconditions: &RefPreconditions,
-                               judged: Option<&crate::util::redaction_utils::JudgedRedactions>) -> Result<(), RefUpdateError> {
-    update_pallet_head_checked(PalletNamespace::Meta, name, None, new, preconditions, ClosureSource::Verify, None, None, Some(damage), Some(copy), judged, WriteOrder::Forward)
+pub fn repair_meta_pallet_head(
+    name: &str,
+    damage: &RefDamage,
+    copy: &MetaCopyState,
+    new: &str,
+    preconditions: &RefPreconditions,
+    judged: Option<&crate::util::redaction_utils::JudgedRedactions>,
+) -> Result<(), RefUpdateError> {
+    update_pallet_head_checked(
+        PalletNamespace::Meta,
+        name,
+        None,
+        new,
+        preconditions,
+        ClosureSource::Verify,
+        None,
+        None,
+        Some(damage),
+        Some(copy),
+        judged,
+        WriteOrder::Forward,
+    )
 }
 
 /// Whether the ref of meta pallet `name` is still damaged as `damage` says and its copy still
@@ -2086,8 +2382,14 @@ pub fn repair_meta_pallet_head(name: &str,
 /// # Returns
 /// * `Ok(false)` - Either moved.
 /// * `Err`       - Either could not be read.
-pub(crate) fn meta_ref_stands_as(name: &str, damage: &RefDamage, copy: &MetaCopyState) -> Result<bool, RefUpdateError> {
-    match require_damage(PalletNamespace::Meta, name, damage).and_then(|()| require_copy(PalletNamespace::Meta, name, copy)) {
+pub(crate) fn meta_ref_stands_as(
+    name: &str,
+    damage: &RefDamage,
+    copy: &MetaCopyState,
+) -> Result<bool, RefUpdateError> {
+    match require_damage(PalletNamespace::Meta, name, damage)
+        .and_then(|()| require_copy(PalletNamespace::Meta, name, copy))
+    {
         Ok(()) => Ok(true),
         Err(RefUpdateError::Moved(_)) => Ok(false),
         Err(error) => Err(error),
@@ -2097,7 +2399,11 @@ pub(crate) fn meta_ref_stands_as(name: &str, damage: &RefDamage, copy: &MetaCopy
 /// Refuse with [`RefUpdateError::Moved`] unless the copy of pallet `name` in `namespace` still
 /// stands as `judged`, read at the path a write of that ref writes its copy at. A copy that cannot
 /// be read is a failure.
-fn require_copy(namespace: PalletNamespace, name: &str, judged: &MetaCopyState) -> Result<(), RefUpdateError> {
+fn require_copy(
+    namespace: PalletNamespace,
+    name: &str,
+    judged: &MetaCopyState,
+) -> Result<(), RefUpdateError> {
     if read_file_state(copy_durable_path(namespace, name).as_path())? != *judged {
         return Err(moved(namespace, name));
     }
@@ -2112,7 +2418,12 @@ fn require_copy(namespace: PalletNamespace, name: &str, judged: &MetaCopyState) 
 /// both before anything is written. Nothing else is written: no tombstone and no journal entry,
 /// since nothing the ref held could be read, and the copy is left as it stands. What only that
 /// ref reached is no longer rooted.
-pub fn remove_damaged_ref(name: &str, bytes: &[u8], copy: &MetaCopyState, kept: &DurablePath) -> Result<(), RefUpdateError> {
+pub fn remove_damaged_ref(
+    name: &str,
+    bytes: &[u8],
+    copy: &MetaCopyState,
+    kept: &DurablePath,
+) -> Result<(), RefUpdateError> {
     let _lock = crate::util::lock_utils::RefLock::acquire()?;
 
     require_damage(PalletNamespace::User, name, &RefDamage::Unreadable(bytes.to_vec()))?;
@@ -2127,7 +2438,9 @@ pub fn remove_damaged_ref(name: &str, bytes: &[u8], copy: &MetaCopyState, kept: 
 /// Whether what stands at meta pallet `name`'s copy path, read as `copy`, blocks it: something
 /// that is neither a file nor a folder, which holds other names' copies and is read as no copy.
 pub fn copy_blocks(name: &str, copy: &MetaCopyState) -> bool {
-    *copy == MetaCopyState::Other && !std::fs::symlink_metadata(get_meta_copy_path(name)).is_ok_and(|metadata| metadata.is_dir())
+    *copy == MetaCopyState::Other
+        && !std::fs::symlink_metadata(get_meta_copy_path(name))
+            .is_ok_and(|metadata| metadata.is_dir())
 }
 
 /// The way out for meta pallet `name` while its copy path is blocked ([`copy_blocks`]), closed
@@ -2135,7 +2448,8 @@ pub fn copy_blocks(name: &str, copy: &MetaCopyState) -> bool {
 pub fn blocked_copy_step(name: &str, rerun: &str) -> String {
     format!(
         "Replace what stands at the copy's path (\"{}\") with the copy's file, or restore the ref's file from a backup, then {}.",
-        get_meta_copy_path(name).to_string_lossy(), rerun
+        get_meta_copy_path(name).to_string_lossy(),
+        rerun
     )
 }
 
@@ -2153,8 +2467,10 @@ pub(crate) fn judge_keep_path(kept: &Path, name: &str) -> Result<(), RefUpdateEr
         Some(link) => Err(RefUpdateError::Failed(format!(
             "Refusing to keep the ref of pallet \"{}\" in \"{}\": a link stands where a folder the kept file needs \
             must be (\"{}\"), and no ref's bytes are kept through a link. Nothing was written. {}",
-            name, kept.to_string_lossy(),
-            std::path::absolute(&link).unwrap_or_else(|_| link.clone()).to_string_lossy(), link_step(&link, RERUN)
+            name,
+            kept.to_string_lossy(),
+            std::path::absolute(&link).unwrap_or_else(|_| link.clone()).to_string_lossy(),
+            link_step(&link, RERUN)
         ))),
     }
 }
@@ -2177,9 +2493,9 @@ fn keep_removed(durable: &DurablePath, bytes: &[u8], name: &str) -> Result<(), R
     }
 
     if let Some(parent) = kept.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!(
-            "Error while creating the folder \"{}\": {}", parent.to_string_lossy(), e
-        ))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!("Error while creating the folder \"{}\": {}", parent.to_string_lossy(), e)
+        })?;
     }
 
     file_utils::write_file_atomically(durable, bytes)?;
@@ -2201,36 +2517,58 @@ fn stands(path: &Path) -> std::io::Result<bool> {
 /// says: still absent, or still holding exactly those bytes. A link at a folder on the way
 /// ([`link_on_the_way`]) is refused with [`RefUpdateError::Failed`] naming it, never read through:
 /// a link appearing there is no move of the ref.
-fn require_damage(namespace: PalletNamespace, name: &str, damage: &RefDamage) -> Result<(), RefUpdateError> {
+fn require_damage(
+    namespace: PalletNamespace,
+    name: &str,
+    damage: &RefDamage,
+) -> Result<(), RefUpdateError> {
     let path = get_pallet_ref_path(namespace, name);
 
     let reference = PalletRef { namespace, name: name.to_string() }.to_wire();
-    if let Some(link) = link_on_the_way(&path).map_err(|e| RefUpdateError::Failed(format!(
-        "Could not judge whether the ref of pallet \"{}\" stands: {}", reference, e
-    )))? {
+    if let Some(link) = link_on_the_way(&path).map_err(|e| {
+        RefUpdateError::Failed(format!(
+            "Could not judge whether the ref of pallet \"{}\" stands: {}",
+            reference, e
+        ))
+    })? {
         return Err(RefUpdateError::Failed(format!(
             "Refusing to change the damaged ref of pallet \"{}\": {}. Nothing was written. {}",
-            reference, behind_link(&link), link_step(&link, RERUN)
+            reference,
+            behind_link(&link),
+            link_step(&link, RERUN)
         )));
     }
 
     let holds = match damage {
         // A ref whose state cannot be read is not known to be lost.
-        RefDamage::Missing => !stands(&path).map_err(|e| RefUpdateError::Failed(format!(
-            "Error while reading whether the ref of pallet \"{}\" stands: {}", reference, e
-        )))?,
+        RefDamage::Missing => !stands(&path).map_err(|e| {
+            RefUpdateError::Failed(format!(
+                "Error while reading whether the ref of pallet \"{}\" stands: {}",
+                reference, e
+            ))
+        })?,
         // Nor is one whose state cannot be read known to have moved: a stat that fails is no
         // answer, and filed as moved it would be judged again into the same failure.
-        RefDamage::Unreadable(bytes) | RefDamage::AbsentHead(bytes) => match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() => std::fs::read(&path).map_err(|e| RefUpdateError::Failed(format!(
-                "Error while reading the ref of pallet \"{}\": {}", reference, e
-            )))? == *bytes,
-            Ok(_) => false,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => return Err(RefUpdateError::Failed(format!(
-                "Error while reading whether the ref of pallet \"{}\" stands: {}", reference, e
-            ))),
-        },
+        RefDamage::Unreadable(bytes) | RefDamage::AbsentHead(bytes) => {
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {
+                    std::fs::read(&path).map_err(|e| {
+                        RefUpdateError::Failed(format!(
+                            "Error while reading the ref of pallet \"{}\": {}",
+                            reference, e
+                        ))
+                    })? == *bytes
+                }
+                Ok(_) => false,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => {
+                    return Err(RefUpdateError::Failed(format!(
+                        "Error while reading whether the ref of pallet \"{}\" stands: {}",
+                        reference, e
+                    )));
+                }
+            }
+        }
     };
 
     if !holds {
@@ -2253,7 +2591,8 @@ fn moved(namespace: PalletNamespace, name: &str) -> RefUpdateError {
 /// The heads of every user pallet whose ref can be read; a damaged ref is skipped. The bound of a
 /// closure walk, which a missing bound only makes check more.
 pub(crate) fn readable_user_heads() -> Result<Vec<String>, String> {
-    Ok(list_pallets_in(PalletNamespace::User)?.into_iter()
+    Ok(list_pallets_in(PalletNamespace::User)?
+        .into_iter()
         .filter_map(|name| get_pallet_head_in(PalletNamespace::User, &name).ok().flatten())
         .collect())
 }
@@ -2271,9 +2610,7 @@ pub struct VerifiedClosure {
 }
 
 impl VerifiedClosure {
-    pub(crate) fn new(head: &str,
-                      scope: PathScope,
-                      bound: Option<&str>) -> VerifiedClosure {
+    pub(crate) fn new(head: &str, scope: PathScope, bound: Option<&str>) -> VerifiedClosure {
         VerifiedClosure { head: head.to_string(), scope, bound: bound.map(str::to_string) }
     }
 }
@@ -2320,10 +2657,15 @@ fn update_pallet_head_checked(
     // A repair judges the write as a creation: nothing it replaces is a head.
     debug_assert!(damaged.is_none() || expected.is_none(), "a repair expects no head");
     debug_assert!(copy.is_none() || damaged.is_some(), "only a repair expects a copy");
-    debug_assert!(judged.is_none() || (copy.is_some() && namespace == PalletNamespace::Meta),
-        "only a meta repair is judged against a chosen @redactions head");
-    debug_assert!(!matches!(source, ClosureSource::PutBack(_)) || (namespace == PalletNamespace::User && expected.is_some()),
-        "only a user ref's put-back over a head is judged against a basis");
+    debug_assert!(
+        judged.is_none() || (copy.is_some() && namespace == PalletNamespace::Meta),
+        "only a meta repair is judged against a chosen @redactions head"
+    );
+    debug_assert!(
+        !matches!(source, ClosureSource::PutBack(_))
+            || (namespace == PalletNamespace::User && expected.is_some()),
+        "only a user ref's put-back over a head is judged against a basis"
+    );
     let mut source = source;
 
     // Checked before the lock too, so an invalid write never waits for it.
@@ -2334,13 +2676,20 @@ fn update_pallet_head_checked(
     // of a head the ref held could have leaned on, so the hold judges it as it judges a walk.
     let mut verified_at = match (closure_to_verify(namespace, expected, new), source) {
         (false, _) => None,
-        (true, ClosureSource::PutBack(basis)) => Some((basis.scope.clone(), Some(basis.tolerated.clone()))),
+        (true, ClosureSource::PutBack(basis)) => {
+            Some((basis.scope.clone(), Some(basis.tolerated.clone())))
+        }
         (true, source) => {
             let scope = crate::util::scope_utils::read_fetch_scope()?;
 
             let leaned_on = match source {
-                ClosureSource::Verified(verified) if verified.head == new && verified.scope == scope
-                    && verified.bound.as_deref() == expected => None,
+                ClosureSource::Verified(verified)
+                    if verified.head == new
+                        && verified.scope == scope
+                        && verified.bound.as_deref() == expected =>
+                {
+                    None
+                }
                 _ => verify_new_head(name, expected, new, &scope)?,
             };
 
@@ -2359,8 +2708,12 @@ fn update_pallet_head_checked(
     // Its refusal, or a walk that failed, is reported only inside the hold and after the compares,
     // so a ref or precondition that moved meanwhile is what the caller hears.
     let check_redactions = || match judged {
-        Some(judged) => crate::util::redaction_utils::check_head_write_judged(namespace, name, expected, new, judged),
-        None => crate::util::redaction_utils::check_head_write(namespace, name, expected, new, served),
+        Some(judged) => crate::util::redaction_utils::check_head_write_judged(
+            namespace, name, expected, new, judged,
+        ),
+        None => {
+            crate::util::redaction_utils::check_head_write(namespace, name, expected, new, served)
+        }
     };
     let mut redaction = check_redactions();
 
@@ -2375,14 +2728,18 @@ fn update_pallet_head_checked(
         // would mask.
         match damaged {
             Some(damage) => require_damage(namespace, name, damage)?,
-            None => { require_head(namespace, name, expected)?; }
+            None => {
+                require_head(namespace, name, expected)?;
+            }
         }
         if let Some(copy) = copy {
             require_copy(namespace, name, copy)?;
         }
         check_preconditions(&lock, preconditions)?;
 
-        if tombstone_of(namespace, name, expected)? != tombstone.as_ref().map(|(head, _)| head.clone()) {
+        if tombstone_of(namespace, name, expected)?
+            != tombstone.as_ref().map(|(head, _)| head.clone())
+        {
             drop(lock);
             tombstone = recreated_tombstone(namespace, name, expected, new, acknowledged)?;
             continue;
@@ -2392,7 +2749,11 @@ fn update_pallet_head_checked(
             let acknowledged = acknowledged == Some(head.as_str());
 
             if !acknowledged || !descends {
-                return Err(RefUpdateError::Deleted { pallet: name.to_string(), head: head.clone(), acknowledged });
+                return Err(RefUpdateError::Deleted {
+                    pallet: name.to_string(),
+                    head: head.clone(),
+                    acknowledged,
+                });
             }
         }
 
@@ -2422,11 +2783,12 @@ fn update_pallet_head_checked(
             let record_moved = match leaned_on {
                 Some(tolerated) => {
                     (!tolerated.sealed.is_empty()
-                        && !crate::util::sealed_utils::read_sealed()?.holds_all_of(&tolerated.sealed))
-                    || (!tolerated.unavailable.is_empty() && {
-                        let now = crate::util::unavailable::read_unavailable()?;
-                        tolerated.unavailable.entries().any(|(hash, _)| !now.contains(hash))
-                    })
+                        && !crate::util::sealed_utils::read_sealed()?
+                            .holds_all_of(&tolerated.sealed))
+                        || (!tolerated.unavailable.is_empty() && {
+                            let now = crate::util::unavailable::read_unavailable()?;
+                            tolerated.unavailable.entries().any(|(hash, _)| !now.contains(hash))
+                        })
                 }
                 None => false,
             };
@@ -2449,7 +2811,10 @@ fn update_pallet_head_checked(
             // A judged head was chosen from `@redactions` as heal found it, so once that moved,
             // checking again would only choose the same head: the write is refused as moved.
             if redaction.judged().is_some() {
-                return Err(moved(PalletNamespace::Meta, crate::util::redaction_utils::REDACTIONS_PALLET_NAME));
+                return Err(moved(
+                    PalletNamespace::Meta,
+                    crate::util::redaction_utils::REDACTIONS_PALLET_NAME,
+                ));
             }
 
             drop(lock);
@@ -2460,12 +2825,26 @@ fn update_pallet_head_checked(
         let check = redaction.outcome()?;
 
         let compensating = matches!(source, ClosureSource::PutBack(_));
-        let written = write_head_locked(&lock, namespace, name, expected, new, left, check, damaged, order, compensating);
+        let written = write_head_locked(
+            &lock,
+            namespace,
+            name,
+            expected,
+            new,
+            left,
+            check,
+            damaged,
+            order,
+            compensating,
+        );
 
         // A write can land and still report a failure, so the ref is read back before the
         // tombstone is kept. Once it has landed, a tombstone that cannot be cleared fails nothing:
         // beside a live ref it only over-roots, and the next removal of the name replaces it.
-        if tombstone.is_some() && (written.is_ok() || get_pallet_head_in(namespace, name).ok().flatten().as_deref() == Some(new)) {
+        if tombstone.is_some()
+            && (written.is_ok()
+                || get_pallet_head_in(namespace, name).ok().flatten().as_deref() == Some(new))
+        {
             let _ = clear_tombstone(&lock, name);
         }
 
@@ -2476,19 +2855,21 @@ fn update_pallet_head_checked(
 /// The head of the tombstone a write of `new` over `expected` would re-create, and whether the
 /// write may: `acknowledged` names that head and `new` descends from (or is) it. `None` unless the
 /// write creates a user pallet whose name has a tombstone (see [`tombstone_of`]).
-fn recreated_tombstone(namespace: PalletNamespace,
-                       name: &str,
-                       expected: Option<&str>,
-                       new: &str,
-                       acknowledged: Option<&str>) -> Result<Option<(String, bool)>, String> {
+fn recreated_tombstone(
+    namespace: PalletNamespace,
+    name: &str,
+    expected: Option<&str>,
+    new: &str,
+    acknowledged: Option<&str>,
+) -> Result<Option<(String, bool)>, String> {
     let Some(head) = tombstone_of(namespace, name, expected)? else {
         return Ok(None);
     };
 
     // A creation that does not acknowledge the tombstone is refused whatever it descends from, so
     // its history is not walked.
-    let descends = acknowledged == Some(head.as_str())
-        && crate::util::merge_utils::is_ancestor(&head, new)?;
+    let descends =
+        acknowledged == Some(head.as_str()) && crate::util::merge_utils::is_ancestor(&head, new)?;
 
     Ok(Some((head, descends)))
 }
@@ -2496,9 +2877,11 @@ fn recreated_tombstone(namespace: PalletNamespace,
 /// The head of the tombstone of user pallet `name`, when a write over `expected` creates it: only
 /// a creation is bound by a tombstone, and only a served warehouse has any. The mark is read
 /// fail-closed.
-fn tombstone_of(namespace: PalletNamespace,
-                name: &str,
-                expected: Option<&str>) -> Result<Option<String>, String> {
+fn tombstone_of(
+    namespace: PalletNamespace,
+    name: &str,
+    expected: Option<&str>,
+) -> Result<Option<String>, String> {
     use crate::util::tombstone_utils;
 
     if expected.is_some() || namespace != PalletNamespace::User || !tombstone_utils::is_served()? {
@@ -2517,9 +2900,11 @@ fn served_move(expected: Option<&str>, new: &str) -> Result<bool, String> {
 /// For a [`served_move`], whether it moves back off the head it leaves, which refuses it: for a
 /// user pallet, `new` does not descend from that head; for a meta pallet, `new` is one of its
 /// ancestors (see [`update_pallet_head_in`]). `None` for any other write.
-pub(crate) fn served_backward(namespace: PalletNamespace,
-                              expected: Option<&str>,
-                              new: &str) -> Result<Option<bool>, String> {
+pub(crate) fn served_backward(
+    namespace: PalletNamespace,
+    expected: Option<&str>,
+    new: &str,
+) -> Result<Option<bool>, String> {
     use crate::util::merge_utils::is_ancestor;
 
     match expected {
@@ -2566,15 +2951,19 @@ fn closure_to_verify(namespace: PalletNamespace, expected: Option<&str>, new: &s
 ///                           on.
 ///
 /// [`audit_utils::verify_ref_head_closure`]: crate::util::audit_utils::verify_ref_head_closure
-pub(crate) fn verify_new_head(name: &str,
-                              expected: Option<&str>,
-                              new: &str,
-                              scope: &PathScope) -> Result<Option<Tolerated>, RefUpdateError> {
+pub(crate) fn verify_new_head(
+    name: &str,
+    expected: Option<&str>,
+    new: &str,
+    scope: &PathScope,
+) -> Result<Option<Tolerated>, RefUpdateError> {
     // Bounded by the readable user refs only: a damaged ref bounds nothing, and a narrower bound
     // only makes the walk check more, so a damaged ref never reads as "history incomplete".
     let heads = readable_user_heads()?;
 
-    let verify = |sealed| crate::util::audit_utils::verify_ref_head_closure(new, &heads, expected, scope, sealed);
+    let verify = |sealed| {
+        crate::util::audit_utils::verify_ref_head_closure(new, &heads, expected, scope, sealed)
+    };
     let incomplete = |missing| RefUpdateError::Incomplete {
         pallet: name.to_string(),
         head: new.to_string(),
@@ -2594,12 +2983,16 @@ pub(crate) fn verify_new_head(name: &str,
         &new[..new.len().min(12)], missing.trim_end_matches('.'), error
     )))?;
 
-    let unreadable = |error: String| RefUpdateError::Failed(format!(
-        "Cannot tell whether the history of {} is complete: {}, and the record of objects held by \
+    let unreadable = |error: String| {
+        RefUpdateError::Failed(format!(
+            "Cannot tell whether the history of {} is complete: {}, and the record of objects held by \
         hash, of the redactions applied here, of the content withheld here or of the content recorded \
         unavailable, cannot be read. {}",
-        &new[..new.len().min(12)], missing.trim_end_matches('.'), error
-    ));
+            &new[..new.len().min(12)],
+            missing.trim_end_matches('.'),
+            error
+        ))
+    };
 
     let tolerated = crate::util::sealed_utils::read_tolerated_for(partial).map_err(unreadable)?;
 
@@ -2616,9 +3009,11 @@ pub(crate) fn verify_new_head(name: &str,
 /// matters: a user-pallet ref in a sparse warehouse moving to a parcel that does not descend from
 /// its old head. Such a head goes into the fetched-heads ledger with the write, so a `scope fetch`
 /// walks it before an `undo` can write it back.
-fn left_unreached<'a>(namespace: PalletNamespace,
-                      expected: Option<&'a str>,
-                      new: &str) -> Result<Option<&'a str>, String> {
+fn left_unreached<'a>(
+    namespace: PalletNamespace,
+    expected: Option<&'a str>,
+    new: &str,
+) -> Result<Option<&'a str>, String> {
     let old = match expected {
         Some(old) if namespace == PalletNamespace::User && old != new => old,
         _ => return Ok(None),
@@ -2634,9 +3029,11 @@ fn left_unreached<'a>(namespace: PalletNamespace,
 }
 
 /// Refuse with [`RefUpdateError::Moved`] unless the ref holds `expected`; the head it holds.
-fn require_head(namespace: PalletNamespace,
-                name: &str,
-                expected: Option<&str>) -> Result<Option<String>, RefUpdateError> {
+fn require_head(
+    namespace: PalletNamespace,
+    name: &str,
+    expected: Option<&str>,
+) -> Result<Option<String>, RefUpdateError> {
     let found = get_pallet_head_in(namespace, name)?;
 
     if found.as_deref() != expected {
@@ -2689,7 +3086,18 @@ pub(crate) fn update_pallet_head_locked(
     left: Option<&str>,
     redaction: &crate::util::redaction_utils::RedactionCheck,
 ) -> Result<(), RefUpdateError> {
-    write_head_locked(lock, namespace, name, expected, new, left, redaction, None, WriteOrder::Forward, false)
+    write_head_locked(
+        lock,
+        namespace,
+        name,
+        expected,
+        new,
+        left,
+        redaction,
+        None,
+        WriteOrder::Forward,
+        false,
+    )
 }
 
 /// [`update_pallet_head_locked`], or with `damaged`, the repair of a ref damaged that way
@@ -2746,13 +3154,19 @@ fn write_head_locked(
     order: WriteOrder,
     compensating: bool,
 ) -> Result<(), RefUpdateError> {
-    debug_assert!(!compensating || namespace == PalletNamespace::User, "only a user ref is written as a compensating write");
+    debug_assert!(
+        !compensating || namespace == PalletNamespace::User,
+        "only a user ref is written as a compensating write"
+    );
     validate_head_write(name, new)?;
     if namespace == PalletNamespace::Meta {
         // A name read from elsewhere, such as an undo entry, may be no meta pallet's, and only a
         // meta pallet has a ref and a copy here. After the head's own check, as the message cuts
         // the head at a byte offset.
-        refuse_unknown_meta_pallet(name, &format!("set pallet \"@{}\" to {}", name, &new[..new.len().min(12)]))?;
+        refuse_unknown_meta_pallet(
+            name,
+            &format!("set pallet \"@{}\" to {}", name, &new[..new.len().min(12)]),
+        )?;
     }
 
     if !redaction.is_for(namespace, name, expected, new) || !redaction.holds(lock)? {
@@ -2760,12 +3174,16 @@ fn write_head_locked(
             "Refusing to set pallet \"{}\" to {}: its check against the redactions is for another \
             write, or what it was checked against changed since. The pallet was not moved. Run the \
             command again.",
-            PalletRef { namespace, name: name.to_string() }.to_wire(), &new[..new.len().min(12)]
+            PalletRef { namespace, name: name.to_string() }.to_wire(),
+            &new[..new.len().min(12)]
         )));
     }
 
     let found = match damaged {
-        Some(damage) => { require_damage(namespace, name, damage)?; None }
+        Some(damage) => {
+            require_damage(namespace, name, damage)?;
+            None
+        }
         None => require_head(namespace, name, expected)?,
     };
 
@@ -2789,7 +3207,9 @@ fn write_head_locked(
     let write_copy = || write_copy_file(&copy, &bytes, compensating);
 
     let written = match (order, found.is_some()) {
-        (WriteOrder::Backward, _) => write_ref().map(|()| { let _ = write_copy(); }),
+        (WriteOrder::Backward, _) => write_ref().map(|()| {
+            let _ = write_copy();
+        }),
         (WriteOrder::Forward, false) => {
             let written = write_ref();
 
@@ -2806,7 +3226,10 @@ fn write_head_locked(
                 Ok(()) => match write_ref() {
                     // Restored only beside a ref that reads back at another head: one that does
                     // not read back may have landed.
-                    Err(e) if get_pallet_head_in(namespace, name).is_ok_and(|head| head.as_deref() != Some(new)) => {
+                    Err(e)
+                        if get_pallet_head_in(namespace, name)
+                            .is_ok_and(|head| head.as_deref() != Some(new)) =>
+                    {
                         Err(restore_copy(&copy, &prior, e))
                     }
                     written => written,
@@ -2820,7 +3243,11 @@ fn write_head_locked(
     // A failed write can still have landed (the rename went through, the directory sync did not);
     // the log records what the ref now holds, so it is read back rather than inferred.
     if written.is_ok() || landed() {
-        log_write(PalletRef { namespace, name: name.to_string() }.to_wire(), found, Some(new.to_string()));
+        log_write(
+            PalletRef { namespace, name: name.to_string() }.to_wire(),
+            found,
+            Some(new.to_string()),
+        );
     }
 
     written?;
@@ -2835,10 +3262,12 @@ fn write_ref_file(path: &DurablePath, name: &str, bytes: &[u8]) -> Result<(), St
 }
 
 /// [`write_ref_file`], writing the bytes with `write`.
-fn write_ref_file_with(durable: &DurablePath,
-                       name: &str,
-                       bytes: &[u8],
-                       write: fn(&DurablePath, &[u8]) -> Result<(), String>) -> Result<(), String> {
+fn write_ref_file_with(
+    durable: &DurablePath,
+    name: &str,
+    bytes: &[u8],
+    write: fn(&DurablePath, &[u8]) -> Result<(), String>,
+) -> Result<(), String> {
     let path = durable.as_path();
     // A folder where the ref file must go (left by a nested name whose emptied folders could not
     // be removed) reads as an unborn pallet; writing over it is refused by name, never attempted.
@@ -2859,7 +3288,8 @@ fn folder_at_ref_path(name: &str, path: &Path) -> String {
     format!(
         "Refusing to write the ref of pallet \"{}\": a folder stands where its ref file must go \
         (\"{}\"). Move that folder out of the pallets folder, and run the command again.",
-        name, std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy()
+        name,
+        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy()
     )
 }
 
@@ -2874,13 +3304,17 @@ fn folder_at_ref_path(name: &str, path: &Path) -> String {
 fn judge_ref_path(namespace: PalletNamespace, name: &str) -> Result<(), RefUpdateError> {
     let durable = ref_durable_path(namespace, name);
     let path = durable.as_path();
-    let absolute = |at: &Path| std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf()).to_string_lossy().into_owned();
+    let absolute = |at: &Path| {
+        std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf()).to_string_lossy().into_owned()
+    };
 
     if let Some(link) = link_on_the_way(path).map_err(RefUpdateError::Failed)? {
         return Err(RefUpdateError::Failed(format!(
             "Refusing to write the ref of pallet \"{}\": a link stands where a folder its ref needs must be \
             (\"{}\"), and no ref is written through a link. Nothing was written. {}",
-            name, absolute(&link), link_step(&link, RERUN)
+            name,
+            absolute(&link),
+            link_step(&link, RERUN)
         )));
     }
 
@@ -2893,7 +3327,9 @@ fn judge_ref_path(namespace: PalletNamespace, name: &str) -> Result<(), RefUpdat
                     "Refusing to write the ref of pallet \"{}\": a folder stands where its ref file \
                     must go (\"{}\"), and the ref of pallet \"{}\" stands below it. Nothing was \
                     written.",
-                    name, absolute(path), standing
+                    name,
+                    absolute(path),
+                    standing
                 )));
             }
         }
@@ -2915,13 +3351,22 @@ fn judge_ref_path(namespace: PalletNamespace, name: &str) -> Result<(), RefUpdat
         match std::fs::symlink_metadata(folder) {
             // Nothing stands below a folder that is not there; the write creates it.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(RefUpdateError::Failed(format!("Error while reading \"{}\": {}", folder.to_string_lossy(), e))),
-            Ok(metadata) if !metadata.is_dir() => return Err(RefUpdateError::Failed(format!(
-                "Refusing to write the ref of pallet \"{}\": something other than a folder stands \
+            Err(e) => {
+                return Err(RefUpdateError::Failed(format!(
+                    "Error while reading \"{}\": {}",
+                    folder.to_string_lossy(),
+                    e
+                )));
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(RefUpdateError::Failed(format!(
+                    "Refusing to write the ref of pallet \"{}\": something other than a folder stands \
                 where a folder its ref needs must be (\"{}\"), such as the ref of a pallet whose \
                 name this one extends. Nothing was written.",
-                name, absolute(folder)
-            ))),
+                    name,
+                    absolute(folder)
+                )));
+            }
             Ok(_) => {}
         }
     }
@@ -2965,11 +3410,13 @@ enum CopyPathFor {
 /// nothing changed. A file there is left for the copy write, which replaces it, or for the
 /// removal, which unlinks it with its ref; a write never removes a file here, since one may hold
 /// the only remaining record of a lost ref's head.
-fn clear_copy_path(namespace: PalletNamespace,
-                   name: &str,
-                   copy: &DurablePath,
-                   compensating: bool,
-                   for_: CopyPathFor) -> Result<(), RefUpdateError> {
+fn clear_copy_path(
+    namespace: PalletNamespace,
+    name: &str,
+    copy: &DurablePath,
+    compensating: bool,
+    for_: CopyPathFor,
+) -> Result<(), RefUpdateError> {
     let folder_name = match namespace {
         PalletNamespace::User => FOLDER_NAME_PALLETS_COPY_ROOT,
         PalletNamespace::Meta => FOLDER_NAME_META_COPY_ROOT,
@@ -2983,16 +3430,24 @@ fn clear_copy_path(namespace: PalletNamespace,
         RefUpdateError::Failed(match for_ {
             CopyPathFor::Write => format!(
                 "Refusing to write the copy of pallet \"{}\"'s ref: {} (\"{}\"). Nothing was written. {}",
-                wire, what, at.to_string_lossy(), step
+                wire,
+                what,
+                at.to_string_lossy(),
+                step
             ),
             CopyPathFor::Removal => format!(
                 "Refusing to remove pallet \"{}\" with its ref's copy: {} (\"{}\"). Nothing was \
                 changed. {}",
-                wire, what, at.to_string_lossy(), step
+                wire,
+                what,
+                at.to_string_lossy(),
+                step
             ),
         })
     };
-    let unreadable = |at: &Path, e: std::io::Error| RefUpdateError::Failed(format!("Error while reading \"{}\": {}", at.to_string_lossy(), e));
+    let unreadable = |at: &Path, e: std::io::Error| {
+        RefUpdateError::Failed(format!("Error while reading \"{}\": {}", at.to_string_lossy(), e))
+    };
 
     // Every folder the copy needs, from the copy folder down to the copy's own folder.
     let mut needed = vec![root.clone()];
@@ -3010,15 +3465,23 @@ fn clear_copy_path(namespace: PalletNamespace,
             Err(e) => return Err(unreadable(folder, e)),
             // The copies a link to a folder points to may hold the only record of a head: they go
             // into the folder put in its place, never out of the warehouse with the link.
-            Ok(metadata) if metadata.file_type().is_symlink() => return Err(refuse(
-                folder,
-                "a link stands where a folder it needs must be",
-                &match links_to_folder(folder) {
-                    true => link_on_the_way_step(RERUN),
-                    false => move_out.clone(),
-                },
-            )),
-            Ok(metadata) if !metadata.is_dir() => return Err(refuse(folder, "something other than a folder stands where a folder it needs must be", &move_out)),
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(refuse(
+                    folder,
+                    "a link stands where a folder it needs must be",
+                    &match links_to_folder(folder) {
+                        true => link_on_the_way_step(RERUN),
+                        false => move_out.clone(),
+                    },
+                ));
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(refuse(
+                    folder,
+                    "something other than a folder stands where a folder it needs must be",
+                    &move_out,
+                ));
+            }
             Ok(_) => {}
         }
     }
@@ -3026,7 +3489,9 @@ fn clear_copy_path(namespace: PalletNamespace,
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(unreadable(path, e)),
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(refuse(path, "a link stands where the copy must go", &move_out)),
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(refuse(path, "a link stands where the copy must go", &move_out))
+        }
         Ok(metadata) if metadata.is_dir() => {
             // Every folder of the tree at the copy path, each listed before the folders inside it.
             let mut folders = vec![path.to_path_buf()];
@@ -3039,7 +3504,13 @@ fn clear_copy_path(namespace: PalletNamespace,
                     let entry = entry.map_err(|e| unreadable(&folder, e))?;
                     match entry.file_type().map_err(|e| unreadable(&entry.path(), e))?.is_dir() {
                         true => folders.push(entry.path()),
-                        false => return Err(refuse(path, "a folder that holds more than empty folders stands where the copy must go", &move_out)),
+                        false => {
+                            return Err(refuse(
+                                path,
+                                "a folder that holds more than empty folders stands where the copy must go",
+                                &move_out,
+                            ));
+                        }
                     }
                 }
             }
@@ -3049,8 +3520,13 @@ fn clear_copy_path(namespace: PalletNamespace,
             }
             // Deepest first: each folder is listed before the folders inside it.
             for folder in folders.iter().rev() {
-                file_utils::remove_dir(folder)
-                    .map_err(|e| format!("Error while removing the folder \"{}\": {}", folder.to_string_lossy(), e))?;
+                file_utils::remove_dir(folder).map_err(|e| {
+                    format!(
+                        "Error while removing the folder \"{}\": {}",
+                        folder.to_string_lossy(),
+                        e
+                    )
+                })?;
                 if let Some(parent) = folder.parent() {
                     match compensating {
                         false => file_utils::sync_dir_or_taint(parent, &[copy])?,
@@ -3079,7 +3555,9 @@ fn restore_copy(durable: &DurablePath, prior: &MetaCopyState, error: String) -> 
         _ => match prior {
             MetaCopyState::Bytes(bytes) => file_utils::write_file_compensating(durable, bytes),
             MetaCopyState::Absent => match file_utils::remove_file(path) {
-                Ok(()) => path.parent().map_or(Ok(()), |parent| file_utils::sync_dir_again_or_taint(parent, &[durable])),
+                Ok(()) => path.parent().map_or(Ok(()), |parent| {
+                    file_utils::sync_dir_again_or_taint(parent, &[durable])
+                }),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(e.to_string()),
             },
@@ -3093,8 +3571,12 @@ fn restore_copy(durable: &DurablePath, prior: &MetaCopyState, error: String) -> 
         Ok(state) if state == *prior => error,
         _ => format!(
             "{} Its copy \"{}\" could not be put back as it was ({}), so it names the new head.",
-            error.trim_end(), path.to_string_lossy(),
-            restored.err().unwrap_or_else(|| "it did not read back".to_string()).trim_end_matches('.')
+            error.trim_end(),
+            path.to_string_lossy(),
+            restored
+                .err()
+                .unwrap_or_else(|| "it did not read back".to_string())
+                .trim_end_matches('.')
         ),
     }
 }
@@ -3135,7 +3617,12 @@ pub enum CopyMend {
 ///                                       its removal of a chain of empty folders there).
 /// * `Err(CopyMendError::WriteFailed)` - The copy's write failed, and may still have landed: read
 ///                                       the copy back to tell.
-pub fn mend_ref_copy(namespace: PalletNamespace, name: &str, judged_ref: &[u8], judged_copy: &MetaCopyState) -> Result<CopyMend, CopyMendError> {
+pub fn mend_ref_copy(
+    namespace: PalletNamespace,
+    name: &str,
+    judged_ref: &[u8],
+    judged_copy: &MetaCopyState,
+) -> Result<CopyMend, CopyMendError> {
     validate_pallet_name(name).map_err(CopyMendError::Refused)?;
     if namespace == PalletNamespace::Meta {
         refuse_unknown_meta_pallet(name, &format!("mend the copy of pallet \"@{}\"", name))
@@ -3153,9 +3640,13 @@ pub fn mend_ref_copy(namespace: PalletNamespace, name: &str, judged_ref: &[u8], 
     let _lock = crate::util::lock_utils::RefLock::acquire().map_err(CopyMendError::Refused)?;
 
     // A read that fails, a link on the way included, says nothing of the ref, so it is no move.
-    let found = match read_file_state(&get_pallet_ref_path(namespace, name)).map_err(|e| CopyMendError::Refused(format!(
-        "Could not judge whether the ref of pallet \"{}\" moved: {}", reference.to_wire(), e
-    )))? {
+    let found = match read_file_state(&get_pallet_ref_path(namespace, name)).map_err(|e| {
+        CopyMendError::Refused(format!(
+            "Could not judge whether the ref of pallet \"{}\" moved: {}",
+            reference.to_wire(),
+            e
+        ))
+    })? {
         MetaCopyState::Bytes(bytes) => Some(bytes),
         MetaCopyState::Absent | MetaCopyState::Other => None,
     };
@@ -3174,11 +3665,13 @@ pub fn mend_ref_copy(namespace: PalletNamespace, name: &str, judged_ref: &[u8], 
         return Err(CopyMendError::Refused(format!(
             "Refusing to mend the copy of pallet \"{}\" (\"{}\"): it changed since it was judged. \
             Nothing was written. Run the command again.",
-            reference.to_wire(), copy.as_path().to_string_lossy()
+            reference.to_wire(),
+            copy.as_path().to_string_lossy()
         )));
     }
 
-    let taints = crate::util::taint_utils::read_taints(&forklift_root()).map_err(CopyMendError::Refused)?;
+    let taints =
+        crate::util::taint_utils::read_taints(&forklift_root()).map_err(CopyMendError::Refused)?;
 
     if taints.standing() {
         return Ok(CopyMend::AfterTaint);
@@ -3212,7 +3705,9 @@ impl std::fmt::Display for CopyMendError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CopyMendError::Moved(moved) => RefUpdateError::Moved(moved.clone()).fmt(f),
-            CopyMendError::Refused(message) | CopyMendError::WriteFailed(message) => f.write_str(message),
+            CopyMendError::Refused(message) | CopyMendError::WriteFailed(message) => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -3292,7 +3787,9 @@ pub fn remove_pallet_head_in(
     let wire = PalletRef { namespace, name: name.to_string() }.to_wire();
 
     if let Some(journal) = journal {
-        if crate::util::journal_utils::removed_by(journal) != vec![(wire.clone(), expected.to_string())] {
+        if crate::util::journal_utils::removed_by(journal)
+            != vec![(wire.clone(), expected.to_string())]
+        {
             return Err(RefUpdateError::Failed(format!(
                 "Refusing to remove pallet \"{}\": the undo entry written with the removal does not \
                 record removing it at {}.",
@@ -3301,15 +3798,18 @@ pub fn remove_pallet_head_in(
         }
 
         // Before anything is written, the ledger record included: an entry the journal would refuse.
-        crate::util::journal_utils::validate_entry(journal).map_err(|e| RefUpdateError::Failed(format!(
-            "Refusing to remove pallet \"{}\": its undo entry {}.", wire, e
-        )))?;
+        crate::util::journal_utils::validate_entry(journal).map_err(|e| {
+            RefUpdateError::Failed(format!(
+                "Refusing to remove pallet \"{}\": its undo entry {}.",
+                wire, e
+            ))
+        })?;
     }
 
     // The records must be durable before the unlink; a bulk session would only stage them.
     if file_utils::is_bulk_session_open() {
         return Err(RefUpdateError::Failed(
-            "A pallet ref cannot be removed while a bulk store session is open.".to_string()
+            "A pallet ref cannot be removed while a bulk store session is open.".to_string(),
         ));
     }
 
@@ -3366,10 +3866,12 @@ pub fn remove_pallet_head_in(
     let journal_before = match journal {
         Some(journal) => match crate::util::journal_utils::append_in_hold(&lock, journal) {
             Ok(read) => Some(read),
-            Err(e) => return Err(RefUpdateError::Failed(match &tombstones_before {
-                Some(read) => crate::util::tombstone_utils::put_back_tombstones(&lock, read, e),
-                None => e,
-            })),
+            Err(e) => {
+                return Err(RefUpdateError::Failed(match &tombstones_before {
+                    Some(read) => crate::util::tombstone_utils::put_back_tombstones(&lock, read, e),
+                    None => e,
+                }));
+            }
         },
         None => None,
     };
@@ -3390,9 +3892,12 @@ pub fn remove_pallet_head_in(
     // The copy before the ref: a ref left with no copy gets one at its next write, while a copy
     // left with no ref blocks every name nesting with it. Its failure leaves the ref untouched,
     // so the records go back at once.
-    unlink_ref(Unlinked::Copy, &copy).map_err(|e| put_back(format!(
-        "Pallet \"{}\" was not removed, since removing its ref's copy failed: {}", wire, e
-    )))?;
+    unlink_ref(Unlinked::Copy, &copy).map_err(|e| {
+        put_back(format!(
+            "Pallet \"{}\" was not removed, since removing its ref's copy failed: {}",
+            wire, e
+        ))
+    })?;
 
     let unlinked = unlink_ref(Unlinked::Ref(namespace), &ref_durable_path(namespace, name));
 
@@ -3401,13 +3906,16 @@ pub fn remove_pallet_head_in(
             log_write(wire, Some(expected.to_string()), None);
             unlinked.map_err(RefUpdateError::Failed)
         }
-        Ok(Some(_)) => Err(put_back(unlinked.err().unwrap_or_else(|| format!(
-            "The ref of pallet \"{}\" was still there after it was removed.", name
-        )))),
+        Ok(Some(_)) => Err(put_back(unlinked.err().unwrap_or_else(|| {
+            format!("The ref of pallet \"{}\" was still there after it was removed.", name)
+        }))),
         // Not known to stand: a failed unlink can still have removed the file, so both records
         // stay, and putting them back over a removed ref would leave its head rooted by nothing.
         Err(read) => Err(RefUpdateError::Failed(match unlinked {
-            Ok(()) => format!("The ref of pallet \"{}\" could not be read back after it was removed: {}", name, read),
+            Ok(()) => format!(
+                "The ref of pallet \"{}\" could not be read back after it was removed: {}",
+                name, read
+            ),
             Err(e) => format!("{} The ref could not be read back either: {}", e, read),
         })),
     }
@@ -3438,7 +3946,14 @@ fn unlink_ref(what: Unlinked, durable: &DurablePath) -> Result<(), String> {
     // Whether the folder above the walk's position lost an entry, so its sync is owed.
     let mut changed = match file_utils::remove_file(path) {
         Err(e) if what == Unlinked::Copy && e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(format!("Error while removing the {} file \"{}\": {}", kind, path.to_string_lossy(), e)),
+        Err(e) => {
+            return Err(format!(
+                "Error while removing the {} file \"{}\": {}",
+                kind,
+                path.to_string_lossy(),
+                e
+            ));
+        }
         Ok(()) => true,
     };
 
@@ -3475,7 +3990,8 @@ pub type LoggedWrite = (String, Option<String>, Option<String>);
 static WRITE_LOG: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Vec<LoggedWrite>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-fn write_log() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<PathBuf, Vec<LoggedWrite>>> {
+fn write_log()
+-> std::sync::MutexGuard<'static, std::collections::BTreeMap<PathBuf, Vec<LoggedWrite>>> {
     WRITE_LOG.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
@@ -3536,20 +4052,25 @@ pub fn list_pallets_in(namespace: PalletNamespace) -> Result<Vec<String>, String
     // read through one ([`link_on_the_way`]).
     let standing = std::fs::symlink_metadata(&folder);
     match standing {
-        Ok(metadata) if metadata.file_type().is_symlink() => return Err(format!(
-            "Refusing to list the pallets: a link stands at \"{}\", the folder that holds their refs, and no ref is \
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(format!(
+                "Refusing to list the pallets: a link stands at \"{}\", the folder that holds their refs, and no ref is \
             listed through a link. Nothing was changed. {}",
-            std::path::absolute(&folder).unwrap_or_else(|_| folder.clone()).to_string_lossy(),
-            link_step(&folder, RERUN)
-        )),
+                std::path::absolute(&folder).unwrap_or_else(|_| folder.clone()).to_string_lossy(),
+                link_step(&folder, RERUN)
+            ));
+        }
         Ok(metadata) if metadata.is_dir() => collect_pallet_names(&folder, "", &mut names)?,
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         // A folder that cannot be judged is not known to hold no refs.
-        Err(e) => return Err(format!(
-            "Error while reading \"{}\", the folder that holds the pallets' refs: {}",
-            folder.to_string_lossy(), e
-        )),
+        Err(e) => {
+            return Err(format!(
+                "Error while reading \"{}\", the folder that holds the pallets' refs: {}",
+                folder.to_string_lossy(),
+                e
+            ));
+        }
     }
 
     if namespace == PalletNamespace::Meta {
@@ -3615,25 +4136,31 @@ pub fn all_pallet_refs() -> Result<Vec<(PalletRef, String)>, String> {
 /// name, so none can be a ref file, and skipping them hides no pallet.
 pub(crate) const OS_LITTER_FILE_NAMES: [&str; 2] = [".DS_Store", "Thumbs.db"];
 
-fn collect_pallet_names(folder: &Path, prefix: &str, names: &mut Vec<String>) -> Result<(), String> {
+fn collect_pallet_names(
+    folder: &Path,
+    prefix: &str,
+    names: &mut Vec<String>,
+) -> Result<(), String> {
     for entry_result in file_utils::read_directory(&folder.to_path_buf())? {
-        let entry = entry_result.map_err(|e| format!("Error while reading directory entry: {}", e))?;
+        let entry =
+            entry_result.map_err(|e| format!("Error while reading directory entry: {}", e))?;
         let entry_name = file_utils::get_name_for_file_or_directory(&entry)?;
 
-        let full_name = if prefix.is_empty() {
-            entry_name
-        } else {
-            format!("{}/{}", prefix, entry_name)
-        };
+        let full_name =
+            if prefix.is_empty() { entry_name } else { format!("{}/{}", prefix, entry_name) };
 
         let metadata = file_utils::get_symlink_metadata_for_path(&entry.path())?;
 
         if metadata.is_dir() {
             collect_pallet_names(&entry.path(), &full_name, names)?;
-        } else if OS_LITTER_FILE_NAMES.iter().any(|litter| full_name.rsplit('/').next() == Some(*litter)) {
+        } else if OS_LITTER_FILE_NAMES
+            .iter()
+            .any(|litter| full_name.rsplit('/').next() == Some(*litter))
+        {
             continue;
         } else if file_utils::staged_temp_base(&full_name)
-            .is_some_and(|ref_name| validate_pallet_name(ref_name).is_ok()) {
+            .is_some_and(|ref_name| validate_pallet_name(ref_name).is_ok())
+        {
             // An atomic ref write's temp beside a valid ref name: a write in flight, or litter from
             // one that was killed before its rename. Its spelling is never a valid pallet name,
             // and this listing holds no ref lock, so it is neither listed nor refused.
@@ -3682,11 +4209,16 @@ impl CopyFinding {
         match self {
             Self::FolderUnread { path, error } | Self::Unread { path, error } => Some(format!(
                 "{}: \"{}\" could not be read: {}. Make it readable, then run the command again.",
-                COPIES_UNREAD, path.to_string_lossy(), error
+                COPIES_UNREAD,
+                path.to_string_lossy(),
+                error
             )),
             Self::Link { path, at_folder } => Some(format!(
                 "{}: a link stands at \"{}\", {}the folder that holds them, and no copy is read through a link. {}",
-                COPIES_UNREAD, path.to_string_lossy(), if *at_folder { "" } else { "in " }, link_step(path, RERUN)
+                COPIES_UNREAD,
+                path.to_string_lossy(),
+                if *at_folder { "" } else { "in " },
+                link_step(path, RERUN)
             )),
             Self::Gone { .. } | Self::NotUtf8 { .. } | Self::InvalidName { .. } => None,
         }
@@ -3695,7 +4227,8 @@ impl CopyFinding {
 
 /// The opening of every refusal a reader that keeps the heads the user refs' copies name gives
 /// over a copy it cannot read.
-const COPIES_UNREAD: &str = "The copies of the pallets' refs could not all be read, so what they name cannot be kept";
+const COPIES_UNREAD: &str =
+    "The copies of the pallets' refs could not all be read, so what they name cannot be kept";
 
 /// The refusal of a reader that keeps the heads the user refs' copies name, where the copy at
 /// `path` failed its read ([`read_file_state`]) with `error`.
@@ -3710,10 +4243,17 @@ pub(crate) fn unreadable_user_copy(path: &Path, error: &str) -> String {
 /// which this pallet cannot stand, and moving the copy out lets the reader run. Any other failure
 /// names the path it failed at, which may be the refs folder, a folder on the way or the ref
 /// itself, each with a different way out, so the error is said alone.
-pub(crate) fn unread_copy_ref_path(pallet: &str, copy: &Path, ref_path: &Path, error: &str) -> String {
+pub(crate) fn unread_copy_ref_path(
+    pallet: &str,
+    copy: &Path,
+    ref_path: &Path,
+    error: &str,
+) -> String {
     let refusal = format!(
         "The ref of pallet \"{}\" could not be read, so what its copy at \"{}\" names cannot be kept: {}.",
-        pallet, absolute(copy).to_string_lossy(), error.trim_end_matches('.')
+        pallet,
+        absolute(copy).to_string_lossy(),
+        error.trim_end_matches('.')
     );
     match file_on_the_way(ref_path) {
         true => format!(
@@ -3728,7 +4268,8 @@ pub(crate) fn unread_copy_ref_path(pallet: &str, copy: &Path, ref_path: &Path, e
 /// without following a link.
 fn file_on_the_way(path: &Path) -> bool {
     let root = forklift_root();
-    path.ancestors().skip(1)
+    path.ancestors()
+        .skip(1)
         .take_while(|folder| folder.starts_with(&root) && *folder != root)
         .any(|folder| std::fs::symlink_metadata(folder).is_ok_and(|metadata| metadata.is_file()))
 }
@@ -3758,11 +4299,16 @@ pub(crate) fn list_user_copies() -> (Vec<String>, Vec<CopyFinding>) {
     let (mut names, mut findings) = (Vec::new(), Vec::new());
 
     match std::fs::symlink_metadata(&folder) {
-        Ok(metadata) if metadata.file_type().is_symlink() => findings.push(CopyFinding::Link { path: absolute(&folder), at_folder: true }),
-        Ok(metadata) if metadata.is_dir() => walk_user_copies(&folder, "", &mut names, &mut findings),
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            findings.push(CopyFinding::Link { path: absolute(&folder), at_folder: true })
+        }
+        Ok(metadata) if metadata.is_dir() => {
+            walk_user_copies(&folder, "", &mut names, &mut findings)
+        }
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => findings.push(CopyFinding::FolderUnread { path: absolute(&folder), error: e.to_string() }),
+        Err(e) => findings
+            .push(CopyFinding::FolderUnread { path: absolute(&folder), error: e.to_string() }),
     }
 
     names.sort();
@@ -3775,7 +4321,12 @@ fn absolute(path: &Path) -> PathBuf {
 }
 
 /// The walk of [`list_user_copies`] below `folder`, whose names start with `prefix`.
-fn walk_user_copies(folder: &Path, prefix: &str, names: &mut Vec<String>, findings: &mut Vec<CopyFinding>) {
+fn walk_user_copies(
+    folder: &Path,
+    prefix: &str,
+    names: &mut Vec<String>,
+    findings: &mut Vec<CopyFinding>,
+) {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(e) => return findings.push(entry_finding(absolute(folder), e)),
@@ -3800,14 +4351,25 @@ fn walk_user_copies(folder: &Path, prefix: &str, names: &mut Vec<String>, findin
         };
 
         match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_dir() => walk_user_copies(&path, &full_name, names, findings),
+            Ok(metadata) if metadata.is_dir() => {
+                walk_user_copies(&path, &full_name, names, findings)
+            }
             // Never followed, as the copy folder itself is not: what stands behind it is named.
-            Ok(metadata) if metadata.file_type().is_symlink() => findings.push(CopyFinding::Link { path: absolute(&path), at_folder: false }),
-            Ok(_) if OS_LITTER_FILE_NAMES.iter().any(|litter| full_name.rsplit('/').next() == Some(*litter)) => {}
-            Ok(_) if file_utils::staged_temp_base(&full_name).is_some_and(|name| validate_pallet_name(name).is_ok()) => {}
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                findings.push(CopyFinding::Link { path: absolute(&path), at_folder: false })
+            }
+            Ok(_)
+                if OS_LITTER_FILE_NAMES
+                    .iter()
+                    .any(|litter| full_name.rsplit('/').next() == Some(*litter)) => {}
+            Ok(_)
+                if file_utils::staged_temp_base(&full_name)
+                    .is_some_and(|name| validate_pallet_name(name).is_ok()) => {}
             Ok(_) => match validate_pallet_name(&full_name) {
                 Ok(()) => names.push(full_name),
-                Err(error) => findings.push(CopyFinding::InvalidName { path: absolute(&path), error }),
+                Err(error) => {
+                    findings.push(CopyFinding::InvalidName { path: absolute(&path), error })
+                }
             },
             Err(e) => findings.push(entry_finding(absolute(&path), e)),
         }
@@ -3848,28 +4410,38 @@ pub(crate) mod tests {
     fn a_copy_whose_ref_path_fails_with_no_file_on_the_way_is_refused_with_the_error_alone() {
         let root = forklift_root();
         let refused = unread_copy_ref_path(
-            "a/b", &root.join("pallets-copy/a/b"), &root.join("pallets/a/b"), "Error while reading \"x\": Permission denied (os error 13).",
+            "a/b",
+            &root.join("pallets-copy/a/b"),
+            &root.join("pallets/a/b"),
+            "Error while reading \"x\": Permission denied (os error 13).",
         );
-        assert_eq!(refused, format!(
-            "The ref of pallet \"a/b\" could not be read, so what its copy at \"{}\" names cannot be kept: Error while reading \"x\": \
+        assert_eq!(
+            refused,
+            format!(
+                "The ref of pallet \"a/b\" could not be read, so what its copy at \"{}\" names cannot be kept: Error while reading \"x\": \
             Permission denied (os error 13).",
-            absolute(&root.join("pallets-copy/a/b")).to_string_lossy()
-        ));
+                absolute(&root.join("pallets-copy/a/b")).to_string_lossy()
+            )
+        );
     }
 
     #[test]
     fn a_copy_entry_gone_since_the_listing_hides_no_copy() {
         let path = PathBuf::from("/w/.forklift/pallets-copy/a");
         let gone = entry_finding(path.clone(), std::io::Error::from(std::io::ErrorKind::NotFound));
-        let unread = entry_finding(path.clone(), std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        let unread =
+            entry_finding(path.clone(), std::io::Error::from(std::io::ErrorKind::PermissionDenied));
 
         assert!(matches!(gone, CopyFinding::Gone { .. }) && gone.refusal().is_none(), "{:?}", gone);
         assert!(matches!(unread, CopyFinding::Unread { .. }), "{:?}", unread);
-        assert_eq!(unread.refusal().unwrap(), format!(
-            "The copies of the pallets' refs could not all be read, so what they name cannot be kept: \"/w/.forklift/pallets-copy/a\" \
+        assert_eq!(
+            unread.refusal().unwrap(),
+            format!(
+                "The copies of the pallets' refs could not all be read, so what they name cannot be kept: \"/w/.forklift/pallets-copy/a\" \
             could not be read: {}. Make it readable, then run the command again.",
-            std::io::Error::from(std::io::ErrorKind::PermissionDenied)
-        ));
+                std::io::Error::from(std::io::ErrorKind::PermissionDenied)
+            )
+        );
     }
 
     // A ref or copy removed between its metadata read and its read stands no more, as a pallet's
@@ -3879,11 +4451,20 @@ pub(crate) mod tests {
     #[test]
     fn a_file_removed_after_its_metadata_read_reads_absent() {
         let removed = bytes_or_absent(Err(std::io::Error::from(std::io::ErrorKind::NotFound)));
-        let unread = bytes_or_absent(Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+        let unread =
+            bytes_or_absent(Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
         let read = bytes_or_absent(Ok(b"bytes".to_vec()));
 
-        assert!(matches!(removed, Ok(MetaCopyState::Absent)), "{:?}", removed.map_err(|e| e.kind()));
-        assert!(matches!(unread, Err(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied), "{:?}", unread.map_err(|e| e.kind()));
+        assert!(
+            matches!(removed, Ok(MetaCopyState::Absent)),
+            "{:?}",
+            removed.map_err(|e| e.kind())
+        );
+        assert!(
+            matches!(unread, Err(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+            "{:?}",
+            unread.map_err(|e| e.kind())
+        );
         assert!(matches!(read, Ok(MetaCopyState::Bytes(ref bytes)) if bytes == b"bytes"));
     }
 
@@ -3898,13 +4479,16 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn every_folder_of_a_ref_is_synced() {
-        use crate::util::file_utils::{dir_sync_attempts, sync_dir_attempts, DirSyncFaultGuard, SyncDirFaultGuard};
+        use crate::util::file_utils::{
+            DirSyncFaultGuard, SyncDirFaultGuard, dir_sync_attempts, sync_dir_attempts,
+        };
 
         // A root and its ancestors take the full sync, every other folder the plain one.
         let attempts = || [sync_dir_attempts(), dir_sync_attempts()].concat();
         let (root, _scope) = scratch("sync-ref-folders");
         let user = get_pallet_ref_path(PalletNamespace::User, "a/b/c");
-        let meta = get_pallet_ref_path(PalletNamespace::Meta, crate::util::tag_utils::TAGS_PALLET_NAME);
+        let meta =
+            get_pallet_ref_path(PalletNamespace::Meta, crate::util::tag_utils::TAGS_PALLET_NAME);
         let copy = get_meta_copy_path(crate::util::tag_utils::TAGS_PALLET_NAME);
         let user_copy = DurablePath::pallet_copy("a/b/c").as_path().to_path_buf();
         for path in [&user, &meta, &copy, &user_copy] {
@@ -3921,9 +4505,15 @@ pub(crate) mod tests {
         let pallets = get_namespace_folder(PalletNamespace::User);
         let user_copies = forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT);
         let folders = [
-            forklift_root(), pallets.clone(), pallets.join("a"), pallets.join("a").join("b"),
-            get_namespace_folder(PalletNamespace::Meta), copies.clone(),
-            user_copies.clone(), user_copies.join("a"), user_copies.join("a").join("b"),
+            forklift_root(),
+            pallets.clone(),
+            pallets.join("a"),
+            pallets.join("a").join("b"),
+            get_namespace_folder(PalletNamespace::Meta),
+            copies.clone(),
+            user_copies.clone(),
+            user_copies.join("a"),
+            user_copies.join("a").join("b"),
         ];
         {
             let _full = SyncDirFaultGuard::recording();
@@ -3933,24 +4523,47 @@ pub(crate) mod tests {
             for folder in &folders {
                 assert!(attempted.contains(folder), "{:?} unsynced: {:?}", folder, attempted);
             }
-            assert!(!attempted.iter().any(|folder| folder.starts_with(&outside) || folder.starts_with(&link)), "a link is followed: {:?}", attempted);
-            assert!(!attempted.contains(&copies.join("junk")), "a folder holding no copy is synced: {:?}", attempted);
+            assert!(
+                !attempted
+                    .iter()
+                    .any(|folder| folder.starts_with(&outside) || folder.starts_with(&link)),
+                "a link is followed: {:?}",
+                attempted
+            );
+            assert!(
+                !attempted.contains(&copies.join("junk")),
+                "a folder holding no copy is synced: {:?}",
+                attempted
+            );
         }
 
         {
             let failing = pallets.join("a");
             let _full = SyncDirFaultGuard::recording();
             let _fault = DirSyncFaultGuard::failing_exactly(&failing);
-            assert_eq!(sync_ref_folders(), Err(format!("injected directory-sync failure for \"{}\"", failing.to_string_lossy())));
+            assert_eq!(
+                sync_ref_folders(),
+                Err(format!(
+                    "injected directory-sync failure for \"{}\"",
+                    failing.to_string_lossy()
+                ))
+            );
             let attempted = attempts();
-            assert!(attempted.contains(&copies), "the folders after the failure are synced: {:?}", attempted);
+            assert!(
+                attempted.contains(&copies),
+                "the folders after the failure are synced: {:?}",
+                attempted
+            );
         }
 
         // A nested folder of the user copy tree is walked too: its failure is returned.
         let failing = user_copies.join("a").join("b");
         let _full = SyncDirFaultGuard::recording();
         let _fault = DirSyncFaultGuard::failing_exactly(&failing);
-        assert_eq!(sync_ref_folders(), Err(format!("injected directory-sync failure for \"{}\"", failing.to_string_lossy())));
+        assert_eq!(
+            sync_ref_folders(),
+            Err(format!("injected directory-sync failure for \"{}\"", failing.to_string_lossy()))
+        );
     }
 
     /// A position and its copy land in their own checkout's folder, each under its own name: the
@@ -3962,12 +4575,22 @@ pub(crate) mod tests {
         let dir = forklift_root();
         std::fs::create_dir_all(dir.join("bays").join("b")).unwrap();
 
-        for (checkout, folder, pallet) in [(Checkout::Main, dir.clone(), "main"), (Checkout::Bay("b".to_string()), dir.join("bays/b"), "side")] {
+        for (checkout, folder, pallet) in [
+            (Checkout::Main, dir.clone(), "main"),
+            (Checkout::Bay("b".to_string()), dir.join("bays/b"), "side"),
+        ] {
             let position = BayPosition::new(pallet, None);
             write_position_for(&checkout, &position).unwrap();
             for file in ["position", "position-copy"] {
-                let bytes = std::fs::read(folder.join(file)).unwrap_or_else(|e| panic!("{:?} has no {}: {}", checkout, file, e));
-                assert_eq!(decode_position(&bytes).ok(), Some(position.clone()), "{:?} {}", checkout, file);
+                let bytes = std::fs::read(folder.join(file))
+                    .unwrap_or_else(|e| panic!("{:?} has no {}: {}", checkout, file, e));
+                assert_eq!(
+                    decode_position(&bytes).ok(),
+                    Some(position.clone()),
+                    "{:?} {}",
+                    checkout,
+                    file
+                );
             }
         }
 
@@ -3986,7 +4609,10 @@ pub(crate) mod tests {
         let position = BayPosition::new("main", None);
         let error = write_position_for(&Checkout::Main, &position).unwrap_err();
         assert!(error.contains("could neither be written"), "{}", error);
-        assert_eq!(decode_position(&std::fs::read(dir.join(FILE_NAME_POSITION)).unwrap()).ok(), Some(position));
+        assert_eq!(
+            decode_position(&std::fs::read(dir.join(FILE_NAME_POSITION)).unwrap()).ok(),
+            Some(position)
+        );
 
         let _ = file_utils::remove_dir_all(&root);
     }
@@ -4007,7 +4633,11 @@ pub(crate) mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(dir.join("missing"), dir.join("dangling")).unwrap();
-            assert_eq!(stands(&dir.join("dangling")).ok(), Some(true), "a dangling link stands, unfollowed");
+            assert_eq!(
+                stands(&dir.join("dangling")).ok(),
+                Some(true),
+                "a dangling link stands, unfollowed"
+            );
             // A name under a file cannot be read (not a folder): no answer, not an absence.
             let under = stands(&dir.join("file").join("ref"));
             assert!(under.is_err(), "{:?}", under);
@@ -4018,12 +4648,17 @@ pub(crate) mod tests {
 
     /// A fresh warehouse root (its `.forklift` folder exists) entered for this thread.
     pub(crate) fn scratch(name: &str) -> (PathBuf, StorageRootScope) {
-        let root = std::env::temp_dir()
-            .join(format!("forklift-pallet-utils-{}-{}", name, std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "forklift-pallet-utils-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
 
         (root, scope)
     }
@@ -4039,7 +4674,9 @@ pub(crate) mod tests {
         use crate::enums::dir_entry_type::DirEntryType;
         use crate::model::tree_item::TreeItem;
 
-        let mut blob = LooseObjectBuilder::build_blob(&crate::model::blob::Blob { content: format!("new {}", tag).into_bytes() });
+        let mut blob = LooseObjectBuilder::build_blob(&crate::model::blob::Blob {
+            content: format!("new {}", tag).into_bytes(),
+        });
         blob.store().unwrap();
         let mut src = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         src.add_child(TreeItem::new("a".to_string(), blob.hash.clone(), DirEntryType::Normal));
@@ -4053,7 +4690,10 @@ pub(crate) mod tests {
         let mut top = LooseObjectBuilder::build_tree(&top);
         top.store().unwrap();
         let mut parcel = LooseObjectBuilder::build_parcel(&crate::model::parcel::Parcel {
-            tree_hash: top.hash.clone(), parents: vec![parent.to_string()], actions: Vec::new(), description: None,
+            tree_hash: top.hash.clone(),
+            parents: vec![parent.to_string()],
+            actions: Vec::new(),
+            description: None,
         });
         parcel.store().unwrap();
 
@@ -4134,7 +4774,7 @@ pub(crate) mod tests {
     // Cache, tainted" lands, red.
     #[test]
     fn a_compensating_head_write_lands_under_a_taint_only_on_a_basis_that_still_judges_its_head() {
-        use crate::util::sealed_utils::{append, SealOp};
+        use crate::util::sealed_utils::{SealOp, append};
         use crate::util::warehouse_utils::WarehouseMode::{self, Cache, Full, Sparse};
 
         // A cache warehouse reads the sealed record into its basis as a sparse one does, and its
@@ -4148,36 +4788,69 @@ pub(crate) mod tests {
             ("1 kept", BOTH, Around::Kept, Then::Lands, Then::Lands),
             ("2 unavailable added", BOTH, Around::UnavailableAdded, Then::Lands, Then::Lands),
             ("3 scope widened", SPARSE, Around::ScopeWidened, Then::Lands, Then::Incomplete),
-            ("3 unavailable dropped", BOTH, Around::UnavailableDropped, Then::Lands, Then::Incomplete),
+            (
+                "3 unavailable dropped",
+                BOTH,
+                Around::UnavailableDropped,
+                Then::Lands,
+                Then::Incomplete,
+            ),
             ("3 sealed dropped", PARTIAL, Around::SealedDropped, Then::Lands, Then::Incomplete),
-            ("3 dropped, reached elsewhere", BOTH, Around::DroppedReachedElsewhere, Then::Lands, Then::Failed),
-            ("4 basis at another head", BOTH, Around::BasisAtOtherHead, Then::Lands, Then::Incomplete),
+            (
+                "3 dropped, reached elsewhere",
+                BOTH,
+                Around::DroppedReachedElsewhere,
+                Then::Lands,
+                Then::Failed,
+            ),
+            (
+                "4 basis at another head",
+                BOTH,
+                Around::BasisAtOtherHead,
+                Then::Lands,
+                Then::Incomplete,
+            ),
             ("4 basis unread", BOTH, Around::BasisUnread, Then::Lands, Then::Incomplete),
-            ("4 basis for another pallet", BOTH, Around::BasisForOtherPallet, Then::Lands, Then::Failed),
+            (
+                "4 basis for another pallet",
+                BOTH,
+                Around::BasisForOtherPallet,
+                Then::Lands,
+                Then::Failed,
+            ),
             ("5 hold read fails", BOTH, Around::HoldReadFails, Then::Refused, Then::Refused),
             ("6 redacted", SPARSE, Around::Redacted, Then::Lands, Then::Failed),
             ("7 not at expected", BOTH, Around::NotAtExpected, Then::Moved, Then::Moved),
             ("8 reverses an advance", SPARSE, Around::ReversesAdvance, Then::Lands, Then::Failed),
         ];
 
-        let serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         crate::util::taint_utils::activate();
 
         for &(label, modes, around, untainted, tainted_then) in cases {
             for &mode in modes {
                 for tainted in [false, true] {
-                    let label = format!("{}, {:?}{}", label, mode, if tainted { ", tainted" } else { "" });
-                    let (_root, _scope) = scratch(&format!("compensating-{}", label.replace([' ', ','], "-")));
+                    let label =
+                        format!("{}, {:?}{}", label, mode, if tainted { ", tainted" } else { "" });
+                    let (_root, _scope) =
+                        scratch(&format!("compensating-{}", label.replace([' ', ','], "-")));
                     crate::util::warehouse_utils::mark_for_test(mode);
-                    let store_access = crate::util::lock_utils::StoreAccessLock::shared(|| {}).unwrap();
+                    let store_access =
+                        crate::util::lock_utils::StoreAccessLock::shared(|| {}).unwrap();
                     if mode == Sparse {
-                        crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
+                        crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes([
+                            "src",
+                        ]))
+                        .unwrap();
                     }
                     if mode != Full {
                         // Only a partial warehouse holds anything by hash alone.
                         append(&[(SealOp::Record, hash('s').as_str())]).unwrap();
                     }
-                    crate::util::unavailable::record([(hash('u'), "notice 1".to_string())]).unwrap();
+                    crate::util::unavailable::record([(hash('u'), "notice 1".to_string())])
+                        .unwrap();
 
                     let one = hash('1');
                     update_pallet_head("main", None, &one, &RefPreconditions::NONE).unwrap();
@@ -4188,41 +4861,86 @@ pub(crate) mod tests {
                     let (from, to) = match around {
                         Around::ReversesAdvance => (one.clone(), two.clone()),
                         _ => {
-                            update_pallet_head("main", Some(&one), &two, &RefPreconditions::NONE).unwrap();
+                            update_pallet_head("main", Some(&one), &two, &RefPreconditions::NONE)
+                                .unwrap();
                             (two.clone(), one.clone())
                         }
                     };
-                    if matches!(around, Around::DroppedReachedElsewhere | Around::BasisForOtherPallet) {
+                    if matches!(
+                        around,
+                        Around::DroppedReachedElsewhere | Around::BasisForOtherPallet
+                    ) {
                         update_pallet_head("other", None, &two, &RefPreconditions::NONE).unwrap();
                     }
-                    let mut basis = PutBackBasis::read(if around == Around::BasisForOtherPallet { "other" } else { "main" }, &store_access);
-                    assert_eq!(basis.as_ref().map(|basis| basis.head.clone()), Ok(from.clone()), "{}", label);
+                    let mut basis = PutBackBasis::read(
+                        if around == Around::BasisForOtherPallet { "other" } else { "main" },
+                        &store_access,
+                    );
+                    assert_eq!(
+                        basis.as_ref().map(|basis| basis.head.clone()),
+                        Ok(from.clone()),
+                        "{}",
+                        label
+                    );
                     update_pallet_head("main", Some(&from), &to, &RefPreconditions::NONE).unwrap();
 
                     // Made before a taint stands, which refuses writing the records.
                     let mut expected = to.clone();
                     match around {
                         Around::Kept | Around::ReversesAdvance | Around::BasisForOtherPallet => {}
-                        Around::UnavailableAdded => crate::util::unavailable::record([(hash('v'), "notice 2".to_string())]).unwrap(),
-                        Around::ScopeWidened => crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src", "web"])).unwrap(),
-                        Around::UnavailableDropped | Around::DroppedReachedElsewhere => assert_eq!(crate::util::unavailable::drop_present().unwrap(), 1),
-                        Around::SealedDropped => { append(&[(SealOp::Remove, hash('s').as_str())]).unwrap(); }
-                        Around::BasisAtOtherHead => basis = PutBackBasis::read("main", &store_access),
-                        Around::BasisUnread => basis = Err("the basis could not be read".to_string()),
+                        Around::UnavailableAdded => {
+                            crate::util::unavailable::record([(hash('v'), "notice 2".to_string())])
+                                .unwrap()
+                        }
+                        Around::ScopeWidened => {
+                            crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes([
+                                "src", "web",
+                            ]))
+                            .unwrap()
+                        }
+                        Around::UnavailableDropped | Around::DroppedReachedElsewhere => {
+                            assert_eq!(crate::util::unavailable::drop_present().unwrap(), 1)
+                        }
+                        Around::SealedDropped => {
+                            append(&[(SealOp::Remove, hash('s').as_str())]).unwrap();
+                        }
+                        Around::BasisAtOtherHead => {
+                            basis = PutBackBasis::read("main", &store_access)
+                        }
+                        Around::BasisUnread => {
+                            basis = Err("the basis could not be read".to_string())
+                        }
                         Around::HoldReadFails => set_before_hold(|| {
-                            std::fs::write(crate::globals::forklift_root().join("unavailable"), b"not a record").unwrap();
+                            std::fs::write(
+                                crate::globals::forklift_root().join("unavailable"),
+                                b"not a record",
+                            )
+                            .unwrap();
                         }),
                         Around::Redacted => {
                             let redaction = crate::util::redaction_utils::Redaction {
-                                hash: hash('z'), reason: "leaked".to_string(), redacted_at: 0, chunks: None,
+                                hash: hash('z'),
+                                reason: "leaked".to_string(),
+                                redacted_at: 0,
+                                chunks: None,
                             };
-                            let operator = crate::model::operator::Operator { identifier: "test".to_string() };
-                            crate::util::redaction_utils::record_redaction(&redaction, &crate::util::meta_tree::MetaWriter::Unsigned, &operator).unwrap();
+                            let operator =
+                                crate::model::operator::Operator { identifier: "test".to_string() };
+                            crate::util::redaction_utils::record_redaction(
+                                &redaction,
+                                &crate::util::meta_tree::MetaWriter::Unsigned,
+                                &operator,
+                            )
+                            .unwrap();
                         }
                         Around::NotAtExpected => expected = hash('3'),
                     }
                     if tainted {
-                        crate::util::taint_utils::record_taint(&[&get_pallet_ref_path(PalletNamespace::User, "main")]).unwrap();
+                        crate::util::taint_utils::record_taint(&[&get_pallet_ref_path(
+                            PalletNamespace::User,
+                            "main",
+                        )])
+                        .unwrap();
                     }
 
                     let written = compensating_head_write("main", &expected, &from, &basis);
@@ -4232,30 +4950,67 @@ pub(crate) mod tests {
                     match if tainted { tainted_then } else { untainted } {
                         Then::Lands => {
                             assert_eq!(written, Ok(()), "{}", label);
-                            assert_eq!(after.as_ref(), Some(&from), "{}: the write must land", label);
-                            assert_eq!(read_file_state(DurablePath::pallet_copy("main").as_path()).unwrap(),
+                            assert_eq!(
+                                after.as_ref(),
+                                Some(&from),
+                                "{}: the write must land",
+                                label
+                            );
+                            assert_eq!(
+                                read_file_state(DurablePath::pallet_copy("main").as_path())
+                                    .unwrap(),
                                 MetaCopyState::Bytes(format!("{}\n", from).into_bytes()),
-                                "{}: the copy lands at the operation's head beside the ref", label);
+                                "{}: the copy lands at the operation's head beside the ref",
+                                label
+                            );
                         }
                         refused => {
                             match refused {
-                                Then::Incomplete => assert!(matches!(&written, Err(error @ RefUpdateError::Incomplete { .. }) if names_taint(error)),
-                                    "{}: refused as incomplete, naming the taint: {:?}", label, written),
-                                Then::Failed => assert!(matches!(&written, Err(error @ RefUpdateError::Failed(_)) if names_taint(error)),
-                                    "{}: refused as failed, naming the taint: {:?}", label, written),
-                                Then::Moved => assert!(matches!(written, Err(RefUpdateError::Moved(_))), "{}: {:?}", label, written),
+                                Then::Incomplete => assert!(
+                                    matches!(&written, Err(error @ RefUpdateError::Incomplete { .. }) if names_taint(error)),
+                                    "{}: refused as incomplete, naming the taint: {:?}",
+                                    label,
+                                    written
+                                ),
+                                Then::Failed => assert!(
+                                    matches!(&written, Err(error @ RefUpdateError::Failed(_)) if names_taint(error)),
+                                    "{}: refused as failed, naming the taint: {:?}",
+                                    label,
+                                    written
+                                ),
+                                Then::Moved => assert!(
+                                    matches!(written, Err(RefUpdateError::Moved(_))),
+                                    "{}: {:?}",
+                                    label,
+                                    written
+                                ),
                                 // The hold's own read of the record refuses, with that read's error
                                 // unwrapped, not an error from another reader of the file.
-                                _ => assert_eq!(written, Err(RefUpdateError::Failed(crate::util::unavailable::read_unavailable().unwrap_err())),
-                                    "{}: refused by the hold's re-read", label),
+                                _ => assert_eq!(
+                                    written,
+                                    Err(RefUpdateError::Failed(
+                                        crate::util::unavailable::read_unavailable().unwrap_err()
+                                    )),
+                                    "{}: refused by the hold's re-read",
+                                    label
+                                ),
                             }
-                            assert_eq!(after.as_ref(), Some(&to), "{}: a refused write leaves the ref where it was", label);
+                            assert_eq!(
+                                after.as_ref(),
+                                Some(&to),
+                                "{}: a refused write leaves the ref where it was",
+                                label
+                            );
                         }
                     }
                     if around == Around::ReversesAdvance && !tainted {
                         let ledger = crate::util::fetch_ledger::read_ledger().unwrap();
-                        assert!(ledger.iter().any(|entry| entry.head == two && entry.pallet == "main"),
-                            "{}: the head left unreached is in the ledger: {:?}", label, ledger);
+                        assert!(
+                            ledger.iter().any(|entry| entry.head == two && entry.pallet == "main"),
+                            "{}: the head left unreached is in the ledger: {:?}",
+                            label,
+                            ledger
+                        );
                     }
 
                     clear_taints();
@@ -4274,32 +5029,70 @@ pub(crate) mod tests {
     fn an_ordinary_head_write_is_refused_before_its_rename_under_a_standing_taint() {
         use crate::util::warehouse_utils::WarehouseMode::{Full, Sparse};
 
-        let serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         crate::util::taint_utils::activate();
 
         for (mode, redacting) in [(Full, false), (Full, true), (Sparse, false)] {
             let label = format!("{:?}{}", mode, if redacting { ", redacting" } else { "" });
-            let (_root, _scope) = scratch(&format!("ordinary-under-taint-{}", label.replace([' ', ','], "-")));
+            let (_root, _scope) =
+                scratch(&format!("ordinary-under-taint-{}", label.replace([' ', ','], "-")));
             crate::util::warehouse_utils::mark_for_test(mode);
             if mode == Sparse {
-                crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
+                crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"]))
+                    .unwrap();
             }
             let one = hash('1');
             update_pallet_head("main", None, &one, &RefPreconditions::NONE).unwrap();
             let two = loose_parcel(&one, &label, mode == Sparse);
             if redacting {
                 let redaction = crate::util::redaction_utils::Redaction {
-                    hash: hash('z'), reason: "leaked".to_string(), redacted_at: 0, chunks: None,
+                    hash: hash('z'),
+                    reason: "leaked".to_string(),
+                    redacted_at: 0,
+                    chunks: None,
                 };
                 let operator = crate::model::operator::Operator { identifier: "test".to_string() };
-                crate::util::redaction_utils::record_redaction(&redaction, &crate::util::meta_tree::MetaWriter::Unsigned, &operator).unwrap();
+                crate::util::redaction_utils::record_redaction(
+                    &redaction,
+                    &crate::util::meta_tree::MetaWriter::Unsigned,
+                    &operator,
+                )
+                .unwrap();
             }
-            crate::util::taint_utils::record_taint(&[&get_pallet_ref_path(PalletNamespace::User, "main")]).unwrap();
+            crate::util::taint_utils::record_taint(&[&get_pallet_ref_path(
+                PalletNamespace::User,
+                "main",
+            )])
+            .unwrap();
 
-            let token = VerifiedClosure::new(&two, crate::util::scope_utils::read_fetch_scope().unwrap(), Some(&one));
-            let written = update_pallet_head_verified(PalletNamespace::User, "main", Some(&one), &two, &RefPreconditions::NONE, &token, None);
-            assert!(matches!(&written, Err(error @ RefUpdateError::Failed(_)) if error.to_string().contains("taint")), "{}: {:?}", label, written);
-            assert_eq!(get_pallet_head("main").unwrap(), Some(one.clone()), "{}: nothing landed", label);
+            let token = VerifiedClosure::new(
+                &two,
+                crate::util::scope_utils::read_fetch_scope().unwrap(),
+                Some(&one),
+            );
+            let written = update_pallet_head_verified(
+                PalletNamespace::User,
+                "main",
+                Some(&one),
+                &two,
+                &RefPreconditions::NONE,
+                &token,
+                None,
+            );
+            assert!(
+                matches!(&written, Err(error @ RefUpdateError::Failed(_)) if error.to_string().contains("taint")),
+                "{}: {:?}",
+                label,
+                written
+            );
+            assert_eq!(
+                get_pallet_head("main").unwrap(),
+                Some(one.clone()),
+                "{}: nothing landed",
+                label
+            );
 
             clear_taints();
         }
@@ -4310,20 +5103,25 @@ pub(crate) mod tests {
     /// Point a user pallet at `new` without verifying `new`'s closure: a warehouse whose history
     /// went missing after a ref write that found it complete, for a test of what reads and
     /// repairs do then.
-    pub(crate) fn update_pallet_head_unverified(name: &str,
-                                                expected: Option<&str>,
-                                                new: &str,
-                                                preconditions: &RefPreconditions) -> Result<(), RefUpdateError> {
+    pub(crate) fn update_pallet_head_unverified(
+        name: &str,
+        expected: Option<&str>,
+        new: &str,
+        preconditions: &RefPreconditions,
+    ) -> Result<(), RefUpdateError> {
         update_pallet_head_in_unverified(PalletNamespace::User, name, expected, new, preconditions)
     }
 
     /// [`update_pallet_head_unverified`] in `namespace`.
-    pub(crate) fn update_pallet_head_in_unverified(namespace: PalletNamespace,
-                                                   name: &str,
-                                                   expected: Option<&str>,
-                                                   new: &str,
-                                                   preconditions: &RefPreconditions) -> Result<(), RefUpdateError> {
-        let verified = VerifiedClosure::new(new, crate::util::scope_utils::read_fetch_scope()?, expected);
+    pub(crate) fn update_pallet_head_in_unverified(
+        namespace: PalletNamespace,
+        name: &str,
+        expected: Option<&str>,
+        new: &str,
+        preconditions: &RefPreconditions,
+    ) -> Result<(), RefUpdateError> {
+        let verified =
+            VerifiedClosure::new(new, crate::util::scope_utils::read_fetch_scope()?, expected);
         update_pallet_head_verified(namespace, name, expected, new, preconditions, &verified, None)
     }
 
@@ -4334,9 +5132,11 @@ pub(crate) mod tests {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::model::tree_item::TreeItem;
 
-        let mut tree = LooseObjectBuilder::build_tree(
-            &TreeItem::new(String::new(), String::new(), crate::enums::dir_entry_type::DirEntryType::Tree)
-        );
+        let mut tree = LooseObjectBuilder::build_tree(&TreeItem::new(
+            String::new(),
+            String::new(),
+            crate::enums::dir_entry_type::DirEntryType::Tree,
+        ));
         tree.store().unwrap();
 
         let mut parcel = LooseObjectBuilder::build_parcel(&crate::model::parcel::Parcel {
@@ -4356,7 +5156,9 @@ pub(crate) mod tests {
     fn a_standing_taint_refuses_a_refs_unlink_before_it_is_removed() {
         use crate::util::taint_utils;
 
-        let _serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (_root, _scope) = scratch("unlink-standing-taint");
         let durable = ref_durable_path(PalletNamespace::User, "feature");
         std::fs::create_dir_all(durable.as_path().parent().unwrap()).unwrap();
@@ -4364,12 +5166,20 @@ pub(crate) mod tests {
 
         let taint = forklift_root().join("taint");
         std::fs::create_dir_all(&taint).unwrap();
-        std::fs::write(taint.join("taint-99999-0"), taint_utils::taint_file_bytes(["objects/zz/preexisting"])).unwrap();
+        std::fs::write(
+            taint.join("taint-99999-0"),
+            taint_utils::taint_file_bytes(["objects/zz/preexisting"]),
+        )
+        .unwrap();
         taint_utils::activate();
 
         let error = unlink_ref(Unlinked::Ref(PalletNamespace::User), &durable).unwrap_err();
         assert!(error.contains(taint_utils::GATE_TAINT_MARKER), "got: {}", error);
-        assert_eq!(std::fs::read(durable.as_path()).unwrap(), b"abc\n", "a refused unlink removes nothing");
+        assert_eq!(
+            std::fs::read(durable.as_path()).unwrap(),
+            b"abc\n",
+            "a refused unlink removes nothing"
+        );
     }
 
     /// A meta ref's copy: written beside every head change of the ref, under the same hold, in the
@@ -4409,7 +5219,9 @@ pub(crate) mod tests {
             match namespace {
                 PalletNamespace::User => DurablePath::pallet_copy(name),
                 PalletNamespace::Meta => DurablePath::meta_copy(name),
-            }.as_path().to_path_buf()
+            }
+            .as_path()
+            .to_path_buf()
         }
 
         fn copy_state_in(namespace: PalletNamespace, name: &str) -> MetaCopyState {
@@ -4420,7 +5232,12 @@ pub(crate) mod tests {
             get_pallet_head_in(namespace, name).unwrap()
         }
 
-        fn write_in(namespace: PalletNamespace, name: &str, expected: Option<&str>, new: &str) -> Result<(), RefUpdateError> {
+        fn write_in(
+            namespace: PalletNamespace,
+            name: &str,
+            expected: Option<&str>,
+            new: &str,
+        ) -> Result<(), RefUpdateError> {
             update_pallet_head_in(namespace, name, expected, new, &RefPreconditions::NONE)
         }
 
@@ -4464,10 +5281,16 @@ pub(crate) mod tests {
         /// with a taint record standing for `paths` in this warehouse: every write is then refused
         /// before its rename.
         fn plant_taint(paths: &[&str]) -> std::sync::MutexGuard<'static, ()> {
-            let serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let serial = taint_utils::ACTIVATION_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let folder = forklift_root().join("taint");
             std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("taint-99999-0"), taint_utils::taint_file_bytes(paths.iter().copied())).unwrap();
+            std::fs::write(
+                folder.join("taint-99999-0"),
+                taint_utils::taint_file_bytes(paths.iter().copied()),
+            )
+            .unwrap();
             taint_utils::activate();
             serial
         }
@@ -4475,8 +5298,11 @@ pub(crate) mod tests {
         /// The taint machinery activated, and the next write landing with an error: a taint is
         /// recorded while it is in flight, and cleared before it returns, so the writes after it
         /// run with no taint standing.
-        fn land_next_write_with_an_error() -> (file_utils::PostRenameTaintSeam, std::sync::MutexGuard<'static, ()>) {
-            let serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        fn land_next_write_with_an_error()
+        -> (file_utils::PostRenameTaintSeam, std::sync::MutexGuard<'static, ()>) {
+            let serial = taint_utils::ACTIVATION_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             taint_utils::activate();
             (file_utils::PostRenameTaintSeam::arm(), serial)
         }
@@ -4485,8 +5311,12 @@ pub(crate) mod tests {
         /// a taint standing, as a failed folder sync does: every write after it runs under that
         /// taint, until the guard drops. The seam comes first in the pair, so a pair dropped whole
         /// clears the taint before it releases the activation lock.
-        pub(super) fn land_next_write_leaving_a_taint(path: &Path) -> (file_utils::PostRenameTaintSeam, std::sync::MutexGuard<'static, ()>) {
-            let serial = taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        pub(super) fn land_next_write_leaving_a_taint(
+            path: &Path,
+        ) -> (file_utils::PostRenameTaintSeam, std::sync::MutexGuard<'static, ()>) {
+            let serial = taint_utils::ACTIVATION_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             taint_utils::activate();
             (file_utils::PostRenameTaintSeam::arm_standing_at(path), serial)
         }
@@ -4504,7 +5334,12 @@ pub(crate) mod tests {
                 let (_root, _scope) = scratch(&format!("copy-forward-{:?}", namespace));
                 let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
                 write_in(namespace, name, None, &h1).unwrap();
-                assert_eq!(copy_state_in(namespace, name), ref_bytes(&h1), "{:?}: the copy holds the ref's own bytes", namespace);
+                assert_eq!(
+                    copy_state_in(namespace, name),
+                    ref_bytes(&h1),
+                    "{:?}: the copy holds the ref's own bytes",
+                    namespace
+                );
 
                 let written = {
                     let _blocked = CopyFolderBlocked::at(&copy_path_in(namespace, name));
@@ -4512,7 +5347,12 @@ pub(crate) mod tests {
                 };
 
                 assert!(written.is_err(), "{:?}: {:?}", namespace, written);
-                assert_eq!(head_in(namespace, name).as_deref(), Some(h1.as_str()), "{:?}: the ref must stay at its prior head", namespace);
+                assert_eq!(
+                    head_in(namespace, name).as_deref(),
+                    Some(h1.as_str()),
+                    "{:?}: the ref must stay at its prior head",
+                    namespace
+                );
             }
         }
 
@@ -4525,9 +5365,17 @@ pub(crate) mod tests {
         #[test]
         fn a_copy_that_landed_beside_a_ref_that_did_not_is_put_back_as_it_was() {
             for (namespace, name) in both("tags") {
-                for case in ["same", "absent", "older", "same, taint standing", "absent, taint standing", "older, taint standing"] {
+                for case in [
+                    "same",
+                    "absent",
+                    "older",
+                    "same, taint standing",
+                    "absent, taint standing",
+                    "older, taint standing",
+                ] {
                     let case = format!("{:?}, {}", namespace, case);
-                    let (_root, _scope) = scratch(&format!("copy-restore-{}", case.replace([' ', ','], "-")));
+                    let (_root, _scope) =
+                        scratch(&format!("copy-restore-{}", case.replace([' ', ','], "-")));
                     let (h0, h1, h2) = (stub_parcel("h0"), stub_parcel("h1"), stub_parcel("h2"));
                     write_in(namespace, name, None, &h0).unwrap();
                     write_in(namespace, name, Some(&h0), &h1).unwrap();
@@ -4540,16 +5388,37 @@ pub(crate) mod tests {
                     }
                     let before = copy_state_in(namespace, name);
                     let standing = case.ends_with("taint standing");
-                    let _landed = if standing { land_next_write_leaving_a_taint(&copy_path_in(namespace, name)) } else { land_next_write_with_an_error() };
+                    let _landed = if standing {
+                        land_next_write_leaving_a_taint(&copy_path_in(namespace, name))
+                    } else {
+                        land_next_write_with_an_error()
+                    };
 
                     let written = write_in(namespace, name, Some(&h1), &h2);
 
                     assert!(written.is_err(), "{}: the copy write returns the taint's error", case);
-                    assert_eq!(head_in(namespace, name).as_deref(), Some(h1.as_str()), "{}: the ref is never written", case);
-                    assert_eq!(copy_state_in(namespace, name), before, "{}: the copy must be back as it was", case);
-                    let Err(RefUpdateError::Failed(message)) = written else { panic!("{}: {:?}", case, written) };
+                    assert_eq!(
+                        head_in(namespace, name).as_deref(),
+                        Some(h1.as_str()),
+                        "{}: the ref is never written",
+                        case
+                    );
+                    assert_eq!(
+                        copy_state_in(namespace, name),
+                        before,
+                        "{}: the copy must be back as it was",
+                        case
+                    );
+                    let Err(RefUpdateError::Failed(message)) = written else {
+                        panic!("{}: {:?}", case, written)
+                    };
                     assert!(!message.contains("could not be put back"), "{}: {}", case, message);
-                    assert_eq!(taint_utils::read_taints(&forklift_root()).unwrap().standing(), standing, "{}", case);
+                    assert_eq!(
+                        taint_utils::read_taints(&forklift_root()).unwrap().standing(),
+                        standing,
+                        "{}",
+                        case
+                    );
                 }
             }
         }
@@ -4567,18 +5436,33 @@ pub(crate) mod tests {
             std::fs::write(&reference, ref_bytes_of(&h2)).unwrap();
 
             let put_back = put_back_pallet_head_in(PalletNamespace::Meta, "newpallet", &h2, &h1);
-            let mend = mend_ref_copy(PalletNamespace::Meta, "newpallet", &ref_bytes_of(&h2), &MetaCopyState::Absent);
+            let mend = mend_ref_copy(
+                PalletNamespace::Meta,
+                "newpallet",
+                &ref_bytes_of(&h2),
+                &MetaCopyState::Absent,
+            );
 
             let Err(RefUpdateError::Failed(message)) = put_back else { panic!("{:?}", put_back) };
             assert!(message.starts_with("Refusing to set pallet \"@newpallet\" to ") && message.ends_with(
                 "@newpallet is not a meta pallet this forklift knows. It may have been written by a newer \
                 forklift; upgrade to change it. Nothing was written."), "{}", message);
             let Err(CopyMendError::Refused(message)) = mend else { panic!("{:?}", mend) };
-            assert_eq!(message, "Refusing to mend the copy of pallet \"@newpallet\": @newpallet is not a meta \
+            assert_eq!(
+                message,
+                "Refusing to mend the copy of pallet \"@newpallet\": @newpallet is not a meta \
                 pallet this forklift knows. It may have been written by a newer forklift; upgrade to change it. \
-                Nothing was written.");
-            assert_eq!(std::fs::read(&reference).unwrap(), ref_bytes_of(&h2), "the ref is as it was");
-            assert!(std::fs::symlink_metadata(get_meta_copy_path("newpallet")).is_err(), "no copy is written");
+                Nothing was written."
+            );
+            assert_eq!(
+                std::fs::read(&reference).unwrap(),
+                ref_bytes_of(&h2),
+                "the ref is as it was"
+            );
+            assert!(
+                std::fs::symlink_metadata(get_meta_copy_path("newpallet")).is_err(),
+                "no copy is written"
+            );
         }
 
         fn ref_bytes_of(head: &str) -> Vec<u8> {
@@ -4593,7 +5477,9 @@ pub(crate) mod tests {
         #[cfg(unix)]
         #[test]
         fn a_copy_put_back_to_its_absence_whose_folder_sync_fails_taints_the_copy() {
-            for ((namespace, name), recorded) in both("tags").into_iter().zip(["meta-copy/tags", "pallets-copy/team/main"]) {
+            for ((namespace, name), recorded) in
+                both("tags").into_iter().zip(["meta-copy/tags", "pallets-copy/team/main"])
+            {
                 let (_root, _scope) = scratch(&format!("copy-restore-sync-{:?}", namespace));
                 let (h0, h1) = (stub_parcel("h0"), stub_parcel("h1"));
                 write_in(namespace, name, None, &h0).unwrap();
@@ -4608,10 +5494,24 @@ pub(crate) mod tests {
                 };
 
                 assert!(written.is_err(), "{:?}: {:?}", namespace, written);
-                assert_eq!(head_in(namespace, name).as_deref(), Some(h0.as_str()), "{:?}: the ref is never written", namespace);
-                assert_eq!(copy_state_in(namespace, name), before, "{:?}: the copy is back to its absence", namespace);
-                assert_eq!(taint_utils::read_taints(&forklift_root()).unwrap().recorded,
-                    [PathBuf::from(recorded)].into_iter().collect(), "{:?}: the copy alone is recorded", namespace);
+                assert_eq!(
+                    head_in(namespace, name).as_deref(),
+                    Some(h0.as_str()),
+                    "{:?}: the ref is never written",
+                    namespace
+                );
+                assert_eq!(
+                    copy_state_in(namespace, name),
+                    before,
+                    "{:?}: the copy is back to its absence",
+                    namespace
+                );
+                assert_eq!(
+                    taint_utils::read_taints(&forklift_root()).unwrap().recorded,
+                    [PathBuf::from(recorded)].into_iter().collect(),
+                    "{:?}: the copy alone is recorded",
+                    namespace
+                );
             }
         }
 
@@ -4629,8 +5529,17 @@ pub(crate) mod tests {
 
                 let written = write_in(namespace, name, Some(&h1), &h2);
 
-                assert!(written.is_err(), "{:?}: the ref write returns the taint's error", namespace);
-                assert_eq!(head_in(namespace, name).as_deref(), Some(h2.as_str()), "{:?}: the ref write is the first write, and it lands", namespace);
+                assert!(
+                    written.is_err(),
+                    "{:?}: the ref write returns the taint's error",
+                    namespace
+                );
+                assert_eq!(
+                    head_in(namespace, name).as_deref(),
+                    Some(h2.as_str()),
+                    "{:?}: the ref write is the first write, and it lands",
+                    namespace
+                );
                 assert_eq!(copy_state_in(namespace, name), ref_bytes(&h2), "{:?}", namespace);
             }
         }
@@ -4649,8 +5558,11 @@ pub(crate) mod tests {
         #[cfg(unix)]
         #[test]
         fn a_missing_meta_ref_is_judged_by_what_stands_at_its_copy_and_its_path() {
-            let step = |name: &str| crate::error::deframe(&get_meta_pallet_head(name).unwrap_err())
-                .map(|(_, message, step)| (message.into_owned(), step.to_string())).unwrap();
+            let step = |name: &str| {
+                crate::error::deframe(&get_meta_pallet_head(name).unwrap_err())
+                    .map(|(_, message, step)| (message.into_owned(), step.to_string()))
+                    .unwrap()
+            };
 
             // A file where the copy folder goes: every copy path under it errors.
             let (_root, _scope) = scratch("meta-read-copy-root-a-file");
@@ -4659,25 +5571,51 @@ pub(crate) mod tests {
                 file_utils::remove_dir_all(&copies).unwrap();
             }
             std::fs::write(&copies, "not a folder\n").unwrap();
-            assert!(list_pallets_in(PalletNamespace::Meta).unwrap().contains(&"tags".to_string()), "a copy path that errors is listed");
+            assert!(
+                list_pallets_in(PalletNamespace::Meta).unwrap().contains(&"tags".to_string()),
+                "a copy path that errors is listed"
+            );
             let (message, next) = step("tags");
-            assert!(message.contains("may be lost: its file is missing, and its copy"), "{}", message);
+            assert!(
+                message.contains("may be lost: its file is missing, and its copy"),
+                "{}",
+                message
+            );
             assert!(message.contains("could not be read"), "{}", message);
-            assert_eq!(next, "Make the copy and the folders on the way to it readable, moving aside anything that stands where one of those folders goes, then run the command again.");
+            assert_eq!(
+                next,
+                "Make the copy and the folders on the way to it readable, moving aside anything that stands where one of those folders goes, then run the command again."
+            );
 
             // Beside a damaged ref, too: heal rebuilds from the copy once it reads.
             std::fs::create_dir_all(forklift_root().join("meta")).unwrap();
-            std::fs::write(get_pallet_ref_path(PalletNamespace::Meta, "tags"), "not a hash\n").unwrap();
+            std::fs::write(get_pallet_ref_path(PalletNamespace::Meta, "tags"), "not a hash\n")
+                .unwrap();
             let (message, next) = step("tags");
             assert!(message.contains("is damaged"), "{}", message);
-            assert!(next.starts_with("Make the copy and the folders on the way to it readable"), "{}", next);
+            assert!(
+                next.starts_with("Make the copy and the folders on the way to it readable"),
+                "{}",
+                next
+            );
 
             // Even when its bytes name one parcel: heal does not judge the ref while its copy cannot be read.
             let named = stub_parcel("named");
-            std::fs::write(get_pallet_ref_path(PalletNamespace::Meta, "tags"), &named.as_bytes()[..12]).unwrap();
-            assert!(crate::util::ref_heal::salvage_finds(&named.as_bytes()[..12]), "the fixture's bytes salvage");
+            std::fs::write(
+                get_pallet_ref_path(PalletNamespace::Meta, "tags"),
+                &named.as_bytes()[..12],
+            )
+            .unwrap();
+            assert!(
+                crate::util::ref_heal::salvage_finds(&named.as_bytes()[..12]),
+                "the fixture's bytes salvage"
+            );
             let (_, next) = step("tags");
-            assert!(next.starts_with("Make the copy and the folders on the way to it readable"), "{}", next);
+            assert!(
+                next.starts_with("Make the copy and the folders on the way to it readable"),
+                "{}",
+                next
+            );
             drop(_scope);
 
             // A link at the copy path is never followed: nothing writes one, so it is refused.
@@ -4689,13 +5627,19 @@ pub(crate) mod tests {
             std::fs::write(&target, format!("{}\n", h1)).unwrap();
             file_utils::remove_file(get_meta_copy_path("tags")).unwrap();
             std::os::unix::fs::symlink(&target, get_meta_copy_path("tags")).unwrap();
-            assert!(list_pallets_in(PalletNamespace::Meta).unwrap().contains(&"tags".to_string()), "a link at the copy path is listed");
+            assert!(
+                list_pallets_in(PalletNamespace::Meta).unwrap().contains(&"tags".to_string()),
+                "a link at the copy path is listed"
+            );
             let (message, next) = step("tags");
             assert!(message.contains("is lost: its file is missing, and something that is not a file stands at its copy's path"), "{}", message);
-            assert_eq!(next, format!(
-                "Replace what stands at the copy's path (\"{}\") with the copy's file, or restore the ref's file from a backup, then run the command again.",
-                get_meta_copy_path("tags").to_string_lossy()
-            ));
+            assert_eq!(
+                next,
+                format!(
+                    "Replace what stands at the copy's path (\"{}\") with the copy's file, or restore the ref's file from a backup, then run the command again.",
+                    get_meta_copy_path("tags").to_string_lossy()
+                )
+            );
             drop(_scope);
 
             // A folder at the ref's path beside a copy that names a head: moved aside, not healed.
@@ -4703,8 +5647,15 @@ pub(crate) mod tests {
             write("tags", None, &h1).unwrap();
             plant_folder(&get_pallet_ref_path(PalletNamespace::Meta, "tags"));
             let (message, next) = step("tags");
-            assert!(message.contains("is blocked: something that is not a file stands at its path"), "{}", message);
-            assert_eq!(next, "Move aside what stands at the ref's path, then run the command again.");
+            assert!(
+                message.contains("is blocked: something that is not a file stands at its path"),
+                "{}",
+                message
+            );
+            assert_eq!(
+                next,
+                "Move aside what stands at the ref's path, then run the command again."
+            );
             drop(_scope);
 
             // A link at the ref's path is never followed, in either namespace, though what it
@@ -4714,7 +5665,9 @@ pub(crate) mod tests {
             write("tags", None, &h1).unwrap();
             let target = forklift_root().join("elsewhere");
             std::fs::write(&target, format!("{}\n", h1)).unwrap();
-            for (namespace, name) in [(PalletNamespace::Meta, "tags"), (PalletNamespace::User, "main")] {
+            for (namespace, name) in
+                [(PalletNamespace::Meta, "tags"), (PalletNamespace::User, "main")]
+            {
                 let path = get_pallet_ref_path(namespace, name);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 if path.is_file() {
@@ -4724,13 +5677,27 @@ pub(crate) mod tests {
                 let refused = get_pallet_head_in(namespace, name).map_err(|e| e.to_string());
                 let refused = refused.expect_err(name);
                 let (_, message, next) = crate::error::deframe(&refused).unwrap();
-                assert!(message.contains("is blocked: something that is not a file stands at its path"), "{}: {}", name, message);
-                assert_eq!(next, "Move aside what stands at the ref's path, then run the command again.", "{}", name);
+                assert!(
+                    message.contains("is blocked: something that is not a file stands at its path"),
+                    "{}: {}",
+                    name,
+                    message
+                );
+                assert_eq!(
+                    next, "Move aside what stands at the ref's path, then run the command again.",
+                    "{}",
+                    name
+                );
             }
             // Asking whether the pallet exists refuses it the same way, never following it.
             // Revert: judge it through the link (`is_file()`) → `Ok(true)`, red.
-            let asked = does_pallet_exist("main").expect_err("a link at a pallet's ref is no answer");
-            assert!(asked.contains("is blocked: something that is not a file stands at its path"), "{}", asked);
+            let asked =
+                does_pallet_exist("main").expect_err("a link at a pallet's ref is no answer");
+            assert!(
+                asked.contains("is blocked: something that is not a file stands at its path"),
+                "{}",
+                asked
+            );
 
             // A link pointing nowhere is judged as it stands too: a checkout on the pallet finds
             // something at its ref's path, so the ref is not lost.
@@ -4741,8 +5708,17 @@ pub(crate) mod tests {
             write_position(&BayPosition::new("main", Some(h1.clone()))).unwrap();
             let mut notes = Vec::new();
             let found = crate::util::ref_heal::detect(&mut notes).unwrap();
-            assert!(found.is_empty(), "heal files no ref a link stands at: {:?}", found.iter().map(|d| &d.pallet).collect::<Vec<_>>());
-            assert!(notes.iter().any(|note| note.contains("ref of pallet \"main\"") && note.contains("Move it aside")), "{:?}", notes);
+            assert!(
+                found.is_empty(),
+                "heal files no ref a link stands at: {:?}",
+                found.iter().map(|d| &d.pallet).collect::<Vec<_>>()
+            );
+            assert!(
+                notes.iter().any(|note| note.contains("ref of pallet \"main\"")
+                    && note.contains("Move it aside")),
+                "{:?}",
+                notes
+            );
 
             // A folder at the checkout's ref path is no ref standing there either: it is named,
             // never passed over, and never filed lost (heal could write no ref there).
@@ -4751,7 +5727,11 @@ pub(crate) mod tests {
             plant_folder(&main);
             let mut notes = Vec::new();
             let found = crate::util::ref_heal::detect(&mut notes).unwrap();
-            assert!(found.is_empty(), "heal files no ref a folder stands at: {:?}", found.iter().map(|d| &d.pallet).collect::<Vec<_>>());
+            assert!(
+                found.is_empty(),
+                "heal files no ref a folder stands at: {:?}",
+                found.iter().map(|d| &d.pallet).collect::<Vec<_>>()
+            );
             // A folder there may hold the refs of pallets named under it, so the step moves the
             // checkout, never the folder. Revert: name moving it aside, as for a link → red.
             let said = format!(
@@ -4773,15 +5753,28 @@ pub(crate) mod tests {
         #[test]
         fn a_read_names_the_backup_where_nothing_names_a_head() {
             use crate::util::ref_heal::{self, Pass};
-            let step = |name: &str| crate::error::deframe(&get_meta_pallet_head(name).unwrap_err())
-                .map(|(_, _, step)| step.to_string()).unwrap();
-            let backup = |wire: &str| format!("Restore the ref of {} and its copy from a backup, then run the command again.", wire);
+            let step = |name: &str| {
+                crate::error::deframe(&get_meta_pallet_head(name).unwrap_err())
+                    .map(|(_, _, step)| step.to_string())
+                    .unwrap()
+            };
+            let backup = |wire: &str| {
+                format!(
+                    "Restore the ref of {} and its copy from a backup, then run the command again.",
+                    wire
+                )
+            };
             let heal_step = |wire: &str| {
                 let refused = ref_heal::repair_meta(Pass::AfterTaint).unwrap().repair.refused;
                 let at = refused.iter().find(|refused| refused.pallet == wire).expect(wire);
                 ref_heal::meta_step(at, &refused)
             };
-            let heal_backup = |wire: &str| format!("Restore the ref of {} and its copy from a backup, then run \"forklift heal\" again.", wire);
+            let heal_backup = |wire: &str| {
+                format!(
+                    "Restore the ref of {} and its copy from a backup, then run \"forklift heal\" again.",
+                    wire
+                )
+            };
             let lost_beside_a_bad_copy = |name: &str| {
                 let path = get_pallet_ref_path(PalletNamespace::Meta, name);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -4791,7 +5784,9 @@ pub(crate) mod tests {
                 std::fs::create_dir_all(get_meta_copy_path(name).parent().unwrap()).unwrap();
                 std::fs::write(get_meta_copy_path(name), "not a hash\n").unwrap();
             };
-            let damaged = |name: &str, bytes: &str| std::fs::write(get_pallet_ref_path(PalletNamespace::Meta, name), bytes).unwrap();
+            let damaged = |name: &str, bytes: &str| {
+                std::fs::write(get_pallet_ref_path(PalletNamespace::Meta, name), bytes).unwrap()
+            };
 
             // Nothing names a head: lost beside a copy that does not parse, damaged beside it, and
             // damaged with no copy; heal names the same backup.
@@ -4836,11 +5831,13 @@ pub(crate) mod tests {
             lost_beside_a_bad_copy("tags");
             damaged("redactions", "not a hash\n");
             assert_eq!(step("tags"), backup("@tags"));
-            file_utils::remove_file(get_pallet_ref_path(PalletNamespace::Meta, "redactions")).unwrap();
+            file_utils::remove_file(get_pallet_ref_path(PalletNamespace::Meta, "redactions"))
+                .unwrap();
             std::fs::write(
                 forklift_root().join(crate::util::office_utils::FILE_NAME_TRUST),
                 "version = 2\ngenesis = \"genesis-hash\"\nenabled_at = 1\nboundary = []\n",
-            ).unwrap();
+            )
+            .unwrap();
             assert_eq!(step("tags"), backup("@tags"));
             lost_beside_a_bad_copy("office");
             assert_eq!(step("office"), backup("@office"));
@@ -4859,12 +5856,30 @@ pub(crate) mod tests {
             assert_eq!(judged, ref_bytes(&h1));
 
             set_copy("tags", &h2);
-            let moved = repair_meta_pallet_head("tags", &RefDamage::Missing, &judged, &h1, &RefPreconditions::NONE, None);
+            let moved = repair_meta_pallet_head(
+                "tags",
+                &RefDamage::Missing,
+                &judged,
+                &h1,
+                &RefPreconditions::NONE,
+                None,
+            );
             assert!(matches!(moved, Err(RefUpdateError::Moved(_))), "{:?}", moved);
-            assert!(get_meta_pallet_head("tags").unwrap_err().contains("is lost"), "the ref must stay lost");
+            assert!(
+                get_meta_pallet_head("tags").unwrap_err().contains("is lost"),
+                "the ref must stay lost"
+            );
 
             set_copy("tags", &h1);
-            repair_meta_pallet_head("tags", &RefDamage::Missing, &judged, &h1, &RefPreconditions::NONE, None).unwrap();
+            repair_meta_pallet_head(
+                "tags",
+                &RefDamage::Missing,
+                &judged,
+                &h1,
+                &RefPreconditions::NONE,
+                None,
+            )
+            .unwrap();
             assert_eq!(head("tags").as_deref(), Some(h1.as_str()));
         }
 
@@ -4885,7 +5900,12 @@ pub(crate) mod tests {
                 };
 
                 assert!(written.is_err(), "{:?}: the copy's failure is reported", namespace);
-                assert_eq!(head_in(namespace, name).as_deref(), Some(h1.as_str()), "{:?}: the ref must stand at the new head", namespace);
+                assert_eq!(
+                    head_in(namespace, name).as_deref(),
+                    Some(h1.as_str()),
+                    "{:?}: the ref must stand at the new head",
+                    namespace
+                );
             }
         }
 
@@ -4899,10 +5919,22 @@ pub(crate) mod tests {
                 plant_folder(&get_pallet_ref_path(namespace, name));
 
                 match write_in(namespace, name, None, &stub_parcel("h1")) {
-                    Err(RefUpdateError::Failed(why)) => assert!(why.contains("a folder stands where its ref file must go"), "{:?}: {}", namespace, why),
-                    other => panic!("{:?}: expected the folder refusal, got {:?}", namespace, other),
+                    Err(RefUpdateError::Failed(why)) => assert!(
+                        why.contains("a folder stands where its ref file must go"),
+                        "{:?}: {}",
+                        namespace,
+                        why
+                    ),
+                    other => {
+                        panic!("{:?}: expected the folder refusal, got {:?}", namespace, other)
+                    }
                 }
-                assert_eq!(copy_state_in(namespace, name), MetaCopyState::Absent, "{:?}", namespace);
+                assert_eq!(
+                    copy_state_in(namespace, name),
+                    MetaCopyState::Absent,
+                    "{:?}",
+                    namespace
+                );
                 assert_eq!(get_pallet_head_in(namespace, name), Ok(None), "{:?}", namespace);
             }
         }
@@ -4921,16 +5953,26 @@ pub(crate) mod tests {
             let (_root, _scope) = scratch("copy-compensating-blocked");
             let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
             write_in(PalletNamespace::User, "team/main", None, &h1).unwrap();
-            let unread: Result<PutBackBasis<'_>, String> = Err("the basis could not be read".to_string());
+            let unread: Result<PutBackBasis<'_>, String> =
+                Err("the basis could not be read".to_string());
 
             let written = {
-                let _blocked = CopyFolderBlocked::at(&copy_path_in(PalletNamespace::User, "team/main"));
+                let _blocked =
+                    CopyFolderBlocked::at(&copy_path_in(PalletNamespace::User, "team/main"));
                 compensating_head_write("team/main", &h1, &h2, &unread)
             };
 
             assert!(written.is_err(), "the copy's failure refuses the write: {:?}", written);
-            assert_eq!(head_in(PalletNamespace::User, "team/main").as_deref(), Some(h1.as_str()), "the ref stays where the put-back left it");
-            assert_eq!(copy_state_in(PalletNamespace::User, "team/main"), ref_bytes(&h1), "the copy stays beside it");
+            assert_eq!(
+                head_in(PalletNamespace::User, "team/main").as_deref(),
+                Some(h1.as_str()),
+                "the ref stays where the put-back left it"
+            );
+            assert_eq!(
+                copy_state_in(PalletNamespace::User, "team/main"),
+                ref_bytes(&h1),
+                "the copy stays beside it"
+            );
 
             // With the folder writable again, the same write lands with its copy.
             assert_eq!(compensating_head_write("team/main", &h1, &h2, &unread), Ok(()));
@@ -4953,9 +5995,23 @@ pub(crate) mod tests {
 
                 let written = put_back_pallet_head_in(namespace, name, &h2, &h1);
 
-                assert!(written.is_err(), "{:?}: the ref write returns the taint's error", namespace);
-                assert_eq!(head_in(namespace, name).as_deref(), Some(h1.as_str()), "{:?}: the ref write lands", namespace);
-                assert_eq!(copy_state_in(namespace, name), ref_bytes(&h2), "{:?}: the copy must stay at the newer head", namespace);
+                assert!(
+                    written.is_err(),
+                    "{:?}: the ref write returns the taint's error",
+                    namespace
+                );
+                assert_eq!(
+                    head_in(namespace, name).as_deref(),
+                    Some(h1.as_str()),
+                    "{:?}: the ref write lands",
+                    namespace
+                );
+                assert_eq!(
+                    copy_state_in(namespace, name),
+                    ref_bytes(&h2),
+                    "{:?}: the copy must stay at the newer head",
+                    namespace
+                );
             }
         }
 
@@ -4968,31 +6024,69 @@ pub(crate) mod tests {
         /// the empty-folder removal → the empty-chain row is refused, red.
         #[test]
         fn what_stands_in_a_copys_way_is_refused_before_the_ref_is_born() {
-            let file_below = |copies: &Path| { std::fs::create_dir_all(copies.join("a")).unwrap(); std::fs::write(copies.join("a/b"), "kept\n").unwrap(); copies.join("a") };
-            let file_at = |copies: &Path| { std::fs::create_dir_all(copies).unwrap(); std::fs::write(copies.join("a"), "kept\n").unwrap(); copies.join("a") };
-            let meta_file_below = |copies: &Path| { std::fs::create_dir_all(copies.join("kv")).unwrap(); std::fs::write(copies.join("kv/f"), "kept\n").unwrap(); copies.join("kv") };
+            let file_below = |copies: &Path| {
+                std::fs::create_dir_all(copies.join("a")).unwrap();
+                std::fs::write(copies.join("a/b"), "kept\n").unwrap();
+                copies.join("a")
+            };
+            let file_at = |copies: &Path| {
+                std::fs::create_dir_all(copies).unwrap();
+                std::fs::write(copies.join("a"), "kept\n").unwrap();
+                copies.join("a")
+            };
+            let meta_file_below = |copies: &Path| {
+                std::fs::create_dir_all(copies.join("kv")).unwrap();
+                std::fs::write(copies.join("kv/f"), "kept\n").unwrap();
+                copies.join("kv")
+            };
             type Plant = Box<dyn Fn(&Path) -> PathBuf>;
             // A label, the pallet born, its copy folder's name, what is planted there (returning
             // the path it names), and the refusal's middle.
             let mut rows: Vec<(&str, PalletNamespace, &str, &str, Plant, &str)> = vec![
-                ("a file below the copy path", PalletNamespace::User, "a", "pallets-copy", Box::new(file_below),
-                    "a folder that holds more than empty folders stands where the copy must go"),
-                ("a file where a folder is needed", PalletNamespace::User, "a/b", "pallets-copy", Box::new(file_at),
-                    "something other than a folder stands where a folder it needs must be"),
-                ("a meta copy path holding a file", PalletNamespace::Meta, "kv", "meta-copy", Box::new(meta_file_below),
-                    "a folder that holds more than empty folders stands where the copy must go"),
+                (
+                    "a file below the copy path",
+                    PalletNamespace::User,
+                    "a",
+                    "pallets-copy",
+                    Box::new(file_below),
+                    "a folder that holds more than empty folders stands where the copy must go",
+                ),
+                (
+                    "a file where a folder is needed",
+                    PalletNamespace::User,
+                    "a/b",
+                    "pallets-copy",
+                    Box::new(file_at),
+                    "something other than a folder stands where a folder it needs must be",
+                ),
+                (
+                    "a meta copy path holding a file",
+                    PalletNamespace::Meta,
+                    "kv",
+                    "meta-copy",
+                    Box::new(meta_file_below),
+                    "a folder that holds more than empty folders stands where the copy must go",
+                ),
             ];
             #[cfg(unix)]
-            rows.push(("a link where a folder is needed", PalletNamespace::User, "a/b", "pallets-copy", Box::new(|copies: &Path| {
-                let elsewhere = copies.parent().unwrap().join("elsewhere");
-                std::fs::create_dir_all(&elsewhere).unwrap();
-                std::fs::create_dir_all(copies).unwrap();
-                std::os::unix::fs::symlink(&elsewhere, copies.join("a")).unwrap();
-                copies.join("a")
-            }), "a link stands where a folder it needs must be"));
+            rows.push((
+                "a link where a folder is needed",
+                PalletNamespace::User,
+                "a/b",
+                "pallets-copy",
+                Box::new(|copies: &Path| {
+                    let elsewhere = copies.parent().unwrap().join("elsewhere");
+                    std::fs::create_dir_all(&elsewhere).unwrap();
+                    std::fs::create_dir_all(copies).unwrap();
+                    std::os::unix::fs::symlink(&elsewhere, copies.join("a")).unwrap();
+                    copies.join("a")
+                }),
+                "a link stands where a folder it needs must be",
+            ));
 
             for (label, namespace, name, folder, plant, middle) in rows {
-                let (_root, _scope) = scratch(&format!("copy-in-the-way-{}", label.replace(' ', "-")));
+                let (_root, _scope) =
+                    scratch(&format!("copy-in-the-way-{}", label.replace(' ', "-")));
                 let planted = plant(&forklift_root().join(folder));
                 let before = std::fs::symlink_metadata(&planted).unwrap().file_type();
                 let wire = PalletRef { namespace, name: name.to_string() }.to_wire();
@@ -5005,15 +6099,42 @@ pub(crate) mod tests {
                         into the folder, if it belongs to this warehouse), then run the command again.".to_string(),
                     false => format!("Move it out of the {} folder, and run the command again.", folder),
                 };
-                assert_eq!(written, Err(RefUpdateError::Failed(format!(
-                    "Refusing to write the copy of pallet \"{}\"'s ref: {} (\"{}\"). Nothing was written. {}",
-                    wire, middle, std::path::absolute(&planted).unwrap().to_string_lossy(), step
-                ))), "{}", label);
-                assert_eq!(get_pallet_head_in(namespace, name), Ok(None), "{}: no ref is born", label);
-                assert_eq!(std::fs::symlink_metadata(&planted).unwrap().file_type(), before, "{}: what stood there is unchanged", label);
-                assert!(planted.is_dir() || std::fs::read(&planted).unwrap() == b"kept\n", "{}: the file is kept", label);
+                assert_eq!(
+                    written,
+                    Err(RefUpdateError::Failed(format!(
+                        "Refusing to write the copy of pallet \"{}\"'s ref: {} (\"{}\"). Nothing was written. {}",
+                        wire,
+                        middle,
+                        std::path::absolute(&planted).unwrap().to_string_lossy(),
+                        step
+                    ))),
+                    "{}",
+                    label
+                );
+                assert_eq!(
+                    get_pallet_head_in(namespace, name),
+                    Ok(None),
+                    "{}: no ref is born",
+                    label
+                );
+                assert_eq!(
+                    std::fs::symlink_metadata(&planted).unwrap().file_type(),
+                    before,
+                    "{}: what stood there is unchanged",
+                    label
+                );
+                assert!(
+                    planted.is_dir() || std::fs::read(&planted).unwrap() == b"kept\n",
+                    "{}: the file is kept",
+                    label
+                );
                 if planted.join("b").exists() {
-                    assert_eq!(std::fs::read(planted.join("b")).unwrap(), b"kept\n", "{}: the file below is kept", label);
+                    assert_eq!(
+                        std::fs::read(planted.join("b")).unwrap(),
+                        b"kept\n",
+                        "{}: the file below is kept",
+                        label
+                    );
                 }
             }
 
@@ -5024,7 +6145,11 @@ pub(crate) mod tests {
             let h1 = stub_parcel("h1");
             assert_eq!(write_in(PalletNamespace::User, "a", None, &h1), Ok(()));
             assert_eq!(head_in(PalletNamespace::User, "a").as_deref(), Some(h1.as_str()));
-            assert_eq!(copy_state_in(PalletNamespace::User, "a"), ref_bytes(&h1), "the copy is written where the folders stood");
+            assert_eq!(
+                copy_state_in(PalletNamespace::User, "a"),
+                ref_bytes(&h1),
+                "the copy is written where the folders stood"
+            );
         }
 
         /// A standing pallet whose name extends the one born, at any depth, or that the one born
@@ -5044,27 +6169,83 @@ pub(crate) mod tests {
             // The pallet standing, the one born, the path refused (relative to the warehouse
             // root), and the refusal's middle after the pallet's name.
             let rows = [
-                ("t/x", "t", "pallets/t", ": a folder stands where its ref file must go (\"{}\"), and the ref of pallet \"t/x\" stands below it. Nothing was written."),
-                ("t/x/y", "t", "pallets/t", ": a folder stands where its ref file must go (\"{}\"), and the ref of pallet \"t/x/y\" stands below it. Nothing was written."),
-                ("a", "a/b", "pallets/a", ": something other than a folder stands where a folder its ref needs must be (\"{}\"), such as the ref of a pallet whose name this one extends. Nothing was written."),
+                (
+                    "t/x",
+                    "t",
+                    "pallets/t",
+                    ": a folder stands where its ref file must go (\"{}\"), and the ref of pallet \"t/x\" stands below it. Nothing was written.",
+                ),
+                (
+                    "t/x/y",
+                    "t",
+                    "pallets/t",
+                    ": a folder stands where its ref file must go (\"{}\"), and the ref of pallet \"t/x/y\" stands below it. Nothing was written.",
+                ),
+                (
+                    "a",
+                    "a/b",
+                    "pallets/a",
+                    ": something other than a folder stands where a folder its ref needs must be (\"{}\"), such as the ref of a pallet whose name this one extends. Nothing was written.",
+                ),
             ];
 
             for (standing, born, refused_at, middle) in rows {
-                let (_root, _scope) = scratch(&format!("ref-in-the-way-{}", standing.replace('/', "-")));
+                let (_root, _scope) =
+                    scratch(&format!("ref-in-the-way-{}", standing.replace('/', "-")));
                 let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
                 write_in(PalletNamespace::User, standing, None, &h1).unwrap();
                 let at = std::path::absolute(forklift_root().join(refused_at)).unwrap();
 
                 let written = write_in(PalletNamespace::User, born, None, &h2);
 
-                let expected = format!("Refusing to write the ref of pallet \"{}\"{}", born, middle.replace("{}", &at.to_string_lossy()));
-                assert_eq!(written, Err(RefUpdateError::Failed(expected)), "{} then {}", standing, born);
+                let expected = format!(
+                    "Refusing to write the ref of pallet \"{}\"{}",
+                    born,
+                    middle.replace("{}", &at.to_string_lossy())
+                );
+                assert_eq!(
+                    written,
+                    Err(RefUpdateError::Failed(expected)),
+                    "{} then {}",
+                    standing,
+                    born
+                );
                 let Err(RefUpdateError::Failed(message)) = written else { unreachable!() };
-                assert!(!message.contains("pallets-copy"), "{} then {}: the copy path is never named: {}", standing, born, message);
-                assert!(!message.contains("Move that folder out"), "{} then {}: no way out moves a standing ref: {}", standing, born, message);
-                assert_eq!(get_pallet_head_in(PalletNamespace::User, born), Ok(None), "{} then {}: no ref is born", standing, born);
-                assert_eq!(head_in(PalletNamespace::User, standing).as_deref(), Some(h1.as_str()), "{} then {}: the standing ref holds its head", standing, born);
-                assert_eq!(copy_state_in(PalletNamespace::User, standing), ref_bytes(&h1), "{} then {}: the standing copy holds its head", standing, born);
+                assert!(
+                    !message.contains("pallets-copy"),
+                    "{} then {}: the copy path is never named: {}",
+                    standing,
+                    born,
+                    message
+                );
+                assert!(
+                    !message.contains("Move that folder out"),
+                    "{} then {}: no way out moves a standing ref: {}",
+                    standing,
+                    born,
+                    message
+                );
+                assert_eq!(
+                    get_pallet_head_in(PalletNamespace::User, born),
+                    Ok(None),
+                    "{} then {}: no ref is born",
+                    standing,
+                    born
+                );
+                assert_eq!(
+                    head_in(PalletNamespace::User, standing).as_deref(),
+                    Some(h1.as_str()),
+                    "{} then {}: the standing ref holds its head",
+                    standing,
+                    born
+                );
+                assert_eq!(
+                    copy_state_in(PalletNamespace::User, standing),
+                    ref_bytes(&h1),
+                    "{} then {}: the standing copy holds its head",
+                    standing,
+                    born
+                );
             }
 
             // Litter alone holds no pallet: the write's own refusal, with its way out.
@@ -5076,11 +6257,14 @@ pub(crate) mod tests {
 
             let written = write_in(PalletNamespace::User, "t", None, &stub_parcel("h1"));
 
-            assert_eq!(written, Err(RefUpdateError::Failed(format!(
-                "Refusing to write the ref of pallet \"t\": a folder stands where its ref file must go (\"{}\"). Move that \
+            assert_eq!(
+                written,
+                Err(RefUpdateError::Failed(format!(
+                    "Refusing to write the ref of pallet \"t\": a folder stands where its ref file must go (\"{}\"). Move that \
                 folder out of the pallets folder, and run the command again.",
-                std::path::absolute(&folder).unwrap().to_string_lossy()
-            ))));
+                    std::path::absolute(&folder).unwrap().to_string_lossy()
+                )))
+            );
 
             // A link at the ref path, whatever its target holds, is refused as a damaged ref by the
             // head's read, before the ref path is judged: its way out moves the link, never a
@@ -5097,10 +6281,20 @@ pub(crate) mod tests {
 
                 let written = write_in(PalletNamespace::User, "t", None, &stub_parcel("h2"));
 
-                let Err(RefUpdateError::Failed(message)) = written else { panic!("a link at the ref path is refused: {:?}", written) };
-                assert!(message.contains("ref_damaged") && message.contains("Move aside what stands at the ref's path"),
-                        "a link at the ref path gets the damaged ref's way out: {}", message);
-                assert!(!message.contains("stands below it"), "a link's target names no standing pallet: {}", message);
+                let Err(RefUpdateError::Failed(message)) = written else {
+                    panic!("a link at the ref path is refused: {:?}", written)
+                };
+                assert!(
+                    message.contains("ref_damaged")
+                        && message.contains("Move aside what stands at the ref's path"),
+                    "a link at the ref path gets the damaged ref's way out: {}",
+                    message
+                );
+                assert!(
+                    !message.contains("stands below it"),
+                    "a link's target names no standing pallet: {}",
+                    message
+                );
             }
         }
 
@@ -5112,7 +6306,9 @@ pub(crate) mod tests {
         #[test]
         fn a_refused_copy_path_records_no_fetched_head() {
             let (_root, _scope) = scratch("copy-in-the-way-ledger");
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Sparse,
+            );
             crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
             let (h1, h2) = (stub_parcel("h1"), stub_parcel("h2"));
             write_in(PalletNamespace::User, "a", None, &h1).unwrap();
@@ -5123,7 +6319,11 @@ pub(crate) mod tests {
 
             let refused = write_in(PalletNamespace::User, "a", Some(&h1), &h2);
 
-            assert!(matches!(&refused, Err(RefUpdateError::Failed(why)) if why.starts_with("Refusing to write the copy")), "{:?}", refused);
+            assert!(
+                matches!(&refused, Err(RefUpdateError::Failed(why)) if why.starts_with("Refusing to write the copy")),
+                "{:?}",
+                refused
+            );
             assert_eq!(head_in(PalletNamespace::User, "a").as_deref(), Some(h1.as_str()));
             let ledger = crate::util::fetch_ledger::read_ledger().unwrap();
             assert!(ledger.is_empty(), "a refused write records no fetched head: {:?}", ledger);
@@ -5132,7 +6332,11 @@ pub(crate) mod tests {
             file_utils::remove_file(copy.join("f")).unwrap();
             assert_eq!(write_in(PalletNamespace::User, "a", Some(&h1), &h2), Ok(()));
             let ledger = crate::util::fetch_ledger::read_ledger().unwrap();
-            assert!(ledger.iter().any(|entry| entry.head == h1 && entry.pallet == "a"), "{:?}", ledger);
+            assert!(
+                ledger.iter().any(|entry| entry.head == h1 && entry.pallet == "a"),
+                "{:?}",
+                ledger
+            );
         }
 
         /// The removal of an empty folder chain at a copy path is a write's first effect: under a
@@ -5149,16 +6353,32 @@ pub(crate) mod tests {
                 std::fs::create_dir_all(copy.as_path().join("x/y")).unwrap();
                 let _taint = plant_taint(&["objects/zz/preexisting"]);
 
-                let cleared = clear_copy_path(PalletNamespace::User, "a", &copy, compensating, CopyPathFor::Write);
+                let cleared = clear_copy_path(
+                    PalletNamespace::User,
+                    "a",
+                    &copy,
+                    compensating,
+                    CopyPathFor::Write,
+                );
 
                 match compensating {
                     false => {
-                        assert!(matches!(&cleared, Err(RefUpdateError::Failed(why)) if why.contains(taint_utils::GATE_TAINT_MARKER)), "{:?}", cleared);
-                        assert!(copy.as_path().join("x/y").is_dir(), "a refused removal leaves the chain standing");
+                        assert!(
+                            matches!(&cleared, Err(RefUpdateError::Failed(why)) if why.contains(taint_utils::GATE_TAINT_MARKER)),
+                            "{:?}",
+                            cleared
+                        );
+                        assert!(
+                            copy.as_path().join("x/y").is_dir(),
+                            "a refused removal leaves the chain standing"
+                        );
                     }
                     true => {
                         assert_eq!(cleared, Ok(()), "a compensating write lands under the taint");
-                        assert!(std::fs::symlink_metadata(copy.as_path()).is_err(), "the chain is removed");
+                        assert!(
+                            std::fs::symlink_metadata(copy.as_path()).is_err(),
+                            "the chain is removed"
+                        );
                     }
                 }
             }
@@ -5181,19 +6401,31 @@ pub(crate) mod tests {
             let h1 = stub_parcel("h1");
             write("tags", None, &h1).unwrap();
             let bytes = format!("{}\n", h1).into_bytes();
-            let folder = get_pallet_ref_path(PalletNamespace::Meta, "tags").parent().unwrap().to_path_buf();
+            let folder =
+                get_pallet_ref_path(PalletNamespace::Meta, "tags").parent().unwrap().to_path_buf();
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
-            let stands = meta_ref_stands_as("tags", &RefDamage::Unreadable(bytes.clone()), &ref_bytes(&h1));
+            let stands =
+                meta_ref_stands_as("tags", &RefDamage::Unreadable(bytes.clone()), &ref_bytes(&h1));
             let mended = mend_ref_copy(PalletNamespace::Meta, "tags", &bytes, &ref_bytes(&h1));
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-            assert!(matches!(&stands, Err(RefUpdateError::Failed(message)) if message.contains("Error while reading whether the ref of pallet \"@tags\" stands")), "{:?}", stands);
-            assert_eq!(mended, Err(CopyMendError::Refused(format!(
-                "Could not judge whether the ref of pallet \"@tags\" moved: Error while reading \"{}\": Permission denied (os error 13)",
-                get_pallet_ref_path(PalletNamespace::Meta, "tags").to_string_lossy()
-            ))));
+            assert!(
+                matches!(&stands, Err(RefUpdateError::Failed(message)) if message.contains("Error while reading whether the ref of pallet \"@tags\" stands")),
+                "{:?}",
+                stands
+            );
+            assert_eq!(
+                mended,
+                Err(CopyMendError::Refused(format!(
+                    "Could not judge whether the ref of pallet \"@tags\" moved: Error while reading \"{}\": Permission denied (os error 13)",
+                    get_pallet_ref_path(PalletNamespace::Meta, "tags").to_string_lossy()
+                )))
+            );
 
             // Readable again, the same check holds: the domain was the stat alone.
-            assert_eq!(meta_ref_stands_as("tags", &RefDamage::Unreadable(bytes.clone()), &ref_bytes(&h1)), Ok(true));
+            assert_eq!(
+                meta_ref_stands_as("tags", &RefDamage::Unreadable(bytes.clone()), &ref_bytes(&h1)),
+                Ok(true)
+            );
 
             // A meta ref that stands but cannot be read is named by its wire name, never as the
             // user pallet of the same name. Mutation: name it bare → "tags", red.
@@ -5213,15 +6445,31 @@ pub(crate) mod tests {
             let (h1, h2, h3) = (stub_parcel("h1"), stub_parcel("h2"), stub_parcel("h3"));
             write("tags", None, &h1).unwrap();
             set_copy("tags", &h2);
-            std::fs::write(get_pallet_ref_path(PalletNamespace::Meta, "tags"), format!("{}\n", h3)).unwrap();
+            std::fs::write(get_pallet_ref_path(PalletNamespace::Meta, "tags"), format!("{}\n", h3))
+                .unwrap();
 
-            match mend_ref_copy(PalletNamespace::Meta, "tags", format!("{}\n", h1).as_bytes(), &ref_bytes(&h2)) {
-                Err(CopyMendError::Moved(moved)) => assert_eq!(moved.found.as_deref(), Some(h3.as_str())),
+            match mend_ref_copy(
+                PalletNamespace::Meta,
+                "tags",
+                format!("{}\n", h1).as_bytes(),
+                &ref_bytes(&h2),
+            ) {
+                Err(CopyMendError::Moved(moved)) => {
+                    assert_eq!(moved.found.as_deref(), Some(h3.as_str()))
+                }
                 other => panic!("expected the mend refused as moved, got {:?}", other),
             }
             assert_eq!(copy_state("tags"), ref_bytes(&h2), "nothing is written");
 
-            assert_eq!(mend_ref_copy(PalletNamespace::Meta, "tags", format!("{}\n", h3).as_bytes(), &ref_bytes(&h2)), Ok(CopyMend::Mended));
+            assert_eq!(
+                mend_ref_copy(
+                    PalletNamespace::Meta,
+                    "tags",
+                    format!("{}\n", h3).as_bytes(),
+                    &ref_bytes(&h2)
+                ),
+                Ok(CopyMend::Mended)
+            );
             assert_eq!(copy_state("tags"), ref_bytes(&h3));
         }
 
@@ -5237,7 +6485,15 @@ pub(crate) mod tests {
             set_copy("tags", &h2);
             let _taint = plant_taint(&["meta/tags"]);
 
-            assert_eq!(mend_ref_copy(PalletNamespace::Meta, "tags", format!("{}\n", h1).as_bytes(), &ref_bytes(&h2)), Ok(CopyMend::AfterTaint));
+            assert_eq!(
+                mend_ref_copy(
+                    PalletNamespace::Meta,
+                    "tags",
+                    format!("{}\n", h1).as_bytes(),
+                    &ref_bytes(&h2)
+                ),
+                Ok(CopyMend::AfterTaint)
+            );
             assert_eq!(copy_state("tags"), ref_bytes(&h2), "nothing is written");
         }
     }
@@ -5252,7 +6508,8 @@ pub(crate) mod tests {
         use crate::model::tree_item::TreeItem;
 
         pub(super) fn blob(content: &str) -> String {
-            let mut object = LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
+            let mut object =
+                LooseObjectBuilder::build_blob(&Blob { content: content.as_bytes().to_vec() });
             object.store().unwrap();
             object.hash
         }
@@ -5290,11 +6547,19 @@ pub(crate) mod tests {
             file_utils::remove_file(std::path::Path::new(&folder).join(file)).unwrap();
         }
 
-        pub(super) fn write(name: &str, expected: Option<&str>, new: &str) -> Result<(), RefUpdateError> {
+        pub(super) fn write(
+            name: &str,
+            expected: Option<&str>,
+            new: &str,
+        ) -> Result<(), RefUpdateError> {
             update_pallet_head(name, expected, new, &RefPreconditions::NONE)
         }
 
-        fn assert_incomplete(result: Result<(), RefUpdateError>, name: &str, expected: Option<&str>) {
+        fn assert_incomplete(
+            result: Result<(), RefUpdateError>,
+            name: &str,
+            expected: Option<&str>,
+        ) {
             assert!(matches!(result, Err(RefUpdateError::Incomplete { .. })), "{:?}", result);
             assert_eq!(get_pallet_head(name).unwrap().as_deref(), expected, "nothing was written");
         }
@@ -5352,7 +6617,9 @@ pub(crate) mod tests {
         #[test]
         fn a_sparse_move_off_a_non_ancestor_onto_a_gone_ancestry_is_refused_as_incomplete() {
             let (_root, _scope) = scratch("closure-sparse-unreached");
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Sparse,
+            );
             crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
             let other = parcel(&two_dirs("x0", "y0"), &[]);
             write("main", None, &other).unwrap();
@@ -5426,7 +6693,9 @@ pub(crate) mod tests {
         #[test]
         fn a_sparse_warehouse_checks_only_what_its_scope_holds() {
             let (_root, _scope) = scratch("closure-sparse");
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Sparse,
+            );
             crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
             let base = parcel(&two_dirs("a0", "b0"), &[]);
             write("main", None, &base).unwrap();
@@ -5446,7 +6715,9 @@ pub(crate) mod tests {
         #[test]
         fn a_sparse_warehouse_keeps_the_base_tree_prune() {
             let (_root, _scope) = scratch("closure-sparse-prune");
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Sparse,
+            );
             crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
             let base = parcel(&two_dirs("a0", "b0"), &[]);
             write("main", None, &base).unwrap();
@@ -5469,7 +6740,11 @@ pub(crate) mod tests {
                 let mut object = LooseObjectBuilder::build_tree(&level);
                 let (folder, file) = file_utils::get_path_for_object(&object.hash).unwrap();
                 std::fs::create_dir_all(&folder).unwrap();
-                std::fs::write(std::path::Path::new(&folder).join(file), object.compress().unwrap()).unwrap();
+                std::fs::write(
+                    std::path::Path::new(&folder).join(file),
+                    object.compress().unwrap(),
+                )
+                .unwrap();
                 current = object.hash;
             }
             let head = parcel(&current, &[]);
@@ -5491,24 +6766,34 @@ pub(crate) mod tests {
         #[test]
         fn a_scope_widened_between_the_check_and_the_hold_is_checked_again() {
             let (_root, _scope) = scratch("closure-widened");
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Sparse,
+            );
             crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
             let base = parcel(&two_dirs("a0", "b0"), &[]);
             write("main", None, &base).unwrap();
             let head = parcel(&two_dirs("a1", "b-sealed"), &[&base]);
             remove(&blob("b-sealed"));
 
-            BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(|| {
-                crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
-                crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src", "web"])).unwrap();
-            })));
+            BEFORE_HOLD.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(|| {
+                    crate::util::warehouse_utils::mark_for_test(
+                        crate::util::warehouse_utils::WarehouseMode::Sparse,
+                    );
+                    crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes([
+                        "src", "web",
+                    ]))
+                    .unwrap();
+                }))
+            });
 
             assert_incomplete(write("main", Some(&base), &head), "main", Some(&base));
         }
 
         /// Record `hash` as held by hash alone.
         fn record(hash: &str) {
-            crate::util::sealed_utils::append(&[(crate::util::sealed_utils::SealOp::Record, hash)]).unwrap();
+            crate::util::sealed_utils::append(&[(crate::util::sealed_utils::SealOp::Record, hash)])
+                .unwrap();
         }
 
         // Revert: pass no record to the closure check → the write is refused over the recorded
@@ -5516,7 +6801,9 @@ pub(crate) mod tests {
         #[test]
         fn a_head_whose_root_tree_is_recorded_and_absent_is_accepted() {
             let (_root, _scope) = scratch("closure-recorded");
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Cache);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Cache,
+            );
             let base = parcel(&two_dirs("a0", "b0"), &[]);
             write("main", None, &base).unwrap();
             let root_tree = two_dirs("a1", "b1");
@@ -5546,7 +6833,9 @@ pub(crate) mod tests {
             assert_incomplete(write("main", Some(&base), &head), "main", Some(&base));
 
             // The same absence in a cache moves the ref.
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Cache);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Cache,
+            );
             write("main", Some(&base), &head).unwrap();
         }
 
@@ -5579,8 +6868,10 @@ pub(crate) mod tests {
             write("main", None, &base).unwrap();
             let web = tree(&[("b", &blob("b1"), DirEntryType::Normal)]);
             let src = tree(&[("a", &blob("a1"), DirEntryType::Normal)]);
-            let head = parcel(&tree(&[("src", &src, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]),
-                              &[&base]);
+            let head = parcel(
+                &tree(&[("src", &src, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]),
+                &[&base],
+            );
             crate::util::applied_redactions::apply_for_test(&[&web]);
             remove(&web);
 
@@ -5592,7 +6883,9 @@ pub(crate) mod tests {
         #[test]
         fn a_head_whose_root_tree_is_absent_and_unrecorded_is_refused() {
             let (_root, _scope) = scratch("closure-unrecorded");
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Cache);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Cache,
+            );
             let base = parcel(&two_dirs("a0", "b0"), &[]);
             write("main", None, &base).unwrap();
             let root_tree = two_dirs("a1", "b1");
@@ -5609,7 +6902,9 @@ pub(crate) mod tests {
         #[test]
         fn a_present_recorded_tree_with_a_missing_child_is_refused() {
             let (_root, _scope) = scratch("closure-present-recorded");
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Cache);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Cache,
+            );
             let base = parcel(&two_dirs("a0", "b0"), &[]);
             write("main", None, &base).unwrap();
             let root_tree = two_dirs("a1", "b1");
@@ -5625,7 +6920,9 @@ pub(crate) mod tests {
         #[test]
         fn a_record_entry_removed_between_the_check_and_the_hold_is_checked_again() {
             let (_root, _scope) = scratch("closure-record-moved");
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Cache);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Cache,
+            );
             let base = parcel(&two_dirs("a0", "b0"), &[]);
             write("main", None, &base).unwrap();
             let root_tree = two_dirs("a1", "b1");
@@ -5634,9 +6931,15 @@ pub(crate) mod tests {
             remove(&root_tree);
 
             let removed = root_tree.clone();
-            BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(move || {
-                crate::util::sealed_utils::append(&[(crate::util::sealed_utils::SealOp::Remove, removed.as_str())]).unwrap();
-            })));
+            BEFORE_HOLD.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move || {
+                    crate::util::sealed_utils::append(&[(
+                        crate::util::sealed_utils::SealOp::Remove,
+                        removed.as_str(),
+                    )])
+                    .unwrap();
+                }))
+            });
 
             assert_incomplete(write("main", Some(&base), &head), "main", Some(&base));
         }
@@ -5647,7 +6950,9 @@ pub(crate) mod tests {
         #[test]
         fn an_unreadable_record_blocks_only_a_head_that_needs_it() {
             let (_root, _scope) = scratch("closure-record-unreadable");
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Cache);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Cache,
+            );
             let base = parcel(&two_dirs("a0", "b0"), &[]);
             write("main", None, &base).unwrap();
             std::fs::write(crate::util::sealed_utils::sealed_path(), b"not a record").unwrap();
@@ -5660,7 +6965,11 @@ pub(crate) mod tests {
             remove(&root_tree);
 
             let result = write("main", Some(&complete), &head);
-            assert!(matches!(&result, Err(RefUpdateError::Failed(message)) if message.contains("cannot be read")), "{:?}", result);
+            assert!(
+                matches!(&result, Err(RefUpdateError::Failed(message)) if message.contains("cannot be read")),
+                "{:?}",
+                result
+            );
             assert_eq!(get_pallet_head("main").unwrap().as_deref(), Some(complete.as_str()));
         }
 
@@ -5676,25 +6985,55 @@ pub(crate) mod tests {
             let full = PathScope::full();
 
             let wrong_head = VerifiedClosure::new(&other, full.clone(), None);
-            assert_incomplete(update_pallet_head_verified(
-                PalletNamespace::User, "main", None, &head, &RefPreconditions::NONE, &wrong_head, None
-            ), "main", None);
+            assert_incomplete(
+                update_pallet_head_verified(
+                    PalletNamespace::User,
+                    "main",
+                    None,
+                    &head,
+                    &RefPreconditions::NONE,
+                    &wrong_head,
+                    None,
+                ),
+                "main",
+                None,
+            );
 
             let wrong_scope = VerifiedClosure::new(&head, PathScope::from_prefixes(["src"]), None);
-            assert_incomplete(update_pallet_head_verified(
-                PalletNamespace::User, "main", None, &head, &RefPreconditions::NONE, &wrong_scope, None
-            ), "main", None);
+            assert_incomplete(
+                update_pallet_head_verified(
+                    PalletNamespace::User,
+                    "main",
+                    None,
+                    &head,
+                    &RefPreconditions::NONE,
+                    &wrong_scope,
+                    None,
+                ),
+                "main",
+                None,
+            );
 
             // The token stands for a verification its caller made: the write takes its word.
             let token = VerifiedClosure::new(&head, full, None);
-            update_pallet_head_verified(PalletNamespace::User, "main", None, &head, &RefPreconditions::NONE, &token, None).unwrap();
+            update_pallet_head_verified(
+                PalletNamespace::User,
+                "main",
+                None,
+                &head,
+                &RefPreconditions::NONE,
+                &token,
+                None,
+            )
+            .unwrap();
         }
 
         // Revert: verify meta-pallet writes too → the office write walks a parcel it never needed.
         #[test]
         fn a_meta_pallet_write_is_not_checked_here() {
             let (_root, _scope) = scratch("closure-meta");
-            update_meta_pallet_head(OFFICE, None, &"e".repeat(64), &RefPreconditions::NONE).unwrap();
+            update_meta_pallet_head(OFFICE, None, &"e".repeat(64), &RefPreconditions::NONE)
+                .unwrap();
         }
 
         // Revert: verify the server's write strictly again → a head whose history names content a
@@ -5709,52 +7048,84 @@ pub(crate) mod tests {
             let secret = blob("secret");
             remove(&secret);
 
-            let refused = crate::util::audit_utils::verify_parcel_closure_for_write(&head, Some(&base));
+            let refused =
+                crate::util::audit_utils::verify_parcel_closure_for_write(&head, Some(&base));
             assert!(refused.is_err(), "an absence nothing names is damage");
 
             crate::util::applied_redactions::apply_for_test(&[&secret]);
-            let token = crate::util::audit_utils::verify_parcel_closure_for_write(&head, Some(&base)).unwrap();
+            let token =
+                crate::util::audit_utils::verify_parcel_closure_for_write(&head, Some(&base))
+                    .unwrap();
             update_pallet_head_verified(
-                PalletNamespace::User, "main", Some(&base), &head, &RefPreconditions::NONE, &token, None
-            ).unwrap();
+                PalletNamespace::User,
+                "main",
+                Some(&base),
+                &head,
+                &RefPreconditions::NONE,
+                &token,
+                None,
+            )
+            .unwrap();
             assert_eq!(get_pallet_head("main").unwrap().as_deref(), Some(head.as_str()));
 
             // Anything else absent is still refused.
             let damaged = parcel(&two_dirs("a2", "b0"), &[&head]);
             let lost = blob("a2");
             remove(&lost);
-            assert!(crate::util::audit_utils::verify_parcel_closure_for_write(&damaged, Some(&head)).is_err());
+            assert!(
+                crate::util::audit_utils::verify_parcel_closure_for_write(&damaged, Some(&head))
+                    .is_err()
+            );
 
             // Nor does a server lean on the unavailable record: a served root lacks nothing it
             // lists. Revert: read `read_removed` at the push gate → accepted.
-            crate::util::unavailable::record([(lost.clone(), "DMCA notice 6".to_string())]).unwrap();
-            assert!(crate::util::audit_utils::verify_parcel_closure_for_write(&damaged, Some(&head)).is_err(),
-                "a push gate never tolerates unavailable content");
+            crate::util::unavailable::record([(lost.clone(), "DMCA notice 6".to_string())])
+                .unwrap();
+            assert!(
+                crate::util::audit_utils::verify_parcel_closure_for_write(&damaged, Some(&head))
+                    .is_err(),
+                "a push gate never tolerates unavailable content"
+            );
         }
 
         /// The closure check a remote's ref update runs over its own store, with `removed` as the
         /// redactions it applied and the content it withholds.
-        fn remote_closure(head: &str,
-                          base: Option<&str>,
-                          removed: (crate::util::applied_redactions::AppliedSet,
-                                    crate::util::withholding::WithheldSet))
-                          -> Result<(), crate::util::audit_utils::ClosureRefusal> {
+        fn remote_closure(
+            head: &str,
+            base: Option<&str>,
+            removed: (
+                crate::util::applied_redactions::AppliedSet,
+                crate::util::withholding::WithheldSet,
+            ),
+        ) -> Result<(), crate::util::audit_utils::ClosureRefusal> {
             crate::util::audit_utils::verify_parcel_closure_with(
                 head,
                 base,
-                &|hash| file_utils::does_object_exist(hash).map(crate::util::audit_utils::ObjectProbe::presence),
+                &|hash| {
+                    file_utils::does_object_exist(hash)
+                        .map(crate::util::audit_utils::ObjectProbe::presence)
+                },
                 &|_| Ok(Default::default()),
                 &|hash| crate::util::object_utils::recipe_chunk_hashes(hash),
                 &|hash| crate::util::object_utils::load_tree(hash),
-                &|| Ok(crate::util::sealed_utils::Tolerated::removed_only(removed.0.clone(), removed.1.clone())),
+                &|| {
+                    Ok(crate::util::sealed_utils::Tolerated::removed_only(
+                        removed.0.clone(),
+                        removed.1.clone(),
+                    ))
+                },
                 &|hash| crate::util::object_utils::load_parcel(hash),
             )
         }
 
         /// The path and hash a closure check refused as withheld content it cannot judge.
-        fn uncomparable(result: Result<(), crate::util::audit_utils::ClosureRefusal>) -> (String, String) {
+        fn uncomparable(
+            result: Result<(), crate::util::audit_utils::ClosureRefusal>,
+        ) -> (String, String) {
             match result {
-                Err(crate::util::audit_utils::ClosureRefusal::Uncomparable(refused)) => (refused.path, refused.hash),
+                Err(crate::util::audit_utils::ClosureRefusal::Uncomparable(refused)) => {
+                    (refused.path, refused.hash)
+                }
                 other => panic!("not refused as uncomparable: {:?}", other),
             }
         }
@@ -5778,30 +7149,62 @@ pub(crate) mod tests {
             let notes = blob("notes");
             let base = parcel(&tree(&[("notes", &notes, DirEntryType::Normal)]), &[]);
             let film = withheld_undigested("film");
-            let removed = || (Default::default(), crate::util::withholding::read_withheld().unwrap());
+            let removed =
+                || (Default::default(), crate::util::withholding::read_withheld().unwrap());
 
             // A plain entry is tolerated as before.
-            let plain = parcel(&tree(&[("notes", &notes, DirEntryType::Normal), ("film.mkv", &film, DirEntryType::Normal)]), &[&base]);
-            remote_closure(&plain, Some(&base), removed()).expect("withheld content at a plain entry is tolerated");
+            let plain = parcel(
+                &tree(&[
+                    ("notes", &notes, DirEntryType::Normal),
+                    ("film.mkv", &film, DirEntryType::Normal),
+                ]),
+                &[&base],
+            );
+            remote_closure(&plain, Some(&base), removed())
+                .expect("withheld content at a plain entry is tolerated");
 
             // At a chunked entry it is refused, as an update and as a creation.
             let media = tree(&[("film.mkv", &film, DirEntryType::NormalChunked)]);
-            let chunked = parcel(&tree(&[("notes", &notes, DirEntryType::Normal), ("media", &media, DirEntryType::Tree)]), &[&base]);
-            assert_eq!(uncomparable(remote_closure(&chunked, Some(&base), removed())), ("media/film.mkv".to_string(), film.clone()));
-            assert_eq!(uncomparable(remote_closure(&chunked, None, removed())), ("media/film.mkv".to_string(), film.clone()));
+            let chunked = parcel(
+                &tree(&[
+                    ("notes", &notes, DirEntryType::Normal),
+                    ("media", &media, DirEntryType::Tree),
+                ]),
+                &[&base],
+            );
+            assert_eq!(
+                uncomparable(remote_closure(&chunked, Some(&base), removed())),
+                ("media/film.mkv".to_string(), film.clone())
+            );
+            assert_eq!(
+                uncomparable(remote_closure(&chunked, None, removed())),
+                ("media/film.mkv".to_string(), film.clone())
+            );
 
             // Also when only an earlier parcel of the new segment names it.
             let later = parcel(&tree(&[("notes", &notes, DirEntryType::Normal)]), &[&chunked]);
-            assert_eq!(uncomparable(remote_closure(&later, Some(&base), removed())), ("media/film.mkv".to_string(), film.clone()));
+            assert_eq!(
+                uncomparable(remote_closure(&later, Some(&base), removed())),
+                ("media/film.mkv".to_string(), film.clone())
+            );
 
             // A head whose expected head already names it chunked, here at another path, lands.
-            let moved = parcel(&tree(&[("notes", &notes, DirEntryType::Normal), ("film.mkv", &film, DirEntryType::NormalChunked)]), &[&chunked]);
-            remote_closure(&moved, Some(&chunked), removed()).expect("the expected head names it chunked");
+            let moved = parcel(
+                &tree(&[
+                    ("notes", &notes, DirEntryType::Normal),
+                    ("film.mkv", &film, DirEntryType::NormalChunked),
+                ]),
+                &[&chunked],
+            );
+            remote_closure(&moved, Some(&chunked), removed())
+                .expect("the expected head names it chunked");
 
             // Once the digest is recorded, the host can judge the file, and the head lands.
             assert!(crate::util::withholding::record_digest(&film, &"a".repeat(64)).unwrap());
-            remote_closure(&chunked, Some(&base), removed()).expect("a recorded digest is tolerated");
-            remote_closure(&later, None, removed()).expect("a recorded digest is tolerated in a creation too");
+            remote_closure(&chunked, Some(&base), removed())
+                .expect("a recorded digest is tolerated");
+            remote_closure(&later, None, removed())
+                .expect("a recorded digest is tolerated in a creation too");
         }
 
         // Revert: key the file prune by hash alone → the entry turned chunked is pruned against the
@@ -5812,18 +7215,32 @@ pub(crate) mod tests {
             let notes = blob("notes");
             let base = parcel(&tree(&[("notes", &notes, DirEntryType::Normal)]), &[]);
             let film = withheld_undigested("film");
-            let removed = || (Default::default(), crate::util::withholding::read_withheld().unwrap());
+            let removed =
+                || (Default::default(), crate::util::withholding::read_withheld().unwrap());
 
             let plain = parcel(&tree(&[("film.mkv", &film, DirEntryType::Normal)]), &[&base]);
             remote_closure(&plain, Some(&base), removed()).expect("a plain entry is tolerated");
 
             // The same path and hash, its entry turned chunked.
-            let flipped = parcel(&tree(&[("film.mkv", &film, DirEntryType::NormalChunked)]), &[&plain]);
-            assert_eq!(uncomparable(remote_closure(&flipped, Some(&plain), removed())), ("film.mkv".to_string(), film.clone()));
+            let flipped =
+                parcel(&tree(&[("film.mkv", &film, DirEntryType::NormalChunked)]), &[&plain]);
+            assert_eq!(
+                uncomparable(remote_closure(&flipped, Some(&plain), removed())),
+                ("film.mkv".to_string(), film.clone())
+            );
 
             // One hash, plain at one path and chunked at another.
-            let both = parcel(&tree(&[("a", &film, DirEntryType::Normal), ("b", &film, DirEntryType::ExecutableChunked)]), &[&base]);
-            assert_eq!(uncomparable(remote_closure(&both, Some(&base), removed())), ("b".to_string(), film));
+            let both = parcel(
+                &tree(&[
+                    ("a", &film, DirEntryType::Normal),
+                    ("b", &film, DirEntryType::ExecutableChunked),
+                ]),
+                &[&base],
+            );
+            assert_eq!(
+                uncomparable(remote_closure(&both, Some(&base), removed())),
+                ("b".to_string(), film)
+            );
         }
 
         // Revert: pass `WithheldSet::default()` to the tolerance again → the head naming the
@@ -5842,26 +7259,39 @@ pub(crate) mod tests {
 
             use crate::util::audit_utils::ClosureRefusal;
 
-            let damage = remote_closure(&head, Some(&base), none()).expect_err("an absence nothing names is damage");
+            let damage = remote_closure(&head, Some(&base), none())
+                .expect_err("an absence nothing names is damage");
             assert!(matches!(damage, ClosureRefusal::Incomplete(_)), "{:?}", damage);
 
             crate::util::withholding::withhold(&withheld, "court order 9").unwrap();
-            let removed = || (Default::default(), crate::util::withholding::read_withheld().unwrap());
-            remote_closure(&head, Some(&base), removed()).expect("withheld file content is tolerated");
+            let removed =
+                || (Default::default(), crate::util::withholding::read_withheld().unwrap());
+            remote_closure(&head, Some(&base), removed())
+                .expect("withheld file content is tolerated");
 
             let root_tree = two_dirs("a2", "b2");
             let next = parcel(&root_tree, &[&head]);
             remove(&root_tree);
             crate::util::withholding::withhold(&root_tree, "court order 10").unwrap();
-            let refused = remote_closure(&next, Some(&head), removed()).expect_err("a withheld tree is damage");
-            assert!(matches!(refused, ClosureRefusal::Withheld(_)), "no upload fixes it: {:?}", refused);
-            assert!(refused.message().contains(&format!("This server's host withholds {}", root_tree)), "{:?}", refused);
+            let refused = remote_closure(&next, Some(&head), removed())
+                .expect_err("a withheld tree is damage");
+            assert!(
+                matches!(refused, ClosureRefusal::Withheld(_)),
+                "no upload fixes it: {:?}",
+                refused
+            );
+            assert!(
+                refused.message().contains(&format!("This server's host withholds {}", root_tree)),
+                "{:?}",
+                refused
+            );
 
             // With the withholding recorded, an absence it does not name is still incomplete.
             let lost = two_dirs("a3", "b2");
             let after = parcel(&lost, &[&head]);
             remove(&blob("a3"));
-            let incomplete = remote_closure(&after, Some(&head), removed()).expect_err("a lost blob is damage");
+            let incomplete =
+                remote_closure(&after, Some(&head), removed()).expect_err("a lost blob is damage");
             assert!(matches!(incomplete, ClosureRefusal::Incomplete(_)), "{:?}", incomplete);
         }
 
@@ -5877,13 +7307,24 @@ pub(crate) mod tests {
             let head = parcel(&shared_root, &[&base]);
             remove(&blob("a1"));
 
-            let token = crate::util::audit_utils::verify_parcel_closure_for_write(&head, Some(&elsewhere))
-                .expect("the bound carries the root, so the walk skips it");
+            let token =
+                crate::util::audit_utils::verify_parcel_closure_for_write(&head, Some(&elsewhere))
+                    .expect("the bound carries the root, so the walk skips it");
             let refused = update_pallet_head_verified(
-                PalletNamespace::User, "main", Some(&base), &head, &RefPreconditions::NONE, &token, None
+                PalletNamespace::User,
+                "main",
+                Some(&base),
+                &head,
+                &RefPreconditions::NONE,
+                &token,
+                None,
             );
             assert!(matches!(&refused, Err(RefUpdateError::Incomplete { .. })), "{:?}", refused);
-            assert_eq!(get_pallet_head("main").unwrap().as_deref(), Some(base.as_str()), "nothing was written");
+            assert_eq!(
+                get_pallet_head("main").unwrap().as_deref(),
+                Some(base.as_str()),
+                "nothing was written"
+            );
         }
 
         // Revert: refuse a `.forklift` entry on a ref write again → a push of such a head is refused
@@ -5894,7 +7335,8 @@ pub(crate) mod tests {
             let base = parcel(&two_dirs("a0", "b0"), &[]);
             write("main", None, &base).unwrap();
             let metadata = tree(&[("state", &blob("m"), DirEntryType::Normal)]);
-            let root = tree(&[(crate::globals::FOLDER_NAME_FORKLIFT_ROOT, &metadata, DirEntryType::Tree)]);
+            let root =
+                tree(&[(crate::globals::FOLDER_NAME_FORKLIFT_ROOT, &metadata, DirEntryType::Tree)]);
             let head = parcel(&root, &[&base]);
 
             write("main", Some(&base), &head).unwrap();
@@ -5904,10 +7346,10 @@ pub(crate) mod tests {
 
     /// The redaction check at a head write: no new head may name a redacted hash.
     mod redaction_at_write {
-        use super::*;
         use super::closure_at_write::{blob, parcel, remove, tree, two_dirs, write};
+        use super::*;
         use crate::enums::dir_entry_type::DirEntryType;
-        use crate::util::redaction_utils::{record_redaction, Redaction};
+        use crate::util::redaction_utils::{Redaction, record_redaction};
 
         /// The meta pallet these tests write. Only a meta pallet's name has a meta ref
         /// constructor; a debug build refuses any other.
@@ -5922,7 +7364,8 @@ pub(crate) mod tests {
                 chunks: None,
             };
             let operator = crate::model::operator::Operator { identifier: "test".to_string() };
-            record_redaction(&redaction, &crate::util::meta_tree::MetaWriter::Unsigned, &operator).unwrap();
+            record_redaction(&redaction, &crate::util::meta_tree::MetaWriter::Unsigned, &operator)
+                .unwrap();
         }
 
         fn assert_redacted(result: Result<(), RefUpdateError>, path: &str, hash: &str) {
@@ -5949,20 +7392,40 @@ pub(crate) mod tests {
             let chosen = get_meta_pallet_head(REDACTIONS_PALLET_NAME).unwrap().unwrap();
             let copy = read_meta_copy_state(REDACTIONS_PALLET_NAME).unwrap();
             let damaged = b"not a head\n".to_vec();
-            std::fs::write(get_pallet_ref_path(PalletNamespace::Meta, REDACTIONS_PALLET_NAME), &damaged).unwrap();
-            let judged = JudgedRedactions { head: chosen.clone(), damage: RefDamage::Unreadable(damaged.clone()), copy: copy.clone() };
+            std::fs::write(
+                get_pallet_ref_path(PalletNamespace::Meta, REDACTIONS_PALLET_NAME),
+                &damaged,
+            )
+            .unwrap();
+            let judged = JudgedRedactions {
+                head: chosen.clone(),
+                damage: RefDamage::Unreadable(damaged.clone()),
+                copy: copy.clone(),
+            };
 
             let h1 = super::stub_parcel("h1");
             let tags = read_meta_copy_state("tags").unwrap();
             let copy_path = get_meta_copy_path(REDACTIONS_PALLET_NAME);
 
             let moved_path = copy_path.clone();
-            BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(move || {
-                std::fs::write(&moved_path, format!("{}\n", super::stub_parcel("other"))).unwrap();
-            })));
+            BEFORE_HOLD.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move || {
+                    std::fs::write(&moved_path, format!("{}\n", super::stub_parcel("other")))
+                        .unwrap();
+                }))
+            });
 
-            match repair_meta_pallet_head("tags", &RefDamage::Missing, &tags, &h1, &RefPreconditions::NONE, Some(&judged)) {
-                Err(RefUpdateError::Moved(moved)) => assert_eq!(moved.reference, PalletRef::meta(REDACTIONS_PALLET_NAME)),
+            match repair_meta_pallet_head(
+                "tags",
+                &RefDamage::Missing,
+                &tags,
+                &h1,
+                &RefPreconditions::NONE,
+                Some(&judged),
+            ) {
+                Err(RefUpdateError::Moved(moved)) => {
+                    assert_eq!(moved.reference, PalletRef::meta(REDACTIONS_PALLET_NAME))
+                }
                 other => panic!("expected @redactions moved, got {:?}", other),
             }
             assert_eq!(get_meta_pallet_head("tags").unwrap(), None, "nothing was written");
@@ -5973,11 +7436,23 @@ pub(crate) mod tests {
             // The ref set by hand to another head before the hold, its copy as judged.
             let ref_path = get_pallet_ref_path(PalletNamespace::Meta, REDACTIONS_PALLET_NAME);
             let moved_ref = ref_path.clone();
-            BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(move || {
-                std::fs::write(&moved_ref, format!("{}\n", super::stub_parcel("other"))).unwrap();
-            })));
-            match repair_meta_pallet_head("tags", &RefDamage::Missing, &tags, &h1, &RefPreconditions::NONE, Some(&judged)) {
-                Err(RefUpdateError::Moved(moved)) => assert_eq!(moved.reference, PalletRef::meta(REDACTIONS_PALLET_NAME)),
+            BEFORE_HOLD.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move || {
+                    std::fs::write(&moved_ref, format!("{}\n", super::stub_parcel("other")))
+                        .unwrap();
+                }))
+            });
+            match repair_meta_pallet_head(
+                "tags",
+                &RefDamage::Missing,
+                &tags,
+                &h1,
+                &RefPreconditions::NONE,
+                Some(&judged),
+            ) {
+                Err(RefUpdateError::Moved(moved)) => {
+                    assert_eq!(moved.reference, PalletRef::meta(REDACTIONS_PALLET_NAME))
+                }
                 other => panic!("expected @redactions moved by its ref, got {:?}", other),
             }
             assert_eq!(get_meta_pallet_head("tags").unwrap(), None, "nothing was written");
@@ -5988,20 +7463,48 @@ pub(crate) mod tests {
             // moves before the hold: the move is the answer, not the redaction.
             let named = parcel(&tree(&[("a", &blob("unrelated"), DirEntryType::Normal)]), &[]);
             let moved_copy = copy_path.clone();
-            BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(move || {
-                std::fs::write(&moved_copy, format!("{}\n", super::stub_parcel("other"))).unwrap();
-            })));
-            match repair_meta_pallet_head("tags", &RefDamage::Missing, &tags, &named, &RefPreconditions::NONE, Some(&judged)) {
-                Err(RefUpdateError::Moved(moved)) => assert_eq!(moved.reference, PalletRef::meta(REDACTIONS_PALLET_NAME)),
+            BEFORE_HOLD.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move || {
+                    std::fs::write(&moved_copy, format!("{}\n", super::stub_parcel("other")))
+                        .unwrap();
+                }))
+            });
+            match repair_meta_pallet_head(
+                "tags",
+                &RefDamage::Missing,
+                &tags,
+                &named,
+                &RefPreconditions::NONE,
+                Some(&judged),
+            ) {
+                Err(RefUpdateError::Moved(moved)) => {
+                    assert_eq!(moved.reference, PalletRef::meta(REDACTIONS_PALLET_NAME))
+                }
                 other => panic!("expected @redactions moved over the redaction, got {:?}", other),
             }
             std::fs::write(&copy_path, bytes).unwrap();
             assert_redacted(
-                repair_meta_pallet_head("tags", &RefDamage::Missing, &tags, &named, &RefPreconditions::NONE, Some(&judged)),
-                "a", &blob("unrelated"),
+                repair_meta_pallet_head(
+                    "tags",
+                    &RefDamage::Missing,
+                    &tags,
+                    &named,
+                    &RefPreconditions::NONE,
+                    Some(&judged),
+                ),
+                "a",
+                &blob("unrelated"),
             );
 
-            repair_meta_pallet_head("tags", &RefDamage::Missing, &tags, &h1, &RefPreconditions::NONE, Some(&judged)).unwrap();
+            repair_meta_pallet_head(
+                "tags",
+                &RefDamage::Missing,
+                &tags,
+                &h1,
+                &RefPreconditions::NONE,
+                Some(&judged),
+            )
+            .unwrap();
             assert_eq!(get_meta_pallet_head("tags").unwrap().as_deref(), Some(h1.as_str()));
         }
 
@@ -6017,7 +7520,11 @@ pub(crate) mod tests {
 
             let head = parcel(&two_dirs("a1", "secret"), &[&base]);
             assert_redacted(write("main", Some(&base), &head), "web/b", &secret);
-            assert_eq!(get_pallet_head("main").unwrap().as_deref(), Some(base.as_str()), "nothing was written");
+            assert_eq!(
+                get_pallet_head("main").unwrap().as_deref(),
+                Some(base.as_str()),
+                "nothing was written"
+            );
 
             // The same content under another name is the same hash.
             let renamed = parcel(&tree(&[("copy.env", &secret, DirEntryType::Normal)]), &[&base]);
@@ -6042,7 +7549,11 @@ pub(crate) mod tests {
             BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(move || redact(&secret))));
 
             assert_redacted(write("main", Some(&base), &head), "web/b", &blob("secret"));
-            assert_eq!(get_pallet_head("main").unwrap().as_deref(), Some(base.as_str()), "nothing was written");
+            assert_eq!(
+                get_pallet_head("main").unwrap().as_deref(),
+                Some(base.as_str()),
+                "nothing was written"
+            );
         }
 
         // Revert: report the check's refusal before the ref's compare → a write another writer
@@ -6058,7 +7569,9 @@ pub(crate) mod tests {
             redact(&secret);
 
             match write("main", Some(&base), &head) {
-                Err(RefUpdateError::Moved(moved)) => assert_eq!(moved.found.as_deref(), Some(head.as_str())),
+                Err(RefUpdateError::Moved(moved)) => {
+                    assert_eq!(moved.found.as_deref(), Some(head.as_str()))
+                }
                 other => panic!("expected the move, got {:?}", other),
             }
         }
@@ -6068,7 +7581,9 @@ pub(crate) mod tests {
         #[test]
         fn a_scope_widened_before_the_hold_walks_the_redactions_again() {
             let (_root, _scope) = scratch("redacted-widened");
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Sparse,
+            );
             crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
             let base = parcel(&two_dirs("a0", "b0"), &[]);
             write("main", None, &base).unwrap();
@@ -6077,17 +7592,31 @@ pub(crate) mod tests {
 
             let web = tree(&[("b", &secret, DirEntryType::Normal)]);
             let src = tree(&[("a", &blob("a1"), DirEntryType::Normal)]);
-            let head = parcel(&tree(&[("src", &src, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]), &[&base]);
+            let head = parcel(
+                &tree(&[("src", &src, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]),
+                &[&base],
+            );
             remove(&web);
 
-            BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(|| {
-                tree(&[("b", &blob("secret"), DirEntryType::Normal)]);
-                crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
-                crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src", "web"])).unwrap();
-            })));
+            BEFORE_HOLD.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(|| {
+                    tree(&[("b", &blob("secret"), DirEntryType::Normal)]);
+                    crate::util::warehouse_utils::mark_for_test(
+                        crate::util::warehouse_utils::WarehouseMode::Sparse,
+                    );
+                    crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes([
+                        "src", "web",
+                    ]))
+                    .unwrap();
+                }))
+            });
 
             assert_redacted(write("main", Some(&base), &head), "web/b", &secret);
-            assert_eq!(get_pallet_head("main").unwrap().as_deref(), Some(base.as_str()), "nothing was written");
+            assert_eq!(
+                get_pallet_head("main").unwrap().as_deref(),
+                Some(base.as_str()),
+                "nothing was written"
+            );
         }
 
         // Revert: leave what the walk skipped as absent out of the hold's re-check → the subtree a
@@ -6095,7 +7624,9 @@ pub(crate) mod tests {
         #[test]
         fn a_skipped_subtree_stored_between_the_walk_and_the_hold_walks_the_redactions_again() {
             let (_root, _scope) = scratch("redacted-filled");
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Sparse,
+            );
             crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
             let base = parcel(&two_dirs("a0", "b0"), &[]);
             write("main", None, &base).unwrap();
@@ -6104,15 +7635,24 @@ pub(crate) mod tests {
 
             let web = tree(&[("b", &secret, DirEntryType::Normal)]);
             let src = tree(&[("a", &blob("a1"), DirEntryType::Normal)]);
-            let head = parcel(&tree(&[("src", &src, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]), &[&base]);
+            let head = parcel(
+                &tree(&[("src", &src, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]),
+                &[&base],
+            );
             remove(&web);
 
-            BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(|| {
-                tree(&[("b", &blob("secret"), DirEntryType::Normal)]);
-            })));
+            BEFORE_HOLD.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(|| {
+                    tree(&[("b", &blob("secret"), DirEntryType::Normal)]);
+                }))
+            });
 
             assert_redacted(write("main", Some(&base), &head), "web/b", &secret);
-            assert_eq!(get_pallet_head("main").unwrap().as_deref(), Some(base.as_str()), "nothing was written");
+            assert_eq!(
+                get_pallet_head("main").unwrap().as_deref(),
+                Some(base.as_str()),
+                "nothing was written"
+            );
         }
 
         // Revert: keep a failed walk as final inside the hold → the write reports the failure,
@@ -6127,23 +7667,39 @@ pub(crate) mod tests {
             let head = parcel(&two_dirs("a1", "secret"), &[&base]);
 
             // The @redactions head parcel is missing, so the first walk fails.
-            let redactions = get_meta_pallet_head(crate::util::redaction_utils::REDACTIONS_PALLET_NAME).unwrap().unwrap();
+            let redactions =
+                get_meta_pallet_head(crate::util::redaction_utils::REDACTIONS_PALLET_NAME)
+                    .unwrap()
+                    .unwrap();
             let (folder, file) = file_utils::get_path_for_object(&redactions).unwrap();
             let path = std::path::Path::new(&folder).join(file);
             let bytes = std::fs::read(&path).unwrap();
             file_utils::remove_file(&path).unwrap();
             assert!(matches!(
-                crate::util::redaction_utils::check_head_write(PalletNamespace::User, "main", Some(&base), &head, None).outcome(),
+                crate::util::redaction_utils::check_head_write(
+                    PalletNamespace::User,
+                    "main",
+                    Some(&base),
+                    &head,
+                    None
+                )
+                .outcome(),
                 Err(RefUpdateError::Failed(_))
             ));
 
-            BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(move || {
-                std::fs::write(&path, &bytes).unwrap();
-                redact(&secret);
-            })));
+            BEFORE_HOLD.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move || {
+                    std::fs::write(&path, &bytes).unwrap();
+                    redact(&secret);
+                }))
+            });
 
             assert_redacted(write("main", Some(&base), &head), "web/b", &blob("secret"));
-            assert_eq!(get_pallet_head("main").unwrap().as_deref(), Some(base.as_str()), "nothing was written");
+            assert_eq!(
+                get_pallet_head("main").unwrap().as_deref(),
+                Some(base.as_str()),
+                "nothing was written"
+            );
         }
 
         // Revert: retry a check whose @redactions read failed whenever the hold reads it → the
@@ -6156,13 +7712,19 @@ pub(crate) mod tests {
             update_meta_pallet_head(META, None, &base, &RefPreconditions::NONE).unwrap();
             redact(&blob("unrelated"));
 
-            let path = get_pallet_ref_path(PalletNamespace::Meta, crate::util::redaction_utils::REDACTIONS_PALLET_NAME);
+            let path = get_pallet_ref_path(
+                PalletNamespace::Meta,
+                crate::util::redaction_utils::REDACTIONS_PALLET_NAME,
+            );
             let bytes = std::fs::read(&path).unwrap();
             std::fs::write(&path, "not a hash\n").unwrap();
-            BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(move || std::fs::write(&path, &bytes).unwrap())));
+            BEFORE_HOLD.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(move || std::fs::write(&path, &bytes).unwrap()))
+            });
 
             let next = parcel(&tree(&[("more", &blob("more"), DirEntryType::Normal)]), &[&base]);
-            let written = update_meta_pallet_head(META, Some(&base), &next, &RefPreconditions::NONE);
+            let written =
+                update_meta_pallet_head(META, Some(&base), &next, &RefPreconditions::NONE);
             match &written {
                 Err(RefUpdateError::Failed(why)) => {
                     assert!(why.contains("pallet \"@redactions\""), "{}", why);
@@ -6171,7 +7733,11 @@ pub(crate) mod tests {
                 }
                 other => panic!("expected the @redactions read's failure, got {:?}", other),
             }
-            assert_eq!(get_meta_pallet_head(META).unwrap().as_deref(), Some(base.as_str()), "nothing was written");
+            assert_eq!(
+                get_meta_pallet_head(META).unwrap().as_deref(),
+                Some(base.as_str()),
+                "nothing was written"
+            );
         }
 
         // Revert: report the refusal's own message → it says "Nothing was written" after a
@@ -6186,11 +7752,19 @@ pub(crate) mod tests {
                 applied: false,
             };
 
-            let reported = crate::error::CoreError::from(refused.reported_with("Only the remote was written."));
+            let reported = crate::error::CoreError::from(
+                refused.reported_with("Only the remote was written."),
+            );
             match reported {
                 crate::error::CoreError::Refusal { code, message, .. } => {
                     assert_eq!(code, crate::error::RefusalCode::ContentRedacted);
-                    assert!(message.ends_with("may never be named by a new head. Only the remote was written."), "{}", message);
+                    assert!(
+                        message.ends_with(
+                            "may never be named by a new head. Only the remote was written."
+                        ),
+                        "{}",
+                        message
+                    );
                     assert!(!message.contains("Nothing was written"), "{}", message);
                 }
                 other => panic!("expected a framed refusal, got {:?}", other),
@@ -6201,8 +7775,18 @@ pub(crate) mod tests {
                 head: "c".repeat(64),
             };
             let reported = backward.reported_with("Only the remote was written.");
-            assert!(reported.contains("older head. Only the remote was written. To take a change out"), "{}", reported);
-            assert!(backward.to_string().contains("older head. Nothing was written. To take a change out"), "{}", backward);
+            assert!(
+                reported.contains("older head. Only the remote was written. To take a change out"),
+                "{}",
+                reported
+            );
+            assert!(
+                backward
+                    .to_string()
+                    .contains("older head. Nothing was written. To take a change out"),
+                "{}",
+                backward
+            );
         }
 
         // Revert: walk a partial warehouse's tree as a full one's → the write fails over the
@@ -6210,7 +7794,9 @@ pub(crate) mod tests {
         #[test]
         fn a_sparse_warehouse_skips_what_it_does_not_hold() {
             let (_root, _scope) = scratch("redacted-sparse");
-            crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
+            crate::util::warehouse_utils::mark_for_test(
+                crate::util::warehouse_utils::WarehouseMode::Sparse,
+            );
             crate::util::scope_utils::set_fetch_scope(&PathScope::from_prefixes(["src"])).unwrap();
             let base = parcel(&two_dirs("a0", "b0"), &[]);
             write("main", None, &base).unwrap();
@@ -6218,7 +7804,10 @@ pub(crate) mod tests {
 
             let web = tree(&[("b", &blob("b1"), DirEntryType::Normal)]);
             let src = tree(&[("a", &blob("a1"), DirEntryType::Normal)]);
-            let head = parcel(&tree(&[("src", &src, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]), &[&base]);
+            let head = parcel(
+                &tree(&[("src", &src, DirEntryType::Tree), ("web", &web, DirEntryType::Tree)]),
+                &[&base],
+            );
             remove(&web);
 
             write("main", Some(&base), &head).unwrap();
@@ -6235,20 +7824,28 @@ pub(crate) mod tests {
             update_meta_pallet_head(META, None, &base, &RefPreconditions::NONE).unwrap();
             redact(&held);
 
-            let inherits = parcel(&tree(&[
-                ("held", &held, DirEntryType::Normal),
-                ("more", &blob("more"), DirEntryType::Normal),
-            ]), &[&base]);
+            let inherits = parcel(
+                &tree(&[
+                    ("held", &held, DirEntryType::Normal),
+                    ("more", &blob("more"), DirEntryType::Normal),
+                ]),
+                &[&base],
+            );
             update_meta_pallet_head(META, Some(&base), &inherits, &RefPreconditions::NONE).unwrap();
 
             let later = blob("later");
             redact(&later);
-            let adds = parcel(&tree(&[
-                ("held", &held, DirEntryType::Normal),
-                ("later", &later, DirEntryType::Normal),
-            ]), &[&inherits]);
+            let adds = parcel(
+                &tree(&[
+                    ("held", &held, DirEntryType::Normal),
+                    ("later", &later, DirEntryType::Normal),
+                ]),
+                &[&inherits],
+            );
             assert_redacted(
-                update_meta_pallet_head(META, Some(&inherits), &adds, &RefPreconditions::NONE), "later", &later
+                update_meta_pallet_head(META, Some(&inherits), &adds, &RefPreconditions::NONE),
+                "later",
+                &later,
             );
             assert_eq!(get_meta_pallet_head(META).unwrap().as_deref(), Some(inherits.as_str()));
         }
@@ -6261,18 +7858,24 @@ pub(crate) mod tests {
             let held = blob("held");
             let base = parcel(&tree(&[("held", &held, DirEntryType::Normal)]), &[]);
             update_meta_pallet_head(META, None, &base, &RefPreconditions::NONE).unwrap();
-            let local = parcel(&tree(&[
-                ("held", &held, DirEntryType::Normal),
-                ("mine", &blob("mine"), DirEntryType::Normal),
-            ]), &[&base]);
+            let local = parcel(
+                &tree(&[
+                    ("held", &held, DirEntryType::Normal),
+                    ("mine", &blob("mine"), DirEntryType::Normal),
+                ]),
+                &[&base],
+            );
             update_meta_pallet_head(META, Some(&base), &local, &RefPreconditions::NONE).unwrap();
 
             let secret = blob("secret");
             redact(&secret);
-            let remote = parcel(&tree(&[
-                ("held", &held, DirEntryType::Normal),
-                ("secret", &secret, DirEntryType::Normal),
-            ]), &[&base]);
+            let remote = parcel(
+                &tree(&[
+                    ("held", &held, DirEntryType::Normal),
+                    ("secret", &secret, DirEntryType::Normal),
+                ]),
+                &[&base],
+            );
 
             // A replay of the local parcel onto the served head, adding a redacted blob of its own.
             let later = blob("later");
@@ -6289,12 +7892,27 @@ pub(crate) mod tests {
             };
             let refused = replay(&[("later", &later, DirEntryType::Normal)]);
             assert_redacted(
-                update_meta_pallet_head_served(META, Some(&local), &refused, &remote, &RefPreconditions::NONE), "later", &later
+                update_meta_pallet_head_served(
+                    META,
+                    Some(&local),
+                    &refused,
+                    &remote,
+                    &RefPreconditions::NONE,
+                ),
+                "later",
+                &later,
             );
             assert_eq!(get_meta_pallet_head(META).unwrap().as_deref(), Some(local.as_str()));
 
             let taken = replay(&[]);
-            update_meta_pallet_head_served(META, Some(&local), &taken, &remote, &RefPreconditions::NONE).unwrap();
+            update_meta_pallet_head_served(
+                META,
+                Some(&local),
+                &taken,
+                &remote,
+                &RefPreconditions::NONE,
+            )
+            .unwrap();
             assert_eq!(get_meta_pallet_head(META).unwrap().as_deref(), Some(taken.as_str()));
         }
 
@@ -6302,7 +7920,9 @@ pub(crate) mod tests {
         /// of `local`: the head the remote served, and the redactions it reports.
         fn pending_then_local(pending: &str, local: &str) -> String {
             redact(pending);
-            let served = get_meta_pallet_head(crate::util::redaction_utils::REDACTIONS_PALLET_NAME).unwrap().unwrap();
+            let served = get_meta_pallet_head(crate::util::redaction_utils::REDACTIONS_PALLET_NAME)
+                .unwrap()
+                .unwrap();
             redact(local);
             served
         }
@@ -6324,11 +7944,21 @@ pub(crate) mod tests {
 
             // Another head on the served one is a new parcel, judged in full.
             let stacked = parcel(&two_dirs("a1", "pending"), &[&served]);
-            assert_redacted(adopt_pallet_head("side", None, &stacked, adopting, &RefPreconditions::NONE), "web/b", &pending);
+            assert_redacted(
+                adopt_pallet_head("side", None, &stacked, adopting, &RefPreconditions::NONE),
+                "web/b",
+                &pending,
+            );
 
             // So is the served head without what the remote reports.
             assert_redacted(
-                adopt_pallet_head("side", None, &served, Served { redactions: None, ..adopting }, &RefPreconditions::NONE),
+                adopt_pallet_head(
+                    "side",
+                    None,
+                    &served,
+                    Served { redactions: None, ..adopting },
+                    &RefPreconditions::NONE,
+                ),
                 "web/b",
                 &pending,
             );
@@ -6338,8 +7968,13 @@ pub(crate) mod tests {
 
             // A redaction the remote does not hold still refuses its served head.
             let names_local = parcel(&two_dirs("a0", "local"), &[]);
-            let adopting = Served { head: &names_local, redactions: Some(&redactions), report: None };
-            assert_redacted(adopt_pallet_head("other", None, &names_local, adopting, &RefPreconditions::NONE), "web/b", &local);
+            let adopting =
+                Served { head: &names_local, redactions: Some(&redactions), report: None };
+            assert_redacted(
+                adopt_pallet_head("other", None, &names_local, adopting, &RefPreconditions::NONE),
+                "web/b",
+                &local,
+            );
             assert_eq!(get_pallet_head("other").unwrap(), None, "nothing was written");
         }
 
@@ -6357,15 +7992,30 @@ pub(crate) mod tests {
             let served = parcel(&two_dirs("a0", "pending"), &[]);
             let reported = |state| vec![ServedRedaction { hash: pending.clone(), state }];
 
-            for state in [ServedRedactionState::DeletionOwed, ServedRedactionState::Deleted, ServedRedactionState::Unknown] {
+            for state in [
+                ServedRedactionState::DeletionOwed,
+                ServedRedactionState::Deleted,
+                ServedRedactionState::Unknown,
+            ] {
                 let report = reported(state);
-                let adopting = Served { head: &served, redactions: Some(&redactions), report: Some(&report) };
-                assert_redacted(adopt_pallet_head("side", None, &served, adopting, &RefPreconditions::NONE), "web/b", &pending);
-                assert_eq!(get_pallet_head("side").unwrap(), None, "nothing was written for {:?}", state);
+                let adopting =
+                    Served { head: &served, redactions: Some(&redactions), report: Some(&report) };
+                assert_redacted(
+                    adopt_pallet_head("side", None, &served, adopting, &RefPreconditions::NONE),
+                    "web/b",
+                    &pending,
+                );
+                assert_eq!(
+                    get_pallet_head("side").unwrap(),
+                    None,
+                    "nothing was written for {:?}",
+                    state
+                );
             }
 
             let report = reported(ServedRedactionState::Pending);
-            let adopting = Served { head: &served, redactions: Some(&redactions), report: Some(&report) };
+            let adopting =
+                Served { head: &served, redactions: Some(&redactions), report: Some(&report) };
             adopt_pallet_head("side", None, &served, adopting, &RefPreconditions::NONE).unwrap();
             assert_eq!(get_pallet_head("side").unwrap().as_deref(), Some(served.as_str()));
         }
@@ -6374,7 +8024,7 @@ pub(crate) mod tests {
         // took exempts the redaction recorded here.
         #[test]
         fn a_served_redactions_head_this_warehouse_never_took_exempts_nothing() {
-            use crate::util::redaction_utils::{Served, REDACTIONS_PALLET_NAME};
+            use crate::util::redaction_utils::{REDACTIONS_PALLET_NAME, Served};
 
             let (_root, _scope) = scratch("redacted-adopted-untaken");
             let secret = blob("secret");
@@ -6382,12 +8032,22 @@ pub(crate) mod tests {
             let taken = get_meta_pallet_head(REDACTIONS_PALLET_NAME).unwrap().unwrap();
             redact(&blob("other"));
             let untaken = get_meta_pallet_head(REDACTIONS_PALLET_NAME).unwrap().unwrap();
-            update_meta_pallet_head(REDACTIONS_PALLET_NAME, Some(&untaken), &taken, &RefPreconditions::NONE).unwrap();
+            update_meta_pallet_head(
+                REDACTIONS_PALLET_NAME,
+                Some(&untaken),
+                &taken,
+                &RefPreconditions::NONE,
+            )
+            .unwrap();
 
             // Stored here, and naming the content, but not on this warehouse's chain.
             let served = parcel(&two_dirs("a0", "secret"), &[]);
             let adopting = Served { head: &served, redactions: Some(&untaken), report: None };
-            assert_redacted(adopt_pallet_head("side", None, &served, adopting, &RefPreconditions::NONE), "web/b", &secret);
+            assert_redacted(
+                adopt_pallet_head("side", None, &served, adopting, &RefPreconditions::NONE),
+                "web/b",
+                &secret,
+            );
             assert_eq!(get_pallet_head("side").unwrap(), None, "nothing was written");
         }
 
@@ -6404,14 +8064,24 @@ pub(crate) mod tests {
             let served = parcel(&two_dirs("a0", "pending"), &[]);
             let adopting = Served { head: &served, redactions: Some(&redactions), report: None };
 
-            BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(|| {
-                crate::util::tombstone_utils::mark_served(true).unwrap();
-            })));
-            assert_redacted(adopt_pallet_head("side", None, &served, adopting, &RefPreconditions::NONE), "web/b", &pending);
+            BEFORE_HOLD.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(|| {
+                    crate::util::tombstone_utils::mark_served(true).unwrap();
+                }))
+            });
+            assert_redacted(
+                adopt_pallet_head("side", None, &served, adopting, &RefPreconditions::NONE),
+                "web/b",
+                &pending,
+            );
             assert_eq!(get_pallet_head("side").unwrap(), None, "nothing was written");
 
             // Served before the write began, too.
-            assert_redacted(adopt_pallet_head("side", None, &served, adopting, &RefPreconditions::NONE), "web/b", &pending);
+            assert_redacted(
+                adopt_pallet_head("side", None, &served, adopting, &RefPreconditions::NONE),
+                "web/b",
+                &pending,
+            );
         }
 
         // Revert: accept a locked write whatever check it is handed, or ignore the pallet's name
@@ -6423,15 +8093,43 @@ pub(crate) mod tests {
             write("main", None, &base).unwrap();
             let other = parcel(&two_dirs("a1", "b1"), &[&base]);
             let head = parcel(&two_dirs("a2", "b2"), &[&base]);
-            let check = crate::util::redaction_utils::check_head_write(PalletNamespace::User, "main", Some(&base), &other, None);
+            let check = crate::util::redaction_utils::check_head_write(
+                PalletNamespace::User,
+                "main",
+                Some(&base),
+                &other,
+                None,
+            );
 
             let lock = crate::util::lock_utils::RefLock::acquire().unwrap();
-            let refused = update_pallet_head_locked(&lock, PalletNamespace::User, "main", Some(&base), &head, None, check.outcome().unwrap());
+            let refused = update_pallet_head_locked(
+                &lock,
+                PalletNamespace::User,
+                "main",
+                Some(&base),
+                &head,
+                None,
+                check.outcome().unwrap(),
+            );
             assert!(matches!(refused, Err(RefUpdateError::Failed(_))), "{:?}", refused);
 
             // Made for the same move of another pallet.
-            let side = crate::util::redaction_utils::check_head_write(PalletNamespace::User, "side", Some(&base), &head, None);
-            let refused = update_pallet_head_locked(&lock, PalletNamespace::User, "main", Some(&base), &head, None, side.outcome().unwrap());
+            let side = crate::util::redaction_utils::check_head_write(
+                PalletNamespace::User,
+                "side",
+                Some(&base),
+                &head,
+                None,
+            );
+            let refused = update_pallet_head_locked(
+                &lock,
+                PalletNamespace::User,
+                "main",
+                Some(&base),
+                &head,
+                None,
+                side.outcome().unwrap(),
+            );
             assert!(matches!(refused, Err(RefUpdateError::Failed(_))), "{:?}", refused);
             drop(lock);
             assert_eq!(get_pallet_head("main").unwrap().as_deref(), Some(base.as_str()));
@@ -6447,15 +8145,23 @@ pub(crate) mod tests {
     /// Plant a trust anchor; returns the trust file's bytes.
     fn plant_anchor(genesis: char) -> Vec<u8> {
         crate::util::office_utils::write_trust_anchor(&crate::util::office_utils::TrustAnchor {
-            genesis: hash(genesis), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: None,
+            genesis: hash(genesis),
+            enabled_at: 1,
+            boundary: Vec::new(),
+            prior_genesis: None,
+            adopts: None,
             replaced: Vec::new(),
-        }).unwrap();
+        })
+        .unwrap();
 
         crate::util::office_utils::read_trust_anchor_bytes().unwrap().unwrap()
     }
 
     fn office_at(head: &str) -> RefPreconditions {
-        RefPreconditions { office: OfficePrecondition::At(Some(head.to_string())), ..RefPreconditions::NONE }
+        RefPreconditions {
+            office: OfficePrecondition::At(Some(head.to_string())),
+            ..RefPreconditions::NONE
+        }
     }
 
     fn anchor_is(anchor: AnchorPrecondition) -> RefPreconditions {
@@ -6464,7 +8170,10 @@ pub(crate) mod tests {
 
     fn within(boundary: &[&str], scope: BoundaryScope) -> RefPreconditions {
         RefPreconditions {
-            pallets: PalletsPrecondition::WithinBoundary { boundary: boundary.iter().map(|h| h.to_string()).collect(), scope },
+            pallets: PalletsPrecondition::WithinBoundary {
+                boundary: boundary.iter().map(|h| h.to_string()).collect(),
+                scope,
+            },
             ..RefPreconditions::NONE
         }
     }
@@ -6475,11 +8184,17 @@ pub(crate) mod tests {
         let (_root, _scope) = scratch("office-moved");
         update_meta_pallet_head(OFFICE, None, &hash('a'), &RefPreconditions::NONE).unwrap();
         update_pallet_head("main", None, &hash('1'), &RefPreconditions::NONE).unwrap();
-        update_meta_pallet_head(OFFICE, Some(&hash('a')), &hash('b'), &RefPreconditions::NONE).unwrap();
+        update_meta_pallet_head(OFFICE, Some(&hash('a')), &hash('b'), &RefPreconditions::NONE)
+            .unwrap();
 
-        let refused = update_pallet_head("main", Some(&hash('1')), &hash('2'), &office_at(&hash('a')));
+        let refused =
+            update_pallet_head("main", Some(&hash('1')), &hash('2'), &office_at(&hash('a')));
 
-        assert_eq!(get_pallet_head("main").unwrap(), Some(hash('1')), "the target must be unchanged");
+        assert_eq!(
+            get_pallet_head("main").unwrap(),
+            Some(hash('1')),
+            "the target must be unchanged"
+        );
         assert_eq!(refused, Err(RefUpdateError::OfficeMoved { found: Some(hash('b')) }));
     }
 
@@ -6489,9 +8204,14 @@ pub(crate) mod tests {
         let (_root, _scope) = scratch("office-on-itself");
         update_meta_pallet_head(OFFICE, None, &hash('a'), &RefPreconditions::NONE).unwrap();
 
-        let refused = update_meta_pallet_head(OFFICE, Some(&hash('a')), &hash('c'), &office_at(&hash('b')));
+        let refused =
+            update_meta_pallet_head(OFFICE, Some(&hash('a')), &hash('c'), &office_at(&hash('b')));
 
-        assert_eq!(get_meta_pallet_head(OFFICE).unwrap(), Some(hash('a')), "the office must be unchanged");
+        assert_eq!(
+            get_meta_pallet_head(OFFICE).unwrap(),
+            Some(hash('a')),
+            "the office must be unchanged"
+        );
         assert_eq!(refused, Err(RefUpdateError::OfficeMoved { found: Some(hash('a')) }));
     }
 
@@ -6501,15 +8221,33 @@ pub(crate) mod tests {
         let (root, _scope) = scratch("anchor-replaced");
         let read = plant_anchor('0');
         update_pallet_head("main", None, &hash('1'), &RefPreconditions::NONE).unwrap();
-        std::fs::write(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT).join("trust"),
-            crate::util::office_utils::encode_trust_anchor(&crate::util::office_utils::TrustAnchor {
-                genesis: hash('9'), enabled_at: 2, boundary: Vec::new(), prior_genesis: Some(hash('0')), adopts: None,
-                replaced: Vec::new(),
-            })).unwrap();
+        std::fs::write(
+            root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT).join("trust"),
+            crate::util::office_utils::encode_trust_anchor(
+                &crate::util::office_utils::TrustAnchor {
+                    genesis: hash('9'),
+                    enabled_at: 2,
+                    boundary: Vec::new(),
+                    prior_genesis: Some(hash('0')),
+                    adopts: None,
+                    replaced: Vec::new(),
+                },
+            ),
+        )
+        .unwrap();
 
-        let refused = update_pallet_head("main", Some(&hash('1')), &hash('2'), &anchor_is(AnchorPrecondition::Bytes(read)));
+        let refused = update_pallet_head(
+            "main",
+            Some(&hash('1')),
+            &hash('2'),
+            &anchor_is(AnchorPrecondition::Bytes(read)),
+        );
 
-        assert_eq!(get_pallet_head("main").unwrap(), Some(hash('1')), "the target must be unchanged");
+        assert_eq!(
+            get_pallet_head("main").unwrap(),
+            Some(hash('1')),
+            "the target must be unchanged"
+        );
         assert_eq!(refused, Err(RefUpdateError::AnchorMoved));
     }
 
@@ -6523,12 +8261,24 @@ pub(crate) mod tests {
         let mut respelled = read.clone();
         respelled.extend_from_slice(b"# respelled\n");
         std::fs::write(&trust, &respelled).unwrap();
-        assert_eq!(crate::util::office_utils::read_trust_anchor().unwrap().map(|anchor| anchor.genesis), Some(hash('0')),
-            "the respelled file must decode to the same anchor");
+        assert_eq!(
+            crate::util::office_utils::read_trust_anchor().unwrap().map(|anchor| anchor.genesis),
+            Some(hash('0')),
+            "the respelled file must decode to the same anchor"
+        );
 
-        let refused = update_pallet_head("main", Some(&hash('1')), &hash('2'), &anchor_is(AnchorPrecondition::Bytes(read)));
+        let refused = update_pallet_head(
+            "main",
+            Some(&hash('1')),
+            &hash('2'),
+            &anchor_is(AnchorPrecondition::Bytes(read)),
+        );
 
-        assert_eq!(get_pallet_head("main").unwrap(), Some(hash('1')), "the target must be unchanged");
+        assert_eq!(
+            get_pallet_head("main").unwrap(),
+            Some(hash('1')),
+            "the target must be unchanged"
+        );
         assert_eq!(refused, Err(RefUpdateError::AnchorMoved));
     }
 
@@ -6538,24 +8288,56 @@ pub(crate) mod tests {
     fn a_write_judged_without_an_anchor_is_refused_once_trust_was_established_and_lost() {
         let (_root, _scope) = scratch("anchor-established-lost");
         // The positive: with no witness, an unsigned write judged without an anchor lands.
-        update_pallet_head("main", None, &hash('0'), &anchor_is(AnchorPrecondition::Absent)).unwrap();
+        update_pallet_head("main", None, &hash('0'), &anchor_is(AnchorPrecondition::Absent))
+            .unwrap();
         update_pallet_head("main", Some(&hash('0')), &hash('1'), &RefPreconditions::NONE).unwrap();
-        update_meta_pallet_head(crate::util::office_utils::OFFICE_PALLET_NAME, None, &hash('9'), &RefPreconditions::NONE).unwrap();
+        update_meta_pallet_head(
+            crate::util::office_utils::OFFICE_PALLET_NAME,
+            None,
+            &hash('9'),
+            &RefPreconditions::NONE,
+        )
+        .unwrap();
 
-        let refused = update_pallet_head("main", Some(&hash('1')), &hash('2'), &anchor_is(AnchorPrecondition::Absent));
+        let refused = update_pallet_head(
+            "main",
+            Some(&hash('1')),
+            &hash('2'),
+            &anchor_is(AnchorPrecondition::Absent),
+        );
 
-        assert_eq!(get_pallet_head("main").unwrap(), Some(hash('1')), "the target must be unchanged");
+        assert_eq!(
+            get_pallet_head("main").unwrap(),
+            Some(hash('1')),
+            "the target must be unchanged"
+        );
         match refused {
-            Err(RefUpdateError::Failed(why)) => assert!(crate::error::frames_code(&why, crate::error::RefusalCode::TrustDamaged), "{}", why),
+            Err(RefUpdateError::Failed(why)) => assert!(
+                crate::error::frames_code(&why, crate::error::RefusalCode::TrustDamaged),
+                "{}",
+                why
+            ),
             other => panic!("expected the lost anchor refused: {:?}", other),
         }
 
         // Pinning the office it read after the anchor does not let it through.
-        let pinned = RefPreconditions { office: OfficePrecondition::At(Some(hash('9'))), anchor: AnchorPrecondition::Absent, ..RefPreconditions::NONE };
+        let pinned = RefPreconditions {
+            office: OfficePrecondition::At(Some(hash('9'))),
+            anchor: AnchorPrecondition::Absent,
+            ..RefPreconditions::NONE
+        };
         let refused = update_pallet_head("main", Some(&hash('1')), &hash('2'), &pinned);
-        assert_eq!(get_pallet_head("main").unwrap(), Some(hash('1')), "the pinned write must not land");
+        assert_eq!(
+            get_pallet_head("main").unwrap(),
+            Some(hash('1')),
+            "the pinned write must not land"
+        );
         match refused {
-            Err(RefUpdateError::Failed(why)) => assert!(crate::error::frames_code(&why, crate::error::RefusalCode::TrustDamaged), "{}", why),
+            Err(RefUpdateError::Failed(why)) => assert!(
+                crate::error::frames_code(&why, crate::error::RefusalCode::TrustDamaged),
+                "{}",
+                why
+            ),
             other => panic!("expected the pinned write refused: {:?}", other),
         }
     }
@@ -6568,21 +8350,32 @@ pub(crate) mod tests {
         update_pallet_head("main", None, &hash('1'), &RefPreconditions::NONE).unwrap();
         plant_anchor('0');
 
-        let refused = crate::util::office_utils::install_trust(&crate::util::office_utils::TrustInstall {
-            anchor: &crate::util::office_utils::TrustAnchor {
-                genesis: hash('5'), enabled_at: 1, boundary: Vec::new(), prior_genesis: None, adopts: None,
-                replaced: Vec::new(),
-            },
-            replaces: None,
-            office: None,
-            new_office: None,
-            served: None,
-            pallets: PalletsPrecondition::WithinBoundary { boundary: Vec::new(), scope: BoundaryScope::AllButOffice },
-            mode: crate::util::office_utils::TrustReadMode::Checked,
-        });
+        let refused =
+            crate::util::office_utils::install_trust(&crate::util::office_utils::TrustInstall {
+                anchor: &crate::util::office_utils::TrustAnchor {
+                    genesis: hash('5'),
+                    enabled_at: 1,
+                    boundary: Vec::new(),
+                    prior_genesis: None,
+                    adopts: None,
+                    replaced: Vec::new(),
+                },
+                replaces: None,
+                office: None,
+                new_office: None,
+                served: None,
+                pallets: PalletsPrecondition::WithinBoundary {
+                    boundary: Vec::new(),
+                    scope: BoundaryScope::AllButOffice,
+                },
+                mode: crate::util::office_utils::TrustReadMode::Checked,
+            });
 
         assert_eq!(refused, Err(RefUpdateError::AnchorMoved));
-        assert_eq!(crate::util::office_utils::read_trust_anchor().unwrap().map(|anchor| anchor.genesis), Some(hash('0')));
+        assert_eq!(
+            crate::util::office_utils::read_trust_anchor().unwrap().map(|anchor| anchor.genesis),
+            Some(hash('0'))
+        );
     }
 
     // Revert: compare only the copy, or only the trust file, under `Files` → that case's write
@@ -6594,15 +8387,20 @@ pub(crate) mod tests {
         let read = plant_anchor('0');
         std::fs::write(forklift.join("trust-copy"), &read).unwrap();
         file_utils::remove_file(forklift.join("trust")).unwrap();
-        let judged = AnchorPrecondition::Files { trust: TrustEntryState::Absent, copy: TrustEntryState::Bytes(read.clone()) };
+        let judged = AnchorPrecondition::Files {
+            trust: TrustEntryState::Absent,
+            copy: TrustEntryState::Bytes(read.clone()),
+        };
         update_pallet_head("main", None, &hash('1'), &RefPreconditions::NONE).unwrap();
 
         // The positive: both as judged, and the write lands.
-        update_pallet_head("main", Some(&hash('1')), &hash('2'), &anchor_is(judged.clone())).unwrap();
+        update_pallet_head("main", Some(&hash('1')), &hash('2'), &anchor_is(judged.clone()))
+            .unwrap();
 
         // A trust file put back meanwhile, beside the copy as judged.
         std::fs::write(forklift.join("trust"), &read).unwrap();
-        let refused = update_pallet_head("main", Some(&hash('2')), &hash('3'), &anchor_is(judged.clone()));
+        let refused =
+            update_pallet_head("main", Some(&hash('2')), &hash('3'), &anchor_is(judged.clone()));
         assert_eq!(refused, Err(RefUpdateError::AnchorMoved), "the trust file moved");
 
         // The copy rewritten meanwhile, beside the trust file as judged (lost).
@@ -6612,7 +8410,11 @@ pub(crate) mod tests {
         std::fs::write(forklift.join("trust-copy"), &respelled).unwrap();
         let refused = update_pallet_head("main", Some(&hash('2')), &hash('3'), &anchor_is(judged));
         assert_eq!(refused, Err(RefUpdateError::AnchorMoved), "the copy moved");
-        assert_eq!(get_pallet_head("main").unwrap(), Some(hash('2')), "neither refused write landed");
+        assert_eq!(
+            get_pallet_head("main").unwrap(),
+            Some(hash('2')),
+            "neither refused write landed"
+        );
     }
 
     // Revert: treat `Absent` as `NotConsumed` → an unsigned write lands under an anchor.
@@ -6622,9 +8424,18 @@ pub(crate) mod tests {
         update_pallet_head("main", None, &hash('1'), &RefPreconditions::NONE).unwrap();
         plant_anchor('0');
 
-        let refused = update_pallet_head("main", Some(&hash('1')), &hash('2'), &anchor_is(AnchorPrecondition::Absent));
+        let refused = update_pallet_head(
+            "main",
+            Some(&hash('1')),
+            &hash('2'),
+            &anchor_is(AnchorPrecondition::Absent),
+        );
 
-        assert_eq!(get_pallet_head("main").unwrap(), Some(hash('1')), "the target must be unchanged");
+        assert_eq!(
+            get_pallet_head("main").unwrap(),
+            Some(hash('1')),
+            "the target must be unchanged"
+        );
         assert_eq!(refused, Err(RefUpdateError::AnchorMoved));
     }
 
@@ -6636,11 +8447,20 @@ pub(crate) mod tests {
         update_meta_pallet_head(OFFICE, None, &hash('a'), &RefPreconditions::NONE).unwrap();
         update_pallet_head("main", None, &hash('1'), &RefPreconditions::NONE).unwrap();
 
-        update_pallet_head("main", Some(&hash('1')), &hash('2'), &RefPreconditions {
-            office: OfficePrecondition::At(Some(hash('a'))),
-            anchor: AnchorPrecondition::Bytes(read),
-            pallets: PalletsPrecondition::WithinBoundary { boundary: vec![hash('1')], scope: BoundaryScope::AllButOffice },
-        }).unwrap();
+        update_pallet_head(
+            "main",
+            Some(&hash('1')),
+            &hash('2'),
+            &RefPreconditions {
+                office: OfficePrecondition::At(Some(hash('a'))),
+                anchor: AnchorPrecondition::Bytes(read),
+                pallets: PalletsPrecondition::WithinBoundary {
+                    boundary: vec![hash('1')],
+                    scope: BoundaryScope::AllButOffice,
+                },
+            },
+        )
+        .unwrap();
 
         assert_eq!(get_pallet_head("main").unwrap(), Some(hash('2')));
     }
@@ -6655,13 +8475,17 @@ pub(crate) mod tests {
 
         // Another bay lands the same parcel, then the office moves.
         update_pallet_head("main", Some(&hash('1')), &hash('2'), &RefPreconditions::NONE).unwrap();
-        update_meta_pallet_head(OFFICE, Some(&hash('a')), &hash('b'), &RefPreconditions::NONE).unwrap();
+        update_meta_pallet_head(OFFICE, Some(&hash('a')), &hash('b'), &RefPreconditions::NONE)
+            .unwrap();
 
-        assert_eq!(update_pallet_head("main", Some(&hash('1')), &hash('2'), &office_at(&hash('a'))), Err(RefUpdateError::Moved(RefMoved {
-            reference: PalletRef { namespace: PalletNamespace::User, name: "main".to_string() },
-            expected: Some(hash('1')),
-            found: Some(hash('2')),
-        })));
+        assert_eq!(
+            update_pallet_head("main", Some(&hash('1')), &hash('2'), &office_at(&hash('a'))),
+            Err(RefUpdateError::Moved(RefMoved {
+                reference: PalletRef { namespace: PalletNamespace::User, name: "main".to_string() },
+                expected: Some(hash('1')),
+                found: Some(hash('2')),
+            }))
+        );
     }
 
     // Revert: drop the lost-ref arm of `RefMoved::behind_refusal` → the vanished ref reads as
@@ -6673,13 +8497,19 @@ pub(crate) mod tests {
             other => panic!("expected a framed refusal, got {:?}", other),
         };
 
-        let vanished = RefMoved { reference: PalletRef::user("main"), expected: Some(hash('1')), found: None };
+        let vanished =
+            RefMoved { reference: PalletRef::user("main"), expected: Some(hash('1')), found: None };
         assert_eq!(code(vanished), crate::error::RefusalCode::RefDamaged);
 
-        let moved = RefMoved { reference: PalletRef::user("main"), expected: Some(hash('1')), found: Some(hash('2')) };
+        let moved = RefMoved {
+            reference: PalletRef::user("main"),
+            expected: Some(hash('1')),
+            found: Some(hash('2')),
+        };
         assert_eq!(code(moved), crate::error::RefusalCode::Behind);
 
-        let created = RefMoved { reference: PalletRef::user("main"), expected: None, found: Some(hash('2')) };
+        let created =
+            RefMoved { reference: PalletRef::user("main"), expected: None, found: Some(hash('2')) };
         assert_eq!(code(created), crate::error::RefusalCode::Behind);
     }
 
@@ -6693,25 +8523,44 @@ pub(crate) mod tests {
         update_meta_pallet_head(OFFICE, None, &hash('a'), &RefPreconditions::NONE).unwrap();
         let boundary = [hash('1'), hash('2')];
         let boundary: Vec<&str> = boundary.iter().map(String::as_str).collect();
-        let write = |preconditions: &RefPreconditions| update_meta_pallet_head(OFFICE, Some(&hash('a')), &hash('b'), preconditions);
+        let write = |preconditions: &RefPreconditions| {
+            update_meta_pallet_head(OFFICE, Some(&hash('a')), &hash('b'), preconditions)
+        };
 
         update_pallet_head("main", Some(&hash('1')), &hash('3'), &RefPreconditions::NONE).unwrap();
-        assert_eq!(write(&within(&boundary, BoundaryScope::UserPallets)), Err(RefUpdateError::PalletsMoved {
-            pallet: PalletRef { namespace: PalletNamespace::User, name: "main".to_string() }, found: hash('3'),
-        }), "a moved head");
+        assert_eq!(
+            write(&within(&boundary, BoundaryScope::UserPallets)),
+            Err(RefUpdateError::PalletsMoved {
+                pallet: PalletRef { namespace: PalletNamespace::User, name: "main".to_string() },
+                found: hash('3'),
+            }),
+            "a moved head"
+        );
         update_pallet_head("main", Some(&hash('3')), &hash('1'), &RefPreconditions::NONE).unwrap();
 
         update_pallet_head("new", None, &hash('4'), &RefPreconditions::NONE).unwrap();
-        assert!(matches!(write(&within(&boundary, BoundaryScope::UserPallets)), Err(RefUpdateError::PalletsMoved { .. })),
-            "a new pallet");
-        assert_eq!(get_meta_pallet_head(OFFICE).unwrap(), Some(hash('a')), "a refusal writes nothing");
+        assert!(
+            matches!(
+                write(&within(&boundary, BoundaryScope::UserPallets)),
+                Err(RefUpdateError::PalletsMoved { .. })
+            ),
+            "a new pallet"
+        );
+        assert_eq!(
+            get_meta_pallet_head(OFFICE).unwrap(),
+            Some(hash('a')),
+            "a refusal writes nothing"
+        );
         file_utils::remove_file(get_pallet_ref_path(PalletNamespace::User, "new")).unwrap();
 
         file_utils::remove_file(get_pallet_ref_path(PalletNamespace::User, "side")).unwrap();
         let remote_only = hash('e');
         let extra = [boundary.as_slice(), &[remote_only.as_str()]].concat();
-        assert_eq!(write(&within(&extra, BoundaryScope::UserPallets)), Ok(()),
-            "a deleted pallet and a head only the remote holds stand inside the boundary");
+        assert_eq!(
+            write(&within(&extra, BoundaryScope::UserPallets)),
+            Ok(()),
+            "a deleted pallet and a head only the remote holds stand inside the boundary"
+        );
     }
 
     // Revert: let `AllButOffice` read the user namespace only → a moved meta pallet passes.
@@ -6723,10 +8572,20 @@ pub(crate) mod tests {
         let boundary = [hash('c')];
         let boundary: Vec<&str> = boundary.iter().map(String::as_str).collect();
 
-        update_meta_pallet_head("kv", Some(&hash('c')), &hash('d'), &RefPreconditions::NONE).unwrap();
-        let refused = update_pallet_head("main", None, &hash('1'), &within(&boundary, BoundaryScope::AllButOffice));
+        update_meta_pallet_head("kv", Some(&hash('c')), &hash('d'), &RefPreconditions::NONE)
+            .unwrap();
+        let refused = update_pallet_head(
+            "main",
+            None,
+            &hash('1'),
+            &within(&boundary, BoundaryScope::AllButOffice),
+        );
 
-        assert!(matches!(&refused, Err(RefUpdateError::PalletsMoved { pallet, .. }) if pallet.name == "kv"), "{:?}", refused);
+        assert!(
+            matches!(&refused, Err(RefUpdateError::PalletsMoved { pallet, .. }) if pallet.name == "kv"),
+            "{:?}",
+            refused
+        );
         assert_eq!(get_pallet_head("main").unwrap(), None);
     }
 
@@ -6742,7 +8601,11 @@ pub(crate) mod tests {
         let (root, _scope) = scratch("respelled-prefix");
         let hash = "ab".to_string() + &"cd".repeat(31);
         let (folder, file_name) = file_utils::get_path_for_object(&hash).unwrap();
-        file_utils::write_object_to_file(&crate::util::taint_utils::DurablePath::loose_object(&hash).unwrap(), b"bytes".to_vec()).unwrap();
+        file_utils::write_object_to_file(
+            &crate::util::taint_utils::DurablePath::loose_object(&hash).unwrap(),
+            b"bytes".to_vec(),
+        )
+        .unwrap();
         let listed = Path::new(&folder).join(&file_name);
         file_utils::rename(&listed, listed.with_file_name(file_name.to_ascii_uppercase())).unwrap();
         let folds = listed.exists();
@@ -6771,11 +8634,24 @@ pub(crate) mod tests {
         let (root, _scope) = scratch("unlistable-fan-out");
         let hash = "ab".to_string() + &"cd".repeat(31);
         let (folder, _) = file_utils::get_path_for_object(&hash).unwrap();
-        file_utils::write_object_to_file(&crate::util::taint_utils::DurablePath::loose_object(&hash).unwrap(), b"bytes".to_vec()).unwrap();
-        assert_eq!(object_hashes_with_prefix("ab"), Ok(vec![hash.clone()]), "the folder lists while it is readable");
+        file_utils::write_object_to_file(
+            &crate::util::taint_utils::DurablePath::loose_object(&hash).unwrap(),
+            b"bytes".to_vec(),
+        )
+        .unwrap();
+        assert_eq!(
+            object_hashes_with_prefix("ab"),
+            Ok(vec![hash.clone()]),
+            "the folder lists while it is readable"
+        );
         assert_eq!(object_hashes_with_prefix("ef"), Ok(vec![]), "an absent folder holds nothing");
-        std::fs::write(Path::new(&file_utils::get_path_objects_root()).join("12"), b"stray").unwrap();
-        assert_eq!(object_hashes_with_prefix("12"), Ok(vec![]), "a file in a folder's place holds nothing");
+        std::fs::write(Path::new(&file_utils::get_path_objects_root()).join("12"), b"stray")
+            .unwrap();
+        assert_eq!(
+            object_hashes_with_prefix("12"),
+            Ok(vec![]),
+            "a file in a folder's place holds nothing"
+        );
 
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
         let listed = object_hashes_with_prefix("ab");
@@ -6784,9 +8660,18 @@ pub(crate) mod tests {
 
         if unsafe { libc::geteuid() } != 0 {
             let error = listed.unwrap_err();
-            assert!(error.contains("could not be listed") && error.contains(&format!("objects{}ab", std::path::MAIN_SEPARATOR)), "{}", error);
+            assert!(
+                error.contains("could not be listed")
+                    && error.contains(&format!("objects{}ab", std::path::MAIN_SEPARATOR)),
+                "{}",
+                error
+            );
             let error = resolved.unwrap_err();
-            assert!(error.contains("could not be listed"), "a typed prefix is not told no object exists: {}", error);
+            assert!(
+                error.contains("could not be listed"),
+                "a typed prefix is not told no object exists: {}",
+                error
+            );
         }
 
         file_utils::remove_dir_all(&root).ok();
@@ -6807,7 +8692,11 @@ pub(crate) mod tests {
         let (root, _scope) = scratch("unreadable-other-entry");
         let hash = "ab".to_string() + &"cd".repeat(31);
         let (folder, _) = file_utils::get_path_for_object(&hash).unwrap();
-        file_utils::write_object_to_file(&crate::util::taint_utils::DurablePath::loose_object(&hash).unwrap(), b"bytes".to_vec()).unwrap();
+        file_utils::write_object_to_file(
+            &crate::util::taint_utils::DurablePath::loose_object(&hash).unwrap(),
+            b"bytes".to_vec(),
+        )
+        .unwrap();
         std::fs::write(Path::new(&folder).join("EF".repeat(31)), b"other").unwrap();
 
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o444)).unwrap();
@@ -6816,9 +8705,17 @@ pub(crate) mod tests {
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         if unsafe { libc::geteuid() } != 0 {
-            assert_eq!(found, Ok(vec![hash.clone()]), "the match is found beside an entry that cannot spell it");
+            assert_eq!(
+                found,
+                Ok(vec![hash.clone()]),
+                "the match is found beside an entry that cannot spell it"
+            );
             let error = other.unwrap_err();
-            assert!(error.contains("could not be read"), "an entry that may spell the prefix is no answer: {}", error);
+            assert!(
+                error.contains("could not be read"),
+                "an entry that may spell the prefix is no answer: {}",
+                error
+            );
         }
 
         file_utils::remove_dir_all(&root).ok();
@@ -6833,8 +8730,13 @@ pub(crate) mod tests {
         std::fs::create_dir_all(get_position_path().join("blocker")).unwrap();
 
         let error = record_landed("main", &hash('a')).unwrap_err();
-        assert!(error.contains(&format!("now holds parcel {}", hash('a'))) && error.contains("The parcel stands")
-            && error.contains("forklift shift main"), "{}", error);
+        assert!(
+            error.contains(&format!("now holds parcel {}", hash('a')))
+                && error.contains("The parcel stands")
+                && error.contains("forklift shift main"),
+            "{}",
+            error
+        );
 
         let _ = file_utils::remove_dir_all(&root);
     }
@@ -6852,21 +8754,30 @@ pub(crate) mod tests {
         update_meta_pallet_head("office", None, &hash('d'), &RefPreconditions::NONE).unwrap();
 
         // A refused write moved nothing, so it is not logged.
-        assert!(update_pallet_head("main", Some(&hash('a')), &hash('e'), &RefPreconditions::NONE).is_err());
+        assert!(
+            update_pallet_head("main", Some(&hash('a')), &hash('e'), &RefPreconditions::NONE)
+                .is_err()
+        );
 
         {
             // Another warehouse, not recording: its writes go nowhere, and it reads back nothing.
             let (other, _other_scope) = scratch("write-log-other");
             update_pallet_head("main", None, &hash('f'), &RefPreconditions::NONE).unwrap();
-            assert!(take_write_log().is_empty(), "a root that is not recording must read back nothing");
+            assert!(
+                take_write_log().is_empty(),
+                "a root that is not recording must read back nothing"
+            );
             let _ = file_utils::remove_dir_all(&other);
         }
 
-        assert_eq!(take_write_log(), vec![
-            ("main".to_string(), Some(hash('a')), Some(hash('b'))),
-            ("main".to_string(), Some(hash('b')), Some(hash('c'))),
-            ("@office".to_string(), None, Some(hash('d'))),
-        ]);
+        assert_eq!(
+            take_write_log(),
+            vec![
+                ("main".to_string(), Some(hash('a')), Some(hash('b'))),
+                ("main".to_string(), Some(hash('b')), Some(hash('c'))),
+                ("@office".to_string(), None, Some(hash('d'))),
+            ]
+        );
 
         // Taking the log stopped recording.
         update_pallet_head("main", Some(&hash('c')), &hash('a'), &RefPreconditions::NONE).unwrap();
@@ -6888,13 +8799,19 @@ pub(crate) mod tests {
                 assert_eq!(moved.expected, Some(hash('b')));
                 assert_eq!(moved.found, Some(hash('a')));
             }
-            other => panic!("a stale expectation must be refused as moved: {:?}", other.err().map(|e| e.to_string())),
+            other => panic!(
+                "a stale expectation must be refused as moved: {:?}",
+                other.err().map(|e| e.to_string())
+            ),
         }
 
         assert_eq!(ref_bytes("main"), before, "a refused write must leave the ref byte-identical");
 
         // Expecting no head against a ref that exists is a stale expectation too.
-        assert!(matches!(update_pallet_head("main", None, &hash('c'), &RefPreconditions::NONE), Err(RefUpdateError::Moved(_))));
+        assert!(matches!(
+            update_pallet_head("main", None, &hash('c'), &RefPreconditions::NONE),
+            Err(RefUpdateError::Moved(_))
+        ));
         assert_eq!(ref_bytes("main"), before);
 
         // A matching expectation writes.
@@ -6917,7 +8834,13 @@ pub(crate) mod tests {
             let root = root.clone();
             std::thread::spawn(move || {
                 let _scope = StorageRootScope::enter(&root);
-                let result = update_pallet_head("main", Some(&hash('a')), &hash('b'), &RefPreconditions::NONE).map_err(String::from);
+                let result = update_pallet_head(
+                    "main",
+                    Some(&hash('a')),
+                    &hash('b'),
+                    &RefPreconditions::NONE,
+                )
+                .map_err(String::from);
                 done_tx.send(()).unwrap();
                 result
             })
@@ -6925,8 +8848,10 @@ pub(crate) mod tests {
 
         // A bounded wait can only err toward passing: a writer that is not blocked finishes well
         // inside it.
-        assert!(done_rx.recv_timeout(std::time::Duration::from_millis(500)).is_err(),
-            "the write must wait while another holder has the ref lock");
+        assert!(
+            done_rx.recv_timeout(std::time::Duration::from_millis(500)).is_err(),
+            "the write must wait while another holder has the ref lock"
+        );
         assert_eq!(get_pallet_head("main").unwrap(), Some(hash('a')));
 
         drop(held);
@@ -6938,14 +8863,38 @@ pub(crate) mod tests {
 
     #[test]
     fn valid_pallet_names_are_accepted() {
-        for name in ["main", "mainline", "feature/load-command", "v1.2", "a_b-c", "fix/fork-17", ".hidden", "a.b.c"] {
+        for name in [
+            "main",
+            "mainline",
+            "feature/load-command",
+            "v1.2",
+            "a_b-c",
+            "fix/fork-17",
+            ".hidden",
+            "a.b.c",
+        ] {
             assert!(validate_pallet_name(name).is_ok(), "expected valid: {}", name);
         }
     }
 
     #[test]
     fn invalid_pallet_names_are_rejected() {
-        for name in ["", "/", "a/", "/a", "a//b", ".", "..", "a/../b", "-main", "fix/-x", "with space", "emoji📦", "new\nline", "@office"] {
+        for name in [
+            "",
+            "/",
+            "a/",
+            "/a",
+            "a//b",
+            ".",
+            "..",
+            "a/../b",
+            "-main",
+            "fix/-x",
+            "with space",
+            "emoji📦",
+            "new\nline",
+            "@office",
+        ] {
             assert!(validate_pallet_name(name).is_err(), "expected invalid: {}", name);
         }
     }
@@ -6969,7 +8918,13 @@ pub(crate) mod tests {
 
         for (name, reason) in cases {
             let error = validate_pallet_name(name).expect_err(name);
-            assert!(error.contains(reason), "{}: expected the reason {:?}, got {}", name, reason, error);
+            assert!(
+                error.contains(reason),
+                "{}: expected the reason {:?}, got {}",
+                name,
+                reason,
+                error
+            );
         }
     }
 
@@ -6977,7 +8932,10 @@ pub(crate) mod tests {
     /// reserved, so longer or numbered-out names and a device name as an extension stay valid.
     #[test]
     fn names_that_only_resemble_a_device_name_are_accepted() {
-        for name in ["console", "null", "com10", "com0", "lpt0", "aux_x", "x.con", "nul-x", "prnt", "a/con-b"] {
+        for name in [
+            "console", "null", "com10", "com0", "lpt0", "aux_x", "x.con", "nul-x", "prnt",
+            "a/con-b",
+        ] {
             assert!(validate_pallet_name(name).is_ok(), "expected valid: {}", name);
         }
     }
@@ -6991,11 +8949,20 @@ pub(crate) mod tests {
 
         for name in ["MAIN.", "CON", "With Space"] {
             let error = validate_pallet_name(name).unwrap_err();
-            assert!(!error.contains("the lowercase"), "{}: lowercasing does not make it valid: {}", name, error);
+            assert!(
+                !error.contains("the lowercase"),
+                "{}: lowercasing does not make it valid: {}",
+                name,
+                error
+            );
         }
 
         let error = validate_pallet_name("main.").unwrap_err();
-        assert!(!error.contains("the lowercase"), "an already lowercase name gets no suggestion: {}", error);
+        assert!(
+            !error.contains("the lowercase"),
+            "an already lowercase name gets no suggestion: {}",
+            error
+        );
     }
 
     #[test]
@@ -7037,14 +9004,25 @@ pub(crate) mod tests {
         std::fs::write(folder.join("X"), format!("{}\n", hash('c'))).unwrap();
 
         let error = list_pallets_in(PalletNamespace::User).unwrap_err();
-        assert!(error.contains("\"feature/X\" is not a valid pallet name") && error.contains("does not name a valid pallet"),
-            "{}", error);
+        assert!(
+            error.contains("\"feature/X\" is not a valid pallet name")
+                && error.contains("does not name a valid pallet"),
+            "{}",
+            error
+        );
         assert!(all_pallet_refs().is_err(), "the reachable-ref set must not skip the entry either");
-        assert!(error.contains("Rename it to a valid pallet name"), "the way out is named: {}", error);
+        assert!(
+            error.contains("Rename it to a valid pallet name"),
+            "the way out is named: {}",
+            error
+        );
 
         // The named way out: renamed to a valid name, the entry lists as that pallet.
         file_utils::rename(folder.join("X"), folder.join("x2")).unwrap();
-        assert_eq!(list_pallets_in(PalletNamespace::User).unwrap(), vec!["feature/x2", "main", "mainline"]);
+        assert_eq!(
+            list_pallets_in(PalletNamespace::User).unwrap(),
+            vec!["feature/x2", "main", "mainline"]
+        );
 
         let _ = file_utils::remove_dir_all(&root);
     }
@@ -7057,7 +9035,11 @@ pub(crate) mod tests {
         update_pallet_head("feature/x", None, &hash('a'), &RefPreconditions::NONE).unwrap();
 
         let folder = get_pallets_folder();
-        for litter in [folder.join(".DS_Store"), folder.join("feature").join(".DS_Store"), folder.join("Thumbs.db")] {
+        for litter in [
+            folder.join(".DS_Store"),
+            folder.join("feature").join(".DS_Store"),
+            folder.join("Thumbs.db"),
+        ] {
             std::fs::write(litter, b"\0\0\0\x01Bud1").unwrap();
         }
 
@@ -7072,22 +9054,46 @@ pub(crate) mod tests {
     #[test]
     fn a_ref_write_temp_is_never_a_pallet_name() {
         let (root, _scope) = scratch("temp-spelling");
-        for (namespace, name) in [(PalletNamespace::User, "main"), (PalletNamespace::User, "a-b/x"),
-                                  (PalletNamespace::Meta, "office")] {
+        for (namespace, name) in [
+            (PalletNamespace::User, "main"),
+            (PalletNamespace::User, "a-b/x"),
+            (PalletNamespace::Meta, "office"),
+        ] {
             let temp = file_utils::temp_path_for(&get_pallet_ref_path(namespace, name)).unwrap();
             let temp_name = temp.file_name().unwrap().to_str().unwrap().to_string();
             let sibling = match name.rsplit_once('/') {
                 Some((parent, _)) => format!("{}/{}", parent, temp_name),
                 None => temp_name.clone(),
             };
-            assert!(validate_pallet_name(&sibling).is_err(), "a temp must never be a pallet name: {}", sibling);
-            assert_eq!(file_utils::staged_temp_base(&temp_name), name.rsplit('/').next(),
-                "the recognizer must accept {} as a temp of its ref", temp_name);
+            assert!(
+                validate_pallet_name(&sibling).is_err(),
+                "a temp must never be a pallet name: {}",
+                sibling
+            );
+            assert_eq!(
+                file_utils::staged_temp_base(&temp_name),
+                name.rsplit('/').next(),
+                "the recognizer must accept {} as a temp of its ref",
+                temp_name
+            );
         }
 
-        for not_a_temp in ["main", "main.tmp1-2", "main.tmp~", "main.tmp~1-", "main.tmp~-2", ".tmp~1-2",
-                           "main.tmp~1-2x", "main.tmp~1"] {
-            assert_eq!(file_utils::staged_temp_base(not_a_temp), None, "the recognizer must refuse {}", not_a_temp);
+        for not_a_temp in [
+            "main",
+            "main.tmp1-2",
+            "main.tmp~",
+            "main.tmp~1-",
+            "main.tmp~-2",
+            ".tmp~1-2",
+            "main.tmp~1-2x",
+            "main.tmp~1",
+        ] {
+            assert_eq!(
+                file_utils::staged_temp_base(not_a_temp),
+                None,
+                "the recognizer must refuse {}",
+                not_a_temp
+            );
         }
 
         let _ = file_utils::remove_dir_all(&root);
@@ -7102,13 +9108,18 @@ pub(crate) mod tests {
         update_pallet_head("a-b/x", None, &hash('b'), &RefPreconditions::NONE).unwrap();
 
         for name in ["main", "a-b/x"] {
-            let temp = file_utils::temp_path_for(&get_pallet_ref_path(PalletNamespace::User, name)).unwrap();
+            let temp = file_utils::temp_path_for(&get_pallet_ref_path(PalletNamespace::User, name))
+                .unwrap();
             std::fs::write(&temp, format!("{}\n", hash('c'))).unwrap();
         }
 
         assert_eq!(list_pallets_in(PalletNamespace::User).unwrap(), vec!["a-b/x", "main"]);
         let refs = all_pallet_refs().unwrap();
-        assert!(refs.iter().all(|(_, head)| *head != hash('c')), "a temp's head must not be a ref: {:?}", refs);
+        assert!(
+            refs.iter().all(|(_, head)| *head != hash('c')),
+            "a temp's head must not be a ref: {:?}",
+            refs
+        );
         assert_eq!(refs.len(), 2, "{:?}", refs);
 
         let _ = file_utils::remove_dir_all(&root);
@@ -7125,21 +9136,37 @@ pub(crate) mod tests {
         let (root, _scope) = scratch("temp-clobber");
         update_pallet_head("x", None, &hash('a'), &RefPreconditions::NONE).unwrap();
         let next_write_id = || {
-            let probe = file_utils::temp_path_for(&get_pallet_ref_path(PalletNamespace::User, "x")).unwrap();
-            probe.file_name().unwrap().to_str().unwrap().rsplit_once('-').unwrap().1.parse::<u64>().unwrap() + 1
+            let probe = file_utils::temp_path_for(&get_pallet_ref_path(PalletNamespace::User, "x"))
+                .unwrap();
+            probe
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .rsplit_once('-')
+                .unwrap()
+                .1
+                .parse::<u64>()
+                .unwrap()
+                + 1
         };
 
         let mut certified = false;
         for attempt in 0..64u64 {
             let next = next_write_id();
-            let victims: Vec<String> = (next..next + 64)
-                .map(|n| format!("x.tmp{}-{}", std::process::id(), n)).collect();
+            let victims: Vec<String> =
+                (next..next + 64).map(|n| format!("x.tmp{}-{}", std::process::id(), n)).collect();
             for victim in &victims {
                 validate_pallet_name(victim).unwrap();
-                std::fs::write(get_pallet_ref_path(PalletNamespace::User, victim), format!("{}\n", hash('c'))).unwrap();
+                std::fs::write(
+                    get_pallet_ref_path(PalletNamespace::User, victim),
+                    format!("{}\n", hash('c')),
+                )
+                .unwrap();
             }
 
-            let (old, new) = if attempt % 2 == 0 { (hash('a'), hash('b')) } else { (hash('b'), hash('a')) };
+            let (old, new) =
+                if attempt % 2 == 0 { (hash('a'), hash('b')) } else { (hash('b'), hash('a')) };
             update_pallet_head("x", Some(&old), &new, &RefPreconditions::NONE).unwrap();
             let in_window = next_write_id() <= next + 64;
 
@@ -7147,7 +9174,8 @@ pub(crate) mod tests {
             for victim in &victims {
                 assert!(listed.contains(victim), "the pallet {} must survive a write to x", victim);
                 assert_eq!(get_pallet_head(victim).unwrap().as_deref(), Some(hash('c').as_str()));
-                file_utils::remove_file(get_pallet_ref_path(PalletNamespace::User, victim)).unwrap();
+                file_utils::remove_file(get_pallet_ref_path(PalletNamespace::User, victim))
+                    .unwrap();
             }
             assert_eq!(get_pallet_head("x").unwrap().as_deref(), Some(new.as_str()));
 
@@ -7169,11 +9197,16 @@ pub(crate) mod tests {
         for impostor in ["x~", "main.tmp~1-", "Main.tmp~1-2", "-x.tmp~1-1", "bad name.tmp~3-4"] {
             let (root, _scope) = scratch("temp-impostor");
             update_pallet_head("main", None, &hash('a'), &RefPreconditions::NONE).unwrap();
-            std::fs::write(get_pallets_folder().join(impostor), format!("{}\n", hash('c'))).unwrap();
+            std::fs::write(get_pallets_folder().join(impostor), format!("{}\n", hash('c')))
+                .unwrap();
 
             let error = list_pallets_in(PalletNamespace::User).unwrap_err();
-            assert!(error.contains(&format!("\"{}\" is not a valid pallet name", impostor))
-                && error.contains("does not name a valid pallet"), "{}", error);
+            assert!(
+                error.contains(&format!("\"{}\" is not a valid pallet name", impostor))
+                    && error.contains("does not name a valid pallet"),
+                "{}",
+                error
+            );
 
             let _ = file_utils::remove_dir_all(&root);
         }
@@ -7215,7 +9248,10 @@ pub(crate) mod tests {
         RefPreconditions {
             office: OfficePrecondition::NotConsumed,
             anchor: AnchorPrecondition::NotConsumed,
-            pallets: PalletsPrecondition::Witness { pallet: pallet.to_string(), head: head.to_string() },
+            pallets: PalletsPrecondition::Witness {
+                pallet: pallet.to_string(),
+                head: head.to_string(),
+            },
         }
     }
 
@@ -7224,9 +9260,11 @@ pub(crate) mod tests {
         use crate::builder::object::loose_object_builder::LooseObjectBuilder;
         use crate::model::tree_item::TreeItem;
 
-        let mut tree = LooseObjectBuilder::build_tree(
-            &TreeItem::new(String::new(), String::new(), crate::enums::dir_entry_type::DirEntryType::Tree)
-        );
+        let mut tree = LooseObjectBuilder::build_tree(&TreeItem::new(
+            String::new(),
+            String::new(),
+            crate::enums::dir_entry_type::DirEntryType::Tree,
+        ));
         tree.store().unwrap();
 
         let mut parcel = LooseObjectBuilder::build_parcel(&crate::model::parcel::Parcel {
@@ -7243,8 +9281,8 @@ pub(crate) mod tests {
     /// name.
     mod tombstones {
         use super::*;
-        use std::collections::BTreeMap;
         use crate::util::tombstone_utils;
+        use std::collections::BTreeMap;
 
         #[test]
         fn a_removal_in_a_served_root_leaves_a_tombstone_and_one_in_an_unserved_root_none() {
@@ -7252,14 +9290,34 @@ pub(crate) mod tests {
             update_pallet_head("kept", None, &hash('a'), &RefPreconditions::NONE).unwrap();
             update_pallet_head("gone", None, &hash('b'), &RefPreconditions::NONE).unwrap();
 
-            remove_pallet_head_in(PalletNamespace::User, "kept", &hash('a'), &RefPreconditions::NONE, Some(&deleting("kept", &hash('a')))).unwrap();
-            assert!(tombstone_utils::read_tombstones().unwrap().is_empty(), "a root never served keeps no tombstones");
+            remove_pallet_head_in(
+                PalletNamespace::User,
+                "kept",
+                &hash('a'),
+                &RefPreconditions::NONE,
+                Some(&deleting("kept", &hash('a'))),
+            )
+            .unwrap();
+            assert!(
+                tombstone_utils::read_tombstones().unwrap().is_empty(),
+                "a root never served keeps no tombstones"
+            );
 
             assert!(tombstone_utils::mark_served(false).unwrap());
-            remove_pallet_head_in(PalletNamespace::User, "gone", &hash('b'), &RefPreconditions::NONE, None).unwrap();
+            remove_pallet_head_in(
+                PalletNamespace::User,
+                "gone",
+                &hash('b'),
+                &RefPreconditions::NONE,
+                None,
+            )
+            .unwrap();
 
             assert_eq!(get_pallet_head("gone").unwrap(), None);
-            assert_eq!(tombstone_utils::read_tombstones().unwrap().named, BTreeMap::from([("gone".to_string(), hash('b'))]));
+            assert_eq!(
+                tombstone_utils::read_tombstones().unwrap().named,
+                BTreeMap::from([("gone".to_string(), hash('b'))])
+            );
             let _ = file_utils::remove_dir_all(&root);
         }
 
@@ -7268,7 +9326,14 @@ pub(crate) mod tests {
             let (root, _scope) = scratch("tombstone-unserved");
             update_pallet_head("gone", None, &hash('a'), &RefPreconditions::NONE).unwrap();
 
-            let refused = remove_pallet_head_in(PalletNamespace::User, "gone", &hash('a'), &RefPreconditions::NONE, None).unwrap_err();
+            let refused = remove_pallet_head_in(
+                PalletNamespace::User,
+                "gone",
+                &hash('a'),
+                &RefPreconditions::NONE,
+                None,
+            )
+            .unwrap_err();
 
             assert!(refused.to_string().contains("never been served"), "{}", refused);
             assert_eq!(get_pallet_head("gone").unwrap(), Some(hash('a')), "nothing was removed");
@@ -7281,7 +9346,13 @@ pub(crate) mod tests {
             update_pallet_head("gone", None, &hash('a'), &RefPreconditions::NONE).unwrap();
             assert!(tombstone_utils::mark_served(false).unwrap());
 
-            let refused = remove_pallet_head_in(PalletNamespace::User, "gone", &hash('b'), &RefPreconditions::NONE, None);
+            let refused = remove_pallet_head_in(
+                PalletNamespace::User,
+                "gone",
+                &hash('b'),
+                &RefPreconditions::NONE,
+                None,
+            );
 
             assert!(matches!(refused, Err(RefUpdateError::Moved(_))), "{:?}", refused);
             assert!(tombstone_utils::read_tombstones().unwrap().is_empty());
@@ -7297,11 +9368,21 @@ pub(crate) mod tests {
             crate::util::file_utils::remove_file(tombstone_utils::served_path()).unwrap();
 
             let refused = remove_pallet_head_in(
-                PalletNamespace::User, "other", &hash('b'), &RefPreconditions::NONE, Some(&deleting("other", &hash('b'))),
-            ).unwrap_err();
+                PalletNamespace::User,
+                "other",
+                &hash('b'),
+                &RefPreconditions::NONE,
+                Some(&deleting("other", &hash('b'))),
+            )
+            .unwrap_err();
 
             let refused = refused.to_string();
-            assert!(crate::error::deframe(&refused).is_some_and(|(code, _, _)| code == "tombstones_damaged"), "{}", refused);
+            assert!(
+                crate::error::deframe(&refused)
+                    .is_some_and(|(code, _, _)| code == "tombstones_damaged"),
+                "{}",
+                refused
+            );
             assert_eq!(get_pallet_head("other").unwrap(), Some(hash('b')), "nothing was removed");
             let _ = file_utils::remove_dir_all(&root);
         }
@@ -7309,12 +9390,26 @@ pub(crate) mod tests {
         /// A served root holding pallet "gone" at `hash('b')`, after "first" (at `hash('a')`) was
         /// removed with its undo entry: the journal and the tombstone list both hold an entry, so
         /// a put-back that wrote them empty is told apart from one that wrote them back.
-        fn one_removal_recorded(name: &str) -> (PathBuf, StorageRootScope, Option<crate::util::journal_utils::JournalEntry>, tombstone_utils::Tombstones) {
+        fn one_removal_recorded(
+            name: &str,
+        ) -> (
+            PathBuf,
+            StorageRootScope,
+            Option<crate::util::journal_utils::JournalEntry>,
+            tombstone_utils::Tombstones,
+        ) {
             let (root, scope) = scratch(name);
             update_pallet_head("first", None, &hash('a'), &RefPreconditions::NONE).unwrap();
             update_pallet_head("gone", None, &hash('b'), &RefPreconditions::NONE).unwrap();
             assert!(tombstone_utils::mark_served(false).unwrap());
-            remove_pallet_head_in(PalletNamespace::User, "first", &hash('a'), &RefPreconditions::NONE, Some(&deleting("first", &hash('a')))).unwrap();
+            remove_pallet_head_in(
+                PalletNamespace::User,
+                "first",
+                &hash('a'),
+                &RefPreconditions::NONE,
+                Some(&deleting("first", &hash('a'))),
+            )
+            .unwrap();
 
             let journal = crate::util::journal_utils::peek().unwrap();
             let tombstones = tombstone_utils::read_tombstones().unwrap();
@@ -7331,15 +9426,35 @@ pub(crate) mod tests {
         /// append not putting back its own write → the delete entry or the tombstone stays → red.
         #[test]
         fn a_journal_append_that_lands_with_an_error_puts_both_records_back_under_its_taint() {
-            let (root, _scope, journal, tombstones) = one_removal_recorded("tombstone-journal-landed");
-            let seam = super::meta_copy::land_next_write_leaving_a_taint(&crate::util::journal_utils::path_for_test());
+            let (root, _scope, journal, tombstones) =
+                one_removal_recorded("tombstone-journal-landed");
+            let seam = super::meta_copy::land_next_write_leaving_a_taint(
+                &crate::util::journal_utils::path_for_test(),
+            );
 
-            let failed = remove_pallet_head_in(PalletNamespace::User, "gone", &hash('b'), &RefPreconditions::NONE, Some(&deleting("gone", &hash('b'))));
+            let failed = remove_pallet_head_in(
+                PalletNamespace::User,
+                "gone",
+                &hash('b'),
+                &RefPreconditions::NONE,
+                Some(&deleting("gone", &hash('b'))),
+            );
 
             assert!(matches!(failed, Err(RefUpdateError::Failed(_))), "{:?}", failed);
-            assert!(crate::util::taint_utils::read_taints(&forklift_root()).unwrap().standing(), "the failed append's taint stands");
-            assert_eq!(crate::util::journal_utils::peek().unwrap(), journal, "the delete entry is put back out");
-            assert_eq!(tombstone_utils::read_tombstones().unwrap(), tombstones, "the tombstone is put back out");
+            assert!(
+                crate::util::taint_utils::read_taints(&forklift_root()).unwrap().standing(),
+                "the failed append's taint stands"
+            );
+            assert_eq!(
+                crate::util::journal_utils::peek().unwrap(),
+                journal,
+                "the delete entry is put back out"
+            );
+            assert_eq!(
+                tombstone_utils::read_tombstones().unwrap(),
+                tombstones,
+                "the tombstone is put back out"
+            );
             drop(seam);
             assert_eq!(get_pallet_head("gone").unwrap(), Some(hash('b')), "nothing was removed");
             let _ = file_utils::remove_dir_all(&root);
@@ -7350,15 +9465,35 @@ pub(crate) mod tests {
         /// Revert: return the write's error with no put-back → the tombstone stays → red.
         #[test]
         fn a_tombstone_write_that_lands_with_an_error_puts_the_list_back_under_its_taint() {
-            let (root, _scope, journal, tombstones) = one_removal_recorded("tombstone-write-landed");
-            let seam = super::meta_copy::land_next_write_leaving_a_taint(&tombstone_utils::tombstones_path());
+            let (root, _scope, journal, tombstones) =
+                one_removal_recorded("tombstone-write-landed");
+            let seam = super::meta_copy::land_next_write_leaving_a_taint(
+                &tombstone_utils::tombstones_path(),
+            );
 
-            let failed = remove_pallet_head_in(PalletNamespace::User, "gone", &hash('b'), &RefPreconditions::NONE, Some(&deleting("gone", &hash('b'))));
+            let failed = remove_pallet_head_in(
+                PalletNamespace::User,
+                "gone",
+                &hash('b'),
+                &RefPreconditions::NONE,
+                Some(&deleting("gone", &hash('b'))),
+            );
 
             assert!(matches!(failed, Err(RefUpdateError::Failed(_))), "{:?}", failed);
-            assert!(crate::util::taint_utils::read_taints(&forklift_root()).unwrap().standing(), "the failed write's taint stands");
-            assert_eq!(tombstone_utils::read_tombstones().unwrap(), tombstones, "the tombstone is put back out");
-            assert_eq!(crate::util::journal_utils::peek().unwrap(), journal, "nothing was appended");
+            assert!(
+                crate::util::taint_utils::read_taints(&forklift_root()).unwrap().standing(),
+                "the failed write's taint stands"
+            );
+            assert_eq!(
+                tombstone_utils::read_tombstones().unwrap(),
+                tombstones,
+                "the tombstone is put back out"
+            );
+            assert_eq!(
+                crate::util::journal_utils::peek().unwrap(),
+                journal,
+                "nothing was appended"
+            );
             drop(seam);
             assert_eq!(get_pallet_head("gone").unwrap(), Some(hash('b')), "nothing was removed");
             let _ = file_utils::remove_dir_all(&root);
@@ -7385,22 +9520,46 @@ pub(crate) mod tests {
                 };
 
                 std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
-                let failed = remove_pallet_head_in(PalletNamespace::User, "gone", &hash('b'), &RefPreconditions::NONE, Some(&deleting("gone", &hash('b'))));
+                let failed = remove_pallet_head_in(
+                    PalletNamespace::User,
+                    "gone",
+                    &hash('b'),
+                    &RefPreconditions::NONE,
+                    Some(&deleting("gone", &hash('b'))),
+                );
                 std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
 
                 if unsafe { libc::geteuid() } != 0 {
                     assert!(matches!(&failed, Err(RefUpdateError::Failed(_))), "{:?}", failed);
-                    assert_eq!(crate::util::journal_utils::peek().unwrap(), journal, "the delete entry is put back out");
-                    assert_eq!(tombstone_utils::read_tombstones().unwrap(), tombstones, "the tombstone is put back out");
-                    assert_eq!(get_pallet_head("gone").unwrap(), Some(hash('b')), "the ref was not removed");
+                    assert_eq!(
+                        crate::util::journal_utils::peek().unwrap(),
+                        journal,
+                        "the delete entry is put back out"
+                    );
+                    assert_eq!(
+                        tombstone_utils::read_tombstones().unwrap(),
+                        tombstones,
+                        "the tombstone is put back out"
+                    );
+                    assert_eq!(
+                        get_pallet_head("gone").unwrap(),
+                        Some(hash('b')),
+                        "the ref was not removed"
+                    );
                     match copy {
                         true => {
                             assert!(failed.unwrap_err().to_string().starts_with(
                                 "Pallet \"gone\" was not removed, since removing its ref's copy failed: Error while removing the copy file \""
                             ));
-                            assert!(DurablePath::pallet_copy("gone").as_path().is_file(), "the copy stands");
+                            assert!(
+                                DurablePath::pallet_copy("gone").as_path().is_file(),
+                                "the copy stands"
+                            );
                         }
-                        false => assert!(!DurablePath::pallet_copy("gone").as_path().exists(), "the copy went first"),
+                        false => assert!(
+                            !DurablePath::pallet_copy("gone").as_path().exists(),
+                            "the copy went first"
+                        ),
                     }
                 }
 
@@ -7420,25 +9579,63 @@ pub(crate) mod tests {
             // Taken before the taint stands, since storing the stub parcel is refused under it.
             let head = hash('b');
             let entry = deleting("gone", &head);
-            let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             crate::util::taint_utils::activate();
 
             let failed = {
-                let _fault = file_utils::SyncDirFaultGuard::failing_exactly(&forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT));
-                remove_pallet_head_in(PalletNamespace::User, "gone", &head, &RefPreconditions::NONE, Some(&entry))
+                let _fault = file_utils::SyncDirFaultGuard::failing_exactly(
+                    &forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT),
+                );
+                remove_pallet_head_in(
+                    PalletNamespace::User,
+                    "gone",
+                    &head,
+                    &RefPreconditions::NONE,
+                    Some(&entry),
+                )
             };
 
             assert!(matches!(failed, Err(RefUpdateError::Failed(_))), "{:?}", failed);
-            assert_eq!(get_pallet_head("gone").unwrap(), Some(head.clone()), "the removal stopped before the ref");
-            assert_eq!(crate::util::journal_utils::peek().unwrap(), journal, "the delete entry is put back out");
-            assert_eq!(tombstone_utils::read_tombstones().unwrap(), tombstones, "the tombstone is put back out");
-            assert_eq!(crate::util::taint_utils::read_taints(&forklift_root()).unwrap().recorded,
-                [PathBuf::from("pallets-copy/gone")].into_iter().collect(), "the removed copy alone is recorded");
+            assert_eq!(
+                get_pallet_head("gone").unwrap(),
+                Some(head.clone()),
+                "the removal stopped before the ref"
+            );
+            assert_eq!(
+                crate::util::journal_utils::peek().unwrap(),
+                journal,
+                "the delete entry is put back out"
+            );
+            assert_eq!(
+                tombstone_utils::read_tombstones().unwrap(),
+                tombstones,
+                "the tombstone is put back out"
+            );
+            assert_eq!(
+                crate::util::taint_utils::read_taints(&forklift_root()).unwrap().recorded,
+                [PathBuf::from("pallets-copy/gone")].into_iter().collect(),
+                "the removed copy alone is recorded"
+            );
 
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            runtime.block_on(crate::util::recovery_utils::run(None)).expect("heal resolves the removed copy");
-            assert!(crate::util::taint_utils::read_taints(&forklift_root()).unwrap().recorded.is_empty(), "nothing remains recorded");
-            assert_eq!(get_pallet_head("gone").unwrap(), Some(head), "heal leaves the ref standing");
+            let runtime =
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime
+                .block_on(crate::util::recovery_utils::run(None))
+                .expect("heal resolves the removed copy");
+            assert!(
+                crate::util::taint_utils::read_taints(&forklift_root())
+                    .unwrap()
+                    .recorded
+                    .is_empty(),
+                "nothing remains recorded"
+            );
+            assert_eq!(
+                get_pallet_head("gone").unwrap(),
+                Some(head),
+                "heal leaves the ref standing"
+            );
 
             let _ = file_utils::remove_dir_all(&root);
         }
@@ -7457,17 +9654,37 @@ pub(crate) mod tests {
             file_utils::remove_file(copy.as_path()).unwrap();
             std::os::unix::fs::symlink(&target, copy.as_path()).unwrap();
 
-            let refused = remove_pallet_head_in(PalletNamespace::User, "gone", &hash('b'), &RefPreconditions::NONE, Some(&deleting("gone", &hash('b'))));
+            let refused = remove_pallet_head_in(
+                PalletNamespace::User,
+                "gone",
+                &hash('b'),
+                &RefPreconditions::NONE,
+                Some(&deleting("gone", &hash('b'))),
+            );
 
-            assert_eq!(refused, Err(RefUpdateError::Failed(format!(
-                "Refusing to remove pallet \"gone\" with its ref's copy: a link stands where the copy must go (\"{}\"). Nothing \
+            assert_eq!(
+                refused,
+                Err(RefUpdateError::Failed(format!(
+                    "Refusing to remove pallet \"gone\" with its ref's copy: a link stands where the copy must go (\"{}\"). Nothing \
                 was changed. Move it out of the pallets-copy folder, and run the command again.",
-                std::path::absolute(copy.as_path()).unwrap().to_string_lossy()
-            ))));
+                    std::path::absolute(copy.as_path()).unwrap().to_string_lossy()
+                )))
+            );
             assert_eq!(get_pallet_head("gone").unwrap(), Some(hash('b')), "nothing was removed");
-            assert_eq!(crate::util::journal_utils::peek().unwrap(), journal, "nothing was appended");
-            assert_eq!(tombstone_utils::read_tombstones().unwrap(), tombstones, "no tombstone was written");
-            assert!(std::fs::symlink_metadata(copy.as_path()).unwrap().file_type().is_symlink(), "the link stands");
+            assert_eq!(
+                crate::util::journal_utils::peek().unwrap(),
+                journal,
+                "nothing was appended"
+            );
+            assert_eq!(
+                tombstone_utils::read_tombstones().unwrap(),
+                tombstones,
+                "no tombstone was written"
+            );
+            assert!(
+                std::fs::symlink_metadata(copy.as_path()).unwrap().file_type().is_symlink(),
+                "the link stands"
+            );
             assert_eq!(std::fs::read(&target).unwrap(), b"kept\n");
 
             let _ = file_utils::remove_dir_all(&root);
@@ -7478,7 +9695,14 @@ pub(crate) mod tests {
             let (root, scope) = scratch(name);
             update_pallet_head("gone", None, &hash('a'), &RefPreconditions::NONE).unwrap();
             assert!(tombstone_utils::mark_served(false).unwrap());
-            remove_pallet_head_in(PalletNamespace::User, "gone", &hash('a'), &RefPreconditions::NONE, None).unwrap();
+            remove_pallet_head_in(
+                PalletNamespace::User,
+                "gone",
+                &hash('a'),
+                &RefPreconditions::NONE,
+                None,
+            )
+            .unwrap();
 
             (root, scope)
         }
@@ -7492,7 +9716,11 @@ pub(crate) mod tests {
             let refused = recreate_pallet_head("gone", &on_it, &RefPreconditions::NONE, &hash('a'));
 
             assert!(matches!(&refused, Err(RefUpdateError::Failed(_))), "{:?}", refused);
-            assert_eq!(tombstone_utils::tombstone_heads().unwrap(), vec![hash('a')], "the tombstone stands");
+            assert_eq!(
+                tombstone_utils::tombstone_heads().unwrap(),
+                vec![hash('a')],
+                "the tombstone stands"
+            );
             let _ = file_utils::remove_dir_all(&root);
         }
 
@@ -7501,12 +9729,21 @@ pub(crate) mod tests {
             let (root, _scope) = deleted_in_a_served_root("tombstone-unacknowledged");
             let on_it = child_of(&hash('a'), "on it");
 
-            let refused = update_pallet_head("gone", None, &on_it, &RefPreconditions::NONE).unwrap_err();
+            let refused =
+                update_pallet_head("gone", None, &on_it, &RefPreconditions::NONE).unwrap_err();
 
-            assert!(matches!(&refused, RefUpdateError::Deleted { acknowledged: false, .. }), "{:?}", refused);
+            assert!(
+                matches!(&refused, RefUpdateError::Deleted { acknowledged: false, .. }),
+                "{:?}",
+                refused
+            );
             assert!(refused.to_string().contains("forklift pallet restore gone"), "{}", refused);
             assert_eq!(get_pallet_head("gone").unwrap(), None);
-            assert_eq!(tombstone_utils::tombstone_heads().unwrap(), vec![hash('a')], "the tombstone stands");
+            assert_eq!(
+                tombstone_utils::tombstone_heads().unwrap(),
+                vec![hash('a')],
+                "the tombstone stands"
+            );
             let _ = file_utils::remove_dir_all(&root);
         }
 
@@ -7514,11 +9751,23 @@ pub(crate) mod tests {
         fn an_acknowledged_creation_that_does_not_descend_from_the_tombstone_is_refused() {
             let (root, _scope) = deleted_in_a_served_root("tombstone-unrelated");
 
-            let refused = recreate_pallet_head("gone", &hash('z'), &RefPreconditions::NONE, &hash('a')).unwrap_err();
-            assert!(matches!(&refused, RefUpdateError::Deleted { acknowledged: true, .. }), "{:?}", refused);
+            let refused =
+                recreate_pallet_head("gone", &hash('z'), &RefPreconditions::NONE, &hash('a'))
+                    .unwrap_err();
+            assert!(
+                matches!(&refused, RefUpdateError::Deleted { acknowledged: true, .. }),
+                "{:?}",
+                refused
+            );
 
-            let refused = recreate_pallet_head("gone", &hash('a'), &RefPreconditions::NONE, &hash('z')).unwrap_err();
-            assert!(matches!(&refused, RefUpdateError::Deleted { acknowledged: false, .. }), "another head acknowledges nothing: {:?}", refused);
+            let refused =
+                recreate_pallet_head("gone", &hash('a'), &RefPreconditions::NONE, &hash('z'))
+                    .unwrap_err();
+            assert!(
+                matches!(&refused, RefUpdateError::Deleted { acknowledged: false, .. }),
+                "another head acknowledges nothing: {:?}",
+                refused
+            );
 
             assert_eq!(get_pallet_head("gone").unwrap(), None);
             let _ = file_utils::remove_dir_all(&root);
@@ -7532,7 +9781,10 @@ pub(crate) mod tests {
             recreate_pallet_head("gone", &on_it, &RefPreconditions::NONE, &hash('a')).unwrap();
 
             assert_eq!(get_pallet_head("gone").unwrap(), Some(on_it));
-            assert!(tombstone_utils::read_tombstones().unwrap().is_empty(), "the re-creation clears the tombstone");
+            assert!(
+                tombstone_utils::read_tombstones().unwrap().is_empty(),
+                "the re-creation clears the tombstone"
+            );
             let _ = file_utils::remove_dir_all(&root);
         }
 
@@ -7553,7 +9805,12 @@ pub(crate) mod tests {
             write_position(&BayPosition::new("gone", Some(hash('z')))).unwrap();
 
             let refused = tombstone_utils::restore_pallet("gone").unwrap_err();
-            assert!(refused.contains("out of step") && refused.contains("\"forklift pallet restore gone\" again"), "{}", refused);
+            assert!(
+                refused.contains("out of step")
+                    && refused.contains("\"forklift pallet restore gone\" again"),
+                "{}",
+                refused
+            );
             assert_eq!(get_pallet_head("gone").unwrap(), None, "nothing was restored");
 
             // A bay at exactly the tombstone's head is put back in step by the restore.
@@ -7597,7 +9854,11 @@ pub(crate) mod tests {
 
             let refused = update_pallet_head("main", Some(&next), &base, &RefPreconditions::NONE);
 
-            assert!(matches!(&refused, Err(RefUpdateError::Backward { pallet, head }) if pallet.to_wire() == "main" && *head == next), "{:?}", refused);
+            assert!(
+                matches!(&refused, Err(RefUpdateError::Backward { pallet, head }) if pallet.to_wire() == "main" && *head == next),
+                "{:?}",
+                refused
+            );
             assert_eq!(get_pallet_head("main").unwrap(), Some(next), "nothing was written");
             let _ = file_utils::remove_dir_all(&root);
         }
@@ -7626,7 +9887,10 @@ pub(crate) mod tests {
         }
 
         /// A served root with meta pallet `name` at `next`, a child of `base`.
-        fn meta_at_next(root_name: &str, name: &str) -> (PathBuf, StorageRootScope, String, String) {
+        fn meta_at_next(
+            root_name: &str,
+            name: &str,
+        ) -> (PathBuf, StorageRootScope, String, String) {
             let (root, scope) = scratch(root_name);
             let base = stub_parcel("meta-base");
             let next = child_of(&base, "meta-next");
@@ -7642,9 +9906,14 @@ pub(crate) mod tests {
         fn a_meta_pallet_moved_back_to_an_ancestor_in_a_served_root_is_refused() {
             let (root, _scope, base, next) = meta_at_next("served-meta-back", "kv");
 
-            let refused = update_meta_pallet_head("kv", Some(&next), &base, &RefPreconditions::NONE);
+            let refused =
+                update_meta_pallet_head("kv", Some(&next), &base, &RefPreconditions::NONE);
 
-            assert!(matches!(&refused, Err(RefUpdateError::Backward { pallet, head }) if pallet.to_wire() == "@kv" && *head == next), "{:?}", refused);
+            assert!(
+                matches!(&refused, Err(RefUpdateError::Backward { pallet, head }) if pallet.to_wire() == "@kv" && *head == next),
+                "{:?}",
+                refused
+            );
             assert!(refused.unwrap_err().to_string().contains("\"@kv\" off"));
             assert_eq!(get_meta_pallet_head("kv").unwrap(), Some(next), "nothing was written");
             let _ = file_utils::remove_dir_all(&root);
@@ -7662,14 +9931,32 @@ pub(crate) mod tests {
             assert_eq!(get_meta_pallet_head("kv").unwrap(), Some(replayed));
 
             // The office lift after a re-genesis: a chain unrelated to the one it leaves.
-            update_meta_pallet_head(OFFICE, None, &stub_parcel("old-office"), &RefPreconditions::NONE).unwrap();
+            update_meta_pallet_head(
+                OFFICE,
+                None,
+                &stub_parcel("old-office"),
+                &RefPreconditions::NONE,
+            )
+            .unwrap();
             let regenesis = stub_parcel("new-genesis");
-            update_meta_pallet_head(OFFICE, get_meta_pallet_head(OFFICE).unwrap().as_deref(), &regenesis, &RefPreconditions::NONE).unwrap();
+            update_meta_pallet_head(
+                OFFICE,
+                get_meta_pallet_head(OFFICE).unwrap().as_deref(),
+                &regenesis,
+                &RefPreconditions::NONE,
+            )
+            .unwrap();
             assert_eq!(get_meta_pallet_head(OFFICE).unwrap(), Some(regenesis));
 
             // And forward, as ever.
             let forward = child_of(&get_meta_pallet_head("kv").unwrap().unwrap(), "forward");
-            update_meta_pallet_head("kv", get_meta_pallet_head("kv").unwrap().as_deref(), &forward, &RefPreconditions::NONE).unwrap();
+            update_meta_pallet_head(
+                "kv",
+                get_meta_pallet_head("kv").unwrap().as_deref(),
+                &forward,
+                &RefPreconditions::NONE,
+            )
+            .unwrap();
             let _ = file_utils::remove_dir_all(&root);
         }
 
@@ -7679,9 +9966,11 @@ pub(crate) mod tests {
         fn a_mark_written_before_the_hold_refuses_the_move() {
             let (root, _scope, base, next) = at_next("served-in-hold", false);
 
-            BEFORE_HOLD.with(|slot| *slot.borrow_mut() = Some(Box::new(|| {
-                assert!(tombstone_utils::mark_served(false).unwrap());
-            })));
+            BEFORE_HOLD.with(|slot| {
+                *slot.borrow_mut() = Some(Box::new(|| {
+                    assert!(tombstone_utils::mark_served(false).unwrap());
+                }))
+            });
 
             let refused = update_pallet_head("main", Some(&next), &base, &RefPreconditions::NONE);
 
@@ -7696,21 +9985,42 @@ pub(crate) mod tests {
         let (root, _scope) = scratch("remove-nested");
         update_pallet_head("team/web/x", None, &hash('a'), &RefPreconditions::NONE).unwrap();
         update_pallet_head("team/y", None, &hash('b'), &RefPreconditions::NONE).unwrap();
-        let pallets = get_pallet_ref_path(PalletNamespace::User, "team").parent().unwrap().to_path_buf();
+        let pallets =
+            get_pallet_ref_path(PalletNamespace::User, "team").parent().unwrap().to_path_buf();
 
-        remove_pallet_head_in(PalletNamespace::User, "team/web/x", &hash('a'), &RefPreconditions::NONE, Some(&deleting("team/web/x", &hash('a')))).unwrap();
+        remove_pallet_head_in(
+            PalletNamespace::User,
+            "team/web/x",
+            &hash('a'),
+            &RefPreconditions::NONE,
+            Some(&deleting("team/web/x", &hash('a'))),
+        )
+        .unwrap();
 
-        assert!(!pallets.join("team").join("web").exists(), "the emptied folder of a nested name goes with it");
+        assert!(
+            !pallets.join("team").join("web").exists(),
+            "the emptied folder of a nested name goes with it"
+        );
         assert!(pallets.join("team").join("y").is_file(), "a folder still holding a ref stays");
         assert_eq!(get_pallet_head("team/web/x").unwrap(), None);
 
         // Its copy goes the same way, up to but never including the copy folder.
         // Revert: prune the copy's folders up to the warehouse folder → the copy folder is gone, red.
         let copies = forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT);
-        assert!(!copies.join("team").join("web").exists(), "the emptied folder of a nested name's copy goes with it");
+        assert!(
+            !copies.join("team").join("web").exists(),
+            "the emptied folder of a nested name's copy goes with it"
+        );
         assert!(copies.join("team").join("y").is_file(), "a folder still holding a copy stays");
 
-        remove_pallet_head_in(PalletNamespace::User, "team/y", &hash('b'), &RefPreconditions::NONE, Some(&deleting("team/y", &hash('b')))).unwrap();
+        remove_pallet_head_in(
+            PalletNamespace::User,
+            "team/y",
+            &hash('b'),
+            &RefPreconditions::NONE,
+            Some(&deleting("team/y", &hash('b'))),
+        )
+        .unwrap();
         assert!(!pallets.join("team").exists());
         assert!(pallets.is_dir(), "the pallets folder itself is never removed");
         assert!(all_pallet_refs().unwrap().is_empty());
@@ -7733,7 +10043,14 @@ pub(crate) mod tests {
         file_utils::remove_file(copy.as_path()).unwrap();
         std::fs::create_dir_all(copy.as_path().join("y")).unwrap();
 
-        remove_pallet_head_in(PalletNamespace::User, "team/x", &hash('a'), &RefPreconditions::NONE, Some(&deleting("team/x", &hash('a')))).unwrap();
+        remove_pallet_head_in(
+            PalletNamespace::User,
+            "team/x",
+            &hash('a'),
+            &RefPreconditions::NONE,
+            Some(&deleting("team/x", &hash('a'))),
+        )
+        .unwrap();
 
         assert_eq!(get_pallet_head("team/x").unwrap(), None);
         let copies = forklift_root().join(FOLDER_NAME_PALLETS_COPY_ROOT);
@@ -7751,18 +10068,31 @@ pub(crate) mod tests {
     fn a_removal_whose_folder_sync_fails_taints_the_removed_ref() {
         let (root, _scope) = scratch("remove-sync-taint");
         update_pallet_head("gone", None, &hash('a'), &RefPreconditions::NONE).unwrap();
-        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _serial = crate::util::taint_utils::ACTIVATION_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         crate::util::taint_utils::activate();
 
         let removed = {
-            let _fault = file_utils::SyncDirFaultGuard::failing_exactly(&get_namespace_folder(PalletNamespace::User));
-            remove_pallet_head_in(PalletNamespace::User, "gone", &hash('a'), &RefPreconditions::NONE, Some(&deleting("gone", &hash('a'))))
+            let _fault = file_utils::SyncDirFaultGuard::failing_exactly(&get_namespace_folder(
+                PalletNamespace::User,
+            ));
+            remove_pallet_head_in(
+                PalletNamespace::User,
+                "gone",
+                &hash('a'),
+                &RefPreconditions::NONE,
+                Some(&deleting("gone", &hash('a'))),
+            )
         };
 
         assert!(removed.is_err(), "{:?}", removed);
         assert_eq!(get_pallet_head("gone").unwrap(), None, "the ref is unlinked before the sync");
-        assert_eq!(crate::util::taint_utils::read_taints(&forklift_root()).unwrap().recorded,
-            [PathBuf::from("pallets/gone")].into_iter().collect(), "the removed ref alone is recorded");
+        assert_eq!(
+            crate::util::taint_utils::read_taints(&forklift_root()).unwrap().recorded,
+            [PathBuf::from("pallets/gone")].into_iter().collect(),
+            "the removed ref alone is recorded"
+        );
 
         let _ = file_utils::remove_dir_all(&root);
     }
@@ -7773,7 +10103,14 @@ pub(crate) mod tests {
         update_pallet_head("gone", None, &hash('a'), &RefPreconditions::NONE).unwrap();
         start_write_log();
 
-        remove_pallet_head_in(PalletNamespace::User, "gone", &hash('a'), &RefPreconditions::NONE, Some(&deleting("gone", &hash('a')))).unwrap();
+        remove_pallet_head_in(
+            PalletNamespace::User,
+            "gone",
+            &hash('a'),
+            &RefPreconditions::NONE,
+            Some(&deleting("gone", &hash('a'))),
+        )
+        .unwrap();
 
         assert_eq!(take_write_log(), vec![("gone".to_string(), Some(hash('a')), None)]);
         let _ = file_utils::remove_dir_all(&root);
@@ -7785,22 +10122,61 @@ pub(crate) mod tests {
         update_pallet_head("main", None, &hash('a'), &RefPreconditions::NONE).unwrap();
         update_meta_pallet_head("tags", None, &hash('b'), &RefPreconditions::NONE).unwrap();
 
-        let meta = remove_pallet_head_in(PalletNamespace::Meta, "tags", &hash('b'), &RefPreconditions::NONE, Some(&deleting("tags", &hash('b'))));
-        assert!(matches!(&meta, Err(RefUpdateError::Failed(message)) if message.contains("never removed")), "{:?}", meta);
+        let meta = remove_pallet_head_in(
+            PalletNamespace::Meta,
+            "tags",
+            &hash('b'),
+            &RefPreconditions::NONE,
+            Some(&deleting("tags", &hash('b'))),
+        );
+        assert!(
+            matches!(&meta, Err(RefUpdateError::Failed(message)) if message.contains("never removed")),
+            "{:?}",
+            meta
+        );
         assert_eq!(get_meta_pallet_head("tags").unwrap(), Some(hash('b')));
 
-        let moved = remove_pallet_head_in(PalletNamespace::User, "main", &hash('c'), &RefPreconditions::NONE, Some(&deleting("main", &hash('c'))));
-        assert!(matches!(&moved, Err(RefUpdateError::Moved(m)) if m.found == Some(hash('a'))), "{:?}", moved);
+        let moved = remove_pallet_head_in(
+            PalletNamespace::User,
+            "main",
+            &hash('c'),
+            &RefPreconditions::NONE,
+            Some(&deleting("main", &hash('c'))),
+        );
+        assert!(
+            matches!(&moved, Err(RefUpdateError::Moved(m)) if m.found == Some(hash('a'))),
+            "{:?}",
+            moved
+        );
         assert_eq!(get_pallet_head("main").unwrap(), Some(hash('a')));
 
-        let missing = remove_pallet_head_in(PalletNamespace::User, "absent", &hash('a'), &RefPreconditions::NONE, Some(&deleting("absent", &hash('a'))));
-        assert!(matches!(&missing, Err(RefUpdateError::Moved(m)) if m.found.is_none()), "{:?}", missing);
+        let missing = remove_pallet_head_in(
+            PalletNamespace::User,
+            "absent",
+            &hash('a'),
+            &RefPreconditions::NONE,
+            Some(&deleting("absent", &hash('a'))),
+        );
+        assert!(
+            matches!(&missing, Err(RefUpdateError::Moved(m)) if m.found.is_none()),
+            "{:?}",
+            missing
+        );
 
         // The entry is what roots the removed head, so one recording another removal is refused.
         for entry in [deleting("other", &hash('a')), deleting("main", &hash('c'))] {
-            let unrecorded = remove_pallet_head_in(PalletNamespace::User, "main", &hash('a'), &RefPreconditions::NONE, Some(&entry));
-            assert!(matches!(&unrecorded, Err(RefUpdateError::Failed(message)) if message.contains("does not record")),
-                    "{:?}", unrecorded);
+            let unrecorded = remove_pallet_head_in(
+                PalletNamespace::User,
+                "main",
+                &hash('a'),
+                &RefPreconditions::NONE,
+                Some(&entry),
+            );
+            assert!(
+                matches!(&unrecorded, Err(RefUpdateError::Failed(message)) if message.contains("does not record")),
+                "{:?}",
+                unrecorded
+            );
         }
         assert_eq!(get_pallet_head("main").unwrap(), Some(hash('a')));
         assert_eq!(crate::util::journal_utils::peek().unwrap(), None, "nothing is journaled");
@@ -7813,23 +10189,57 @@ pub(crate) mod tests {
         let (root, _scope) = scratch("remove-witness");
         update_pallet_head("victim", None, &hash('a'), &RefPreconditions::NONE).unwrap();
         update_pallet_head("holder", None, &hash('a'), &RefPreconditions::NONE).unwrap();
-        update_pallet_head("holder", Some(&hash('a')), &hash('c'), &RefPreconditions::NONE).unwrap();
+        update_pallet_head("holder", Some(&hash('a')), &hash('c'), &RefPreconditions::NONE)
+            .unwrap();
 
-        let refused = remove_pallet_head_in(PalletNamespace::User, "victim", &hash('a'), &witness("holder", &hash('a')), Some(&deleting("victim", &hash('a'))));
-        assert_eq!(refused, Err(RefUpdateError::WitnessMoved {
-            pallet: "holder".to_string(), expected: hash('a'), found: Some(hash('c')),
-        }));
-        assert_eq!(get_pallet_head("victim").unwrap(), Some(hash('a')), "a refused removal writes nothing");
+        let refused = remove_pallet_head_in(
+            PalletNamespace::User,
+            "victim",
+            &hash('a'),
+            &witness("holder", &hash('a')),
+            Some(&deleting("victim", &hash('a'))),
+        );
+        assert_eq!(
+            refused,
+            Err(RefUpdateError::WitnessMoved {
+                pallet: "holder".to_string(),
+                expected: hash('a'),
+                found: Some(hash('c')),
+            })
+        );
+        assert_eq!(
+            get_pallet_head("victim").unwrap(),
+            Some(hash('a')),
+            "a refused removal writes nothing"
+        );
 
         // An absent witness is a moved one too.
-        let gone = remove_pallet_head_in(PalletNamespace::User, "victim", &hash('a'), &witness("nobody", &hash('a')), Some(&deleting("victim", &hash('a'))));
+        let gone = remove_pallet_head_in(
+            PalletNamespace::User,
+            "victim",
+            &hash('a'),
+            &witness("nobody", &hash('a')),
+            Some(&deleting("victim", &hash('a'))),
+        );
         assert!(matches!(gone, Err(RefUpdateError::WitnessMoved { found: None, .. })));
 
         // The same precondition guards an ordinary write.
-        let write = update_pallet_head("victim", Some(&hash('a')), &hash('d'), &witness("holder", &hash('a')));
+        let write = update_pallet_head(
+            "victim",
+            Some(&hash('a')),
+            &hash('d'),
+            &witness("holder", &hash('a')),
+        );
         assert!(matches!(write, Err(RefUpdateError::WitnessMoved { .. })));
 
-        remove_pallet_head_in(PalletNamespace::User, "victim", &hash('a'), &witness("holder", &hash('c')), Some(&deleting("victim", &hash('a')))).unwrap();
+        remove_pallet_head_in(
+            PalletNamespace::User,
+            "victim",
+            &hash('a'),
+            &witness("holder", &hash('c')),
+            Some(&deleting("victim", &hash('a'))),
+        )
+        .unwrap();
         assert_eq!(get_pallet_head("victim").unwrap(), None);
         let _ = file_utils::remove_dir_all(&root);
     }
@@ -7840,19 +10250,55 @@ pub(crate) mod tests {
         update_pallet_head("full", None, &hash('a'), &RefPreconditions::NONE).unwrap();
         update_pallet_head("sparse", None, &hash('b'), &RefPreconditions::NONE).unwrap();
 
-        remove_pallet_head_in(PalletNamespace::User, "full", &hash('a'), &RefPreconditions::NONE, Some(&deleting("full", &hash('a')))).unwrap();
-        assert!(crate::util::fetch_ledger::read_ledger().unwrap().is_empty(), "a full warehouse keeps no ledger");
+        remove_pallet_head_in(
+            PalletNamespace::User,
+            "full",
+            &hash('a'),
+            &RefPreconditions::NONE,
+            Some(&deleting("full", &hash('a'))),
+        )
+        .unwrap();
+        assert!(
+            crate::util::fetch_ledger::read_ledger().unwrap().is_empty(),
+            "a full warehouse keeps no ledger"
+        );
 
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Sparse);
-        crate::util::scope_utils::set_fetch_scope(&crate::util::scope_utils::PathScope::from_prefixes(["src"])).unwrap();
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Sparse,
+        );
+        crate::util::scope_utils::set_fetch_scope(
+            &crate::util::scope_utils::PathScope::from_prefixes(["src"]),
+        )
+        .unwrap();
         // A removal refused for want of anything to root its head writes nothing first.
-        remove_pallet_head_in(PalletNamespace::User, "sparse", &hash('b'), &RefPreconditions::NONE, None).unwrap_err();
-        assert!(crate::util::fetch_ledger::read_ledger().unwrap().is_empty(), "a refused removal records nothing");
+        remove_pallet_head_in(
+            PalletNamespace::User,
+            "sparse",
+            &hash('b'),
+            &RefPreconditions::NONE,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            crate::util::fetch_ledger::read_ledger().unwrap().is_empty(),
+            "a refused removal records nothing"
+        );
 
-        remove_pallet_head_in(PalletNamespace::User, "sparse", &hash('b'), &RefPreconditions::NONE, Some(&deleting("sparse", &hash('b')))).unwrap();
+        remove_pallet_head_in(
+            PalletNamespace::User,
+            "sparse",
+            &hash('b'),
+            &RefPreconditions::NONE,
+            Some(&deleting("sparse", &hash('b'))),
+        )
+        .unwrap();
 
         let ledger = crate::util::fetch_ledger::read_ledger().unwrap();
-        assert!(ledger.iter().any(|entry| entry.head == hash('b') && entry.pallet == "sparse"), "{:?}", ledger);
+        assert!(
+            ledger.iter().any(|entry| entry.head == hash('b') && entry.pallet == "sparse"),
+            "{:?}",
+            ledger
+        );
         let _ = file_utils::remove_dir_all(&root);
     }
 
@@ -7866,14 +10312,21 @@ pub(crate) mod tests {
         assert!(!does_pallet_exist("team").unwrap());
         assert_eq!(all_pallet_refs().unwrap(), vec![(PalletRef::user("team/x"), hash('a'))]);
 
-        let folder = std::path::absolute(get_pallet_ref_path(PalletNamespace::User, "team")).unwrap();
+        let folder =
+            std::path::absolute(get_pallet_ref_path(PalletNamespace::User, "team")).unwrap();
         let refused = update_pallet_head("team", None, &hash('b'), &RefPreconditions::NONE);
-        assert_eq!(refused, Err(RefUpdateError::Failed(format!(
-            "Refusing to write the ref of pallet \"team\": a folder stands where its ref file must go (\"{}\"), and the \
+        assert_eq!(
+            refused,
+            Err(RefUpdateError::Failed(format!(
+                "Refusing to write the ref of pallet \"team\": a folder stands where its ref file must go (\"{}\"), and the \
             ref of pallet \"team/x\" stands below it. Nothing was written.",
-            folder.to_string_lossy()
-        ))));
-        assert!(get_pallet_ref_path(PalletNamespace::User, "team/x").is_file(), "the folder's ref is untouched");
+                folder.to_string_lossy()
+            )))
+        );
+        assert!(
+            get_pallet_ref_path(PalletNamespace::User, "team/x").is_file(),
+            "the folder's ref is untouched"
+        );
 
         let _ = file_utils::remove_dir_all(&root);
     }
@@ -7886,23 +10339,37 @@ pub(crate) mod tests {
     fn an_empty_folder_where_a_ref_must_go_refuses_the_create_with_its_way_out() {
         let (root, _scope) = scratch("empty-folder-in-the-way");
         update_pallet_head("team/x", None, &hash('a'), &RefPreconditions::NONE).unwrap();
-        let folder = std::path::absolute(get_pallet_ref_path(PalletNamespace::User, "team")).unwrap();
+        let folder =
+            std::path::absolute(get_pallet_ref_path(PalletNamespace::User, "team")).unwrap();
 
         // The removal takes the copy with its ref, and the copy's folder it leaves empty.
         // Revert: skip the copy's unlink → the copy stands, red.
-        remove_pallet_head_in(PalletNamespace::User, "team/x", &hash('a'), &RefPreconditions::NONE, Some(&deleting("team/x", &hash('a')))).unwrap();
-        assert!(!DurablePath::pallet_copy("team").as_path().exists(), "the removed pallet's copy and its emptied folder are gone");
+        remove_pallet_head_in(
+            PalletNamespace::User,
+            "team/x",
+            &hash('a'),
+            &RefPreconditions::NONE,
+            Some(&deleting("team/x", &hash('a'))),
+        )
+        .unwrap();
+        assert!(
+            !DurablePath::pallet_copy("team").as_path().exists(),
+            "the removed pallet's copy and its emptied folder are gone"
+        );
 
         let planted = DurablePath::pallet_copy("team/x");
         std::fs::create_dir_all(planted.as_path().parent().unwrap()).unwrap();
         std::fs::write(planted.as_path(), format!("{}\n", hash('a'))).unwrap();
         std::fs::create_dir_all(get_pallet_ref_path(PalletNamespace::User, "team")).unwrap();
         assert!(all_pallet_refs().unwrap().is_empty());
-        assert_eq!(update_pallet_head("team", None, &hash('b'), &RefPreconditions::NONE), Err(RefUpdateError::Failed(format!(
-            "Refusing to write the ref of pallet \"team\": a folder stands where its ref file must go (\"{}\"). Move that \
+        assert_eq!(
+            update_pallet_head("team", None, &hash('b'), &RefPreconditions::NONE),
+            Err(RefUpdateError::Failed(format!(
+                "Refusing to write the ref of pallet \"team\": a folder stands where its ref file must go (\"{}\"). Move that \
             folder out of the pallets folder, and run the command again.",
-            folder.to_string_lossy()
-        ))));
+                folder.to_string_lossy()
+            )))
+        );
 
         let _ = file_utils::remove_dir_all(&root);
     }
@@ -7926,9 +10393,18 @@ pub(crate) mod tests {
 
         let refused = head.expect_err("an unreadable ref path is no unborn pallet");
         let (_, message, next) = crate::error::deframe(&refused).unwrap();
-        assert!(message.contains("(\"") && message.contains("cannot be read: its file could not be read ("), "{}", message);
-        assert_eq!(next, "Make the ref's file and the folders on the way to it readable, then run the command again.");
-        let asked = exists.expect_err("an unreadable ref path is no answer to whether the pallet exists");
+        assert!(
+            message.contains("(\"")
+                && message.contains("cannot be read: its file could not be read ("),
+            "{}",
+            message
+        );
+        assert_eq!(
+            next,
+            "Make the ref's file and the folders on the way to it readable, then run the command again."
+        );
+        let asked =
+            exists.expect_err("an unreadable ref path is no answer to whether the pallet exists");
         assert!(asked.contains("cannot be read: its file could not be read ("), "{}", asked);
 
         // Readable again, the same reads answer: the domain was the stat alone.
@@ -7973,8 +10449,7 @@ pub fn resolve_revision(arg: &str) -> Result<String, String> {
     }
 
     if does_pallet_exist(arg)? {
-        return get_pallet_head(arg)?
-            .ok_or(format!("Pallet \"{}\" has nothing stacked yet.", arg));
+        return get_pallet_head(arg)?.ok_or(format!("Pallet \"{}\" has nothing stacked yet.", arg));
     }
 
     let looks_like_hash = arg.len() >= 4 && arg.bytes().all(|b| b.is_ascii_hexdigit());
@@ -8033,14 +10508,22 @@ pub(crate) fn object_hashes_with_prefix(prefix: &str) -> Result<Vec<String>, Str
     let mut matches: Vec<String> = Vec::new();
 
     // Loose objects: scan the fan-out folder for matching file names.
-    let folder = Path::new(&file_utils::get_path_objects_root())
-        .join(&prefix[0..2]);
+    let folder = Path::new(&file_utils::get_path_objects_root()).join(&prefix[0..2]);
     let rest = &prefix[2..];
-    let unlisted = |error: std::io::Error| format!("The object store folder {} could not be listed: {}", folder.display(), error);
+    let unlisted = |error: std::io::Error| {
+        format!("The object store folder {} could not be listed: {}", folder.display(), error)
+    };
 
     let entries = match std::fs::read_dir(&folder) {
         Ok(entries) => Some(entries),
-        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => None,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            None
+        }
         Err(error) => return Err(unlisted(error)),
     };
 
@@ -8066,7 +10549,9 @@ pub(crate) fn object_hashes_with_prefix(prefix: &str) -> Result<Vec<String>, Str
             // it by, or not at all, so a match is always a hash the store answers for. One whose
             // spellings cannot be read may be a match, so the answer is an error, not a list
             // without it.
-            let Some((folder_name, file_name)) = file_utils::judged_loose_entry(&folder, &file_name)? else {
+            let Some((folder_name, file_name)) =
+                file_utils::judged_loose_entry(&folder, &file_name)?
+            else {
                 continue;
             };
 
@@ -8125,31 +10610,58 @@ mod links_on_the_way {
         link(&outside, &at);
         let path = get_pallet_ref_path(PalletNamespace::User, "a/b");
 
-        assert_eq!(list_pallets(), Ok(vec!["a".to_string()]), "the listing names the link, never a/b");
-        assert!(get_pallet_head("a").unwrap_err().contains("is blocked: something that is not a file stands at its path"));
+        assert_eq!(
+            list_pallets(),
+            Ok(vec!["a".to_string()]),
+            "the listing names the link, never a/b"
+        );
+        assert!(
+            get_pallet_head("a")
+                .unwrap_err()
+                .contains("is blocked: something that is not a file stands at its path")
+        );
 
-        let refused = get_pallet_head("a/b").expect_err("a ref behind a link is never read, nor unborn");
+        let refused =
+            get_pallet_head("a/b").expect_err("a ref behind a link is never read, nor unborn");
         let (code, message, next) = crate::error::deframe(&refused).unwrap();
         assert_eq!(code, "ref_damaged");
-        assert_eq!(message, format!(
-            "The ref of pallet \"a/b\" (\"{}\") is blocked: a link stands at \"{}\", a folder on the way to it, and no \
+        assert_eq!(
+            message,
+            format!(
+                "The ref of pallet \"a/b\" (\"{}\") is blocked: a link stands at \"{}\", a folder on the way to it, and no \
             ref or copy is read through a link. Nothing was changed.",
-            path.to_string_lossy(), shown(&at)
-        ));
+                path.to_string_lossy(),
+                shown(&at)
+            )
+        );
         assert_eq!(next, STEP);
-        assert_eq!(does_pallet_exist("a/b"), Err(refused), "the existence check refuses as the head read does");
+        assert_eq!(
+            does_pallet_exist("a/b"),
+            Err(refused),
+            "the existence check refuses as the head read does"
+        );
 
-        assert_eq!(read_file_state(&path), Err(format!(
-            "Error while reading \"{}\": a link stands at \"{}\", a folder on the way to it, and no ref or copy is \
+        assert_eq!(
+            read_file_state(&path),
+            Err(format!(
+                "Error while reading \"{}\": a link stands at \"{}\", a folder on the way to it, and no ref or copy is \
             read through a link",
-            path.to_string_lossy(), shown(&at)
-        )), "the read refuses, naming the link");
+                path.to_string_lossy(),
+                shown(&at)
+            )),
+            "the read refuses, naming the link"
+        );
 
-        assert_eq!(judge_ref_path(PalletNamespace::User, "a/c"), Err(RefUpdateError::Failed(format!(
-            "Refusing to write the ref of pallet \"a/c\": a link stands where a folder its ref needs must be (\"{}\"), \
+        assert_eq!(
+            judge_ref_path(PalletNamespace::User, "a/c"),
+            Err(RefUpdateError::Failed(format!(
+                "Refusing to write the ref of pallet \"a/c\": a link stands where a folder its ref needs must be (\"{}\"), \
             and no ref is written through a link. Nothing was written. {}",
-            shown(&at), STEP
-        ))), "the write's judgment refuses, naming the link");
+                shown(&at),
+                STEP
+            ))),
+            "the write's judgment refuses, naming the link"
+        );
         assert!(!outside.join("c").exists(), "nothing is written behind the link");
 
         // A link to nothing on the way holds no record, so its step only moves it aside. Mutation:
@@ -8158,7 +10670,10 @@ mod links_on_the_way {
         link(&root.join("nowhere"), &dangling);
         let refused = get_pallet_head("d/e").expect_err("a ref behind a dangling link is refused");
         let (_, _, next) = crate::error::deframe(&refused).unwrap();
-        assert_eq!(next, "Move the link aside, then run the command again.", "a link to nothing is only moved aside");
+        assert_eq!(
+            next, "Move the link aside, then run the command again.",
+            "a link to nothing is only moved aside"
+        );
         let _ = file_utils::remove_dir_all(&root);
     }
 
@@ -8176,11 +10691,16 @@ mod links_on_the_way {
         std::fs::write(outside_copies.join("x"), &bytes).unwrap();
         link(&outside_copies, &copies);
         let copy = DurablePath::pallet_copy("x");
-        assert_eq!(read_file_state(copy.as_path()), Err(format!(
-            "Error while reading \"{}\": a link stands at \"{}\", a folder on the way to it, and no ref or copy is \
+        assert_eq!(
+            read_file_state(copy.as_path()),
+            Err(format!(
+                "Error while reading \"{}\": a link stands at \"{}\", a folder on the way to it, and no ref or copy is \
             read through a link",
-            copy.as_path().to_string_lossy(), shown(&copies)
-        )), "a copy behind a linked copy folder is refused");
+                copy.as_path().to_string_lossy(),
+                shown(&copies)
+            )),
+            "a copy behind a linked copy folder is refused"
+        );
 
         // A meta ref with no file whose copy is behind a linked meta-copy folder: the copy's read
         // fails, and the step is the link's, which keeps what it points to. Mutation: give it the
@@ -8190,40 +10710,61 @@ mod links_on_the_way {
         std::fs::create_dir_all(&outside_meta).unwrap();
         std::fs::write(outside_meta.join("kv"), &bytes).unwrap();
         link(&outside_meta, &meta_copies);
-        let refused = get_pallet_head_in(PalletNamespace::Meta, "kv").expect_err("a meta copy behind a link is not read");
+        let refused = get_pallet_head_in(PalletNamespace::Meta, "kv")
+            .expect_err("a meta copy behind a link is not read");
         let (code, message, next) = crate::error::deframe(&refused).unwrap();
         assert_eq!(code, "ref_damaged");
-        assert!(message.contains(&format!("a link stands at \"{}\", a folder on the way to it", shown(&meta_copies))), "{}", message);
+        assert!(
+            message.contains(&format!(
+                "a link stands at \"{}\", a folder on the way to it",
+                shown(&meta_copies)
+            )),
+            "{}",
+            message
+        );
         assert_eq!(next, STEP, "the meta copy behind a link gets the link's step");
 
         // A meta copy behind that link, where its target holds nothing, is not known to be absent:
         // the listing names the pallet, so its head read refuses. Mutation: judge the copy path
         // with a stat that follows the folders on the way → NotFound, tags unlisted, red.
-        assert!(list_pallets_in(PalletNamespace::Meta).unwrap().contains(&"tags".to_string()), "a meta copy behind a link is listed");
+        assert!(
+            list_pallets_in(PalletNamespace::Meta).unwrap().contains(&"tags".to_string()),
+            "a meta copy behind a link is listed"
+        );
 
         let pallets = get_namespace_folder(PalletNamespace::User);
         let outside = root.join("outside-pallets");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("x"), &bytes).unwrap();
         link(&outside, &pallets);
-        assert_eq!(list_pallets(), Err(format!(
-            "Refusing to list the pallets: a link stands at \"{}\", the folder that holds their refs, and no ref is \
+        assert_eq!(
+            list_pallets(),
+            Err(format!(
+                "Refusing to list the pallets: a link stands at \"{}\", the folder that holds their refs, and no ref is \
             listed through a link. Nothing was changed. {}",
-            shown(&pallets), STEP
-        )), "a linked pallets folder is refused, not listed through");
+                shown(&pallets),
+                STEP
+            )),
+            "a linked pallets folder is refused, not listed through"
+        );
 
         // A pallets folder that cannot be judged is not known to hold no refs: the listing fails,
         // never lists none. Mutation: read a stat error at the folder as nothing there → Ok([]),
         // red. Root reads a folder whatever its mode, so the case runs only as another user.
         if unsafe { libc::geteuid() } != 0 {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(forklift_root(), std::fs::Permissions::from_mode(0o000)).unwrap();
+            std::fs::set_permissions(forklift_root(), std::fs::Permissions::from_mode(0o000))
+                .unwrap();
             let listed = list_pallets();
-            std::fs::set_permissions(forklift_root(), std::fs::Permissions::from_mode(0o755)).unwrap();
-            assert_eq!(listed, Err(format!(
-                "Error while reading \"{}\", the folder that holds the pallets' refs: Permission denied (os error 13)",
-                pallets.to_string_lossy()
-            )));
+            std::fs::set_permissions(forklift_root(), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            assert_eq!(
+                listed,
+                Err(format!(
+                    "Error while reading \"{}\", the folder that holds the pallets' refs: Permission denied (os error 13)",
+                    pallets.to_string_lossy()
+                ))
+            );
         }
         let _ = file_utils::remove_dir_all(&root);
     }
@@ -8237,7 +10778,8 @@ mod links_on_the_way {
     fn a_warehouse_reached_through_a_link_reads_its_refs() {
         // Resolved, so the planted link is the only one above the warehouse (macOS reaches its
         // temporary folder through /var, a link).
-        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap()
+        let base = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
             .join(format!("forklift-pallet-utils-links-root-{}", std::process::id()));
         let _ = file_utils::remove_dir_all(&base);
         let real = base.join("real");
@@ -8245,15 +10787,29 @@ mod links_on_the_way {
         let via = base.join("via");
         std::os::unix::fs::symlink(&real, &via).unwrap();
         let scope = StorageRootScope::enter(&via);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let head = tests::stub_parcel("head");
         let bytes = format!("{}\n", head).into_bytes();
 
-        for path in [get_pallet_ref_path(PalletNamespace::User, "a/b"), DurablePath::pallet_copy("a/b").as_path().to_path_buf()] {
+        for path in [
+            get_pallet_ref_path(PalletNamespace::User, "a/b"),
+            DurablePath::pallet_copy("a/b").as_path().to_path_buf(),
+        ] {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, &bytes).unwrap();
-            assert!(path.starts_with(&via), "{}: the path is reached through the link", path.display());
-            assert_eq!(read_file_state(&path), Ok(MetaCopyState::Bytes(bytes.clone())), "{}", path.display());
+            assert!(
+                path.starts_with(&via),
+                "{}: the path is reached through the link",
+                path.display()
+            );
+            assert_eq!(
+                read_file_state(&path),
+                Ok(MetaCopyState::Bytes(bytes.clone())),
+                "{}",
+                path.display()
+            );
         }
         assert_eq!(get_pallet_head("a/b"), Ok(Some(head.clone())));
         assert_eq!(does_pallet_exist("a/b"), Ok(true));
@@ -8276,12 +10832,17 @@ mod re_checks_behind_a_link {
     // Resolved, so the planted link is the only one on the way (macOS reaches its temporary
     // folder through /var, a link).
     fn behind_a_link(name: &str) -> (PathBuf, PathBuf, StorageRootScope) {
-        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap()
-            .join(format!("forklift-pallet-utils-{}-{}", name, std::process::id()));
+        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!(
+            "forklift-pallet-utils-{}-{}",
+            name,
+            std::process::id()
+        ));
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let scope = StorageRootScope::enter(&root);
-        crate::util::warehouse_utils::mark_for_test(crate::util::warehouse_utils::WarehouseMode::Full);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         let outside = root.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("b"), b"not a head\n").unwrap();
@@ -8302,12 +10863,21 @@ mod re_checks_behind_a_link {
     fn the_damage_re_check_refuses_a_link_on_the_way() {
         let (root, at, _scope) = behind_a_link("re-check-damage");
 
-        for (name, damage) in [("a/b", RefDamage::Unreadable(b"not a head\n".to_vec())), ("a/c", RefDamage::Missing)] {
-            assert_eq!(require_damage(PalletNamespace::User, name, &damage), Err(RefUpdateError::Failed(format!(
-                "Refusing to change the damaged ref of pallet \"{}\": a link stands at \"{}\", a folder on the way to \
+        for (name, damage) in
+            [("a/b", RefDamage::Unreadable(b"not a head\n".to_vec())), ("a/c", RefDamage::Missing)]
+        {
+            assert_eq!(
+                require_damage(PalletNamespace::User, name, &damage),
+                Err(RefUpdateError::Failed(format!(
+                    "Refusing to change the damaged ref of pallet \"{}\": a link stands at \"{}\", a folder on the way to \
                 it, and no ref or copy is read through a link. Nothing was written. {}",
-                name, at.to_string_lossy(), STEP
-            ))), "{}", name);
+                    name,
+                    at.to_string_lossy(),
+                    STEP
+                ))),
+                "{}",
+                name
+            );
         }
 
         // A way that cannot be judged is no move of the ref either. Mutation: file the failed
@@ -8317,11 +10887,14 @@ mod re_checks_behind_a_link {
         std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o000)).unwrap();
         let judged = require_damage(PalletNamespace::User, "a/c", &RefDamage::Missing);
         std::fs::set_permissions(&pallets, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(judged, Err(RefUpdateError::Failed(format!(
-            "Could not judge whether the ref of pallet \"a/c\" stands: Error while reading \"{}\": Permission \
+        assert_eq!(
+            judged,
+            Err(RefUpdateError::Failed(format!(
+                "Could not judge whether the ref of pallet \"a/c\" stands: Error while reading \"{}\": Permission \
             denied (os error 13)",
-            at.to_string_lossy()
-        ))));
+                at.to_string_lossy()
+            )))
+        );
         let _ = file_utils::remove_dir_all(&root);
     }
 
@@ -8333,13 +10906,20 @@ mod re_checks_behind_a_link {
         let judged = format!("{}\n", tests::stub_parcel("head")).into_bytes();
         let path = get_pallet_ref_path(PalletNamespace::User, "a/m");
 
-        assert_eq!(mend_ref_copy(PalletNamespace::User, "a/m", &judged, &MetaCopyState::Absent), Err(CopyMendError::Refused(format!(
-            "Could not judge whether the ref of pallet \"a/m\" moved: Error while reading \"{}\": a link stands at \"{}\", a \
+        assert_eq!(
+            mend_ref_copy(PalletNamespace::User, "a/m", &judged, &MetaCopyState::Absent),
+            Err(CopyMendError::Refused(format!(
+                "Could not judge whether the ref of pallet \"a/m\" moved: Error while reading \"{}\": a link stands at \"{}\", a \
             folder on the way to it, and no ref or copy is read through a link",
-            path.to_string_lossy(), at.to_string_lossy()
-        ))));
+                path.to_string_lossy(),
+                at.to_string_lossy()
+            )))
+        );
         let copy = copy_durable_path(PalletNamespace::User, "a/m");
-        assert!(std::fs::symlink_metadata(copy.as_path()).is_err(), "nothing is written at the copy's path");
+        assert!(
+            std::fs::symlink_metadata(copy.as_path()).is_err(),
+            "nothing is written at the copy's path"
+        );
         let _ = file_utils::remove_dir_all(&root);
     }
 }

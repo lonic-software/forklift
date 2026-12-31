@@ -9,11 +9,11 @@
 //! that can race a session here is another test in *this* file — which `lock_session` below
 //! serializes.
 
-use std::sync::Mutex;
-use forklift_core::util::file_utils::{write_file_atomically, BulkStoreSession};
 use forklift_core::globals::StorageRootScope;
+use forklift_core::util::file_utils::{BulkStoreSession, write_file_atomically};
 use forklift_core::util::taint_utils;
 use forklift_core::util::taint_utils::DurablePath;
+use std::sync::Mutex;
 
 /// A scratch file under a temporary folder that is no warehouse's, as the write entries take it:
 /// through the escape, since no warehouse records it.
@@ -73,8 +73,11 @@ fn dropping_a_bulk_store_session_without_finish_publishes_nothing() {
 
     // No stray temp file survives the abort either.
     let leftovers: Vec<_> = std::fs::read_dir(&temp).unwrap().filter_map(|e| e.ok()).collect();
-    assert!(leftovers.is_empty(), "an aborted session must remove its staged temp files, found {:?}",
-        leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>());
+    assert!(
+        leftovers.is_empty(),
+        "an aborted session must remove its staged temp files, found {:?}",
+        leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>()
+    );
 
     // A fresh session can be opened immediately afterwards — the abort must fully release the
     // one-active-session slot.
@@ -108,7 +111,8 @@ fn writes_outside_any_session_are_unaffected_by_bulk_sessions() {
     assert!(outside_target.exists(), "a write outside any session must publish immediately");
     assert_eq!(std::fs::read(&outside_target).unwrap(), b"plain write");
 
-    let leftovers: Vec<_> = std::fs::read_dir(&temp).unwrap()
+    let leftovers: Vec<_> = std::fs::read_dir(&temp)
+        .unwrap()
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
         .collect();
@@ -137,7 +141,8 @@ fn a_failed_finish_removes_every_staged_temp_and_publishes_nothing() {
     write_file_atomically(&scratch_file(&target_a), b"alpha").unwrap();
     write_file_atomically(&scratch_file(&target_b), b"beta").unwrap();
 
-    let staged_temps: Vec<_> = std::fs::read_dir(&temp).unwrap()
+    let staged_temps: Vec<_> = std::fs::read_dir(&temp)
+        .unwrap()
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
         .collect();
@@ -150,12 +155,16 @@ fn a_failed_finish_removes_every_staged_temp_and_publishes_nothing() {
     // Neither write was published...
     assert!(!target_a.exists() && !target_b.exists(), "a failed finish must publish nothing");
     // ...and no temp file — sabotaged or not — is left behind.
-    let leftovers: Vec<_> = std::fs::read_dir(&temp).unwrap()
+    let leftovers: Vec<_> = std::fs::read_dir(&temp)
+        .unwrap()
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
         .collect();
-    assert!(leftovers.is_empty(), "a failed finish must remove every staged temp, found {:?}",
-        leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>());
+    assert!(
+        leftovers.is_empty(),
+        "a failed finish must remove every staged temp, found {:?}",
+        leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>()
+    );
 
     // The one-active-session slot must be released even after a failed finish.
     let session = BulkStoreSession::open().unwrap();
@@ -181,7 +190,9 @@ fn a_trailing_directory_sync_failure_through_bulk_store_session_records_a_taint(
     use std::os::unix::fs::PermissionsExt;
 
     if unsafe { libc::geteuid() } == 0 {
-        eprintln!("skipping: running as root, which bypasses the permission-based fault this test relies on");
+        eprintln!(
+            "skipping: running as root, which bypasses the permission-based fault this test relies on"
+        );
         return;
     }
 
@@ -217,8 +228,11 @@ fn a_trailing_directory_sync_failure_through_bulk_store_session_records_a_taint(
     assert!(target.exists(), "the rename itself must have landed before the directory sync failed");
 
     let state = taint_utils::read_taints(&forklift).unwrap();
-    assert!(state.recorded.contains(&std::path::PathBuf::from("objects/bb/b10c")),
-        "the batch's final path must be recorded as tainted, got {:?}", state.recorded);
+    assert!(
+        state.recorded.contains(&std::path::PathBuf::from("objects/bb/b10c")),
+        "the batch's final path must be recorded as tainted, got {:?}",
+        state.recorded
+    );
 
     forklift_core::util::file_utils::remove_dir_all(&root).ok();
 }
@@ -251,7 +265,10 @@ fn the_sealed_object_record_is_written_through_an_open_session() {
     // Finished: a compaction it had staged would land now, over the append made after it.
     session.finish().unwrap();
     let set = sealed_utils::read_sealed().unwrap();
-    assert!(set.contains(a) && set.contains(b), "the compaction and the appends around it all stand");
+    assert!(
+        set.contains(a) && set.contains(b),
+        "the compaction and the appends around it all stand"
+    );
 
     forklift_core::util::file_utils::remove_dir_all(&root).ok();
 }
@@ -262,7 +279,9 @@ fn a_pallet_removal_refuses_inside_a_session() {
     use forklift_core::enums::dir_entry_type::DirEntryType;
     use forklift_core::model::parcel::Parcel;
     use forklift_core::model::tree_item::TreeItem;
-    use forklift_core::util::pallet_utils::{self, PalletNamespace, RefPreconditions, RefUpdateError};
+    use forklift_core::util::pallet_utils::{
+        self, PalletNamespace, RefPreconditions, RefUpdateError,
+    };
 
     // A removal's records must be durable before the unlink, and a session would only stage them.
     let _guard = lock_session();
@@ -270,21 +289,41 @@ fn a_pallet_removal_refuses_inside_a_session() {
     let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let _scope = StorageRootScope::enter(&root);
-    forklift_core::util::warehouse_utils::prepare_warehouse(forklift_core::util::warehouse_utils::PrepareMode::Full).unwrap();
+    forklift_core::util::warehouse_utils::prepare_warehouse(
+        forklift_core::util::warehouse_utils::PrepareMode::Full,
+    )
+    .unwrap();
 
-    let mut tree = LooseObjectBuilder::build_tree(&TreeItem::new(String::new(), String::new(), DirEntryType::Tree));
+    let mut tree = LooseObjectBuilder::build_tree(&TreeItem::new(
+        String::new(),
+        String::new(),
+        DirEntryType::Tree,
+    ));
     tree.store().unwrap();
     let mut parcel = LooseObjectBuilder::build_parcel(&Parcel {
-        tree_hash: tree.hash.clone(), parents: Vec::new(), actions: Vec::new(), description: None,
+        tree_hash: tree.hash.clone(),
+        parents: Vec::new(),
+        actions: Vec::new(),
+        description: None,
     });
     parcel.store().unwrap();
     pallet_utils::update_pallet_head("main", None, &parcel.hash, &RefPreconditions::NONE).unwrap();
 
     let session = BulkStoreSession::open().unwrap();
-    let refused = pallet_utils::remove_pallet_head_in(PalletNamespace::User, "main", &parcel.hash, &RefPreconditions::NONE, None);
+    let refused = pallet_utils::remove_pallet_head_in(
+        PalletNamespace::User,
+        "main",
+        &parcel.hash,
+        &RefPreconditions::NONE,
+        None,
+    );
     drop(session);
 
-    assert!(matches!(&refused, Err(RefUpdateError::Failed(message)) if message.contains("bulk store session")), "{:?}", refused);
+    assert!(
+        matches!(&refused, Err(RefUpdateError::Failed(message)) if message.contains("bulk store session")),
+        "{:?}",
+        refused
+    );
     assert_eq!(pallet_utils::get_pallet_head("main").unwrap(), Some(parcel.hash.clone()));
 
     forklift_core::util::file_utils::remove_dir_all(&root).ok();

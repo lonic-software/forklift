@@ -53,8 +53,7 @@ impl BlobVersion {
     /// * `impl Fn(usize, &[u8]) -> Result<Blob, String>` - The object parser function.
     pub fn get_parser(&self) -> impl Fn(usize, &[u8]) -> Result<Blob, String> + '_ {
         let parser_fn = match self {
-            BlobVersion::V2024_09_04 =>
-                crate::parser::object::blob::version::v2024_09_04::parse,
+            BlobVersion::V2024_09_04 => crate::parser::object::blob::version::v2024_09_04::parse,
         };
 
         move |offset, content| parser_fn(offset, content)

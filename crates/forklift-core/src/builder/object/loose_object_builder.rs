@@ -18,7 +18,7 @@ use crate::util::{byte_utils, object_utils};
 pub struct LooseObjectBuilder {
     pub content: Vec<u8>,
     pub object_type: ObjectType,
-    pub hash: String
+    pub hash: String,
 }
 
 impl LooseObjectBuilder {
@@ -34,11 +34,7 @@ impl LooseObjectBuilder {
         let object = ParcelObjectBuilder::build_compact(parcel);
         let content = object.content;
 
-        builder
-            .write_header(content.len())
-            .write_content(content)
-            .generate_hash()
-            .build()
+        builder.write_header(content.len()).write_content(content).generate_hash().build()
     }
 
     // TODO: Move common code between build_* methods to a separate method.
@@ -55,11 +51,7 @@ impl LooseObjectBuilder {
         let object = BlobObjectBuilder::build(blob);
         let content = object.content;
 
-        builder
-            .write_header(content.len())
-            .write_content(content)
-            .generate_hash()
-            .build()
+        builder.write_header(content.len()).write_content(content).generate_hash().build()
     }
 
     /// Build a recipe object (the chunk index of a chunked large file).
@@ -74,11 +66,7 @@ impl LooseObjectBuilder {
         let object = RecipeObjectBuilder::build(recipe);
         let content = object.content;
 
-        builder
-            .write_header(content.len())
-            .write_content(content)
-            .generate_hash()
-            .build()
+        builder.write_header(content.len()).write_content(content).generate_hash().build()
     }
 
     /// Build a chunk object (a leaf byte-range of a chunked large file).
@@ -93,11 +81,7 @@ impl LooseObjectBuilder {
         let object = ChunkObjectBuilder::build(chunk);
         let content = object.content;
 
-        builder
-            .write_header(content.len())
-            .write_content(content)
-            .generate_hash()
-            .build()
+        builder.write_header(content.len()).write_content(content).generate_hash().build()
     }
 
     /// Build a tree object.
@@ -112,11 +96,7 @@ impl LooseObjectBuilder {
         let object = TreeObjectBuilder::build(tree);
         let content = object.content;
 
-        builder
-            .write_header(content.len())
-            .write_content(content)
-            .generate_hash()
-            .build()
+        builder.write_header(content.len()).write_content(content).generate_hash().build()
     }
 
     /// Create a new - EMPTY - object builder.
@@ -127,11 +107,7 @@ impl LooseObjectBuilder {
     /// # Returns
     /// The new object builder.
     fn new(object_type: ObjectType) -> LooseObjectBuilder {
-        LooseObjectBuilder {
-            content: Vec::new(),
-            object_type,
-            hash: String::new()
-        }
+        LooseObjectBuilder { content: Vec::new(), object_type, hash: String::new() }
     }
 
     /// Write the header into the contents of the object.
@@ -165,7 +141,6 @@ impl LooseObjectBuilder {
         self
     }
 
-
     /// Generate the hash of the object.
     ///
     /// # Returns
@@ -181,10 +156,6 @@ impl LooseObjectBuilder {
     /// # Returns
     /// The built object.
     fn build(self) -> LooseObject {
-        LooseObject {
-            content: self.content,
-            object_type: self.object_type,
-            hash: self.hash
-        }
+        LooseObject { content: self.content, object_type: self.object_type, hash: self.hash }
     }
 }

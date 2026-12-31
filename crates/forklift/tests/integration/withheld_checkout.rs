@@ -26,7 +26,11 @@ struct Warehouse {
 
 impl Warehouse {
     fn new(name: &str) -> Warehouse {
-        let base = std::env::temp_dir().join(format!("forklift-withheld-checkout-{}-{}", name, std::process::id()));
+        let base = std::env::temp_dir().join(format!(
+            "forklift-withheld-checkout-{}-{}",
+            name,
+            std::process::id()
+        ));
         let root = base.join("warehouse");
         let home = base.join("home");
         let _ = file_utils::remove_dir_all(&base);
@@ -87,7 +91,10 @@ impl Warehouse {
             .unwrap()
             .to_string();
 
-        std::fs::read_to_string(self.root.join(".forklift").join("pallets").join(pallet)).unwrap().trim().to_string()
+        std::fs::read_to_string(self.root.join(".forklift").join("pallets").join(pallet))
+            .unwrap()
+            .trim()
+            .to_string()
     }
 
     fn delete_object(&self, hash: &str) {
@@ -116,9 +123,19 @@ impl Warehouse {
 
 /// The paths a stocktake list names, sorted.
 fn paths(list: &serde_json::Value) -> Vec<String> {
-    let mut paths: Vec<String> = list.as_array().map(|items| items.iter().map(|item| {
-        item.as_str().map(str::to_string).unwrap_or_else(|| item["path"].as_str().unwrap().to_string())
-    }).collect()).unwrap_or_default();
+    let mut paths: Vec<String> = list
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| item["path"].as_str().unwrap().to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     paths.sort();
 
     paths
@@ -126,9 +143,20 @@ fn paths(list: &serde_json::Value) -> Vec<String> {
 
 /// The `(kind, path)` pairs a stocktake list of changes names, sorted.
 fn changes(list: &serde_json::Value) -> Vec<(String, String)> {
-    let mut changes: Vec<(String, String)> = list.as_array().map(|items| items.iter().map(|item| {
-        (item["kind"].as_str().unwrap().to_string(), item["path"].as_str().unwrap().to_string())
-    }).collect()).unwrap_or_default();
+    let mut changes: Vec<(String, String)> = list
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    (
+                        item["kind"].as_str().unwrap().to_string(),
+                        item["path"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     changes.sort();
 
     changes
@@ -146,12 +174,20 @@ fn withheld_feature(name: &str) -> (Warehouse, String) {
     let warehouse = Warehouse::new(name);
     warehouse.stack_files(&[("a.txt", "a\n"), ("film.mkv", OLD_FILM)], "main");
     warehouse.run_ok(&["pallet", "create", "feature"]);
-    let feature = warehouse.stack_files(&[("film.mkv", WITHHELD_FILM), ("extra/new.bin", "withheld new\n")], "feature");
+    let feature = warehouse.stack_files(
+        &[("film.mkv", WITHHELD_FILM), ("extra/new.bin", "withheld new\n")],
+        "feature",
+    );
     warehouse.run_ok(&["shift", "main"]);
 
     warehouse.scoped(|| {
         let withheld = [file_hash(&feature, "film.mkv"), file_hash(&feature, "extra/new.bin")];
-        unavailable::record(withheld.iter().map(|hash| (hash.clone(), "Withheld by the remote's host.".to_string()))).unwrap();
+        unavailable::record(
+            withheld
+                .iter()
+                .map(|hash| (hash.clone(), "Withheld by the remote's host.".to_string())),
+        )
+        .unwrap();
         for hash in &withheld {
             warehouse.delete_object(hash);
         }
@@ -174,26 +210,38 @@ fn a_head_move_leaves_unavailable_content_out_and_the_bay_clean() {
     assert_eq!(std::fs::read_to_string(warehouse.root.join("film.mkv")).unwrap(), OLD_FILM);
 
     warehouse.run_ok(&["shift", "feature"]);
-    assert!(!warehouse.exists("film.mkv"), "the changed file's old bytes are removed, not left under the new hash");
+    assert!(
+        !warehouse.exists("film.mkv"),
+        "the changed file's old bytes are removed, not left under the new hash"
+    );
     assert!(!warehouse.exists("extra/new.bin"), "the new file is not written");
     assert_eq!(std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(), "a\n");
 
     let report = warehouse.stocktake();
     assert_eq!(paths(&report["unavailable"]), ["extra/new.bin", "film.mkv"], "{}", report);
-    assert_eq!((&report["unavailable_count"], &report["staged_count"], &report["unstaged_count"]),
-        (&2.into(), &0.into(), &0.into()), "{}", report);
+    assert_eq!(
+        (&report["unavailable_count"], &report["staged_count"], &report["unstaged_count"]),
+        (&2.into(), &0.into(), &0.into()),
+        "{}",
+        report
+    );
 
     let human = warehouse.run_ok(&["stocktake"]);
     let human = String::from_utf8_lossy(&human.stdout);
     assert!(human.contains("Not checked out") && human.contains("film.mkv"), "{}", human);
 
-    let summary: serde_json::Value = serde_json::from_slice(&warehouse.run_ok(&["stocktake", "--summary", "--json"]).stdout).unwrap();
+    let summary: serde_json::Value =
+        serde_json::from_slice(&warehouse.run_ok(&["stocktake", "--summary", "--json"]).stdout)
+            .unwrap();
     assert_eq!(summary["data"]["unavailable_count"], 2, "{}", summary);
     assert!(summary["data"].get("unavailable").is_none(), "--summary drops the list: {}", summary);
 
     warehouse.run_ok(&["shift", "main"]);
     assert_eq!(std::fs::read_to_string(warehouse.root.join("film.mkv")).unwrap(), OLD_FILM);
-    assert!(warehouse.stocktake().get("unavailable_count").is_none(), "nothing is unavailable on main");
+    assert!(
+        warehouse.stocktake().get("unavailable_count").is_none(),
+        "nothing is unavailable on main"
+    );
 
     warehouse.run_ok(&["shift", "feature"]);
     assert!(!warehouse.exists("film.mkv"));
@@ -217,7 +265,12 @@ fn a_load_and_a_stack_keep_a_file_not_checked_out() {
     warehouse.write("b.txt", "b\n");
     warehouse.run_ok(&["load", "."]);
     let report = warehouse.stocktake();
-    assert_eq!(changes(&report["staged"]), [("added".to_string(), "b.txt".to_string())], "{}", report);
+    assert_eq!(
+        changes(&report["staged"]),
+        [("added".to_string(), "b.txt".to_string())],
+        "{}",
+        report
+    );
     assert_eq!(paths(&report["unavailable"]), ["extra/new.bin", "film.mkv"], "{}", report);
 
     let healed = warehouse.run_ok(&["heal", "--json"]);
@@ -228,7 +281,12 @@ fn a_load_and_a_stack_keep_a_file_not_checked_out() {
     let head = warehouse.head();
     warehouse.scoped(|| {
         for path in ["film.mkv", "extra/new.bin"] {
-            assert_eq!(file_hash(&head, path), file_hash(&feature, path), "{} is named as the head named it", path);
+            assert_eq!(
+                file_hash(&head, path),
+                file_hash(&feature, path),
+                "{} is named as the head named it",
+                path
+            );
         }
     });
     warehouse.run_ok(&["audit"]);
@@ -252,7 +310,12 @@ fn unload_restore_and_park_keep_a_file_not_checked_out() {
     warehouse.run_ok(&["unload", "."]);
     let report = warehouse.stocktake();
     assert_eq!(paths(&report["unavailable"]), unavailable, "{}", report);
-    assert_eq!(changes(&report["unstaged"]), [("modified".to_string(), "a.txt".to_string())], "{}", report);
+    assert_eq!(
+        changes(&report["unstaged"]),
+        [("modified".to_string(), "a.txt".to_string())],
+        "{}",
+        report
+    );
 
     let restored = warehouse.run_ok(&["restore", ".", "--confirm"]);
     let restored = String::from_utf8_lossy(&restored.stdout);
@@ -268,7 +331,12 @@ fn unload_restore_and_park_keep_a_file_not_checked_out() {
     warehouse.run_ok(&["park", "pop"]);
     let report = warehouse.stocktake();
     assert_eq!(paths(&report["unavailable"]), unavailable, "{}", report);
-    assert_eq!(changes(&report["staged"]), [("modified".to_string(), "a.txt".to_string())], "{}", report);
+    assert_eq!(
+        changes(&report["staged"]),
+        [("modified".to_string(), "a.txt".to_string())],
+        "{}",
+        report
+    );
 }
 
 /// A file put at a path not checked out is loaded as a change at its own hash, never taken for the
@@ -289,7 +357,12 @@ fn a_file_put_back_a_removal_and_a_directory_end_a_file_not_checked_out() {
     warehouse.run_ok(&["load", "."]);
     let report = warehouse.stocktake();
     assert!(report.get("unavailable").is_none(), "{}", report);
-    assert_eq!(changes(&report["staged"]), [("modified".to_string(), "extra/new.bin".to_string())], "{}", report);
+    assert_eq!(
+        changes(&report["staged"]),
+        [("modified".to_string(), "extra/new.bin".to_string())],
+        "{}",
+        report
+    );
 
     warehouse.scoped(|| {
         let film = file_hash(&feature, "film.mkv");
@@ -304,16 +377,25 @@ fn a_file_put_back_a_removal_and_a_directory_end_a_file_not_checked_out() {
     warehouse.run_ok(&["remove", "film.mkv"]);
     warehouse.write("extra/new.bin/inner.txt", "a directory now\n");
     let report = warehouse.stocktake();
-    assert!(changes(&report["unstaged"]).contains(&("removed".to_string(), "extra/new.bin".to_string())),
-        "stocktake shows the removal the load will stage: {}", report);
+    assert!(
+        changes(&report["unstaged"])
+            .contains(&("removed".to_string(), "extra/new.bin".to_string())),
+        "stocktake shows the removal the load will stage: {}",
+        report
+    );
     warehouse.run_ok(&["load", "."]);
     let report = warehouse.stocktake();
     assert!(report.get("unavailable").is_none(), "{}", report);
-    assert_eq!(changes(&report["staged"]), [
-        ("added".to_string(), "extra/new.bin/inner.txt".to_string()),
-        ("removed".to_string(), "extra/new.bin".to_string()),
-        ("removed".to_string(), "film.mkv".to_string()),
-    ], "{}", report);
+    assert_eq!(
+        changes(&report["staged"]),
+        [
+            ("added".to_string(), "extra/new.bin/inner.txt".to_string()),
+            ("removed".to_string(), "extra/new.bin".to_string()),
+            ("removed".to_string(), "film.mkv".to_string()),
+        ],
+        "{}",
+        report
+    );
 }
 
 /// A soft reset keeps an entry not checked out staged while the head moves back past the parcel
@@ -326,7 +408,10 @@ fn a_soft_reset_restacks_a_file_not_checked_out() {
     let (warehouse, feature) = withheld_feature("undo");
 
     warehouse.run_ok(&["undo"]);
-    assert!(!warehouse.exists("film.mkv"), "undoing the shift back to main leaves the file out again");
+    assert!(
+        !warehouse.exists("film.mkv"),
+        "undoing the shift back to main leaves the file out again"
+    );
     warehouse.run_ok(&["undo"]);
     assert_ne!(warehouse.head(), feature, "the stack that named the withheld content is undone");
     assert!(!warehouse.exists("film.mkv") && !warehouse.exists("extra/new.bin"));
@@ -335,7 +420,12 @@ fn a_soft_reset_restacks_a_file_not_checked_out() {
     let head = warehouse.head();
     warehouse.scoped(|| {
         for path in ["film.mkv", "extra/new.bin"] {
-            assert_eq!(file_hash(&head, path), file_hash(&feature, path), "{} is named as before", path);
+            assert_eq!(
+                file_hash(&head, path),
+                file_hash(&feature, path),
+                "{} is named as before",
+                path
+            );
         }
     });
     assert_eq!(paths(&warehouse.stocktake()["unavailable"]), ["extra/new.bin", "film.mkv"]);
@@ -366,29 +456,47 @@ fn a_file_put_back_is_a_change_and_a_file_over_a_directory_ends_its_entries() {
     warehouse.run_ok(&["shift", "feature"]);
     warehouse.write("extra", "a file now\n");
     let report = warehouse.stocktake();
-    assert!(changes(&report["unstaged"]).contains(&("removed".to_string(), "extra/new.bin".to_string())),
-        "stocktake shows the removal the load will stage: {}", report);
+    assert!(
+        changes(&report["unstaged"])
+            .contains(&("removed".to_string(), "extra/new.bin".to_string())),
+        "stocktake shows the removal the load will stage: {}",
+        report
+    );
     warehouse.run_ok(&["load", "."]);
     let report = warehouse.stocktake();
     assert_eq!(paths(&report["unavailable"]), ["film.mkv"], "{}", report);
-    assert_eq!(changes(&report["staged"]), [
-        ("added".to_string(), "extra".to_string()),
-        ("removed".to_string(), "extra/new.bin".to_string()),
-    ], "{}", report);
+    assert_eq!(
+        changes(&report["staged"]),
+        [
+            ("added".to_string(), "extra".to_string()),
+            ("removed".to_string(), "extra/new.bin".to_string()),
+        ],
+        "{}",
+        report
+    );
 
     let (warehouse, _) = withheld_feature("ignored-dir");
     warehouse.run_ok(&["shift", "feature"]);
     warehouse.write(".forkliftignore", "film.mkv/\n");
     warehouse.write("film.mkv/build.log", "ignored\n");
     let report = warehouse.stocktake();
-    assert!(changes(&report["unstaged"]).contains(&("removed".to_string(), "film.mkv".to_string())), "{}", report);
+    assert!(
+        changes(&report["unstaged"]).contains(&("removed".to_string(), "film.mkv".to_string())),
+        "{}",
+        report
+    );
     warehouse.run_ok(&["load", "."]);
     let report = warehouse.stocktake();
     assert_eq!(paths(&report["unavailable"]), ["extra/new.bin"], "{}", report);
-    assert_eq!(changes(&report["staged"]), [
-        ("added".to_string(), ".forkliftignore".to_string()),
-        ("removed".to_string(), "film.mkv".to_string()),
-    ], "{}", report);
+    assert_eq!(
+        changes(&report["staged"]),
+        [
+            ("added".to_string(), ".forkliftignore".to_string()),
+            ("removed".to_string(), "film.mkv".to_string()),
+        ],
+        "{}",
+        report
+    );
 }
 
 /// A directory restore writes a file not checked out once the store holds its content again, and
@@ -444,17 +552,32 @@ fn diverged_feature(name: &str) -> (Warehouse, String) {
 /// film is gone rather than left under the new hash, both are staged `Unavailable`, and the bay
 /// is clean at a head naming their hashes.
 fn assert_merged_without_the_withheld_files(warehouse: &Warehouse, feature: &str) {
-    assert!(!warehouse.exists("film.mkv"), "the changed file's old bytes are removed, not left under the new hash");
+    assert!(
+        !warehouse.exists("film.mkv"),
+        "the changed file's old bytes are removed, not left under the new hash"
+    );
     assert!(!warehouse.exists("extra/new.bin"), "the new file is not written");
     assert_eq!(std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(), "a on main\n");
 
     let report = warehouse.stocktake();
     assert_eq!(paths(&report["unavailable"]), ["extra/new.bin", "film.mkv"], "{}", report);
-    assert_eq!((&report["staged_count"], &report["unstaged_count"]), (&0.into(), &0.into()), "{}", report);
+    assert_eq!(
+        (&report["staged_count"], &report["unstaged_count"]),
+        (&0.into(), &0.into()),
+        "{}",
+        report
+    );
 
     let head = warehouse.head();
-    warehouse.scoped(|| for path in ["film.mkv", "extra/new.bin"] {
-        assert_eq!(file_hash(&head, path), file_hash(feature, path), "the merged head names their {}", path);
+    warehouse.scoped(|| {
+        for path in ["film.mkv", "extra/new.bin"] {
+            assert_eq!(
+                file_hash(&head, path),
+                file_hash(feature, path),
+                "the merged head names their {}",
+                path
+            );
+        }
     });
 }
 
@@ -493,13 +616,30 @@ fn a_merge_that_must_read_withheld_content_refuses_content_withheld() {
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["error"]["code"], "content_withheld", "{}", report);
         assert_eq!(report["error"]["details"]["path"], "film.mkv", "{}", report);
-        assert_eq!(report["error"]["details"]["statement"], "Withheld by the remote's host.", "{}", report);
+        assert_eq!(
+            report["error"]["details"]["statement"], "Withheld by the remote's host.",
+            "{}",
+            report
+        );
         let next_step = report["error"]["next_step"].as_str().unwrap_or_default();
-        assert!(next_step.contains("this pallet's own change to it taken out") && next_step.contains("the merge leaves the file out"), "{}", report);
+        assert!(
+            next_step.contains("this pallet's own change to it taken out")
+                && next_step.contains("the merge leaves the file out"),
+            "{}",
+            report
+        );
 
-        assert_eq!(std::fs::read_to_string(warehouse.root.join("film.mkv")).unwrap(), "the film on main\n");
+        assert_eq!(
+            std::fs::read_to_string(warehouse.root.join("film.mkv")).unwrap(),
+            "the film on main\n"
+        );
         let report = warehouse.stocktake();
-        assert_eq!((&report["staged_count"], &report["unstaged_count"]), (&0.into(), &0.into()), "{}", report);
+        assert_eq!(
+            (&report["staged_count"], &report["unstaged_count"]),
+            (&0.into(), &0.into()),
+            "{}",
+            report
+        );
         assert!(!warehouse.run(&["abort"]).status.success(), "nothing is in progress to abort");
     }
 
@@ -515,12 +655,20 @@ fn a_merge_that_must_read_withheld_content_refuses_content_withheld() {
     warehouse.run_ok(&["shift", "feature"]);
     let output = warehouse.run(&["consolidate", "main", "--json"]);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!((output.status.code(), &report["error"]["code"]), (Some(51), &"content_withheld".into()), "{}", report);
+    assert_eq!(
+        (output.status.code(), &report["error"]["code"]),
+        (Some(51), &"content_withheld".into()),
+        "{}",
+        report
+    );
     let next_step = report["error"]["next_step"].as_str().unwrap_or_default();
     assert!(next_step.contains("the merge takes the other side's version"), "{}", report);
     warehouse.stack_files(&[("film.mkv", OLD_FILM)], "feature takes its change out");
     warehouse.run_ok(&["consolidate", "main"]);
-    assert_eq!(std::fs::read_to_string(warehouse.root.join("film.mkv")).unwrap(), "the film on main\n");
+    assert_eq!(
+        std::fs::read_to_string(warehouse.root.join("film.mkv")).unwrap(),
+        "the film on main\n"
+    );
 }
 
 /// A conflict over content left out refuses too: putting their withheld version back where we
@@ -536,7 +684,12 @@ fn a_conflict_over_withheld_content_refuses_content_withheld() {
     let refused = |warehouse: &Warehouse, args: &[&str]| -> String {
         let output = warehouse.run(&[args, &["--json"]].concat());
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!((output.status.code(), &report["error"]["code"]), (Some(51), &"content_withheld".into()), "{}", report);
+        assert_eq!(
+            (output.status.code(), &report["error"]["code"]),
+            (Some(51), &"content_withheld".into()),
+            "{}",
+            report
+        );
         assert_eq!(report["error"]["details"]["path"], "film.mkv", "{}", report);
         report["error"]["next_step"].as_str().unwrap_or_default().to_string()
     };
@@ -546,7 +699,12 @@ fn a_conflict_over_withheld_content_refuses_content_withheld() {
     warehouse.run_ok(&["stack", "-m", "main deletes the film"]);
     let before = warehouse.stocktake();
     let next_step = refused(&warehouse, &["consolidate", "feature"]);
-    assert!(next_step.contains("this pallet's deletion of it taken out") && next_step.contains("the merge leaves the file out"), "{}", next_step);
+    assert!(
+        next_step.contains("this pallet's deletion of it taken out")
+            && next_step.contains("the merge leaves the file out"),
+        "{}",
+        next_step
+    );
     assert_eq!(warehouse.stocktake(), before, "the merge changed nothing");
     // The way out it names: with the film put back as it was, the merge leaves their film out.
     warehouse.stack_files(&[("film.mkv", OLD_FILM)], "main puts the film back");
@@ -586,22 +744,37 @@ fn a_merge_whose_base_is_withheld_names_matching_theirs() {
 
     warehouse.scoped(|| {
         let withheld = file_hash(&base, "film.mkv");
-        unavailable::record([(withheld.clone(), "Withheld by the remote's host.".to_string())]).unwrap();
+        unavailable::record([(withheld.clone(), "Withheld by the remote's host.".to_string())])
+            .unwrap();
         warehouse.delete_object(&withheld);
     });
 
     let output = warehouse.run(&["consolidate", "feature", "--json"]);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!((output.status.code(), &report["error"]["code"]), (Some(51), &"content_withheld".into()), "{}", report);
+    assert_eq!(
+        (output.status.code(), &report["error"]["code"]),
+        (Some(51), &"content_withheld".into()),
+        "{}",
+        report
+    );
     let next_step = report["error"]["next_step"].as_str().unwrap_or_default();
     assert!(next_step.contains("made the same as the other side's version"), "{}", report);
-    assert_eq!(std::fs::read_to_string(warehouse.root.join("film.mkv")).unwrap(), "the film on main\n");
+    assert_eq!(
+        std::fs::read_to_string(warehouse.root.join("film.mkv")).unwrap(),
+        "the film on main\n"
+    );
 
     // The way out it names: main's film made the same as feature's, and the merge goes through.
     let theirs = warehouse.run_ok(&["show", "feature:film.mkv"]);
-    warehouse.stack_files(&[("film.mkv", &String::from_utf8_lossy(&theirs.stdout))], "main takes feature's film");
+    warehouse.stack_files(
+        &[("film.mkv", &String::from_utf8_lossy(&theirs.stdout))],
+        "main takes feature's film",
+    );
     warehouse.run_ok(&["consolidate", "feature"]);
-    assert_eq!(std::fs::read_to_string(warehouse.root.join("film.mkv")).unwrap(), "the film on feature\n");
+    assert_eq!(
+        std::fs::read_to_string(warehouse.root.join("film.mkv")).unwrap(),
+        "the film on feature\n"
+    );
 }
 
 /// `consolidate feature` into `main`, stopped at a conflict over `a.txt` (both sides changed it),
@@ -614,7 +787,10 @@ fn merge_stopped_at_a_conflict(name: &str) -> (Warehouse, String) {
     warehouse.stack_files(&[("a.txt", "a on main\n")], "main changes a");
 
     let output = warehouse.run_ok(&["consolidate", "feature"]);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("conflict: a.txt"), "the merge stops at the conflict over a.txt");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("conflict: a.txt"),
+        "the merge stops at the conflict over a.txt"
+    );
     assert!(!warehouse.exists("film.mkv"), "the merge left their film out");
 
     (warehouse, feature)
@@ -628,7 +804,12 @@ fn assert_aborted_to_main(warehouse: &Warehouse) {
 
     let report = warehouse.stocktake();
     assert!(report.get("unavailable_count").is_none(), "{}", report);
-    assert_eq!((&report["staged_count"], &report["unstaged_count"]), (&0.into(), &0.into()), "{}", report);
+    assert_eq!(
+        (&report["staged_count"], &report["unstaged_count"]),
+        (&0.into(), &0.into()),
+        "{}",
+        report
+    );
 }
 
 /// Aborting a merge that stopped at a conflict puts back our version of a file it left out,
@@ -652,7 +833,12 @@ fn an_abort_puts_back_a_file_the_merge_left_out() {
     assert!(!warehouse.exists("extra/new.bin"));
     let report = warehouse.stocktake();
     assert!(report.get("unavailable_count").is_none(), "{}", report);
-    assert_eq!(changes(&report["staged"]), [("added".to_string(), "copy/film.mkv".to_string())], "the load is carried: {}", report);
+    assert_eq!(
+        changes(&report["staged"]),
+        [("added".to_string(), "copy/film.mkv".to_string())],
+        "the load is carried: {}",
+        report
+    );
     assert_eq!(report["unstaged_count"], 0, "{}", report);
 
     let (warehouse, _) = merge_stopped_at_a_conflict("abort-ours-back");
@@ -672,7 +858,8 @@ fn an_abort_over_content_withheld_since_the_merge_asks_to_confirm() {
     let (warehouse, feature) = merge_stopped_at_a_conflict("abort-withheld-since");
     warehouse.scoped(|| {
         let their_a = file_hash(&feature, "a.txt");
-        unavailable::record([(their_a.clone(), "Withheld by the remote's host.".to_string())]).unwrap();
+        unavailable::record([(their_a.clone(), "Withheld by the remote's host.".to_string())])
+            .unwrap();
         warehouse.delete_object(&their_a);
     });
 
@@ -695,13 +882,25 @@ fn a_resolved_merge_keeps_the_files_it_left_out() {
     warehouse.stack_files(&[("a.txt", "a resolved\n")], "merge feature");
 
     let head = warehouse.head();
-    warehouse.scoped(|| for path in ["film.mkv", "extra/new.bin"] {
-        assert_eq!(file_hash(&head, path), file_hash(&feature, path), "the merged head names their {}", path);
+    warehouse.scoped(|| {
+        for path in ["film.mkv", "extra/new.bin"] {
+            assert_eq!(
+                file_hash(&head, path),
+                file_hash(&feature, path),
+                "the merged head names their {}",
+                path
+            );
+        }
     });
     assert!(!warehouse.exists("film.mkv") && !warehouse.exists("extra/new.bin"));
     let report = warehouse.stocktake();
     assert_eq!(paths(&report["unavailable"]), ["extra/new.bin", "film.mkv"], "{}", report);
-    assert_eq!((&report["staged_count"], &report["unstaged_count"]), (&0.into(), &0.into()), "{}", report);
+    assert_eq!(
+        (&report["staged_count"], &report["unstaged_count"]),
+        (&0.into(), &0.into()),
+        "{}",
+        report
+    );
 }
 
 /// A read that needs the bytes of a file not checked out refuses `content_withheld`, carrying the
@@ -718,18 +917,26 @@ fn a_read_of_a_file_not_checked_out_refuses_content_withheld() {
     let withheld = warehouse.scoped(|| file_hash(&feature, "film.mkv"));
     warehouse.run_ok(&["shift", "feature"]);
 
-    let reads: [&[&str]; 3] = [
-        &["show", "feature:film.mkv"],
-        &["blame", "film.mkv"],
-        &["restore", "film.mkv"],
-    ];
+    let reads: [&[&str]; 3] =
+        [&["show", "feature:film.mkv"], &["blame", "film.mkv"], &["restore", "film.mkv"]];
     for args in reads {
         let output = warehouse.run(&[args, &["--json"]].concat());
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
-        assert_eq!(output.status.code(), Some(51), "{:?}: {}{}", args, report, String::from_utf8_lossy(&output.stderr));
+        assert_eq!(
+            output.status.code(),
+            Some(51),
+            "{:?}: {}{}",
+            args,
+            report,
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert_eq!(report["error"]["code"], "content_withheld", "{:?}: {}", args, report);
         assert_eq!(report["error"]["details"]["hash"], withheld.as_str(), "{:?}: {}", args, report);
-        assert_eq!(report["error"]["details"]["statement"], "Withheld by the remote's host.", "{:?}: {}", args, report);
+        assert_eq!(
+            report["error"]["details"]["statement"], "Withheld by the remote's host.",
+            "{:?}: {}",
+            args, report
+        );
     }
 
     let diff = warehouse.run(&["diff", "main", "feature", "film.mkv"]);
@@ -747,8 +954,18 @@ fn a_read_of_a_file_not_checked_out_refuses_content_withheld() {
     std::fs::write(warehouse.root.join("film.mkv"), WITHHELD_FILM).unwrap();
     warehouse.run_ok(&["load", "film.mkv"]);
     let report = warehouse.stocktake();
-    assert_eq!(paths(&report["unavailable"]), ["extra/new.bin"], "the loaded file is checked out again: {}", report);
-    assert_eq!((&report["staged_count"], &report["unstaged_count"]), (&0.into(), &0.into()), "{}", report);
+    assert_eq!(
+        paths(&report["unavailable"]),
+        ["extra/new.bin"],
+        "the loaded file is checked out again: {}",
+        report
+    );
+    assert_eq!(
+        (&report["staged_count"], &report["unstaged_count"]),
+        (&0.into(), &0.into()),
+        "{}",
+        report
+    );
     let shown = warehouse.run_ok(&["show", "feature:film.mkv"]);
     assert_eq!(String::from_utf8_lossy(&shown.stdout), WITHHELD_FILM);
 }

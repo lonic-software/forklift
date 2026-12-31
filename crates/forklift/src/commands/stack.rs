@@ -1,10 +1,10 @@
-use serde::Serialize;
+use crate::output::{self, CommandOutput};
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::util::pallet_utils::RefUpdateError;
 use forklift_core::util::stack_utils::{self, StackError};
 use forklift_core::util::stocktake_utils::{self, ChangeKind};
 use forklift_core::util::{cherry_pick_utils, merge_utils, object_utils};
-use crate::output::{self, CommandOutput};
+use serde::Serialize;
 
 /// Handle the stack command (git's "commit"):
 /// build tree objects from the inventory, create a parcel pointing at them (with the
@@ -32,7 +32,9 @@ pub async fn handle_command(message: Option<String>) -> Result<(), String> {
         Err(StackError::HeadWrite { error: RefUpdateError::Moved(moved), .. }) => {
             let pallet = moved.reference.to_wire();
 
-            return Err(moved_under_merge(&pallet, moved.found.as_deref()).await?.unwrap_or(moved.behind_refusal().into()));
+            return Err(moved_under_merge(&pallet, moved.found.as_deref())
+                .await?
+                .unwrap_or(moved.behind_refusal().into()));
         }
         Err(StackError::Behind { pallet, base, head }) => {
             if let Some(refusal) = moved_under_merge(&pallet, head.as_deref()).await? {
@@ -77,7 +79,9 @@ async fn moved_under_merge(pallet: &str, found: Option<&str>) -> Result<Option<S
 
     // No head at all is not another bay's move: the ref was lost or damaged, and heal rebuilds it.
     if found.is_none() {
-        return Ok(Some(forklift_core::util::pallet_utils::ref_lost_refusal(pallet, &base, "stacked").into()));
+        return Ok(Some(
+            forklift_core::util::pallet_utils::ref_lost_refusal(pallet, &base, "stacked").into(),
+        ));
     }
 
     let left = match left_untracked(&base).await {
@@ -96,10 +100,7 @@ async fn moved_under_merge(pallet: &str, found: Option<&str>) -> Result<Option<S
     let way_out = format!(
         "To redo it on the new head: abort it ({}); discard its output with \"forklift unload .\" \
         and then \"forklift restore --confirm .\";{} catch up with \"forklift shift {}\"; then {}.",
-        abort,
-        left,
-        pallet,
-        again
+        abort, left, pallet, again
     );
 
     // The bay is behind its pallet, as for any stack; the way out starts with the abort, since
@@ -125,7 +126,8 @@ async fn moved_under_merge(pallet: &str, found: Option<&str>) -> Result<Option<S
 async fn left_untracked(base: &str) -> Result<Vec<String>, String> {
     let tree = object_utils::load_parcel(base)?.tree_hash;
 
-    Ok(stocktake_utils::collect_staged_changes(Some(&tree)).await?
+    Ok(stocktake_utils::collect_staged_changes(Some(&tree))
+        .await?
         .into_iter()
         .filter(|change| matches!(change.kind, ChangeKind::Added | ChangeKind::Moved))
         .map(|change| change.path)
@@ -146,21 +148,18 @@ impl CommandOutput for Stacked {
     }
 }
 
-
 /// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
 #[cfg(feature = "docgen")]
 pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<Stacked>(),
-    ]
+    vec![crate::docgen::OutputSchema::of::<Stacked>()]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forklift_core::util::pallet_utils;
     use crate::commands::{consolidate, load, pick};
     use crate::test_support::{self, Warehouse};
+    use forklift_core::util::pallet_utils;
 
     #[test]
     fn a_stack_completing_a_merge_from_a_bay_behind_its_pallet_is_refused_and_keeps_the_merge() {
@@ -171,7 +170,11 @@ mod tests {
         let our_tree = test_support::store_tree("a.txt", b"ours\n");
         let our_head = test_support::store_parcel(&our_tree, &[&base]);
         let their_head = test_support::store_parcel(
-            &test_support::store_files(&[("a.txt", b"theirs\n"), ("new.txt", b"new\n"), ("both.txt", b"both\n")]),
+            &test_support::store_files(&[
+                ("a.txt", b"theirs\n"),
+                ("new.txt", b"new\n"),
+                ("both.txt", b"both\n"),
+            ]),
             &[&base],
         );
         // The other bay's parcel holds one of the files the merge adds: `restore` tracks it again.
@@ -180,9 +183,25 @@ mod tests {
             &[&our_head],
         );
 
-        pallet_utils::update_pallet_head("main", None, &our_head, &pallet_utils::RefPreconditions::NONE).unwrap();
-        pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(our_head.clone()))).unwrap();
-        pallet_utils::update_pallet_head("feature", None, &their_head, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &our_head,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+        pallet_utils::write_position(&pallet_utils::BayPosition::new(
+            "main",
+            Some(our_head.clone()),
+        ))
+        .unwrap();
+        pallet_utils::update_pallet_head(
+            "feature",
+            None,
+            &their_head,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         test_support::check_out(&our_tree);
 
         // A conflicted merge, resolved and loaded by hand.
@@ -192,28 +211,50 @@ mod tests {
         test_support::block_on(load::handle_command("a.txt")).unwrap();
 
         // Another bay stacks on "main" before the merge is completed.
-        pallet_utils::update_pallet_head("main", Some(&our_head), &elsewhere, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            Some(&our_head),
+            &elsewhere,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         // The bay is behind "main" now, so the merge is refused before anything is written, with
         // the way out: abort, discard, delete what restore leaves untracked, catch up, merge again.
         let error = test_support::block_on(handle_command(None))
             .expect_err("completing a merge over a moved pallet must be refused");
-        assert!(error.contains("consolidation is kept") && error.contains("forklift shift main"), "{}", error);
+        assert!(
+            error.contains("consolidation is kept") && error.contains("forklift shift main"),
+            "{}",
+            error
+        );
         assert!(error.contains(&our_head) && error.contains(&elsewhere), "{}", error);
         assert!(error.contains("unload"), "{}", error);
-        assert!(error.contains("\"new.txt\"") && error.contains("\"both.txt\""),
-            "the files restore leaves untracked against the base must be listed: {}", error);
+        assert!(
+            error.contains("\"new.txt\"") && error.contains("\"both.txt\""),
+            "the files restore leaves untracked against the base must be listed: {}",
+            error
+        );
 
         // Completing it from another pallet is refused before it starts.
         let shifted = test_support::block_on(crate::commands::shift::handle_command("feature"))
             .expect_err("shifting during a consolidation must be refused");
         assert!(shifted.contains("consolidation is in progress"), "{}", shifted);
 
-        assert_eq!(pallet_utils::get_pallet_head("main").unwrap(), Some(elsewhere),
-            "the other bay's parcel must stay the head");
-        assert_eq!(merge_utils::read_consolidation_state().unwrap().map(|state| state.our_head), Some(our_head),
-            "the consolidation must stay in progress");
-        assert!(test_support::file_holds(&warehouse.root, "a.txt", b"resolved\n"), "the resolution must be kept");
+        assert_eq!(
+            pallet_utils::get_pallet_head("main").unwrap(),
+            Some(elsewhere),
+            "the other bay's parcel must stay the head"
+        );
+        assert_eq!(
+            merge_utils::read_consolidation_state().unwrap().map(|state| state.our_head),
+            Some(our_head),
+            "the consolidation must stay in progress"
+        );
+        assert!(
+            test_support::file_holds(&warehouse.root, "a.txt", b"resolved\n"),
+            "the resolution must be kept"
+        );
     }
 
     #[test]
@@ -224,11 +265,28 @@ mod tests {
         let base = test_support::store_parcel(&test_support::store_tree("a.txt", b"base\n"), &[]);
         let our_tree = test_support::store_tree("a.txt", b"ours\n");
         let our_head = test_support::store_parcel(&our_tree, &[&base]);
-        let their_head = test_support::store_parcel(&test_support::store_tree("a.txt", b"theirs\n"), &[&base]);
+        let their_head =
+            test_support::store_parcel(&test_support::store_tree("a.txt", b"theirs\n"), &[&base]);
 
-        pallet_utils::update_pallet_head("main", None, &our_head, &pallet_utils::RefPreconditions::NONE).unwrap();
-        pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(our_head.clone()))).unwrap();
-        pallet_utils::update_pallet_head("feature", None, &their_head, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &our_head,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+        pallet_utils::write_position(&pallet_utils::BayPosition::new(
+            "main",
+            Some(our_head.clone()),
+        ))
+        .unwrap();
+        pallet_utils::update_pallet_head(
+            "feature",
+            None,
+            &their_head,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
         test_support::check_out(&our_tree);
 
         test_support::block_on(consolidate::handle_command("feature")).unwrap();
@@ -239,18 +297,46 @@ mod tests {
         let refused = test_support::block_on(crate::commands::pallet::create_pallet("side", None))
             .expect_err("switching to a new pallet during a consolidation must be refused");
         assert!(refused.contains("consolidation is in progress"), "{}", refused);
-        assert!(!pallet_utils::does_pallet_exist("side").unwrap(), "a refused pallet create must leave no pallet behind");
+        assert!(
+            !pallet_utils::does_pallet_exist("side").unwrap(),
+            "a refused pallet create must leave no pallet behind"
+        );
 
         // Any other switch to a pallet at the very same head: the merge must not land there.
-        pallet_utils::update_pallet_head("side", None, &our_head, &pallet_utils::RefPreconditions::NONE).unwrap();
-        pallet_utils::write_position(&pallet_utils::BayPosition::new("side", pallet_utils::get_pallet_head("side").unwrap())).unwrap();
+        pallet_utils::update_pallet_head(
+            "side",
+            None,
+            &our_head,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+        pallet_utils::write_position(&pallet_utils::BayPosition::new(
+            "side",
+            pallet_utils::get_pallet_head("side").unwrap(),
+        ))
+        .unwrap();
 
         let error = test_support::block_on(handle_command(None))
             .expect_err("completing a merge from another pallet must be refused");
-        assert!(error.contains("started on pallet \"main\"") && error.contains("Nothing was stacked"), "{}", error);
-        assert_eq!(pallet_utils::get_pallet_head("side").unwrap(), Some(our_head.clone()), "nothing may land on \"side\"");
-        assert_eq!(pallet_utils::get_pallet_head("main").unwrap(), Some(our_head), "nothing may land on \"main\"");
-        assert!(merge_utils::read_consolidation_state().unwrap().is_some(), "the consolidation must stay in progress");
+        assert!(
+            error.contains("started on pallet \"main\"") && error.contains("Nothing was stacked"),
+            "{}",
+            error
+        );
+        assert_eq!(
+            pallet_utils::get_pallet_head("side").unwrap(),
+            Some(our_head.clone()),
+            "nothing may land on \"side\""
+        );
+        assert_eq!(
+            pallet_utils::get_pallet_head("main").unwrap(),
+            Some(our_head),
+            "nothing may land on \"main\""
+        );
+        assert!(
+            merge_utils::read_consolidation_state().unwrap().is_some(),
+            "the consolidation must stay in progress"
+        );
     }
 
     #[test]
@@ -265,10 +351,23 @@ mod tests {
             &test_support::store_files(&[("a.txt", b"theirs\n"), ("new.txt", b"new\n")]),
             &[&base],
         );
-        let elsewhere = test_support::store_parcel(&test_support::store_tree("a.txt", b"elsewhere\n"), &[&our_head]);
+        let elsewhere = test_support::store_parcel(
+            &test_support::store_tree("a.txt", b"elsewhere\n"),
+            &[&our_head],
+        );
 
-        pallet_utils::update_pallet_head("main", None, &our_head, &pallet_utils::RefPreconditions::NONE).unwrap();
-        pallet_utils::write_position(&pallet_utils::BayPosition::new("main", Some(our_head.clone()))).unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            None,
+            &our_head,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
+        pallet_utils::write_position(&pallet_utils::BayPosition::new(
+            "main",
+            Some(our_head.clone()),
+        ))
+        .unwrap();
         test_support::check_out(&our_tree);
 
         // A conflicted pick, resolved and loaded by hand.
@@ -278,17 +377,40 @@ mod tests {
         test_support::block_on(load::handle_command("a.txt")).unwrap();
 
         // Another bay stacks on "main" before the pick is completed.
-        pallet_utils::update_pallet_head("main", Some(&our_head), &elsewhere, &pallet_utils::RefPreconditions::NONE).unwrap();
+        pallet_utils::update_pallet_head(
+            "main",
+            Some(&our_head),
+            &elsewhere,
+            &pallet_utils::RefPreconditions::NONE,
+        )
+        .unwrap();
 
         let error = test_support::block_on(handle_command(None))
             .expect_err("completing a pick over a moved pallet must be refused");
-        assert!(error.contains("pick is kept") && error.contains("forklift shift main"), "{}", error);
-        assert!(error.contains("\"new.txt\""), "the files the pick added must be listed: {}", error);
+        assert!(
+            error.contains("pick is kept") && error.contains("forklift shift main"),
+            "{}",
+            error
+        );
+        assert!(
+            error.contains("\"new.txt\""),
+            "the files the pick added must be listed: {}",
+            error
+        );
 
-        assert_eq!(pallet_utils::get_pallet_head("main").unwrap(), Some(elsewhere),
-            "the other bay's parcel must stay the head");
-        assert_eq!(cherry_pick_utils::read_state().unwrap().map(|state| state.our_head), Some(our_head),
-            "the pick must stay in progress");
-        assert!(test_support::file_holds(&warehouse.root, "a.txt", b"resolved\n"), "the resolution must be kept");
+        assert_eq!(
+            pallet_utils::get_pallet_head("main").unwrap(),
+            Some(elsewhere),
+            "the other bay's parcel must stay the head"
+        );
+        assert_eq!(
+            cherry_pick_utils::read_state().unwrap().map(|state| state.our_head),
+            Some(our_head),
+            "the pick must stay in progress"
+        );
+        assert!(
+            test_support::file_holds(&warehouse.root, "a.txt", b"resolved\n"),
+            "the resolution must be kept"
+        );
     }
 }

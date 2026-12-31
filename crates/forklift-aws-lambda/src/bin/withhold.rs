@@ -17,9 +17,9 @@
 
 use std::process::ExitCode;
 
-use forklift_aws_lambda::aws::operator::{self, run_on_table, Table, TableOptions};
-use forklift_aws_lambda::withheld::{self, Added, Addition, WithheldItem};
 use forklift_aws_lambda::DynamoRefStore;
+use forklift_aws_lambda::aws::operator::{self, Table, TableOptions, run_on_table};
+use forklift_aws_lambda::withheld::{self, Added, Addition, WithheldItem};
 
 const USAGE: &str = "usage: forklift-aws-withhold [--table <table>] [--endpoint-url <url>] <warehouse> \
     (add <hash> --statement <text> | list)";
@@ -58,9 +58,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Arguments, String> {
         ([warehouse, add, hash], Some(statement)) if add == "add" => {
             (warehouse.clone(), Command::Add { hash: hash.clone(), statement })
         }
-        ([_, add, _], None) if add == "add" => return Err("add needs --statement <text>".to_string()),
+        ([_, add, _], None) if add == "add" => {
+            return Err("add needs --statement <text>".to_string());
+        }
         ([warehouse, list], None) if list == "list" => (warehouse.clone(), Command::List),
-        ([_, list], Some(_)) if list == "list" => return Err("list takes no --statement".to_string()),
+        ([_, list], Some(_)) if list == "list" => {
+            return Err("list takes no --statement".to_string());
+        }
         _ => return Err("name a warehouse, then add <hash> or list".to_string()),
     };
 
@@ -94,18 +98,24 @@ fn run(arguments: &Arguments, store: &DynamoRefStore) -> Result<(), String> {
             let Addition { added, lost } = withheld::add(store, hash, statement)?;
             let line = match added {
                 Added::Added => "is now recorded as withheld",
-                Added::Restated => "was recorded as withheld already; its statement is now the one given",
+                Added::Restated => {
+                    "was recorded as withheld already; its statement is now the one given"
+                }
                 Added::Unchanged => "was recorded as withheld already, with this statement",
                 Added::Uncertain => "is recorded as withheld, with this statement",
             };
             println!("{} {} in {}.", hash, line, arguments.warehouse);
             if added == Added::Uncertain {
-                println!("A write's fate was unknown, so whether this run recorded it cannot be told.");
+                println!(
+                    "A write's fate was unknown, so whether this run recorded it cannot be told."
+                );
             }
             for note in lost.notes() {
                 println!("{}", note);
             }
-            println!("The head refuses the content from its next request on. For a chunked file it deletes the chunks only that file names, then its recipe; this build's head deletes no other copy yet.");
+            println!(
+                "The head refuses the content from its next request on. For a chunked file it deletes the chunks only that file names, then its recipe; this build's head deletes no other copy yet."
+            );
         }
         Command::List => {
             let listed = withheld::list_served(store)?;

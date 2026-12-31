@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use tokio::sync::Mutex;
+use crate::model::inventory::Inventory;
 use crate::model::task::base_task_context::BaseTaskContext;
 use crate::traits::task_context::TaskContext;
 use crate::util::file_utils;
-use crate::model::inventory::Inventory;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 /// The context for the inventory builder task.
 pub struct InventoryBuilderContext {

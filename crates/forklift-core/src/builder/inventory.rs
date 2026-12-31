@@ -32,10 +32,7 @@ impl InventoryBuilder {
     /// # Returns
     /// * `InventoryBuilder` - The inventory builder.
     fn new(version: InventoryVersion) -> InventoryBuilder {
-        InventoryBuilder {
-            content: Vec::new(),
-            version,
-        }
+        InventoryBuilder { content: Vec::new(), version }
     }
 
     /// Write the header to the bytes of the inventory object: the version code, the entry

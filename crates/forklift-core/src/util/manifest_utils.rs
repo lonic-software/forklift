@@ -13,14 +13,13 @@
 //! cell's stamp; the pallet rule below lets a parcel write or remove cells only under its own
 //! writer's `<op>`, whatever schema a cell carries, so no writer can occupy another's path.
 
-use crate::util::cell_value::Table;
 use crate::model::operator::Operator;
+use crate::util::cell_value::Table;
 use crate::util::meta_tree::{
-    MetaCheckError, broken,
-    self, CellRead, MetaKind, MetaWriter, PalletRules, ParcelChange,
+    self, CellRead, MetaCheckError, MetaKind, MetaWriter, PalletRules, ParcelChange, broken,
 };
-use crate::util::office_utils::{self, OfficeState};
 use crate::util::object_utils;
+use crate::util::office_utils::{self, OfficeState};
 
 /// The name of the manifest meta pallet. Lives in the meta namespace, so it is reached
 /// as `@manifest` and reserves no user pallet name (DESIGN.html §3.3).
@@ -84,8 +83,12 @@ impl ManifestKind {
         }
     }
 
-    const ALL: [ManifestKind; 4] =
-        [ManifestKind::Note, ManifestKind::Approval, ManifestKind::Provenance, ManifestKind::Delivery];
+    const ALL: [ManifestKind; 4] = [
+        ManifestKind::Note,
+        ManifestKind::Approval,
+        ManifestKind::Provenance,
+        ManifestKind::Delivery,
+    ];
 
     fn of_schema(schema: &str) -> Option<ManifestKind> {
         ManifestKind::ALL.into_iter().find(|kind| kind.schema() == schema)
@@ -322,11 +325,21 @@ fn parse_value(subject: &str, kind: ManifestKind, table: &Table) -> Result<Manif
     };
 
     match kind {
-        ManifestKind::Note | ManifestKind::Approval => meta_tree::value_fields_only(table, &[FIELD_BODY])?,
+        ManifestKind::Note | ManifestKind::Approval => {
+            meta_tree::value_fields_only(table, &[FIELD_BODY])?
+        }
         ManifestKind::Provenance => {
-            meta_tree::value_fields_only(table, &[
-                FIELD_BODY, FIELD_MODEL, FIELD_TOOL, FIELD_SESSION, FIELD_TRANSCRIPT, FIELD_RECORDED_AT,
-            ])?;
+            meta_tree::value_fields_only(
+                table,
+                &[
+                    FIELD_BODY,
+                    FIELD_MODEL,
+                    FIELD_TOOL,
+                    FIELD_SESSION,
+                    FIELD_TRANSCRIPT,
+                    FIELD_RECORDED_AT,
+                ],
+            )?;
 
             entry.recorded_at = Some(meta_tree::value_integer(table, FIELD_RECORDED_AT)?);
             entry.provenance = Some(Provenance {
@@ -337,7 +350,10 @@ fn parse_value(subject: &str, kind: ManifestKind, table: &Table) -> Result<Manif
             });
         }
         ManifestKind::Delivery => {
-            meta_tree::value_fields_only(table, &[FIELD_BODY, FIELD_SOURCE, FIELD_TRAIL_HEAD, FIELD_CHECKPOINTS])?;
+            meta_tree::value_fields_only(
+                table,
+                &[FIELD_BODY, FIELD_SOURCE, FIELD_TRAIL_HEAD, FIELD_CHECKPOINTS],
+            )?;
 
             entry.delivery = Some(Delivery {
                 source: meta_tree::value_string(table, FIELD_SOURCE)?,
@@ -358,16 +374,22 @@ fn validate_entry(entry: &ManifestEntry) -> Result<(), String> {
     }
 
     let shaped = match entry.kind {
-        ManifestKind::Note | ManifestKind::Approval =>
-            entry.provenance.is_none() && entry.delivery.is_none() && entry.recorded_at.is_none(),
-        ManifestKind::Provenance =>
-            entry.provenance.is_some() && entry.delivery.is_none() && entry.recorded_at.is_some(),
-        ManifestKind::Delivery =>
-            entry.delivery.is_some() && entry.provenance.is_none() && entry.recorded_at.is_none(),
+        ManifestKind::Note | ManifestKind::Approval => {
+            entry.provenance.is_none() && entry.delivery.is_none() && entry.recorded_at.is_none()
+        }
+        ManifestKind::Provenance => {
+            entry.provenance.is_some() && entry.delivery.is_none() && entry.recorded_at.is_some()
+        }
+        ManifestKind::Delivery => {
+            entry.delivery.is_some() && entry.provenance.is_none() && entry.recorded_at.is_none()
+        }
     };
 
     if !shaped {
-        return Err(format!("A {} entry does not carry the details its kind needs.", entry.kind.as_str()));
+        return Err(format!(
+            "A {} entry does not carry the details its kind needs.",
+            entry.kind.as_str()
+        ));
     }
 
     Ok(())
@@ -406,7 +428,10 @@ impl PalletRules for ManifestRules {
 
             // An approval is the writer's directory itself, whatever schema it carries.
             if kind == Some(ManifestKind::Approval) && path.id.is_some() {
-                return Err(broken(format!("the approval at {} is not at its signer's own path", cell.path)));
+                return Err(broken(format!(
+                    "the approval at {} is not at its signer's own path",
+                    cell.path
+                )));
             }
 
             let Some(schema_kind) = ManifestKind::of_schema(&envelope.schema) else { continue };
@@ -414,7 +439,9 @@ impl PalletRules for ManifestRules {
             if kind != Some(schema_kind) {
                 return Err(broken(format!(
                     "the cell at {} holds a {} entry under the {} directory",
-                    cell.path, schema_kind.as_str(), path.kind
+                    cell.path,
+                    schema_kind.as_str(),
+                    path.kind
                 )));
             }
 
@@ -427,7 +454,10 @@ impl PalletRules for ManifestRules {
             };
 
             if path.id != expected.as_deref() {
-                return Err(broken(format!("the entry at {} is not at the id its content derives", cell.path)));
+                return Err(broken(format!(
+                    "the entry at {} is not at the id its content derives",
+                    cell.path
+                )));
             }
         }
 
@@ -456,7 +486,6 @@ impl PalletRules for ManifestRules {
             None => path.to_string(),
         }
     }
-
 }
 
 /// Record an entry, as one cell edit on the local `@manifest` head stamped by `writer`. The
@@ -465,16 +494,26 @@ impl PalletRules for ManifestRules {
 /// # Returns
 /// * `Ok(Some(hash))` - The new head.
 /// * `Ok(None)`       - The writer had already recorded exactly this entry.
-pub fn record_entry(entry: &ManifestEntry,
-                    writer: &MetaWriter,
-                    actor: &Operator,
-                    description: &str) -> Result<Option<String>, String> {
+pub fn record_entry(
+    entry: &ManifestEntry,
+    writer: &MetaWriter,
+    actor: &Operator,
+    description: &str,
+) -> Result<Option<String>, String> {
     validate_entry(entry)?;
 
     let path = cell_path(&writer.operator(actor)?, entry);
-    let edit = meta_tree::set_cell(&path, &writer.stamp(actor), entry.kind.schema(), &entry_value(entry))?;
+    let edit =
+        meta_tree::set_cell(&path, &writer.stamp(actor), entry.kind.schema(), &entry_value(entry))?;
 
-    meta_tree::stack_meta_edits(MANIFEST_PALLET_NAME, &ManifestRules, writer, &[edit], actor, description)
+    meta_tree::stack_meta_edits(
+        MANIFEST_PALLET_NAME,
+        &ManifestRules,
+        writer,
+        &[edit],
+        actor,
+        description,
+    )
 }
 
 /// Read the manifest at the local head: every entry, attributed through the office (read
@@ -494,9 +533,13 @@ pub fn read_manifest() -> Result<ManifestRead, String> {
         let parsed = parse_cell_path(&path);
         let subject = parsed.as_ref().ok().map(|parsed| parsed.subject.to_string());
 
-        let mut unreadable = |reason: String| read.unreadable.push(UnreadableEntry {
-            subject: subject.clone(), path: path.clone(), reason,
-        });
+        let mut unreadable = |reason: String| {
+            read.unreadable.push(UnreadableEntry {
+                subject: subject.clone(),
+                path: path.clone(),
+                reason,
+            })
+        };
 
         let parsed = match parsed {
             Ok(parsed) => parsed,
@@ -509,7 +552,10 @@ pub fn read_manifest() -> Result<ManifestRead, String> {
         let envelope = match cell {
             CellRead::Readable(envelope) => envelope,
             CellRead::Unknown { schema, .. } => {
-                unreadable(format!("written with the schema \"{}\", which this forklift does not know", schema));
+                unreadable(format!(
+                    "written with the schema \"{}\", which this forklift does not know",
+                    schema
+                ));
                 continue;
             }
             CellRead::Malformed(why) => {
@@ -554,7 +600,12 @@ mod tests {
 
     fn entry(kind: ManifestKind, body: &str) -> ManifestEntry {
         ManifestEntry {
-            subject: subject(), kind, recorded_at: None, body: body.to_string(), provenance: None, delivery: None,
+            subject: subject(),
+            kind,
+            recorded_at: None,
+            body: body.to_string(),
+            provenance: None,
+            delivery: None,
         }
     }
 
@@ -574,7 +625,11 @@ mod tests {
     #[test]
     fn every_kind_round_trips_through_its_value() {
         let mut delivery = entry(ManifestKind::Delivery, "delivered");
-        delivery.delivery = Some(Delivery { source: "draft".to_string(), trail_head: "d".repeat(64), checkpoints: 3 });
+        delivery.delivery = Some(Delivery {
+            source: "draft".to_string(),
+            trail_head: "d".repeat(64),
+            checkpoints: 3,
+        });
 
         for original in [
             entry(ManifestKind::Note, "multi\nline"),
@@ -584,7 +639,10 @@ mod tests {
             delivery,
         ] {
             validate_entry(&original).unwrap();
-            assert_eq!(parse_value(&subject(), original.kind, &entry_value(&original)).unwrap(), original);
+            assert_eq!(
+                parse_value(&subject(), original.kind, &entry_value(&original)).unwrap(),
+                original
+            );
         }
     }
 
@@ -614,13 +672,18 @@ mod tests {
         let note = entry(ManifestKind::Note, "ok");
 
         assert_eq!(cell_path("alice", &note), cell_path("alice", &note.clone()));
-        assert_ne!(cell_path("alice", &note), cell_path("bob", &note), "each writer has a directory");
+        assert_ne!(
+            cell_path("alice", &note),
+            cell_path("bob", &note),
+            "each writer has a directory"
+        );
         assert_ne!(entry_id(&note), entry_id(&entry(ManifestKind::Note, "nope")));
         assert_ne!(entry_id(&note), entry_id(&entry(ManifestKind::Approval, "ok")));
         assert_ne!(entry_id(&provenance(Some("x"))), entry_id(&provenance(None)));
 
         // An approval is one per operator, whatever it says.
-        let (approve_a, approve_b) = (entry(ManifestKind::Approval, "a"), entry(ManifestKind::Approval, "b"));
+        let (approve_a, approve_b) =
+            (entry(ManifestKind::Approval, "a"), entry(ManifestKind::Approval, "b"));
         assert_eq!(cell_path("alice", &approve_a), cell_path("alice", &approve_b));
         assert_ne!(cell_path("alice", &approve_a), cell_path("bob", &approve_a));
     }
@@ -631,7 +694,10 @@ mod tests {
         let parsed_note = cell_path("alice", &note);
         let parsed = parse_cell_path(&parsed_note).unwrap();
         assert_eq!((parsed.subject, parsed.kind), (subject().as_str(), "note"));
-        assert_eq!((parsed.owner, parsed.id), (operator_leaf("alice").as_str(), Some(entry_id(&note).as_str())));
+        assert_eq!(
+            (parsed.owner, parsed.id),
+            (operator_leaf("alice").as_str(), Some(entry_id(&note).as_str()))
+        );
 
         let approval = cell_path("alice", &entry(ManifestKind::Approval, ""));
         assert_eq!(parse_cell_path(&approval).unwrap().id, None);

@@ -11,11 +11,11 @@
 //! The chain is a parameter, so tests run the engine over chains of their own; [`CHAIN`] is this
 //! build's. Format 1 is the first format, so the chain starts there and never reaches further back.
 
-use std::path::{Path, PathBuf};
 use crate::error::{CoreError, RefusalCode};
 use crate::globals::{self, FOLDER_NAME_FORKLIFT_ROOT};
+use crate::util::warehouse_utils::{Head, MarkerUpgrade, WAREHOUSE_FORMAT, WarehouseMarker};
 use crate::util::{bay_utils, franchise_utils, lock_utils, warehouse_utils};
-use crate::util::warehouse_utils::{Head, MarkerUpgrade, WarehouseMarker, WAREHOUSE_FORMAT};
+use std::path::{Path, PathBuf};
 
 /// What a migration step is given: the warehouse's forklift root folder, and every bay-local state
 /// folder in it, the main tree's first. A bay's own `.forklift` redirect is not among them: its
@@ -98,9 +98,15 @@ impl UpgradeReport {
         }
 
         if self.from == self.to && self.resumed.is_none() {
-            lines.push(format!("The warehouse is in format {}, the one this version reads. Nothing to do.", self.to));
+            lines.push(format!(
+                "The warehouse is in format {}, the one this version reads. Nothing to do.",
+                self.to
+            ));
         } else {
-            lines.push(format!("Upgraded the warehouse from format {} to format {}.", self.from, self.to));
+            lines.push(format!(
+                "Upgraded the warehouse from format {} to format {}.",
+                self.from, self.to
+            ));
         }
 
         lines
@@ -134,7 +140,11 @@ pub struct ResumedUpgrade {
 ///                         `warehouse_format_older` refusal for one the chain does not reach, a step's
 ///                         error with the upgrade left on record, or the marker could not be read
 ///                         or written.
-pub fn upgrade_warehouse(root: &Path, head: Head, chain: &UpgradeChain) -> Result<UpgradeReport, CoreError> {
+pub fn upgrade_warehouse(
+    root: &Path,
+    head: Head,
+    chain: &UpgradeChain,
+) -> Result<UpgradeReport, CoreError> {
     let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
     let shown = warehouse_utils::shown_root(root);
 
@@ -148,7 +158,10 @@ pub fn upgrade_warehouse(root: &Path, head: Head, chain: &UpgradeChain) -> Resul
                     "\"{}\" is a bay's working directory, and a bay is upgraded with its warehouse.",
                     shown.to_string_lossy()
                 ),
-                format!("Run \"forklift upgrade\" in \"{}\".", redirect.warehouse_root.to_string_lossy()),
+                format!(
+                    "Run \"forklift upgrade\" in \"{}\".",
+                    redirect.warehouse_root.to_string_lossy()
+                ),
             ));
         }
         // Every other kind is refused there with its own way out; a warehouse put in place since is
@@ -160,12 +173,19 @@ pub fn upgrade_warehouse(root: &Path, head: Head, chain: &UpgradeChain) -> Resul
 
     let _lease = lock_utils::FormatLease::exclusive(&forklift)?;
 
-    let mut marker = warehouse_utils::read_marker(&forklift)?.ok_or_else(|| format!(
-        "The warehouse marker in \"{}\" was removed while the warehouse was being upgraded.", forklift.to_string_lossy()
-    ))?;
+    let mut marker = warehouse_utils::read_marker(&forklift)?.ok_or_else(|| {
+        format!(
+            "The warehouse marker in \"{}\" was removed while the warehouse was being upgraded.",
+            forklift.to_string_lossy()
+        )
+    })?;
 
     let from = marker.format;
-    let mut resumed = marker.upgrade.map(|upgrade| ResumedUpgrade { target: upgrade.target, step: upgrade.step, steps: 0 });
+    let mut resumed = marker.upgrade.map(|upgrade| ResumedUpgrade {
+        target: upgrade.target,
+        step: upgrade.step,
+        steps: 0,
+    });
     let mut steps_run = 0;
 
     // Steps resolve storage through the warehouse, wherever the upgrade was started.
@@ -195,7 +215,10 @@ pub fn upgrade_warehouse(root: &Path, head: Head, chain: &UpgradeChain) -> Resul
 
         for (index, step) in migration.steps.iter().enumerate().skip(upgrade.step as usize) {
             if context.is_none() {
-                context = Some(UpgradeContext { forklift: forklift.clone(), bay_state_dirs: bay_utils::all_bay_state_dirs()? });
+                context = Some(UpgradeContext {
+                    forklift: forklift.clone(),
+                    bay_state_dirs: bay_utils::all_bay_state_dirs()?,
+                });
             }
             step(context.as_ref().expect("listed above")).map_err(|error| format!(
                 "The upgrade of the warehouse at \"{}\" to format {} stopped at its step {}: {} Every command \
@@ -204,7 +227,11 @@ pub fn upgrade_warehouse(root: &Path, head: Head, chain: &UpgradeChain) -> Resul
             ))?;
             steps_run += 1;
 
-            marker = marker_after_step(&forklift, marker.format, MarkerUpgrade { target: upgrade.target, step: index as u32 })?;
+            marker = marker_after_step(
+                &forklift,
+                marker.format,
+                MarkerUpgrade { target: upgrade.target, step: index as u32 },
+            )?;
             marker.upgrade = Some(MarkerUpgrade { target: upgrade.target, step: index as u32 + 1 });
             warehouse_utils::write_marker(&forklift, &marker)?;
         }
@@ -220,10 +247,17 @@ pub fn upgrade_warehouse(root: &Path, head: Head, chain: &UpgradeChain) -> Resul
 /// The marker on disk once a step of the upgrade from `format` has returned, `upgrade` being what
 /// was on record while it ran: a step may rewrite the mode word, so the marker is read back rather
 /// than written from memory, and must still record that format and that upgrade.
-fn marker_after_step(forklift: &Path, format: u32, upgrade: MarkerUpgrade) -> Result<WarehouseMarker, CoreError> {
-    let marker = warehouse_utils::read_marker(forklift)?.ok_or_else(|| format!(
-        "The warehouse marker in \"{}\" was removed while the warehouse was being upgraded.", forklift.to_string_lossy()
-    ))?;
+fn marker_after_step(
+    forklift: &Path,
+    format: u32,
+    upgrade: MarkerUpgrade,
+) -> Result<WarehouseMarker, CoreError> {
+    let marker = warehouse_utils::read_marker(forklift)?.ok_or_else(|| {
+        format!(
+            "The warehouse marker in \"{}\" was removed while the warehouse was being upgraded.",
+            forklift.to_string_lossy()
+        )
+    })?;
 
     if marker.format != format || marker.upgrade != Some(upgrade) {
         return Err(format!(
@@ -239,18 +273,27 @@ fn marker_after_step(forklift: &Path, format: u32, upgrade: MarkerUpgrade) -> Re
 /// recorded done: the one on disk moved to the target format. At the format the chain reads its
 /// mode must be one this build reads, or the upgrade stays on record rather than leave a warehouse
 /// every command refuses.
-fn finished_marker(forklift: &Path, format: u32, done: MarkerUpgrade, chain: &UpgradeChain) -> Result<WarehouseMarker, CoreError> {
+fn finished_marker(
+    forklift: &Path,
+    format: u32,
+    done: MarkerUpgrade,
+    chain: &UpgradeChain,
+) -> Result<WarehouseMarker, CoreError> {
     let marker = marker_after_step(forklift, format, done)?;
 
     // Every rerun of this build would stop here again, so the way out is another build: one whose
     // migration leaves a mode it reads, which resumes this upgrade where it stands.
-    if done.target == chain.reads && warehouse_utils::WarehouseMode::from_word(&marker.mode).is_none() {
+    if done.target == chain.reads
+        && warehouse_utils::WarehouseMode::from_word(&marker.mode).is_none()
+    {
         return Err(CoreError::refusal(
             RefusalCode::WarehouseUpgradeIncomplete,
             format!(
                 "The upgrade of the warehouse in \"{}\" to format {} left the mode \"{}\", which this version of \
                 Forklift does not read, so the upgrade stays on record.",
-                forklift.to_string_lossy(), done.target, marker.mode.escape_debug()
+                forklift.to_string_lossy(),
+                done.target,
+                marker.mode.escape_debug()
             ),
             "Update this Forklift binary to one whose upgrade reads that mode, and run its upgrade; it resumes this one.",
         ));
@@ -330,11 +373,12 @@ fn migration_for<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
     use crate::util::franchise_utils::{Attempt, BundleState, FranchiseRecord, Request};
+    use std::sync::Mutex;
 
     fn fresh_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("forklift-upgrade-{}-{}", label, std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("forklift-upgrade-{}-{}", label, std::process::id()));
         let _ = crate::util::file_utils::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -358,20 +402,32 @@ mod tests {
     /// Write both files of the marker pair as holding `entries`, framed and digested.
     fn set_marker(root: &Path, entries: &str) {
         let forklift = root.join(FOLDER_NAME_FORKLIFT_ROOT);
-        for name in [warehouse_utils::FILE_NAME_WAREHOUSE_MARKER_COPY, warehouse_utils::FILE_NAME_WAREHOUSE_MARKER] {
-            std::fs::write(forklift.join(name), warehouse_utils::framed_marker_bytes(entries)).unwrap();
+        for name in [
+            warehouse_utils::FILE_NAME_WAREHOUSE_MARKER_COPY,
+            warehouse_utils::FILE_NAME_WAREHOUSE_MARKER,
+        ] {
+            std::fs::write(forklift.join(name), warehouse_utils::framed_marker_bytes(entries))
+                .unwrap();
         }
     }
 
     /// The entries the primary marker holds, which its copy must hold too, between the header and the digest.
     fn marker_entries(root: &Path) -> String {
         let bytes = std::fs::read(marker_path(root)).unwrap();
-        let copy = std::fs::read(root.join(FOLDER_NAME_FORKLIFT_ROOT).join(warehouse_utils::FILE_NAME_WAREHOUSE_MARKER_COPY)).unwrap();
+        let copy = std::fs::read(
+            root.join(FOLDER_NAME_FORKLIFT_ROOT)
+                .join(warehouse_utils::FILE_NAME_WAREHOUSE_MARKER_COPY),
+        )
+        .unwrap();
         assert_eq!(bytes, copy, "the marker's copy holds what the marker does");
         let text = String::from_utf8(bytes).unwrap();
         let body = text.strip_prefix("/forklift-warehouse 4\n").unwrap();
         let entries = body.rsplit_once("digest ").unwrap().0.to_string();
-        assert_eq!(warehouse_utils::framed_marker_bytes(&entries), text.as_bytes(), "the marker's digest matches");
+        assert_eq!(
+            warehouse_utils::framed_marker_bytes(&entries),
+            text.as_bytes(),
+            "the marker's digest matches"
+        );
         entries
     }
 
@@ -424,7 +480,11 @@ mod tests {
             let second: [UpgradeStep; 1] = [&c];
             let migrations = [Migration { steps: &first }, Migration { steps: &second }];
 
-            upgrade_warehouse(root, Head::Client, &UpgradeChain { reads: 3, migrations: &migrations })
+            upgrade_warehouse(
+                root,
+                Head::Client,
+                &UpgradeChain { reads: 3, migrations: &migrations },
+            )
         }
 
         fn taken(&self) -> Vec<String> {
@@ -476,12 +536,20 @@ mod tests {
         };
         let steps: [UpgradeStep; 1] = [&record];
         let migrations = [Migration { steps: &steps }];
-        upgrade_warehouse(&root, Head::Client, &UpgradeChain { reads: 2, migrations: &migrations }).unwrap();
+        upgrade_warehouse(&root, Head::Client, &UpgradeChain { reads: 2, migrations: &migrations })
+            .unwrap();
 
         let seen = seen.into_inner().unwrap();
         assert_eq!(seen.len(), 1);
-        let names: Vec<_> = seen[0].iter().map(|dir| dir.strip_prefix(&root).unwrap().to_path_buf()).collect();
-        assert_eq!(names, [PathBuf::from(FOLDER_NAME_FORKLIFT_ROOT), Path::new(FOLDER_NAME_FORKLIFT_ROOT).join("bays").join("feature")]);
+        let names: Vec<_> =
+            seen[0].iter().map(|dir| dir.strip_prefix(&root).unwrap().to_path_buf()).collect();
+        assert_eq!(
+            names,
+            [
+                PathBuf::from(FOLDER_NAME_FORKLIFT_ROOT),
+                Path::new(FOLDER_NAME_FORKLIFT_ROOT).join("bays").join("feature")
+            ]
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }
@@ -498,14 +566,26 @@ mod tests {
         let failing = LoggedChain { fails: Some("b"), ..LoggedChain::new() };
         let error = failing.run(&root).unwrap_err();
         assert_eq!(code_of(&error), None);
-        assert!(error.to_string().contains("to format 2 stopped at its step 2: step b failed."), "{}", error);
+        assert!(
+            error.to_string().contains("to format 2 stopped at its step 2: step b failed."),
+            "{}",
+            error
+        );
         assert_eq!(failing.taken(), ["a 1@2/0"]);
         assert_eq!(marker_entries(&root), "format 1\nfull\nupgrading 2 1\n");
 
         let chain = LoggedChain::new();
         let report = chain.run(&root).unwrap();
         assert_eq!(chain.taken(), ["b 1@2/1", "c 2@3/0"]);
-        assert_eq!(report, UpgradeReport { from: 1, to: 3, resumed: Some(ResumedUpgrade { target: 2, step: 1, steps: 2 }), steps_run: 2 });
+        assert_eq!(
+            report,
+            UpgradeReport {
+                from: 1,
+                to: 3,
+                resumed: Some(ResumedUpgrade { target: 2, step: 1, steps: 2 }),
+                steps_run: 2
+            }
+        );
         assert_eq!(marker_entries(&root), "format 3\nfull\n");
 
         crate::util::file_utils::remove_dir_all(&root).ok();
@@ -529,14 +609,19 @@ mod tests {
         let root = fresh_warehouse("crash");
         set_marker(&root, "format 1\nfull\n");
 
-        let name = format!("{}::a_process_killed_in_a_step_is_resumed_at_that_step", module_path!());
+        let name =
+            format!("{}::a_process_killed_in_a_step_is_resumed_at_that_step", module_path!());
         let name = name.strip_prefix("forklift_core::").unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([name, "--exact", "--test-threads=1"])
             .env(CRASH_ROOT, &root)
             .output()
             .unwrap();
-        assert!(!output.status.success(), "the child was not killed: {}", String::from_utf8_lossy(&output.stdout));
+        assert!(
+            !output.status.success(),
+            "the child was not killed: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
         assert_eq!(marker_entries(&root), "format 1\nfull\nupgrading 2 1\n");
 
         let chain = LoggedChain::new();
@@ -577,7 +662,15 @@ mod tests {
         let before = std::fs::read(marker_path(&root)).unwrap();
 
         let report = upgrade_warehouse(&root, Head::Client, &CHAIN).unwrap();
-        assert_eq!(report, UpgradeReport { from: WAREHOUSE_FORMAT, to: WAREHOUSE_FORMAT, resumed: None, steps_run: 0 });
+        assert_eq!(
+            report,
+            UpgradeReport {
+                from: WAREHOUSE_FORMAT,
+                to: WAREHOUSE_FORMAT,
+                resumed: None,
+                steps_run: 0
+            }
+        );
         assert_eq!(std::fs::read(marker_path(&root)).unwrap(), before);
 
         crate::util::file_utils::remove_dir_all(&root).ok();
@@ -591,12 +684,36 @@ mod tests {
     #[test]
     fn a_marker_the_chain_cannot_carry_is_refused_unchanged() {
         let cases: [(&str, Option<RefusalCode>, &str); 6] = [
-            ("format 4\nfull\n", Some(RefusalCode::WarehouseFormatNewer), "newer than the format 3"),
-            ("format 3\nfull\nupgrading 4 0\n", Some(RefusalCode::WarehouseUpgradeIncomplete), "to format 4 did not finish"),
-            ("format 0\nfull\n", Some(RefusalCode::WarehouseFormatOlder), "upgrades no format older than format 1"),
-            ("format 1\nfull\nupgrading 3 0\n", None, "from format 1 to format 3, which no version"),
-            ("format 1\nfull\nupgrading 2 3\n", None, "records 3 steps done of the upgrade to format 2, which has 2"),
-            ("format 4294967295\nfull\n", Some(RefusalCode::WarehouseFormatNewer), "newer than the format 3"),
+            (
+                "format 4\nfull\n",
+                Some(RefusalCode::WarehouseFormatNewer),
+                "newer than the format 3",
+            ),
+            (
+                "format 3\nfull\nupgrading 4 0\n",
+                Some(RefusalCode::WarehouseUpgradeIncomplete),
+                "to format 4 did not finish",
+            ),
+            (
+                "format 0\nfull\n",
+                Some(RefusalCode::WarehouseFormatOlder),
+                "upgrades no format older than format 1",
+            ),
+            (
+                "format 1\nfull\nupgrading 3 0\n",
+                None,
+                "from format 1 to format 3, which no version",
+            ),
+            (
+                "format 1\nfull\nupgrading 2 3\n",
+                None,
+                "records 3 steps done of the upgrade to format 2, which has 2",
+            ),
+            (
+                "format 4294967295\nfull\n",
+                Some(RefusalCode::WarehouseFormatNewer),
+                "newer than the format 3",
+            ),
         ];
 
         for (entries, code, said) in cases {
@@ -629,7 +746,8 @@ mod tests {
         };
         let steps: [UpgradeStep; 1] = [&record];
         let migrations = [Migration { steps: &steps }];
-        upgrade_warehouse(&root, Head::Client, &UpgradeChain { reads: 2, migrations: &migrations }).unwrap();
+        upgrade_warehouse(&root, Head::Client, &UpgradeChain { reads: 2, migrations: &migrations })
+            .unwrap();
 
         assert_eq!(seen.into_inner().unwrap(), Some(root.join(FOLDER_NAME_FORKLIFT_ROOT)));
 
@@ -654,14 +772,23 @@ mod tests {
             };
             let steps: [UpgradeStep; 1] = [&rewrite];
             let migrations = [Migration { steps: &steps }];
-            let result = upgrade_warehouse(&root, Head::Client, &UpgradeChain { reads: 2, migrations: &migrations });
+            let result = upgrade_warehouse(
+                &root,
+                Head::Client,
+                &UpgradeChain { reads: 2, migrations: &migrations },
+            );
 
             if finishes {
                 result.unwrap();
                 assert_eq!(marker_entries(&root), format!("format 2\n{}\n", word));
             } else {
                 let error = result.unwrap_err();
-                assert_eq!(code_of(&error), Some(RefusalCode::WarehouseUpgradeIncomplete), "{}", error);
+                assert_eq!(
+                    code_of(&error),
+                    Some(RefusalCode::WarehouseUpgradeIncomplete),
+                    "{}",
+                    error
+                );
                 assert!(error.to_string().contains("so the upgrade stays on record"), "{}", error);
                 assert_eq!(marker_entries(&root), format!("format 1\n{}\nupgrading 2 1\n", word));
             }
@@ -674,14 +801,38 @@ mod tests {
     /// came before its first step finished, and that all of it was when no step was left.
     #[test]
     fn the_summary_names_the_step_a_resume_starts_at() {
-        let report = |step| UpgradeReport { from: 1, to: 2, resumed: Some(ResumedUpgrade { target: 2, step, steps: 2 }), steps_run: 1 };
-        assert_eq!(report(0).summary()[0], "Resumed the unfinished upgrade to format 2, which had done none of its steps.");
-        assert_eq!(report(1).summary()[0], "Resumed the unfinished upgrade to format 2 at its step 2.");
-        assert_eq!(report(2).summary()[0], "Resumed the unfinished upgrade to format 2, which had done all its steps.");
-        let stepless = UpgradeReport { from: 1, to: 2, resumed: Some(ResumedUpgrade { target: 2, step: 0, steps: 0 }), steps_run: 0 };
-        assert_eq!(stepless.summary()[0], "Resumed the unfinished upgrade to format 2, which had done all its steps.");
-        assert_eq!(UpgradeReport { from: 1, to: 1, resumed: None, steps_run: 0 }.summary(),
-                   ["The warehouse is in format 1, the one this version reads. Nothing to do."]);
+        let report = |step| UpgradeReport {
+            from: 1,
+            to: 2,
+            resumed: Some(ResumedUpgrade { target: 2, step, steps: 2 }),
+            steps_run: 1,
+        };
+        assert_eq!(
+            report(0).summary()[0],
+            "Resumed the unfinished upgrade to format 2, which had done none of its steps."
+        );
+        assert_eq!(
+            report(1).summary()[0],
+            "Resumed the unfinished upgrade to format 2 at its step 2."
+        );
+        assert_eq!(
+            report(2).summary()[0],
+            "Resumed the unfinished upgrade to format 2, which had done all its steps."
+        );
+        let stepless = UpgradeReport {
+            from: 1,
+            to: 2,
+            resumed: Some(ResumedUpgrade { target: 2, step: 0, steps: 0 }),
+            steps_run: 0,
+        };
+        assert_eq!(
+            stepless.summary()[0],
+            "Resumed the unfinished upgrade to format 2, which had done all its steps."
+        );
+        assert_eq!(
+            UpgradeReport { from: 1, to: 1, resumed: None, steps_run: 0 }.summary(),
+            ["The warehouse is in format 1, the one this version reads. Nothing to do."]
+        );
     }
 
     /// The format-older refusal's way out is making the warehouse again.
@@ -690,7 +841,9 @@ mod tests {
         let root = fresh_warehouse("older");
         set_marker(&root, "format 0\nfull\n");
 
-        let Err(CoreError::Refusal { next_step, .. }) = upgrade_warehouse(&root, Head::Client, &CHAIN) else {
+        let Err(CoreError::Refusal { next_step, .. }) =
+            upgrade_warehouse(&root, Head::Client, &CHAIN)
+        else {
             panic!("format 0 was not refused");
         };
         assert!(next_step.starts_with("Move \""), "{}", next_step);
@@ -738,11 +891,16 @@ mod tests {
         std::fs::create_dir_all(&bay).unwrap();
         bay_utils::write_bay_redirect(&bay, &root, "feature").unwrap();
 
-        let Err(CoreError::Refusal { code, next_step, .. }) = upgrade_warehouse(&bay, Head::Client, &CHAIN) else {
+        let Err(CoreError::Refusal { code, next_step, .. }) =
+            upgrade_warehouse(&bay, Head::Client, &CHAIN)
+        else {
             panic!("the bay was not refused");
         };
         assert_eq!(code, RefusalCode::NotAWarehouse);
-        assert_eq!(next_step, format!("Run \"forklift upgrade\" in \"{}\".", root.to_string_lossy()));
+        assert_eq!(
+            next_step,
+            format!("Run \"forklift upgrade\" in \"{}\".", root.to_string_lossy())
+        );
 
         crate::util::file_utils::remove_dir_all(&root).ok();
     }

@@ -32,9 +32,11 @@ pub struct Denied(pub String);
 /// the caller read. `None` when the warehouse has no trust yet (no office means no roles, and the
 /// transport token is the whole gate) and in the bootstrap window (see below); refused when the
 /// office has a roster that does not enroll `identifier`. Identifiers match by exact equality.
-pub fn office_user_of(identifier: &str,
-                      anchor: &Option<TrustAnchor>,
-                      office_state: &OfficeState) -> Result<Option<UserRecord>, Denied> {
+pub fn office_user_of(
+    identifier: &str,
+    anchor: &Option<TrustAnchor>,
+    office_state: &OfficeState,
+) -> Result<Option<UserRecord>, Denied> {
     if anchor.is_none() {
         return Ok(None);
     }
@@ -47,11 +49,15 @@ pub fn office_user_of(identifier: &str,
         return Ok(None);
     }
 
-    office_state.users.iter()
+    office_state
+        .users
+        .iter()
         .find(|user| user.identifier == identifier)
         .cloned()
         .map(Some)
-        .ok_or_else(|| Denied(format!("\"{}\" is not enrolled in this warehouse's office.", identifier)))
+        .ok_or_else(|| {
+            Denied(format!("\"{}\" is not enrolled in this warehouse's office.", identifier))
+        })
 }
 
 /// May this caller upload bytes (objects, signatures)? Uploads are not pallet-scoped, so any
@@ -59,17 +65,19 @@ pub fn office_user_of(identifier: &str,
 /// not enroll is refused like a reader, and with no office user (no trust, or the bootstrap
 /// window) the token is the whole gate. [`Principal::Static`] and [`Principal::Open`] always may,
 /// and the state they are passed is never looked at.
-pub fn may_upload(principal: &Principal,
-                  anchor: &Option<TrustAnchor>,
-                  office_state: &OfficeState) -> Result<(), Denied> {
+pub fn may_upload(
+    principal: &Principal,
+    anchor: &Option<TrustAnchor>,
+    office_state: &OfficeState,
+) -> Result<(), Denied> {
     let Principal::Operator(identifier) = principal else {
         return Ok(());
     };
 
     match office_user_of(identifier, anchor, office_state)? {
-        Some(user) if user.role == Role::Reader => Err(Denied(
-            format!("\"{}\" is a reader; readers cannot upload.", identifier)
-        )),
+        Some(user) if user.role == Role::Reader => {
+            Err(Denied(format!("\"{}\" is a reader; readers cannot upload.", identifier)))
+        }
         _ => Ok(()),
     }
 }
@@ -80,10 +88,12 @@ pub fn may_upload(principal: &Principal,
 /// signer's role, and another meta pallet's against its own rules, so no meta pallet gets a pallet
 /// grant check here. With no office user (no trust, or the bootstrap window) the token is the
 /// whole gate. [`Principal::Static`] and [`Principal::Open`] always may.
-pub fn may_move(principal: &Principal,
-                anchor: &Option<TrustAnchor>,
-                office_state: &OfficeState,
-                pallet: &PalletRef) -> Result<(), Denied> {
+pub fn may_move(
+    principal: &Principal,
+    anchor: &Option<TrustAnchor>,
+    office_state: &OfficeState,
+    pallet: &PalletRef,
+) -> Result<(), Denied> {
     let Principal::Operator(identifier) = principal else {
         return Ok(());
     };
@@ -102,7 +112,9 @@ pub fn may_move(principal: &Principal,
     } else {
         Err(Denied(format!(
             "\"{}\" ({}) may not move pallet \"{}\".",
-            identifier, user.role.as_str(), pallet.to_wire()
+            identifier,
+            user.role.as_str(),
+            pallet.to_wire()
         )))
     }
 }
@@ -118,7 +130,8 @@ pub fn may_regenesis(principal: &Principal) -> Result<(), Denied> {
             "A trust reset (re-genesis) must be sanctioned by the server \
             operator: only the static token may replace the anchor. \
             Per-operator tokens derive their authority from the chain \
-            being replaced.".to_string()
+            being replaced."
+                .to_string(),
         )),
     }
 }
@@ -213,7 +226,12 @@ mod tests {
         );
 
         for identifier in ["ada", "wes", "wil"] {
-            assert_eq!(may_upload(&operator(identifier), &anchor(), &office()), Ok(()), "{}", identifier);
+            assert_eq!(
+                may_upload(&operator(identifier), &anchor(), &office()),
+                Ok(()),
+                "{}",
+                identifier
+            );
         }
     }
 
@@ -246,7 +264,10 @@ mod tests {
         );
 
         // A meta pallet takes no grant check: a writer granted only `main` may move it.
-        assert_eq!(may_move(&operator("wes"), &anchor(), &office(), &PalletRef::meta("office")), Ok(()));
+        assert_eq!(
+            may_move(&operator("wes"), &anchor(), &office(), &PalletRef::meta("office")),
+            Ok(())
+        );
     }
 
     #[test]
@@ -256,7 +277,12 @@ mod tests {
             "\"rea\" (reader) may not move pallet \"@office\"."
         );
         assert_eq!(
-            denial(may_move(&operator("mallory"), &anchor(), &office(), &PalletRef::meta("office"))),
+            denial(may_move(
+                &operator("mallory"),
+                &anchor(),
+                &office(),
+                &PalletRef::meta("office")
+            )),
             "\"mallory\" is not enrolled in this warehouse's office."
         );
     }
@@ -277,6 +303,9 @@ mod tests {
         assert_eq!(may_regenesis(&Principal::Open), Ok(()));
 
         // Even the office's own admin: their authority comes from the chain being replaced.
-        assert!(denial(may_regenesis(&operator("ada"))).contains("only the static token may replace the anchor"));
+        assert!(
+            denial(may_regenesis(&operator("ada")))
+                .contains("only the static token may replace the anchor")
+        );
     }
 }
