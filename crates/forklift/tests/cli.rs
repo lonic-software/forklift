@@ -5214,6 +5214,147 @@ fn a_dangling_symlink_loads_and_reads_clean() {
     assert_eq!(status["data"]["unstaged_count"], 0, "{}", status);
 }
 
+/// A warehouse with `d/a` and `top` stacked, and a folder beside it that holds files of the same
+/// names as `d` could.
+#[cfg(unix)]
+fn stacked_beside_an_outside_folder(name: &str) -> (TestWarehouse, TestWarehouse) {
+    let warehouse = TestWarehouse::new(name);
+    let outside = TestWarehouse::new(&format!("{}-outside", name));
+    warehouse.write_file("d/a", "ours\n");
+    warehouse.write_file("top", "top\n");
+    outside.write_file("a", "outside\n");
+    outside.write_file("b", "outside too\n");
+
+    assert_success(&warehouse.run(&["prepare"]));
+    configure_operator(&warehouse);
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "first"]));
+
+    (warehouse, outside)
+}
+
+/// The staged changes `stocktake` lists, as "kind path".
+#[cfg(unix)]
+fn staged_changes(warehouse: &TestWarehouse) -> Vec<String> {
+    let status = json(&warehouse.run(&["--json", "stocktake"]));
+    let change = |change: &serde_json::Value| {
+        format!("{} {}", change["kind"].as_str().unwrap(), change["path"].as_str().unwrap())
+    };
+
+    assert_eq!(status["ok"], true, "{}", status);
+    // The list is left out when nothing is staged.
+    status["data"]["staged"].as_array().into_iter().flatten().map(change).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_load_never_follows_a_link_to_a_folder() {
+    let (warehouse, outside) = stacked_beside_an_outside_folder("load-through-link");
+    forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("d")).unwrap();
+    std::os::unix::fs::symlink(&outside.root, warehouse.root.join("d")).unwrap();
+
+    for path in ["d/a", "d/b"] {
+        let load = warehouse.run(&["load", path]);
+        assert!(!load.status.success(), "{} is not in this working directory", path);
+        assert!(stderr(&load).contains("\"d\" is a symbolic link"), "{}", stderr(&load));
+    }
+    assert!(staged_changes(&warehouse).is_empty());
+
+    // The link itself is an entry like any other.
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_eq!(staged_changes(&warehouse), ["added d", "removed d/a"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_park_never_reads_through_a_link_that_replaced_a_folder() {
+    let (warehouse, outside) = stacked_beside_an_outside_folder("park-through-link");
+    forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("d")).unwrap();
+    std::os::unix::fs::symlink(&outside.root, warehouse.root.join("d")).unwrap();
+
+    let park = warehouse.run(&["park"]);
+    assert!(!park.status.success(), "the link stands where the reset writes d/a");
+    assert!(stderr(&park).contains("untracked files:\n  d\n"), "{}", stderr(&park));
+    assert!(staged_changes(&warehouse).is_empty(), "a refused park stages nothing");
+    assert_eq!(std::fs::read_to_string(outside.root.join("a")).unwrap(), "outside\n");
+
+    // With the link out of the way, the park goes through and brings the folder back.
+    forklift_core::util::file_utils::remove_file(warehouse.root.join("d")).unwrap();
+    assert_success(&warehouse.run(&["park"]));
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("d/a")).unwrap(), "ours\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_park_takes_a_file_replaced_by_a_folder_as_removed() {
+    let (warehouse, _outside) = stacked_beside_an_outside_folder("park-file-to-folder");
+    forklift_core::util::file_utils::remove_file(warehouse.root.join("top")).unwrap();
+    warehouse.write_file("top/untracked", "keep me\n");
+
+    let park = warehouse.run(&["park"]);
+    assert!(!park.status.success(), "the reset would write a file over the folder");
+    assert!(stderr(&park).contains("untracked"), "{}", stderr(&park));
+    assert!(staged_changes(&warehouse).is_empty(), "a refused park stages nothing");
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("top/untracked")).unwrap(), "keep me\n");
+}
+
+/// A folder that cannot be searched does not say its files are gone.
+#[cfg(unix)]
+#[test]
+fn a_park_that_cannot_look_at_a_file_never_stages_its_removal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (warehouse, _outside) = stacked_beside_an_outside_folder("park-unsearchable");
+    let folder = warehouse.root.join("d");
+    warehouse.write_file("top", "edited\n");
+
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let park = warehouse.run(&["park"]);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(!park.status.success());
+    assert!(stderr(&park).contains("path \"d/a\""), "{}", stderr(&park));
+    assert!(staged_changes(&warehouse).is_empty(), "a refused park stages nothing");
+
+    assert_success(&warehouse.run(&["park"]));
+    assert_eq!(std::fs::read_to_string(folder.join("a")).unwrap(), "ours\n");
+}
+
+/// What was staged before a refused park, and what was not, are told apart as before it.
+#[test]
+fn a_refused_park_leaves_what_is_staged_as_it_was() {
+    let warehouse = TestWarehouse::new("park-refused-staging");
+    warehouse.write_file("d/a", "a\n");
+    warehouse.write_file("gone", "gone\n");
+    warehouse.write_file("top", "top\n");
+    assert_success(&warehouse.run(&["prepare"]));
+    configure_operator(&warehouse);
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "first"]));
+
+    warehouse.write_file("d/a", "staged\n");
+    assert_success(&warehouse.run(&["load", "d/a"]));
+    warehouse.write_file("d/a", "staged, then edited\n");
+    warehouse.write_file("top", "edited\n");
+    forklift_core::util::file_utils::remove_file(warehouse.root.join("gone")).unwrap();
+    warehouse.write_file("gone/untracked", "keep me\n");
+    let before = json(&warehouse.run(&["--json", "stocktake"]));
+    let staged_diff = stdout(&warehouse.run(&["diff", "--staged"]));
+
+    for args in [&["park"][..], &["park", "gone", "d"]] {
+        let park = warehouse.run(args);
+        assert!(!park.status.success(), "an untracked file stands in the way");
+        assert_eq!(json(&warehouse.run(&["--json", "stocktake"])), before, "{:?}", args);
+        assert_eq!(stdout(&warehouse.run(&["diff", "--staged"])), staged_diff, "{:?}", args);
+    }
+
+    assert_success(&warehouse.run(&["stack", "-m", "only what was loaded"]));
+    let shown = warehouse.run(&["show", "main:gone"]);
+    assert_eq!(stdout(&shown), "gone\n", "{}", stderr(&shown));
+    let shown = warehouse.run(&["show", "main:d/a"]);
+    assert_eq!(stdout(&shown), "staged\n", "{}", stderr(&shown));
+}
+
 #[test]
 fn diff_reports_unstaged_and_staged_line_changes() {
     let warehouse = TestWarehouse::new("diff");
