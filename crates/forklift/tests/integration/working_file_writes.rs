@@ -317,6 +317,45 @@ fn a_change_in_a_read_only_folder_is_refused_before_anything_changes() {
     assert_eq!(std::fs::read(warehouse.path("vendor/lib.c")).unwrap(), b"new\n");
 }
 
+/// A `restore` of a folder refuses before it rewrites any file when one it would rewrite is in a
+/// folder that takes no write. A file there that already matches needs none, so it stops nothing.
+#[cfg(unix)]
+#[test]
+fn a_folder_restore_refuses_up_front_for_a_read_only_folder() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let files: [(&str, &[u8], &[u8]); 3] = [
+        ("a.txt", b"old\n", b"new\n"),
+        ("vendor/keep.c", b"old\n", b"new\n"),
+        ("vendor/lib.c", b"old\n", b"new\n"),
+    ];
+    let warehouse = Warehouse::with_two_versions("restore-read-only-folder", &files);
+    let set_mode = |mode: u32| {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(warehouse.path("vendor"), permissions).unwrap();
+    };
+    std::fs::write(warehouse.path("a.txt"), "edited\n").unwrap();
+    std::fs::write(warehouse.path("vendor/lib.c"), "edited\n").unwrap();
+
+    set_mode(0o555);
+    let is_root = std::fs::write(warehouse.path("vendor/probe"), "").is_ok();
+    let refused = warehouse.command(&["restore", "--confirm", "."]).output().unwrap();
+    set_mode(0o755);
+    if is_root {
+        return;
+    }
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(text(&refused).contains("no permission to write to its folder"), "{}", text(&refused));
+    assert_eq!(std::fs::read(warehouse.path("a.txt")).unwrap(), b"edited\n");
+
+    std::fs::write(warehouse.path("vendor/lib.c"), "old\n").unwrap();
+    set_mode(0o555);
+    let restored = warehouse.command(&["restore", "--confirm", "."]).output().unwrap();
+    set_mode(0o755);
+    assert!(restored.status.success(), "{}", text(&restored));
+    warehouse.assert_clean("after the restore");
+}
+
 /// A symlink is replaced in one step like a file: a `shift` stopped before any of its renames
 /// leaves the old link or the new one.
 #[cfg(unix)]
