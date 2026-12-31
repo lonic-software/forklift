@@ -2490,6 +2490,47 @@ use clients::{Clients, Posture, RequestDestination, SendBody, SendOutcome, Unbou
 /// reported beside it.
 type HandshakeWithheld = BTreeMap<String, (String, Option<String>)>;
 
+/// The one field of a handshake that is read before the rest of it.
+#[derive(serde::Deserialize)]
+struct HandshakeVersion {
+    protocol: String,
+}
+
+/// What to say of a remote whose handshake names protocol version `theirs`, or `None` when it is
+/// this build's own. Versions are dates (`YYYY-MM-DD`), so their order says which side is behind;
+/// one of any other form cannot be ordered, and is not repeated, since it came from the remote.
+fn protocol_mismatch(theirs: &str) -> Option<String> {
+    if theirs == PROTOCOL_VERSION {
+        return None;
+    }
+
+    let is_date = theirs.len() == 10 && theirs.bytes().enumerate().all(|(i, b)| match i {
+        4 | 7 => b == b'-',
+        _ => b.is_ascii_digit(),
+    });
+
+    Some(if !is_date {
+        format!(
+            "The remote names a protocol version this Forklift does not recognize (this one speaks \
+            \"{}\"). Check that the address is a Forklift remote, and ask whoever runs it which \
+            Forklift it needs.",
+            PROTOCOL_VERSION
+        )
+    } else if theirs > PROTOCOL_VERSION {
+        format!(
+            "The remote speaks protocol version \"{}\", newer than the \"{}\" this Forklift speaks. \
+            Update this Forklift.",
+            theirs, PROTOCOL_VERSION
+        )
+    } else {
+        format!(
+            "The remote speaks protocol version \"{}\", older than the \"{}\" this Forklift speaks. \
+            Whoever runs the remote has to update it.",
+            theirs, PROTOCOL_VERSION
+        )
+    })
+}
+
 /// Why [`RemoteClient::fetch_info_answered`] got no handshake.
 #[derive(Debug)]
 pub enum HandshakeError {
@@ -3525,18 +3566,20 @@ impl RemoteClient {
             return Err(self.error_of(response, "the handshake").await.into());
         }
 
-        let info: WarehouseInfo = self.read_json(
+        let body = self.read_body(
             response, HANDSHAKE_BODY_CAP, &format!("reaching the remote {}", self.base), posture,
             "handshake",
         ).await?;
 
-        if info.protocol != PROTOCOL_VERSION {
-            return Err(format!(
-                "The remote speaks protocol version \"{}\", this build speaks \"{}\". \
-                Update the older side.",
-                info.protocol, PROTOCOL_VERSION
-            ).into());
+        // The version alone first: a remote of another version may shape the rest of its handshake
+        // in a way this build cannot read, and the version is then the fact worth reporting.
+        let version = serde_json::from_slice::<HandshakeVersion>(&body).ok();
+        if let Some(mismatch) = version.and_then(|version| protocol_mismatch(&version.protocol)) {
+            return Err(mismatch.into());
         }
+
+        let info: WarehouseInfo = serde_json::from_slice(&body)
+            .map_err(|e| format!("The remote's handshake is not valid JSON: {}", e))?;
 
         if let Some(trust) = &info.trust {
             trust.validate().map_err(|problem| String::from(trust_utils::malformed(self.url(), &problem)))?;
@@ -13294,6 +13337,63 @@ mod tests {
         let client = RemoteClient::new(&url, None).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(client.fetch_info())
+    }
+
+    /// A remote of another protocol version is told apart from a broken one, whatever the rest of
+    /// its handshake looks like, and the message names the side that has to be updated. A version
+    /// that is no date cannot be ordered, and is not repeated.
+    /// Revert: read the whole handshake before the version → the reshaped ones say "not valid
+    /// JSON"; swap the two sides → both dated cases are red.
+    #[test]
+    fn a_handshake_of_another_protocol_version_names_the_side_to_update() {
+        let serve = |body: &str| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let body = body.to_string();
+
+            std::thread::spawn(move || {
+                use std::io::Write;
+
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let _ = read_test_request(&mut stream);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                        Connection: close\r\n\r\n{}",
+                        body.len(), body
+                    );
+                    let _ = stream.flush();
+                }
+            });
+
+            let client = RemoteClient::new(&url, None).unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(client.fetch_info()).err().expect("another version is refused")
+        };
+
+        let newer = "The remote speaks protocol version \"2999-01-01\", newer than the \"2026-07-05\" this \
+            Forklift speaks. Update this Forklift.";
+        let older = "The remote speaks protocol version \"2001-01-01\", older than the \"2026-07-05\" this \
+            Forklift speaks. Whoever runs the remote has to update it.";
+        let unknown = "The remote names a protocol version this Forklift does not recognize (this one \
+            speaks \"2026-07-05\"). Check that the address is a Forklift remote, and ask whoever runs \
+            it which Forklift it needs.";
+
+        for (body, expected) in [
+            // The shape this build reads, and one it cannot.
+            (r#"{"protocol":"2999-01-01","default_pallet":"main","pallets":{},"trust":null}"#, newer),
+            (r#"{"protocol":"2999-01-01","pallets":["main"],"trust":7}"#, newer),
+            (r#"{"protocol":"2001-01-01","default_pallet":"main","pallets":{},"trust":null}"#, older),
+            (r#"{"protocol":"2001-01-01"}"#, older),
+            (r#"{"protocol":"999"}"#, unknown),
+            (r#"{"protocol":"2999-01-0\u001b"}"#, unknown),
+        ] {
+            assert_eq!(serve(body), expected, "{}", body);
+        }
+
+        // This build's own version with a shape it cannot read is a broken handshake.
+        let broken = serve(r#"{"protocol":"2026-07-05","pallets":["main"]}"#);
+        assert!(broken.contains("handshake is not valid JSON"), "{}", broken);
     }
 
     /// A handshake naming a pallet by a name that holds a character a terminal acts on, or one

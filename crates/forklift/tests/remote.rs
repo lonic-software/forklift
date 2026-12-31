@@ -3813,7 +3813,7 @@ fn a_boundary_command_advises_the_same_after_every_failed_handshake() {
         (answering("404 Not Found", "no such site"), "(404)"),
         (answering("502 Bad Gateway", "<html>"), "(502)"),
         (answering("200 OK", "<html>"), "is not valid JSON"),
-        (answering("200 OK", other_protocol), "Update the older side."),
+        (answering("200 OK", other_protocol), "names a protocol version this Forklift does not recognize"),
         (answering("409 Conflict", known_code), "Ask its operator."),
         (answering("409 Conflict", unknown_code), "Upgrade first."),
     ] {
