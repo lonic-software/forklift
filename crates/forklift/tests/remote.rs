@@ -12053,6 +12053,59 @@ fn a_cache_shift_with_its_origin_unreachable_refuses_before_it_changes_anything(
     assert_success(&area.forklift("cached", &["audit"]));
 }
 
+/// `heal` of a stopped `shift` whose fetched content is gone again asks the origin for it before it
+/// removes a file, so an origin it cannot reach leaves the working directory as it was.
+#[test]
+fn a_cache_heal_with_its_origin_unreachable_removes_nothing() {
+    let area = TestArea::new("cache-heal-offline");
+    let (mut server, _) = three_signed_parcels(&area);
+    let (feature, _, _) = lift_feature(&area);
+    assert_success(&area.forklift(".", &["clone", &server.url, "cached", "--cache"]));
+    assert_success(&area.forklift("cached", &["lower", "feature"]));
+
+    for file in ["src/code.txt", "docs/two.txt"] {
+        assert_success(&area.forklift("cached", &["show", &format!("{}:{}", feature, file)]));
+    }
+
+    let objects = area.path("cached/.forklift/objects");
+    let objects_before = area.path("objects-before");
+    copy_dir(&objects, &objects_before);
+    let removed = area.path("cached/docs/one.txt");
+    let marker = area.path("cached/.forklift").join(
+        forklift_core::util::operation_utils::marker_path().file_name().expect("a marker file"),
+    );
+    for at in 1..60 {
+        forklift_command()
+            .args(["shift", "feature"])
+            .current_dir(area.path("cached"))
+            .env("FORKLIFT_GLOBAL_CONFIG", area.path("area-global.toml"))
+            .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+            .output()
+            .unwrap();
+        if marker.exists() {
+            break;
+        }
+    }
+    assert!(marker.exists(), "no stop left the shift unfinished");
+    // The stop may have come after the shift's own removals: put the file back as it was.
+    if !removed.exists() {
+        std::fs::create_dir_all(removed.parent().unwrap()).unwrap();
+        std::fs::copy(area.path("a/docs/one.txt"), &removed).unwrap();
+    }
+    forklift_core::util::file_utils::remove_dir_all(&objects).unwrap();
+    copy_dir(&objects_before, &objects);
+
+    server.stop();
+    let refused = area.forklift("cached", &["heal"]);
+    assert!(!refused.status.success(), "{}", stdout(&refused));
+    assert!(removed.exists(), "a file was removed: {}", stderr(&refused));
+
+    server.restart(&area);
+    assert_success(&area.forklift("cached", &["heal"]));
+    assert_eq!(area.read_file("cached/src/more.txt"), "more\n");
+    assert!(!removed.exists());
+}
+
 /// The proxied origin of a cache warehouse `cached` cloned through it, and every request path
 /// the cache sent it since the last [`Seen::clear`].
 struct Seen {
@@ -12788,6 +12841,19 @@ fn a_pending_move_of_the_origin_refuses_every_remote_client_and_every_writer_it_
     assert_success(&area.forklift("cached", &["store", "evict"]));
 }
 
+/// Copy a folder and what is in it, but for a serve lock.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to.join(entry.file_name()));
+        } else if entry.file_name() != "serve.lock" {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
 /// Copy the warehouse `from` to `to`, as an operator copies a server's warehouse on the server's
 /// side, and serve the copy. The copied serve lock's sidecar holds no lock: a kernel lock is not
 /// copied with its file.
@@ -12798,18 +12864,6 @@ fn serve_copy(area: &TestArea, from: &str, to: &str) -> Server {
 /// [`serve_copy`], serving the copy with `token`. The source's serve lock is not copied, so the
 /// source may still be serving.
 fn serve_copy_with(area: &TestArea, from: &str, to: &str, token: Option<&str>) -> Server {
-    fn copy_dir(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for entry in std::fs::read_dir(from).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                copy_dir(&entry.path(), &to.join(entry.file_name()));
-            } else if entry.file_name() != "serve.lock" {
-                std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
-            }
-        }
-    }
-
     let _ = forklift_core::util::file_utils::remove_dir_all(area.path(to));
     copy_dir(&area.path(from), &area.path(to));
 
