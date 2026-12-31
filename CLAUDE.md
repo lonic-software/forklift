@@ -8,7 +8,9 @@ Claude Code loads this file into every session. It has two parts: the code rules
 All new and changed code follows these rules. The full text, with examples and valid exceptions, is
 in [`docs/guide/code-rules.md`](docs/guide/code-rules.md): **read it before writing or reviewing
 code.** Durability, verification and crash order come before every rule here. Apart from the "Fine
-when" cases listed there, break a rule only with a note beside the code: `// EXCEPTION P1: <reason>`.
+when" cases listed there, break a rule only with a note beside the code: `// EXCEPTION P1: <reason>`. A small fix does not
+have to split a file or function that was already too long, only not make it longer; leave the rest
+of the file alone.
 
 **Performance**, in this order: avoid work, do it once, in bulk, cheaply, and only then in parallel.
 

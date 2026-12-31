@@ -263,7 +263,7 @@ Most rules are checked in review for now. These parts are automatic:
 - `proof load perf` compares Forklift with git, on pull requests that change the code and more
   widely once a week.
 - `bin/comment-report` lists the comments that are mostly new on a branch and longer than S11 aims
-  for. It never fails because of them. `bin/comment-report --history 20` shows the same numbers for the last 20 commits on
-  `main`.
+  for, holding every `//` comment to 4 lines. It never fails because of them.
+  `bin/comment-report --history 20` shows the same numbers for the last 20 commits on `main`.
 - The `code_rules` test in `crates/forklift/tests/integration/` fails when this page and
   `CLAUDE.md` do not list the same rules.

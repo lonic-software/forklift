@@ -42,7 +42,8 @@ measure() {
         END { if (len) close_run(); print "sum\t" code + 0 "\t" comment + 0 }' "$1"
 }
 
-# Measures every Rust file changed between two commits.
+# Measures every Rust file changed between two commits. Each step exits on failure by itself, because
+# bash switches -e off inside $(...).
 report() {
     local mode old new status file ranges
     git diff --raw -z --no-abbrev --no-relative -M --diff-filter=AMRT "$1" "$2" -- '*.rs' |
@@ -51,10 +52,10 @@ report() {
             case "$status" in R*) IFS= read -r -d '' file ;; esac
             case "$mode" in 100*) ;; *) continue ;; esac # A link or a submodule has no code.
             case "$old" in
-                *[!0]*) ranges="$(added_ranges "$old" "$new")" ;;
-                *) ranges="1:$(git cat-file blob "$new" | awk 'END { print NR }')" ;;
+                *[!0]*) ranges="$(added_ranges "$old" "$new")" || exit 1 ;;
+                *) ranges="1:$(git cat-file blob "$new" | awk 'END { print NR }')" || exit 1 ;;
             esac
-            git cat-file blob "$new" | measure "$file" "$ranges"
+            git cat-file blob "$new" | measure "$file" "$ranges" || exit 1
         done
 }
 
