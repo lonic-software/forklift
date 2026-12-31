@@ -1326,6 +1326,15 @@ fn require_admin(state: &OfficeState, actor_id: &str) -> Result<(), String> {
     }
 }
 
+/// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
+#[cfg(feature = "docgen")]
+pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
+    vec![
+        crate::docgen::OutputSchema::of::<OfficeListing>(),
+        crate::docgen::OutputSchema::of::<RegenesisAcceptance>(),
+    ]
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1555,13 +1564,4 @@ pub(crate) mod tests {
         regenesis(true).expect("a re-run reads the moved head into its boundary");
         assert_ne!(pallet_utils::get_meta_pallet_head(OFFICE_PALLET_NAME).unwrap(), office_before);
     }
-}
-
-/// The `--json` `data` schema(s) this command can emit (see `docs/generated/json-schemas.md`).
-#[cfg(feature = "docgen")]
-pub(crate) fn __docgen_schemas() -> Vec<crate::docgen::OutputSchema> {
-    vec![
-        crate::docgen::OutputSchema::of::<OfficeListing>(),
-        crate::docgen::OutputSchema::of::<RegenesisAcceptance>(),
-    ]
 }

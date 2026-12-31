@@ -310,6 +310,8 @@ fn set_executable(file: &Path, executable: bool, refusal_tolerated: bool) -> std
             _ => {}
         }
     }
+    #[cfg(not(unix))]
+    let _ = refusal_tolerated;
     Ok(())
 }
 

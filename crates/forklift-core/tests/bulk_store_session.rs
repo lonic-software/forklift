@@ -11,7 +11,6 @@
 
 use forklift_core::globals::StorageRootScope;
 use forklift_core::util::file_utils::{BulkStoreSession, write_file_atomically};
-use forklift_core::util::taint_utils;
 use forklift_core::util::taint_utils::DurablePath;
 use std::sync::Mutex;
 
@@ -201,7 +200,7 @@ fn a_trailing_directory_sync_failure_through_bulk_store_session_records_a_taint(
     let _ = forklift_core::util::file_utils::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
 
-    taint_utils::activate();
+    forklift_core::util::taint_utils::activate();
     let _scope = StorageRootScope::enter(&root);
     let forklift = forklift_core::globals::forklift_root();
 
@@ -227,7 +226,7 @@ fn a_trailing_directory_sync_failure_through_bulk_store_session_records_a_taint(
     assert!(result.is_err(), "a blocked directory must fail the trailing sync");
     assert!(target.exists(), "the rename itself must have landed before the directory sync failed");
 
-    let state = taint_utils::read_taints(&forklift).unwrap();
+    let state = forklift_core::util::taint_utils::read_taints(&forklift).unwrap();
     assert!(
         state.recorded.contains(&std::path::PathBuf::from("objects/bb/b10c")),
         "the batch's final path must be recorded as tainted, got {:?}",

@@ -4925,12 +4925,17 @@ mod tests {
         let _serial = taint_utils::ACTIVATION_TEST_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut cases = vec!["held"];
-        #[cfg(unix)]
-        if unsafe { libc::geteuid() } != 0 {
-            cases.push("unreadable");
-        }
+        let cases = [
+            "held",
+            #[cfg(unix)]
+            "unreadable",
+        ];
         for case in cases {
+            // Root reads a file whatever its mode.
+            #[cfg(unix)]
+            if case == "unreadable" && unsafe { libc::geteuid() } == 0 {
+                continue;
+            }
             taint_utils::reset_activation_for_test();
             let (_root, _scope) = scratch(&format!("ref-heal-remove-copy-moved-{}", case));
             let path = pallet_utils::get_pallet_ref_path(PalletNamespace::User, "side");
@@ -5688,6 +5693,7 @@ mod tests {
     }
 
     /// The absolute spelling of `path`, as a refusal names it.
+    #[cfg(unix)]
     fn absolute(path: &Path) -> String {
         std::path::absolute(path).unwrap().to_string_lossy().into_owned()
     }
