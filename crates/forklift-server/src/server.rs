@@ -12830,7 +12830,8 @@ mod tests {
         // is one asked for with no `If-Range`, and one spelled with another case and spaces.
         let last = format!("bytes={}-", length - 1);
         let spelled = format!(" Bytes = {}- ", start);
-        let unconditional: [(&str, &[(&'static str, &str)], usize); 4] = [
+        type Headers<'a> = &'a [(&'static str, &'a str)];
+        let unconditional: [(&str, Headers, usize); 4] = [
             ("the last byte", &[("range", &last), ("if-range", &etag)], length - 1),
             ("the first byte on", &[("range", "bytes=0-"), ("if-range", &etag)], 0),
             ("no If-Range", &[("range", "bytes=5-")], 5),
@@ -16189,7 +16190,7 @@ mod tests {
         )
         .unwrap();
 
-        let writer = meta_tree::MetaWriter::Signed { office, signer };
+        let writer = meta_tree::MetaWriter::Signed { office: Box::new(office), signer };
         let refused = meta_tree::stack_meta_edits(
             kv_utils::KV_PALLET_NAME,
             &kv_utils::KvRules,

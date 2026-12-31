@@ -9978,7 +9978,8 @@ fn damaged_trust_refuses_with_its_code_and_names_heal_where_heal_mends() {
 
     // (case, damage, command, exit, code, next step, a phrase the message holds)
     type Damage = Box<dyn Fn(&TestWarehouse)>;
-    let cases: Vec<(&str, Damage, &[&str], i32, &str, &str, &str)> = vec![
+    type Case<'a> = (&'a str, Damage, &'a [&'a str], i32, &'a str, &'a str, &'a str);
+    let cases: Vec<Case> = vec![
         (
             "trust lost beside its copy",
             Box::new(move |w| lose(w, "trust")),

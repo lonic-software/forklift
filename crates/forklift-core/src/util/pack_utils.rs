@@ -2487,11 +2487,15 @@ fn listing_went_stale(set: &PackSet) -> bool {
         || set.unenumerable.iter().any(|pack| pair_vanished(&pack.index_path))
 }
 
+/// A step for a test to run between a listing and its opens, and the one check it is for, if any.
+#[cfg(test)]
+type ArmedListingStep = (Option<IndexCheck>, Box<dyn FnOnce()>);
+
 #[cfg(test)]
 thread_local! {
     /// A step [`load_listed_packs`] runs once on this thread, between its listing and its opens:
     /// where a test puts another process's compaction, which can land between the two.
-    static BETWEEN_LISTING_AND_OPENS: std::cell::RefCell<Option<(Option<IndexCheck>, Box<dyn FnOnce()>)>> = const { std::cell::RefCell::new(None) };
+    static BETWEEN_LISTING_AND_OPENS: std::cell::RefCell<Option<ArmedListingStep>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Run `step` once on this thread, in the next pack-set load, after it lists the pack folder and
@@ -2626,7 +2630,7 @@ fn load_listed_packs(pack_folder: &Path, check: IndexCheck) -> Result<PackSet, S
         if path.extension().and_then(|e| e.to_str()) == Some(FILE_EXTENSION_SIGNATURE_TABLE) {
             match open_signature_table(&path, check) {
                 Ok(table) => signature_tables.push(table),
-                Err(table) => unreadable_signature_tables.push(table),
+                Err(table) => unreadable_signature_tables.push(*table),
             }
             continue;
         }
@@ -2683,15 +2687,17 @@ fn is_pack_file_name(path: &Path) -> bool {
 fn open_signature_table(
     path: &Path,
     check: IndexCheck,
-) -> Result<LoadedSignatureTable, UnreadableSignatureTable> {
+) -> Result<LoadedSignatureTable, Box<UnreadableSignatureTable>> {
     let stamp = pair_stamp(path);
     let attempted_at = Instant::now();
-    let unreadable = |message: String, failure: FailureKind| UnreadableSignatureTable {
-        path: path.to_path_buf(),
-        message,
-        stamp: stamp.clone(),
-        failure,
-        attempted_at,
+    let unreadable = |message: String, failure: FailureKind| {
+        Box::new(UnreadableSignatureTable {
+            path: path.to_path_buf(),
+            message,
+            stamp: stamp.clone(),
+            failure,
+            attempted_at,
+        })
     };
     let io_message = |error: &dyn std::fmt::Display| signature_table::io_message(path, error);
 

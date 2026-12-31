@@ -106,6 +106,9 @@ fn fetch_thread() -> &'static mpsc::Sender<Request> {
     })
 }
 
+/// What a client was built from: the origin, its token, and the Tor mode and proxy.
+type ClientKey = (String, Option<String>, TorMode, String);
+
 /// Start each request on the runtime as it arrives, until every sender is gone, keeping the
 /// client of the last origin asked.
 fn serve(requests: mpsc::Receiver<Request>) {
@@ -123,7 +126,7 @@ fn serve(requests: mpsc::Receiver<Request>) {
         }
     };
 
-    let mut client: Option<((String, Option<String>, TorMode, String), RemoteClient)> = None;
+    let mut client: Option<(ClientKey, RemoteClient)> = None;
 
     for request in requests {
         let key = (

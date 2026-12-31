@@ -29,7 +29,10 @@ pub async fn handle_command(message: Option<String>) -> Result<(), String> {
 
     let (parcel, pallet) = match stack_utils::stack_parcel(message, None).await {
         Ok(stacked) => stacked,
-        Err(StackError::HeadWrite { error: RefUpdateError::Moved(moved), .. }) => {
+        Err(StackError::HeadWrite { error, .. }) => {
+            let RefUpdateError::Moved(moved) = *error else {
+                return Err((*error).into());
+            };
             let pallet = moved.reference.to_wire();
 
             return Err(moved_under_merge(&pallet, moved.found.as_deref())

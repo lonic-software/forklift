@@ -436,17 +436,17 @@ async fn lower_working_pallet(
 
     // A compare-and-set against the head this lower started from; the working tree goes back to
     // where it was if the pallet did not move (another bay moved it first, or the write failed).
-    let written = shift_utils::write_head_or_roll_back(
-        &pallet,
-        local_head.as_deref(),
-        remote_head,
-        Some(served),
-        &preconditions,
-        &remote_tree,
-        local_tree.as_deref(),
+    let written = shift_utils::write_head_or_roll_back(shift_utils::MaterializedMove {
+        pallet: &pallet,
+        expected: local_head.as_deref(),
+        new: remote_head,
+        served: Some(served),
+        preconditions: &preconditions,
+        written_tree: &remote_tree,
+        start_tree: local_tree.as_deref(),
         anchor,
-        &carried,
-    );
+        carried: &carried,
+    });
     // A write that reported an error can still have landed; the ref read back decides.
     if written.is_ok()
         || pallet_utils::get_pallet_head(&pallet).ok().flatten().as_deref()
@@ -697,17 +697,17 @@ async fn repair_pallet(
         &carried,
     )?;
 
-    let written = shift_utils::write_head_or_roll_back(
-        &pallet,
-        ref_head.as_deref(),
-        &repair.parcel,
-        None,
-        &preconditions,
-        &repair.tree,
-        local_tree.as_deref(),
+    let written = shift_utils::write_head_or_roll_back(shift_utils::MaterializedMove {
+        pallet: &pallet,
+        expected: ref_head.as_deref(),
+        new: &repair.parcel,
+        served: None,
+        preconditions: &preconditions,
+        written_tree: &repair.tree,
+        start_tree: local_tree.as_deref(),
         anchor,
-        &carried,
-    );
+        carried: &carried,
+    });
     // The held-heads record keeps H, the head the remote served, which the repair descends from.
     if written.is_ok()
         || pallet_utils::get_pallet_head(&pallet).ok().flatten().as_deref()
@@ -2090,7 +2090,10 @@ pub(crate) async fn replay(
                 no_key_refusal(why, name, rules, &plan, keep, remote_head.is_some())
             })?;
 
-            MetaWriter::Signed { office, signer: MetaSigner::local(&signing_key_id) }
+            MetaWriter::Signed {
+                office: Box::new(office),
+                signer: MetaSigner::local(&signing_key_id),
+            }
         }
     };
 
@@ -2291,7 +2294,7 @@ pub(crate) fn meta_writer(actor: &Operator) -> Result<MetaWriter<'static>, Strin
 
     let (_, signing_key_id) = office::signing_key_in(&office, actor)?;
 
-    Ok(MetaWriter::Signed { office, signer: MetaSigner::local(&signing_key_id) })
+    Ok(MetaWriter::Signed { office: Box::new(office), signer: MetaSigner::local(&signing_key_id) })
 }
 
 /// [`meta_writer`] for a command only writers and admins may run: under trust, an operator the
@@ -2814,17 +2817,17 @@ mod carry_tests {
         let (anchor, carried) = lower_files(&behind);
         assert_eq!(changes(&behind.remote_tree), before, "the lower itself carries them");
         move_main_elsewhere(&behind);
-        shift_utils::write_head_or_roll_back(
-            "main",
-            Some(&behind.start),
-            &behind.remote,
-            None,
-            &RefPreconditions::NONE,
-            &behind.remote_tree,
-            Some(&behind.start_tree),
+        shift_utils::write_head_or_roll_back(shift_utils::MaterializedMove {
+            pallet: "main",
+            expected: Some(&behind.start),
+            new: &behind.remote,
+            served: None,
+            preconditions: &RefPreconditions::NONE,
+            written_tree: &behind.remote_tree,
+            start_tree: Some(&behind.start_tree),
             anchor,
-            &carried,
-        )
+            carried: &carried,
+        })
         .expect_err("a pallet another bay moved must roll the lower back");
 
         assert!(test_support::file_holds(&warehouse.root, "app.txt", b"app v1\n"));

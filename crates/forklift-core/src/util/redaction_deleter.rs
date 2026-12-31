@@ -351,14 +351,17 @@ fn maybe_present(hashes: &HashSet<String>) -> HashSet<String> {
     hashes.iter().filter(|hash| redaction_utils::holds_as_file_content(hash)).cloned().collect()
 }
 
+/// The copies a deletion is for, and the holders of each one that is held.
+type RemovalCensus = (HashSet<String>, BTreeMap<String, Vec<CopyHolder>>);
+
 /// The copies a deletion is for: each applied redaction's and each withheld hash's object the
 /// store may hold as a file's content ([`maybe_present`]), with the holders the census finds for
 /// each. A hash both applied and withheld is censused as applied.
 ///
 /// # Returns
-/// * `Ok((HashSet<String>, BTreeMap<String, Vec<CopyHolder>>))` - The copies, and of them the held.
-/// * `Err(String)` - If the applied or withheld record could not be read, or the census taken.
-fn removal_census() -> Result<(HashSet<String>, BTreeMap<String, Vec<CopyHolder>>), String> {
+/// * `Ok(RemovalCensus)` - The copies, and of them the held.
+/// * `Err(String)`       - If the applied or withheld record could not be read, or the census taken.
+fn removal_census() -> Result<RemovalCensus, String> {
     let applied: HashSet<String> = applied_redactions::read_applied()?.hashes().cloned().collect();
     let withheld: HashSet<String> = withholding::read_withheld()?
         .entries()

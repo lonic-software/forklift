@@ -2320,7 +2320,8 @@ mod tests {
     #[test]
     fn bundle_and_gc_refuse_a_root_that_is_not_a_warehouse() {
         let forklift_name = forklift_core::globals::FOLDER_NAME_FORKLIFT_ROOT;
-        let cases: [(&str, fn(&std::path::Path), bool); 5] = [
+        type Prepare = fn(&std::path::Path);
+        let cases: [(&str, Prepare, bool); 5] = [
             ("none", |_| (), true),
             (
                 "empty",

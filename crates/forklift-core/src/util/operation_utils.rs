@@ -358,7 +358,7 @@ impl Operation {
                 ) {
                     (Some(hex), _) => AnchorPrecondition::Bytes(
                         crate::util::sign_utils::from_hex(hex)
-                            .map_err(|_| "is malformed.".to_string())?,
+                            .ok_or_else(|| "is malformed.".to_string())?,
                     ),
                     (_, Some(codes)) => match codes.as_slice() {
                         [trust, copy] => AnchorPrecondition::Files {
@@ -432,7 +432,7 @@ fn parse_trust_entry_code(code: &str) -> Result<TrustEntryState, String> {
         ("absent", _) => Ok(TrustEntryState::Absent),
         ("not-a-file", _) => Ok(TrustEntryState::NotAFile),
         (_, Some(hex)) => Ok(TrustEntryState::Bytes(
-            crate::util::sign_utils::from_hex(hex).map_err(|_| "is malformed.".to_string())?,
+            crate::util::sign_utils::from_hex(hex).ok_or_else(|| "is malformed.".to_string())?,
         )),
         _ => Err("is malformed.".to_string()),
     }

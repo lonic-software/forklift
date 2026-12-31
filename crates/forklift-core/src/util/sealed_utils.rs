@@ -274,7 +274,6 @@ fn encode_frames(ops: &[(SealOp, &str)]) -> Result<Vec<Vec<u8>>, String> {
         for (op, hash) in batch {
             // Lowercase only, the spelling a replay gives back, so a caller's set and the record's agree.
             let raw = sign_utils::from_hex(hash)
-                .ok()
                 .filter(|raw| raw.len() == HASH_LEN && sign_utils::to_hex(raw) == *hash)
                 .ok_or_else(|| {
                     format!("\"{}\" is not an object hash (64 lowercase hex characters).", hash)

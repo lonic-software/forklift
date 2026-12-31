@@ -38,6 +38,12 @@ impl RollupStamp {
     }
 }
 
+impl Default for Inventory {
+    fn default() -> Inventory {
+        Inventory::new()
+    }
+}
+
 impl Inventory {
     /// Create a new inventory.
     ///

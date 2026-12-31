@@ -292,6 +292,10 @@ where
 /// # Returns
 /// * `Ok(())`      - If the directory's tree was built and stored.
 /// * `Err(String)` - If a shard could not be read or an object could not be stored.
+#[expect(
+    clippy::manual_async_fn,
+    reason = "spawned from its own body: only the written-out `Send` lets the compiler accept that"
+)]
 fn build_tree_for_inventory_key(
     context: Arc<TreeBuilderContext>,
     key: String,

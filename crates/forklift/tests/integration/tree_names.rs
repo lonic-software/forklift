@@ -3,7 +3,7 @@
 //! working directory and check that `shift` refuses them before writing anything, so no name can
 //! reach outside the working directory.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
@@ -152,7 +152,7 @@ fn subtree(name: &str, blob: &str) -> TreeItem {
 }
 
 /// `shift evil` must fail, write nothing at `escape`, and name the offending entry.
-fn assert_refused(warehouse: &Warehouse, escape: &PathBuf, quoted: &str) {
+fn assert_refused(warehouse: &Warehouse, escape: &Path, quoted: &str) {
     let output = warehouse.run(&["shift", "evil"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
 

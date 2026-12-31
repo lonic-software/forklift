@@ -1372,11 +1372,6 @@ impl Tool {
         })
     }
 
-    /// The param with this property name, which the caller knows to exist.
-    fn param(&self, key: &str) -> &ToolParam {
-        self.params.iter().find(|param| param.key == key).expect("a property of the tool")
-    }
-
     /// Why this tool refuses these arguments, if it does: they are not a JSON object, an
     /// argument is one of the command's that the tool withholds, or one the tool does not declare,
     /// a declared one has the wrong type, a required one is missing, or a required group is not

@@ -499,7 +499,9 @@ pub(crate) async fn stack_completion(
             }
             return Err(error.into());
         }
-        Err(StackError::HeadWrite { error, pallet, parcel, tree }) => (error, pallet, parcel, tree),
+        Err(StackError::HeadWrite { error, pallet, parcel, tree }) => {
+            (*error, pallet, parcel, tree)
+        }
     };
 
     match shift_utils::settle_head_write(
@@ -599,17 +601,17 @@ fn fast_forward(
 
     // A compare-and-set against the head this consolidation started from; the bay's work above
     // is undone if the pallet did not move (another bay moved it first, or the write failed).
-    shift_utils::write_head_or_roll_back(
-        current,
-        Some(our_head),
-        their_head,
-        None,
-        &pallet_utils::RefPreconditions::NONE,
-        their_tree_hash,
-        Some(our_tree_hash),
+    shift_utils::write_head_or_roll_back(shift_utils::MaterializedMove {
+        pallet: current,
+        expected: Some(our_head),
+        new: their_head,
+        served: None,
+        preconditions: &pallet_utils::RefPreconditions::NONE,
+        written_tree: their_tree_hash,
+        start_tree: Some(our_tree_hash),
         anchor,
-        &[],
-    )?;
+        carried: &[],
+    })?;
 
     Ok(their_head.to_string())
 }
@@ -1101,11 +1103,13 @@ mod tests {
     use crate::test_support::{self, Warehouse};
     use forklift_core::util::stocktake_utils;
 
+    /// A step a test arms, whose error stands for a crash.
+    type CrashSeam = std::cell::Cell<Option<Box<dyn FnOnce() -> Result<(), String>>>>;
+
     thread_local! {
         /// Runs once just before `fast_forward` writes the pallet's head: an error stands for a
         /// crash there.
-        pub(super) static BEFORE_FAST_FORWARD_WRITE: std::cell::Cell<Option<Box<dyn FnOnce() -> Result<(), String>>>> =
-            std::cell::Cell::new(None);
+        pub(super) static BEFORE_FAST_FORWARD_WRITE: CrashSeam = CrashSeam::new(None);
 
         /// Runs once just before a clean merge's parcel is stacked.
         pub(super) static BEFORE_MERGE_STACK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
@@ -1113,8 +1117,7 @@ mod tests {
 
         /// Runs once after a merge applied its output, before its consolidation state is written:
         /// an error stands for a crash there.
-        pub(crate) static AFTER_MERGE_APPLY: std::cell::Cell<Option<Box<dyn FnOnce() -> Result<(), String>>>> =
-            std::cell::Cell::new(None);
+        pub(crate) static AFTER_MERGE_APPLY: CrashSeam = CrashSeam::new(None);
     }
 
     #[test]

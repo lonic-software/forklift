@@ -1324,10 +1324,24 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
             audit_utils::verify_parcel_closure_with(
                 &request.new_head,
                 request.old_head.as_deref(),
-                &probe,
-                &chunks_probe,
-                &load_recipe_chunks,
-                &load_base_tree,
+                audit_utils::ClosureReads {
+                    probe: &probe,
+                    chunks_probe: &chunks_probe,
+                    load_recipe_chunks: &load_recipe_chunks,
+                    load_base_tree: &load_base_tree,
+                    // The expected head's parcel, read from object storage as its trees are, for the
+                    // judgement of withheld content the new history names at a chunked entry: such
+                    // content is tolerated only where its digest is recorded, by settling or by the
+                    // digest intake, or the expected head already names it so.
+                    load_parcel: &|hash: &str| -> Result<Parcel, String> {
+                        let bytes = self
+                            .objects
+                            .get(hash)?
+                            .ok_or_else(|| format!("Parcel {} is missing.", hash))?;
+
+                        object_utils::parse_parcel_bytes(hash, &bytes)
+                    },
+                },
                 // Its applied redactions and the content its host withholds, each item settled
                 // first. Settling that does not finish within the request is its own `503`, never
                 // the walk's `422`.
@@ -1340,18 +1354,6 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                         })?;
 
                     Ok(Tolerated::removed_only(self.applied_set()?, withholding.applying()))
-                },
-                // The expected head's parcel, read from object storage as its trees are, for the
-                // judgement of withheld content the new history names at a chunked entry: such
-                // content is tolerated only where its digest is recorded, by settling or by the
-                // digest intake, or the expected head already names it so.
-                &|hash: &str| -> Result<Parcel, String> {
-                    let bytes = self
-                        .objects
-                        .get(hash)?
-                        .ok_or_else(|| format!("Parcel {} is missing.", hash))?;
-
-                    object_utils::parse_parcel_bytes(hash, &bytes)
                 },
             )
             // An incomplete history is classified, so a lift can tell it apart and upload again.
@@ -2399,39 +2401,41 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
                 audit_utils::verify_parcel_closure_with(
                     head,
                     None,
-                    &|hash| self.objects.kind(hash).map(ObjectProbe::kind),
-                    &|chunks| chunk_probe(&self.objects, chunks),
-                    &|hash| {
-                        let bytes = self
-                            .objects
-                            .get(hash)?
-                            .ok_or_else(|| format!("Recipe {} is missing.", hash))?;
+                    audit_utils::ClosureReads {
+                        probe: &|hash| self.objects.kind(hash).map(ObjectProbe::kind),
+                        chunks_probe: &|chunks| chunk_probe(&self.objects, chunks),
+                        load_recipe_chunks: &|hash| {
+                            let bytes = self
+                                .objects
+                                .get(hash)?
+                                .ok_or_else(|| format!("Recipe {} is missing.", hash))?;
 
-                        Ok(object_utils::parse_recipe_bytes(hash, &bytes)?
-                            .chunks
-                            .into_iter()
-                            .map(|chunk| chunk.hash)
-                            .collect())
-                    },
-                    // A creation (`known_complete: None`) takes no prune candidates.
-                    &|hash| {
-                        Err(format!(
-                            "Tree {} was read as a prune base, but nothing bounds this walk.",
-                            hash
-                        ))
+                            Ok(object_utils::parse_recipe_bytes(hash, &bytes)?
+                                .chunks
+                                .into_iter()
+                                .map(|chunk| chunk.hash)
+                                .collect())
+                        },
+                        // A creation (`known_complete: None`) takes no prune candidates.
+                        load_base_tree: &|hash| {
+                            Err(format!(
+                                "Tree {} was read as a prune base, but nothing bounds this walk.",
+                                hash
+                            ))
+                        },
+                        // Nothing is tolerated, so no withheld content is judged and no expected head
+                        // is read.
+                        load_parcel: &|hash| {
+                            Err(format!(
+                                "Parcel {} was read as an expected head, but this walk has none.",
+                                hash
+                            ))
+                        },
                     },
                     // Strictly, nothing tolerated, as on the served root: a pin is served whole to
                     // every adopter, so one naming content this head redacted or withholds is a pin
                     // it can never serve.
                     &|| Ok(Tolerated::default()),
-                    // Nothing is tolerated, so no withheld content is judged and no expected head
-                    // is read.
-                    &|hash| {
-                        Err(format!(
-                            "Parcel {} was read as an expected head, but this walk has none.",
-                            hash
-                        ))
-                    },
                 )
                 .map_err(String::from)
             };

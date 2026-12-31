@@ -278,13 +278,13 @@ fn serialize_shard(records: &HashMap<String, Record>) -> Vec<u8> {
         // A malformed hash cannot be represented on disk; skip it rather than poison the shard
         // (it will simply be recomputed and stored correctly on the next access).
         let hash_bytes = match sign_utils::from_hex(hash) {
-            Ok(bytes) if bytes.len() == HASH_LEN => bytes,
+            Some(bytes) if bytes.len() == HASH_LEN => bytes,
             _ => continue,
         };
         let parent_bytes: Vec<Vec<u8>> = record
             .parents
             .iter()
-            .filter_map(|p| sign_utils::from_hex(p).ok().filter(|b| b.len() == HASH_LEN))
+            .filter_map(|p| sign_utils::from_hex(p).filter(|b| b.len() == HASH_LEN))
             .collect();
         if parent_bytes.len() != record.parents.len() || parent_bytes.len() > u8::MAX as usize {
             continue;

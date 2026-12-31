@@ -215,7 +215,7 @@ pub fn admit(
     // Typed input: either case is accepted here, and the record stores the one spelling.
     let public_key = public_key.to_lowercase();
     let key_bytes = sign_utils::from_hex(&public_key)
-        .map_err(|_| "The public key is not valid hex.".to_string())?;
+        .ok_or_else(|| "The public key is not valid hex.".to_string())?;
 
     if key_bytes.len() != 32 {
         return Err("The public key must be 32 bytes (64 hex characters).".to_string());
@@ -314,7 +314,7 @@ pub fn link(public_key: &str, pop: &str) -> Result<(), String> {
     // Typed input: either case is accepted here, and the record stores the one spelling.
     let public_key = public_key.to_lowercase();
     let key_bytes = sign_utils::from_hex(&public_key)
-        .map_err(|_| "The public key is not valid hex.".to_string())?;
+        .ok_or_else(|| "The public key is not valid hex.".to_string())?;
 
     if key_bytes.len() != 32 {
         return Err("The public key must be 32 bytes (64 hex characters).".to_string());
@@ -386,7 +386,7 @@ pub fn authorize(operator_id: &str, public_key: &str, pop: &str) -> Result<(), S
     // Typed input: either case is accepted here, and the record stores the one spelling.
     let public_key = public_key.to_lowercase();
     let key_bytes = sign_utils::from_hex(&public_key)
-        .map_err(|_| "The public key is not valid hex.".to_string())?;
+        .ok_or_else(|| "The public key is not valid hex.".to_string())?;
 
     if key_bytes.len() != 32 {
         return Err("The public key must be 32 bytes (64 hex characters).".to_string());
