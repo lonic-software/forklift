@@ -463,9 +463,11 @@ fn heal_after_every_stop(
         meddle(&warehouse);
         let healed = text(&warehouse.command(&["heal"]).output().unwrap());
         let context = format!("rename {at}: {healed}");
-        // The marker is gone, so commands work again.
-        assert!(warehouse.command(&["stocktake"]).output().unwrap().status.success(), "{context}");
         check(&warehouse, &context);
+
+        // `load` refuses for as long as the stopped shift is not settled.
+        let load = warehouse.command(&["load", "."]).output().unwrap();
+        assert!(load.status.success(), "{context}{}", text(&load));
     }
 }
 
