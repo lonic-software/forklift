@@ -44,8 +44,8 @@ when" cases listed there, break a rule only with a note beside the code: `// EXC
 - **S6. More than seven parameters become a struct.** With named fields.
 - **S7. One implementation per job.** Look for an existing helper first; both server heads share
   decisions through core.
-- **S8. One verb, one meaning.** `read_` disk, `load_` object store, `fetch_` network, `parse_`
-  bytes to value, `check_` returns an error, `is_` changes nothing.
+- **S8. One verb, one meaning.** `read_` disk or a body, `load_` object store, `fetch_` network,
+  `parse_` bytes to value, `check_` returns an error, `is_` changes nothing.
 - **S9. An error the caller reacts to has a type or a code.** Never decide by searching message
   text.
 - **S10. No `unwrap()` outside tests.** Return the error, or `expect("why it cannot fail")`.

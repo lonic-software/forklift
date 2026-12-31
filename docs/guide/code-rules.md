@@ -58,7 +58,8 @@ loop only for stores where a single call is cheap; a store behind a network over
 
 - **Example:** a clone that saved 39,494 objects one by one took over five minutes on a Mac. The
   same clone from a bundle took 1.8 seconds.
-- **Use:** `WriteBatch` with `store_deferred`, or `StoreIngest`, for local objects;
+- **Use:** `WriteBatch` with `store_deferred` for local objects, or `StoreIngest` for a bulk
+  import that reads nothing back before `finish`;
   `objects_missing`, `kinds` and `get_within` on the serverless head's object store.
   `BulkStoreSession` is only for a command that is the one writer in its process, never for a
   server.
