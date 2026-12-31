@@ -2471,6 +2471,9 @@ mod tests {
         let _ = file_utils::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(crate::globals::FOLDER_NAME_FORKLIFT_ROOT)).unwrap();
         let scope = crate::globals::StorageRootScope::enter(&root);
+        crate::util::warehouse_utils::mark_for_test(
+            crate::util::warehouse_utils::WarehouseMode::Full,
+        );
         inventory_utils::ShardLedger::read()
             .unwrap()
             .replace_subtree("", &BTreeMap::from([(String::new(), Inventory::new())]))
