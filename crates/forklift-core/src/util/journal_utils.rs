@@ -6,7 +6,7 @@ use crate::util::lock_utils::StoreAccessLock;
 use crate::util::merge_utils::{self, ConsolidationState, OutOfScopeSkeleton};
 use crate::util::object_utils;
 use crate::util::pallet_utils::{self, PalletNamespace, PalletRef, RefUpdateError};
-use crate::util::scope_utils;
+use crate::util::scope_utils::{self, PathScope};
 use crate::util::taint_utils::{Checkout, DurablePath};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1216,8 +1216,9 @@ pub fn refuse_over_an_unfinished_undo(not_done: &str) -> Result<(), CoreError> {
 /// shifting back, which writes what the scope holds now.
 fn refuse_another_scope(entry: &JournalEntry) -> Result<(), String> {
     let now = scope_utils::current_scope()?;
+    let then = PathScope::from_prefixes(entry.scope.iter().map(String::as_str));
 
-    if entry.op == "shift" || now.prefixes() == entry.scope {
+    if entry.op == "shift" || (now.subset_of(&then) && then.subset_of(&now)) {
         return Ok(());
     }
 

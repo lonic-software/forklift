@@ -1056,7 +1056,8 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 - **`undo` after `scope narrow` no longer loses the change it undoes.** Files the undone operation
   had changed in the folders narrowed away were gone from the checkout, so its changes there were
   neither staged nor on disk, and the next `stack` recorded a parcel without them. Such an undo is
-  now refused. Undoing a `shift`, or anything done after the narrowing, works as before.
+  now refused. Undoing a `shift` or a pallet delete, or anything done after the narrowing, works as
+  before.
 
 - **A slow disk no longer makes a download that is still arriving time out.** On a machine
   with few cores and slow storage, writing or checking the objects just fetched could keep Forklift

@@ -753,7 +753,7 @@ journaled), the current pallet's head moved (a merged haul, a fast-forwarding `l
 consolidation or pick was started or finished. It also refuses to undo the `stack` that
 completed a pick once the picked parcel is gone from the warehouse (a `gc` can collect it
 when no pallet reaches it), since the pick it would put back could never complete. Continue forward instead.
-After `scope narrow` it refuses every operation from before the narrowing but a `shift`: the files
+After `scope narrow` it refuses every operation from before the narrowing but a `shift` or a pallet delete: the files
 that left the checkout could hold part of the change, which would be lost.
 In a warehouse that `forklift-server` has served, it refuses to undo a `stack`, `consolidate` or
 `pick` that would move a pallet back off the head it left, keeping the entry: the remote's

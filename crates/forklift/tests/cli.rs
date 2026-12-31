@@ -16580,6 +16580,31 @@ fn an_undo_is_refused_once_the_scope_was_narrowed() {
     }
 }
 
+/// Dropping a folder the scope still holds through a wider one takes no file away.
+#[test]
+fn an_undo_works_after_narrowing_away_a_folder_a_wider_one_still_covers() {
+    let warehouse = TestWarehouse::new("undo-after-nested-narrow");
+    warehouse.write_file("docs/deep/x.txt", "base\n");
+    warehouse.write_file("src/a.txt", "base\n");
+    assert_success(&warehouse.run(&["prepare"]));
+    configure_operator(&warehouse);
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "base"]));
+    let bay = warehouse.home.join("bay");
+    let add = ["bay", "add", "s", bay.to_str().unwrap(), "--scope", "docs", "--scope", "docs/deep"];
+    assert_success(&warehouse.run(&add));
+    let base = pallet_head_hash(&warehouse, "s");
+    std::fs::write(bay.join("docs/deep/x.txt"), "edited\n").unwrap();
+    assert_success(&warehouse.run_at(&bay, &["load", "."]));
+    assert_success(&warehouse.run_at(&bay, &["stack", "-m", "edit"]));
+    assert_success(&warehouse.run_at(&bay, &["scope", "narrow", "docs/deep"]));
+
+    assert_success(&warehouse.run_at(&bay, &["undo"]));
+
+    assert_eq!(pallet_head_hash(&warehouse, "s"), base);
+    assert_eq!(std::fs::read_to_string(bay.join("docs/deep/x.txt")).unwrap(), "edited\n");
+}
+
 /// Shifting back writes what the scope holds now, so nothing can be lost.
 #[test]
 fn a_shift_is_undone_after_a_narrow() {
