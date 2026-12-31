@@ -1,0 +1,5 @@
+# Commits that only reformat code, for `git blame` to look past. GitHub reads this file by itself;
+# in a clone, run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once.
+
+# Formatting - Use rustfmt for all Rust code (#709)
+24f3e043bf2456d4cc6e555e2e43f73617bf2351
