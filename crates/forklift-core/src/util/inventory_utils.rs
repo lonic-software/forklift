@@ -722,6 +722,16 @@ pub async fn create_inventory_for_directory(path: &WarehousePath) -> Result<(), 
         }
     }
 
+    // The walk settles every name below its root; the root's own, and those above it, are here.
+    if result.is_ok() && !path.is_root() {
+        let staged = ShardLedger::read()
+            .and_then(|ledger| stage_removal_of_files_above(&ledger, path.as_key(), &mut writes));
+
+        if let Err(e) = staged {
+            result = Err(Some(e));
+        }
+    }
+
     // Phase A ancestor clears, then registration, then phase B shard content — all in
     // `shard_write::publish_shards`. Every directory whose task finished is registered in one
     // durable metadata write before any shard of this walk is published: a shard only ever lands at
@@ -3400,6 +3410,16 @@ fn add_file_to_inventory(path: &WarehousePath) -> Result<(), String> {
 
     inventory.add_item(item);
 
+    let mut writes = BTreeMap::from([(parent.as_key().to_string(), inventory)]);
+    stage_removal_of_files_above(&ledger, parent.as_key(), &mut writes)?;
+    for key in ledger.keys().filter(|key| path_utils::covers(path.as_key(), key)) {
+        if let Some(mut inside) = ledger.inventory(key)? {
+            if inside.mark_all_items_deleted() {
+                writes.insert(key.to_string(), inside);
+            }
+        }
+    }
+
     // The incomplete-load marker for `path` rides this shard's own content-write barrier
     // (below) instead of paying a second, standalone one — this shard write is the first of this
     // load's durable mutations that stages anything, so folding the marker into it is free. See
@@ -3416,9 +3436,36 @@ fn add_file_to_inventory(path: &WarehousePath) -> Result<(), String> {
         ShardPublish {
             register: BTreeSet::from([parent.as_key().to_string()]),
             extra,
-            ..ShardPublish::one(parent.as_key(), inventory)
+            ..ShardPublish::of(writes)
         },
     )
+}
+
+/// Stage for removal, in `writes`, each file the inventory holds under the name of `folder` or of a
+/// folder above it: a load just found folders there, and a parcel holds a name once.
+fn stage_removal_of_files_above(
+    ledger: &ShardLedger,
+    folder: &str,
+    writes: &mut BTreeMap<String, Inventory>,
+) -> Result<(), String> {
+    for key in ancestor_keys_root_first(folder).iter().map(String::as_str).chain([folder]) {
+        if key.is_empty() {
+            continue;
+        }
+
+        let (parent, name) = split_path_key(key);
+        let inventory = match writes.remove(parent) {
+            Some(inventory) => Some(inventory),
+            None => ledger.inventory(parent)?.filter(|inventory| has_live_entry(inventory, name)),
+        };
+
+        if let Some(mut inventory) = inventory {
+            inventory.mark_item_deleted(name);
+            writes.insert(parent.to_string(), inventory);
+        }
+    }
+
+    Ok(())
 }
 
 /// The first live entry of `writes`, shards a load is about to publish keyed by directory, whose

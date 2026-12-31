@@ -90,6 +90,17 @@ fn unstage(path: &WarehousePath) -> Result<(), String> {
     // Content left out of a checkout stays left out of the reset (see `unstaged_entry`).
     let not_checked_out = shift_utils::NotCheckedOut::read()?;
 
+    // The head's file comes back before the folder staged in its place goes, and a file staged in
+    // place of a folder goes after the folder is back. Stopped in between, the inventory holds the
+    // name as both, which no command makes a parcel of.
+    let file_is_back = match &head_entry {
+        Some(HeadEntry::File { hash, item_type }) => {
+            reset_file_entry(&ledger, path, hash, *item_type, &not_checked_out)?;
+            true
+        }
+        _ => false,
+    };
+
     let treat_as_directory = path.is_root()
         || ledger.holds(path.as_key())
         || matches!(head_entry, Some(HeadEntry::Tree { .. }));
@@ -118,6 +129,7 @@ fn unstage(path: &WarehousePath) -> Result<(), String> {
         }
 
         ledger.replace_subtree(path.as_key(), &shards)?;
+        drop_files_in_the_way(&ledger, path.as_key(), head_entry.is_some(), file_is_back)?;
 
         output::message(format!(
             "Unstaged \"{}\" (inventory reset to the pallet head).",
@@ -127,27 +139,12 @@ fn unstage(path: &WarehousePath) -> Result<(), String> {
         return Ok(());
     }
 
-    // A single file: reset its entry from the head, or drop it if the head lacks it.
+    // A single file the head holds is reset above; one it lacks is dropped.
     let (parent, file_name) = path.split_parent()?;
 
     match head_entry {
-        Some(HeadEntry::File { hash, item_type }) => {
-            // As in `build_unstaged_shards`, an unreadable shard only costs the shortcut.
-            let current = ledger.inventory(parent.as_key()).unwrap_or(None);
-            let entry = unstaged_entry(
-                parent.as_key(),
-                &file_name,
-                hash,
-                item_type,
-                current.as_ref(),
-                &not_checked_out,
-            )?;
-
-            // An entry that already matched the head changes only its stat data, which keeps the
-            // rollups (see `ShardMutationBatch`).
-            let mut batch = inventory_utils::ShardMutationBatch::over(&ledger);
-            batch.update(parent.as_key(), |inventory| inventory.add_item(entry))?;
-            batch.publish()?;
+        Some(HeadEntry::File { .. }) => {
+            drop_files_in_the_way(&ledger, path.as_key(), true, true)?;
         }
         Some(HeadEntry::Tree { .. }) => unreachable!("directories are handled above"),
         None => {
@@ -203,6 +200,61 @@ fn unstage(path: &WarehousePath) -> Result<(), String> {
     output::message(format!("Unstaged \"{}\".", path.as_key()));
 
     Ok(())
+}
+
+/// Reset the entry of the file at `path` to the head's.
+fn reset_file_entry(
+    ledger: &inventory_utils::ShardLedger,
+    path: &WarehousePath,
+    hash: &str,
+    item_type: DirEntryType,
+    not_checked_out: &shift_utils::NotCheckedOut,
+) -> Result<(), String> {
+    let (parent, file_name) = path.split_parent()?;
+    // As in `build_unstaged_shards`, an unreadable shard only costs the shortcut.
+    let current = ledger.inventory(parent.as_key()).unwrap_or(None);
+    let entry = unstaged_entry(
+        parent.as_key(),
+        &file_name,
+        hash.to_string(),
+        item_type,
+        current.as_ref(),
+        not_checked_out,
+    )?;
+
+    // An entry that already matched the head changes only its stat data, which keeps the rollups
+    // (see `ShardMutationBatch`).
+    let mut batch = inventory_utils::ShardMutationBatch::over(ledger);
+    batch.update(parent.as_key(), |inventory| inventory.add_item(entry))?;
+    batch.publish()
+}
+
+/// Drop the file entries that stand where the head has no file, once `key` is reset: the one at
+/// `key` itself unless `file_is_back`, and, if the head holds `key` at all, each one under the name
+/// of a folder above it, which the head holds as a folder.
+fn drop_files_in_the_way(
+    ledger: &inventory_utils::ShardLedger,
+    key: &str,
+    head_holds_it: bool,
+    file_is_back: bool,
+) -> Result<(), String> {
+    let mut batch = inventory_utils::ShardMutationBatch::over(ledger);
+    let above = key.match_indices('/').map(|(end, _)| &key[..end]).filter(|_| head_holds_it);
+    let itself = (!file_is_back && !key.is_empty()).then_some(key);
+
+    for file in above.chain(itself) {
+        let (parent, name) = inventory_utils::split_path_key(file);
+        let staged = ledger
+            .inventory(parent)?
+            .is_some_and(|inventory| inventory.get_item_by_name(name).is_some());
+        if staged {
+            batch.update(parent, |inventory| {
+                inventory.remove_item_by_name(name);
+            })?;
+        }
+    }
+
+    batch.publish()
 }
 
 /// Whether literally nothing is staged under `path`, checked both ways `path` could name

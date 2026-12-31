@@ -41,6 +41,7 @@ mod rollup_hash;
 mod rollup_hash_skip;
 mod shard_store;
 mod source_scan;
+mod swapped_names;
 mod tag_subject_gc;
 mod take_writers;
 mod tombstone_repair;

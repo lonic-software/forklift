@@ -1063,6 +1063,11 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
   from reading its other downloads. One left unread for longer than the silence limit could be
   reported as a remote that had stopped answering, although its data had arrived.
 
+- **A file swapped for a folder of the same name can be loaded and unloaded by name.** `load` staged
+  the new one and left the old one staged beside it, and `stack` then refused with advice to run a
+  fetch. `load` now stages the old one's removal too, and `unload` resets both. If the staging area
+  holds a name both ways all the same, `stack` and `park` say so and name the `load` that settles it.
+
 - **`park pop` and `park apply` no longer overwrite a file changed since the park.** They replaced it
   with the parked version, or deleted it, without a word. They now name such files and apply
   nothing. A parked file where a folder stands now, or the reverse, is refused up front too instead

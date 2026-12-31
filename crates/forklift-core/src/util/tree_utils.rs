@@ -2,7 +2,7 @@ use crate::builder::object::loose_object_builder::LooseObjectBuilder;
 use crate::enums::dir_entry_type::DirEntryType;
 use crate::enums::inventory_item_state::InventoryItemState;
 use crate::error::{CoreError, RefusalCode};
-use crate::model::inventory::RollupStamp;
+use crate::model::inventory::{Inventory, RollupStamp};
 use crate::model::task::TaskExecutor;
 use crate::model::task::tree_builder::tree_builder_context::TreeBuilderContext;
 use crate::model::tree_item::TreeItem;
@@ -308,7 +308,9 @@ fn build_tree_for_inventory_key(
 
         let mut tree = TreeItem::new(name.to_string(), String::new(), DirEntryType::Tree);
 
-        if let Some(inventory) = context.prepared.shards.get(&key) {
+        let inventory = context.prepared.shards.get(&key);
+
+        if let Some(inventory) = inventory {
             for (_, item) in inventory.get_items() {
                 if item.state == InventoryItemState::Deleted {
                     continue;
@@ -327,6 +329,7 @@ fn build_tree_for_inventory_key(
                     .ok_or(format!("Subtree \"{}\" was not built before its parent.", child_key))?;
 
                 if !is_tree_empty(&child_tree) {
+                    refuse_file_of_same_name(inventory, &key, &child_tree.name)?;
                     tree.add_child(child_tree);
                 }
             }
@@ -339,6 +342,7 @@ fn build_tree_for_inventory_key(
         // so no emptiness check applies here).
         if let Some(injected) = context.prepared.skip.injections.get(&key) {
             for (child_name, head_hash) in injected {
+                refuse_file_of_same_name(inventory, &key, child_name)?;
                 tree.add_child(TreeItem::new(
                     child_name.clone(),
                     head_hash.clone(),
@@ -392,6 +396,32 @@ fn build_tree_for_inventory_key(
 
         Ok(())
     }
+}
+
+/// Refuse to build a tree that holds the folder `name` beside a file of the same name: no reader
+/// takes one. `inventory` is the shard of the directory at `key`.
+fn refuse_file_of_same_name(
+    inventory: Option<&Inventory>,
+    key: &str,
+    name: &str,
+) -> Result<(), String> {
+    let is_live_file = inventory
+        .and_then(|inventory| inventory.get_item_by_name(name))
+        .is_some_and(|item| item.state != InventoryItemState::Deleted);
+    if !is_live_file {
+        return Ok(());
+    }
+
+    let path = join_key(key, name);
+    let argument = remedy_path(&path);
+    Err(format!(
+        "The inventory holds {:?} both as a file and as a folder, and a parcel can hold only one. \
+        From the working tree's root, run \"forklift load {}\"{} to stage the one on disk, then run \
+        this command again.",
+        path,
+        argument.as_deref().unwrap_or("-- <path>"),
+        if argument.is_some() { "" } else { ", with that path quoted for your shell," }
+    ))
 }
 
 /// How many paths a [`require_staged_content_present`] refusal names before summarizing the rest
