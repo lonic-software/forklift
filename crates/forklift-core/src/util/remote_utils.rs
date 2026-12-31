@@ -189,8 +189,8 @@ fn sendable_pallet(pallet: &str) -> Result<&str, String> {
     Ok(pallet)
 }
 
-/// How many objects one batch-fetch request asks for: bounds the response the server
-/// builds in memory while still amortizing the round trip over many objects.
+/// How many objects one batch-fetch request asks for: enough to amortize the round trip over many
+/// objects. The head bounds the bytes it answers with itself, and marks an answer it cut short.
 const BATCH_FETCH_CHUNK: usize = 512;
 
 /// The backoff between retried attempts, a staged lift's commits and a request refused for now
@@ -728,9 +728,9 @@ const REMOTE_CONNECT_TIMEOUT_TOR: std::time::Duration = std::time::Duration::fro
 /// lookup, or serving an already-built file) before writing anything, so a flat 10s pre-first-byte
 /// budget is honest. `fetch_object` needs a much looser budget of its own
 /// ([`FETCH_OBJECT_READ_TIMEOUT`]) since its server side is size-dependent, not O(constant).
-/// `fetch_batch` may not ride *this* budget — its server side builds a bundle, every requested
-/// object fully into memory, *before* the first byte, work whose cost depends on object sizes the
-/// client cannot know in advance, so no flat silence budget over its response is honest. It took
+/// `fetch_batch` may not ride *this* budget — its server side builds a bundle fully into
+/// memory *before* the first byte, work whose cost depends on object sizes the client cannot know
+/// in advance and on a byte bound that is the head's own, so no flat silence budget over its response is honest. It took
 /// the other exit named just above: it is bounded
 /// *before the status line* by a different mechanism entirely — a head-wait timer carried on
 /// [`Posture::HeadDeadlineNoRedirect`] and sized by [`BATCH_HEAD_PATIENCE`] — which prices no
@@ -799,7 +799,8 @@ const REMOTE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// `forklift-aws-lambda`'s `Head::reject_malformed_batch`) — so that ceiling is a protocol
 /// property, client-known, exactly like `MAX_OBJECT_BYTES`. What actually differs is its size: the
 /// implied worst case is a *count* cap times the per-object byte ceiling, 10,000 × 64MiB, which
-/// bounds the space and is useless as a budget. No flat silence budget over the *build* is honest —
+/// bounds the space and is useless as a budget. (Today's heads stop an answer at
+/// [`crate::model::remote::BATCH_BYTE_BUDGET`], but the protocol does not promise a client that.) No flat silence budget over the *build* is honest —
 /// the conclusion the old sentence reached by a false route — which is why nothing about that
 /// endpoint's response phase is priced from a response size. Both of its phases are bounded anyway,
 /// by mechanisms that price no response size at all: the head-wait by [`BATCH_HEAD_PATIENCE`],
@@ -4176,8 +4177,8 @@ impl RemoteClient {
     /// [`Self::batch_head_budget`] and whose client carries a [`FETCH_OBJECT_READ_TIMEOUT`]
     /// silence budget for everything after the header section. Deliberately
     /// **not** [`Posture::BoundedReads`], and deliberately not a *total* deadline either: the
-    /// server builds the whole requested bundle — every object fully into memory — before its
-    /// first response byte (`forklift-server/src/server.rs`'s `post_objects_batch`;
+    /// server builds the whole bundle it answers with — every object it carries, in memory — before
+    /// its first response byte (`forklift-server/src/server.rs`'s `post_objects_batch`;
     /// `forklift-aws-lambda`'s `Head::batch` likewise, in both of its branches), and that
     /// cost depends on the byte sizes of objects this client doesn't have yet. No flat budget over
     /// the *build* is honest, and none is armed over it: the head-wait timer prices no server work
@@ -10725,7 +10726,7 @@ mod tests {
         let (bytes, hash) = {
             let _source = Scratch::new("drip-bundle-source");
             let hash = stack(Vec::new(), "drip");
-            (bundle_utils::build_partial_bundle(std::slice::from_ref(&hash)).unwrap(), hash)
+            (bundle_utils::build_partial_bundle(std::slice::from_ref(&hash), u64::MAX).unwrap().bytes, hash)
         };
         let chunks: Vec<Vec<u8>> = bytes.chunks(bytes.len().div_ceil(pieces)).map(<[u8]>::to_vec).collect();
         assert_eq!(chunks.len(), pieces, "the bundle splits into exactly the pieces asked for");
@@ -13082,7 +13083,7 @@ mod tests {
                 let first = store_blob(&format!("first-{}", redirect_status));
                 let second = store_blob(&format!("second-{}", redirect_status));
                 let bundle =
-                    bundle_utils::build_partial_bundle(&[first.clone(), second.clone()]).unwrap();
+                    bundle_utils::build_partial_bundle(&[first.clone(), second.clone()], u64::MAX).unwrap().bytes;
                 (first, second, bundle)
             };
 
@@ -13142,7 +13143,7 @@ mod tests {
                 // A cut answer carries a prefix of the first chunk; the short one carries nothing,
                 // so it fits every chunk's request.
                 let carried: &[String] = if out_of_time { &hashes[..2] } else { &[] };
-                (hashes.clone(), objects, bundle_utils::build_partial_bundle(carried).unwrap())
+                (hashes.clone(), objects, bundle_utils::build_partial_bundle(carried, u64::MAX).unwrap().bytes)
             };
 
             let _client_scope = Scratch::new(&format!("deadline-batch-client-{}", out_of_time));

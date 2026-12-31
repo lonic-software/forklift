@@ -512,12 +512,14 @@ A head whose answer meets both bounds marks it `deadline`. An answer that looked
 requested object carries no mark, even when it is short because the remote lacks some, and the
 client keeps using the endpoint. A value other than these two is no mark.
 
-The serverless head stops once its bundle holds 32 MiB of object data, or when its invocation is
-within 10 s of its deadline, so one answer carries at most 32 MiB plus one object. The byte
-budget never stops an answer that carries nothing, so an object larger than the budget is still
-sent, alone or after smaller ones that left room under it; the deadline stops even an empty
-answer once it has spent its time looking for objects it lacks. The self-hosted server answers
-every batch whole; the client's 512-hash chunks bound it.
+Both heads stop once the bundle holds 32 MiB of object data, so one answer carries at most 32 MiB
+plus one object. The byte budget never stops an answer that carries nothing, so an object larger
+than the budget is still sent, alone or after smaller ones that left room under it. The self-hosted
+server marks an answer `budget` only when it left out an object it would have sent; the serverless
+head does not look past the stop, so its mark can turn out to have left nothing. The serverless head
+also stops when its invocation is within 10 s of its deadline, and that stops even an empty answer
+once it has spent its time looking for objects it lacks. The self-hosted server has no such deadline
+and never answers `deadline`.
 
 ### Deferred endpoints
 

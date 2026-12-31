@@ -33,7 +33,7 @@ use forklift_core::model::remote::{
     ErrorResponse, HoldAnswer, HoldsRequest, HoldsResponse, MissingObjectsRequest,
     MissingObjectsResponse, RefDeleteRequest, RefUpdateRequest,
     ResolveRequest, ResolveResponse, ServedRedaction, ServedRedactionState, ServedWithholding, ServedWithholdingState, TrustAnchorDto, UploadTargetsRequest, UploadTargetsResponse,
-    WarehouseInfo, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH, PROTOCOL_VERSION,
+    WarehouseInfo, BATCH_BYTE_BUDGET, BATCH_CUT_BUDGET, BATCH_HEADER, MAX_MISSING_BATCH, MAX_UPLOAD_TARGETS_BATCH, PROTOCOL_VERSION,
     REFUSAL_NOT_AN_OBJECT_HASH, distinct_resolve_identifiers, resolve_answer_cap,
 };
 use forklift_core::util::authority_utils::{self, Denied, Principal};
@@ -1813,10 +1813,10 @@ fn fault_body() -> ErrorResponse {
     ErrorResponse { error: FAULT_MESSAGE.to_string(), code: None, next_step: None }
 }
 
-/// The partial bundle of `hashes` a batch answers with, its failure classified by
-/// [`bundle_refusal`].
-fn partial_bundle(hashes: &[String]) -> Result<Vec<u8>, HandlerError> {
-    bundle_utils::build_partial_bundle(hashes).map_err(bundle_refusal)
+/// The partial bundle of `hashes` a batch answers with, at most [`BATCH_BYTE_BUDGET`] and one
+/// object, its failure classified by [`bundle_refusal`].
+fn partial_bundle(hashes: &[String]) -> Result<bundle_utils::PartialBundle, HandlerError> {
+    bundle_utils::build_partial_bundle(hashes, BATCH_BYTE_BUDGET).map_err(bundle_refusal)
 }
 
 /// A partial bundle that could not be built: a `422` when the request asked for an object over
@@ -3809,6 +3809,11 @@ async fn post_upload_targets(State(state): State<Arc<AppState>>,
 /// stream (the incremental counterpart of `GET /v1/bundles/latest`). Objects the
 /// warehouse lacks are simply absent from the stream; the client notices and falls
 /// back to loose fetches.
+///
+/// The bundle is built whole in memory before the first response byte, so it stops at
+/// [`BATCH_BYTE_BUDGET`] object bytes and the answer is then marked [`BATCH_CUT_BUDGET`]: the
+/// client asks again for the rest. Building it whole is what lets a failure part way through still
+/// be answered with its own status and code.
 async fn post_objects_batch(State(state): State<Arc<AppState>>,
                             Path(params): Path<PathParams>,
                             Json(request): Json<MissingObjectsRequest>) -> Response {
@@ -3855,15 +3860,23 @@ async fn post_objects_batch(State(state): State<Arc<AppState>>,
     })).await;
 
     match result {
-        Ok(bytes) => (
-            [
-                (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
-                // The payload is already a zstd stream; the compression layer must
-                // not wrap it again.
-                (axum::http::header::CONTENT_ENCODING, "identity"),
-            ],
-            bytes,
-        ).into_response(),
+        Ok(bundle) => {
+            let mut response = (
+                [
+                    (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
+                    // The payload is already a zstd stream; the compression layer must
+                    // not wrap it again.
+                    (axum::http::header::CONTENT_ENCODING, "identity"),
+                ],
+                bundle.bytes,
+            ).into_response();
+
+            if bundle.cut {
+                response.headers_mut().insert(BATCH_HEADER, axum::http::HeaderValue::from_static(BATCH_CUT_BUDGET));
+            }
+
+            response
+        }
         Err(error) => error_response(error),
     }
 }
@@ -6742,6 +6755,52 @@ mod tests {
         ).into();
         assert_eq!(bundle_refusal(damaged).0, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(bundle_refusal("Error while reading x".to_string()).0, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    /// A served batch stops at 32 MiB of object bytes, marked as cut at the budget, and the rest
+    /// comes back when it is asked for again. One that carries everything the warehouse holds of
+    /// what was asked for is not marked, though it reached the budget.
+    ///
+    /// Reverts: pass `u64::MAX` as the budget → the first answer carries all three, unmarked.
+    /// Halve the budget → it carries only the first. Drop the header → "marked" is red.
+    #[tokio::test]
+    async fn a_served_batch_is_cut_at_32_mib_and_says_so() {
+        let (root, _scope) = trust_warehouse("batch-budget");
+        let store = |content: Vec<u8>| {
+            let mut blob = forklift_core::builder::object::loose_object_builder::LooseObjectBuilder::build_blob(
+                &forklift_core::model::blob::Blob { content },
+            );
+            blob.store().unwrap();
+            blob.hash
+        };
+        // The first leaves 1 KiB of room, less its own header; the second crosses the line.
+        let nearly = store(vec![0u8; 32 * 1024 * 1024 - 1024]);
+        let crossing = store(vec![1u8; 2048]);
+        let left_out = store(b"left out".to_vec());
+        let absent = "0".repeat(64);
+        let addr = serve_router(Arc::new(single_mode_state(root)), 1024 * 1024).await;
+
+        // (what, asked for, carried, marked)
+        for (what, asked, carried, marked) in [
+            ("cut", vec![&nearly, &crossing, &left_out], vec![&nearly, &crossing], true),
+            ("asked again", vec![&left_out], vec![&left_out], false),
+            ("only absent ones left", vec![&nearly, &crossing, &absent], vec![&nearly, &crossing], false),
+        ] {
+            let request = MissingObjectsRequest { hashes: asked.iter().map(|hash| hash.to_string()).collect() };
+            let response = reqwest::Client::new().post(format!("http://{}/v1/objects/batch", addr))
+                .json(&request).send().await.unwrap();
+
+            assert_eq!(response.status().as_u16(), 200, "{}", what);
+            let mark = response.headers().get("forklift-batch").map(|value| value.to_str().unwrap().to_string());
+            assert_eq!(mark.as_deref(), marked.then_some("budget"), "{}", what);
+
+            let bytes = response.bytes().await.unwrap();
+            let (_landing, _scope) = trust_warehouse("batch-budget-landing");
+            bundle_utils::import_streamed_bundle(std::io::Cursor::new(&bytes), request.hashes.iter().cloned().collect()).unwrap();
+            let landed: Vec<&String> = asked.into_iter()
+                .filter(|hash| forklift_core::util::file_utils::does_object_exist(hash).unwrap()).collect();
+            assert_eq!(landed, carried, "{}", what);
+        }
     }
 
     /// A plain (unframed) error passes through with no code — an older client ignores the absent

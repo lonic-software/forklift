@@ -60,6 +60,13 @@ pub const BATCH_HEADER: &str = "forklift-batch";
 /// rest of that request loose and keeps using the endpoint.
 pub const BATCH_CUT_BUDGET: &str = "budget";
 
+/// How many object bytes one `POST /v1/objects/batch` answer carries, before compression, before
+/// the head stops and marks it [`BATCH_CUT_BUDGET`]. It bounds the memory one answer takes: a head
+/// builds the bundle whole before it answers. An answer can overshoot this by the one object that
+/// crossed it (up to `MAX_OBJECT_BYTES`, 64 MiB). A client is never told the figure and needs none:
+/// it reads the mark. See docs/DEPLOYMENT.md "Memory sizing" for the measurement it is sized from.
+pub const BATCH_BYTE_BUDGET: u64 = 32 * 1024 * 1024;
+
 /// The value of [`BATCH_HEADER`] meaning "cut because the head ran short of time". The client
 /// asks this remote for no more batches in this command and fetches the rest one object at a
 /// time: a head that cannot finish one batch in its time limit is a store slow enough that
