@@ -67,7 +67,10 @@
 //!   That shard write is not this path's first durable mutation when the parent directory is new:
 //!   the parent is registered first (see `inventory_utils::ShardLedger`). A crash between the two
 //!   leaves the parent registered with no shard and no marker, which is still consistent: a
-//!   registered directory with no shard holds no entry, so it stages nothing.
+//!   registered directory with no shard holds no entry, so it stages nothing. When the load also
+//!   writes other shards (a file and a folder of one name replaced each other), the marker goes
+//!   into the barrier before them all: their renames are not one step, so a stop between two would
+//!   otherwise leave half of the load staged with no marker.
 //!
 //! Crash analysis: a crash before either of those barriers commits leaves the marker's write
 //! unpublished (an invisible staged temp — see `file_utils::WriteBatch::stage`) exactly like

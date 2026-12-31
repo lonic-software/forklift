@@ -24,6 +24,7 @@
 //! progress".
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::enums::dir_entry_type::DirEntryType;
@@ -34,8 +35,8 @@ use crate::util::pallet_utils::{
 };
 use crate::util::shift_utils::{self, CarriedEntry, CarriedItem, FileOp, TreeProvenance};
 use crate::util::{
-    cherry_pick_utils, file_utils, inventory_utils, merge_utils, object_utils, park_utils,
-    path_utils, record_utils,
+    alias_utils, cherry_pick_utils, file_utils, inventory_utils, merge_utils, object_utils,
+    park_utils, path_utils, record_utils,
 };
 
 /// The name of the marker file in the bay-local state dir.
@@ -943,64 +944,169 @@ fn clear_in_progress_state(operation: &Operation) -> Result<(), String> {
     Ok(())
 }
 
-/// Bring every path that differs between `from` and `to` to `to`'s content, where the working
-/// directory still holds what the operation could have left there: `from`'s content, `to`'s (then
-/// the path is done already), or nothing. A file holding anything else is the user's work since the
-/// crash, or an untracked file where `to` adds one, so it is left alone, and the rebuild after
-/// reports it as a local change. A `carried` path is never touched: it holds the user's own change,
+/// Bring every path that differs between `from` and `to` to `to`'s content and kind, where the
+/// working directory still holds what the operation could have left there: `from`'s content, `to`'s,
+/// or nothing. A file holding anything else is the user's work since the crash, or an untracked
+/// file where `to` adds one, so it is left alone, and so is every path below it; the rebuild after
+/// reports them as local changes. A `carried` path is never touched: it holds the user's own change,
 /// which may match either tree (an abort carries an edit back to the other side's content, or a
 /// deletion), and the rebuild keeps its entry.
 fn put_back(from: &str, to: &str, carried: &[CarriedEntry]) -> Result<(), String> {
     let (ops, removed_dirs) = shift_utils::diff_trees(Some(from), to)?;
-    let carried: std::collections::HashSet<&str> =
-        carried.iter().map(|carried| carried.path.as_str()).collect();
+    let carried = CarriedPaths::of(carried);
+    let found = FoundFiles::read(from, to)?;
 
-    // Every file not at a tree's content, a missing one included, comes back from its rebuild.
-    let unheld = |tree: &str| -> Result<std::collections::HashSet<String>, String> {
-        Ok(shift_utils::build_inventories_for_tree(tree, TreeProvenance::Verify)?
-            .unheld
-            .into_iter()
-            .collect())
-    };
-    let (off_from, off_to) = (unheld(from)?, unheld(to)?);
-    let present =
-        |path: &str| crate::globals::warehouse_root().join(path).symlink_metadata().is_ok();
-    let not_checked_out = shift_utils::NotCheckedOut::read()?;
-    let mut put: Vec<FileOp> = Vec::new();
+    let mut removals: Vec<FileOp> = Vec::new();
+    let mut writes: Vec<FileOp> = Vec::new();
 
     for op in ops {
-        let op = match op {
-            FileOp::Write { path, .. } | FileOp::Remove { path }
-                if carried.contains(path.as_str()) =>
-            {
-                None
+        match &op {
+            FileOp::Write { path, .. } if !carried.hold(path)? => writes.push(op),
+            FileOp::Remove { path } if found.at_from(path) && !carried.hold(path)? => {
+                removals.push(op)
             }
-
-            // Content left out is at `to` when no file stands at its path, which the rebuild never
-            // counts as unheld: a file holding `from`'s content is the operation's, and the
-            // write, left out, removes it. Anything else there is the user's.
-            FileOp::Write { path, hash, item_type, is_new } if not_checked_out.holds(&hash)? => {
-                let writable = !is_new && present(&path) && !off_from.contains(&path);
-                writable.then_some(FileOp::Write { path, hash, item_type, is_new: false })
-            }
-
-            FileOp::Write { path, hash, item_type, is_new } => {
-                let writable = off_to.contains(&path)
-                    && (!present(&path) || (!is_new && !off_from.contains(&path)));
-                writable.then_some(FileOp::Write { path, hash, item_type, is_new: false })
-            }
-            FileOp::Remove { path } => {
-                (present(&path) && !off_from.contains(&path)).then_some(FileOp::Remove { path })
-            }
-        };
-
-        put.extend(op);
+            _ => {}
+        }
     }
 
-    let ops = put;
+    // Every write, due or not, since a removal can make one due: an origin that cannot be reached
+    // refuses here, before anything changes.
+    shift_utils::ensure_writes_present(&writes)?;
+    shift_utils::apply_ops(&removals, &removed_dirs)?;
 
-    shift_utils::ensure_writes_present(&ops)?;
-    shift_utils::apply_ops(&ops, &removed_dirs)
+    // Judged only now: what stood in a write's way may have been one of the removals.
+    shift_utils::apply_ops(&found.due(&writes)?, &[])
+}
+
+/// The paths of the carried entries, by [`alias_utils::fold_key`].
+struct CarriedPaths<'a>(HashMap<String, Vec<&'a str>>);
+
+impl CarriedPaths<'_> {
+    fn of(carried: &[CarriedEntry]) -> CarriedPaths<'_> {
+        let mut paths: HashMap<String, Vec<&str>> = HashMap::new();
+        for entry in carried {
+            paths.entry(alias_utils::fold_key(&entry.path)).or_default().push(&entry.path);
+        }
+
+        CarriedPaths(paths)
+    }
+
+    /// Whether `path` is a carried one, or another spelling of the file at one.
+    fn hold(&self, path: &str) -> Result<bool, String> {
+        let root = crate::globals::warehouse_root();
+
+        for carried in self.0.get(&alias_utils::fold_key(path)).into_iter().flatten() {
+            if *carried == path || alias_utils::same_entry(&root.join(carried), &root.join(path))? {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
+}
+
+/// What the working directory held of the two trees of a [`put_back`] before it changed anything.
+struct FoundFiles {
+    /// The files of the `from` tree that did not hold its content: a missing one, and one whose
+    /// content is not checked out, since whatever stands there is not that content.
+    off_from: HashSet<String>,
+
+    /// The same for the `to` tree.
+    off_to: HashSet<String>,
+
+    not_checked_out: shift_utils::NotCheckedOut,
+}
+
+impl FoundFiles {
+    fn read(from: &str, to: &str) -> Result<FoundFiles, String> {
+        let unheld = |tree: &str| -> Result<HashSet<String>, String> {
+            let built = shift_utils::build_inventories_for_tree(tree, TreeProvenance::Verify)?;
+            let mut unheld: HashSet<String> = built.unheld.into_iter().collect();
+
+            for (folder, shard) in &built.shards {
+                for (name, item) in shard.get_items() {
+                    if item.state == InventoryItemState::Unavailable {
+                        unheld.insert(match folder.as_str() {
+                            "" => name.clone(),
+                            folder => format!("{folder}/{name}"),
+                        });
+                    }
+                }
+            }
+
+            Ok(unheld)
+        };
+
+        Ok(FoundFiles {
+            off_from: unheld(from)?,
+            off_to: unheld(to)?,
+            not_checked_out: shift_utils::NotCheckedOut::read()?,
+        })
+    }
+
+    /// Whether the file at `path`, which the `from` tree has, is there with that tree's content.
+    fn at_from(&self, path: &str) -> bool {
+        is_reachable(path) && standing_at(path).is_some() && !self.off_from.contains(path)
+    }
+
+    /// The writes among `writes` that are due as the working directory stands now (see
+    /// [`FoundFiles::is_due`]). None is new: a stop may have left the `from` tree's file there.
+    fn due(&self, writes: &[FileOp]) -> Result<Vec<FileOp>, String> {
+        let mut due = Vec::new();
+
+        for op in writes {
+            let FileOp::Write { path, hash, item_type, is_new } = op else { continue };
+
+            if self.is_due(path, hash, *item_type, *is_new)? {
+                due.push(FileOp::Write {
+                    path: path.clone(),
+                    hash: hash.clone(),
+                    item_type: *item_type,
+                    is_new: false,
+                });
+            }
+        }
+
+        Ok(due)
+    }
+
+    /// Whether the write of a file of the `to` tree is still to be made, and over nothing of the
+    /// user's. One whose content is left out is made by removing the `from` tree's file.
+    fn is_due(
+        &self,
+        path: &str,
+        hash: &str,
+        item_type: DirEntryType,
+        is_new: bool,
+    ) -> Result<bool, String> {
+        let left_out = self.not_checked_out.holds(hash)?;
+
+        let Some(standing) = standing_at(path) else {
+            return Ok(!left_out && is_reachable(path));
+        };
+
+        if is_new || !self.at_from(path) {
+            return Ok(false);
+        }
+
+        // At both trees' content, the two differ in kind alone, such as the executable bit.
+        Ok(left_out
+            || self.off_to.contains(path)
+            || file_utils::get_type_of_dir_entry(&standing)? != item_type.on_disk_kind())
+    }
+}
+
+/// What stands at a warehouse path, a link itself and not what it leads to.
+fn standing_at(path: &str) -> Option<std::fs::Metadata> {
+    crate::globals::warehouse_root().join(path).symlink_metadata().ok()
+}
+
+/// Whether only folders stand above `path`, as far as anything does: a file there is the user's,
+/// and a link leads out of the warehouse's own folders.
+fn is_reachable(path: &str) -> bool {
+    path.match_indices('/')
+        .map_while(|(end, _)| standing_at(&path[..end]))
+        .all(|above| above.is_dir())
 }
 
 /// Whether `pathspec` is as a partial park records it: warehouse path keys, none the root, none

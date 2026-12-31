@@ -248,6 +248,43 @@ fn a_head_move_leaves_unavailable_content_out_and_the_bay_clean() {
     assert_eq!(warehouse.stocktake()["unavailable_count"], 2);
 }
 
+/// A file put where the bay's tree has one not checked out is the user's, so `heal` of a `shift`
+/// away, stopped anywhere, neither removes it nor writes over it.
+#[test]
+fn heal_keeps_a_file_put_where_one_was_not_checked_out() {
+    for at in 1.. {
+        let (warehouse, _) = withheld_feature("heal-over-unavailable");
+        warehouse.run_ok(&["shift", "feature"]);
+        let shift = forklift_command()
+            .args(["shift", "main"])
+            .current_dir(&warehouse.root)
+            .env("FORKLIFT_GLOBAL_CONFIG", warehouse.home.join("global-config.toml"))
+            .env("FORKLIFT_KEYS_DIR", warehouse.home.join("keys"))
+            .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+            .output()
+            .unwrap();
+        if shift.status.success() {
+            assert!(at > 2, "no stop came inside the shift");
+            return;
+        }
+
+        // The one `main` changes, unless the shift got to write it, and the one it drops.
+        let mine: Vec<&str> = ["film.mkv", "extra/new.bin"]
+            .into_iter()
+            .filter(|file| !warehouse.exists(file))
+            .collect();
+        for file in &mine {
+            warehouse.write(file, "mine\n");
+        }
+        warehouse.run(&["heal"]);
+
+        for file in &mine {
+            let found = std::fs::read_to_string(warehouse.root.join(file)).ok();
+            assert_eq!(found.as_deref(), Some("mine\n"), "{file} after a stop at rename {at}");
+        }
+    }
+}
+
 /// A load keeps an entry not checked out as it is, and the next parcel names the file at the
 /// head's hash: `stack` neither drops it nor refuses its absent content. Audit and heal count none
 /// of it as lost.
