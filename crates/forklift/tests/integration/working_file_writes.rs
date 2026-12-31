@@ -574,3 +574,39 @@ fn heal_finishes_a_change_of_the_executable_bit() {
         },
     );
 }
+
+/// A local change carried through an abort stays where its file was listed in another case on the
+/// other side: on a volume that ignores case, both names are the one file.
+#[cfg(unix)]
+#[test]
+fn heal_keeps_a_carried_change_under_a_name_of_another_case() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for at in 1.. {
+        let warehouse = Warehouse::with_two_versions(
+            "carried-case",
+            &[("c", b"1\n", b"theirs\n"), ("name", b"same\n", b"same\n")],
+        );
+        file_utils::rename(warehouse.path("name"), warehouse.path("NAME")).unwrap();
+        warehouse.write_all([("c", &b"ours\n"[..])].into_iter());
+        warehouse.stack("ours");
+        let merge = warehouse.command(&["consolidate", "feature"]).output().unwrap();
+        assert!(text(&merge).contains("conflict: c"), "{}", text(&merge));
+        set_executable(&warehouse.path("NAME"), true);
+
+        let abort = warehouse
+            .command(&["abort"])
+            .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
+            .output()
+            .unwrap();
+        if abort.status.code() != Some(CRASH_POINT_EXIT_CODE) {
+            assert!(abort.status.success(), "rename {at}: {}", text(&abort));
+            assert!(at > 2, "no stop came inside the abort");
+            return;
+        }
+
+        let healed = text(&warehouse.command(&["heal"]).output().unwrap());
+        let mode = warehouse.path("NAME").metadata().map(|found| found.permissions().mode());
+        assert!(mode.is_ok_and(|mode| mode & 0o100 != 0), "rename {at}: {healed}");
+    }
+}

@@ -24,7 +24,7 @@
 //! progress".
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::enums::dir_entry_type::DirEntryType;
@@ -35,8 +35,8 @@ use crate::util::pallet_utils::{
 };
 use crate::util::shift_utils::{self, CarriedEntry, CarriedItem, FileOp, TreeProvenance};
 use crate::util::{
-    cherry_pick_utils, file_utils, inventory_utils, merge_utils, object_utils, park_utils,
-    path_utils, record_utils,
+    alias_utils, cherry_pick_utils, file_utils, inventory_utils, merge_utils, object_utils,
+    park_utils, path_utils, record_utils,
 };
 
 /// The name of the marker file in the bay-local state dir.
@@ -953,7 +953,7 @@ fn clear_in_progress_state(operation: &Operation) -> Result<(), String> {
 /// deletion), and the rebuild keeps its entry.
 fn put_back(from: &str, to: &str, carried: &[CarriedEntry]) -> Result<(), String> {
     let (ops, removed_dirs) = shift_utils::diff_trees(Some(from), to)?;
-    let carried: HashSet<&str> = carried.iter().map(|carried| carried.path.as_str()).collect();
+    let carried = CarriedPaths::of(carried);
     let found = FoundFiles::read(from, to)?;
 
     let mut removals: Vec<FileOp> = Vec::new();
@@ -961,8 +961,8 @@ fn put_back(from: &str, to: &str, carried: &[CarriedEntry]) -> Result<(), String
 
     for op in ops {
         match &op {
-            FileOp::Write { path, .. } if !carried.contains(path.as_str()) => writes.push(op),
-            FileOp::Remove { path } if !carried.contains(path.as_str()) && found.at_from(path) => {
+            FileOp::Write { path, .. } if !carried.hold(path)? => writes.push(op),
+            FileOp::Remove { path } if found.at_from(path) && !carried.hold(path)? => {
                 removals.push(op)
             }
             _ => {}
@@ -970,7 +970,9 @@ fn put_back(from: &str, to: &str, carried: &[CarriedEntry]) -> Result<(), String
     }
 
     // An origin that cannot be reached refuses here, before anything changes.
-    shift_utils::ensure_writes_present(&found.due(&writes)?)?;
+    let mut to_fetch = found.due(&writes)?;
+    to_fetch.extend(waiting_on(&removals, &writes));
+    shift_utils::ensure_writes_present(&to_fetch)?;
     shift_utils::apply_ops(&removals, &removed_dirs)?;
 
     // Judged again: what stood in a write's way may have been one of the removals.
@@ -979,9 +981,63 @@ fn put_back(from: &str, to: &str, carried: &[CarriedEntry]) -> Result<(), String
     shift_utils::apply_ops(&due, &[])
 }
 
+/// The writes among `writes` that a file of `removals` may stand in the way of: at the same path,
+/// in any spelling the volume may take for it, or above or below it.
+fn waiting_on(removals: &[FileOp], writes: &[FileOp]) -> Vec<FileOp> {
+    let removed: BTreeSet<String> = removals
+        .iter()
+        .filter_map(|op| match op {
+            FileOp::Remove { path } => Some(alias_utils::fold_key(path)),
+            FileOp::Write { .. } => None,
+        })
+        .collect();
+    let waits = |path: &str| {
+        let path = alias_utils::fold_key(path);
+        let below = format!("{path}/");
+
+        removed.contains(&path)
+            || path.match_indices('/').any(|(end, _)| removed.contains(&path[..end]))
+            || removed.range(below.clone()..).next().is_some_and(|next| next.starts_with(&below))
+    };
+
+    writes
+        .iter()
+        .filter(|op| matches!(op, FileOp::Write { path, .. } if waits(path)))
+        .cloned()
+        .collect()
+}
+
+/// The paths of the carried entries, by [`alias_utils::fold_key`].
+struct CarriedPaths<'a>(HashMap<String, Vec<&'a str>>);
+
+impl CarriedPaths<'_> {
+    fn of(carried: &[CarriedEntry]) -> CarriedPaths<'_> {
+        let mut paths: HashMap<String, Vec<&str>> = HashMap::new();
+        for entry in carried {
+            paths.entry(alias_utils::fold_key(&entry.path)).or_default().push(&entry.path);
+        }
+
+        CarriedPaths(paths)
+    }
+
+    /// Whether `path` is a carried one, or another spelling of the file at one.
+    fn hold(&self, path: &str) -> Result<bool, String> {
+        let root = crate::globals::warehouse_root();
+
+        for carried in self.0.get(&alias_utils::fold_key(path)).into_iter().flatten() {
+            if *carried == path || alias_utils::same_entry(&root.join(carried), &root.join(path))? {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
+}
+
 /// What the working directory held of the two trees of a [`put_back`] before it changed anything.
 struct FoundFiles {
-    /// The files of the `from` tree that did not hold its content, a missing one included.
+    /// The files of the `from` tree that did not hold its content: a missing one, and one whose
+    /// content is not checked out, since whatever stands there is not that content.
     off_from: HashSet<String>,
 
     /// The same for the `to` tree.
@@ -994,7 +1050,20 @@ impl FoundFiles {
     fn read(from: &str, to: &str) -> Result<FoundFiles, String> {
         let unheld = |tree: &str| -> Result<HashSet<String>, String> {
             let built = shift_utils::build_inventories_for_tree(tree, TreeProvenance::Verify)?;
-            Ok(built.unheld.into_iter().collect())
+            let mut unheld: HashSet<String> = built.unheld.into_iter().collect();
+
+            for (folder, shard) in &built.shards {
+                for (name, item) in shard.get_items() {
+                    if item.state == InventoryItemState::Unavailable {
+                        unheld.insert(match folder.as_str() {
+                            "" => name.clone(),
+                            folder => format!("{folder}/{name}"),
+                        });
+                    }
+                }
+            }
+
+            Ok(unheld)
         };
 
         Ok(FoundFiles {

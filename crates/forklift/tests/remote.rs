@@ -12057,12 +12057,31 @@ fn a_cache_shift_with_its_origin_unreachable_refuses_before_it_changes_anything(
 /// removes a file, so an origin it cannot reach leaves the working directory as it was.
 #[test]
 fn a_cache_heal_with_its_origin_unreachable_removes_nothing() {
-    let area = TestArea::new("cache-heal-offline");
+    cache_heal_offline("cache-heal-offline", "docs/new.txt");
+}
+
+/// The same where the file to fetch goes below the one to remove, so it can only be written after.
+#[test]
+fn a_cache_heal_with_its_origin_unreachable_keeps_a_file_that_becomes_a_folder() {
+    cache_heal_offline("cache-heal-offline-folder", "docs/one.txt/inner.txt");
+}
+
+/// Stop a cache `shift` to a pallet that adds `added` and drops `docs/one.txt`, and `heal` it with
+/// the origin gone, then with it back.
+fn cache_heal_offline(name: &str, added: &str) {
+    let area = TestArea::new(name);
     let (mut server, _) = three_signed_parcels(&area);
-    let (feature, _, _) = lift_feature(&area);
+    assert_success(&area.forklift("a", &["pallet", "create", "feature"]));
+    forklift_core::util::file_utils::remove_file(area.path("a/docs/one.txt")).unwrap();
+    area.write_file(&format!("a/{added}"), "added\n");
+    assert_success(&area.forklift("a", &["load", "."]));
+    assert_success(&area.forklift("a", &["stack", "-m", "a feature"]));
+    assert_success(&area.forklift("a", &["lift"]));
+    let feature = pallet_head(&area, "server-root", "feature");
     assert_success(&area.forklift(".", &["clone", &server.url, "cached", "--cache"]));
     assert_success(&area.forklift("cached", &["lower", "feature"]));
 
+    // Shows the trees to the cache, not the added file.
     for file in ["src/code.txt", "docs/two.txt"] {
         assert_success(&area.forklift("cached", &["show", &format!("{}:{}", feature, file)]));
     }
@@ -12094,18 +12113,23 @@ fn a_cache_heal_with_its_origin_unreachable_removes_nothing() {
     forklift_core::util::file_utils::remove_dir_all(&metadata).unwrap();
     copy_dir(&metadata_before, &metadata);
     std::fs::write(&marker, raised).unwrap();
+    if removed.is_dir() {
+        forklift_core::util::file_utils::remove_dir_all(&removed).unwrap();
+    } else {
+        let _ = forklift_core::util::file_utils::remove_file(area.path(&format!("cached/{added}")));
+    }
     std::fs::create_dir_all(removed.parent().unwrap()).unwrap();
     std::fs::write(&removed, content).unwrap();
 
     server.stop();
     let refused = area.forklift("cached", &["heal"]);
     assert!(!refused.status.success(), "{}", stdout(&refused));
-    assert!(removed.exists(), "a file was removed: {}", stderr(&refused));
+    assert!(removed.is_file(), "a file was removed: {}", stderr(&refused));
 
     server.restart(&area);
     assert_success(&area.forklift("cached", &["heal"]));
-    assert_eq!(area.read_file("cached/src/more.txt"), "more\n");
-    assert!(!removed.exists());
+    assert_eq!(area.read_file(&format!("cached/{added}")), "added\n");
+    assert!(!removed.is_file());
 }
 
 /// The proxied origin of a cache warehouse `cached` cloned through it, and every request path
