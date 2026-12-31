@@ -502,8 +502,11 @@ fn heal_finishes_a_shift_that_swaps_a_file_for_a_folder() {
 /// `heal` finishes around it instead of failing each time it is run.
 #[test]
 fn heal_leaves_a_file_that_stands_where_a_folder_was_due() {
-    let (file, folder): (Files, Files) = (&[("m", false)], &[("m/i", false), ("m/j", false)]);
+    // The files before `m` are written while it is gone and its folder is not made yet.
+    let (file, folder): (Files, Files) =
+        (&[("m", false)], &[("a", false), ("b", false), ("m/i", false), ("m/j", false)]);
     let is_gone = |path: &Path| path.symlink_metadata().is_err();
+    let met = std::cell::Cell::new(0);
 
     heal_after_every_stop(
         "file-in-the-way",
@@ -512,6 +515,7 @@ fn heal_leaves_a_file_that_stands_where_a_folder_was_due() {
         |warehouse| {
             if is_gone(&warehouse.path("m")) {
                 std::fs::write(warehouse.path("m"), "mine\n").unwrap();
+                met.set(met.get() + 1);
             }
         },
         |warehouse, context| {
@@ -520,6 +524,8 @@ fn heal_leaves_a_file_that_stands_where_a_folder_was_due() {
             assert!(path.is_dir() || content == b"mine\n" || content == b"same\n", "{context}");
         },
     );
+
+    assert!(met.replace(0) > 0, "no stop came while the name was free");
 
     #[cfg(unix)]
     heal_after_every_stop(
@@ -532,6 +538,7 @@ fn heal_leaves_a_file_that_stands_where_a_folder_was_due() {
                 std::fs::create_dir_all(&outside).unwrap();
                 std::fs::write(outside.join("j"), "same\n").unwrap();
                 std::os::unix::fs::symlink(&outside, warehouse.path("m")).unwrap();
+                met.set(met.get() + 1);
             }
         },
         |warehouse, context| {
@@ -541,6 +548,8 @@ fn heal_leaves_a_file_that_stands_where_a_folder_was_due() {
             }
         },
     );
+    #[cfg(unix)]
+    assert!(met.get() > 0, "no stop came while the name was free");
 }
 
 /// `heal` finishes a change of the executable bit alone, which no content shows.
