@@ -73,7 +73,7 @@ pub async fn handle_command(target: &str) -> Result<(), String> {
         ));
     };
 
-    let Some(their_head) = pallet_utils::get_pallet_head(&target)? else {
+    let Some(their_head) = pallet_utils::get_pallet_head(target)? else {
         return Err(
             pallet_utils::pallet_not_found_refusal(&pallet_utils::PalletRef::user(target)).into()
         );
@@ -112,7 +112,7 @@ pub async fn handle_command(target: &str) -> Result<(), String> {
 
         let head = fast_forward(
             &current,
-            &target,
+            target,
             &our_head,
             &our_tree_hash,
             &their_head,
@@ -494,7 +494,7 @@ pub(crate) async fn stack_completion(
             // merge is applied and its consolidation state written, which owns the bay from here
             // as at conflicts, and `stack` completes it once the cause is fixed. With a parcel
             // recorded, the marker stays for `forklift heal`.
-            if operation_utils::read()?.map_or(false, |operation| operation.target.base.is_none()) {
+            if operation_utils::read()?.is_some_and(|operation| operation.target.base.is_none()) {
                 operation_utils::finish()?;
             }
             return Err(error.into());

@@ -1110,7 +1110,7 @@ fn a_torn_taint_over_an_absent_tag_subject_heals_and_names_the_tag() {
         // Exactly two leading spaces then a non-space: clap indents a wrapped description's
         // continuation line far deeper, and the looser test would read it as a subcommand.
         .take_while(|line| line.starts_with("  ") && !line.starts_with("   "))
-        .map(|line| line.trim().split_whitespace().next().unwrap_or("").to_string())
+        .map(|line| line.split_whitespace().next().unwrap_or("").to_string())
         .collect();
     println!("TORN: `tag` subcommands = {:?}", subcommands);
     assert_eq!(

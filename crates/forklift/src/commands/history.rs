@@ -137,7 +137,7 @@ pub async fn handle_command(
                 // goes away (`| head`, a closed pager) is only noticed once the 256KiB
                 // buffer fills. A failed flush is a write error like any other: stop
                 // cleanly the same way.
-                if shown % 16 == 0 && out.flush().is_err() {
+                if shown.is_multiple_of(16) && out.flush().is_err() {
                     return Ok(());
                 }
             }
@@ -216,7 +216,7 @@ fn render_terse(
         // Flushed every 128 lines: --oneline is one short line per parcel, so the buffer
         // would otherwise take a long walk to fill — same "stop cleanly" handling as a
         // failed write above.
-        if shown % 128 == 0 && out.flush().is_err() {
+        if shown.is_multiple_of(128) && out.flush().is_err() {
             return Ok(());
         }
 

@@ -1597,7 +1597,7 @@ fn a_refusing_heal_still_reports_the_rebuild() {
     let relative = format!("objects/{}/{}", &c[..2], &c[2..]);
     std::fs::write(
         taint.join("taint-1-0"),
-        forklift_core::util::taint_utils::taint_file_bytes(&[&relative]),
+        forklift_core::util::taint_utils::taint_file_bytes([&relative]),
     )
     .unwrap();
 

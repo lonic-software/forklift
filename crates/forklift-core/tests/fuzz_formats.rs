@@ -681,7 +681,7 @@ mod regressions {
         use forklift_core::util::bundle_utils::import_streamed_bundle;
         let admission = std::collections::HashSet::from(["a".repeat(64)]);
         let result = import_streamed_bundle(std::io::Cursor::new(&raw), admission);
-        let error = result.err().expect("a huge record length must be an error, not a panic/abort");
+        let error = result.expect_err("a huge record length must be an error, not a panic/abort");
         assert!(
             error.contains("declares 18446744073709551615 bytes"),
             "refused on its length: {}",
@@ -878,7 +878,7 @@ fn respell_a_vlq_end(bytes: &mut Vec<u8>, rng: &mut Rng) {
     let respelled = [bytes[at] | 0x80, 0x00];
     bytes.splice(at..at + 1, respelled);
     if at >= header_len {
-        *bytes = wrap(object_type, &bytes[header_len..].to_vec());
+        *bytes = wrap(object_type, &bytes[header_len..]);
     }
 }
 

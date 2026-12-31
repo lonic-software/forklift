@@ -4727,7 +4727,7 @@ fn a_lower_to_a_head_naming_withheld_content_takes_it_without_it() {
         let lowered = warehouse.json(&["lower"]);
         assert_eq!(lowered["ok"], true, "{}: {}", name, lowered);
         assert_eq!(warehouse.head("main"), head, "{}", name);
-        left_out_film(&warehouse, &takedown);
+        left_out_film(warehouse, &takedown);
     }
 }
 
@@ -4968,7 +4968,7 @@ fn heal_fetches_a_damaged_object_back_without_recording_withheld_content() {
     let relative = format!("objects/{}/{}", &trailer[..2], &trailer[2..]);
     std::fs::write(
         taint.join("taint-1-0"),
-        forklift_core::util::taint_utils::taint_file_bytes(&[&relative]),
+        forklift_core::util::taint_utils::taint_file_bytes([&relative]),
     )
     .unwrap();
 

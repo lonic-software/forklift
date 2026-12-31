@@ -5225,7 +5225,7 @@ fn a_clone_refuses_an_anchor_adopting_anything_but_office_history() {
 #[test]
 fn accepting_a_regenesis_refuses_an_anchor_adopting_anything_but_office_history() {
     let area = TestArea::new("regenesis-accept-adopts-user-head");
-    let server = regenesis_on_remote(&area, |server| {
+    let _server = regenesis_on_remote(&area, |server| {
         assert_success(&area.forklift(".", &["clone", &server.url, "b", "--token", "w-token"]));
     });
     let main = user_head(&area, "a", "main");

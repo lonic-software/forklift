@@ -451,7 +451,7 @@ fn print_parcel_action(action: &ParcelAction) {
     );
 
     action.description.as_ref().inspect(|description| {
-        if description.len() > 0 {
+        if !description.is_empty() {
             print_lines(description);
             println!();
         }

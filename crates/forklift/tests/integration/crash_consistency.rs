@@ -1479,7 +1479,7 @@ fn stop_tag_create_at_every_rename(
             &["tag", "create", "v1", "main"]
         };
         let output = area
-            .command(&args)
+            .command(args)
             .env("FORKLIFT_DEBUG_CRASH_AT_RENAME", at.to_string())
             .output()
             .unwrap();

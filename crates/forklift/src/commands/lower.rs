@@ -229,7 +229,7 @@ async fn lower(
     };
 
     let lowered = match (unapplied, named.is_some(), repair) {
-        (Err(why), _, _) => Err(why.into()),
+        (Err(why), _, _) => Err(why),
         (Ok(()), named, true) => repair_pallet(&client, &info, named, &mut report, &progress).await,
         (Ok(()), true, false) => lower_named_pallet(&client, &info, &mut report, &progress).await,
         (Ok(()), false, false) => {
