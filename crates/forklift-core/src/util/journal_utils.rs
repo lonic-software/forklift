@@ -1073,11 +1073,49 @@ fn is_resumable(entry: &JournalEntry, now: &BayState) -> Result<bool, String> {
     Ok(pallet_utils::get_pallet_head(&before.current_pallet)? == before.current_head)
 }
 
+/// Whether a consolidation or a pick is in progress in this bay.
+pub fn merge_in_progress() -> Result<bool, String> {
+    Ok(merge_utils::read_consolidation_state()?.is_some()
+        || cherry_pick_utils::read_state()?.is_some())
+}
+
+/// Refuse a switch of the current pallet while a consolidation or cherry-pick is in progress: it
+/// is completed on the pallet it started on (`stack` refuses it anywhere else). Also refused, as
+/// `undo_unfinished`, while an undo that is putting such a merge back has stopped before the merge
+/// state: the bay then holds the merge's output with no merge recorded, and moved elsewhere, the
+/// undo could no longer resume.
+///
+/// # Arguments
+/// * `doing` - The switch, as a gerund for the message (e.g. "shifting").
+pub fn refuse_mid_merge(doing: &str) -> Result<(), String> {
+    if merge_utils::read_consolidation_state()?.is_some() {
+        return Err(format!(
+            "A consolidation is in progress. Complete it (resolve, \"forklift load\", \"forklift stack\") or abort it \
+            (\"{}\") before {}.",
+            merge_utils::ABORT_COMMAND,
+            doing
+        ));
+    }
+
+    if cherry_pick_utils::read_state()?.is_some() {
+        return Err(format!(
+            "A pick is in progress. Resolve its conflicts and \"forklift stack\", or \"{}\" to abort it, \
+            before {}.",
+            merge_utils::ABORT_COMMAND,
+            doing
+        ));
+    }
+
+    refuse_over_an_unfinished_undo("The bay was not moved.")?;
+
+    Ok(())
+}
+
 /// Refuses a command over an undo that stopped after it put the bay's position back and before it
 /// put back the consolidation or pick its entry records: a stack there would record the merge's
 /// output as an ordinary parcel, dropping the pick source's authorship or the merge parent; a park
 /// would take the merged output away from under the merge state the undo then writes back; and a
-/// command that moves the bay to another pallet or head (`shift::refuse_mid_merge`'s callers)
+/// command that moves the bay to another pallet or head ([`refuse_mid_merge`]'s callers)
 /// leaves the undo unable to resume, since it puts the merge back only where the bay stood, so the
 /// next stack drops the merge the same way. `not_done` is the refusal's sentence on what the
 /// command left undone, which the caller states because only it knows what it did before this

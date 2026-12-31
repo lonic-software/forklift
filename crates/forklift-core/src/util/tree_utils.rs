@@ -10,7 +10,8 @@ use crate::traits::task_context::TaskContext;
 use crate::types::task::Task;
 use crate::util::scope_utils::{self, PathScope, ScopeClass};
 use crate::util::{
-    alias_utils, audit_utils, fanout_utils, file_utils, inventory_utils, object_utils, unavailable,
+    alias_utils, audit_utils, fanout_utils, file_utils, inventory_utils, merge_utils, object_utils,
+    unavailable,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
@@ -772,10 +773,11 @@ impl<'a> MergeAdditions<'a> {
                 || scope.classify(parent) != ScopeClass::Spine
             {
                 return Err(format!(
-                    "The merge in progress changes \"{}\" outside the folders this bay checks out, \
-                    but that path does not fit the bay's scope, so stacking would lose the change. \
-                    Nothing was stacked. Run \"forklift abort\", then consolidate again.",
-                    path
+                    "The merge in progress recorded a change to \"{}\" that does not fit the folders \
+                    this bay checks out, so stacking would lose it. Nothing was stacked. Abandon the \
+                    merge with \"{}\", then consolidate in a bay that checks out more folders.",
+                    path,
+                    merge_utils::ABORT_COMMAND
                 ));
             }
 
@@ -1241,12 +1243,12 @@ mod tests {
         object.hash
     }
 
-    /// A change the merge resolved outside the scope is refused, with nothing stored, when the walk
-    /// down to the scope would never reach it.
+    /// A change the merge resolved outside the scope is refused when the walk down to the scope
+    /// would never reach it.
     #[test]
     fn a_scoped_root_refuses_a_merge_change_it_would_lose() {
         let _scratch = Scratch::new("scoped-root-refuses");
-        let scope = PathScope::from_prefixes(["src/api"]);
+        let scope = PathScope::from_prefixes(["src/api", "docs/a/b/c", "docs/a/x"]);
         let batch = Arc::new(file_utils::WriteBatch::new());
         let empty = TreeItem::new(String::new(), String::new(), DirEntryType::Tree);
         let build = |path: &str| {
@@ -1261,7 +1263,7 @@ mod tests {
             assert!(error.contains(path) && error.contains("Nothing was stacked"), "{}", error);
         }
 
-        for path in ["f.txt", "src/f.txt"] {
+        for path in ["f.txt", "src/f.txt", "docs/a/b/f.txt"] {
             assert!(!is_tree_empty(&build(path).unwrap()), "{} was lost", path);
         }
     }
