@@ -308,7 +308,7 @@ fn a_change_in_a_read_only_folder_is_refused_before_anything_changes() {
         return;
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
     let mut refusals = vec![refused];
 
     // An immutable folder takes no rename either, whatever its permission bits say.
