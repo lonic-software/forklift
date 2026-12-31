@@ -108,6 +108,12 @@ pub fn validate_tag_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `tag`, recorded unsigned by `operator`, fits in one metadata entry
+/// ([`meta_tree::MAX_CELL_BYTES`]).
+pub fn unsigned_tag_fits(tag: &Tag, operator: &Operator) -> bool {
+    meta_tree::encode_cell(&MetaWriter::Unsigned.stamp(operator), TAG_SCHEMA, &tag_value(tag)).is_ok()
+}
+
 /// A `tags.tag 1` value table.
 fn tag_value(tag: &Tag) -> Table {
     let mut table = Table::new();

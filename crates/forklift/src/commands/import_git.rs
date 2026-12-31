@@ -17,7 +17,7 @@ use forklift_core::model::tree_item::TreeItem;
 use forklift_core::parser::object::tree::tree_parser;
 use forklift_core::util::file_utils::BulkStoreSession;
 use forklift_core::util::pack_utils::{IngestBase, IngestStored, StoreIngest};
-use forklift_core::util::meta_tree::MetaWriter;
+use forklift_core::util::meta_tree::{MetaWriter, MAX_CELL_BYTES};
 use forklift_core::util::tag_utils::{self, Tag};
 use forklift_core::util::{config_utils, inventory_utils, object_utils, office_utils, operation_utils, pallet_utils, shift_utils};
 use forklift_core::util::operation_utils::{Operation, OperationKind};
@@ -606,8 +606,8 @@ impl Converter {
     /// Run once every commit is converted: a tag is recorded only over a commit this import
     /// converted, since a tag never brings history of its own. An annotated tag is peeled to its
     /// commit and keeps its tagger, date and message; a lightweight tag has none, so it is recorded
-    /// by the importing operator, now, with no message. A name Forklift refuses, or one `taken`
-    /// holds, is left out.
+    /// by the importing operator, now, with no message. A name Forklift refuses, one `taken` holds,
+    /// and a tag whose message does not fit in a metadata entry are left out.
     ///
     /// # Returns
     /// * `Ok((Vec<PlannedTag>, Vec<SkippedTag>))` - The tags to record, and the tags left out.
@@ -644,16 +644,31 @@ impl Converter {
                         None => (None, now),
                     };
 
-                    planned.push(PlannedTag {
-                        tag: Tag {
-                            name: name.clone(),
-                            subject,
-                            message: outer.as_ref().map(|tag| tag.message.clone()).unwrap_or_default(),
-                            tagged_at,
-                        },
-                        tagger,
-                        signed,
-                    });
+                    let tag = Tag {
+                        name: name.clone(),
+                        subject,
+                        message: outer.as_ref().map(|tag| tag.message.clone()).unwrap_or_default(),
+                        tagged_at,
+                    };
+
+                    // Only an annotated tag carries text from git. With no operator configured, the
+                    // recording itself says so.
+                    let recorder = match (&outer, &tagger) {
+                        (None, _) => None,
+                        (Some(_), Some(tagger)) => Some(tagger.clone()),
+                        (Some(_), None) => config_utils::get_operator().ok(),
+                    };
+
+                    if recorder.is_some_and(|recorder| !tag_utils::unsigned_tag_fits(&tag, &recorder)) {
+                        skipped.push(skip(format!(
+                            "its message is too long: with it, the tag takes more than the {} bytes one \
+                            metadata entry may take",
+                            MAX_CELL_BYTES
+                        )));
+                        continue;
+                    }
+
+                    planned.push(PlannedTag { tag, tagger, signed });
                 }
                 Err(reason) => skipped.push(skip(reason)),
             }

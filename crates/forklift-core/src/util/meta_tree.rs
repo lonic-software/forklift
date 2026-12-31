@@ -3247,8 +3247,9 @@ mod tests {
         assert!(parse_cell(&bytes).unwrap().value.to_string() == escaped.to_string());
 
         // Within the limit as sent, over it as Forklift would write it: its spelling is what is wrong.
-        let raw = format!("signer = \"{}\"\nschema = \"{}\"\n[value]\ntext = \"{}\"\n",
-            "a".repeat(64), TEXT, "\t".repeat(300_000));
+        let raw = format!("signer = \"{}\"\nschema = \"{}\"\n[value]\na = [{}0]\n",
+            "a".repeat(64), TEXT, "0x7FFFFFFFFFFFFFFF, ".repeat(25_500));
+        assert!(raw.len() < MAX_CELL_BYTES && raw.len() + 25_500 > MAX_CELL_BYTES);
         assert!(parse_cell(raw.as_bytes()).map(drop).unwrap_err().contains("not spelled the one way"));
     }
 

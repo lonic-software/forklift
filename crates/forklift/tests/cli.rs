@@ -5187,7 +5187,8 @@ fn parcel_described(warehouse: &TestWarehouse, revision: &str, description: &str
 /// Git import records every git tag over an imported commit on `@tags`, unsigned: an annotated
 /// tag with its tagger, date and message, peeled through a tag of a tag, without the git signature
 /// it carried; a lightweight tag by the importing operator. A tag Forklift cannot name, one over a
-/// tree and one over a commit on no branch are each named with why, and enrolling keeps the tags.
+/// tree, one over a commit on no branch and one with too long a message are each named with why, and
+/// enrolling keeps the tags.
 // Revert: record every tag by the importing operator → v1.0's tagger is "test@forklift"; drop the
 // signature cut in `parse_tag` → "signed" keeps the PGP block; stop peeling at the first tag
 // object → "outer" is left out; record a lightweight tag by its commit's committer → "light"'s
@@ -5258,6 +5259,16 @@ fn import_git_records_the_git_tags_unsigned() {
     let nameless = git_with_input(&root, &["mktag"], &object);
     git_in(&root, &["update-ref", "refs/tags/nameless", &nameless]);
 
+    // Two tags whose message is over the size of a metadata entry: one by a tagger, one the
+    // importing operator would record.
+    for (name, tagger) in [("huge", "Ada <ada@example.com>"), ("huge-nameless", "Nobody <>")] {
+        let object = format!(
+            "object {}\ntype commit\ntag {}\ntagger {} 1700000400 +0000\n\n{}\n", main, name, tagger, "x".repeat(600_000)
+        );
+        let tag = git_with_input(&root, &["mktag"], &object);
+        git_in(&root, &["update-ref", &format!("refs/tags/{}", name), &tag]);
+    }
+
     assert_success(&warehouse.run(&["prepare"]));
     configure_operator(&warehouse);
     let before = chrono::Utc::now().timestamp();
@@ -5270,10 +5281,12 @@ fn import_git_records_the_git_tags_unsigned() {
     let skipped: Vec<(String, String)> = report["data"]["skipped_tags"].as_array().unwrap().iter()
         .map(|tag| (tag["name"].as_str().unwrap().to_string(), tag["reason"].as_str().unwrap().to_string()))
         .collect();
-    assert_eq!(skipped.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["orphan", "release/2", "treetag"], "{}", report);
-    assert!(skipped[0].1.contains("is on no imported branch"), "{}", report);
-    assert!(skipped[1].1.contains("Forklift does not accept it as a tag name"), "{}", report);
-    assert!(skipped[2].1.contains("it points at a git tree, not a commit"), "{}", report);
+    assert_eq!(skipped.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["huge", "huge-nameless", "orphan", "release/2", "treetag"], "{}", report);
+    assert!(skipped[0].1.contains("more than the 524288 bytes one metadata entry may take"), "{}", report);
+    assert_eq!(skipped[1].1, skipped[0].1, "{}", report);
+    assert!(skipped[2].1.contains("is on no imported branch"), "{}", report);
+    assert!(skipped[3].1.contains("Forklift does not accept it as a tag name"), "{}", report);
+    assert!(skipped[4].1.contains("it points at a git tree, not a commit"), "{}", report);
     assert!(report["data"]["warnings"].as_array().unwrap().iter()
         .any(|warning| warning.as_str().unwrap().starts_with("3 imported tag(s) carried a git signature")), "{}", report);
 
@@ -6928,6 +6941,17 @@ fn record_text_renders_inert_for_humans_and_verbatim_in_json() {
         .as_str().unwrap().to_string();
     assert_success(&warehouse.run(&["haul", "comment", &id, "-m", &message]));
     assert_success(&warehouse.run(&["haul", "review", &id, "--approve", "-m", &message]));
+
+    // A comment over the size of a metadata entry is refused, and the haul keeps what it held. Each
+    // of these characters is stored as six bytes; Windows takes no argument this long.
+    #[cfg(unix)]
+    {
+        let before = json(&warehouse.run(&["haul", "show", &id, "--json"]))["data"].clone();
+        let refused = warehouse.run(&["haul", "comment", &id, "-m", &"\u{1}".repeat(100_000)]);
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("one entry may take at most 524288 bytes"));
+        assert_eq!(json(&warehouse.run(&["haul", "show", &id, "--json"]))["data"], before);
+    }
 
     let parcel = json(&warehouse.run(&["history", "--json"]))["data"]["entries"]
         .as_array().unwrap().iter()

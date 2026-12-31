@@ -1269,6 +1269,8 @@ fn a_costly_cell_stays_within_its_bound() {
     let refused = [
         ("dotted keys", array(&format!("{{ {}a = 0 }}", "a.".repeat(69)))),
         ("table headers", format!("{head}{}", filled("[a]\n"))),
+        ("dotted keys after a multi-line string", array(&format!("\"\"\"a\"\"\"\", {{ {}a = 0 }}", "a.".repeat(69)))),
+        ("dotted keys after a broken string", format!("{head}s = \"a\n{}", filled(&format!("{}a = 0\n", "a.".repeat(69))))),
         ("packed tables", array("{a={a=0}}")),
         ("packed arrays", format!("{head}a = [{}[0]]\n", filled("[0],"))),
         ("over the limit", format!("{head}a = \"{}\"\n", "x".repeat(MAX_CELL_BYTES))),

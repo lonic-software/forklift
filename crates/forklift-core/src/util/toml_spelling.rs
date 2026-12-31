@@ -29,6 +29,11 @@ use toml_edit::{Item, Table, Value};
 /// the ones that cost a parser most: a dotted key (`a.a.a = 0`) builds one table per two bytes, a
 /// run of table headers one per line, and leaving out the spaces (`{a=0},{a=0}`) packs more values
 /// into the same length. A cell has one header, its `[value]`.
+///
+/// The answer holds only while this scan and the parser agree on where a string ends. So a string is
+/// refused where they could differ: at a raw control character, since the parser ends a broken string
+/// at a newline and reads on, and at a quote right after a closing quote, which is how a multi-line
+/// string starts and ends.
 pub(crate) fn may_be_written(text: &str) -> bool {
     let bytes = text.as_bytes();
     let next_is = |at: usize, wanted: &[u8]| bytes.get(at + 1).is_some_and(|b| wanted.contains(b));
@@ -38,10 +43,12 @@ pub(crate) fn may_be_written(text: &str) -> bool {
 
     while at < bytes.len() {
         let fits = match bytes[at] {
-            // The escaped character is skipped with its backslash, so `\"` does not end the string.
-            b'\\' if in_string => { at += 1; true }
-            b'"' => { in_string = !in_string; true }
-            _ if in_string => true,
+            // The escaped quote or backslash is skipped with its backslash, so `\"` does not end the
+            // string.
+            b'\\' if in_string => { if next_is(at, b"\"\\") { at += 1; } true }
+            b'"' if in_string => { in_string = false; !next_is(at, b"\"") }
+            b'"' => { in_string = true; true }
+            other if in_string => !other.is_ascii_control(),
             b',' => next_is(at, b" "),
             b'=' => at > 0 && bytes[at - 1] == b' ' && next_is(at, b" "),
             b'{' => next_is(at, b" }"),
@@ -266,6 +273,7 @@ mod tests {
         let written = [
             "", "[value]\n", "a = 1\n[value]\nb = [[1, -2], []]\nc = { d = {}, e = true }\n",
             "s = \"a.b#'\\t+{=,\"\n", "s = \"q\\\"a.b\"\n", "s = \"\\\\\"\n", "\"a.b\" = \"[x]\\n[y]\"\n",
+            "\"\" = [\"\", \"\"]\n", "s = \"\\\\\\\"a.b\"\n",
         ];
         for text in written {
             assert!(may_be_written(text), "{:?}", text);
@@ -275,6 +283,9 @@ mod tests {
             "a.b = 1\n", "a = 1.0\n", "a = 1 # note\n", "a = 'x'\n", "a = +1\n", "a\t= 1\n", "a = 1\r\n",
             "a=1\n", "a =1\n", "a= 1\n", "a = [1,2]\n", "a = {b = 1}\n", "[a]\n[b]\n", "[[a]]\n[[a]]\n",
             "s = \"\\\\\"a.b\n",
+            // Text after a string the scan could take for more of the string.
+            "s = \"\"\"a\"\"\"\"\na.b = 1\n", "s = \"\"\"a\"b\"\"\"\na.b = 1\n", "s = \"a\na.b = 1\n",
+            "s = \"a\\\na.b = 1\n", "s = \"a\tb\"\n", "s = \"\u{7f}\"\n",
         ];
         for text in foreign {
             assert!(!may_be_written(text), "{:?}", text);
