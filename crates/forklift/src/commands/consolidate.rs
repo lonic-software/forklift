@@ -10,9 +10,9 @@ use forklift_core::util::operation_utils::{Operation, OperationKind};
 use forklift_core::util::shift_utils::HeadWrite;
 use forklift_core::util::stack_utils::StackError;
 use forklift_core::util::{
-    alias_utils, cache_miss, cherry_pick_utils, file_utils, inventory_utils, load_guard_utils,
-    merge_utils, object_utils, office_utils, operation_utils, pallet_utils, redaction_utils,
-    scope_utils, shift_utils, stack_utils,
+    alias_utils, cache_miss, cherry_pick_utils, file_utils, inventory_utils, journal_utils,
+    load_guard_utils, merge_utils, object_utils, office_utils, operation_utils, pallet_utils,
+    redaction_utils, scope_utils, shift_utils, stack_utils,
 };
 use serde::Serialize;
 use std::collections::HashSet;
@@ -324,7 +324,7 @@ pub(crate) async fn merge_head_into_current(
 
     // Every caller merges into a bay that has no merge in progress: one standing would be written
     // over by this merge's records and lost with them.
-    shift::refuse_mid_merge("starting another merge")?;
+    journal_utils::refuse_mid_merge("starting another merge")?;
 
     let our_tree_hash = object_utils::load_parcel(our_head)?.tree_hash;
     let their_tree_hash = object_utils::load_parcel(their_head)?.tree_hash;

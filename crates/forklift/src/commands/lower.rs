@@ -1,6 +1,6 @@
 use crate::commands::consolidate::{self, MergeStatus};
 use crate::commands::landed::{self, Exit, Landed, Shown};
-use crate::commands::{merge_abort, office, redact, shift};
+use crate::commands::{merge_abort, office, redact};
 use crate::events;
 use crate::output::{self, CommandOutput};
 use forklift_core::error::{CoreError, RefusalCode};
@@ -16,8 +16,9 @@ use forklift_core::util::remote_utils::{BatchLaneClosure, LiftResult, RemoteClie
 use forklift_core::util::take_utils::{FetchAt, TakeTrust};
 use forklift_core::util::{
     alias_utils, audit_utils, bay_utils, config_utils, file_utils, haul_utils, held_heads,
-    kv_utils, merge_utils, object_utils, operation_utils, pallet_utils, redaction_utils,
-    remote_utils, repair_utils, scope_utils, shift_utils, tag_utils, take_utils, trust_utils,
+    journal_utils, kv_utils, merge_utils, object_utils, operation_utils, pallet_utils,
+    redaction_utils, remote_utils, repair_utils, scope_utils, shift_utils, tag_utils, take_utils,
+    trust_utils,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -315,7 +316,7 @@ async fn lower_working_pallet(
     };
 
     // A merge in progress is completed on the head it started from.
-    shift::refuse_mid_merge("lowering")?;
+    journal_utils::refuse_mid_merge("lowering")?;
 
     // Path-pruned in a sparse warehouse (out-of-scope content stays sealed), whole in a full one
     // — a full fetch scope makes this byte-identical to the unscoped fetch — and in a cache only
@@ -591,7 +592,7 @@ async fn repair_pallet(
 
         // The merge is built on the tree this bay holds, and moves the pallet from there.
         position.require_current("lowered")?;
-        shift::refuse_mid_merge("lowering")?;
+        journal_utils::refuse_mid_merge("lowering")?;
 
         let ours = ref_head.clone().ok_or("A diverged pallet has a head.")?;
         return merge_diverged(
@@ -651,7 +652,7 @@ async fn repair_pallet(
     };
     let anchor = file_utils::take_stat_anchor()?;
 
-    shift::refuse_mid_merge("lowering")?;
+    journal_utils::refuse_mid_merge("lowering")?;
     let carried = shift_utils::collect_carried(local_tree.as_deref()).await?;
 
     refuse_unmaterializable(client, &pallet, local_tree.as_deref(), &repair.tree)?;

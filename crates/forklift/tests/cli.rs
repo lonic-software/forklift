@@ -15119,6 +15119,100 @@ fn consolidate_flips_a_tracked_file_into_a_directory() {
     assert!(status.contains("The working directory matches the inventory"), "status: {}", status);
 }
 
+/// Make `src/web` a file or a folder, or remove it, and stack what stands.
+fn stack_web_as(warehouse: &TestWarehouse, kind: &str, text: &str) {
+    let web = warehouse.root.join("src/web");
+    if web.is_dir() {
+        forklift_core::util::file_utils::remove_dir_all(&web).unwrap();
+    } else if web.exists() {
+        forklift_core::util::file_utils::remove_file(&web).unwrap();
+    }
+    match kind {
+        "file" => warehouse.write_file("src/web", text),
+        "folder" => warehouse.write_file("src/web/page.txt", text),
+        _ => {}
+    }
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", text]));
+}
+
+#[test]
+fn a_merge_refuses_a_file_on_one_side_against_a_folder_on_the_other() {
+    for (index, (base, ours, theirs)) in [
+        ("none", "folder", "file"),
+        ("none", "file", "folder"),
+        ("folder", "file", "folder"),
+        ("folder", "folder", "file"),
+        ("file", "folder", "file"),
+        ("file", "file", "folder"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let case = format!("base {}, ours {}, theirs {}", base, ours, theirs);
+        let warehouse = TestWarehouse::new(&format!("merge-file-folder-{}", index));
+        warehouse.write_file("src/api/a.txt", "a\n");
+        assert_success(&warehouse.run(&["prepare"]));
+        configure_operator(&warehouse);
+        stack_web_as(&warehouse, base, "base");
+        assert_success(&warehouse.run(&["pallet", "create", "theirs"]));
+        stack_web_as(&warehouse, theirs, "theirs");
+        assert_success(&warehouse.run(&["shift", "main"]));
+        stack_web_as(&warehouse, ours, "ours");
+
+        for scope in [None, Some("src/api")] {
+            let name = if scope.is_some() { "scoped" } else { "full" };
+            let bay = warehouse.home.join(name);
+            let mut add = vec!["bay", "add", name, bay.to_str().unwrap()];
+            add.extend(scope.iter().flat_map(|scope| ["--scope", scope]));
+            assert_success(&warehouse.run(&add));
+            let head = pallet_head_hash(&warehouse, name);
+
+            let merge = warehouse.run_at(&bay, &["consolidate", "theirs"]);
+            let error = String::from_utf8_lossy(&merge.stderr).to_string();
+            assert!(!merge.status.success(), "{}, {} bay", case, name);
+            assert!(error.contains("\"src/web\""), "{}, {} bay: {}", case, name, error);
+            assert_eq!(pallet_head_hash(&warehouse, name), head, "{}, {} bay", case, name);
+            let status = stdout(&warehouse.run_at(&bay, &["stocktake"]));
+            assert!(
+                status.contains("The inventory matches the pallet head")
+                    && status.contains("The working directory matches the inventory")
+                    && !status.contains("in progress"),
+                "{}, {} bay: {}",
+                case,
+                name,
+                status
+            );
+        }
+    }
+}
+
+#[test]
+fn a_merge_refused_for_a_file_against_a_folder_goes_through_after_a_rename() {
+    let warehouse = TestWarehouse::new("merge-file-folder-rename");
+    warehouse.write_file("src/api/a.txt", "a\n");
+    assert_success(&warehouse.run(&["prepare"]));
+    configure_operator(&warehouse);
+    stack_web_as(&warehouse, "none", "base");
+    assert_success(&warehouse.run(&["pallet", "create", "theirs"]));
+    stack_web_as(&warehouse, "file", "theirs");
+    assert_success(&warehouse.run(&["shift", "main"]));
+    stack_web_as(&warehouse, "folder", "ours");
+    assert!(!warehouse.run(&["consolidate", "theirs"]).status.success());
+
+    forklift_core::util::file_utils::rename(
+        warehouse.root.join("src/web"),
+        warehouse.root.join("src/site"),
+    )
+    .unwrap();
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "rename"]));
+    assert_success(&warehouse.run(&["consolidate", "theirs"]));
+
+    let read = |path: &str| std::fs::read_to_string(warehouse.root.join(path)).unwrap();
+    assert_eq!((read("src/web"), read("src/site/page.txt")), ("theirs".into(), "ours".into()));
+}
+
 #[test]
 fn consolidate_still_refuses_a_directory_to_file_flip_when_untracked_content_is_beneath_it() {
     let warehouse = TestWarehouse::new("consolidate-dir-file-flip-guard");
@@ -16746,6 +16840,91 @@ fn a_scoped_merge_resolves_one_sided_out_of_scope_changes_by_hash_without_readin
         !scoped_dir.join("README.md").exists(),
         "an out-of-scope file must not materialize in a scoped merge"
     );
+}
+
+/// Ours deletes the last file under a folder that leads to the scope, so neither our head nor the
+/// staged tree has that folder any more, and theirs adds a sibling inside it.
+#[test]
+fn a_scoped_merge_keeps_a_folder_theirs_adds_where_ours_deleted_the_last_file() {
+    let warehouse = TestWarehouse::new("scoped-merge-lost-spine");
+    warehouse.write_file("top.txt", "top\n");
+    warehouse.write_file("src/deep/api/f.txt", "f\n");
+    assert_success(&warehouse.run(&["prepare"]));
+    configure_operator(&warehouse);
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "base"]));
+
+    assert_success(&warehouse.run(&["pallet", "create", "theirs"]));
+    warehouse.write_file("src/deep/other/g.txt", "g\n");
+    warehouse.write_file("src/deep/note.txt", "note\n");
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "theirs adds siblings"]));
+    assert_success(&warehouse.run(&["shift", "main"]));
+
+    let tree_after_merge = |name: &str, scope: &[&str]| {
+        let dir = warehouse.home.join(name);
+        let mut add = vec!["bay", "add", name, dir.to_str().unwrap()];
+        add.extend_from_slice(scope);
+        assert_success(&warehouse.run(&add));
+        forklift_core::util::file_utils::remove_file(dir.join("src/deep/api/f.txt")).unwrap();
+        assert_success(&warehouse.run_at(&dir, &["load", "."]));
+        assert_success(&warehouse.run_at(&dir, &["stack", "-m", "delete f"]));
+        assert_success(&warehouse.run_at(&dir, &["consolidate", "theirs"]));
+        pallet_head_hash(&warehouse, name)
+    };
+    let full = tree_after_merge("full", &[]);
+    let scoped = tree_after_merge("scoped", &["--scope", "src/deep/api"]);
+
+    path_object_hash(&warehouse, &full, "src/deep/other/g.txt");
+    assert_eq!(
+        parcel_tree_hash(&warehouse, &full),
+        parcel_tree_hash(&warehouse, &scoped),
+        "the scoped merge must commit the tree the full merge does"
+    );
+}
+
+/// What a merge changed outside the scope is recorded for the scope it started with, so the scope
+/// cannot shrink before the merge is over.
+#[test]
+fn scope_narrow_is_refused_while_a_merge_is_in_progress() {
+    let warehouse = TestWarehouse::new("scoped-merge-narrow");
+    warehouse.write_file("src/api/a.txt", "base\n");
+    warehouse.write_file("docs/x/x.txt", "x\n");
+    assert_success(&warehouse.run(&["prepare"]));
+    configure_operator(&warehouse);
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "base"]));
+
+    assert_success(&warehouse.run(&["pallet", "create", "theirs"]));
+    warehouse.write_file("src/api/a.txt", "theirs\n");
+    warehouse.write_file("docs/note.txt", "note\n");
+    assert_success(&warehouse.run(&["load", "."]));
+    assert_success(&warehouse.run(&["stack", "-m", "theirs"]));
+    assert_success(&warehouse.run(&["shift", "main"]));
+
+    let bay = warehouse.home.join("bay");
+    let bay_path = bay.to_str().unwrap();
+    assert_success(
+        &warehouse
+            .run(&["bay", "add", "scoped", bay_path, "--scope", "src/api", "--scope", "docs/x"]),
+    );
+    std::fs::write(bay.join("src/api/a.txt"), "ours\n").unwrap();
+    assert_success(&warehouse.run_at(&bay, &["load", "."]));
+    assert_success(&warehouse.run_at(&bay, &["stack", "-m", "ours"]));
+    let merge = warehouse.run_at(&bay, &["consolidate", "theirs"]);
+    assert!(String::from_utf8_lossy(&merge.stdout).contains("conflict: src/api/a.txt"));
+
+    let narrow = warehouse.run_at(&bay, &["scope", "narrow", "docs/x"]);
+    assert_eq!(narrow.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&narrow.stderr).to_string();
+    assert!(error.contains("before narrowing the scope"), "{}", error);
+    assert!(bay.join("docs/x/x.txt").exists(), "the refused narrow removed a file");
+
+    std::fs::write(bay.join("src/api/a.txt"), "both\n").unwrap();
+    assert_success(&warehouse.run_at(&bay, &["load", "."]));
+    assert_success(&warehouse.run_at(&bay, &["stack", "-m", "merge"]));
+    path_object_hash(&warehouse, &pallet_head_hash(&warehouse, "scoped"), "docs/note.txt");
+    assert_success(&warehouse.run_at(&bay, &["scope", "narrow", "docs/x"]));
 }
 
 #[test]

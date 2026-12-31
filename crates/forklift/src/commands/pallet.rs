@@ -42,7 +42,7 @@ pub async fn create_pallet(name: &str, revision: Option<&str>) -> Result<(), Str
     }
 
     // Before the ref is created, so a refusal leaves no half-made pallet behind.
-    shift::refuse_mid_merge("switching to a new pallet")?;
+    journal_utils::refuse_mid_merge("switching to a new pallet")?;
 
     match revision {
         // The new pallet starts at the given revision, which may differ from the current

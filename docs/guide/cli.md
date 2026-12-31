@@ -780,8 +780,8 @@ not yet the merge, `stack` and `park` refuse with `undo_unfinished` and name `fo
 stack would record the merge's output as an ordinary parcel, losing the second parent or the picked
 parcel's author, and a park would take that output away from the merge the undo puts back.
 `pallet create`, `deliver`, `lower` and `shift` refuse the same way, since once the bay has moved
-the undo can no longer finish. `consolidate` and `haul` refuse too, most often as a dirty bay, the
-merge's output being uncommitted; `lift` merges nothing over uncommitted files, and against a
+the undo can no longer finish. `scope narrow` refuses too, since the merge fits the scope it started
+with. `consolidate` and `haul` refuse too, most often as a dirty bay, the merge's output being uncommitted; `lift` merges nothing over uncommitted files, and against a
 diverged remote it refuses, as diverged or as `behind`. None of them refuse when the undo could not finish (the picked
 parcel gone from the warehouse, or the pallet moved on by another bay), nor when a pallet delete
 was journaled since: the next `undo` would bring that pallet back first, so only a second `undo`
@@ -1492,6 +1492,9 @@ The executable bit merges like content: the side that changed a file's bit from 
 common ancestor wins, so a `chmod -x` on one side survives an edit on the other, for
 binary and large files too.
 
+A name that is a file on one side and a folder on the other, changed on both, is refused before
+anything is written. Rename it on one side, stack that, and consolidate again.
+
 Requires a clean warehouse before it starts.
 
 ### `deliver` — squash a draft onto a target, keeping the trail
@@ -1982,7 +1985,8 @@ auto-merged. Its fetch takes the remote's history without content the remote's h
 withholds, as `lower` does, and the merge leaves such a file not checked out. A merge
 that would have to read such a file refuses with `content_withheld` (exit 51) before it
 changes any file, rather than with the diverged error below: lowering would make the
-same merge and meet the same refusal.
+same merge and meet the same refusal. A name that is a file on one side and a folder on the
+other, changed on both, stops the lift with the merge's own message (exit 1) for the same reason.
 Only a clean warehouse qualifies (the merge materializes), and a
 **conflicting overlap** (changes the three-way merge cannot combine) still stops with
 the diverged error (`diverged`, exit 5), leaving
@@ -2202,6 +2206,8 @@ It refuses (`narrow_unclean`) a subtree or such a `.gitignore` holding uncommitt
 unstaged changes, or untracked files), and one holding another working
 tree (a folder with its own `.forklift`) at any depth, whatever the ignore rules say. Ignored files
 under a dropped path are not uncommitted work: they are removed with it.
+While a merge is in progress it is refused too: the merge fits the scope it started with, so
+complete it or run `forklift abort` first.
 
 ### `scope prune` — reclaim disk from a sparse warehouse
 
