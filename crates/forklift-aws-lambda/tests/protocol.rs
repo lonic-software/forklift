@@ -2354,9 +2354,10 @@ fn a_batch_always_carries_one_object_and_absent_ones_do_not_mark_it() {
 /// The invocation deadline of the slow-store batch tests, and their answer reserve. The cut comes
 /// once only the reserve is left, 1 s in, a few 300 ms rounds of reads into [`SLOW_BATCH`]
 /// objects. All of them take at least seven rounds, over 2 s and well inside the deadline, so a
-/// head that ignores the deadline or its reserve answers whole and unmarked. The wide reserve leaves 9 s after the cut, so a loaded runner's scheduling delay is
-/// unlikely to carry the answer past the deadline; that the head stops reading at the cut is held
-/// by the store's read count, which no delay moves.
+/// head that ignores the deadline or its reserve answers whole and unmarked. The wide reserve
+/// leaves 9 s after the cut, so a loaded runner's scheduling delay is unlikely to carry the answer
+/// past the deadline; that the head stops reading at the cut is held by the store's read count,
+/// which no delay moves.
 const BATCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 const BATCH_RESERVE: std::time::Duration = std::time::Duration::from_secs(9);
 
@@ -2476,13 +2477,35 @@ fn a_batch_out_of_time_carries_what_is_read_and_what_the_scratch_holds() {
     // One in four, so the scratch holds five and the store has to give fifteen.
     let mirrored: Vec<String> = hashes.iter().skip(1).step_by(4).cloned().collect();
 
-    let head = pooled_holding(&objects, &mirrored, u64::MAX);
+    let (head, _) = pooled_holding(&objects, &mirrored, u64::MAX);
     let answer = head.batch(&hashes).expect("batch");
 
     assert_eq!(answer.cut, Some(BatchCut::Deadline));
     assert_eq!(head.objects.reads(), 8, "one round, and no other");
     // The first eight the scratch lacks and the held ones among them end at the eleventh object.
     assert_eq!(bundled(&area, "late-warm", answer, &hashes), hashes[..11]);
+}
+
+/// A scratch copy that does not read counts as one the scratch lacks: out of time, the answer stops
+/// there and does not go back to the store for it.
+/// Revert: judge the deadline by whether the scratch has a file → the object is read again.
+#[test]
+fn a_batch_out_of_time_does_not_read_a_damaged_scratch_copy_again() {
+    let area = Area::new("batch-late-damaged");
+    let objects = sized_objects(3, 1024, "late-damaged");
+    let hashes: Vec<String> = objects.iter().map(|(hash, _)| hash.clone()).collect();
+
+    let (head, scratch) = pooled_holding(&objects, &hashes[1..], u64::MAX);
+    {
+        let _scope = StorageRootScope::enter(scratch.root());
+        let path = file_utils::get_path_for_object_file(&hashes[2]).expect("the loose path");
+        std::fs::write(path, b"not an object").expect("damage the copy");
+    }
+    let answer = head.batch(&hashes).expect("batch");
+
+    assert_eq!(answer.cut, Some(BatchCut::Deadline));
+    assert_eq!(head.objects.reads(), 1, "only the first object, which the scratch lacks");
+    assert_eq!(bundled(&area, "late-damaged", answer, &hashes), hashes[..2]);
 }
 
 /// An answer that is full and out of time names the deadline, though its next object was read.
@@ -2497,7 +2520,7 @@ fn a_batch_both_full_and_out_of_time_names_the_deadline() {
     let hashes: Vec<String> = objects.iter().map(|(hash, _)| hash.clone()).collect();
 
     // The round reads both small objects; the held one between them fills the answer.
-    let head = pooled_holding(&objects, &hashes[1..2], 250 * 1024);
+    let (head, _) = pooled_holding(&objects, &hashes[1..2], 250 * 1024);
     let answer = head.batch(&hashes).expect("batch");
 
     assert_eq!(head.objects.reads(), 2, "the object left out was in hand");
@@ -2505,11 +2528,11 @@ fn a_batch_both_full_and_out_of_time_names_the_deadline() {
     assert_eq!(bundled(&area, "both", answer, &hashes), hashes[..2]);
 }
 
-/// A pooled head over a store of `objects` whose scratch holds `mirrored`, with `byte_budget` for
-/// an answer, no time left for a second round of reads, and no object read counted yet.
+/// A pooled head over a store of `objects` whose scratch, given with it, holds `mirrored`. It has
+/// `byte_budget` for an answer, no time left for a second round of reads, and no read counted yet.
 fn pooled_holding(
     objects: &[(String, Vec<u8>)], mirrored: &[String], byte_budget: u64,
-) -> Head<MemoryObjectStore, MemoryRefStore> {
+) -> (Head<MemoryObjectStore, MemoryRefStore>, std::sync::Arc<Scratch>) {
     let store = MemoryObjectStore::new();
     for (hash, bytes) in objects {
         store.put_verified(hash, bytes).expect("seed");
@@ -2521,7 +2544,8 @@ fn pooled_holding(
     assert!(filled.cut.is_none() && head.objects.reads() == mirrored.len(), "the scratch holds them");
     head.objects.reset_reads();
 
-    head.with_batch_limits(byte_budget, std::time::Duration::from_secs(10)).with_deadline(now)
+    let head = head.with_batch_limits(byte_budget, std::time::Duration::from_secs(10)).with_deadline(now);
+    (head, Scratch::shared(&warehouse).expect("shared scratch"))
 }
 
 /// A deadline further off than the reserve does not cut: the same batch, with time to spare,

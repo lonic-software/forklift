@@ -193,9 +193,9 @@ measured in `forklift-core` at about four times its size.
   bundle: at most 16 MiB together, or one larger object. So the peak can be somewhat higher; it has
   not been measured on a deployed function since.
 
-  The batch also stops when its invocation is within `BATCH_ANSWER_RESERVE` (10 s) of its
-  deadline, so it needs a `control_plane_timeout_s` well above 10 s to batch usefully. At 10 s or
-  less a batch answer makes at most one round of reads, of eight objects or fewer, and just above
+  The batch also stops reading from the store once its invocation is within
+  `BATCH_ANSWER_RESERVE` (10 s) of its deadline, so it needs a `control_plane_timeout_s` well
+  above 10 s to batch usefully. At 10 s or less a batch answer makes at most one round of reads, of eight objects or fewer, and just above
   that each carries only what it reads in the few seconds left, beside what its scratch already
   holds; either way the first answer cut at the deadline sends clients to fetching one object at
   a time for the rest of the command. The default of 29 s leaves about 19 s per answer for its

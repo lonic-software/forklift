@@ -176,10 +176,11 @@ const MAX_CACHED_OFFICE_STATES: usize = 32;
 /// read round already in flight to finish.
 const HOLDS_ANSWER_RESERVE: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// How long before the invocation deadline a `batch` stops reading objects, leaving the time to
-/// finish the round of reads already in flight, offload the bundle and answer. A 37.5 MiB answer
-/// took about 1.4 s cold on a 512 MB function (docs/DEPLOYMENT.md "Memory sizing"), so this covers
-/// the byte budget plus one maximal object several times over.
+/// How long before the invocation deadline a `batch` stops reading objects from the store, leaving
+/// the time to finish the round of reads already in flight, carry the objects in hand and those the
+/// scratch holds, offload the bundle and answer. A 37.5 MiB answer took about 1.4 s cold on a
+/// 512 MB function (docs/DEPLOYMENT.md "Memory sizing"), so this covers the byte budget plus one
+/// maximal object more than twice over.
 pub const BATCH_ANSWER_RESERVE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How many times a pallet delete decides afresh when its commit is refused because the office or
@@ -1734,11 +1735,11 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// may name 512 objects of up to 64 MiB each, and the function has neither the memory nor the
     /// time for that. It always looks for the first requested object, and the byte budget never
     /// stops an answer that carries nothing. The deadline stops it only where it would read from
-    /// the store again: an object already read, or held by the scratch, is still carried. An answer
-    /// that stopped before looking for every requested object is marked with why it stopped —
-    /// whether or not the store holds the ones it skipped, which it did not stop to find out. A
-    /// budget cut sends the client back for the rest; a deadline cut sends it to fetching the rest
-    /// one object at a time.
+    /// the store again: up to there, objects already read and objects the scratch holds are still
+    /// carried. An answer that stopped before looking for every requested object is marked with why
+    /// it stopped — whether or not the store holds the ones it skipped, which it did not stop to
+    /// find out. A budget cut sends the client back for the rest; a deadline cut sends it to
+    /// fetching the rest one object at a time.
     ///
     /// The bundle is the one *response* that has no small bound — it is as large as the
     /// objects asked for, up to that budget — so a store that can offload it hands back a
