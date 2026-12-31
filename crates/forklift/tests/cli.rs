@@ -4908,6 +4908,99 @@ fn a_pop_skips_what_an_earlier_unpark_applied() {
     assert!(!stdout(&warehouse.run(&["park", "list"])).contains(" main 20"));
 }
 
+/// The state an un-park leaves when it stops before it stages: its files are on disk, unstaged.
+#[test]
+fn a_pop_finishes_one_that_stopped_before_it_staged() {
+    let warehouse = with_parked("park-unstaged-retry", &["a.txt", "gone/b.txt"], |warehouse| {
+        warehouse.write_file("a.txt", "parked\n");
+        warehouse.write_file("new.txt", "parked\n");
+        warehouse.write_file("later.txt", "parked\n");
+        forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("gone")).unwrap();
+        warehouse.write_file("gone", "now a file\n");
+    });
+    warehouse.write_file("a.txt", "parked\n");
+    warehouse.write_file("new.txt", "parked\n");
+    forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("gone")).unwrap();
+    warehouse.write_file("gone", "now a file\n");
+
+    assert_success(&warehouse.run(&["park", "pop"]));
+
+    let status = warehouse.run(&["--json", "stocktake"]);
+    let status: serde_json::Value = serde_json::from_str(&stdout(&status)).unwrap();
+    let staged = status["data"]["staged"].as_array().unwrap();
+    let mut staged: Vec<&str> =
+        staged.iter().map(|change| change["path"].as_str().unwrap()).collect();
+    staged.sort();
+    assert_eq!(staged, vec!["a.txt", "gone", "gone/b.txt", "later.txt", "new.txt"]);
+    assert_eq!(status["data"]["unstaged_count"], 0, "{status}");
+}
+
+/// Matching bytes on disk are not enough: a third version that is staged would be lost.
+#[test]
+fn an_unpark_keeps_a_staged_version_behind_a_matching_file() {
+    let warehouse = with_parked("park-staged-third", &["a.txt"], |warehouse| {
+        warehouse.write_file("a.txt", "parked\n");
+    });
+    warehouse.write_file("a.txt", "staged only\n");
+    assert_success(&warehouse.run(&["load", "a.txt"]));
+    warehouse.write_file("a.txt", "parked\n");
+
+    let refused = warehouse.run(&["park", "pop"]);
+
+    assert!(stderr(&refused).contains("  a.txt\n"), "{}", stderr(&refused));
+}
+
+/// The parked version is staged, but the file on disk was put back since: that is an edit.
+#[test]
+fn an_unpark_keeps_a_file_put_back_after_the_parked_version_was_staged() {
+    let warehouse = with_parked("park-put-back", &["a.txt"], |warehouse| {
+        warehouse.write_file("a.txt", "parked\n");
+    });
+    assert_success(&warehouse.run(&["park", "apply"]));
+    warehouse.write_file("a.txt", "base\n");
+
+    let refused = warehouse.run(&["park", "pop"]);
+
+    assert!(stderr(&refused).contains("  a.txt\n"), "{}", stderr(&refused));
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("a.txt")).unwrap(), "base\n");
+}
+
+#[test]
+fn an_unpark_leaves_a_new_file_in_a_folder_it_empties() {
+    let warehouse = with_parked("park-new-in-emptied", &["dir/old.txt"], |warehouse| {
+        forklift_core::util::file_utils::remove_dir_all(warehouse.root.join("dir")).unwrap();
+        warehouse.write_file("moved.txt", "base\n");
+    });
+    warehouse.write_file("dir/new.txt", "mine\n");
+    assert_success(&warehouse.run(&["load", "."]));
+
+    assert_success(&warehouse.run(&["park", "pop"]));
+
+    assert_eq!(std::fs::read_to_string(warehouse.root.join("dir/new.txt")).unwrap(), "mine\n");
+    assert!(!warehouse.root.join("dir/old.txt").exists());
+}
+
+#[test]
+fn an_unpark_in_a_scoped_bay_sends_the_pick_to_a_full_bay() {
+    let warehouse = with_parked("park-edit-scoped", &["src/a.txt", "other/b.txt"], |warehouse| {
+        warehouse.write_file("src/a.txt", "parked\n");
+    });
+    let bay = warehouse.home.join("scoped");
+    assert_success(&warehouse.run(&[
+        "bay",
+        "add",
+        "scoped",
+        bay.to_str().unwrap(),
+        "--scope",
+        "src",
+    ]));
+    std::fs::write(bay.join("src/a.txt"), "later\n").unwrap();
+
+    let refused = stderr(&warehouse.run_at(&bay, &["park", "pop"]));
+
+    assert!(refused.contains("in a full bay"), "{}", refused);
+}
+
 /// Put `web` in place as a file or a folder, or remove it.
 fn set_web(warehouse: &TestWarehouse, kind: &str, text: &str) {
     let web = warehouse.root.join("web");

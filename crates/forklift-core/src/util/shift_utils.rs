@@ -1070,6 +1070,47 @@ pub fn write_tracked_file_from(
     write_regular_file(fs_path, path, &content, item_type)
 }
 
+/// Whether no file or link stands at `path`: nothing is there, or a folder is.
+pub fn no_working_file_at(path: &str) -> Result<bool, String> {
+    check_working_path(path)?;
+
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(true)
+        }
+        Err(e) => Err(format!("Error while reading \"{}\": {}", path, e)),
+    }
+}
+
+/// Whether the file at `path` holds the content `hash` names, as a file of kind `item_type`. Reads
+/// and hashes the file.
+pub fn working_file_holds(path: &str, hash: &str, item_type: DirEntryType) -> Result<bool, String> {
+    if no_working_file_at(path)? {
+        return Ok(false);
+    }
+
+    let fs_path = Path::new(path);
+    let metadata = file_utils::get_symlink_metadata_for_path(fs_path)?;
+    if !metadata.is_file() && !metadata.is_symlink() {
+        return Ok(false);
+    }
+
+    let kind = file_utils::get_type_of_dir_entry(&metadata)?;
+    if file_utils::effective_kind(&metadata, kind, item_type)? != item_type.on_disk_kind() {
+        return Ok(false);
+    }
+
+    let hashed = object_utils::hash_file_as_entry(path, fs_path, item_type, kind)?;
+
+    Ok(hashed.is_some_and(|hashed| hashed.hash == hash))
+}
+
 /// The error for a failed write of a new path: an occupant names the backstop that caught it.
 fn creation_error(path: &str, what: &str, e: std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::AlreadyExists {
