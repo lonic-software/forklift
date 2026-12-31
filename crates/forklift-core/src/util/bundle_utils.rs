@@ -505,14 +505,20 @@ fn remove_stale_staging(parent: &Path) {
 ///
 /// A hash repeated in `hashes` is written once, at its first occurrence (see [`BundleWriter`]).
 ///
+/// The bundle stops growing once it has reached `byte_budget` ([`BundleWriter::is_full`]), and is
+/// then `cut` if another object it would have carried was asked for. Only the bundle is cut short:
+/// an object past the cut is not read, so one above the ceiling there is refused only when it is
+/// asked for again.
+///
 /// # Arguments
-/// * `hashes` - The objects to pack.
+/// * `hashes`      - The objects to pack.
+/// * `byte_budget` - How many object bytes the bundle carries before it stops.
 ///
 /// # Returns
-/// * `Ok(Vec<u8>)` - The bundle bytes (header line + one zstd stream of records).
-/// * `Err(String)` - If a present object could not be read, or one is above the ceiling, or the
-///                   record of applied redactions or of withheld content cannot be read.
-pub fn build_partial_bundle(hashes: &[String]) -> Result<Vec<u8>, String> {
+/// * `Ok(PartialBundle)` - The bundle, and whether it was cut short.
+/// * `Err(String)`       - If a present object could not be read, or one is above the ceiling, or
+///                         the record of applied redactions or of withheld content cannot be read.
+pub fn build_partial_bundle(hashes: &[String], byte_budget: u64) -> Result<PartialBundle, String> {
     let redacted = withholding::removed()?;
     let mut bundle = BundleWriter::new()?;
     let mut looked: HashSet<&str> = HashSet::new();
@@ -522,10 +528,25 @@ pub fn build_partial_bundle(hashes: &[String]) -> Result<Vec<u8>, String> {
             continue;
         }
 
+        // Judged only here, on an object the bundle would carry: a full bundle with nothing left
+        // to carry is whole, and marking it cut would cost the client a request for nothing.
+        if bundle.is_full(byte_budget) {
+            return Ok(PartialBundle { bytes: bundle.finish()?, cut: true });
+        }
+
         bundle.push(hash, &file_utils::retrieve_object_by_hash(hash)?)?;
     }
 
-    bundle.finish()
+    Ok(PartialBundle { bytes: bundle.finish()?, cut: false })
+}
+
+/// What [`build_partial_bundle`] made.
+pub struct PartialBundle {
+    /// The bundle bytes: the header line and one zstd stream of records.
+    pub bytes: Vec<u8>,
+
+    /// Whether it stopped at its byte budget with an object it would have carried left out.
+    pub cut: bool,
 }
 
 /// A partial bundle written one object at a time, for a caller that has each object's bytes in
@@ -558,9 +579,11 @@ impl BundleWriter {
         self.written.is_empty()
     }
 
-    /// The object bytes pushed so far, before compression.
-    pub fn object_bytes(&self) -> u64 {
-        self.object_bytes
+    /// Whether the bundle carries `byte_budget` object bytes or more, counted before compression,
+    /// and so takes no further object. An empty bundle never is, so every budget lets one object
+    /// through and a client asking again for the rest always asks for less.
+    pub fn is_full(&self, byte_budget: u64) -> bool {
+        !self.is_empty() && self.object_bytes >= byte_budget
     }
 
     /// Append the object `hash` whose bytes are `object_bytes`, which the caller has verified
@@ -1651,7 +1674,7 @@ mod tests {
         let secret = store_blob(b"TOKEN=hunter2");
         let kept = store_blob(b"notes");
         crate::util::applied_redactions::apply_for_test(&[&secret]);
-        let bytes = build_partial_bundle(&[secret.clone(), kept.clone()]).unwrap();
+        let bytes = build_partial_bundle(&[secret.clone(), kept.clone()], u64::MAX).unwrap().bytes;
         drop(source);
 
         let _destination = Scratch::new("partial-redacted-dst");
@@ -1906,13 +1929,57 @@ mod tests {
         let bytes = {
             let _source = Scratch::new("partial-bundle-dedupe-src");
             object_utils::store_object_bytes(&hash, content).unwrap();
-            build_partial_bundle(&[hash.clone(), hash.clone()]).unwrap()
+            build_partial_bundle(&[hash.clone(), hash.clone()], u64::MAX).unwrap().bytes
         };
 
         let _destination = Scratch::new("partial-bundle-dedupe-dst");
         let stats = import_batch_bytes(&bytes, &[&hash]).unwrap();
         assert_eq!(stats.stored_objects, 1);
         assert_eq!(stats.skipped_records, 0);
+    }
+
+    /// A bundle stops at the object that reaches its byte budget and says it was cut, but only when
+    /// an object it would have carried is left out. A full bundle followed only by objects it would
+    /// not carry anyway (absent, or a repeat) is whole, and any budget lets one object through.
+    ///
+    /// Reverts: drop the `is_full` check → the "cut" row carries all three. Judge it before the
+    /// presence check → the "rest absent" row is cut. Let an empty bundle be full → the "zero
+    /// budget" row carries nothing.
+    #[test]
+    fn build_partial_bundle_stops_at_its_byte_budget() {
+        let contents: Vec<Vec<u8>> = (b'a'..=b'c').map(|byte| object_utils::blob_bytes(&[byte; 1000])).collect();
+        let hashes: Vec<String> = contents.iter().map(|content| object_utils::hash_object_bytes(content)).collect();
+        let size = contents[0].len() as u64;
+        let absent = "0".repeat(64);
+        let (a, b, c) = (&hashes[0], &hashes[1], &hashes[2]);
+
+        // (what, asked for, the budget, how many of the three it carries, cut)
+        let rows = [
+            ("under the budget", vec![a, b, c], 3 * size + 1, 3, false),
+            ("reached on the last object", vec![a, b, c], 3 * size, 3, false),
+            ("cut", vec![a, b, c], size + 1, 2, true),
+            ("rest absent or repeated", vec![a, b, &absent, a], size + 1, 2, false),
+            ("absent ones before the one left out", vec![a, &absent, b], size, 1, true),
+            ("zero budget", vec![&absent, a, b], 0, 1, true),
+        ];
+
+        for (what, asked, budget, carried, cut) in rows {
+            let bundle = {
+                let _source = Scratch::new("partial-bundle-budget-src");
+                for (hash, content) in hashes.iter().zip(&contents) {
+                    object_utils::store_object_bytes(hash, content).unwrap();
+                }
+                let asked: Vec<String> = asked.into_iter().cloned().collect();
+                build_partial_bundle(&asked, budget).unwrap()
+            };
+
+            assert_eq!(bundle.cut, cut, "{}", what);
+
+            let _destination = Scratch::new("partial-bundle-budget-dst");
+            import_batch_bytes(&bundle.bytes, &[a, b, c]).unwrap();
+            let landed: Vec<bool> = hashes.iter().map(|hash| file_utils::does_object_exist(hash).unwrap()).collect();
+            assert_eq!(landed, [carried > 0, carried > 1, carried > 2], "{}", what);
+        }
     }
 
     /// (FORK-118) The largest pack a writer produces — exactly `PACK_ROLLOVER_OBJECTS` records,
@@ -2746,7 +2813,7 @@ mod tests {
 
         let giant_object = store_grandfathered_giant();
 
-        let error = build_partial_bundle(&[giant_object.hash.clone()]).err()
+        let error = build_partial_bundle(std::slice::from_ref(&giant_object.hash), u64::MAX).err()
             .expect("a grandfathered giant must refuse the partial bundle");
         let (code, message, _) = scope_utils::decode_refusal(&error)
             .expect("the refusal must decode via the shared sentinel framing");

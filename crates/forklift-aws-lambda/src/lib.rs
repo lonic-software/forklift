@@ -61,7 +61,7 @@ pub use entrypoint::{
 };
 pub use forklift_core::util::token_utils::{Credentials, TokenDigest};
 pub use error::{HeadError, HeadResult, Status};
-pub use head::{BatchCut, BatchDelivery, BatchResult, Head, BATCH_ANSWER_RESERVE, BATCH_BYTE_BUDGET};
+pub use head::{BatchCut, BatchDelivery, BatchResult, Head, BATCH_ANSWER_RESERVE};
 pub use store::{
     CasOutcome, FormatFence, FormatStore, ObjectAccess, ObjectStore, OffloadedResponse, PromoteOutcome, PutOutcome,
     PutTarget, RefStore, SignatureOutcome, TransientCause, TrustOutcome,

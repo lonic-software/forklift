@@ -46,11 +46,11 @@ pub const LIFT_COMMIT_HEADER: &str = "forklift-commit";
 pub const LIFT_COMMIT_NOT_READY: &str = "not-ready";
 
 /// The response header a head sets on its answer to `POST /v1/objects/batch` (the `200` with the
-/// bundle, or the `303` to it) when it stopped before looking for every requested object. Its
-/// value says why: [`BATCH_CUT_BUDGET`] or [`BATCH_CUT_DEADLINE`]. The objects it skipped may or
+/// bundle, or the `303` to it) when it stopped before it had sent or ruled out every requested
+/// object. Its value says why: [`BATCH_CUT_BUDGET`] or [`BATCH_CUT_DEADLINE`]. The objects it skipped may or
 /// may not be ones it holds, and the objects it did send are a valid answer and are imported. An
-/// answer that looked for every requested object carries no header, even when it is short of ones
-/// the remote lacks. A value a client does not know is no mark. Header names are
+/// answer that sent or ruled out every requested object carries no header, even when it is short
+/// of ones the remote lacks. A value a client does not know is no mark. Header names are
 /// case-insensitive; this is the lower-case form.
 pub const BATCH_HEADER: &str = "forklift-batch";
 
@@ -59,6 +59,13 @@ pub const BATCH_HEADER: &str = "forklift-batch";
 /// not the remote's speed. One that carried nothing new is not asked again; the client fetches the
 /// rest of that request loose and keeps using the endpoint.
 pub const BATCH_CUT_BUDGET: &str = "budget";
+
+/// How many object bytes one `POST /v1/objects/batch` answer carries, before compression, before
+/// the head stops and marks it [`BATCH_CUT_BUDGET`]. It bounds the memory one answer takes: a head
+/// builds the bundle whole before it answers. An answer can overshoot this by the one object that
+/// crossed it (up to `MAX_OBJECT_BYTES`, 64 MiB). A client is never told the figure and needs none:
+/// it reads the mark. See docs/DEPLOYMENT.md "Memory sizing" for the measurement it is sized from.
+pub const BATCH_BYTE_BUDGET: u64 = 32 * 1024 * 1024;
 
 /// The value of [`BATCH_HEADER`] meaning "cut because the head ran short of time". The client
 /// asks this remote for no more batches in this command and fetches the rest one object at a

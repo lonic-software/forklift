@@ -491,11 +491,12 @@ The bytes live under an **ephemeral, content-addressed response prefix**, never 
 namespace, so nothing there is reachable as an object at a hash key and invariant 1 is not in
 play — and the client hash-verifies every record on import regardless.
 
-A head may also **cut its answer short**: stop before it has looked for every requested object,
-to bound its memory or to answer inside its own time limit. It marks such an answer with the
-header `Forklift-Batch`, on the answer to the `POST` itself — the `200` carrying the bundle, or
+A head may also **cut its answer short**: stop before it has sent or ruled out every requested
+object, to bound its memory or to answer inside its own time limit. An object is ruled out when
+the head has settled that it will not send it: the remote lacks it, or it is redacted or withheld.
+The head marks an answer cut short with the header `Forklift-Batch`, on the answer to the `POST` itself — the `200` carrying the bundle, or
 the `303` to it, so a client reads the mark before following the redirect. The mark says only
-that the head stopped looking; the objects it skipped may or may not be ones it holds. A cut
+that the head stopped; the objects it skipped may or may not be ones it holds. A cut
 answer is still a valid bundle and is imported. Its value says why the head stopped:
 
 - `budget` — the answer reached the head's size bound. It carries at least one object, and the
@@ -508,16 +509,18 @@ answer is still a valid bundle and is imported. Its value says why the head stop
   store too slow to finish one batch in the head's time limit would spend that whole limit again
   on every later request, and parallel loose `GET`s serve it better.
 
-A head whose answer meets both bounds marks it `deadline`. An answer that looked for every
-requested object carries no mark, even when it is short because the remote lacks some, and the
-client keeps using the endpoint. A value other than these two is no mark.
+A head whose answer meets both bounds marks it `deadline`. An answer that sent or ruled
+out every requested object carries no mark, even when it is short because the remote lacks some,
+and the client keeps using the endpoint. A value other than these two is no mark.
 
-The serverless head stops once its bundle holds 32 MiB of object data, or when its invocation is
-within 10 s of its deadline, so one answer carries at most 32 MiB plus one object. The byte
-budget never stops an answer that carries nothing, so an object larger than the budget is still
-sent, alone or after smaller ones that left room under it; the deadline stops even an empty
-answer once it has spent its time looking for objects it lacks. The self-hosted server answers
-every batch whole; the client's 512-hash chunks bound it.
+Both heads stop once the bundle holds 32 MiB of object data, so one answer carries at most 32 MiB
+plus one object. The byte budget never stops an answer that carries nothing, so an object larger
+than the budget is still sent, alone or after smaller ones that left room under it. The self-hosted
+server marks an answer `budget` only when it left out an object it would have sent; the serverless
+head does not look past the stop, so its mark can turn out to have left nothing. The serverless head
+also stops when its invocation is within 10 s of its deadline, and that stops even an empty answer
+once it has spent its time looking for objects it lacks. The self-hosted server has no such deadline
+and never answers `deadline`.
 
 ### Deferred endpoints
 

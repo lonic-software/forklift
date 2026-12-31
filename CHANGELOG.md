@@ -12,6 +12,10 @@ earns one is listed in the [contributor guide](docs/guide/contributing.md#8-keep
 
 ### Added
 
+- **`forklift-server` bounds the memory one batch fetch takes.** It built the whole answer in
+  memory however large the requested objects were. It now stops at 32 MiB of object data plus the
+  one object that crossed the line, as the serverless head does, and the client asks again for the
+  rest. Each of those requests counts against `heavy_requests_per_minute` where that is set.
 - **The remote token can come from `FORKLIFT_REMOTE_TOKEN`.** A CI job or a script can now
   authenticate without putting the token on a command line or in a file. The variable outranks
   `remote.token` in either configuration file, a `--token` outranks it, and nothing ever writes it

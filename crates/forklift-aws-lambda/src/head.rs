@@ -43,7 +43,7 @@ use std::time::SystemTime;
 use forklift_core::error::{CoreError, RefusalCode};
 use forklift_core::model::remote::{
     HoldAnswer, RefUpdateRequest, TrustAnchorDto, UploadTargetsResponse, WarehouseInfo, WithheldIntake,
-    MAX_MISSING_BATCH,
+    BATCH_BYTE_BUDGET, MAX_MISSING_BATCH,
     PROTOCOL_VERSION, REFUSAL_NOT_AN_OBJECT_HASH,
 };
 use forklift_core::model::parcel::Parcel;
@@ -172,13 +172,6 @@ const MAX_CACHED_OFFICE_STATES: usize = 32;
 /// How long before the invocation deadline a holds walk stops, leaving the time to answer and one
 /// read round already in flight to finish.
 const HOLDS_ANSWER_RESERVE: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// How many object bytes one `batch` answer carries before the head stops and answers with what
-/// it has, marked as cut at the budget. It bounds the function's memory: the bundle is held whole
-/// until it is offloaded, and it can overshoot this by the one object that crossed it (up to
-/// `MAX_OBJECT_BYTES`, 64 MiB). See docs/DEPLOYMENT.md "Memory sizing" for the measurement it is
-/// sized from.
-pub const BATCH_BYTE_BUDGET: u64 = 32 * 1024 * 1024;
 
 /// How long before the invocation deadline a `batch` stops mirroring objects, leaving the time to
 /// finish the one object already in flight, offload the bundle and answer. A 37.5 MiB answer took
@@ -1855,7 +1848,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
 
         if out_of_time {
             Some(BatchCut::Deadline)
-        } else if !bundle.is_empty() && bundle.object_bytes() >= self.batch_byte_budget {
+        } else if bundle.is_full(self.batch_byte_budget) {
             Some(BatchCut::Budget)
         } else {
             None
