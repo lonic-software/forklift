@@ -303,8 +303,8 @@ pub(super) fn publish_shards(
 
 impl ShardLedger {
     /// Replace the staging area below the given directory with the given shards: each is written
-    /// over the shard it replaces, and the directories the new set lacks are unregistered. Used by `unload` to reset a
-    /// subtree of the inventory to the pallet head.
+    /// over the shard it replaces, and the directories the new set lacks are unregistered. Used by
+    /// `unload` to reset a subtree of the inventory to the pallet head.
     ///
     /// The subtree at `key` is now rebuilt wholesale from `shards` — a known-good source — so any
     /// incomplete-load marker `key` covers no longer describes a real gap; see
