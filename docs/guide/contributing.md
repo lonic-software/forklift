@@ -105,9 +105,9 @@ Notes:
   run theirs in one job each. The last share of each OS also runs the doc-tests
   and Clippy, which fails on any warning (Linux runs it with every feature on too);
   the formatting check runs on Linux and the split-debuginfo guard on
-  macOS. The `ci passed` check is green only when every share and the
-  generated-docs check passed, or the run was docs-only; gate a merge on it, not
-  on the individual shares. To rerun a failed share, say
+  macOS. The `ci passed` check is green only when the generated-docs check, the
+  comment-length check and every share passed; a docs-only run needs only the
+  first two. Gate a merge on it, not on the individual shares. To rerun a failed share, say
   `test (windows-latest, 3/4)`, run its failing tests by name, or on Windows the
   whole share: `cargo nextest run --workspace --profile ci --partition count:3/4`.
   The share holds every fourth test of each test binary, so on another OS a test
@@ -514,7 +514,7 @@ version. What earns an entry is listed in [§8](#8-keeping-docs-in-sync).
 
 ## 3. Conventions
 
-[Code rules](code-rules.md) says how code is written here: eight performance rules and fourteen
+[Code rules](code-rules.md) says how code is written here: the data, performance and
 style rules, with their valid exceptions. Read it before writing or reviewing code.
 
 The conventions below are load-bearing — most of them are enforced by tests and are the reason
