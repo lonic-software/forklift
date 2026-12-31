@@ -6,7 +6,7 @@ use crate::model::inventory::Inventory;
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after* the inventory
-/// header.
+///   header.
 /// * `content` - The bytes of the inventory file.
 ///
 /// # Returns

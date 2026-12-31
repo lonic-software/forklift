@@ -61,9 +61,9 @@ pub enum ResealError {
 ///
 /// # Returns
 /// * `Ok(Resealed)`      - How many were recorded, and what limited it; a walk or a write that
-///                         could not finish records nothing and says why in a note.
+///   could not finish records nothing and says why in a note.
 /// * `Err(ResealError)`  - The origin sent no response, or the client, the handshake or the
-///                         origin's trust refused. Nothing was recorded.
+///   origin's trust refused. Nothing was recorded.
 pub async fn reseal_held(
     lost: &BTreeSet<String>,
     _store_access: &StoreAccessLock,

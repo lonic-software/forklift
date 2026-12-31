@@ -1088,8 +1088,8 @@ fn admission_cache_ttl(secs: Option<u64>) -> Result<std::time::Duration, String>
 ///
 /// # Returns
 /// * `Err(String)` - If the root is not a warehouse or the address cannot be bound
-///                   (serving itself runs until the process is stopped or receives
-///                   SIGINT/SIGTERM, which drains gracefully).
+///   (serving itself runs until the process is stopped or receives
+///   SIGINT/SIGTERM, which drains gracefully).
 pub async fn serve(options: ServeOptions) -> Result<(), String> {
     // Structured request logs; RUST_LOG overrides (default: info). Coloured only on a terminal:
     // a log file or a service manager's journal would otherwise keep the escape sequences as text.
@@ -5896,7 +5896,7 @@ async fn level_served_copy(
 ///
 /// # Returns
 /// * `Ok(true)`          - Nothing is left to do: the copy matches, was written, or was left and
-///                         logged, or the root has no anchor that reads.
+///   logged, or the root has no anchor that reads.
 /// * `Ok(false)`         - Another holder has the ref lock.
 /// * `Err(HandlerError)` - The ref lock could not be taken, or the copy could not be written.
 fn try_level_trust_copy(first: bool) -> Result<bool, HandlerError> {
@@ -6416,9 +6416,9 @@ fn take_shared_back(
 /// # Returns
 /// * `Ok(ApplyOutcome)`  - What it applied, and whether it decided every redaction.
 /// * `Err(HandlerError)` - The redactions, the applied record or the configuration could not be
-///                         read, or the apply could not be written.
+///   read, or the apply could not be written.
 /// * `Err(JoinError)`    - The storage task itself failed: the caller decides whether a panic is
-///                         raised again ([`apply_discharging`]).
+///   raised again ([`apply_discharging`]).
 async fn apply_redactions(
     warehouse: Arc<WarehouseHandle>,
 ) -> Result<Result<ApplyOutcome, HandlerError>, tokio::task::JoinError> {
@@ -6534,8 +6534,8 @@ async fn apply_discharging(
 /// # Returns
 /// * `Ok(())`            - No apply is owed.
 /// * `Err(HandlerError)` - A `503`: one is still owed at the bound, or the last apply stopped on
-///                         damage ([`WarehouseHandle::apply_damage`]); or the warehouse is drained
-///                         ([`drained_refusal`]).
+///   damage ([`WarehouseHandle::apply_damage`]); or the warehouse is drained
+///   ([`drained_refusal`]).
 async fn await_applies(warehouse: &WarehouseHandle) -> Result<(), HandlerError> {
     let deadline = tokio::time::Instant::now() + APPLY_WAIT;
 
@@ -6562,7 +6562,7 @@ async fn await_applies(warehouse: &WarehouseHandle) -> Result<(), HandlerError> 
 /// * `Ok(true)`          - No apply is owed.
 /// * `Ok(false)`         - One is owed, which a discharge may end.
 /// * `Err(HandlerError)` - The warehouse is drained ([`drained_refusal`]), or a `503`: the last
-///                         apply stopped on damage.
+///   apply stopped on damage.
 fn applies_settled(warehouse: &WarehouseHandle) -> Result<bool, HandlerError> {
     if warehouse.draining.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(drained_refusal(warehouse));

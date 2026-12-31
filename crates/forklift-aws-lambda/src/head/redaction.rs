@@ -299,7 +299,7 @@ fn walk_name(hash: &str, seen: &Seen) -> String {
 /// # Returns
 /// * `Ok(Record)`  - The record.
 /// * `Err(String)` - The record is of a version this build does not read, or does not parse. Never
-///                   read as pending: the redaction may have applied.
+///   read as pending: the redaction may have applied.
 fn decode_record(hash: &str, stored: &str) -> Result<Record, String> {
     let version = serde_json::from_str::<serde_json::Value>(stored)
         .ok()
@@ -434,9 +434,9 @@ impl AppliedCopies {
 ///
 /// # Returns
 /// * `Ok(AppliedCopies)` - Whether the redaction has applied or the host withholds the content, and
-///                         what was deleted.
+///   what was deleted.
 /// * `Err(String)`       - An item or the object could not be read, the withheld item or its
-///                         witness is lost or damaged, or a delete failed.
+///   witness is lost or damaged, or a delete failed.
 pub(super) fn delete_if_applied<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(
     objects: &O,
     refs: &R,
@@ -1278,9 +1278,9 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///
     /// # Returns
     /// * `Ok(Err(Verdict))` - What keeps it from applying: `Pending` when the store holds it as no
-    ///                        file's content (a tree, a parcel or a chunk, which other content may
-    ///                        share), so it never applies; `Undecided` when its header cannot be
-    ///                        read.
+    ///   file's content (a tree, a parcel or a chunk, which other content may
+    ///   share), so it never applies; `Undecided` when its header cannot be
+    ///   read.
     fn kept_as(&self, hash: &str) -> HeadResult<Result<Option<ObjectType>, Verdict>> {
         match stored_type(&self.objects, hash) {
             Ok(kept @ (None | Some(ObjectType::Blob | ObjectType::Recipe))) => Ok(Ok(kept)),
@@ -1302,7 +1302,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///
     /// # Returns
     /// * `Ok(bool)`       - Whether the deletion is done; `false` too while another request holds
-    ///                      the lease.
+    ///   the lease.
     /// * `Err(HeadError)` - A read or a delete failed: the deletion stays owed.
     fn sweep(
         &self,
@@ -1355,7 +1355,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     ///
     /// # Returns
     /// * `Ok(Option<ObjectType>)` - The type the store held the canonical object as before the
-    ///                              deletion; `None` when it held none.
+    ///   deletion; `None` when it held none.
     fn delete_copies(&self, hash: &str, late: Option<u64>) -> HeadResult<Option<ObjectType>> {
         self.objects.delete_staged(hash).map_err(HeadError::internal)?;
 
@@ -1394,7 +1394,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// * `Ok(true)`       - It was written.
     /// * `Ok(false)`      - The item moved, or the write's fate is unknown: read it again.
     /// * `Err(HeadError)` - The write failed, or the warehouse's format moved to one this build
-    ///                      does not serve.
+    ///   does not serve.
     fn write_record(
         &self,
         hash: &str,
@@ -1444,7 +1444,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// * `Ok(true)`       - They were written.
     /// * `Ok(false)`      - An item moved, or the write's fate is unknown: read again.
     /// * `Err(HeadError)` - The write failed, or the warehouse's format moved to one this build
-    ///                      does not serve.
+    ///   does not serve.
     pub(super) fn write_items(
         &self,
         writes: &[ItemWrite<'_>],

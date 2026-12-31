@@ -134,16 +134,16 @@ pub struct EvictStats {
 ///
 /// # Arguments
 /// * `held_heads`    - The heads the origin holds, from a trusted handshake: its live pallet and
-///                     tombstone heads and the recorded heads it confirmed.
+///   tombstone heads and the recorded heads it confirmed.
 /// * `withheld`      - The content the origin's host withholds, from the same handshake, which it
-///                     may not serve again: never evicted.
+///   may not serve again: never evicted.
 /// * `_store_access` - Exclusive store access, held until [`carry_out`] returns.
 ///
 /// # Returns
 /// * `Ok(EvictPlan)` - What would be freed, kept and recorded.
 /// * `Err(String)`   - If an object the origin's history reaches is absent and the record does not
-///                     hold it (damage: `heal` repairs the record first), or a local root, the
-///                     record or the store cannot be read. Nothing is changed.
+///   hold it (damage: `heal` repairs the record first), or a local root, the
+///   record or the store cannot be read. Nothing is changed.
 pub fn plan_evict(
     held_heads: &[String],
     withheld: &HashSet<String>,
@@ -301,7 +301,7 @@ pub fn plan_evict(
 /// # Returns
 /// * `Ok(EvictStats)` - What was evicted, freed, unsealed and dropped from the record.
 /// * `Err(String)`    - If the record could not be written (nothing was freed), or a free, the
-///                      repack or the unseal failed. Either way, running `evict` again finishes.
+///   repack or the unseal failed. Either way, running `evict` again finishes.
 pub fn carry_out(
     plan: &EvictPlan,
     store_lock: &StoreLock,

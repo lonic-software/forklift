@@ -103,7 +103,7 @@ fn clear_ancestors_batched(ledger: &ShardLedger, key: &str) -> Result<(), String
 ///
 /// # Returns
 /// * `Ok(())`      - The shard is written, and every rollup above it that its content change
-///                   made stale is cleared.
+///   made stale is cleared.
 /// * `Err(String)` - See [`publish_shards`].
 pub(super) fn write_shard_mutation(
     ledger: &mut ShardLedger,
@@ -190,12 +190,12 @@ impl<'a> ShardPublish<'a> {
 ///
 /// # Arguments
 /// * `ledger`  - The registered set, updated in place by step 2. Within a command, which holds the
-///               warehouse lock, only this command's funnels change it.
+///   warehouse lock, only this command's funnels change it.
 /// * `publish` - What to publish: see [`ShardPublish`].
 ///
 /// # Returns
 /// * `Ok(())`      - Every shard of `writes` is durably published, every ancestor clear owed is
-///                   durable, and the metadata registers exactly what `publish` asked.
+///   durable, and the metadata registers exactly what `publish` asked.
 /// * `Err(String)` - A refusal above, or a failed read, metadata write, or phase.
 pub(super) fn publish_shards(
     ledger: &mut ShardLedger,
@@ -619,8 +619,8 @@ fn replace_every_inventory(shards: &BTreeMap<String, Inventory>) -> Result<(), S
 /// # Arguments
 /// * `prepared`     - The snapshot from [`prepare_stack_inventory`].
 /// * `stamp_hashes` - Warehouse path key → the subtree hash `stack` just built there. Trusted
-///                    for every key it names (see `stack_utils::stack_parcel`, which omits any
-///                    key a scoped bay's spine splice could have changed).
+///   for every key it names (see `stack_utils::stack_parcel`, which omits any
+///   key a scoped bay's spine splice could have changed).
 ///
 /// # Returns
 /// * `Ok(())`      - If the cleanup completed.

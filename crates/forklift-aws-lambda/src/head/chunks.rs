@@ -254,7 +254,7 @@ fn frozen_name(round: u64) -> String {
 ///
 /// # Returns
 /// * `Err(String)` - It is of a version this build does not read, or does not parse: never read as
-///                   no round, or nothing owed.
+///   no round, or nothing owed.
 fn decode<T: for<'de> Deserialize<'de>>(
     what: &str,
     stored: &str,
@@ -552,7 +552,7 @@ pub fn withheld<O: ObjectStore + ?Sized, R: RefStore + ?Sized>(
 ///
 /// # Returns
 /// * `Err(String)` - It is missing, of another version, or does not parse: a fence that says
-///                   deleting is only ever written after it.
+///   deleting is only ever written after it.
 fn read_frozen<O: ObjectStore + ?Sized>(
     objects: &O,
     round: u64,
@@ -844,7 +844,7 @@ impl<O: ObjectStore, R: RefStore> Head<O, R> {
     /// # Returns
     /// * `Ok(())`         - It is recorded, or left to a later request: read the ledger again.
     /// * `Err(HeadError)` - Neither item exists, the withheld one was lost or is damaged, or one
-    ///                      could not be read or written.
+    ///   could not be read or written.
     fn record_recipe_deleted(
         &self,
         recipe: &str,

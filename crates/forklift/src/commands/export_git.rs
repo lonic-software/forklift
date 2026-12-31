@@ -57,7 +57,7 @@ pub(crate) const EXPORT_LAYOUT: u32 = 1;
 /// # Returns
 /// * `Ok(())`      - If the export completed.
 /// * `Err(String)` - If `path` is a non-empty/existing repo, there is nothing to export,
-///                   or git could not be written.
+///   or git could not be written.
 pub async fn handle_command(path: &str) -> Result<(), String> {
     // git export walks the whole tree of every parcel; a scoped bay must not silently export a
     // truncated view. Refuse cleanly and point at a full workspace.

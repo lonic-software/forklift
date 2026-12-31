@@ -110,7 +110,7 @@ impl UnavailableSet {
 /// # Returns
 /// * `Ok(UnavailableSet)` - The recorded hashes and their statements.
 /// * `Err(String)`        - The record exists but cannot be read, is of a version this build does
-///                          not know, or holds an entry that is not a hash and a statement.
+///   not know, or holds an entry that is not a hash and a statement.
 pub fn read_unavailable() -> Result<UnavailableSet, String> {
     let path = unavailable_path();
     let bytes = match std::fs::read(&path) {
@@ -197,7 +197,7 @@ pub struct Rebuilt {
 /// * `Ok(Some(Rebuilt))` - The record was damaged, and is rebuilt.
 /// * `Ok(None)`          - There is no record, it reads, or a newer Forklift wrote it.
 /// * `Err(String)`       - The record could not be read or written, or this thread holds the ref
-///                         lock already.
+///   lock already.
 pub fn rebuild() -> Result<Option<Rebuilt>, String> {
     if RefLock::held_by_this_thread() {
         return Err("The record of content this warehouse cannot get is not rebuilt while this thread holds the ref lock.".to_string());
@@ -245,7 +245,7 @@ fn salvage(bytes: &[u8]) -> (UnavailableSet, usize) {
 /// # Returns
 /// * `Ok(usize)`   - The count.
 /// * `Err(String)` - The record cannot be read, or an object only an unreadable pack index might
-///                   hold, or the store could not be consulted.
+///   hold, or the store could not be consulted.
 pub fn absent_count() -> Result<usize, String> {
     let mut absent = 0;
 
@@ -315,10 +315,10 @@ pub fn record<E: Into<Unavailable>>(entries: impl IntoIterator<Item = E>) -> Res
 ///
 /// # Returns
 /// * `Ok(())`      - Every entry is recorded; nothing is written when each was already, with its
-///                   statement.
+///   statement.
 /// * `Err(String)` - An entry is not an object hash and a statement of one plain line, the record
-///                   cannot be read, or it could not be written. A write that failed after its
-///                   rename has still landed: read the record back to learn which.
+///   cannot be read, or it could not be written. A write that failed after its
+///   rename has still landed: read the record back to learn which.
 pub fn record_locked<E: Into<Unavailable>>(
     lock: &RefLock,
     entries: impl IntoIterator<Item = E>,
@@ -372,7 +372,7 @@ fn merged(recorded: Option<&ChunkDigest>, reported: ChunkDigest) -> ChunkDigest 
 /// # Returns
 /// * `Ok(usize)`   - How many entries were dropped.
 /// * `Err(String)` - This thread holds the ref lock already, the record cannot be read, `drop`
-///                   failed, or the record could not be written.
+///   failed, or the record could not be written.
 fn drop_where(mut drop: impl FnMut(&str) -> Result<bool, String>) -> Result<usize, String> {
     if read_unavailable()?.is_empty() {
         return Ok(0);

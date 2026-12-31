@@ -2307,7 +2307,7 @@ pub(crate) struct PackHealthSnapshot {
 /// # Returns
 /// * `Ok(PackHealthSnapshot)` - The quarantined and unenumerable lists as of this call.
 /// * `Err(String)`            - The pack folder itself could not be enumerated (an environment
-///                              failure — see [`load_packs_from_disk`]).
+///   failure — see [`load_packs_from_disk`]).
 pub(crate) fn pack_health_snapshot() -> Result<PackHealthSnapshot, String> {
     let folder = pack_folder();
     let PackSet { quarantined, unenumerable, damaged, stamp, .. } =
@@ -3098,22 +3098,22 @@ struct StagedTransportPack {
 ///
 /// # Returns
 /// * `Ok((TransportImportStats, T))` - `admit_rest`'s value, and every renamed pack pair's
-///                                       directory entries are durable and,
-///                                       once [`taint_utils::activate`](crate::util::taint_utils::activate)
-///                                       has been called in this process, no durability taint was found
-///                                       standing for this root on the re-check that runs right before
-///                                       this returns (see `file_utils::sync_dir_or_taint`). An
-///                                       unactivated process skips that re-check entirely.
+///   directory entries are durable and,
+///   once [`taint_utils::activate`](crate::util::taint_utils::activate)
+///   has been called in this process, no durability taint was found
+///   standing for this root on the re-check that runs right before
+///   this returns (see `file_utils::sync_dir_or_taint`). An
+///   unactivated process skips that re-check entirely.
 /// * `Err(String)`                     - A section, a pack, `admit_rest`, a sync, or the trailing
-///                                       directory sync failed, or a taint stood (or could not be
-///                                       read) before the first pack was published, which leaves
-///                                       the store as it was. On the trailing directory-sync failure specifically,
-///                                       every pack pair actually renamed *this run* (never a pair kept
-///                                       because an identical layout was already published) is visible
-///                                       but its directory entries are not proven durable — once
-///                                       activated, that is recorded as a taint over exactly those paths.
-///                                       A later `heal_utils::heal_if_tainted` call restages exactly
-///                                       those paths and clears the taint once they are durable again.
+///   directory sync failed, or a taint stood (or could not be
+///   read) before the first pack was published, which leaves
+///   the store as it was. On the trailing directory-sync failure specifically,
+///   every pack pair actually renamed *this run* (never a pair kept
+///   because an identical layout was already published) is visible
+///   but its directory entries are not proven durable — once
+///   activated, that is recorded as a taint over exactly those paths.
+///   A later `heal_utils::heal_if_tainted` call restages exactly
+///   those paths and clears the taint once they are durable again.
 pub(crate) fn import_transport_packs<R: Read, T>(
     reader: &mut R,
     sections: &[(u64, u64)],
@@ -4046,7 +4046,7 @@ fn unverified_base_cache() -> &'static super::two_gen_cache::TwoGenCache<Vec<u8>
 /// # Returns
 /// * `Ok(Vec<String>)` - The full hex hashes of packed objects matching the prefix.
 /// * `Err(String)`     - If the packs could not be loaded, or an index bucket the prefix falls in
-///                       is corrupt, so its matches cannot be listed.
+///   is corrupt, so its matches cannot be listed.
 pub fn find_hashes_with_prefix(prefix: &str) -> Result<Vec<String>, String> {
     let cached = loaded_packs()?;
     let packs = reloaded_if_stale(&cached)?.unwrap_or(cached);
@@ -4457,19 +4457,19 @@ struct WindowEntry {
 ///
 /// # Returns
 /// * `Ok(CompactStats)` - What was packed and removed. Every new pack's directory entries are
-///                        durable and, once [`taint_utils::activate`](crate::util::taint_utils::activate)
-///                        has been called in this process, no durability taint was found standing
-///                        for this root on the re-check that runs right before the destructive
-///                        sweep below is allowed to proceed (see `file_utils::sync_dir_or_taint`).
-///                        An unactivated process skips that re-check entirely.
+///   durable and, once [`taint_utils::activate`](crate::util::taint_utils::activate)
+///   has been called in this process, no durability taint was found standing
+///   for this root on the re-check that runs right before the destructive
+///   sweep below is allowed to proceed (see `file_utils::sync_dir_or_taint`).
+///   An unactivated process skips that re-check entirely.
 /// * `Err(String)`      - If enumeration, writing, or deletion failed. A new-pack directory-sync
-///                        failure specifically leaves every pack finalized this run
-///                        (`new_pack_files`) visible but not proven durable, and — once activated
-///                        — records that as a taint; either that or a standing taint found on the
-///                        re-check both abort before the loose-source/old-pack removal sweep below
-///                        ever runs. A later `heal_utils::heal_if_tainted` call restages exactly
-///                        the affected paths and clears the taint once they are durable again —
-///                        `compact`'s own destructive sweep stays refused until then either way.
+///   failure specifically leaves every pack finalized this run
+///   (`new_pack_files`) visible but not proven durable, and — once activated
+///   — records that as a taint; either that or a standing taint found on the
+///   re-check both abort before the loose-source/old-pack removal sweep below
+///   ever runs. A later `heal_utils::heal_if_tainted` call restages exactly
+///   the affected paths and clears the taint once they are durable again —
+///   `compact`'s own destructive sweep stays refused until then either way.
 pub fn compact(
     all: bool,
     redelta: bool,
@@ -6176,7 +6176,7 @@ pub(crate) struct IndexRebuild {
 /// # Returns
 /// * `Ok(IndexRebuild)` - What was rebuilt, what could not be and why, or why nothing ran.
 /// * `Err(String)`      - The pack folder could not be listed, or the object-store lock file could
-///                        not be opened or locked.
+///   not be opened or locked.
 pub(crate) fn rebuild_pack_indexes() -> Result<IndexRebuild, String> {
     let folder = pack_folder();
     // A listing that fails before the lock is taken is not yet a failure: a compaction rewriting
@@ -8154,20 +8154,20 @@ impl StoreIngest {
     ///
     /// # Returns
     /// * `Ok(IngestStats)` - Every finalized pack's directory entries are durable and, once
-    ///                       [`taint_utils::activate`](crate::util::taint_utils::activate) has
-    ///                       been called in this process, no durability taint was found standing
-    ///                       for this root on the re-check that runs right before this returns
-    ///                       (see `sync_dir_or_taint`). An unactivated process skips that
-    ///                       re-check entirely.
+    ///   [`taint_utils::activate`](crate::util::taint_utils::activate) has
+    ///   been called in this process, no durability taint was found standing
+    ///   for this root on the re-check that runs right before this returns
+    ///   (see `sync_dir_or_taint`). An unactivated process skips that
+    ///   re-check entirely.
     /// * `Err(String)`     - A pack write, `finalize`, or the trailing directory sync failed. A
-    ///                       taint standing when the ingest's first pack would be published
-    ///                       refuses it there, with nothing published; one found by the re-check
-    ///                       after the sync refuses an ingest whose packs are durable. On
-    ///                       the directory-sync failure specifically, every pack finalized during
-    ///                       this ingest (`finalized_files`, data + index paths, across every
-    ///                       rollover) is visible but its directory entries are not proven
-    ///                       durable — once activated, that is recorded as a taint over exactly
-    ///                       those paths (see `taint_after_sync_failure`).
+    ///   taint standing when the ingest's first pack would be published
+    ///   refuses it there, with nothing published; one found by the re-check
+    ///   after the sync refuses an ingest whose packs are durable. On
+    ///   the directory-sync failure specifically, every pack finalized during
+    ///   this ingest (`finalized_files`, data + index paths, across every
+    ///   rollover) is visible but its directory entries are not proven
+    ///   durable — once activated, that is recorded as a taint over exactly
+    ///   those paths (see `taint_after_sync_failure`).
     pub fn finish(mut self) -> Result<IngestStats, String> {
         self.finish_current()?;
 

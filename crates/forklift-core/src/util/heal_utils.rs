@@ -177,16 +177,16 @@ pub(crate) enum RestageOutcome {
 ///
 /// # Returns
 /// * `Ok(RestageOutcome)` - A verdict about the recorded path's content — see [`RestageOutcome`].
-///                          Every variant except [`Restaged`](RestageOutcome::Restaged) means
-///                          nothing was written; the caller decides what that verdict means for
-///                          the taint as a whole.
+///   Every variant except [`Restaged`](RestageOutcome::Restaged) means
+///   nothing was written; the caller decides what that verdict means for
+///   the taint as a whole.
 /// * `Err(String)`        - The path was read back and (for a loose object) verified clean, but
-///                          the restage *write* itself (creating/writing/syncing the fresh temp,
-///                          or the final rename) failed — an operational failure of the heal's own
-///                          machinery, not a verdict about the recorded path's content. Distinct
-///                          from every [`RestageOutcome`] variant on purpose: a caller must not
-///                          fold "the heal itself misfired" into a content verdict a later
-///                          recovery pass would otherwise act on.
+///   the restage *write* itself (creating/writing/syncing the fresh temp,
+///   or the final rename) failed — an operational failure of the heal's own
+///   machinery, not a verdict about the recorded path's content. Distinct
+///   from every [`RestageOutcome`] variant on purpose: a caller must not
+///   fold "the heal itself misfired" into a content verdict a later
+///   recovery pass would otherwise act on.
 pub(crate) fn restage_object(root: &Path, relative_path: &Path) -> Result<RestageOutcome, String> {
     // A recorded path is acted on only when every component is a plain name: a root, a `.` or a
     // `..` would let `root.join` reach a file outside the warehouse, and a torn record's lines are
@@ -451,12 +451,12 @@ fn write_and_sync_temp(temp_path: &Path, content: &[u8]) -> Result<(), String> {
 ///
 /// # Returns
 /// * `Ok(())`         - Not activated, no taint was standing, or every recorded path restaged and
-///                      the result was made durable — the taint is now cleared.
+///   the result was made durable — the taint is now cleared.
 /// * `Err(CoreError)` - A [`RefusalCode::DurabilityTaint`] refusal: the taint could not be
-///                      resolved automatically (torn, its remainder contains a path this call
-///                      cannot hash-verify, or one or more content-addressed paths are in an
-///                      unhealable state), or the taint directory itself could not be read. The
-///                      taint is left standing in every case.
+///   resolved automatically (torn, its remainder contains a path this call
+///   cannot hash-verify, or one or more content-addressed paths are in an
+///   unhealable state), or the taint directory itself could not be read. The
+///   taint is left standing in every case.
 pub fn heal_if_tainted() -> Result<(), CoreError> {
     let root = forklift_root();
     let state = taint_utils::read_taints(&root).map_err(|e| read_failure_refusal(&root, &e))?;
@@ -667,7 +667,7 @@ fn categorize_restage_outcome(
 /// # Returns
 /// * `Ok(())`      - The restaged paths are durable and the taint is now fully cleared.
 /// * `Err(String)` - The post-restage sync/flush, or clearing the taint files, failed. The taint
-///                   is left standing (whatever `restaged` was, remains unproven durable).
+///   is left standing (whatever `restaged` was, remains unproven durable).
 pub(crate) fn finish_clean_heal(
     root: &Path,
     restaged: &BTreeSet<PathBuf>,

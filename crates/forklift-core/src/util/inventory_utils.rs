@@ -458,8 +458,8 @@ pub fn tracked_nested_working_tree_error(key: &str) -> String {
 /// # Returns
 /// * `Ok(RuleVerdict)` - The verdict.
 /// * `Err(String)`     - If the entry's type could not be read, or the entry is a tracked
-///                       directory that has become another working tree's root while some file
-///                       below it is still tracked (see [`tracked_nested_working_tree_error`]).
+///   directory that has become another working tree's root while some file
+///   below it is still tracked (see [`tracked_nested_working_tree_error`]).
 pub fn rule_verdict(
     rules: &file_utils::IgnoreRules,
     parent: &file_utils::RuleContext,
@@ -997,7 +997,7 @@ impl<'l> ShardMutationBatch<'l> {
     /// # Returns
     /// * `Ok(())`      - If the entry was recorded in memory.
     /// * `Err(String)` - If the clock probe could not be stamped, the file's metadata gathered, or
-    ///                   its shard read.
+    ///   its shard read.
     pub fn stage_file_from_stat(
         &mut self,
         path: &str,
@@ -1041,7 +1041,7 @@ impl<'l> ShardMutationBatch<'l> {
     /// # Returns
     /// * `Ok(())`      - If the entry was recorded in memory and the blob staged.
     /// * `Err(String)` - If the clock probe could not be stamped, the file's metadata gathered,
-    ///                   the blob staged, or its shard read.
+    ///   the blob staged, or its shard read.
     pub fn stage_file_storing_blob(
         &mut self,
         path: &str,
@@ -1077,7 +1077,7 @@ impl<'l> ShardMutationBatch<'l> {
     /// # Returns
     /// * `Ok(())`      - Every touched shard is durably published and registered.
     /// * `Err(String)` - If a shard changed underneath the batch, or the publish failed; no shard
-    ///                   of this batch may then be treated as published.
+    ///   of this batch may then be treated as published.
     pub fn publish(self) -> Result<(), String> {
         let shards = self.shards;
 
@@ -1156,9 +1156,9 @@ impl<'l> ShardMutationBatch<'l> {
 /// * `context`         - The task context.
 /// * `path`            - The warehouse path of the directory.
 /// * `ignore_rules`    - The ignore rules. A user rule skips only untracked entries, so a tracked
-/// entry a rule matches is refreshed like any other, never staged for removal.
+///   entry a rule matches is refreshed like any other, never staged for removal.
 /// * `registered`      - The registered directory keys under the load's root, taken before the
-/// walk started: what decides whether a directory is tracked.
+///   walk started: what decides whether a directory is tracked.
 ///
 /// # Returns
 /// * `Ok(())`      - If the directory was classified successfully.
@@ -1578,9 +1578,9 @@ fn directory_has_no_untracked_content(
 /// # Returns
 /// * `Ok(())`      - If the refresh completed.
 /// * `Err(String)` - If a shard or file could not be processed, or the blob batch failed to
-///                   publish. Every shard before the first failure in metadata order is handed
-///                   to the publish step when the blob batch finishes; a blob-batch failure
-///                   publishes nothing from this pass — see the doc comment above.
+///   publish. Every shard before the first failure in metadata order is handed
+///   to the publish step when the blob batch finishes; a blob-batch failure
+///   publishes nothing from this pass — see the doc comment above.
 pub fn refresh_tracked_entries(
     refuse_redacted: impl Fn(&str, &str) -> String,
 ) -> Result<(), String> {
@@ -1886,14 +1886,14 @@ pub struct RollupSkipPlan {
 ///
 /// # Arguments
 /// * `skip` - `Some((head_root_tree_hash, scope))` to skip the subtrees whose rollup matches that
-///            head; `None` (no head yet) to read every registered shard.
+///   head; `None` (no head yet) to read every registered shard.
 ///
 /// # Returns
 /// * `Ok(PreparedInventory)` - The snapshot (empty when there is nothing staged; incomplete, with
-///                             `has_conflict` set, when a conflict was found).
+///   `has_conflict` set, when a conflict was found).
 /// * `Err(String)`           - If the metadata file, a head tree on the walk, or a read shard at
-///                             or before the first conflict in sorted key order could not be
-///                             read or parsed.
+///   or before the first conflict in sorted key order could not be
+///   read or parsed.
 pub fn prepare_stack_inventory(
     skip: Option<(&str, &PathScope)>,
 ) -> Result<PreparedInventory, String> {
@@ -2541,7 +2541,7 @@ fn unregister_inventory_keys(keys_to_remove: &BTreeSet<String>) -> Result<(), St
 /// # Arguments
 /// * `path`     - The path of the file where the metadata should be saved.
 /// * `metadata` - Inventory metadata. A `BTreeSet` consisting of paths of directories where
-/// inventories are stored.
+///   inventories are stored.
 ///
 /// # Returns
 /// * `Ok(())`      - If the metadata file was saved successfully.
@@ -2684,7 +2684,7 @@ impl ShardLedger {
     /// # Returns
     /// * `Ok(ShardLedger)` - The registered set.
     /// * `Err(String)`     - If the metadata could not be read or parsed, or is missing over a
-    ///                       shard.
+    ///   shard.
     pub fn read() -> Result<ShardLedger, String> {
         LEDGER_READS.with(|reads| reads.set(reads.get() + 1));
 
@@ -2748,7 +2748,7 @@ impl ShardLedger {
     /// # Returns
     /// * `Ok(())`      - Every key is registered, durably.
     /// * `Err(String)` - If an address could not be cleared or synced, or the metadata written;
-    ///                   no key of `keys` this call would have added may then be published.
+    ///   no key of `keys` this call would have added may then be published.
     pub fn register(&mut self, keys: &BTreeSet<String>) -> Result<(), String> {
         self.update(&BTreeSet::new(), keys)
     }
@@ -2768,9 +2768,9 @@ impl ShardLedger {
     ///
     /// # Returns
     /// * `Ok(())`      - The metadata now registers the old set minus `removed`, plus `keys` and
-    ///                   their ancestors.
+    ///   their ancestors.
     /// * `Err(String)` - If an address could not be cleared or synced, or the metadata written;
-    ///                   no key of `keys` this call would have added may then be published.
+    ///   no key of `keys` this call would have added may then be published.
     pub fn update(
         &mut self,
         removed: &BTreeSet<String>,
@@ -2808,7 +2808,7 @@ impl ShardLedger {
     /// # Returns
     /// * `Ok(ShardLedger)` - The new registered set, durably written.
     /// * `Err(String)`     - If the store could not be removed, the inventory root synced, or the
-    ///                       metadata written.
+    ///   metadata written.
     pub fn replace(keys: &BTreeSet<String>) -> Result<ShardLedger, String> {
         let store_root = file_utils::get_inventory_store_root()?;
 
@@ -2888,7 +2888,7 @@ impl ShardLedger {
 /// # Returns
 /// * `Ok(())`      - Every new address is empty and every folder on it synced.
 /// * `Err(String)` - If the store root is not a folder, or an entry could not be judged, removed
-///                   or synced.
+///   or synced.
 fn clear_new_addresses(new_entries: &BTreeSet<String>) -> Result<(), String> {
     let store_root = file_utils::get_inventory_store_root()?;
     let inventory_root = file_utils::get_path_inventory_root();
@@ -3071,10 +3071,10 @@ pub fn build_inventory_item_from_file(
 ///
 /// # Returns
 /// * `Ok(InventoryItem)` - The inventory item for the file. Its blob, if any, is staged but not
-///                         yet durable — the caller must call `batch.finish()` (and it must
-///                         return `Ok`) before anything may depend on it.
+///   yet durable — the caller must call `batch.finish()` (and it must
+///   return `Ok`) before anything may depend on it.
 /// * `Err(String)`       - The error message if the inventory item could not be created or its
-///                         blob could not be staged.
+///   blob could not be staged.
 pub fn build_inventory_item_from_file_deferred(
     path: &Path,
     name: &str,

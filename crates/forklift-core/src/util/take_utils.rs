@@ -106,7 +106,7 @@ impl TakeTrust {
 /// # Returns
 /// * `Ok(RefPreconditions)` - The write's preconditions.
 /// * `Err(String)`          - The installed trust is not what the take was verified against (it
-///                            changed meanwhile), or it could not be read.
+///   changed meanwhile), or it could not be read.
 pub fn installed(first_contact: &TakeTrust) -> Result<RefPreconditions, String> {
     let TakeTrust::FirstContact { anchor, office_head, .. } = first_contact else {
         return Ok(first_contact.preconditions());
@@ -147,19 +147,19 @@ pub enum FetchAt<'a> {
 ///
 /// # Arguments
 /// * `client` - The remote the head came from, which is also asked for missing boundary
-///              ancestry; `None` for a head already local (`pallet create` at a hash, `haul consolidate`),
-///              whose gap is refused as it stands.
+///   ancestry; `None` for a head already local (`pallet create` at a hash, `haul consolidate`),
+///   whose gap is refused as it stands.
 /// * `trust`  - What the head is verified against.
 /// * `head`   - The head about to be adopted; its closure is present.
 /// * `pallet` - The pallet it is adopted as (named in the refusal, and in a sparse warehouse's
-///              fetched-heads ledger for a boundary fetch).
+///   fetched-heads ledger for a boundary fetch).
 /// * `at`     - The fetch scope of a boundary fetch.
 ///
 /// # Returns
 /// * `Ok(RefPreconditions)` - The head verifies; the adopting ref write must carry these, so it
-///                            lands only while the anchor and office it was judged against stand.
+///   lands only while the anchor and office it was judged against stand.
 /// * `Err(String)`          - A `history_unverified` refusal naming the parcel and why, or a
-///                            failure reading what the verdict needs.
+///   failure reading what the verdict needs.
 pub async fn verify_take(
     client: Option<&RemoteClient>,
     trust: &TakeTrust,
@@ -480,7 +480,7 @@ pub async fn record_unvouched_heads(
 ///
 /// # Returns
 /// * `Ok(LocalJudgement)` - Every head judged, and the meta pallets (as `@name`) the anchor does
-///                          not vouch for.
+///   not vouch for.
 /// * `Err(String)`        - The record could not be read or written.
 pub async fn record_unvouched_meta_heads(
     client: &RemoteClient,

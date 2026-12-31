@@ -8,13 +8,13 @@ use crate::util::byte_utils;
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after* the last entry
-/// (or after the version code if it's the first entry).
+///   (or after the version code if it's the first entry).
 /// * `content` - The bytes of the tree object.
 ///
 /// # Returns
 /// * `Ok((TreeEntry, usize))`:
 ///    * `TreeEntry` - The entry, as it is stored. It is not validated here:
-///                    [`tree_parser::check_tree`] does that for every version.
+///      [`tree_parser::check_tree`] does that for every version.
 ///    * `usize`     - The number of bytes read, at least one.
 /// * `Err(String)` - The error message.
 ///

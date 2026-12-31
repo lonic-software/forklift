@@ -8,7 +8,7 @@ use crate::util::byte_utils;
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after*
-/// the inventory header.
+///   the inventory header.
 /// * `content` - The bytes of the inventory file.
 ///
 /// Its entries carry no proof of their own, so every one is parsed as unproven (see

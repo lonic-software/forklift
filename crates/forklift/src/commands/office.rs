@@ -651,7 +651,7 @@ pub async fn retire(key_id: &str, compromised: bool, offline: bool) -> Result<()
 /// * `why`          - The failure of the handshake.
 /// * `needed`       - Why the command asks the remote.
 /// * `offline_when` - When to pass `--offline` to this command, or what it costs, as the clause that
-///                    ends the sentence naming it.
+///   ends the sentence naming it.
 fn boundary_handshake_failed(why: String, needed: &str, offline_when: &str) -> String {
     let advice = format!(
         "{} Run this again once this failure is resolved, or pass --offline{}.",

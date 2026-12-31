@@ -4,7 +4,7 @@ use crate::model::blob::Blob;
 ///
 /// # Arguments
 /// * `offset` - The offset to start parsing at This should be the byte *after*
-/// the blob format version code.
+///   the blob format version code.
 /// * `input`  - The bytes of the blob object.
 ///
 /// # Returns

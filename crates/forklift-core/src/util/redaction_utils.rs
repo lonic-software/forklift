@@ -1559,7 +1559,7 @@ impl<'a> Served<'a> {
 /// * `Ok(check)`                       - Nothing the write adds names redacted content.
 /// * `Err(RefUpdateError::Redacted)`   - It does; nothing was written.
 /// * `Err(RefUpdateError::Failed)`     - `@redactions` or an object the check needs could not be
-///                                       read.
+///   read.
 pub fn check_head_write(
     namespace: pallet_utils::PalletNamespace,
     name: &str,
@@ -1626,7 +1626,7 @@ pub(crate) fn check_head_write_judged(
 /// * `Ok(())`                          - Nothing the write adds names redacted content.
 /// * `Err(RefUpdateError::Redacted)`   - It does.
 /// * `Err(RefUpdateError::Failed)`     - `@redactions` or an object the check needs could not be
-///                                       read.
+///   read.
 pub fn check_received_head_write(
     namespace: pallet_utils::PalletNamespace,
     name: &str,

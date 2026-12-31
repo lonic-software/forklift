@@ -59,9 +59,9 @@ impl DiffSide {
 ///
 /// # Arguments
 /// * `staged`  - Whether to compare the inventory against the pallet head instead of the
-///               working directory against the inventory.
+///   working directory against the inventory.
 /// * `targets` - The positional arguments: zero or one path, or two revisions plus an
-///               optional path.
+///   optional path.
 /// * `verbose` - Whether to print unchanged lines too.
 ///
 /// # Returns
@@ -303,7 +303,7 @@ pub(crate) fn tree_file_changes(
 ///
 /// # Arguments
 /// * `from_revision` - The old-side revision: a pallet name, a parcel hash (prefix), or
-///                     [`EMPTY_TREE_TOKEN`].
+///   [`EMPTY_TREE_TOKEN`].
 /// * `to_revision`   - The new-side revision, same grammar.
 /// * `filter`        - An optional path that limits the report.
 /// * `verbose`       - Whether to print unchanged lines too.
@@ -311,7 +311,7 @@ pub(crate) fn tree_file_changes(
 /// # Returns
 /// * `Ok(())`      - If the diff completed.
 /// * `Err(String)` - If a revision does not resolve (unknown pallet, unborn head, or
-///                   unresolvable hash), or an object could not be read.
+///   unresolvable hash), or an object could not be read.
 fn diff_pallets(
     from_revision: &str,
     to_revision: &str,
@@ -503,7 +503,7 @@ pub const EMPTY_TREE_TOKEN: &str = ":empty";
 /// # Returns
 /// * `Ok(String)`  - The revision's tree hash.
 /// * `Err(String)` - If the revision could not be resolved or the parcel could not be
-///                   read.
+///   read.
 fn pallet_head_tree(revision: &str) -> Result<String, String> {
     if revision == EMPTY_TREE_TOKEN {
         return object_utils::empty_tree_hash();
@@ -756,9 +756,9 @@ fn is_within(path: &str, filter: Option<&WarehousePath>) -> bool {
 /// # Arguments
 /// * `path`   - The warehouse path of the file.
 /// * `shards` - The per-directory inventories the preceding stocktake walk already parsed
-///              (see `stocktake_utils::collect_staged_changes_with_shards`/
-///              `collect_unstaged_changes_with_shards`). A directory's shard is read fresh
-///              only when it is missing from this invocation-scoped memo.
+///   (see `stocktake_utils::collect_staged_changes_with_shards`/
+///   `collect_unstaged_changes_with_shards`). A directory's shard is read fresh
+///   only when it is missing from this invocation-scoped memo.
 ///
 /// # Returns
 /// * `Ok((DiffSide, DirEntryType))` - The blob content and the entry's kind.

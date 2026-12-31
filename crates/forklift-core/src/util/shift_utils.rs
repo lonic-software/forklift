@@ -49,7 +49,7 @@ pub enum FileOp {
 ///
 /// # Returns
 /// * `Ok((Vec<FileOp>, Vec<String>))` - The file operations and the removed directories
-///                                      (deepest first).
+///   (deepest first).
 /// * `Err(String)`                    - If a tree object could not be loaded.
 pub fn diff_trees(from: Option<&str>, to: &str) -> Result<(Vec<FileOp>, Vec<String>), String> {
     diff_trees_in(from, to, &scope_utils::current_scope()?)
@@ -665,7 +665,7 @@ impl alias_utils::Removals for OpRemovals {
 /// # Returns
 /// * `Ok(Vec<Collision>)` - The collisions (empty when there are none).
 /// * `Err(String)`        - If some operation's path is refused (see [`check_planned_paths`]), or a
-///                          directory or a shard could not be read or parsed.
+///   directory or a shard could not be read or parsed.
 pub fn collect_collisions(
     ops: &[FileOp],
     removed_dirs: &[String],
@@ -735,7 +735,7 @@ pub struct Blocker {
 /// # Returns
 /// * `Ok(Option<Blocker>)` - The first write stopped, and by what (`None` when nothing stops one).
 /// * `Err(String)`         - If some operation's path is refused (see [`check_planned_paths`]), or
-///                           a path's metadata or a directory could not be read.
+///   a path's metadata or a directory could not be read.
 pub fn first_blocked_rewrite(
     ops: &[FileOp],
     removed_dirs: &[String],
@@ -910,7 +910,7 @@ fn prefetched(blob: Option<(&str, DirEntryType)>) -> Option<&str> {
 /// * `items` - The writes, in the order they must land.
 /// * `blob`  - The blob one item writes (its hash and type), or `None` if it writes no stored blob.
 /// * `write` - Applies one item with its prefetched content (`None` if nothing was loaded for it,
-///             e.g. a chunked entry, which streams); the first error stops the run.
+///   e.g. a chunked entry, which streams); the first error stops the run.
 ///
 /// # Returns
 /// * `Ok(())`      - If every write applied.
@@ -993,7 +993,7 @@ pub fn apply_file_op(op: &FileOp) -> Result<(), String> {
 /// # Returns
 /// * `Ok(())`      - If the file was written.
 /// * `Err(String)` - If the blob could not be loaded, something already exists at a `create`
-///                   path, or a file system operation failed.
+///   path, or a file system operation failed.
 pub fn write_tracked_file(
     path: &str,
     hash: &str,
@@ -1113,8 +1113,8 @@ fn create_regular_file(
 /// * `content`   - The bytes to write.
 /// * `item_type` - The entry type, for the executable bit.
 /// * `create`    - Whether the path is new to the working directory: then the file is created
-///                 exclusively, as [`write_tracked_file`] does, and anything already there is an
-///                 error rather than overwritten.
+///   exclusively, as [`write_tracked_file`] does, and anything already there is an
+///   error rather than overwritten.
 ///
 /// # Returns
 /// * `Ok(())`      - If the file was written.
@@ -1723,7 +1723,7 @@ pub struct TreeInventories {
 /// # Returns
 /// * `Ok(TreeInventories)` - The shards, and the files that did not hold their entries.
 /// * `Err(String)`         - If a tree object could not be loaded, the clock probe stamped, or a
-///                           file read or its metadata gathered.
+///   file read or its metadata gathered.
 pub fn build_inventories_for_tree(
     root_tree_hash: &str,
     provenance: TreeProvenance,
@@ -1770,9 +1770,9 @@ pub fn build_inventories_under(
 ///
 /// # Returns
 /// * `Ok(Vec<String>)` - The files under `paths` the working directory does not hold at `tree`'s
-///                       content (see [`TreeInventories::unheld`]).
+///   content (see [`TreeInventories::unheld`]).
 /// * `Err(String)`     - If the tree could not be loaded, a file not stat'ed or read, or a shard
-///                       not read or written.
+///   not read or written.
 pub fn reset_staging_under(
     tree: &str,
     paths: &[String],
@@ -2123,15 +2123,15 @@ fn join_key(key: &str, name: &str) -> String {
 ///
 /// # Arguments
 /// * `from_tree`  - The tree the working directory currently matches (`None` for an
-///                  empty/unborn state).
+///   empty/unborn state).
 /// * `to_tree`    - The tree to materialize.
 /// * `operation`  - What is running (for the collision error message).
 /// * `anchor`     - Taken before the caller's cleanliness check against `from_tree`, or its
-///                  collection of the local changes it carries (or before this call, where
-///                  nothing was checked) — see [`TreeProvenance::Written`].
+///   collection of the local changes it carries (or before this call, where
+///   nothing was checked) — see [`TreeProvenance::Written`].
 /// * `progress`   - Where to report the file writes and the inventory rebuild.
 /// * `carried`    - The local changes the diff leaves alone, kept in the rebuilt staging (see
-///                  [`build_inventories_carrying`]); empty where the bay had none.
+///   [`build_inventories_carrying`]); empty where the bay had none.
 ///
 /// # Returns
 /// * `Ok(())`      - If the working directory and the inventory now match `to_tree`.
@@ -2264,8 +2264,8 @@ pub enum HeadWrite {
 /// # Returns
 /// * `Ok(HeadWrite)` - The bay matches the pallet's head again; see the variant for what happened.
 /// * `Err(String)`   - The pallet could not be read back (the tree is left alone rather than
-///                     guessed at), or the rollback failed; the error says the working tree may
-///                     not match the pallet's head.
+///   guessed at), or the rollback failed; the error says the working tree may
+///   not match the pallet's head.
 pub fn settle_head_write(
     pallet: &str,
     new: &str,

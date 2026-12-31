@@ -67,7 +67,7 @@ pub fn handle_command(target: &str) -> Result<(), String> {
 /// # Returns
 /// * `Ok(())`      - If the unstage completed (including the vacuous-heal no-op case above).
 /// * `Err(String)` - If the path exists neither in the inventory nor in the head, and is not a
-///                   vacuous-heal case.
+///   vacuous-heal case.
 fn unstage(path: &WarehousePath) -> Result<(), String> {
     // The tree this bay holds: its base, not the pallet's ref, which another bay can move.
     let position = pallet_utils::read_position()?;
@@ -217,7 +217,7 @@ fn unstage(path: &WarehousePath) -> Result<(), String> {
 /// # Returns
 /// * `Ok(true)`    - Nothing is staged under `path`, in either sense.
 /// * `Ok(false)`   - A parent-shard file entry, or at least one entry in some covered shard,
-///                   exists.
+///   exists.
 /// * `Err(String)` - A shard could not be read or parsed.
 fn nothing_staged_under(
     ledger: &inventory_utils::ShardLedger,
@@ -260,8 +260,8 @@ fn nothing_staged_under(
 /// * `tree`      - The (loaded) head tree of the directory.
 /// * `key`       - The warehouse path key of the directory.
 /// * `tree_hash` - The hash of `tree` itself (its parent's entry for it — `tree` as loaded
-///                 carries no hash of its own; the caller passes the resolved head subtree
-///                 hash for the root of the walk).
+///   carries no hash of its own; the caller passes the resolved head subtree
+///   hash for the root of the walk).
 /// * `shards`    - The collected shards.
 /// * `scope`     - The active bay's checkout scope.
 /// * `not_checked_out` - The content a checkout leaves out.

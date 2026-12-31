@@ -49,8 +49,8 @@ pub fn warehouse_root() -> PathBuf {
 /// # Returns
 /// * `Ok(BTreeMap)` - Pallet name to parcel hash.
 /// * `Err(String)`  - If the record exists but cannot be read or parsed. The message names the
-///                    record and the step that clears it (delete it), since deleting it is always
-///                    safe.
+///   record and the step that clears it (delete it), since deleting it is always
+///   safe.
 pub fn read_mirror_roots() -> Result<BTreeMap<String, String>, String> {
     let path = mirror_roots_path();
     let bytes = match std::fs::read(&path) {

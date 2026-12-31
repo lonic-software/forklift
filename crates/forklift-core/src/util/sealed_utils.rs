@@ -369,9 +369,9 @@ impl Unparsed {
 /// # Returns
 /// * `Ok(ParsedSealed)` - The replayed set and the length of the valid prefix.
 /// * `Err(String)`      - If the header is missing or names another version, a valid frame
-///                        is of a size no frame has or holds an entry that does not parse, or
-///                        what follows the last valid frame is not a torn append: more than one
-///                        frame's worth of bytes, or a valid frame among them. Phrased to follow "The record ".
+///   is of a size no frame has or holds an entry that does not parse, or
+///   what follows the last valid frame is not a torn append: more than one
+///   frame's worth of bytes, or a valid frame among them. Phrased to follow "The record ".
 pub fn parse(bytes: &[u8]) -> Result<ParsedSealed, String> {
     parse_classified(bytes).map_err(|unparsed| unparsed.reason().to_string())
 }
@@ -548,7 +548,7 @@ pub fn read_tolerated() -> Result<Tolerated, String> {
 ///
 /// # Arguments
 /// * `content_may_be_absent` - Whether this warehouse may lack content by design
-///                             ([`content_may_be_absent`](crate::util::scope_utils::content_may_be_absent)).
+///   ([`content_may_be_absent`](crate::util::scope_utils::content_may_be_absent)).
 ///
 /// # Returns
 /// * `Ok(Tolerated)` - The sets.
@@ -678,9 +678,9 @@ pub fn rebuild() -> Result<Option<Rebuilt>, String> {
 /// # Returns
 /// * `Ok(Some(Rebuilt))` - The record was damaged and now holds what it held before the damage.
 /// * `Ok(None)`          - There is no record, it is not damaged, or it cannot be read (which the
-///                         record's readers report, as [`rebuild`] leaves them to).
+///   record's readers report, as [`rebuild`] leaves them to).
 /// * `Err(String)`       - If the rewrite fails. A rewrite that fails after its rename has still
-///                         replaced the record, so the message says what the rewrite drops.
+///   replaced the record, so the message says what the rewrite drops.
 fn rebuild_locked(lock: &RefLock) -> Result<Option<Rebuilt>, String> {
     let path = sealed_path();
     let Ok(bytes) = std::fs::read(&path) else {
@@ -728,16 +728,16 @@ pub fn append(ops: &[(SealOp, &str)]) -> Result<SealedSet, String> {
 ///
 /// # Returns
 /// * `Ok(SealedSet)` - The set the record now replays to. A `Record` naming a redaction this
-///                     warehouse applied is dropped, never written: its absence is not held by
-///                     a remote.
+///   warehouse applied is dropped, never written: its absence is not held by
+///   a remote.
 /// * `Err(String)`   - If a hash is not an object hash, the record cannot be read or parsed, the
-///                     record of applied redactions cannot be read when `ops` record anything,
-///                     an entry would be added where no origin is recorded, a move of the
-///                     origin is pending (`origin_move_pending`), or the write fails. Nothing is
-///                     written in the first five cases. A failed
-///                     write may still have landed: some of its frames whole (and perhaps a
-///                     torn one, which the next write drops), or the whole new record when the
-///                     create failed after its rename. Read the record back to learn which.
+///   record of applied redactions cannot be read when `ops` record anything,
+///   an entry would be added where no origin is recorded, a move of the
+///   origin is pending (`origin_move_pending`), or the write fails. Nothing is
+///   written in the first five cases. A failed
+///   write may still have landed: some of its frames whole (and perhaps a
+///   torn one, which the next write drops), or the whole new record when the
+///   create failed after its rename. Read the record back to learn which.
 pub fn append_locked(lock: &RefLock, ops: &[(SealOp, &str)]) -> Result<SealedSet, String> {
     let ops: Vec<(SealOp, String)> = ops.iter().map(|(op, hash)| (*op, hash.to_string())).collect();
     append_decided_locked(lock, Entries::Claimed, |_| Ok(ops))
@@ -796,7 +796,7 @@ pub fn record_absences_under(roots: &[String]) -> Result<(), String> {
 ///
 /// # Returns
 /// * `Ok(Vec<String>)` - The entries this wrote: one already recorded, or one an applied redaction or
-///                       the unavailable record names, is left out, as the append never writes it.
+///   the unavailable record names, is left out, as the append never writes it.
 /// * `Err(String)`     - As [`append_locked`].
 pub fn record_held_absences(absent: &[String]) -> Result<Vec<String>, String> {
     if absent.is_empty() {
@@ -972,8 +972,8 @@ pub fn compact() -> Result<SealedSet, String> {
 /// # Returns
 /// * `Ok(SealedSet)` - The set the record replays to, unchanged.
 /// * `Err(String)`   - If the record cannot be read or parsed, which leaves it as it was, or the
-///                     rewrite fails. A rewrite that fails after its rename has still replaced
-///                     the record (with the same set): read it back to learn which.
+///   rewrite fails. A rewrite that fails after its rename has still replaced
+///   the record (with the same set): read it back to learn which.
 pub fn compact_locked(lock: &RefLock) -> Result<SealedSet, String> {
     rewrite_locked(lock, &HashSet::new()).map(|(set, _)| set)
 }
@@ -983,7 +983,7 @@ pub fn compact_locked(lock: &RefLock) -> Result<SealedSet, String> {
 ///
 /// # Returns
 /// * `Ok((SealedSet, Vec<String>))` - The set the record replays to now, and the hashes of `drop`
-///                                    it held and no longer does, sorted.
+///   it held and no longer does, sorted.
 /// * `Err(String)`                  - As [`compact_locked`].
 fn rewrite_locked(
     lock: &RefLock,
@@ -1039,12 +1039,12 @@ pub struct Bounded {
 /// # Arguments
 /// * `_hold`   - Exclusive store access, spanning the call.
 /// * `parcels` - Parcels to root the walk at beyond the ones a sweep keeps (an eviction names the
-///               heads its origin holds).
+///   heads its origin holds).
 ///
 /// # Returns
 /// * `Ok(Bounded)` - What was dropped, or why nothing was.
 /// * `Err(String)` - If a root source, a present object or the store cannot be read, or as
-///                   [`compact_locked`]. Nothing is dropped then.
+///   [`compact_locked`]. Nothing is dropped then.
 pub fn bound(_hold: &StoreAccessExclusive, parcels: &[String]) -> Result<Bounded, String> {
     let sealed = read_sealed()?;
     if sealed.is_empty() {
@@ -1230,7 +1230,7 @@ impl Walked {
 /// # Returns
 /// * `Ok(Ok(Walked))`       - Every object referenced, and the absent ones, redacted ones apart.
 /// * `Ok(Err(WalkDamage))`  - The walk met an absent object neither set holds, where that is
-///                            damage.
+///   damage.
 /// * `Err(String)`          - If a root source or a present object could not be read.
 pub fn walk(
     parcels: &[String],
@@ -1394,17 +1394,17 @@ pub fn present_recorded(record: &SealedSet) -> Result<Vec<String>, String> {
 ///
 /// # Arguments
 /// * `_hold`  - The caller's store-access hold, shared or exclusive. It must span the whole call,
-///              so that nothing deletes an object the walk found present before the commit lands.
-///              This never takes one of its own, so a deleter calling it does not wait on itself.
+///   so that nothing deletes an object the walk found present before the commit lands.
+///   This never takes one of its own, so a deleter calling it does not wait on itself.
 /// * `hashes` - The objects to unseal. One not in the store, or whose closure cannot be walked
-///              (an object beneath it is unreadable, or may be in a pack index that cannot be
-///              read), stays recorded and is listed in [`Unsealed::kept`].
+///   (an object beneath it is unreadable, or may be in a pack index that cannot be
+///   read), stays recorded and is listed in [`Unsealed::kept`].
 ///
 /// # Returns
 /// * `Ok(Unsealed)` - What was removed, pushed down and kept.
 /// * `Err(String)`  - If the record cannot be read or parsed under the lock, the ref lock cannot be
-///                    taken, or the append fails ([`append_locked`] says what a failed append may
-///                    have left).
+///   taken, or the append fails ([`append_locked`] says what a failed append may
+///   have left).
 pub fn unseal(_hold: &impl StoreAccessHold, hashes: &[String]) -> Result<Unsealed, String> {
     // Trees and recipes whose whole closure a walk that finished has checked: a later walk that
     // reaches one has nothing more to find beneath it.
@@ -1479,16 +1479,16 @@ pub fn unseal(_hold: &impl StoreAccessHold, hashes: &[String]) -> Result<Unseale
 ///
 /// # Arguments
 /// * `_hold`   - The caller's store-access hold, spanning the call, so nothing the push-down found
-///               present is deleted before the objects land above it.
+///   present is deleted before the objects land above it.
 /// * `objects` - Each recorded object's hash and its bytes, as the remote sent them, each already
-///               verified against its hash by the caller, so a corrupt object never reaches this
-///               call. The store checks each again as it writes it.
+///   verified against its hash by the caller, so a corrupt object never reaches this
+///   call. The store checks each again as it writes it.
 ///
 /// # Returns
 /// * `Ok(())`      - Every object is in the store and the record holds none of them.
 /// * `Err(String)` - If some bytes do not parse, a present object beneath one cannot be walked,
-///                   or as [`append_locked`]. Before the store, nothing but push-down records may
-///                   have been written.
+///   or as [`append_locked`]. Before the store, nothing but push-down records may
+///   have been written.
 pub(crate) fn refill_all(
     _hold: &impl StoreAccessHold,
     objects: &[(&str, &[u8])],
@@ -1594,8 +1594,8 @@ struct ClosureAbsences {
 /// # Returns
 /// * `Ok(ClosureAbsences)` - What the walk went through and what it found absent.
 /// * `Err(String)`         - Why the closure could not be walked: `hash` is not in the store, or
-///                           an object beneath it could not be read or may be in a pack index
-///                           that cannot be read.
+///   an object beneath it could not be read or may be in a pack index
+///   that cannot be read.
 fn closure_absences(hash: &str, closed: &HashSet<String>) -> Result<ClosureAbsences, String> {
     let mut walk = ClosureAbsences { walked: HashSet::new(), absent: Vec::new() };
 

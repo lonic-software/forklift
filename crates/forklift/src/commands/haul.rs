@@ -27,7 +27,7 @@ use serde::Serialize;
 /// # Returns
 /// * `Ok(())`      - If the command was handled.
 /// * `Err(String)` - If trust is not established, the haul/pallet is unknown, or an
-///                   object could not be read or signed.
+///   object could not be read or signed.
 pub async fn handle_command(action: Option<HaulAction>) -> Result<(), String> {
     match action {
         Some(HaulAction::Open { target, source, title, message }) => {

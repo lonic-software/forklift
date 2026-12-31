@@ -59,8 +59,8 @@ pub struct DeliverOutcome {
 /// # Returns
 /// * `Ok(DeliverOutcome)` - The delivered parcel and trail details.
 /// * `Err(String)`        - If there is nothing to deliver, the target holds changes the
-///                          draft has not seen, the operator cannot sign under trust, the
-///                          anchor is lost, or an object could not be built, stored or signed.
+///   draft has not seen, the operator cannot sign under trust, the
+///   anchor is lost, or an object could not be built, stored or signed.
 pub fn deliver(target: &str, description: Option<String>) -> Result<DeliverOutcome, String> {
     pallet_utils::validate_pallet_name(target)?;
 

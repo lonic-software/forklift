@@ -570,7 +570,7 @@ fn untracked_directory_has_content(
 /// * `keys`          - All inventoried directory keys.
 /// * `ignore_rules`  - The ignore rules.
 /// * `parent_context` - The rule context of the directory's parent (see
-///                   `file_utils::IgnoreRules::enter`).
+///   `file_utils::IgnoreRules::enter`).
 ///
 /// # Returns
 /// * `Ok(())`      - If the directory was compared.

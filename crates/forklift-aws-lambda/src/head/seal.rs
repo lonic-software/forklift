@@ -207,7 +207,7 @@ pub fn fixture_item(token: &str) -> Result<String, String> {
 ///
 /// # Returns
 /// * `Err(String)` - The item could not be read, or is of a version or shape this build does not
-///                   read.
+///   read.
 pub fn reads_lifted<R: RefStore + ?Sized>(refs: &R) -> Result<bool, String> {
     let stored = refs.get_item(ItemKey::TrustSeal)?;
 

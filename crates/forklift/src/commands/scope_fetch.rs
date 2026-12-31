@@ -21,8 +21,8 @@ use serde::Serialize;
 /// # Returns
 /// * `Ok(())`      - If the fetch scope was widened (and any newly in-scope content fetched).
 /// * `Err(String)` - If the warehouse is not sparse, no remote is configured, a path is
-///                   malformed or names nothing, a closure cannot be fetched, the warehouse kept
-///                   changing, or a transfer failed.
+///   malformed or names nothing, a closure cannot be fetched, the warehouse kept
+///   changing, or a transfer failed.
 pub async fn handle_command(paths: Vec<String>) -> Result<(), String> {
     let current = scope_utils::read_fetch_scope()?;
 

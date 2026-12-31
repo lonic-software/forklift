@@ -90,8 +90,8 @@ const UNRECORDED_SHORT: &str = "No absent object was recorded unavailable again:
 /// # Returns
 /// * `Ok(())`      - Nothing was tainted, or the taint is now fully cleared.
 /// * `Err(String)` - A `durability_taint` refusal (torn, or an unresolved dangling reference), or
-///                   the sealed-object record is damaged and could not be rebuilt, which stops
-///                   the run before anything else.
+///   the sealed-object record is damaged and could not be rebuilt, which stops
+///   the run before anything else.
 pub async fn handle_command(
     store_access: Option<&StoreAccessLock>,
     set_ref: &[String],

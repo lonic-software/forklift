@@ -6,7 +6,7 @@ use crate::util::{byte_utils, object_utils};
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after*
-/// the header section.
+///   the header section.
 /// * `content` - The bytes of the parcel object.
 ///
 /// # Returns

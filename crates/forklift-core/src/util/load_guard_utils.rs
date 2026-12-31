@@ -154,7 +154,7 @@ pub fn marker_path_under(warehouse_root: &Path) -> PathBuf {
 ///
 /// # Returns
 /// * `Some(bytes)` - `root_key` is not yet covered by what is recorded; stage this content at
-///                   [`marker_path`] as part of the caller's own first durable barrier.
+///   [`marker_path`] as part of the caller's own first durable barrier.
 /// * `None`        - `root_key` is already covered by what is recorded; nothing to stage.
 pub fn pending_start_marker(root_key: &str) -> Option<Vec<u8>> {
     marker_utils::pending_add(marker_path().as_path(), root_key)
@@ -346,9 +346,9 @@ fn malformed_marker_refusal(read_error: &str) -> CoreError {
 /// # Returns
 /// * `Ok(())`         - No incomplete load is recorded; committing may proceed.
 /// * `Err(CoreError)` - An `incomplete_load` refusal naming the recorded root(s), or — if the
-///                      marker exists but could not be read — refusing conservatively rather
-///                      than risk treating unreadable state as "nothing recorded" (see the
-///                      module doc comment's malformed-marker section).
+///   marker exists but could not be read — refusing conservatively rather
+///   than risk treating unreadable state as "nothing recorded" (see the
+///   module doc comment's malformed-marker section).
 pub fn check_no_incomplete_load() -> Result<(), CoreError> {
     match marker_utils::read(marker_path().as_path()) {
         Ok(recorded) if recorded.is_empty() => Ok(()),

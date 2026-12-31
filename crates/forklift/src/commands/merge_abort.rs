@@ -43,12 +43,12 @@ impl MergeKind {
 /// # Arguments
 /// * `confirm`    - Whether to discard the changes made since the merge to the files it touched.
 /// * `keep_files` - Whether to abandon the merge without reading its record or putting anything
-///                  back (see [`abandon`]).
+///   back (see [`abandon`]).
 ///
 /// # Returns
 /// * `Ok(())`      - If the merge was aborted.
 /// * `Err(String)` - If no merge is in progress, the abort would discard changes made since the
-///                   merge and `confirm` is not set, or the abort failed.
+///   merge and `confirm` is not set, or the abort failed.
 pub async fn handle_command(confirm: bool, keep_files: bool) -> Result<(), String> {
     if keep_files {
         let abandoned = abandon()?;
@@ -97,7 +97,7 @@ pub async fn handle_command(confirm: bool, keep_files: bool) -> Result<(), Strin
 /// # Returns
 /// * `Ok(Aborted)` - What was aborted.
 /// * `Err(String)` - If none of that kind is in progress, the bay is not where the merge left it,
-///                   the abort would discard changes and `confirm` is not set, or it failed.
+///   the abort would discard changes and `confirm` is not set, or it failed.
 pub(crate) async fn abort(
     kind: MergeKind,
     confirm: bool,
@@ -526,7 +526,7 @@ fn emptied_directories(removed: &[String], our_tree: &str) -> Result<Vec<String>
 /// # Returns
 /// * `Ok(Abandoned)` - The records removed.
 /// * `Err(String)`   - If no merge is recorded in this bay, the inventory cannot be read, or a
-///                     file could not be removed.
+///   file could not be removed.
 fn abandon() -> Result<Abandoned, String> {
     let consolidation = merge_utils::state_present();
     let pick = cherry_pick_utils::state_present();

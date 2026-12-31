@@ -51,11 +51,11 @@ const GIT_STEP: &str = "Fix the cause git reports, then run \"forklift git mirro
 ///
 /// # Returns
 /// * `Ok(())`      - If every mirrored pallet is in step (or was skipped as not mirrorable) and
-///                   no tag was refused.
+///   no tag was refused.
 /// * `Err(String)` - If the mirror is not configured, busy or damaged, or a pallet was refused or
-///                   its push failed, or a tag was refused or the tags could not be mirrored
-///                   (after the rest went through: `mirror_incomplete`, with the run's report as
-///                   its details).
+///   its push failed, or a tag was refused or the tags could not be mirrored
+///   (after the rest went through: `mirror_incomplete`, with the run's report as
+///   its details).
 pub async fn handle_command() -> Result<(), String> {
     refuse_partial_view()?;
 

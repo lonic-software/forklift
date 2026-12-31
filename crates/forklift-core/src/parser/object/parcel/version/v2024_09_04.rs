@@ -9,7 +9,7 @@ use crate::util::byte_utils;
 ///
 /// # Arguments
 /// * `offset` - The offset to start parsing at. This should be the byte *after*
-/// the parcel format version code.
+///   the parcel format version code.
 /// * `input`  - The bytes of the parcel object.
 ///
 /// # Returns
@@ -53,7 +53,7 @@ pub fn parse(offset: usize, input: &[u8]) -> Result<Parcel, String> {
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after*
-/// the tree hash.
+///   the tree hash.
 /// * `content` - The bytes of the parcel object.
 ///
 /// # Returns
@@ -89,7 +89,7 @@ fn read_parents(offset: usize, content: &[u8]) -> Result<(Vec<String>, usize), S
 ///
 /// # Arguments
 /// * `offset`  - The offset to start parsing at. This should be the byte *after*
-/// the parents section.
+///   the parents section.
 /// * `content` - The bytes of the parcel object.
 ///
 /// # Returns
