@@ -3,7 +3,7 @@ use crate::output::{self, CommandOutput};
 use chrono::Utc;
 use forklift_core::builder::object::loose_object_builder::LooseObjectBuilder;
 use forklift_core::enums::parcel_action_type::ParcelActionType;
-use forklift_core::error::sanitize;
+use forklift_core::error::{append_to_message, sanitize};
 use forklift_core::model::parcel::Parcel;
 use forklift_core::model::parcel_action::ParcelAction;
 use forklift_core::util::lock_utils::ParkedLock;
@@ -38,14 +38,17 @@ pub async fn park_changes(name: Option<&str>, paths: &[String]) -> Result<(), St
     };
 
     replaced.put_back().map_err(|failed| {
-        format!("{} What was staged could not be put back either: {}", refusal, failed)
+        append_to_message(
+            refusal.clone(),
+            &format!("What was staged could not be put back either: {}", failed),
+        )
     })?;
 
     result
 }
 
 /// [`park_changes`]. `replaced` holds what the refresh replaced in the staging, until the operation
-/// marker stands: a park that stops after that is settled by `heal`.
+/// marker stands: from there `heal` finishes the park or clears its marker.
 async fn refresh_and_park(
     name: Option<&str>,
     paths: &[String],
